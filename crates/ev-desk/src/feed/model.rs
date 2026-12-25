@@ -533,9 +533,41 @@ fn hidden_chunk(body: &RowBody) -> bool {
     }
 }
 
+/// Resolved titles of the targets in this feed, not a directory snapshot.
+/// Missing entries paint the short ID.
+#[derive(Default)]
 pub(crate) struct AgentNames {
-    pub(super) directory: Arc<ev_live::DirectorySnap>,
-    pub(super) loaded: Vec<(ev_live::SessionKey, ev_live::SessionKey, Arc<str>)>,
+    titles: FxHashMap<ev_live::SessionKey, FxHashMap<ev_live::SessionKey, Arc<str>>>,
+}
+
+impl AgentNames {
+    pub(super) fn title(
+        &self,
+        parent: &ev_live::SessionKey,
+        child: &ev_live::SessionKey,
+    ) -> Option<&Arc<str>> {
+        self.titles.get(parent)?.get(child)
+    }
+
+    pub(super) fn insert(
+        &mut self,
+        parent: &ev_live::SessionKey,
+        child: &ev_live::SessionKey,
+        title: &Arc<str>,
+    ) {
+        self.titles
+            .entry(parent.clone())
+            .or_default()
+            .insert(child.clone(), Arc::clone(title));
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.titles.values().map(FxHashMap::len).sum()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.titles.is_empty()
+    }
 }
 
 pub(super) fn agent_name<'a>(
@@ -544,21 +576,8 @@ pub(super) fn agent_name<'a>(
     child: &'a ev_live::SessionKey,
 ) -> &'a str {
     names
-        .and_then(|names| {
-            names
-                .loaded
-                .iter()
-                .find(|(key, owner, _)| key == child && owner == parent)
-                .map(|(_, _, name)| name.as_ref())
-                .or_else(|| {
-                    names
-                        .directory
-                        .session(child)
-                        .filter(|row| row.parent.as_ref() == Some(parent))
-                        .map(|row| row.title.as_ref())
-                })
-        })
-        .filter(|title| !title.trim().is_empty())
+        .and_then(|names| names.title(parent, child))
+        .map(AsRef::as_ref)
         .unwrap_or_else(|| super::view::short(&child.id))
 }
 

@@ -43,7 +43,11 @@ use crate::chrome::snapshot_dot;
 use crate::pictures::Pictures;
 use crate::theme::Styles;
 
+mod agents;
 mod catch_up;
+pub(crate) use agents::AgentAuthority;
+#[cfg(feature = "probe")]
+pub use agents::agent_name_work_here;
 mod cuts;
 mod finding;
 mod fold_focus;
@@ -160,6 +164,10 @@ pub struct FeedTab {
     list: FeedList,
     /// Group IDs in the same rows as the presented surface.
     groups: FxHashSet<u64>,
+    /// Only routes used by the rows currently shown.
+    agents: agents::AgentRows,
+    agents_dirty: bool,
+    agent_authority: Option<std::sync::Weak<AgentAuthority>>,
     /// The session was seen live and open: its history was opened, as
     /// the old viewer opens it at the live frame, which a session that
     /// is closed already never gets.
@@ -194,6 +202,9 @@ pub struct FeedTab {
     exchange: (Option<(usize, u64)>, Option<u64>),
     /// The snapshot generation paired with the title and dot on screen.
     glance_generation: u64,
+    /// Small, newest observed name authority even while the child tab
+    /// only glances at its snapshots and retains old rows.
+    loaded_agent: Option<LoadedAgentTitle>,
     /// The title the tab bar shows, whole: the bar cuts it to its room.
     label: String,
     /// The session is a machine's assistant, now or in an earlier chapter.
@@ -261,6 +272,12 @@ pub struct FeedTab {
     /// A test's hold on the catch-up builds.
     #[cfg(feature = "probe")]
     gate: Option<catch_up::CatchGate>,
+}
+
+struct LoadedAgentTitle {
+    parent: Arc<SessionKey>,
+    title: String,
+    route: ev_live::DirectoryRoute,
 }
 
 /// How often the line of a workspace being prepared takes the time.
@@ -360,10 +377,14 @@ impl FeedTab {
             glance_seen: 0,
             exchange: (None, None),
             glance_generation: 0,
+            loaded_agent: None,
             slot,
             snap,
             seen: generation,
             groups: group_ids(list.rows().iter()).collect(),
+            agents: agents::AgentRows::from_rows(list.rows().iter()),
+            agents_dirty: true,
+            agent_authority: None,
             list,
             live_seen,
             view,
@@ -688,13 +709,20 @@ impl FeedTab {
             .filter_map(|change| drawn(change, &self.list, &list))
             .collect();
         for change in &self.changes {
-            for id in group_ids(self.list.rows().range(change.old.clone())) {
-                self.groups.remove(&id);
+            for row in self.list.rows().range(change.old.clone()) {
+                if matches!(&*row.body, RowBody::Group(_)) {
+                    self.groups.remove(&row.id.0);
+                }
+                self.agents_dirty |= self.agents.remove(row);
             }
         }
         for change in &self.changes {
-            self.groups
-                .extend(group_ids(list.rows().range(change.new.clone())));
+            for row in list.rows().range(change.new.clone()) {
+                if matches!(&*row.body, RowBody::Group(_)) {
+                    self.groups.insert(row.id.0);
+                }
+                self.agents_dirty |= self.agents.add(row);
+            }
         }
         self.list = list;
         if !self.changes.is_empty() {
@@ -1068,68 +1096,79 @@ impl FeedTab {
         Some(id)
     }
 
-    pub(crate) fn agent_names_update<
-        'a,
-        I: Iterator<Item = (&'a SessionKey, &'a SessionKey, &'a str)>,
-    >(
-        &self,
-        directory: Arc<ev_live::DirectorySnap>,
-        loaded: impl Fn() -> I,
-    ) -> Option<super::model::AgentNames> {
-        let same = self.list.agent_names.as_ref().is_some_and(|old| {
-            let mut current = loaded();
-            old.directory.rows.ptr_eq(&directory.rows)
-                && old.loaded.iter().all(|(key, parent, title)| {
-                    current
-                        .next()
-                        .is_some_and(|(current_key, current_parent, current_title)| {
-                            current_key == key
-                                && current_parent == parent
-                                && current_title == title.as_ref()
-                        })
-                })
-                && current.next().is_none()
-        });
-        (!same).then(|| super::model::AgentNames {
-            directory,
-            loaded: loaded()
-                .map(|(key, parent, title)| (key.clone(), parent.clone(), title.into()))
-                .collect(),
-        })
+    pub(crate) fn has_agent_names(&self) -> bool {
+        !self.agents.is_empty()
     }
 
-    pub(crate) fn sync_agent_names(&mut self, names: super::model::AgentNames) {
-        let old = self.list.agent_names.as_deref();
-        let changed: Vec<_> = self
-            .list
-            .rows()
-            .iter()
-            .enumerate()
-            .filter_map(|(i, row)| {
-                let RowBody::Tool(line) = &*row.body else {
-                    return None;
-                };
-                let targets = line.agent_targets.as_ref()?;
-                targets
-                    .entries
-                    .iter()
-                    .filter_map(|entry| entry.route.as_ref())
-                    .any(|key| {
-                        super::model::agent_name(old, &targets.parent, key)
-                            != super::model::agent_name(Some(&names), &targets.parent, key)
-                    })
-                    .then_some((i, row.id.0))
-            })
-            .collect();
-        self.list.agent_names = Some(Arc::new(names));
-        if !changed.is_empty() {
-            let ids: Vec<_> = changed.iter().map(|(_, id)| *id).collect();
+    /// The newest observed valid child facts, not a hidden tab's retained
+    /// row snapshot. Retirement can occur independently of a new glance.
+    pub(crate) fn loaded_agent_name(&self) -> Option<(&SessionKey, &str)> {
+        let loaded = self.loaded_agent.as_ref()?;
+        loaded
+            .route
+            .is_current()
+            .then_some((&*loaded.parent, loaded.title.as_str()))
+    }
+
+    /// The reader's resolved-title object and presented row revision,
+    /// for proving unrelated directory changes do not invalidate rows.
+    #[cfg(feature = "probe")]
+    pub fn agent_names_identity(&self) -> Option<usize> {
+        self.list
+            .agent_names
+            .as_ref()
+            .map(|names| Arc::as_ptr(names) as usize)
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn shown_row_revision(&self, id: u64) -> Option<u32> {
+        use ev_ui::surface::{Row as _, RowList as _};
+        let at = self.view.surface().row_index(id)?;
+        self.list.get(at).map(|row| row.rev())
+    }
+
+    pub(crate) fn sync_agent_names(&mut self, authority: Option<&Arc<AgentAuthority>>) {
+        if self.agents.is_empty() {
+            self.agents_dirty = false;
+            self.agent_authority = None;
+            if self.list.agent_names.take().is_some() {
+                #[cfg(feature = "probe")]
+                agents::count_work(2, 1);
+                self.view.surface_mut().set_rows(self.list.clone(), &[]);
+            }
+            return;
+        }
+        let Some(authority) = authority else {
+            return;
+        };
+        if !self.agents_dirty
+            && self
+                .agent_authority
+                .as_ref()
+                .is_some_and(|old| std::ptr::eq(old.as_ptr(), Arc::as_ptr(authority)))
+        {
+            return;
+        }
+        self.agents_dirty = false;
+        self.agent_authority = Some(Arc::downgrade(authority));
+        let Some((names, ids)) = self
+            .agents
+            .refresh(self.list.agent_names.as_deref(), authority)
+        else {
+            return;
+        };
+        self.list.agent_names = (!names.is_empty()).then(|| Arc::new(names));
+        if !ids.is_empty() {
             self.list = self.list.with_bumped(&ids);
         }
-        let regions: Vec<_> = changed.into_iter().map(|(i, _)| one(i)).collect();
-        self.view
-            .surface_mut()
-            .set_rows(self.list.clone(), &regions);
+        let surface = self.view.surface_mut();
+        let mut regions: Vec<_> = ids
+            .into_iter()
+            .filter_map(|id| surface.row_index(id))
+            .map(one)
+            .collect();
+        regions.sort_unstable_by_key(|region| region.new.start);
+        surface.set_rows(self.list.clone(), &regions);
     }
 
     /// Whether the row at `index` is open (`None`: it does not fold).
@@ -1432,6 +1471,26 @@ impl FeedTab {
             return;
         }
         self.glance_generation = snap.generation;
+        let name = (snap.id == self.key.id && snap.rows_epoch == snap.reset_epoch)
+            .then(|| {
+                let (_, route) = snap.transcript_owner()?;
+                Some((snap.parent.as_ref()?, snap.resolved_title()?, route))
+            })
+            .flatten();
+        if let Some((parent, title, route)) = name {
+            let unchanged = self.loaded_agent.as_ref().is_some_and(|old| {
+                old.parent == *parent && old.title == title && old.route == *route
+            });
+            if !unchanged {
+                self.loaded_agent = Some(LoadedAgentTitle {
+                    parent: Arc::clone(parent),
+                    title: title.to_owned(),
+                    route: route.clone(),
+                });
+            }
+        } else {
+            self.loaded_agent = None;
+        }
         self.glance_dot = snapshot_dot(snap);
         self.glance_untitled = snap.title.is_empty() && !settled(snap);
         if let Some(title) = snap.resolved_title() {

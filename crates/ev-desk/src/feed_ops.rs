@@ -11,7 +11,7 @@ use std::sync::Arc;
 use ev_draw::geom::Point;
 use ev_host::{Button, Event, PointerKind};
 use ev_live::row::model::LinkTarget;
-use ev_live::{Command as Cmd, RowBody, SessionKey};
+use ev_live::{Command as Cmd, DirectoryRoute, Hub, RowBody, SessionKey, SessionSnap};
 use ev_ui::{Anchor, Click, Id, Sizing, Ui};
 
 use crate::app::Desk;
@@ -29,7 +29,10 @@ pub(crate) struct LinkMenu {
 
 pub(crate) enum FeedMenuAction {
     CopyAddress(Arc<str>),
-    OpenFile(ev_live::row::model::FileTarget),
+    OpenFile {
+        file: ev_live::row::model::FileTarget,
+        fence: Box<FileMenuFence>,
+    },
     OpenSession {
         parent: SessionKey,
         child: SessionKey,
@@ -40,9 +43,116 @@ impl FeedMenuAction {
     fn label(&self) -> &'static str {
         match self {
             Self::CopyAddress(_) => "Copy Link Address",
-            Self::OpenFile(_) => "Open in Editor",
+            Self::OpenFile { .. } => "Open in Editor",
             Self::OpenSession { .. } => "Open Session",
         }
+    }
+}
+
+/// A small source identity, not a retained transcript. Legacy journals
+/// still need the current registration and the exact replay epoch.
+struct MenuOwner {
+    route: DirectoryRoute,
+    incarnation: Option<Box<str>>,
+    epoch: u64,
+}
+
+impl MenuOwner {
+    fn of(snap: &SessionSnap) -> Option<Self> {
+        let route = snap.image_origin()?.clone();
+        (route.is_current() && snap.rows_epoch == snap.reset_epoch).then(|| Self {
+            route,
+            incarnation: snap.transcript_owner().map(|(id, _)| id.into()),
+            epoch: snap.reset_epoch,
+        })
+    }
+
+    fn matches(&self, snap: &SessionSnap) -> bool {
+        self.route.is_current()
+            && snap.image_origin() == Some(&self.route)
+            && snap.transcript_owner().map(|(id, _)| id) == self.incarnation.as_deref()
+            && snap.rows_epoch == self.epoch
+            && snap.reset_epoch == self.epoch
+    }
+}
+
+/// A file menu belongs to the painted row and the source that owns it.
+/// Inlined tools share their body's allocation with the child's own feed.
+pub(crate) struct FileMenuFence {
+    parent: SessionKey,
+    shown: MenuOwner,
+    owner: MenuOwner,
+    index: usize,
+    row: ev_live::RowId,
+    rev: u32,
+    body: Arc<RowBody>,
+    /// The child's unmixed row location, when the parent spliced it in.
+    child_row: Option<(usize, ev_live::RowId, u32)>,
+}
+
+impl FileMenuFence {
+    fn capture(
+        hub: &Hub,
+        data: &FeedTab,
+        index: usize,
+        row: &ev_live::Row,
+        file: &ev_live::row::model::FileTarget,
+    ) -> Option<Self> {
+        let shown = MenuOwner::of(data.snapshot())?;
+        let parent = data.key().clone();
+        let owner = hub.observed_session(&file.session)?;
+        // Find the child's original row only when the reader opens a menu.
+        // The retained index allows cheap checks in subsequent frames.
+        let child_row = if file.session != parent {
+            let (index, original) = owner
+                .rows
+                .iter()
+                .enumerate()
+                .find(|(_, r)| Arc::ptr_eq(&r.body, &row.body))?;
+            Some((index, original.id, original.rev))
+        } else {
+            None
+        };
+        let fence = Self {
+            parent,
+            shown,
+            owner: MenuOwner::of(&owner)?,
+            index,
+            row: row.id,
+            rev: row.rev,
+            body: Arc::clone(&row.body),
+            child_row,
+        };
+        fence.current(hub, file).then_some(fence)
+    }
+
+    fn current(&self, hub: &Hub, file: &ev_live::row::model::FileTarget) -> bool {
+        let Some(parent) = hub.observed_session(&self.parent) else {
+            return false;
+        };
+        if !self.shown.matches(&parent)
+            || !parent.rows.get(self.index).is_some_and(|r| {
+                r.id == self.row && r.rev == self.rev && Arc::ptr_eq(&r.body, &self.body)
+            })
+        {
+            return false;
+        }
+        let owner = if self.parent == file.session {
+            parent
+        } else {
+            let Some(child) = hub.observed_session(&file.session) else {
+                return false;
+            };
+            child
+        };
+        self.owner.matches(&owner)
+            && owner.facts.cwd == file.cwd
+            && self.child_row.is_none_or(|(index, id, rev)| {
+                owner
+                    .rows
+                    .get(index)
+                    .is_some_and(|r| r.id == id && r.rev == rev && Arc::ptr_eq(&r.body, &self.body))
+            })
     }
 }
 
@@ -52,6 +162,7 @@ pub(crate) fn action_at_secondary(
     ui: &Ui,
     feed: Id,
     data: &mut FeedTab,
+    hub: &Hub,
 ) -> Option<(Point, FeedMenuAction)> {
     let mut pressed = None;
     let mut released = None;
@@ -108,7 +219,11 @@ pub(crate) fn action_at_secondary(
                     child: targets.entries.get(index)?.route.clone()?,
                 }
             } else if contains(FILE_MENU) {
-                FeedMenuAction::OpenFile(line.file_target.as_deref()?.clone())
+                let file = line.file_target.as_deref()?;
+                FeedMenuAction::OpenFile {
+                    file: file.clone(),
+                    fence: Box::new(FileMenuFence::capture(hub, data, hit.index, &row, file)?),
+                }
             } else {
                 return None;
             }
@@ -129,14 +244,17 @@ const LINK_MENU: Id = Id::new("feed-link-menu");
 
 impl Desk {
     pub(crate) fn feed_menu_available(&self, action: &FeedMenuAction) -> bool {
-        let FeedMenuAction::OpenSession { parent, child } = action else {
-            return true;
-        };
-        let directory = self.wiring.directory().load();
-        directory
-            .session(child)
-            .is_some_and(|row| row.parent.as_ref() == Some(parent))
-            || self.hub().observed_child(parent, child).is_some()
+        match action {
+            FeedMenuAction::CopyAddress(_) => true,
+            FeedMenuAction::OpenFile { file, fence } => fence.current(self.hub(), file),
+            FeedMenuAction::OpenSession { parent, child } => {
+                let directory = self.wiring.directory().load();
+                directory
+                    .session(child)
+                    .is_some_and(|row| row.parent.as_ref() == Some(parent))
+                    || self.hub().observed_child(parent, child).is_some()
+            }
+        }
     }
 
     pub(crate) fn dismiss_link_menu(&mut self, ui: &Ui) {
@@ -183,8 +301,10 @@ impl Desk {
                     }
                     None
                 }
-                FeedMenuAction::OpenFile(file) => {
-                    if let Some(origin) = self.resource_origin(Resource::Session(menu.serial)) {
+                FeedMenuAction::OpenFile { file, .. } => {
+                    if self.feed_menu_available(&menu.action)
+                        && let Some(origin) = self.resource_origin(Resource::Session(menu.serial))
+                    {
                         let path = workspace_relative(&file.path, &file.cwd);
                         let line = file
                             .line

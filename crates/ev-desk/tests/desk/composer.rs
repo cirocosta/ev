@@ -2779,3 +2779,80 @@ fn uncertain_input_mode_changes_never_create_a_new_request() {
         assert_eq!(bus.sent()[1], first);
     }
 }
+
+#[test]
+fn the_work_rail_ticks_at_a_deadline_without_advancing_input_time() {
+    use ev_desk::theme::{icon::DOT, slots};
+    use ev_draw::color::Paint;
+    use std::time::Duration;
+
+    let (mut rig, bus) = Rig::with_bus(&head("idle", 4));
+    rig.until_shown("Working");
+    let opacity = |rig: &Rig| {
+        let (x, y, _, h) = rig.rect_of("Working").expect("work label");
+        rig.script
+            .handler()
+            .presenter()
+            .0
+            .resolved()
+            .find_map(|(i, slot)| {
+                let r = i.rect();
+                let left = r.x + slot.offset[0];
+                let top = r.y + slot.offset[1];
+                if i.glyph_slot().is_some()
+                    || (r.w - DOT).abs() > 0.1
+                    || (r.h - DOT).abs() > 0.1
+                    || left + r.w > x
+                    || top + r.h * 0.5 < y
+                    || top + r.h * 0.5 > y + h
+                {
+                    return None;
+                }
+                match i.fill_paint() {
+                    Paint::Indexed { index, alpha } if index.0 == slots::RUNNING => Some(alpha),
+                    _ => None,
+                }
+            })
+            .expect("the painted work dot")
+    };
+    common::rest::assert_rests(&mut rig, "the decorative dot");
+    let before = opacity(&rig);
+    let frames = rig.frames();
+    assert_eq!(rig.pump(), 0, "state settling must not burn virtual time");
+    assert_eq!(rig.frames(), frames);
+
+    #[cfg(target_os = "macos")]
+    let reduced =
+        objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    #[cfg(not(target_os = "macos"))]
+    let reduced = false;
+
+    if !reduced {
+        rig.script.advance(Duration::from_millis(700));
+        assert!(rig.pump() > 0, "a future pulse deadline redraws");
+        let during = opacity(&rig);
+        rig.script.advance(Duration::from_millis(700));
+        assert!(rig.pump() > 0, "the pulse keeps its future deadline");
+        let after = opacity(&rig);
+        assert!(
+            before != during || during != after,
+            "opacity changes over time"
+        );
+    }
+    common::rest::assert_rests(&mut rig, "the decorative dot after a timer");
+
+    let finished = calm_session();
+    bus.append(&finished.lines().skip(4).collect::<Vec<_>>().join("\n"));
+    rig.settle("turn ended", |desk| {
+        desk.feed().is_some_and(|f| !f.facts().running)
+    });
+    rig.until_gone("Working");
+    // A frame already due may still arrive. It must not renew the pulse.
+    rig.script.advance(Duration::from_millis(40));
+    rig.pump();
+    common::rest::assert_rests(&mut rig, "the completed turn");
+    let frames = rig.frames();
+    rig.script.advance(Duration::from_millis(40));
+    assert_eq!(rig.pump(), 0, "ended turns do not schedule another pulse");
+    assert_eq!(rig.frames(), frames);
+}

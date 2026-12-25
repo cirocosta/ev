@@ -188,6 +188,7 @@ pub struct Desk {
     /// The notification inbox: the bell's count and its panel.
     pub(crate) notices: crate::inbox::Notices,
     pub(crate) tabs: Tabs<FeedTab>,
+    pub(crate) agent_authority: Option<Arc<crate::feed::view::AgentAuthority>>,
     pub(crate) panes: crate::panes::Arrangement,
     pub(crate) restoring: bool,
     pub(crate) native_browsers: crate::browser::native::NativeBrowsers,
@@ -749,6 +750,7 @@ impl Desk {
             transcript_reads: Vec::new(),
             notices,
             tabs: Tabs::default(),
+            agent_authority: None,
             panes: crate::panes::Arrangement::default(),
             restoring: true,
             native_browsers: crate::browser::native::NativeBrowsers::default(),
