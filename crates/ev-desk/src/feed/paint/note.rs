@@ -339,14 +339,11 @@ pub fn thinking(c: &mut Canvas, t: &ThinkingHead) -> f32 {
     let st = c.st;
     let (x, w) = (c.left, c.w);
     let foldable = c.row.foldable();
-    // the kind's icon in the gutter, as the calls around it have; the
-    // whole line still opens the thought
-    let (icon_ink, ink) = match t.state {
-        ThinkingState::Done => (slots::FAINT, slot::TEXT_DIM),
-        ThinkingState::Live => (slot::TEXT_DIM, slot::TEXT),
-        ThinkingState::Interrupted => (slots::WAITING, slot::TEXT_DIM),
+    let ink = if t.state == ThinkingState::Live {
+        slot::TEXT
+    } else {
+        slot::TEXT_DIM
     };
-    c.gutter_kind(crate::icons::Icon::Brain, icon_ink, x, (0.0, HEAD));
     let at = x + LEVEL;
     let style = super::activity_text(&st, ink);
     let label = c.fit(&t.label, style, c.right() - at);

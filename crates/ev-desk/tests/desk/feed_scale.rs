@@ -32,10 +32,14 @@ fn lists() -> Vec<(String, FeedList)> {
         })
         .collect();
     names.sort();
-    names
-        .into_iter()
-        .map(|name| {
-            let text = std::fs::read_to_string(format!("{dir}/{name}.jsonl")).expect("fixture");
+    let journals = names.into_iter().map(|name| {
+        let text = std::fs::read_to_string(format!("{dir}/{name}.jsonl")).expect("fixture");
+        (name, text)
+    });
+    let groups = ev_desk::staged_feed::journal(ev_desk::staged_feed::FeedWorld::Groups);
+    journals
+        .chain([("staged groups".to_owned(), groups.text())])
+        .map(|(name, text)| {
             let events: Vec<Event> = text
                 .lines()
                 .map(|line| serde_json::from_str(line).expect("an event"))
@@ -109,6 +113,9 @@ fn every_row_starts_on_the_bounded_activity_grid() {
                 let r = icon.rect();
                 let gutter = ((r.x + r.w / 2.0 - (COLUMN - 24.0)) / 24.0).floor() as i32;
                 *gutters.entry((gutter, (r.y / 8.0) as i32)).or_default() += 1;
+            }
+            if matches!(row.body(), ev_live::RowBody::Thinking(_)) && !gutters.is_empty() {
+                off.push(format!("{name} row {at}: thought drew a gutter icon"));
             }
             if gutters.values().any(|n| *n > 1) {
                 off.push(format!("{name} row {at}: two glyphs in one gutter"));
