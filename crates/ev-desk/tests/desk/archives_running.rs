@@ -166,7 +166,7 @@ fn a_report_of_an_earlier_deletion_is_not_taken_for_the_next_ones() {
     start_held_deletion(&mut rig, &world);
     rig.desk().close_archives();
     rig.desk().open_archives();
-    rig.settle("the records", |desk| desk.archive_records().is_some());
+    rig.settle("the records", |desk| desk.archive_records() == Some(2));
     rig.pump();
     // a new page asks for a deletion while the first still runs: the
     // window refuses a second one

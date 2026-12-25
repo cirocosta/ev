@@ -73,17 +73,18 @@ fn a_failed_poll_keeps_the_last_report_with_the_error() {
 #[test]
 fn the_poll_runs_only_while_the_page_shows() {
     let (mut rig, server) = machine_rig::rig();
-    let idle = rig.desk().hub().tasks();
     assert_eq!(server.polls(), 0, "no page, no poll");
     rig.desk().open_machine_page("alpha");
     rig.nudge();
     rig.settle("the first poll is in", |desk| {
         desk.machine_page_polls() >= 1
     });
-    assert!(rig.desk().hub().tasks() > idle, "the page's poll runs");
+    // a held request is the poller's alone: it ends unanswered only when
+    // its poller does. a count of the hub's tasks also falls when another ends
+    server.hold();
+    rig.desk().poll_machine_page();
+    rig.settle("a poll waits for its answer", |_| server.held() == 1);
     rig.click_label("Back to app");
     assert_eq!(rig.desk().machine_page(), None);
-    rig.settle("the poll ended with the page", |desk| {
-        desk.hub().tasks() <= idle
-    });
+    rig.settle("the poll ended with the page", |_| server.held() == 0);
 }

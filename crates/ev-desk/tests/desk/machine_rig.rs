@@ -1,5 +1,5 @@
 //! A window over a source that serves one session and the machine it is
-//! on, whose host answers each poll and can be made to fail.
+//! on, whose host answers each poll and can be made to fail or to hold.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -17,6 +17,8 @@ const SESSION: &str = "fixture";
 pub struct Server {
     polls: Arc<AtomicUsize>,
     down: Arc<AtomicBool>,
+    holding: Arc<AtomicBool>,
+    held: Arc<AtomicUsize>,
 }
 
 impl Server {
@@ -28,6 +30,32 @@ impl Server {
     /// The machine's polls fail from now on.
     pub fn go_down(&self) {
         self.down.store(true, Ordering::SeqCst);
+    }
+
+    /// The machine's polls wait for good from now on.
+    pub fn hold(&self) {
+        self.holding.store(true, Ordering::SeqCst);
+    }
+
+    /// How many held polls their asker still waits for.
+    pub fn held(&self) -> usize {
+        self.held.load(Ordering::SeqCst)
+    }
+}
+
+/// One held poll, counted until its asker drops it.
+struct Held(Arc<AtomicUsize>);
+
+impl Held {
+    fn new(held: &Arc<AtomicUsize>) -> Self {
+        held.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(held))
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -63,7 +91,12 @@ impl Source for Hosted {
     ) -> ev_live::BoxFuture<'static, Result<ev_client::Info, RequestError>> {
         let polls = self.server.polls.fetch_add(1, Ordering::SeqCst) + 1;
         let down = self.server.down.load(Ordering::SeqCst);
+        let holding = self.server.holding.load(Ordering::SeqCst);
+        let held = holding.then(|| Held::new(&self.server.held));
         Box::pin(async move {
+            if let Some(_held) = held {
+                std::future::pending::<()>().await;
+            }
             if down {
                 return Err(RequestError::new("connection refused"));
             }
