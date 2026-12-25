@@ -58,6 +58,33 @@ fn formats_empty_containers_and_scalars() {
 }
 
 #[test]
+fn a_byte_order_mark_is_not_part_of_the_json() {
+    let shown = |text: &str, format| lines(&prepare(text.to_owned(), format, false));
+    assert_eq!(
+        shown("\u{feff}{\"é\": [1]}", Format::Document),
+        ["{", "  \"é\": [", "    1", "  ]", "}"]
+    );
+    assert_eq!(
+        shown("\u{feff}true\n\"é\"", Format::Lines),
+        ["true", "\"é\""]
+    );
+    // the columns of an error do not count it
+    assert_eq!(
+        shown("\u{feff}[01]", Format::Document),
+        shown("[01]", Format::Document)
+    );
+    // only the first one is a mark
+    let twice = prepare("\u{feff}\u{feff}1".to_owned(), Format::Document, false);
+    assert!(matches!(
+        &twice.rows[..],
+        [Row {
+            body: Body::Error(_),
+            ..
+        }]
+    ));
+}
+
+#[test]
 fn invalid_document_has_one_diagnostic_and_no_partial_rows() {
     for source in [
         "[true,]",
