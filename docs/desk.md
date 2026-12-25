@@ -400,12 +400,12 @@ The microphone cannot be shared with a voice room.
 ## Organize the workbench
 
 The sidebar starts with **New session** and the [Assistants](#the-assistant) section. **Archive** and
-**Settings** are at the bottom. Under **Sessions**, **Filter sessions** narrows the
-list by machine or label, and the search icon finds old work by title or machine name. Each session is one line: its
-title, then its state (**Approval**, **Question**, **Working**, **Failed**, **New result**, **Offline**)
-or its age, with the machine's name for work on another machine when there is room. Sessions that
-another session started aren't listed: open them from that conversation. Their approvals and questions
-show on the listed session, and searching for one finds it. Open a session from the list or **Cmd-K**;
+**Settings** are at the bottom. Under **Sessions**, **Filter sessions** uses the top session's machine
+and labels. Each search word must match the title or machine name of the same session. A child match
+shows its top session. Use **Archive** to find archived work. Each row shows the title, then its state
+(**Approval**, **Question**, **Working**, **Failed**, **New result**, **Offline**) or age, and the
+machine name for remote work when there is room. Open child sessions from their parent conversation;
+their approvals and questions show on the listed session. Open a session from the list or **Cmd-K**;
 **Cmd-J** goes to a session needing you, even if the sidebar filters hide it. It clears only the filters that hide that session. **Cmd-B** toggles the sidebar. Click a tab to focus it, drag to
 a pane's center to move it, or to an edge to split that pane. Drag the divider to resize the neighbors.
 Esc cancels a drag. Cmd-W closes the focused surface first; closing a conversation tab does not archive
