@@ -90,7 +90,7 @@ pub fn parse(lines: &[Line]) -> Result<Graph, Error> {
         p.statement(s)?;
     }
     if let Some(&open) = p.stack.last() {
-        let line = lines.last().map_or(1, |l| l.num);
+        let line = lines.iter().rfind(|l| !l.is_blank()).map_or(1, |l| l.num);
         return Err(Error::syntax(
             line,
             &format!("subgraph {} has no end", p.groups[open].id),
@@ -117,12 +117,15 @@ fn header_dir(header: &Line) -> Result<Dir, Error> {
 }
 
 /// Splits lines at semicolons outside quotes, labels, and shapes, and
-/// drops trailing `%%` comments. A quoted label that a line leaves open
-/// goes on in the next one.
+/// drops blank lines and `%%` comments. A quoted label that a line leaves
+/// open goes on in the next one, whatever it holds.
 fn statements(lines: &[Line]) -> Result<Vec<Line>, Error> {
     let mut out = Vec::new();
     let mut lines = lines.iter();
     while let Some(line) = lines.next() {
+        if line.is_blank() {
+            continue;
+        }
         let mut text = Cow::Borrowed(line.text.as_str());
         let mut start = 0;
         let mut quoted = false;
@@ -791,6 +794,33 @@ mod tests {
         assert_eq!(
             graph("flowchart TD\nA --> B %% 5\"\nC --> D").edges.len(),
             2
+        );
+    }
+
+    #[test]
+    fn a_quoted_label_keeps_blank_and_percent_lines() {
+        let source = "TD\n  %% before\n\n  A[\"one\n\n  %% two\n  three\"] --> B[\"four\n  %% five\"] %% after\n\n  %% C --> D\n  B --> A\n";
+        for kind in ["flowchart", "graph", "swimlane-beta"] {
+            let lines = prepare(&format!("{kind} {source}")).expect("prepares");
+            let g = match kind {
+                "swimlane-beta" => crate::swimlane::parse(&lines),
+                _ => parse(&lines),
+            }
+            .expect("parses");
+            assert_eq!(g.nodes.len(), 2, "{kind}");
+            assert_eq!(g.nodes[0].label, "one\n\n%% two\nthree", "{kind}");
+            assert_eq!(g.nodes[1].label, "four\n%% five", "{kind}");
+            assert_eq!(g.edges.len(), 2, "{kind}");
+        }
+        // lines keep their numbers, and what follows the last statement
+        // moves no report.
+        assert_eq!(
+            error("flowchart TD\nA[\"one\n\n%% two\"]\n\nB[open\n%% end\n"),
+            "line 6: unterminated label or shape"
+        );
+        assert_eq!(
+            error("flowchart TD\nsubgraph s\nA --> B\n\n%% end\n"),
+            "line 3: subgraph s has no end"
         );
     }
 
