@@ -282,9 +282,13 @@ For issue-to-PR work:
    `get_discussion_page` can follow GitHub's upstream pages when the
    snapshot is incomplete, and `get_body` returns longer text by byte
    window; a next window needs the `body_version` of the one before, and
-   is refused if the body was edited. Use `get_checks` to identify Actions jobs, `get_job_log` to
-   read failure windows, and `list_pull_files` to inspect changed files
-   and a patch for a selected path.
+   is refused if the body was edited. Use `get_checks` to identify Actions jobs
+   and `list_pull_files` to inspect changed files and a selected patch.
+   `get_job_log` reads a window of at most 8 KiB in the original log. Only
+   `state: readable` includes a `segment`. For later text, pass `segment.end` as `offset` until it
+   reaches `segment.total`. For earlier text, pass `segment.offset` as `before`
+   until it reaches zero. `not_yet` means the job has not finished; `error`
+   is worth retrying. See the [log-window reference](http-api-routes.md#github).
 4. When a fix is needed, patch, test, and push as a separate action. Verify
    the new head before posting a `reply_to_review_thread`. A reply does not
    resolve a thread; `set_thread_resolution` is a separate write. Start
