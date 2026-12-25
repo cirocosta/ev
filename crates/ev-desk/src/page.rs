@@ -592,7 +592,7 @@ impl Desk {
                             self.review_page(ui, serial, width, clipboard);
                         }
                         Some(crate::views::Body::Recorded(_)) => {
-                            self.recorded_page(ui, serial, clipboard)
+                            self.recorded_page(ui, serial, clipboard);
                         }
                         Some(_) => self.view_page(ui, serial),
                         None => {}

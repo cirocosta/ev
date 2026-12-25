@@ -278,12 +278,11 @@ impl Desk {
         take: impl FnOnce() -> Option<String>,
     ) -> bool {
         let tab = self.tabs.find(key).and_then(|at| self.tabs.get_mut(at));
-        let ready = match &tab {
-            Some(tab) => tab.data.composer.takes_words(),
-            None => {
-                let kept = self.restored.session(key);
-                !kept.draft_unavailable && kept.draft.is_empty() && kept.attachments.is_empty()
-            }
+        let ready = if let Some(tab) = &tab {
+            tab.data.composer.takes_words()
+        } else {
+            let kept = self.restored.session(key);
+            !kept.draft_unavailable && kept.draft.is_empty() && kept.attachments.is_empty()
         };
         if !ready {
             return false;

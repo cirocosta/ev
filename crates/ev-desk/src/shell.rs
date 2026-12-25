@@ -123,7 +123,7 @@ impl Shell {
         Ok(())
     }
 
-    fn show_panel(&mut self, host: &mut dyn Host, request: PanelRequest) {
+    fn show_panel(&mut self, host: &mut dyn Host, request: &PanelRequest) {
         let (place, toggle) = match request {
             PanelRequest::Toggle(place) => (place, true),
             PanelRequest::Show(place) => (place, false),
@@ -160,7 +160,7 @@ impl Shell {
         }
         desk.panel_shown(true);
         pane.leaving = None;
-        pane.native.show(&place);
+        pane.native.show(place);
         ev_dictation::highlight(true);
         frame(host, pane.window);
     }
@@ -220,7 +220,7 @@ impl Shell {
             .as_mut()
             .and_then(|(_, main)| main.app_mut().take_panel_request());
         if let Some(request) = request {
-            self.show_panel(host, request);
+            self.show_panel(host, &request);
         }
         // only the main window saves what is not sent, and it looks for
         // changes again before it ends

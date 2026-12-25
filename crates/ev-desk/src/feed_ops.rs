@@ -302,10 +302,10 @@ impl Desk {
                 let Some(origin) = desk.panes.placement(Resource::Session(tab.serial)) else {
                     return;
                 };
-                desk.open_recorded_review(origin, &key, end, files, file);
+                desk.open_recorded_review(origin, &key, end, &files, file);
             });
         } else if let Some((origin, _)) = self.resource_origin(Resource::Session(tab.serial)) {
-            self.open_recorded_review(origin, &key, end, files, file);
+            self.open_recorded_review(origin, &key, end, &files, file);
         }
     }
 

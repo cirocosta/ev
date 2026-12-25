@@ -55,7 +55,7 @@ impl Desk {
         origin: PaneId,
         key: &SessionKey,
         end: RowId,
-        files: Vec<RecordedFile>,
+        files: &[RecordedFile],
         file: usize,
     ) {
         let existing = self
@@ -66,14 +66,14 @@ impl Desk {
                 Body::Recorded(review) if view.owner == *key && review.end == end => {
                     // A later replay may fill in details that were not available
                     // when the tab was first opened.
-                    review.diff.show_recorded(&files);
+                    review.diff.show_recorded(files);
                     review.select(file);
                     Some(view.serial)
                 }
                 _ => None,
             });
         let serial = existing.unwrap_or_else(|| {
-            let mut review = Recorded::new(&self.cx, end, &files);
+            let mut review = Recorded::new(&self.cx, end, files);
             review.select(file);
             self.push_view_in(origin, key, Body::Recorded(Box::new(review)))
         });
