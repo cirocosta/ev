@@ -1,5 +1,6 @@
 //! The named catalog belongs to the server account, not the project cwd.
 use std::{
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{Read as _, Write as _},
     os::unix::fs::MetadataExt as _,
@@ -122,14 +123,20 @@ impl Manager {
     }
 
     /// Read config and passive chapter rows; never load a session or create a directory.
+    /// An assistant that cannot be read is left out with a log line, so that
+    /// one damaged directory does not hide the others.
     pub fn assistant_catalog(&self) -> Result<Vec<CatalogEntry>> {
-        let _guard = lock(&self.assistant_catalog);
+        let mut unreadable = lock(&self.assistant_catalog);
         let root = match self.catalog_root(false) {
             Ok(root) => root,
-            Err(error) if error.code == ErrorCode::NotFound => return Ok(Vec::new()),
+            Err(error) if error.code == ErrorCode::NotFound => {
+                unreadable.clear();
+                return Ok(Vec::new());
+            }
             Err(error) => return Err(error),
         };
         let mut configs = Vec::new();
+        let mut failed = HashSet::new();
         for entry in Dir::read_from(&root).map_err(io)? {
             let entry = entry.map_err(io)?;
             let Ok(name) = entry.file_name().to_str() else {
@@ -138,12 +145,24 @@ impl Manager {
             let Ok(id) = NamedAssistantId::try_from(name.to_owned()) else {
                 continue;
             };
-            configs.push(read_stored(&private_dir(&root, name)?, &id)?.config);
+            match private_dir(&root, name).and_then(|dir| read_stored(&dir, &id)) {
+                Ok(stored) => configs.push(stored.config),
+                // clients poll the catalog: say each reason only once.
+                Err(error) => {
+                    if unreadable.get(&id) != Some(&error.message) {
+                        eprintln!("ev: could not read assistant {id}: {}", error.message);
+                        unreadable.insert(id.clone(), error.message);
+                    }
+                    failed.insert(id);
+                }
+            }
         }
+        // forget what was repaired or deleted, once the whole scan says so.
+        unreadable.retain(|id, _| failed.contains(id));
         if configs.is_empty() {
             return Ok(Vec::new());
         }
-        let mut latest = std::collections::HashMap::new();
+        let mut latest = HashMap::new();
         for row in self.list_shared()? {
             if let Some(AssistantId::Named(id)) = owner(&row) {
                 let chapter = row["assistant"]["chapter"].as_u64().unwrap_or_default();

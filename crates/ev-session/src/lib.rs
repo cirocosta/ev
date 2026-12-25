@@ -210,7 +210,10 @@ mod manager_state {
         pub(crate) sessions: Mutex<HashMap<String, Arc<Session>>>,
         pub(crate) operations: operations::Operations,
         pub(crate) fork_staging: Mutex<()>,
-        pub(crate) assistant_catalog: Mutex<()>,
+        /// Serializes catalog reads and writes. Holds why each unreadable
+        /// assistant could not be read, as last logged.
+        pub(crate) assistant_catalog:
+            Mutex<HashMap<ev_protocol::assistants::NamedAssistantId, String>>,
         pub(crate) assistant_open: Mutex<()>,
         pub(crate) blob_proofs: Mutex<crate::blobs::Proofs>,
         pub(crate) stopped: AtomicBool,
@@ -288,7 +291,7 @@ impl Manager {
             sessions: Mutex::default(),
             operations: operations::Operations::default(),
             fork_staging: Mutex::new(()),
-            assistant_catalog: Mutex::new(()),
+            assistant_catalog: Mutex::default(),
             assistant_open: Mutex::new(()),
             blob_proofs: Mutex::default(),
             stopped: AtomicBool::new(false),
