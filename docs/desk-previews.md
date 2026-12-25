@@ -17,10 +17,17 @@ to a different machine. Open the child in its own tab to view them.
 ## Markdown
 
 **Open Preview** opens a companion tab that renders the editor's draft,
-including unsaved edits. Use the same command to return to the editor.
-To see both at once, drag the companion tab to the edge of the editor's
-pane. A visible companion also checks saved versions on the server and
-keeps the last rendering if a read fails. Pod files appear after sync-back.
+including unsaved edits. To see both at once, drag the companion tab to
+the edge of the editor's pane.
+
+A visible companion checks the saved file on the server. If the saved
+contents change, the preview shows those contents even if the editor
+has unsaved edits. If a read fails, the preview keeps its last rendering.
+Pod files appear after sync-back.
+
+Closing the editor leaves the preview open on the saved file. From the
+preview, choose **Open Preview** to return to the editor. If the editor
+is closed, it reopens at the top visible line of the preview.
 
 Markdown supports Mermaid, document links and local images. Desk resolves
 images relative to the document on the server, within the workspace.
