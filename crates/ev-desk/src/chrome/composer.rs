@@ -934,12 +934,18 @@ impl Composer {
             .as_ref()
             .is_some_and(crate::draft_editor::Draft::blocks)
             || !self.field.text().trim().is_empty()
-            || self.form.has_local_work()
+            || self.has_answer()
             || (self.reply_drafts.values().flatten()).any(answer::Form::has_local_work)
             || !self.attach.is_empty()
             || !self.held.is_empty()
             || self.start_guard.is_some()
             || self.sending()
+    }
+
+    /// An answer waits to be sent, on screen or until its question is.
+    fn has_answer(&self) -> bool {
+        self.form.has_local_work()
+            || (self.kept_answer.as_ref()).is_some_and(answer::Form::has_local_work)
     }
 
     /// All there is here is words in the box, which any box can take.
@@ -949,7 +955,7 @@ impl Composer {
             // input again
             && !self.has_uncertain_input_retry()
             // a box with answers in it would not take the words back
-            && !self.form.has_local_work()
+            && !self.has_answer()
             && self.attach.is_empty()
             && self.draft.is_none()
             && self.sends_plainly()

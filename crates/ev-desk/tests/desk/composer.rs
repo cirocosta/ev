@@ -940,6 +940,36 @@ fn a_reopened_tab_keeps_an_unsent_answer() {
     assert_eq!(bus.sent(), [], "nothing was sent");
 }
 
+/// A tab that opens again behind others has its answer before a frame gives
+/// it back to the question, and is kept for it like any other.
+#[test]
+fn an_answer_that_waits_for_its_question_survives_the_tab_limit() {
+    use ev_desk::keys::Action;
+
+    let (mut rig, _bus) = Rig::with_bus(&head("question", 6));
+    let original = rig.desk().tabs().get(0).unwrap().key.clone();
+    type_answer(&mut rig, "keep this answer");
+    let desk = rig.desk();
+    desk.run(Action::CloseTab);
+    desk.run(Action::ReopenTab);
+    assert!(
+        desk.feed().unwrap().composer.form.text(0).is_empty(),
+        "no frame gave the answer back yet"
+    );
+    assert!(desk.feed().unwrap().composer.has_local_work());
+    for n in 0..12 {
+        desk.open_session(&SessionKey::new("alpha", &format!("other-{n}")));
+    }
+    assert!(desk.tabs().find(&original).is_some(), "the tab was evicted");
+    desk.open_session(&original);
+    rig.settle("the question is back", |desk| {
+        desk.feed().is_some_and(|f| f.snapshot().question.is_some())
+    });
+    rig.pump();
+    let form = &rig.desk().feed().unwrap().composer.form;
+    assert_eq!(form.field.text(), "keep this answer");
+}
+
 #[test]
 fn decline_uses_the_displayed_blocking_question_without_claiming() {
     let journal = common::with_incarnation(&head("question", 6));
