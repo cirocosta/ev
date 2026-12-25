@@ -135,7 +135,8 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
     // hint, one space after it: a path in monospace, the rest in sans
     let verb_style = super::activity_text(&st, if failed { slots::FAILED } else { slot::TEXT });
     let space = c.width(" ", verb_style);
-    let hint_style = if matches!(&*line.name, "read_file" | "write_file" | "edit_file") {
+    let file = matches!(&*line.name, "read_file" | "write_file" | "edit_file");
+    let hint_style = if file {
         super::activity_path(&st)
     } else {
         super::activity_text(&st, slot::TEXT_DIM)
@@ -224,6 +225,7 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
             }
         }
         _ if shell => bounded_fit(c, &named, hint_style, room),
+        _ if file => path_fit(c, &named, hint_style, room),
         _ => c.fit(&named, hint_style, room),
     };
     c.label(&hint, hint_style, hint_at, text);
@@ -314,6 +316,28 @@ pub(super) fn bounded_fit<'a>(
     } else {
         Cow::Borrowed("")
     }
+}
+
+/// `path` as it fits in `room`. The first directories give way, because the
+/// name and the line at its end are what tell one row from the next.
+fn path_fit<'a>(
+    c: &Canvas,
+    path: &'a str,
+    style: ev_draw::text::TextStyle,
+    room: f32,
+) -> Cow<'a, str> {
+    if c.width(path, style) <= room {
+        return Cow::Borrowed(path);
+    }
+    let mut name = path;
+    while let Some((_, rest)) = name.split_once('/').filter(|(_, rest)| !rest.is_empty()) {
+        name = rest;
+        let short = format!("{}/{name}", crate::text::ELLIPSIS);
+        if c.width(&short, style) <= room {
+            return Cow::Owned(short);
+        }
+    }
+    c.fit(name, style, room)
 }
 
 /// Where a hint's count of what it leaves out starts: the ` · +N more`

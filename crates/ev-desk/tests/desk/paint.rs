@@ -3042,6 +3042,98 @@ fn a_table_draws_no_rule_after_its_last_row() {
     assert_eq!(rules, [1, 1, 0], "the header's and the first row's");
 }
 
+/// A narrow row gives up a path's first directories, not the filename and
+/// the line that tell it from the row beside it (#2190).
+#[test]
+fn a_narrow_row_keeps_the_end_of_a_files_path() {
+    use serde_json::json;
+
+    const OUTSIDE: &str = "/home/me/checkouts/project";
+    let at = |file: &str| format!("{OUTSIDE}/{file}");
+    let calls = [
+        (
+            "read_file",
+            json!({"path": at("src/lib.rs"), "start_line": 42}),
+        ),
+        (
+            "read_file",
+            json!({"path": at("tests/lib.rs"), "start_line": 42}),
+        ),
+        (
+            "read_file",
+            json!({"path": "/state/ev/notes/today/plan.md", "start_line": 7}),
+        ),
+        // a number that is part of the name
+        ("read_file", json!({"path": at("odd:123")})),
+        (
+            "write_file",
+            json!({"path": at("src/new.rs"), "content": "one\ntwo\n"}),
+        ),
+    ];
+    let mut events = vec![
+        ("session", json!({"id": "s", "cwd": "/state/ev"})),
+        ("turn.start", json!({"id": "t"})),
+    ];
+    for (n, (name, arguments)) in calls.into_iter().enumerate() {
+        let call = json!([{"id": n.to_string(), "name": name, "arguments": arguments}]);
+        events.push(("message", json!({"role": "assistant", "tool_calls": call})));
+        let result = json!({"role": "tool", "tool_call_id": n.to_string(), "text": "ok"});
+        events.push(("message", result));
+    }
+    let journal: Vec<String> = (events.iter().zip(1..))
+        .map(|((kind, body), seq)| {
+            let mut line = json!({"seq": seq, "time": "2026-10-18T10:00:00Z", "type": kind});
+            line[kind.replace('.', "_")] = body.clone();
+            line.to_string()
+        })
+        .collect();
+    let bench = Bench::new();
+    let list = rows_of(&journal.join("\n"));
+    // the calls fold into one group: open it
+    let folds = Folds {
+        expanded: list.rows().iter().map(|row| row.id.0).collect(),
+        ..Folds::default()
+    };
+    let list = FeedList::new(list.rows().clone(), Arc::new(folds));
+    let rows: Vec<FeedRow> = (0..list.len())
+        .filter_map(|at| list.get(at))
+        .filter(|row| matches!(row.body(), RowBody::Tool(_)))
+        .collect();
+    let shown = |width: f32| -> Vec<String> {
+        let names = ["lib.rs", "plan.md", "odd", "new.rs"];
+        rows.iter()
+            .map(|row| {
+                let texts = bench.paint(row, width, 1.0).texts();
+                let path = texts.iter().find(|t| names.iter().any(|n| t.contains(n)));
+                path.unwrap_or_else(|| panic!("{texts:?}")).clone()
+            })
+            .collect()
+    };
+    // with room, the label is the whole path
+    let whole = shown(900.0);
+    assert_eq!(whole[0], at("src/lib.rs:42"));
+    assert_eq!(whole[2], "./notes/today/plan.md:7");
+    assert_eq!(whole[3], at("odd:123"));
+    let narrow = shown(340.0);
+    let ends = [
+        "src/lib.rs:42",
+        "tests/lib.rs:42",
+        "plan.md:7",
+        "odd:123",
+        "new.rs",
+    ];
+    for (label, end) in narrow.iter().zip(ends) {
+        assert!(label.ends_with(end), "{narrow:?}");
+    }
+    assert!(narrow[0].starts_with("\u{2026}/"), "{narrow:?}");
+    // the change counts stay beside a shortened path
+    let counts = bench.paint(&rows[4], 340.0, 1.0).texts();
+    assert!(counts.iter().any(|text| text == "+2"), "{counts:?}");
+    // room for no directory: the name keeps its line
+    let least = shown(300.0);
+    assert_eq!(least[0], "\u{2026}/lib.rs:42", "{least:?}");
+}
+
 /// The rows of a journal of `lines`, folded as the data plane folds them.
 fn rows_of(lines: &str) -> FeedList {
     let events: Vec<Event> = lines
