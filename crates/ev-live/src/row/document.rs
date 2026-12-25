@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHasher};
 
-use super::markdown::parse;
+use super::markdown::parse_document;
 use super::model::{BlockKind, Role, Span, SpanStyle, TextBlock};
 use super::{Fold, Row, RowBody, RowId};
 use crate::tree::Tree;
@@ -538,7 +538,7 @@ fn derive_body(src: &str, limits: Option<Limits>, bound_fields: bool) -> Documen
         }
     }
     let body = &src[body_at..];
-    let parsed = parse(body, Role::Answer);
+    let parsed = parse_document(body);
     let blocks = parsed.blocks;
     let tops = parsed.tops;
     let mut blocks = blocks.into_iter().enumerate().peekable();
@@ -681,6 +681,28 @@ mod tests {
                 Piece::Notice(n) => format!("notice:{n}"),
             })
             .collect()
+    }
+
+    #[test]
+    fn github_html_reads_as_github_shows_it() {
+        let shown = |src: &str| kinds(&derive_review_body(src).expect("a body"));
+        assert_eq!(
+            shown("<!-- note -->\n\nOne <!-- two --> three<br>\nfour\n"),
+            ["Paragraph:One  three\nfour"]
+        );
+        assert_eq!(
+            shown("- <!-- a -->\n- b\n\n<img alt=\"Shot\" src=\"a.png\">\n"),
+            ["ListItem:", "ListItem:b", "Image:Shot"]
+        );
+        assert_eq!(
+            shown("| a |\n| --- |\n| b<br>c |\n"),
+            ["TableRow:a", "TableRow:b c"]
+        );
+        // code keeps every character, and other tags stay as written
+        assert_eq!(
+            shown("`<br>` <kbd>x</kbd>\n\n```\n<!-- c -->\n```\n"),
+            ["Paragraph:<br> <kbd>x</kbd>", "Code:<!-- c -->"]
+        );
     }
 
     #[test]

@@ -23,6 +23,7 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Par
 
 use super::blocks::{MAX_LINES, Parsed, Top, block, split_into};
 use super::candidates::{Offer, Picker, candidate};
+use super::html;
 use super::model::{
     Align, BlockKind, Candidate, Role, Span, SpanStyle, TableColumn, TableShape, blank_cell,
     numeric_cell,
@@ -118,9 +119,25 @@ pub(crate) mod work {
 
 /// The rows of Markdown `src` by the parser alone.
 pub fn parse_with_parser(src: &str, role: Role) -> Parsed {
+    build(src, Builder::new(role))
+}
+
+/// The rows of a Markdown document, such as a README or the body of a pull
+/// request. Unlike an answer, where HTML is part of what was said, its
+/// comments are hidden and [`html`]'s tags are read.
+pub fn parse_document(src: &str) -> Parsed {
+    #[cfg(feature = "perf")]
+    work::add(src.len(), 0);
+    prose(src, Role::Answer).unwrap_or_else(|| {
+        let mut builder = Builder::new(Role::Answer);
+        builder.reads_html = true;
+        build(src, builder)
+    })
+}
+
+fn build(src: &str, mut builder: Builder) -> Parsed {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let mut builder = Builder::new(role);
     let mut nest = 0usize;
     for (event, range) in Parser::new_ext(src, options).into_offset_iter() {
         match &event {
@@ -176,7 +193,10 @@ struct Builder {
     cells: Vec<Range<u32>>,
     cell_start: usize,
     image: Option<(Arc<str>, String)>,
-    html: bool,
+    /// Whether HTML is read, not shown as text.
+    reads_html: bool,
+    /// The HTML block being read.
+    html: Option<String>,
 }
 
 impl Builder {
@@ -197,7 +217,8 @@ impl Builder {
             cells: Vec::new(),
             cell_start: 0,
             image: None,
-            html: false,
+            reads_html: false,
+            html: None,
         }
     }
 
@@ -320,12 +341,18 @@ impl Builder {
                     code.text.push_str(&text);
                 } else if self.image.is_some() {
                     self.image_text(&text);
+                } else if let Some(html) = &mut self.html {
+                    html.push_str(&text);
+                } else if self.reads_html {
+                    self.html(&text, false);
                 } else {
                     self.inline(&text, 0);
                 }
             }
             Event::FootnoteReference(name) => self.inline(&format!("[^{name}]"), 0),
             Event::SoftBreak | Event::HardBreak if self.image.is_some() => self.image_text(" "),
+            // a `<br>` before it already broke the line.
+            Event::SoftBreak if self.reads_html && self.text.ends_with('\n') => {}
             Event::SoftBreak => self.inline(" ", 0),
             Event::HardBreak => self.inline("\n", 0),
             Event::Rule => {
@@ -381,7 +408,7 @@ impl Builder {
             }
             Tag::HtmlBlock => {
                 self.flush();
-                self.html = true;
+                self.html = self.reads_html.then(String::new);
             }
             Tag::List(first) => {
                 self.flush();
@@ -454,7 +481,9 @@ impl Builder {
                 }
             }
             TagEnd::HtmlBlock => {
-                self.html = false;
+                if let Some(html) = self.html.take() {
+                    self.html(&html, true);
+                }
                 while self.text.ends_with('\n') {
                     self.text.pop();
                 }
@@ -512,6 +541,36 @@ impl Builder {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Shows HTML, a block of its own or a tag inside a line.
+    fn html(&mut self, html: &str, block: bool) {
+        for piece in html::pieces(html) {
+            match piece {
+                html::Piece::Text(text) if block => {
+                    let text = text.trim_matches('\n').trim_end();
+                    if !text.trim().is_empty() {
+                        self.inline(text, 0);
+                        self.flush();
+                    }
+                }
+                // a table's row is one line.
+                html::Piece::Text(text) if self.table.is_some() => {
+                    self.inline(&text.replace('\n', " "), 0);
+                }
+                html::Piece::Text(text) => self.inline(&text, 0),
+                html::Piece::Summary(title) => {
+                    self.inline(&title, SpanStyle::BOLD);
+                    if block {
+                        self.flush();
+                    }
+                }
+                html::Piece::Image { url, alt } => {
+                    self.image = Some((url.as_str().into(), alt));
+                    self.end(TagEnd::Image);
+                }
+            }
         }
     }
 

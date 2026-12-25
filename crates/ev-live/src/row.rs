@@ -30,6 +30,7 @@ mod edited;
 mod entries;
 mod groups;
 pub(crate) mod hints;
+mod html;
 mod items;
 mod layout;
 mod links;

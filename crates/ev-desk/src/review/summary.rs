@@ -201,15 +201,15 @@ impl Words {
     }
 }
 
-/// The blocks of one body; the raw words when nothing could be derived.
+/// The blocks of one body; the raw words when it could not be derived. One
+/// that shows nothing, as a template's comment alone, has none.
 fn blocks(body: &str, budget: &mut usize, kind: Type) -> Vec<Block> {
     let doc = (!body.is_empty() && body.len() <= *budget)
         .then(|| {
             *budget -= body.len();
             document::derive_review_body(body).ok()
         })
-        .flatten()
-        .filter(|doc| !doc.pieces.is_empty());
+        .flatten();
     let Some(doc) = doc else {
         if body.trim().is_empty() {
             return Vec::new();
@@ -514,15 +514,14 @@ impl Overview {
             .as_ref()
             .and_then(|viewer| viewer.login.as_deref());
         let mut budget = PROSE_BUDGET;
-        let description = if item.body.trim().is_empty() {
-            vec![Block::Words(Words::plain(
+        let mut description = blocks(&item.body, &mut budget, Type::PROSE);
+        if description.is_empty() {
+            description.push(Block::Words(Words::plain(
                 "No description.",
                 Type::PROSE,
                 role::TEXT_2,
-            ))]
-        } else {
-            blocks(&item.body, &mut budget, Type::PROSE)
-        };
+            )));
+        }
         let name = detail
             .repository
             .split_once('/')
@@ -1855,6 +1854,28 @@ mod tests {
         assert_eq!(stamp.short, "12m");
         assert!(stamp.full.starts_with("Oct 18, 2026 at "), "{}", stamp.full);
         assert_eq!(Stamp::new(Some("yesterday"), now).short, "");
+    }
+
+    #[test]
+    fn a_template_comment_is_not_part_of_the_words() {
+        let words = |body: &str| -> Vec<String> {
+            blocks(body, &mut PROSE_BUDGET.clone(), Type::UI)
+                .iter()
+                .filter_map(|block| match block {
+                    Block::Words(words) => Some(words.text.to_string()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            words("<!-- Say why.\n\nThen how. -->\n\nIt was slow.\n"),
+            ["It was slow."]
+        );
+        assert_eq!(words("<!-- Say why. -->\n"), [] as [&str; 0]);
+        assert_eq!(
+            words("<details>\n<summary>Full log</summary>\n\nline\n\n</details>"),
+            ["Full log", "line"]
+        );
     }
 
     #[test]
