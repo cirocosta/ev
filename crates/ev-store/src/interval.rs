@@ -1860,6 +1860,17 @@ mod tests {
     }
 
     #[test]
+    fn next_run_projects_elapsed_ticks_without_advancing_the_stored_cursor() {
+        let (_root, store) = granted();
+        let record = store.read().unwrap().unwrap();
+        assert_eq!(record.interval.next_due(), Some(0));
+        assert_eq!(record.interval.pending(), None);
+
+        assert_eq!(record.next_run(22), Some(20));
+        assert_eq!(store.read().unwrap().unwrap().interval, record.interval);
+    }
+
+    #[test]
     fn pause_is_revision_aware_and_skips_ticks() {
         let mut state = Interval::new(0, 10, 1).unwrap();
         assert!(!state.set_paused(0, true, 0));
