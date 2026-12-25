@@ -38,14 +38,7 @@ pub(super) fn pieces(html: &str) -> Vec<Piece> {
                 rest = after.strip_prefix('\n').unwrap_or(after);
             }
             "summary" => {
-                let end = after
-                    .match_indices("</")
-                    .map(|(at, _)| at)
-                    .find(|at| {
-                        let name = after.as_bytes().get(at + 2..at + 9);
-                        name.is_some_and(|name| name.eq_ignore_ascii_case(b"summary"))
-                    })
-                    .unwrap_or(after.len());
+                let end = title_end(after);
                 push_text(&mut out, &mut text);
                 let title = words(&after[..end]);
                 if !title.is_empty() {
@@ -74,6 +67,15 @@ fn push_text(out: &mut Vec<Piece>, text: &mut String) {
     if !text.is_empty() {
         out.push(Piece::Text(std::mem::take(text)));
     }
+}
+
+/// Where the title `html` starts with ends: at its `</summary>`, or with
+/// `html` if it has none.
+fn title_end(html: &str) -> usize {
+    html.match_indices("</")
+        .map(|(at, _)| at)
+        .find(|&at| tag(&html[at..]).is_some_and(|tag| name(tag) == "/summary"))
+        .unwrap_or(html.len())
 }
 
 /// What follows the comment `html` starts with; nothing if it never ends.
@@ -187,6 +189,11 @@ mod tests {
                 "<DETAILS><Summary>The <b>full</b>\nlog</SUMMARY>x</details>",
                 vec![summary("The full log"), text("x")],
             ),
+            // only `</summary>` itself ends the title, in any case.
+            (
+                "<summary>a</summary-x> b</summarys> c</SUMMARY\n>d",
+                vec![summary("a b c"), text("d")],
+            ),
             ("a<br/>\nb<br>c", vec![text("a\nb\nc")]),
             (
                 r#"<img width=9 alt="a > b" src='x.png?a=1&amp;b' />"#,
@@ -202,11 +209,22 @@ mod tests {
     #[test]
     fn hostile_tags_read_in_linear_time() {
         let size = 256 << 10;
-        for part in ["<", "<a ", "<a \"", "<summary>", "<!--", "</", "<a '\">"] {
+        for part in [
+            "<",
+            "<a ",
+            "<a \"",
+            "<summary>",
+            "<!--",
+            "</",
+            "<a '\">",
+            "</a \"",
+        ] {
             let html = part.repeat(size / part.len());
-            let start = std::time::Instant::now();
-            pieces(&html);
-            assert!(start.elapsed().as_secs() < 5, "{part}");
+            for html in [format!("<summary>{html}"), html] {
+                let start = std::time::Instant::now();
+                pieces(&html);
+                assert!(start.elapsed().as_secs() < 5, "{part}");
+            }
         }
     }
 }
