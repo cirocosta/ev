@@ -664,7 +664,7 @@ fn journal_lines(id: &str, title: &str, turns: &[(String, String)]) -> Vec<serde
     lines
 }
 
-fn summary(
+pub(crate) fn summary(
     machine: &str,
     id: &str,
     title: &str,

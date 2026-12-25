@@ -127,6 +127,8 @@ pub mod archives_words {
 pub mod archives_rows {
     pub use crate::archives::{ArchivePrepare, ArchiveRow, CHECK};
 }
+#[cfg(target_os = "macos")]
+mod feed_gallery;
 pub mod staged;
 pub mod staged_feed;
 mod table_preview;

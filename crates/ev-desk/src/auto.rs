@@ -41,6 +41,8 @@ mod composer_anchor;
 mod expanded_preview;
 mod explorer_find;
 #[cfg(all(test, target_os = "macos"))]
+mod feed_gallery_capture;
+#[cfg(all(test, target_os = "macos"))]
 mod home_directory_capture;
 #[cfg(all(test, target_os = "macos"))]
 mod inline_mermaid_capture;

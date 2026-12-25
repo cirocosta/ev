@@ -369,6 +369,9 @@ fn showcase_command(args: &cli::Showcase) -> u8 {
     if args.auto {
         return crate::auto::run(args);
     }
+    if args.feed {
+        crate::window::run(crate::feed_gallery::setup(), None, None);
+    }
     let mut params = crate::showcase::params(args);
     if args.gallery.is_some() {
         params.sessions = 0;

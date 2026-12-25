@@ -7,7 +7,7 @@
 use std::fmt;
 
 /// The one-line usage text printed for an unknown command.
-pub const USAGE: &str = "usage: ev-view [--isolated-workbench [open [--local] SESSION | review [DIRECTORY] | settings]]\n       ev-view [open [--local] SESSION | review [DIRECTORY] | settings | monitor --root DIR --repo OWNER/NAME --number N [--machine NAME] | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|changes | --browser] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
+pub const USAGE: &str = "usage: ev-view [--isolated-workbench [open [--local] SESSION | review [DIRECTORY] | settings]]\n       ev-view [open [--local] SESSION | review [DIRECTORY] | settings | monitor --root DIR --repo OWNER/NAME --number N [--machine NAME] | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|changes | --feed | --browser] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
 
 /// The usage of `dump`, printed by `dump --help` and after a bad `dump`.
 pub const DUMP_USAGE: &str = "usage: ev-view dump [--full] FILE\n       ev-view dump [--full] --live SESSION\n\n--full  Preserve visible multiline text (not private replay or reasoning).\n        Attachments are counted, not exported. Visible text is not redacted.\n--      End options before a literal filename or session.";
@@ -44,6 +44,8 @@ pub enum Source {
 pub struct Showcase {
     /// A component page instead of the streaming feed.
     pub gallery: Option<crate::chrome::gallery::Section>,
+    /// Open the staged feed specimens in real conversation tabs.
+    pub feed: bool,
     /// Show the Browser next to the synthetic feed.
     pub browser: bool,
     /// Sessions in the directory.
@@ -66,6 +68,7 @@ impl Default for Showcase {
     fn default() -> Self {
         Self {
             gallery: None,
+            feed: false,
             browser: false,
             sessions: 5_000,
             summary_changes: 2_000.0,
@@ -245,6 +248,10 @@ fn showcase(args: &[&str]) -> Result<Command, Error> {
             out.auto = true;
             continue;
         }
+        if flag == "--feed" && inline.is_none() {
+            out.feed = true;
+            continue;
+        }
         let value = inline.or_else(|| words.next()).ok_or(Error::Usage)?;
         match flag {
             "--gallery" => {
@@ -266,6 +273,7 @@ fn showcase(args: &[&str]) -> Result<Command, Error> {
     }
     if (out.screenshot.is_some() && !out.auto)
         || (out.gallery.is_some() && out.auto)
+        || (out.feed && (out.gallery.is_some() || out.auto || out.browser))
         || (out.browser
             && (out.gallery.is_some() || out.auto || out.sessions == 0 || out.follows == 0))
     {
@@ -545,6 +553,23 @@ mod tests {
         }
         assert!(parse(&["showcase", "--gallery", "unknown"]).is_err());
         assert!(parse(&["showcase", "--gallery"]).is_err());
+    }
+
+    #[test]
+    fn the_feed_showcase_is_a_dedicated_interactive_world() {
+        let Command::Showcase(show) = ok(&["showcase", "--feed"]) else {
+            panic!("showcase");
+        };
+        assert!(show.feed);
+        for flags in [
+            &["--auto"][..],
+            &["--browser"][..],
+            &["--gallery", "changes"][..],
+        ] {
+            let mut args = vec!["showcase", "--feed"];
+            args.extend_from_slice(flags);
+            assert!(parse(&args).is_err(), "accepted {args:?}");
+        }
     }
 
     #[test]
