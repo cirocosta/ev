@@ -161,7 +161,16 @@ fn a_child_opens_under_its_row_updates_and_closes() {
     for (shown, own) in inside.iter().zip(&first.rows) {
         assert_eq!(shown.depth, own.depth + depth + 1);
         assert_eq!(shown.rev, own.rev, "revisions are the child's");
-        assert!(Arc::ptr_eq(&shown.body, &own.body), "bodies are shared");
+        if let RowBody::Text(own) = &*own.body
+            && own.answer_seq.is_some()
+        {
+            // a place in the child's journal means nothing in the parent's.
+            let mut expected = own.clone();
+            expected.answer_seq = None;
+            assert_eq!(*shown.body, RowBody::Text(expected));
+        } else {
+            assert!(Arc::ptr_eq(&shown.body, &own.body), "bodies are shared");
+        }
         assert_ne!(shown.id, own.id);
     }
     assert_eq!(ev_live::row::duplicate_id(&open.rows), None);

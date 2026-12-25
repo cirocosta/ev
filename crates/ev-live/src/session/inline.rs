@@ -9,7 +9,9 @@
 //! sessions with equal ids, two children, or one child shown under two
 //! calls never collide: an id is a mix of the child's session, the id of
 //! the call's `Child` row, and the child's own id. Bodies are shared unless
-//! they need a source, a remapped delegation target, or an image fallback.
+//! they need a source, a remapped delegation target, or an image fallback,
+//! or are the first row of an answer, whose place in the child's journal
+//! must not be looked up in the parent's.
 //! A link to a shell run still holds the child's own row id.
 //!
 //! The published tree is kept, not built again: a change to the parent's
