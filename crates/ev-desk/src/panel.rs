@@ -155,15 +155,12 @@ fn page_scope(serial: u64) -> Id {
 /// the conversation's, and the main window keeps them through a quit. It can
 /// have gone on in `key` since they were left in the session before.
 pub(crate) fn move_words(from: &mut Desk, to: &mut Desk, key: &SessionKey) {
-    for left in [Some(key.clone()), from.earlier_chapter(key)] {
-        let Some(left) = left else { return };
-        if let Some(text) = from.take_words(&left) {
-            if let Some(text) = to.give_words(key, text) {
-                from.give_words(&left, text);
-            }
-            return;
-        }
-    }
+    to.give_words(key, || {
+        from.take_words(key).or_else(|| {
+            let left = from.earlier_chapter(key)?;
+            from.take_words(&left)
+        })
+    });
 }
 
 /// Writes what is not sent in the panel after the main window's own draft,
@@ -251,7 +248,7 @@ impl Desk {
     /// Takes the unsent words of `key`, which the reader goes on with in the
     /// other window. Images, a mode and a picked model stay, and the words
     /// with them.
-    pub(crate) fn take_words(&mut self, key: &SessionKey) -> Option<String> {
+    fn take_words(&mut self, key: &SessionKey) -> Option<String> {
         let tab = self.tabs.find(key).and_then(|at| self.tabs.get_mut(at));
         let text = if let Some(tab) = tab {
             let composer = &mut tab.data.composer;
@@ -274,24 +271,32 @@ impl Desk {
         Some(text)
     }
 
-    /// Puts the unsent words of `key` in its box, or where a closed tab
-    /// keeps them. A box that holds something else gives them back.
-    pub(crate) fn give_words(&mut self, key: &SessionKey, text: String) -> Option<String> {
-        match self.tabs.find(key).and_then(|at| self.tabs.get_mut(at)) {
-            Some(tab) if !tab.data.composer.takes_words() => return Some(text),
-            Some(tab) => tab.data.composer.field.set_text(&text),
+    /// Takes the words only after checking that the destination can hold them.
+    pub(crate) fn give_words(
+        &mut self,
+        key: &SessionKey,
+        take: impl FnOnce() -> Option<String>,
+    ) -> bool {
+        let tab = self.tabs.find(key).and_then(|at| self.tabs.get_mut(at));
+        let ready = match &tab {
+            Some(tab) => tab.data.composer.takes_words(),
             None => {
                 let kept = self.restored.session(key);
-                if kept.draft_unavailable || !kept.draft.is_empty() || !kept.attachments.is_empty()
-                {
-                    return Some(text);
-                }
-                self.keep_words(key, &text);
+                !kept.draft_unavailable && kept.draft.is_empty() && kept.attachments.is_empty()
             }
+        };
+        if !ready {
+            return false;
+        }
+        let Some(text) = take() else { return false };
+        if let Some(tab) = tab {
+            tab.data.composer.field.set_text(&text);
+        } else {
+            self.keep_words(key, &text);
         }
         self.remember_draft();
         self.again = true;
-        None
+        true
     }
 
     fn keep_words(&mut self, key: &SessionKey, text: &str) {

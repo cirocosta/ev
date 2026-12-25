@@ -344,6 +344,30 @@ fn unsent_words_are_in_one_window_at_a_time() {
     );
 }
 
+#[test]
+fn a_refused_handoff_keeps_words_with_an_unsent_card_reply() {
+    let own = SessionKey::new("local", "assistant");
+    let mut panel = open(Talk::Short, false);
+    let mut main = main_with("a draft of its own");
+    let here = composer(&mut panel);
+    here.form.field.set_text("an unfinished answer");
+    let answer = std::mem::take(&mut here.form);
+    here.reply_drafts.insert("card".into(), Some(answer));
+    here.field.set_text("from the panel");
+
+    crate::panel::move_words(panel.desk(), main.desk(), &own);
+    assert_eq!(composer(&mut panel).field.text(), "from the panel");
+    assert_eq!(composer(&mut main).field.text(), "a draft of its own");
+
+    composer(&mut main).field.set_text("");
+    crate::panel::move_words(panel.desk(), main.desk(), &own);
+    assert_eq!(composer(&mut main).field.text(), "from the panel");
+    let here = composer(&mut panel);
+    assert_eq!(here.field.text(), "");
+    let answer = here.reply_drafts["card"].as_ref().unwrap();
+    assert_eq!(answer.field.text(), "an unfinished answer");
+}
+
 /// The main window, with `text` in the box of the panel's session.
 fn main_with(text: &str) -> Window {
     let setup = Setup::new(Arc::new(Fixture(Talk::Short)));
@@ -492,8 +516,10 @@ fn words_do_not_replace_a_draft_that_is_still_read() {
     let own = SessionKey::new("local", "assistant");
     let mut main = main_with("");
     composer(&mut main).draft_unavailable = true;
-    let back = main.desk().give_words(&own, "from the panel".into());
-    assert_eq!(back.as_deref(), Some("from the panel"));
+    let accepted = main
+        .desk()
+        .give_words(&own, || panic!("draft not read yet"));
+    assert!(!accepted);
     assert_eq!(composer(&mut main).field.text(), "");
 }
 
@@ -522,7 +548,7 @@ fn unsent_words_follow_the_conversation_to_its_next_session() {
     let mut main = Window::new(setup, 900, 700, false);
     settle(&mut main);
     assert_eq!(main.desk().own_assistant().as_ref(), Some(&new));
-    assert!(main.desk().give_words(&old, "look at".into()).is_none());
+    assert!(main.desk().give_words(&old, || Some("look at".into())));
     // the panel opens for the first time: it knows no sessions yet
     let mut setup = Setup::new(Arc::new(Fixture(Talk::Later)));
     setup.panel = true;

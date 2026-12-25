@@ -965,7 +965,7 @@ impl Composer {
             // it may be sent already: only this box can ask for the same
             // input again
             && !self.has_uncertain_input_retry()
-            // a box with answers in it would not take the words back
+            // keep the draft in the box while it holds a blocking answer
             && !self.has_answer()
             && self.attach.is_empty()
             && self.draft.is_none()
