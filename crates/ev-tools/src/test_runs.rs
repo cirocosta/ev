@@ -10,6 +10,15 @@ use std::sync::LazyLock;
 fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("static test-output expression")
 }
+
+// Shell summaries reuse fixed patterns; compiling them per completed command
+// costs more than reading most reports. Each literal owns its lazy cache.
+macro_rules! cached_re {
+    ($pattern:literal) => {{
+        static RE: LazyLock<Regex> = LazyLock::new(|| re($pattern));
+        &*RE
+    }};
+}
 static RUNNERS: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
     [
     ("go",r"go\s+test"),("cargo",r"cargo\s+(\+\S+\s+)?test"),
@@ -137,13 +146,15 @@ fn status(text: &str) -> String {
 }
 
 fn parse_cargo(output: &str) -> Option<TestFacts> {
-    let binary = re(r"^\s+Running (?:unittests )?(\S+)");
-    let doc = re(r"^\s+Doc-tests (\S+)");
-    let running = re(r"^running \d+ tests?$");
-    let case = re(r"^test (.+) \.\.\. (ok|FAILED|ignored)");
-    let stdout = re(r"^---- (.+) stdout ----$");
-    let result = re(r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;");
-    let panic = re(r"(?:panicked|did not panic as expected) at (?:'.*', )?([^\s:']+:\d+:\d+)");
+    let binary = cached_re!(r"^\s+Running (?:unittests )?(\S+)");
+    let doc = cached_re!(r"^\s+Doc-tests (\S+)");
+    let running = cached_re!(r"^running \d+ tests?$");
+    let case = cached_re!(r"^test (.+) \.\.\. (ok|FAILED|ignored)");
+    let stdout = cached_re!(r"^---- (.+) stdout ----$");
+    let result =
+        cached_re!(r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;");
+    let panic =
+        cached_re!(r"(?:panicked|did not panic as expected) at (?:'.*', )?([^\s:']+:\d+:\d+)");
     let (mut files, mut name, mut current, mut failed) =
         (Vec::<TestFile>::new(), String::new(), None, String::new());
     let mut blocks = BTreeMap::<String, Vec<String>>::new();
@@ -262,7 +273,7 @@ fn go_case(name: &str, state: &str, seconds: f64, lines: &[String]) -> TestCase 
         ..TestCase::default()
     };
     if case.status != "pass" {
-        let location = re(r"([\w.\-/]+_test\.go:\d+)");
+        let location = cached_re!(r"([\w.\-/]+_test\.go:\d+)");
         if let Some(start) = lines.iter().position(|line| line.starts_with("panic: ")) {
             let body = &lines[start..];
             let end = body
@@ -305,9 +316,9 @@ struct GoEvent {
     output: String,
 }
 fn parse_go(output: &str) -> Option<TestFacts> {
-    let frame = re(r"^=== (RUN|CONT|NAME|PAUSE)\s+(\S+)");
-    let result = re(r"^\s*--- (PASS|FAIL|SKIP): (\S+) \((\d+(?:\.\d+)?)s\)");
-    let package = re(r"^(ok|FAIL)\s+(\S+)\s");
+    let frame = cached_re!(r"^=== (RUN|CONT|NAME|PAUSE)\s+(\S+)");
+    let result = cached_re!(r"^\s*--- (PASS|FAIL|SKIP): (\S+) \((\d+(?:\.\d+)?)s\)");
+    let package = cached_re!(r"^(ok|FAIL)\s+(\S+)\s");
     let mut files = Vec::<TestFile>::new();
     let mut logs = BTreeMap::<String, Vec<String>>::new();
     if output.trim_start().starts_with('{') {
@@ -398,13 +409,13 @@ fn parse_go(output: &str) -> Option<TestFacts> {
 }
 
 fn parse_pytest(output: &str) -> Option<TestFacts> {
-    let case = re(r"^(\S+?\.py)::(\S.*?) (PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS)\b");
-    let progress = re(r"^(\S+\.py) ([.FEsxX]+)\s*(\[\s*\d+%\])?$");
-    let section = re(r"^=+ (.+?) =+$");
-    let block = re(r"^_+ (.+?) _+$");
-    let summary = re(r"^(FAILED|ERROR) (\S+?\.py)::(.+)$");
-    let count = re(r"(\d+) (passed|failed|skipped|errors?|xfailed|xpassed)");
-    let location = re(r"^(\S+\.py:\d+): ");
+    let case = cached_re!(r"^(\S+?\.py)::(\S.*?) (PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS)\b");
+    let progress = cached_re!(r"^(\S+\.py) ([.FEsxX]+)\s*(\[\s*\d+%\])?$");
+    let section = cached_re!(r"^=+ (.+?) =+$");
+    let block = cached_re!(r"^_+ (.+?) _+$");
+    let summary = cached_re!(r"^(FAILED|ERROR) (\S+?\.py)::(.+)$");
+    let count = cached_re!(r"(\d+) (passed|failed|skipped|errors?|xfailed|xpassed)");
+    let location = cached_re!(r"^(\S+\.py:\d+): ");
     let (mut files, mut active, mut heading, mut blocks, mut totals, mut confirmed) = (
         Vec::new(),
         false,
@@ -479,7 +490,7 @@ fn parse_pytest(output: &str) -> Option<TestFacts> {
     if !confirmed {
         return None;
     }
-    explain_pytest(&mut files, blocks, &location);
+    explain_pytest(&mut files, blocks, location);
     facts("pytest", files, Some(totals))
 }
 
@@ -530,15 +541,15 @@ fn pytest_summary<'a>(text: &'a str, blocks: &[Block]) -> (&'a str, &'a str) {
 }
 
 fn parse_js(output: &str, vitest: bool) -> Option<TestFacts> {
-    let jest_file = re(r"^\s*(PASS|FAIL)\s+(\S+)");
-    let jest_case = re(r"^(\s+)([✓✕○✎√×])\s+(.+?)(?: \((\d+) ms\))?$");
-    let jest_block = re(r"^\s+● (.+)$");
-    let jest_summary = re(r"^Tests:\s+(.*\d+ total)");
-    let jest_location = re(r"at (?:.* \()?([^()\s]+:\d+:\d+)\)?$");
-    let vi_file = re(r"^\s*([✓❯×↓])\s+(\S+)\s+\((\d+) tests?(?:\s*\|[^)]*)?\)");
-    let vi_block = re(r"^\s*FAIL\s+(\S+) > (.+)$");
-    let vi_location = re(r"^\s*❯ (\S+:\d+:\d+)$");
-    let vi_summary = re(r"^\s+Tests\s+(.*)\((\d+)\)\s*$");
+    let jest_file = cached_re!(r"^\s*(PASS|FAIL)\s+(\S+)");
+    let jest_case = cached_re!(r"^(\s+)([✓✕○✎√×])\s+(.+?)(?: \((\d+) ms\))?$");
+    let jest_block = cached_re!(r"^\s+● (.+)$");
+    let jest_summary = cached_re!(r"^Tests:\s+(.*\d+ total)");
+    let jest_location = cached_re!(r"at (?:.* \()?([^()\s]+:\d+:\d+)\)?$");
+    let vi_file = cached_re!(r"^\s*([✓❯×↓])\s+(\S+)\s+\((\d+) tests?(?:\s*\|[^)]*)?\)");
+    let vi_block = cached_re!(r"^\s*FAIL\s+(\S+) > (.+)$");
+    let vi_location = cached_re!(r"^\s*❯ (\S+:\d+:\d+)$");
+    let vi_summary = cached_re!(r"^\s+Tests\s+(.*)\((\d+)\)\s*$");
     let (mut files, mut current, mut file, mut active, mut blocks, mut totals, mut confirmed) = (
         Vec::new(),
         None,
@@ -618,7 +629,7 @@ fn parse_js(output: &str, vitest: bool) -> Option<TestFacts> {
         if vitest {
             tree.line(line, &mut files[index]);
         } else {
-            jest_line(line, &jest_case, &mut describes, &mut files[index]);
+            jest_line(line, jest_case, &mut describes, &mut files[index]);
         }
     }
     if !confirmed {
@@ -627,7 +638,7 @@ fn parse_js(output: &str, vitest: bool) -> Option<TestFacts> {
     explain_js(
         &mut files,
         blocks,
-        if vitest { &vi_location } else { &jest_location },
+        if vitest { vi_location } else { jest_location },
         vitest,
     );
     facts(if vitest { "vitest" } else { "jest" }, files, Some(totals))
@@ -769,7 +780,7 @@ fn jest_line(
 }
 
 fn js_totals(text: &str, total: u64) -> TestTotals {
-    let count = re(r"(\d+) (failed|skipped|todo|total)");
+    let count = cached_re!(r"(\d+) (failed|skipped|todo|total)");
     let mut totals = TestTotals {
         tests: total,
         ..TestTotals::default()
