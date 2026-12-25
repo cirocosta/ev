@@ -14,7 +14,8 @@ pub const MAX_EVENTS: usize = 2_000;
 pub const MAX_NESTING: usize = 32;
 
 /// A trimmed source line and its one-based number. Only a flowchart has
-/// lines that are blank or a comment: a quoted label may go on over them.
+/// lines that are blank, a comment, or a description in braces: a quoted
+/// label may go on over them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
     pub text: String,
@@ -60,22 +61,14 @@ pub fn prepare(source: &str) -> Result<Vec<Line>, Error> {
         if line.is_blank() && !lines.first().is_some_and(Line::opens_flowchart) {
             continue;
         }
-        // a description in braces may hold anything, on several lines.
-        // event modeling reads its own.
-        let keeps = |header: &Line| header.text.starts_with("eventmodeling");
+        // event modeling reads its own descriptions, and only a flowchart's
+        // parser knows whether a quoted label is open.
+        let keeps =
+            |header: &Line| header.text.starts_with("eventmodeling") || header.opens_flowchart();
         if !lines.first().is_some_and(keeps)
-            && let Some(description) = text.strip_prefix("accDescr")
-            && description.trim_start().starts_with('{')
+            && skips_description(text, &mut raw_lines, |(_, raw)| raw, &mut closes)
         {
-            if description.contains('}') {
-                continue;
-            }
-            let mut after = raw_lines.clone();
-            closes = closes && after.any(|(_, raw)| raw.contains('}'));
-            if closes {
-                raw_lines = after;
-                continue;
-            }
+            continue;
         }
         lines.push(line);
     }
@@ -83,6 +76,33 @@ pub fn prepare(source: &str) -> Result<Vec<Line>, Error> {
         return Err(Error::syntax(1, "expected a diagram header"));
     }
     Ok(lines)
+}
+
+/// Whether `text` opens a description in braces, which may hold anything on
+/// several lines. `after` then goes on past the line that closes it. One
+/// that never closes hides nothing, and clears `closes` so that the next
+/// one does not look again.
+pub(crate) fn skips_description<'a, I: Iterator + Clone>(
+    text: &str,
+    after: &mut I,
+    text_of: impl Fn(I::Item) -> &'a str,
+    closes: &mut bool,
+) -> bool {
+    let Some(description) = text.strip_prefix("accDescr") else {
+        return false;
+    };
+    if !description.trim_start().starts_with('{') {
+        return false;
+    }
+    if description.contains('}') {
+        return true;
+    }
+    let mut rest = after.clone();
+    *closes = *closes && rest.any(|line| text_of(line).contains('}'));
+    if *closes {
+        *after = rest;
+    }
+    *closes
 }
 
 /// A `true` or `false` setting named `key` in the front matter or an

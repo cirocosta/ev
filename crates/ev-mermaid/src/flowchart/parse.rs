@@ -16,7 +16,7 @@ use crate::Error;
 use crate::layout::compound::Dir;
 use crate::route::Marker;
 use crate::shapes::Shape;
-use crate::source::{Line, MAX_EDGES, MAX_NESTING, MAX_NODES, unquote};
+use crate::source::{Line, MAX_EDGES, MAX_NESTING, MAX_NODES, skips_description, unquote};
 
 const MAX_GROUPS: usize = 200;
 
@@ -90,7 +90,7 @@ pub fn parse(lines: &[Line]) -> Result<Graph, Error> {
         p.statement(s)?;
     }
     if let Some(&open) = p.stack.last() {
-        let line = lines.iter().rfind(|l| !l.is_blank()).map_or(1, |l| l.num);
+        let line = statements.last().map_or(1, |s| s.num);
         return Err(Error::syntax(
             line,
             &format!("subgraph {} has no end", p.groups[open].id),
@@ -117,13 +117,16 @@ fn header_dir(header: &Line) -> Result<Dir, Error> {
 }
 
 /// Splits lines at semicolons outside quotes, labels, and shapes, and
-/// drops blank lines and `%%` comments. A quoted label that a line leaves
+/// drops blank lines, `%%` comments, and descriptions in braces. A quoted label that a line leaves
 /// open goes on in the next one, whatever it holds.
 fn statements(lines: &[Line]) -> Result<Vec<Line>, Error> {
     let mut out = Vec::new();
     let mut lines = lines.iter();
+    let mut closes = true;
     while let Some(line) = lines.next() {
-        if line.is_blank() {
+        if line.is_blank()
+            || skips_description(&line.text, &mut lines, |l| l.text.as_str(), &mut closes)
+        {
             continue;
         }
         let mut text = Cow::Borrowed(line.text.as_str());
@@ -821,6 +824,64 @@ mod tests {
         assert_eq!(
             error("flowchart TD\nsubgraph s\nA --> B\n\n%% end\n"),
             "line 3: subgraph s has no end"
+        );
+    }
+
+    /// What reads as a description outside a label is text inside one.
+    #[test]
+    fn a_quoted_label_keeps_a_line_like_a_description() {
+        for literal in [
+            "accDescr {literal}",
+            "accDescr: { literal }",
+            "accDescr {\nliteral\n}",
+            "accDescr {literal",
+        ] {
+            for kind in ["flowchart", "graph", "swimlane-beta"] {
+                let source = format!(
+                    "{kind} TD\n  A[\"one\n{literal}\nthree\"] --> B[\"{literal}\"]\n  B --> A\n"
+                );
+                let lines = prepare(&source).expect("prepares");
+                let g = match kind {
+                    "swimlane-beta" => crate::swimlane::parse(&lines),
+                    _ => parse(&lines),
+                }
+                .unwrap_or_else(|e| panic!("{source}: {e}"));
+                assert_eq!(g.nodes[0].label, format!("one\n{literal}\nthree"), "{kind}");
+                assert_eq!(g.nodes[1].label, literal, "{kind}");
+                assert_eq!(g.edges.len(), 2, "{kind}");
+            }
+        }
+        // the label may close on that line.
+        let g = graph("flowchart TD\n  A[\"one\n  accDescr {literal}\"] --> B\n");
+        assert_eq!(g.nodes[0].label, "one\naccDescr {literal}");
+        assert_eq!(g.edges.len(), 1);
+    }
+
+    #[test]
+    fn a_description_outside_a_label_is_skipped() {
+        for block in [
+            "accDescr {literal}",
+            "accDescr: { literal }",
+            "accDescr {\n  C --> D\n\n  %% a \"quote\n  }",
+            "accDescr{ say \"hi\n C --> D }",
+        ] {
+            let g = graph(&format!(
+                "flowchart TD\n  {block}\n  A[\"one\n  two\"] --> B\n  {block}\n  B --> A\n"
+            ));
+            let ids: Vec<_> = g.nodes.iter().map(|n| n.id.as_str()).collect();
+            assert_eq!(ids, ["A", "B"], "{block}");
+            assert_eq!(g.nodes[0].label, "one\ntwo", "{block}");
+            assert_eq!(g.edges.len(), 2, "{block}");
+        }
+        // nor does it move a report.
+        assert_eq!(
+            error("flowchart TD\nsubgraph s\nA --> B\naccDescr {\nliteral\n}\n"),
+            "line 3: subgraph s has no end"
+        );
+        // one that never closes hides nothing.
+        assert_eq!(
+            error("flowchart TD\naccDescr {\nA --> B\n"),
+            "line 2: unterminated label or shape"
         );
     }
 
