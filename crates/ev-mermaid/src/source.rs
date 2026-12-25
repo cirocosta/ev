@@ -29,7 +29,9 @@ pub fn prepare(source: &str) -> Result<Vec<Line>, Error> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut lines = Vec::new();
     let mut front_matter = false;
-    for (i, raw) in source.lines().enumerate() {
+    let mut raw_lines = source.lines().enumerate();
+    let mut closes = true;
+    while let Some((i, raw)) = raw_lines.next() {
         let text = raw.trim();
         if text == "---" && (front_matter || lines.is_empty()) {
             front_matter = !front_matter;
@@ -37,6 +39,23 @@ pub fn prepare(source: &str) -> Result<Vec<Line>, Error> {
         }
         if front_matter || text.is_empty() || text.starts_with("%%") {
             continue;
+        }
+        // a description in braces may hold anything, on several lines.
+        // event modeling reads its own.
+        let keeps = |header: &Line| header.text.starts_with("eventmodeling");
+        if !lines.first().is_some_and(keeps)
+            && let Some(description) = text.strip_prefix("accDescr")
+            && description.trim_start().starts_with('{')
+        {
+            if description.contains('}') {
+                continue;
+            }
+            let mut after = raw_lines.clone();
+            closes = closes && after.any(|(_, raw)| raw.contains('}'));
+            if closes {
+                raw_lines = after;
+                continue;
+            }
         }
         lines.push(Line {
             text: text.to_string(),
@@ -119,6 +138,25 @@ mod tests {
                 .expect("prepares");
         let texts: Vec<_> = lines.iter().map(|l| (l.num, l.text.as_str())).collect();
         assert_eq!(texts, [(6, "flowchart LR"), (8, "A --> B")]);
+    }
+
+    #[test]
+    fn skips_a_description_over_lines() {
+        for block in [
+            "accDescr {\n  Two --> lines\n  of text\n}",
+            "accDescr{ Two\n lines }",
+            "accDescr: { one line",
+            "accDescr { one line }",
+        ] {
+            let lines = prepare(&format!("erDiagram\n  {block}\n  A ||--o{{ B : has\n")).unwrap();
+            let last = lines.last().unwrap();
+            assert_eq!(last.text, "A ||--o{ B : has", "{block}");
+            assert!(lines.len() <= 3, "{lines:?}");
+            assert!(lines.iter().all(|l| !l.text.contains("Two")), "{lines:?}");
+        }
+        // one that never closes hides nothing.
+        let lines = prepare("erDiagram\n accDescr {\n A ||--o{ B : has\n").unwrap();
+        assert_eq!(lines.len(), 3);
     }
 
     #[test]

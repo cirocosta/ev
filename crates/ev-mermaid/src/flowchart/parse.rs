@@ -6,10 +6,11 @@
 //! (with titles, nesting, `direction`, and edges that end on them),
 //! longer links, `<-->`, `--o`, `--x`, `~~~`, more shapes, and
 //! `@{ shape: ... }`. Styling statements (`classDef`, `class`, `style`,
-//! `linkStyle`, `click`, `:::class`) are accepted and ignored, since the
-//! diagram takes its colors from the theme.
+//! `linkStyle`, `click`, `:::class`) and the ids of edges are accepted and
+//! ignored, since the diagram takes its colors from the theme.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 use crate::Error;
 use crate::layout::compound::Dir;
@@ -116,19 +117,32 @@ fn header_dir(header: &Line) -> Result<Dir, Error> {
 }
 
 /// Splits lines at semicolons outside quotes, labels, and shapes, and
-/// drops trailing `%%` comments.
+/// drops trailing `%%` comments. A quoted label that a line leaves open
+/// goes on in the next one.
 fn statements(lines: &[Line]) -> Result<Vec<Line>, Error> {
     let mut out = Vec::new();
-    for line in lines {
-        let text = &line.text;
-        let bytes = text.as_bytes();
+    let mut lines = lines.iter();
+    while let Some(line) = lines.next() {
+        let mut text = Cow::Borrowed(line.text.as_str());
         let mut start = 0;
         let mut quoted = false;
         let mut pipe = false;
         let mut depth = 0i32;
-        let mut end = bytes.len();
-        for i in 0..bytes.len() {
+        let mut end = None;
+        let mut next = 0;
+        loop {
+            if next == text.len() {
+                let Some(more) = quoted.then(|| lines.next()).flatten() else {
+                    break;
+                };
+                let text = text.to_mut();
+                text.push('\n');
+                text.push_str(&more.text);
+            }
+            let bytes = text.as_bytes();
+            let i = next;
             let c = bytes[i];
+            next += 1;
             if c == b'"' {
                 quoted = !quoted;
                 continue;
@@ -158,7 +172,7 @@ fn statements(lines: &[Line]) -> Result<Vec<Line>, Error> {
             }
             if depth == 0 {
                 if bytes[i..].starts_with(b"%%") {
-                    end = i;
+                    end = Some(i);
                     break;
                 }
                 if c == b';' {
@@ -170,7 +184,8 @@ fn statements(lines: &[Line]) -> Result<Vec<Line>, Error> {
         if quoted || pipe || depth != 0 {
             return Err(Error::syntax(line.num, "unterminated label or shape"));
         }
-        push_statement(&mut out, &text[start..end.max(start)], line.num);
+        let end = end.unwrap_or(text.len()).max(start);
+        push_statement(&mut out, &text[start..end], line.num);
     }
     Ok(out)
 }
@@ -242,10 +257,17 @@ struct Parser {
     groups: Vec<Group>,
     group_ids: HashMap<String, usize>,
     stack: Vec<usize>,
+    edge_ids: HashSet<String>,
 }
 
 impl Parser {
     fn statement(&mut self, s: &Line) -> Result<(), Error> {
+        // `e1@{ animate: true }` styles an edge named before it.
+        if let Some((id, _)) = s.text.split_once("@{")
+            && self.edge_ids.contains(id.trim_end())
+        {
+            return Ok(());
+        }
         let first = s.text.split_whitespace().next().unwrap_or("");
         match first {
             "subgraph" => self.open_group(s),
@@ -311,7 +333,7 @@ impl Parser {
     fn chain(&mut self, s: &Line) -> Result<(), Error> {
         let (mut from, mut rest) = self.group_of_nodes(&s.text, s.num)?;
         while !rest.is_empty() {
-            let (link, label, after) = parse_link(rest, s.num)?;
+            let (link, label, after) = parse_link(self.edge_id(rest), s.num)?;
             let (to, after) = self.group_of_nodes(after, s.num)?;
             if self.edges.len() + from.len() * to.len() > MAX_EDGES {
                 return Err(Error::limit("too many edges"));
@@ -337,6 +359,22 @@ impl Parser {
             rest = after;
         }
         Ok(())
+    }
+
+    /// The link at the start of `s` without the id in `e1@-->`.
+    fn edge_id<'a>(&mut self, s: &'a str) -> &'a str {
+        let Some((id, link)) = s.split_once('@') else {
+            return s;
+        };
+        // text on a link may hold an `@` too, but that link comes first.
+        if id.contains(|c: char| c.is_whitespace() || c == '"')
+            || link_token(s).is_some()
+            || link_token(link).is_none()
+        {
+            return s;
+        }
+        self.edge_ids.insert(id.to_owned());
+        link
     }
 
     /// Nodes joined by `&`, and what follows them.
@@ -495,7 +533,11 @@ impl Parser {
 fn shape_meta(meta: &str, id: &str, num: usize) -> Result<(String, Shape), Error> {
     let mut label = id.to_string();
     let mut shape = Shape::Rect;
-    for pair in meta.split(',') {
+    let mut rest = meta;
+    while !rest.is_empty() {
+        let end = outside(rest, ",").unwrap_or(rest.len());
+        let pair = &rest[..end];
+        rest = rest.get(end + 1..).unwrap_or("");
         let Some((key, value)) = pair.split_once(':') else {
             continue;
         };
@@ -718,6 +760,52 @@ mod tests {
         );
         assert_eq!(g.nodes.len(), 2);
         assert_eq!(g.edges.len(), 1);
+    }
+
+    #[test]
+    fn a_label_property_may_hold_commas_and_colons() {
+        let g = graph(
+            "flowchart TD\n  A@{ shape: cyl, label: \"Users, orders: all\" } --> B@{label: \"a, b\"}\n",
+        );
+        assert_eq!(g.nodes[0].label, "Users, orders: all");
+        assert_eq!(g.nodes[0].shape, Shape::Cylinder);
+        assert_eq!(g.nodes[1].label, "a, b");
+    }
+
+    #[test]
+    fn a_quoted_label_goes_on_over_lines() {
+        let g = graph(
+            "flowchart TD\n  A[\"one\n  two; %% three\"] -- \"x\n  y\" --> B(\"`**bold**\n  text`\")\n  subgraph \"in\n  side\"\n  C\n  end\n  C --> A\n",
+        );
+        assert_eq!(g.nodes[0].label, "one\ntwo; %% three");
+        assert_eq!(g.nodes[1].label, "`**bold**\ntext`");
+        assert_eq!(g.edges[0].label, "x\ny");
+        assert_eq!(g.groups[0].title, "in\nside");
+        assert_eq!(g.edges.len(), 2);
+        // a quote that never closes is reported where it opens, and one
+        // in a comment opens nothing.
+        assert_eq!(
+            error("flowchart TD\nA --> B\nB[\"open]\nC --> D"),
+            "line 3: unterminated label or shape"
+        );
+        assert_eq!(
+            graph("flowchart TD\nA --> B %% 5\"\nC --> D").edges.len(),
+            2
+        );
+    }
+
+    /// An edge's id serves only its animation and styling.
+    #[test]
+    fn edge_ids_are_ignored() {
+        let g = graph(
+            "flowchart LR\n  A e1@--> B e-2@==>|yes| C\n  C[x] o3@-- no --> D\n  A -->|a@--b| D\n  e1@{ animate: true }\n  e-2@{ curve: linear, step: 1 }\n  class e1 fast\n",
+        );
+        let ids: Vec<_> = g.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, ["A", "B", "C", "D"]);
+        let labels: Vec<_> = g.edges.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(labels, ["", "yes", "no", "a@--b"]);
+        // the same form still gives a node its shape.
+        assert_eq!(graph("flowchart LR\n  e1@{ shape: cyl }").nodes.len(), 1);
     }
 
     #[test]
