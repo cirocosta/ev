@@ -921,7 +921,9 @@ impl Transcript {
                     tokens: (c.before_tokens, c.after_tokens),
                 });
             }
-            TYPE_CLOSE => self.note(Note::Close { time: e.time }),
+            TYPE_CLOSE => {
+                self.note(Note::Close { time: e.time });
+            }
             _ => {}
         }
         Rest::Nothing
@@ -931,16 +933,10 @@ impl Transcript {
         use crate::async_question::Record;
         match e.async_question.as_deref().expect("folded async question") {
             Record::Posted(post) => {
-                let last = self.entries.len().wrapping_sub(1);
-                let position = self
-                    .open_turn()
-                    .map_or((last.wrapping_add(1), None), |turn| {
-                        (last, Some(turn.items.len()))
-                    });
-                self.question_notes.insert(post.id.clone(), position);
-                self.note(Note::AsyncQuestion {
+                let position = self.note(Note::AsyncQuestion {
                     id: post.id.clone(),
                 });
+                self.question_notes.insert(post.id.clone(), position);
             }
             Record::Operation(op) => {
                 self.touch_async_question(&op.question);
@@ -1028,27 +1024,23 @@ impl Transcript {
 
     fn voice_event(&mut self, time: Time, voice: &Voice) {
         let legacy = voice.room.is_none() && voice.generation.is_none();
-        if voice.action == VOICE_UTTERANCE
-            && let (Some(room), Some(generation), Some(id)) =
-                (&voice.room, voice.generation, &voice.utterance_id)
-            && let Some(key) = crate::voice_room::LineKey::new(room, generation, id)
-        {
-            if let Some(&(entry, item)) = self.room_lines.get(&key) {
-                if let Some(Note::Voice {
-                    voice: previous, ..
-                }) = self.note_at_mut(entry, item)
-                    && previous != voice
-                {
-                    previous.clone_from(voice);
-                    // the words of a voice line count in no summary
-                    self.changes.mark_neutral(entry, item);
-                }
-                return;
+        let key = match (&voice.room, voice.generation, &voice.utterance_id) {
+            (Some(room), Some(generation), Some(id)) if voice.action == VOICE_UTTERANCE => {
+                crate::voice_room::LineKey::new(room, generation, id)
             }
-            let at = self.entries.len();
-            let item = self.open_turn().map(|turn| turn.items.len());
-            self.room_lines
-                .insert(key, (if item.is_some() { at - 1 } else { at }, item));
+            _ => None,
+        };
+        if let Some(&(entry, item)) = key.as_ref().and_then(|key| self.room_lines.get(key)) {
+            if let Some(Note::Voice {
+                voice: previous, ..
+            }) = self.note_at_mut(entry, item)
+                && previous != voice
+            {
+                previous.clone_from(voice);
+                // the words of a voice line count in no summary
+                self.changes.mark_neutral(entry, item);
+            }
+            return;
         }
         if legacy && voice.action == VOICE_UTTERANCE && self.pending > 0 && self.confirm(voice) {
             self.pending -= 1;
@@ -1089,13 +1081,16 @@ impl Transcript {
             }
             self.recorded.push((time, voice.clone()));
         }
-        self.note(Note::Voice {
+        let position = self.note(Note::Voice {
             time,
             voice: voice.clone(),
             pending: false,
             delegated: false,
             lasted,
         });
+        if let Some(key) = key {
+            self.room_lines.insert(key, position);
+        }
     }
 
     /// Drops the last thing in the transcript when it is a note that
@@ -1235,19 +1230,18 @@ impl Transcript {
         self.turn_models.partition_point(|(at, _)| *at <= entry)
     }
 
-    fn open_turn(&mut self) -> Option<&mut Turn> {
-        open_turn(&mut self.entries)
-    }
-
-    fn note(&mut self, note: Note) {
-        let last = self.entries.len().wrapping_sub(1);
-        if let Some(turn) = open_turn(&mut self.entries) {
+    fn note(&mut self, note: Note) -> (usize, Option<usize>) {
+        let next = self.entries.len();
+        let position = if let Some(turn) = open_turn(&mut self.entries) {
+            let item = turn.items.len();
             turn.items.push(Item::Note(note));
-            self.changes.mark(last, Some(turn.items.len() - 1));
+            (next - 1, Some(item))
         } else {
-            self.changes.mark(self.entries.len(), None);
             self.entries.push(Entry::Note(note));
-        }
+            (next, None)
+        };
+        self.changes.mark(position.0, position.1);
+        position
     }
 
     fn start_setup(&mut self, e: &Event) {
@@ -1538,19 +1532,12 @@ impl Transcript {
 
     fn mail_receipt(&mut self, e: &Event) {
         if let Some(mail) = &e.mail {
-            let entry = self.entries.len().saturating_sub(1);
-            let item = self.open_turn().map(|turn| turn.items.len());
-            let at = if item.is_some() {
-                entry
-            } else {
-                self.entries.len()
-            };
-            self.mail_notes.insert(mail.id.clone(), (at, item));
-            self.note(Note::PeerMail {
+            let position = self.note(Note::PeerMail {
                 time: e.time,
                 mail: mail.clone(),
                 delivered: false,
             });
+            self.mail_notes.insert(mail.id.clone(), position);
         }
     }
 
