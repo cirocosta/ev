@@ -125,6 +125,11 @@ Browser sessions use private headless Chrome on the server; the tool does
 not operate the user's ordinary browser window. Close tabs and backing
 resources when they are no longer needed.
 
+For browser `press`, put the key or chord in `text`. Symbol keys use a
+US keyboard layout. `?` sends the symbol without Shift held; `Shift+/`
+sends the same symbol with Shift held. Use `Control++` for Control and
+the `+` key.
+
 `computer` operates native windows on the executing machine, not on the
 machine displaying the client. Its native desktop is shared by all host
 sessions there. On macOS, grant that runtime Accessibility

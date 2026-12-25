@@ -135,15 +135,15 @@ mod tests {
 
     #[test]
     fn symbols_are_keys_of_a_us_keyboard() {
-        for (text, key, code, virtual_key, typed) in [
-            ("/", "/", "Slash", 191, "/"),
-            ("Control+/", "/", "Slash", 191, ""),
-            ("Shift+/", "?", "Slash", 191, "?"),
-            ("?", "?", "Slash", 191, "?"),
-            ("Shift+?", "?", "Slash", 191, "?"),
-            ("Shift+1", "!", "Digit1", 49, "!"),
-            ("Meta+[", "[", "BracketLeft", 219, ""),
-            ("-", "-", "Minus", 189, "-"),
+        for (text, key, code, virtual_key, typed, modifiers) in [
+            ("/", "/", "Slash", 191, "/", 0),
+            ("Control+/", "/", "Slash", 191, "", 2),
+            ("Shift+/", "?", "Slash", 191, "?", 8),
+            ("?", "?", "Slash", 191, "?", 0),
+            ("Shift+?", "?", "Slash", 191, "?", 8),
+            ("Shift+1", "!", "Digit1", 49, "!", 8),
+            ("Meta+[", "[", "BracketLeft", 219, "", 4),
+            ("-", "-", "Minus", 189, "-", 0),
         ] {
             let input = parse_key(text).unwrap();
             assert_eq!(
@@ -151,6 +151,7 @@ mod tests {
                 (key, code, virtual_key, typed),
                 "{text}"
             );
+            assert_eq!(input.modifiers, modifiers, "{text}");
         }
     }
 
