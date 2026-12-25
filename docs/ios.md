@@ -76,8 +76,10 @@ composer without sending it.
 tickers](sessions.md): when each runs next, or that it waits until the
 session is idle, and what came of its latest run. Pause or resume a ticker,
 or cancel the runs to come of either. Delete removes one that has ended and
-its history. If the list could not load, open **Schedules** and retry. Ask in
-the session to set up a new one.
+its history. If the list could not load, open **Schedules** and retry. If
+you see **This schedule changed**, check the refreshed row before choosing
+an action again. The app does not retry the change. Ask in the session to
+set up a new schedule.
 
 A long conversation goes on in a new chapter, which starts empty. **Show
 earlier messages** at its top opens the one before. If another client starts

@@ -134,9 +134,9 @@ fn check_id(id: &str) -> Result<(), Error> {
 }
 
 impl Transport {
-    /// The first page of one session's schedules, with their recent runs. A
-    /// server that has only the assistant's schedules does not know the
-    /// filter; its rows are left out.
+    /// One session's schedules, with recent runs. Servers that support the
+    /// session filter return all matches in one response. Older servers
+    /// ignore the filter; their rows lack a kind and are left out.
     pub async fn session_schedules(&self, session: &str) -> Result<Vec<ScheduleStatus>, Error> {
         check_id(session)?;
         let page: SchedulePage = self
