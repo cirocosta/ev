@@ -122,7 +122,7 @@ impl Deriver<'_> {
                 .active_groups(path)
                 .filter(|&g| st.groups[g].first as usize == i)
             {
-                let (body, fold) = head_body(turn, &st, g);
+                let (body, fold) = head_body(turn, &st, g, None);
                 let (slot, depth) = st.head_slot(g);
                 debug_assert_eq!(off + slot, rows.len());
                 let hid = st.groups[g].id(&st.items);
@@ -440,7 +440,7 @@ impl Deriver<'_> {
         // the current item's rows have not been inserted yet.
         let end = st.items[st.groups[g].last as usize].off as usize;
         let old = self.rows_of(start + off..start + end);
-        let (body, fold) = head_body(turn, st, g);
+        let (body, fold) = head_body(turn, st, g, None);
         let hid = st.groups[g].id(&st.items);
         let clock = &mut self.index.clock;
         let mut new = Vec::with_capacity(old.len() + 1);
@@ -467,11 +467,15 @@ impl Deriver<'_> {
         }
         let first = st.groups[g].first as usize;
         let (slot, depth) = st.head_slot(g);
-        let (body, fold) = head_body(turn, st, g);
         let at = self.index.entries[entry].start + st.items[first].off as usize + slot;
         let hid = st.groups[g].id(&st.items);
-        if let Some(old) = self.rows.get(at)
-            && old.id == hid
+        let previous = self.rows.get(at).filter(|row| row.id == hid);
+        let previous_head = previous.and_then(|row| match &*row.body {
+            super::model::RowBody::Group(head) => Some(head),
+            _ => None,
+        });
+        let (body, fold) = head_body(turn, st, g, previous_head);
+        if let Some(old) = previous
             && old.depth == depth
             && old.fold == fold
             && *old.body == body

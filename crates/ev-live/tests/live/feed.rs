@@ -2383,3 +2383,48 @@ fn a_note_popped_and_an_edit_in_its_place_read_the_same_warm_or_cold() {
     warm.apply(events[3..].to_vec());
     assert_eq!(rows_of(&mut warm), rows_of(&mut cold));
 }
+
+#[test]
+fn commentary_head_reuses_immutable_intent_across_tool_results() {
+    let mut feed = Feed::new();
+    feed.push("message",json!({"role":"assistant","phase":"commentary","text":"Check the **first** file, then the `second`.","tool_calls":[
+        {"id":"a","name":"read_file","arguments":{"path":"a"}},
+        {"id":"b","name":"read_file","arguments":{"path":"b"}}
+    ]}));
+    let before = feed.snap();
+    let intent = |snap: &SessionSnap| {
+        snap.rows
+            .iter()
+            .find_map(|row| match &*row.body {
+                RowBody::Group(head) => head.intent.clone(),
+                _ => None,
+            })
+            .expect("inner commentary intent")
+    };
+    let old = intent(&before);
+    let old_head = before
+        .rows
+        .iter()
+        .find(|row| matches!(&*row.body, RowBody::Group(head) if head.intent.is_some()))
+        .expect("commentary head");
+    feed.result("a", "first result");
+    feed.result("b", "second result");
+    let after = feed.snap();
+    let new = intent(&after);
+    assert_eq!(&*old, "Check the first file, then the second.");
+    assert_eq!(old, new);
+    let new_head = after
+        .rows
+        .iter()
+        .find(|row| row.id == old_head.id)
+        .expect("same commentary head");
+    assert_ne!(
+        old_head.rev, new_head.rev,
+        "the activity header must refresh"
+    );
+    assert_ne!(old_head.body, new_head.body);
+    assert!(
+        Arc::ptr_eq(&old, &new),
+        "the immutable note's normalized preview should be reused"
+    );
+}

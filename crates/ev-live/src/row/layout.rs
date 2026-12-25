@@ -11,7 +11,7 @@ use ev_protocol::{Item, Turn};
 
 use super::groups::{Agg, Contrib, Member};
 use super::items::Class;
-use super::model::{Fold, Row, RowBody};
+use super::model::{Fold, GroupHead, Row, RowBody};
 use super::{Piece, RowId};
 
 /// No group, no call.
@@ -279,7 +279,12 @@ pub(super) fn materialize(
 }
 
 /// The head of group `g`, and its fold default.
-pub(super) fn head_body(turn: &Turn, st: &TurnRows, g: usize) -> (RowBody, Fold) {
+pub(super) fn head_body(
+    turn: &Turn,
+    st: &TurnRows,
+    g: usize,
+    previous: Option<&GroupHead>,
+) -> (RowBody, Fold) {
     let group = &st.groups[g];
     let call_at = |at: u32| match turn.items.get(at as usize) {
         Some(Item::Tool(tool)) => Some(tool),
@@ -303,6 +308,13 @@ pub(super) fn head_body(turn: &Turn, st: &TurnRows, g: usize) -> (RowBody, Fold)
         && let Item::Assistant { text, .. } = &turn.items[group.first as usize]
     {
         head.compact_off = Fold::Closed;
+        // A persisted commentary item is immutable. Refreshing the same
+        // group's header only changes its activity totals, not its intent.
+        if let Some(previous) = previous {
+            head.intent.clone_from(&previous.intent);
+            head.full_lead_intent = previous.full_lead_intent;
+            return (RowBody::Group(head), Fold::Closed);
+        }
         // The full note is a child row, not part of the head's layout input.
         let text = text.trim();
         let end = text
