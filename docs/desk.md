@@ -277,18 +277,18 @@ Use **Cmd-Shift-C** outside Terminal, `/changes`, or **+ > Changes** from a host
 review [DIRECTORY]` from a shell. Changes reads Git on that machine. Click the repository name to choose
 a different checkout there.
 
-**History** opens the current branch (or detached `HEAD`), newest first. **Staged changes** compares
-HEAD to the index; **Unstaged changes** compares the index to the worktree and includes untracked files.
-A partly staged file can appear twice. Unresolved paths appear separately under **Unresolved
-conflicts**; they do not show a two-tree patch. When there is uncommitted work, History selects it and
-lists its files beside the commits; click a file to open the tab there, or click the selected row again.
-A narrow window opens the tab at the first click. Open a commit or group as its own read-only diff tab,
-use **Jump to file**, and choose **Unified** when **Split** is too narrow. A diff says how many
-unmodified lines it skips and highlights the words that differ between a replaced line and its
-replacement. A merge commit shows its first-parent patch. History refreshes while visible. The full list
-in a large change reader refreshes less often; use **Refresh Changes** when you need it immediately or
-to retry an unavailable list. If a refresh fails after a successful read, the tab keeps the last known
-list and marks it as stale, even when that list was empty.
+**History** opens the current branch (or detached `HEAD`), newest first. **Search commit messages**
+matches literal text without regard to case and hides uncommitted changes until you clear it.
+**Staged changes** compares HEAD to the index; **Unstaged changes** compares the index to the
+worktree and includes untracked files. A partly staged file can appear twice. **Unresolved
+conflicts** appear separately without a two-tree patch. History selects uncommitted work and lists
+its files beside the commits. Click a file or click the selected row again to open the tab. A
+narrow window opens the tab on the first click. Open a commit or group as a read-only diff tab.
+Use **Jump to file** and choose **Unified** when **Split** is too narrow. A diff counts the
+unmodified lines it skips and highlights changed words. A merge commit shows its first-parent
+patch. History refreshes while visible; a large change list refreshes less often. Use **Refresh
+Changes** for an immediate refresh or to retry an unavailable list. If a refresh fails after a
+successful read, the tab keeps the last known list and marks it as stale, even when it was empty.
 
 Use matching Desk and server builds that both support conflict reporting. When updating separately,
 update Desk first. On an older server, the newer Desk cannot verify the History summary or the Changes
