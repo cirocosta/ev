@@ -12,14 +12,15 @@ quote() {
     printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
-# write_wrapper APP: the ev-view command beside ev, which opens that exact app.
+# write_wrapper APP: open that exact app for GUI commands. Run terminal
+# commands and help in the foreground so the caller gets their output.
 write_wrapper() {
     printf '#!/bin/sh\nset -eu\napp='
     quote "$1"
     cat <<'WRAPPER'
 
 case "${EV_VIEW_EXEC-}: ${1-}" in
-    '1: '*|': sessions'|': dump'|': perf'|': --help') exec "$app/Contents/MacOS/ev-view" "$@" ;;
+    '1: '*|': sessions'|': dump'|': perf'|': -h'|': --help') exec "$app/Contents/MacOS/ev-view" "$@" ;;
 esac
 # Launch Services changes cwd; resolve relative inputs in the caller first.
 case "${1-}:$#" in
