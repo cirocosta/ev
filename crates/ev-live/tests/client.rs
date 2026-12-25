@@ -813,9 +813,11 @@ fn assert_replayed_file_route(moved: &SessionSnap, reference: &SessionSnap, sess
     let reference_files = files(reference);
     assert_eq!(reference_files.len(), 1, "fixture has one recorded file");
     let original = &reference_files[0];
-    assert_eq!(original.session, key("alpha", &session.id));
+    // Fake endpoints serve a shared journal header independently of their
+    // URL IDs. The recorded file identity stays the same across replay.
+    assert_eq!(original.session, key("alpha", &reference.id));
     let mut expected = original.clone();
-    expected.session = session.clone();
+    expected.session.machine = Arc::clone(&session.machine);
     assert_eq!(
         files(moved),
         [expected.clone()],
