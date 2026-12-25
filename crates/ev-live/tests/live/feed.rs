@@ -1444,10 +1444,16 @@ fn a_plan_row_stands_for_the_first_plan_call_and_updates_in_place() {
     );
     feed.shell("c1", "x");
     feed.shell("c2", "y");
+    let first = feed.snap();
     feed.call("p2", "plan", json!({"title": "T"}));
     let before = feed.snap();
     assert_eq!(shape(&before), "T0 U1 R1 L2 X2 o3 X2 o3");
     let plan_row = rows(&before)[3];
+    assert!(
+        plan_row.same(rows(&first)[3]),
+        "a call without a result leaves the plan alone"
+    );
+    assert_eq!(group(&before, 2).calls, group(&first, 2).calls + 1);
     assert_eq!(plan_row.fold, Fold::Open, "open while the turn runs");
     feed.push(
         "message",

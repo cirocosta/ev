@@ -297,6 +297,48 @@ pub(super) fn derive_diff(run: &mut Run) {
     }
 }
 
+/// A later plan call starts in a long turn, before its result arrives.
+pub(super) fn derive_plan_append(run: &mut Run) {
+    let mut events = Events::new();
+    let mut folder = Folder::new("perf".into());
+    let args = json!({"title": "Build"});
+    let mut batch = vec![
+        Signal::Connected,
+        events.persisted("session", json!({"id": "perf", "cwd": "/work"})),
+        events.persisted("turn.start", json!({"id": "t"})),
+        events.call("p0", "plan", &args),
+        events.persisted(
+            "message",
+            json!({"role": "tool", "tool_call_id": "p0", "text": "ok",
+                "facts": {"plan": {"title": "Build", "goal": "Build it",
+                    "steps": [{"text": "build", "status": "in_progress"}]}}}),
+        ),
+    ];
+    let shell = json!({"command": "cargo build"});
+    for n in 0..1024 {
+        let id = format!("s{n}");
+        batch.push(events.call(&id, "shell", &shell));
+        batch.push(events.result(&id, "ok\n"));
+    }
+    folder.apply(batch);
+    let rows = folder.snapshot(Duration::ZERO).rows.len();
+    assert!(rows > 1000, "a long turn: {rows} rows");
+    for n in 1..=80 {
+        let id = format!("p{n}");
+        let call = events.call(&id, "plan", &args);
+        let snapshot = run.sample(|| {
+            folder.apply(vec![call]);
+            folder.snapshot(Duration::ZERO)
+        });
+        assert_eq!(snapshot.rows.len(), rows);
+        folder.apply(vec![events.persisted(
+            "message",
+            json!({"role": "tool", "tool_call_id": id, "text": "ok"}),
+        )]);
+        drop(folder.snapshot(Duration::ZERO));
+    }
+}
+
 /// A call joins an activity group of 50 calls (it grows to 250 over the
 /// samples).
 pub(super) fn derive_group_append(run: &mut Run) {

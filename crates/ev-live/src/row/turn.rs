@@ -245,11 +245,10 @@ impl Deriver<'_> {
         }
     }
 
-    /// Whether the new item `at` is a later `plan` call: the plan row
-    /// at the turn's first call takes what it records, so that row is
-    /// derived again, and it may only now be a row.
+    /// A later `plan` call can already have a result when the call and
+    /// result arrive together. Only a result can change the first plan row.
     fn plan_changes(turn: &Turn, at: usize) -> bool {
-        matches!(&turn.items[at], Item::Tool(t) if t.is_plan())
+        matches!(&turn.items[at], Item::Tool(t) if t.is_plan() && t.result.is_some())
             && items::first_plan(turn).is_some_and(|first| first < at)
     }
 
