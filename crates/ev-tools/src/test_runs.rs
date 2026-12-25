@@ -4,6 +4,7 @@ use ev_protocol::{TestCase, TestFacts, TestFile, TestTotals};
 use regex::Regex;
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 fn re(pattern: &str) -> Regex {
@@ -114,7 +115,9 @@ fn index_file(files: &mut Vec<TestFile>, name: &str) -> usize {
 struct Block {
     file: String,
     title: String,
-    lines: Vec<String>,
+    /// Shared by the tests that failed alike: a long traceback under many
+    /// headings is kept once.
+    lines: Rc<Vec<String>>,
 }
 /// Takes the first block that fits, so that tests of one name get one each.
 fn take_block(blocks: &mut Vec<Block>, fits: impl Fn(&Block) -> bool) -> Option<Block> {
@@ -438,10 +441,10 @@ fn parse_pytest(output: &str) -> Option<TestFacts> {
                             .trim_start_matches("ERROR at setup of ")
                             .trim_start_matches("ERROR at teardown of ")
                             .into(),
-                        lines: Vec::new(),
+                        lines: Rc::default(),
                     });
                 } else if let Some(block) = blocks.last_mut().filter(|_| active) {
-                    block.lines.push(line.into());
+                    Rc::make_mut(&mut block.lines).push(line.into());
                 }
             }
             "short test summary info" => {
@@ -574,7 +577,7 @@ fn parse_js(output: &str, vitest: bool) -> Option<TestFacts> {
                 blocks.push(Block {
                     file: m[1].into(),
                     title: m[2].into(),
-                    lines: Vec::new(),
+                    lines: Rc::default(),
                 });
                 continue;
             }
@@ -596,7 +599,7 @@ fn parse_js(output: &str, vitest: bool) -> Option<TestFacts> {
                 blocks.push(Block {
                     file: file.clone(),
                     title: m[1].into(),
-                    lines: Vec::new(),
+                    lines: Rc::default(),
                 });
                 continue;
             }
@@ -606,7 +609,7 @@ fn parse_js(output: &str, vitest: bool) -> Option<TestFacts> {
             }
         }
         if let Some(block) = blocks.last_mut().filter(|_| active) {
-            block.lines.push(line.into());
+            Rc::make_mut(&mut block.lines).push(line.into());
             continue;
         }
         let Some(index) = current else {
@@ -634,8 +637,7 @@ fn explain_js(files: &mut [TestFile], mut blocks: Vec<Block>, location: &Regex, 
     // tests that failed alike have their headings above one error.
     for at in (1..blocks.len()).rev() {
         if blocks[at - 1].lines.is_empty() {
-            let shared = blocks[at].lines.clone();
-            blocks[at - 1].lines = shared;
+            blocks[at - 1].lines = Rc::clone(&blocks[at].lines);
         }
     }
     for file in files {

@@ -300,6 +300,35 @@ fn vitest_failures_in_groups_say_why() {
     }
 }
 
+/// Every heading above one long error gets its whole message, and the
+/// failure after them keeps its own.
+#[test]
+fn many_vitest_headings_share_one_error() {
+    use std::fmt::Write as _;
+    let (mut rows, mut headings) = (String::new(), String::new());
+    for n in 0..50 {
+        writeln!(rows, "   × rejects {n} 1ms").unwrap();
+        writeln!(headings, " FAIL  cart.test.js > rejects {n}").unwrap();
+    }
+    let detail = "  detail\n".repeat(20);
+    let output = format!(
+        " ❯ cart.test.js (51 tests | 51 failed) 9ms\n{rows}   × alone 1ms\n\n\
+         {headings}Error: no stock\n{detail} ❯ cart.test.js:14:47\n\
+         ⎯⎯⎯\n FAIL  cart.test.js > alone\nError: other\n ❯ cart.test.js:20:1\n⎯⎯⎯\n\
+         \n      Tests  51 failed (51)\n"
+    );
+    let facts = parse("vitest run", &output).expect("facts");
+    let cases = &facts.files[0].cases;
+    assert_eq!(cases.len(), 51);
+    let shared = format!("Error: no stock\n{}", detail.trim_end());
+    for case in &cases[..50] {
+        assert_eq!(case.message, shared, "{}", case.name);
+        assert_eq!(case.location, "cart.test.js:14:47", "{}", case.name);
+    }
+    assert_eq!(cases[50].message, "Error: other");
+    assert_eq!(cases[50].location, "cart.test.js:20:1");
+}
+
 /// Two files have a `refunds › full`; a passing file logs after the last.
 #[test]
 fn jest_failures_keep_their_own_output() {
