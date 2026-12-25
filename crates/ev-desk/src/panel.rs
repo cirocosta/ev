@@ -342,12 +342,16 @@ impl Desk {
             return;
         };
         if let Some(key) = key {
-            let tab = self.tabs.find(&key).and_then(|at| self.tabs.get(at));
+            let selected = self.command_resource();
+            let tab = self.tabs.find(&key).and_then(|at| self.tabs.get_mut(at));
             let Some(tab) = tab else { return };
-            if self.command_resource() != Some(Resource::Session(tab.serial)) {
+            if selected != Some(Resource::Session(tab.serial)) {
                 return;
             }
-            let status = &tab.data.slot().load().status;
+            // A live slot can arrive before the window has adopted its facts.
+            // The job reads those facts (including cwd), so take them first.
+            tab.data.sync_facts(self.wiring.hub());
+            let status = &tab.data.facts().status;
             if matches!(status, Status::Connecting | Status::Replaying) {
                 self.panel_job = Some((Some(key), job));
                 return;

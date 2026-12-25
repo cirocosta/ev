@@ -710,3 +710,110 @@ fn panel_captures_light() {
 fn panel_captures_dark() {
     capture("dark", true);
 }
+
+// The destination follow cannot publish Live until explicitly released.
+struct HeldPanelSource(tokio::sync::watch::Receiver<bool>);
+
+impl Source for HeldPanelSource {
+    fn follow(
+        &self,
+        key: SessionKey,
+        after: u64,
+        cancel: CancellationToken,
+        out: Sender<Batch>,
+    ) -> BoxFuture<'static, ()> {
+        let mut release = self.0.clone();
+        Box::pin(async move {
+            let ready = tokio::select! {
+                result = release.wait_for(|ready| *ready) => result.is_ok(),
+                () = cancel.cancelled() => false,
+            };
+            if ready {
+                Fixture(Talk::Short).follow(key, after, cancel, out).await;
+            }
+        })
+    }
+    fn watch(
+        &self,
+        cancel: CancellationToken,
+        out: Sender<DirectoryUpdate>,
+    ) -> BoxFuture<'static, ()> {
+        Fixture(Talk::Short).watch(cancel, out)
+    }
+}
+
+#[test]
+fn a_first_panel_handoff_waits_for_live_and_preserves_the_draft() {
+    use crate::slash::Command;
+    let own = SessionKey::new("local", "assistant");
+    for leave in [false, true] {
+        let (release, held) = tokio::sync::watch::channel(false);
+        let mut panel = open(Talk::Short, false);
+        let at = panel.desk().tabs.find(&own).unwrap();
+        let mut main = Window::new(Setup::new(Arc::new(HeldPanelSource(held))), 900, 700, false);
+        main.draw();
+        main.desk().open_session(&own);
+        main.draw();
+        composer(&mut main).field.set_text("a draft of its own");
+        panel.desk().panel_acts();
+        panel.desk().run_slash_at(at, Command::Changes, None);
+        let acts = panel.desk().panel_acts();
+        let mut jobs = 0;
+        for act in acts {
+            if let Act::Main(key, job) = act {
+                jobs += 1;
+                main.desk().take_panel_job(key, job);
+            }
+        }
+        assert_eq!(jobs, 1);
+        main.draw();
+        assert!(
+            main.desk().panel_job.is_some(),
+            "a real command waits for Live"
+        );
+        assert_eq!(main.desk().views().iter().count(), 0);
+        assert_eq!(composer(&mut main).field.text(), "a draft of its own");
+        if leave {
+            main.desk().open_home();
+            main.draw();
+            assert!(main.desk().panel_job.is_none());
+        }
+        release.send(true).unwrap();
+        let started = std::time::Instant::now();
+        loop {
+            main.draw();
+            if main
+                .desk()
+                .tabs
+                .iter()
+                .any(|tab| tab.key == own && tab.data.slot().load().status == ev_live::Status::Live)
+            {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "no live follow"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        main.draw();
+        assert!(main.desk().panel_job.is_none());
+        assert_eq!(main.desk().views().iter().count(), usize::from(!leave));
+        if !leave {
+            let view = main.desk().views().iter().next().expect("changes view");
+            let crate::views::Body::Review(review) = &view.body else {
+                panic!("expected repository review");
+            };
+            assert_eq!(review.machine.as_ref(), "local");
+            assert_eq!(review.root, "/w");
+        }
+        if leave {
+            main.desk().open_session(&own);
+            main.draw();
+            assert_eq!(main.desk().views().iter().count(), 0);
+        }
+        assert_eq!(composer(&mut main).field.text(), "a draft of its own");
+        main.draw();
+        assert_eq!(main.desk().views().iter().count(), usize::from(!leave));
+    }
+}
