@@ -79,12 +79,12 @@ fn the_poll_runs_only_while_the_page_shows() {
     rig.settle("the first poll is in", |desk| {
         desk.machine_page_polls() >= 1
     });
-    // not against a count from before the page: a request of the window's
-    // start can still run then, and end by now
-    let polling = rig.desk().hub().tasks();
+    // a held request is the poller's alone: it ends unanswered only when
+    // its poller does. a count of the hub's tasks also falls when another ends
+    server.hold();
+    rig.desk().poll_machine_page();
+    rig.settle("a poll waits for its answer", |_| server.held() == 1);
     rig.click_label("Back to app");
     assert_eq!(rig.desk().machine_page(), None);
-    rig.settle("the poll ended with the page", |desk| {
-        desk.hub().tasks() < polling
-    });
+    rig.settle("the poll ended with the page", |_| server.held() == 0);
 }
