@@ -52,10 +52,11 @@ pub(crate) fn is_standing(description: &Value) -> bool {
     owner(description) == Some(AssistantId::Default)
 }
 
-/// Whether the row belongs in pre-catalog client discovery.
+/// Whether the row belongs in pre-catalog client discovery. A journal whose
+/// header cannot be read names no owner and stays listed as damaged: hiding
+/// it would lose the only sign of the session.
 pub fn legacy_visible(description: &Value) -> bool {
-    description.get("assistant_discovery_unknown").is_none()
-        && (!is_assistant(description) || is_standing(description))
+    !is_assistant(description) || is_standing(description)
 }
 
 /// Refuses to end the assistant, whoever asks.
