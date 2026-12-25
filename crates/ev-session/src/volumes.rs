@@ -1093,6 +1093,7 @@ impl Manager {
 
     fn retire_volume(&self, handle: &str) -> Result<Retired> {
         let volume = self.get_volume(handle)?;
+        self.catalog.load_cache();
         if let Some(source) = IssueSource::for_volume(&volume) {
             // Replay may fold whole journals. Record what the scan covered
             // before taking the fence that excludes creates and loads.

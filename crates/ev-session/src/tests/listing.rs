@@ -574,6 +574,31 @@ fn a_workspace_removal_is_held_by_sessions_in_it_in_every_state() {
 }
 
 #[test]
+fn a_first_delete_after_restart_preloads_kept_dependency_rows() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let owner = text(&session.info(), "id").to_owned();
+    let parent = json!({"session":owner,"machine":"mac","call":"c"});
+    let child = made(&manager, json!({"cwd":root,"parent":parent}), false);
+    manager.archive(&owner, "client", false, false).unwrap();
+    manager.shutdown().unwrap();
+
+    let restarted = Manager::open(private_config(root.join("sessions"))).unwrap();
+    assert!(restarted.with_links(&child, |_, _| ()).is_none());
+    let error = restarted.delete(&owner).unwrap_err();
+    refusal(
+        &error,
+        &format!("delete dependent session {child} before deleting its parent or workspace owner"),
+    );
+    assert!(restarted.loaded(&child).is_none());
+    assert_eq!(
+        restarted.with_links(&child, |_, row| text(&row["parent"], "session").to_owned()),
+        Some(owner)
+    );
+    restarted.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn deleting_a_parent_is_held_by_its_children_in_every_state() {
     for closed in [false, true] {
         let (root, manager, session) = fixture(&Script::new(vec![]));

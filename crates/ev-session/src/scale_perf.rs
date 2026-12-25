@@ -264,6 +264,33 @@ fn bench_server_scale_dependents() {
     measure("kept", true, 0);
     manager.shutdown().unwrap();
     drop(manager);
+
+    // Each sample includes the same cache preload as the first archive or
+    // delete, but excludes manager startup and does not warm any listing.
+    let samples: Vec<_> = (0..5)
+        .map(|_| {
+            let restarted = Manager::open(config(&root)).unwrap();
+            assert!(restarted.with_links(&perf::id(1), |_, _| ()).is_none());
+            let timer = perf::Timer::start();
+            restarted.catalog.load_cache();
+            restarted
+                .check_dependents(&owner, &description, true)
+                .unwrap();
+            let elapsed = timer.stop();
+            assert!(
+                (1..=JOURNALS).all(|n| restarted.with_links(&perf::id(n), |_, _| ()).is_some())
+            );
+            restarted.shutdown().unwrap();
+            elapsed
+        })
+        .collect();
+    perf::report(
+        "scale.dependents",
+        &format!("first scan after restart, {JOURNALS} journals"),
+        JOURNALS,
+        0,
+        &samples,
+    );
     fs::remove_dir_all(root).unwrap();
 }
 
