@@ -8,11 +8,44 @@ pub(super) struct KeyInput {
     pub(super) text: String,
     pub(super) modifiers: u32,
 }
+
+/// The symbol keys of a US keyboard, and the digits that type a symbol with
+/// Shift: the `code`, its virtual key, and what it types without and with
+/// Shift.
+const SYMBOLS: [(&str, u32, char, char); 21] = [
+    ("Backquote", 192, '`', '~'),
+    ("Digit1", 49, '1', '!'),
+    ("Digit2", 50, '2', '@'),
+    ("Digit3", 51, '3', '#'),
+    ("Digit4", 52, '4', '$'),
+    ("Digit5", 53, '5', '%'),
+    ("Digit6", 54, '6', '^'),
+    ("Digit7", 55, '7', '&'),
+    ("Digit8", 56, '8', '*'),
+    ("Digit9", 57, '9', '('),
+    ("Digit0", 48, '0', ')'),
+    ("Minus", 189, '-', '_'),
+    ("Equal", 187, '=', '+'),
+    ("BracketLeft", 219, '[', '{'),
+    ("BracketRight", 221, ']', '}'),
+    ("Backslash", 220, '\\', '|'),
+    ("Semicolon", 186, ';', ':'),
+    ("Quote", 222, '\'', '"'),
+    ("Comma", 188, ',', '<'),
+    ("Period", 190, '.', '>'),
+    ("Slash", 191, '/', '?'),
+];
+
 pub(super) fn parse_key(text: &str) -> Result<KeyInput> {
     let mut modifiers = 0u32;
-    let mut parts = text.split('+').collect::<Vec<_>>();
-    let key = parts.pop().unwrap_or("");
-    for modifier in parts {
+    // the last `+` is the key itself in `+` and `Control++`.
+    let (held, key) = match text.strip_suffix('+') {
+        Some(held) if held.is_empty() || held.ends_with('+') => (held, "+"),
+        _ => text
+            .rfind('+')
+            .map_or(("", text), |at| (&text[..=at], &text[at + 1..])),
+    };
+    for modifier in held.split_terminator('+') {
         modifiers |= match modifier.to_ascii_lowercase().as_str() {
             "alt" => 1,
             "control" | "ctrl" => 2,
@@ -39,19 +72,18 @@ pub(super) fn parse_key(text: &str) -> Result<KeyInput> {
         "Space" => ("Space".into(), 32, " ".into()),
         key if key.chars().count() == 1 => {
             let ch = key.chars().next().expect("one char");
-            let code = if ch.is_ascii_alphabetic() {
-                format!("Key{}", ch.to_ascii_uppercase())
-            } else if ch.is_ascii_digit() {
-                format!("Digit{ch}")
+            let symbol = SYMBOLS
+                .iter()
+                .find(|(_, _, plain, shifted)| ch == *plain || ch == *shifted);
+            if let Some(&(code, virtual_key, _, shifted)) = symbol {
+                let ch = if modifiers & 8 == 0 { ch } else { shifted };
+                (code.into(), virtual_key, ch.to_string())
+            } else if ch.is_ascii_alphabetic() {
+                let upper = ch.to_ascii_uppercase();
+                (format!("Key{upper}"), u32::from(upper), key.into())
             } else {
-                String::new()
-            };
-            let virtual_key = if ch.is_ascii_alphanumeric() {
-                u32::from(ch.to_ascii_uppercase())
-            } else {
-                0
-            };
-            (code, virtual_key, key.into())
+                (String::new(), 0, key.into())
+            }
         }
         _ => {
             return Err(err(
@@ -59,8 +91,8 @@ pub(super) fn parse_key(text: &str) -> Result<KeyInput> {
             ));
         }
     };
-    let mut key = if key == "Space" {
-        " ".to_string()
+    let mut key = if key == "Space" || key.chars().count() == 1 {
+        printable.clone()
     } else {
         key.to_string()
     };
@@ -99,5 +131,41 @@ mod tests {
         assert_eq!(key.virtual_key, 0);
         assert_eq!(parse_key("Space").unwrap().key, " ");
         assert_eq!(parse_key("Insert").unwrap().virtual_key, 45);
+    }
+
+    #[test]
+    fn symbols_are_keys_of_a_us_keyboard() {
+        for (text, key, code, virtual_key, typed) in [
+            ("/", "/", "Slash", 191, "/"),
+            ("Control+/", "/", "Slash", 191, ""),
+            ("Shift+/", "?", "Slash", 191, "?"),
+            ("?", "?", "Slash", 191, "?"),
+            ("Shift+?", "?", "Slash", 191, "?"),
+            ("Shift+1", "!", "Digit1", 49, "!"),
+            ("Meta+[", "[", "BracketLeft", 219, ""),
+            ("-", "-", "Minus", 189, "-"),
+        ] {
+            let input = parse_key(text).unwrap();
+            assert_eq!(
+                (&*input.key, &*input.code, input.virtual_key, &*input.text),
+                (key, code, virtual_key, typed),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_plus_is_a_key_after_its_separator() {
+        for (text, modifiers) in [("+", 0), ("Control++", 2), ("Control+Shift++", 10)] {
+            let input = parse_key(text).unwrap_or_else(|_| panic!("{text} is a key"));
+            assert_eq!(
+                (&*input.key, &*input.code, input.modifiers),
+                ("+", "Equal", modifiers),
+                "{text}"
+            );
+        }
+        for text in ["", "Control+", "Shift", "x+a"] {
+            assert!(parse_key(text).is_err(), "{text}");
+        }
     }
 }
