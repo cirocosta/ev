@@ -210,17 +210,31 @@ fn open_under(talk: Talk, dark: bool, height: f32) -> Window {
     let (width, height) = (crate::panel::SIZE.0 as u16, height as u16);
     let mut window = Window::new(setup, width, height, dark);
     window.desk().panel_shown(true);
-    let started = std::time::Instant::now();
-    while talk != Talk::Without
-        && !(window.desk().tabs.iter())
-            .any(|tab| tab.data.snapshot().status == ev_live::Status::Live)
-    {
-        assert!(started.elapsed().as_secs() < 20, "no conversation");
-        window.draw();
-        std::thread::sleep(Duration::from_millis(1));
+    if talk != Talk::Without {
+        wait_for_live(&mut window);
     }
     settle(&mut window);
     window
+}
+
+fn wait_for_live(window: &mut Window) {
+    let started = std::time::Instant::now();
+    loop {
+        window.draw();
+        if window
+            .desk()
+            .tabs
+            .iter()
+            .any(|tab| tab.data.snapshot().status == ev_live::Status::Live)
+        {
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "no live conversation"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 fn key(window: &mut Window, key: Key) {
@@ -372,10 +386,10 @@ fn a_refused_handoff_keeps_words_with_an_unsent_card_reply() {
 fn main_with(text: &str) -> Window {
     let setup = Setup::new(Arc::new(Fixture(Talk::Short)));
     let mut main = Window::new(setup, 900, 700, false);
-    settle(&mut main);
+    main.draw();
     main.desk()
         .open_session(&SessionKey::new("local", "assistant"));
-    settle(&mut main);
+    wait_for_live(&mut main);
     composer(&mut main).field.set_text(text);
     main
 }
@@ -386,14 +400,15 @@ fn composer(window: &mut Window) -> &mut crate::chrome::composer::Composer {
     &mut window.desk().tabs.get_mut(at).unwrap().data.composer
 }
 
-/// Does in `main` what the panel left to it.
+/// Does in `main` what the panel left to its already-live session.
 fn hand_over(panel: &mut Window, main: &mut Window) {
     for act in panel.desk().panel_acts() {
         if let Act::Main(key, job) = act {
             main.desk().take_panel_job(key, job);
         }
     }
-    settle(main);
+    assert!(main.desk().panel_job.is_none(), "main session is not ready");
+    main.draw();
 }
 
 /// The whole card takes a picture, its header too: there is one box.
