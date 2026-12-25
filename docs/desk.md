@@ -91,10 +91,10 @@ unrecorded session aren't restored.
 
 ## The assistant
 
-Open a conversation from **Assistants**. On a supported server, use **+** to name an assistant and choose
-its machine, optional project folder, and instructions. The folder cannot change after creation. Each
-assistant keeps its own history on that machine. Use **Assistant details** to rename it or edit instructions
-for the next turn. Named assistants have no schedules or triggers.
+Open a conversation from **Assistants**. On a supported server, use **+** to pick a name, machine,
+optional project folder (fixed after creation), and instructions. Each assistant keeps its own history on that machine.
+Use **Assistant details** to rename it or edit instructions for the next turn. If settings change elsewhere,
+select **Use latest revision** to refresh the form without losing your edits. Named assistants have no schedules or triggers.
 
 The assistant has no **Archive** action. Desk carries your draft, images, and model choice to the next
 chapter. **Show earlier messages** opens the prior chapter; **Continue conversation** resumes the current one.
