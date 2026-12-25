@@ -353,6 +353,14 @@ pub struct Decide {
     pub take_control: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reason: String,
+    /// The full effect text the controller's client showed for exact review.
+    /// Admission only: the decision record does not repeat the effect.
+    #[serde(
+        default,
+        deserialize_with = "crate::present_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reviewed_effect: Option<String>,
 }
 impl From<Decide> for crate::Decision {
     fn from(value: Decide) -> Self {

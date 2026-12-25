@@ -2432,9 +2432,42 @@ impl Session {
         decision: Decision,
         take_control: bool,
     ) -> Result<()> {
+        self.decide_with_review(client, decision, take_control, None)
+    }
+    /// Exact-review approvals require the controller to confirm the full effect.
+    /// Old clients can still deny without approving anything unseen.
+    pub fn decide_with_review(
+        &self,
+        client: &str,
+        decision: Decision,
+        take_control: bool,
+        reviewed_effect: Option<&str>,
+    ) -> Result<()> {
         let mut owner = lock(&self.inner);
         let transfer = self.admit_with_control(&owner, client, take_control)?;
+        let is_pending = |approval: &&Value| text(approval, "id") == decision.approval;
+        let check_review = |approval: &Value| {
+            if matches!(
+                text(approval, "tool"),
+                ev_protocol::REQUEST_GOAL_TOOL | ev_protocol::REQUEST_PLAN_MODE_TOOL
+            ) {
+                if take_control {
+                    return Err(SessionError::conflict("this approval cannot take control"));
+                }
+                let effect = text(approval, "effect");
+                if decision.approved && (effect.is_empty() || reviewed_effect != Some(effect)) {
+                    return Err(SessionError::conflict(
+                        "confirm the full proposal before approving",
+                    ));
+                }
+            }
+            Ok(())
+        };
         if !take_control && owner.broken.is_some() {
+            // an unreviewed request must not settle an uncertain decision.
+            if let Some(approval) = owner.state.approval.as_ref().filter(is_pending) {
+                check_review(approval)?;
+            }
             self.repair_storage(&mut owner)?;
         }
         let matches = |e: &Value| {
@@ -2442,8 +2475,7 @@ impl Session {
                 && text(&e["decision"], "approval") == decision.approval
                 && e["decision"]["approved"].as_bool() == Some(decision.approved)
         };
-        if owner.state.approval.as_ref().map(|a| text(a, "id")) != Some(decision.approval.as_str())
-        {
+        let Some(approval) = owner.state.approval.as_ref().filter(is_pending) else {
             if owner
                 .journal
                 .mentioning("\"decision\"")
@@ -2454,17 +2486,13 @@ impl Session {
             return Err(SessionError::conflict(
                 "decision for an approval that does not wait",
             ));
-        }
+        };
+        check_review(approval)?;
         if take_control && owner.broken.is_some() {
             let other_pending = owner.state.question.is_some();
             return self.repair_decision(&mut owner, other_pending, matches);
         }
-        let delegated = owner
-            .state
-            .approval
-            .as_ref()
-            .map(|a| text(a, "delegation").to_owned())
-            .unwrap_or_default();
+        let delegated = text(approval, "delegation").to_owned();
         if transfer && !delegated.is_empty() {
             return Err(SessionError::conflict(
                 "take control explicitly before deciding a delegated approval",

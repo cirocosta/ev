@@ -140,12 +140,17 @@ pub const CODEMODE_MAX_OPEN_READS: usize = 32;
 /// them all: code mode defers only these, the tool set schedules them
 /// independently, and a pod session's call to one leaves its workspace clean.
 pub const READ_ONLY_TOOLS: &[&str] = &["read_file", "glob_files", "grep_files"];
+pub const REQUEST_GOAL_TOOL: &str = "request_goal";
+pub const REQUEST_PLAN_MODE_TOOL: &str = "request_plan_mode";
+
 /// Tools a code-mode program may not call: itself, the plan the person
 /// sees, and tools that interact with people or other sessions.
 pub const CODEMODE_FORBIDDEN: &[&str] = &[
     CODEMODE_TOOL,
     "plan",
     "present_plan",
+    REQUEST_GOAL_TOOL,
+    REQUEST_PLAN_MODE_TOOL,
     "ask",
     crate::async_question::TOOL,
     SUBAGENT_TOOL,

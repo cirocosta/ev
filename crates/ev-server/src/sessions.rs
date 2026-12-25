@@ -257,9 +257,15 @@ pub(crate) fn command(call: &Call) -> Reply {
         Command::Shell(shell) => session.submit_shell(client, shell)?,
         Command::Discard(discard) => session.discard(client, &discard.input)?,
         Command::Interrupt(interrupt) => session.interrupt_command(client, &interrupt)?,
-        Command::Decide(decision) => {
+        Command::Decide(mut decision) => {
             let take_control = decision.take_control;
-            session.decide_with_control(client, decision.into(), take_control)?;
+            let reviewed_effect = decision.reviewed_effect.take();
+            session.decide_with_review(
+                client,
+                decision.into(),
+                take_control,
+                reviewed_effect.as_deref(),
+            )?;
         }
         Command::Answer(mut answer) => {
             if let Some(guard) = answer.guard.take() {

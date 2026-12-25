@@ -921,6 +921,7 @@ fn decide(decision: &Decision) -> Command {
         approved: decision.approved,
         reason: decision.reason.clone(),
         take_control: false,
+        reviewed_effect: None,
     })
 }
 fn interrupt(turn: &str) -> Command {
