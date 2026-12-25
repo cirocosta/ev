@@ -345,15 +345,15 @@ Hover a recorded answer and choose **Show answer in Transcript** next to Copy an
 its line in **Journal**. **Context** on your message shows the turn's first model request instead.
 **Inspect transcript and context** in Details or **Show Transcript** opens the journal.
 
-- **Context** lists one request: instructions, tools, and conversation, each
-  with its size and share, then what was not in it. Sizes are bytes of text;
-  token counts come from the provider. Step through requests with the arrows.
-- **Journal** lists every recorded line and whether the request had it.
-  Filter by **All**, **Sent**, or **Not sent**, and use **Cmd-F** to find.
+- **Context** lists one request: instructions, tools, and conversation with their sizes and shares,
+  then what it left out. Sizes are bytes of text; token counts come from the provider.
+- **Journal** lists every recorded line and whether the request had it. Filter by **All**, **Sent**,
+  or **Not sent**, and use **Cmd-F** to find. **Esc** clears, then closes search.
 
-Select a line to read it as **Readable** text or **JSON**, **Copy** it, or **Show in conversation**.
-In both views, drag the divider up to make more room for details or down to see more rows.
-Claude Code builds its own requests, so its **Context** is empty; its journal is still complete.
+With the list focused, **Up/Down**, **Page Up/Page Down**, and **Home/End** move between lines.
+**Left/Right** change requests. With three or more requests, click a bar to open its first request.
+Select a line to read **Readable** text or **JSON**, **Copy**, or **Show in conversation**. Drag the
+split for more detail or rows. Claude Code builds its own requests: **Context** is empty, **Journal** is complete.
 
 ## Inspect a session and its timeline
 
