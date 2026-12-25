@@ -584,6 +584,15 @@ impl<'a> Stream<'a> {
         {
             return Err(Error::Protocol("invalid chat tool type".into()));
         }
+        let arguments = match &delta["function"]["arguments"] {
+            Value::String(arguments) => arguments,
+            Value::Null => "",
+            _ => {
+                return Err(Error::Protocol(
+                    "chat tool argument fragments must be strings".into(),
+                ));
+            }
+        };
         let call = self.calls.entry(index).or_default();
         if let Some(id) = delta["id"].as_str().filter(|s| !s.is_empty()) {
             if !call.id.is_empty() && call.id != id {
@@ -593,8 +602,7 @@ impl<'a> Stream<'a> {
         }
         call.name
             .push_str(delta["function"]["name"].as_str().unwrap_or_default());
-        call.arguments
-            .push_str(delta["function"]["arguments"].as_str().unwrap_or_default());
+        call.arguments.push_str(arguments);
         if call.id.len() > 1024 || call.name.len() > 1024 || call.arguments.len() > 4 << 20 {
             return Err(Error::Protocol("chat tool call exceeds byte limit".into()));
         }
@@ -1220,6 +1228,24 @@ mod tests {
                     .unwrap();
             }
             assert!(stream.consume(b"[DONE]").is_err());
+        }
+    }
+    #[test]
+    fn a_call_with_non_string_arguments_is_rejected() {
+        for arguments in [json!({"path":"fixture"}), json!([]), json!(0)] {
+            let mut cb = |_| {};
+            let mut stream = Stream::new("p", "m", &mut cb, Instant::now());
+            let event = chunk(
+                json!({"tool_calls":[{"index":0,"id":"c","function":{"name":"read","arguments":arguments}}]}),
+                json!("tool_calls"),
+            );
+            assert!(
+                matches!(
+                    stream.consume(&serde_json::to_vec(&event).unwrap()),
+                    Err(Error::Protocol(message)) if message == "chat tool argument fragments must be strings"
+                ),
+                "accepted {arguments}"
+            );
         }
     }
     #[test]
