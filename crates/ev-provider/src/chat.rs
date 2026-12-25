@@ -374,6 +374,16 @@ struct Call {
     name: String,
     arguments: String,
 }
+impl Call {
+    /// The arguments as JSON. Some endpoints send none for a tool without
+    /// parameters; that is an empty object.
+    fn arguments(&self) -> serde_json::Result<Value> {
+        if self.arguments.trim().is_empty() {
+            return Ok(json!({}));
+        }
+        serde_json::from_str(&self.arguments)
+    }
+}
 struct Stream<'a> {
     provider: &'a str,
     model: &'a str,
@@ -442,7 +452,8 @@ impl<'a> Stream<'a> {
         let choices = value["choices"]
             .as_array()
             .ok_or_else(|| Error::Protocol("chat chunk has no completion choice".into()))?;
-        if choices.is_empty() && !value["usage"].is_null() && !self.finish.is_empty() {
+        // a chunk may carry only the usage, or Azure's check of the prompt.
+        if choices.is_empty() {
             return Ok(false);
         }
         if choices.len() != 1 {
@@ -612,7 +623,8 @@ impl<'a> Stream<'a> {
                     "chat tool calls require unique IDs and nonempty names".into(),
                 ));
             }
-            let value: Value = serde_json::from_str(&call.arguments)
+            let value = call
+                .arguments()
                 .map_err(|_| Error::Protocol("chat tool arguments must be a JSON object".into()))?;
             if !value.is_object() {
                 return Err(Error::Protocol(
@@ -633,9 +645,9 @@ impl<'a> Stream<'a> {
         };
         for call in self.calls.into_values() {
             message.tool_calls.push(ToolCall {
+                arguments: call.arguments()?,
                 id: call.id,
                 name: call.name,
-                arguments: serde_json::from_str(&call.arguments)?,
             });
         }
         if !self.reasoning.is_empty() || !self.reasoning_content.is_empty() {
@@ -1209,6 +1221,39 @@ mod tests {
             }
             assert!(stream.consume(b"[DONE]").is_err());
         }
+    }
+    #[test]
+    fn a_call_without_arguments_has_an_empty_object() {
+        for arguments in [json!(""), json!(" "), Value::Null] {
+            let mut cb = |_| {};
+            let mut stream = Stream::new("p", "m", &mut cb, Instant::now());
+            let event = chunk(
+                json!({"tool_calls":[{"index":0,"id":"c","function":{"name":"get_goal","arguments":arguments}}]}),
+                json!("tool_calls"),
+            );
+            stream
+                .consume(&serde_json::to_vec(&event).unwrap())
+                .unwrap();
+            assert!(stream.consume(b"[DONE]").unwrap(), "{arguments}");
+            let message = stream.into_response().unwrap().message;
+            assert_eq!(message.tool_calls[0].arguments, json!({}), "{arguments}");
+        }
+    }
+    #[test]
+    fn a_chunk_without_choices_before_the_answer_is_skipped() {
+        let mut cb = |_| {};
+        let mut stream = Stream::new("p", "m", &mut cb, Instant::now());
+        for event in [
+            // Azure reports its check of the prompt first.
+            json!({"id":"","model":"","choices":[],"prompt_filter_results":[{"prompt_index":0}]}),
+            chunk(json!({"content":"hi"}), json!("stop")),
+        ] {
+            stream
+                .consume(&serde_json::to_vec(&event).unwrap())
+                .unwrap();
+        }
+        assert!(stream.consume(b"[DONE]").unwrap());
+        assert_eq!(stream.into_response().unwrap().message.text, "hi");
     }
     #[test]
     fn output_after_finish_and_changing_call_identity_fail() {
