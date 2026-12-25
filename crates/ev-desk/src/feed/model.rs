@@ -580,8 +580,7 @@ pub(super) fn agent_name<'a>(
 ) -> &'a str {
     names
         .and_then(|names| names.title(parent, child))
-        .map(AsRef::as_ref)
-        .unwrap_or_else(|| super::view::short(&child.id))
+        .map_or_else(|| super::view::short(&child.id), AsRef::as_ref)
 }
 
 impl Row for FeedRow {

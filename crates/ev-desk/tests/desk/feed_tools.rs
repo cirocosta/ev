@@ -333,10 +333,14 @@ fn label_point(rig: &mut Rig, row: u64, text: &str) -> (f32, f32) {
     (label.x + 3.0, label.y + label.height / 2.0)
 }
 
-#[test]
-fn an_inline_file_action_uses_the_child_machine_and_workspace() {
-    let parent_id = "0123456789abcdef0123456789abcdef";
-    let (parent, child) = crate::inline::parent(parent_id, "worker");
+fn assert_no_file_calls(bus: &common::Bus) {
+    assert_eq!(
+        bus.file_calls(),
+        [] as [(String, Option<(String, String)>); 0]
+    );
+}
+
+fn inline_worker_file_journal(parent_id: &str, child: &str) -> String {
     let journal = calls_in(
         "/worker/project",
         &[(
@@ -352,10 +356,17 @@ fn an_inline_file_action_uses_the_child_machine_and_workspace() {
     header["session"]["id"] = json!(child);
     header["session"]["incarnation"] = json!(child);
     header["session"]["parent"] = json!({"session": parent_id, "machine": "alpha", "call": "call"});
-    let journal = std::iter::once(header.to_string())
+    std::iter::once(header.to_string())
         .chain(lines.map(str::to_owned))
         .collect::<Vec<_>>()
-        .join("\n");
+        .join("\n")
+}
+
+#[test]
+fn an_inline_file_action_uses_the_child_machine_and_workspace() {
+    let parent_id = "0123456789abcdef0123456789abcdef";
+    let (parent, child) = crate::inline::parent(parent_id, "worker");
+    let journal = inline_worker_file_journal(parent_id, &child);
     let mut source = common::Fixture::parse(&parent);
     source
         .children
@@ -406,7 +417,7 @@ fn an_inline_file_action_uses_the_child_machine_and_workspace() {
         rig.center_of("Open in Editor").is_none(),
         "collapsed child's menu"
     );
-    assert!(bus.file_calls().is_empty());
+    assert_no_file_calls(&bus);
     rig.desk().toggle_inline_child(index, id);
     rig.settle("the child file row returned", |d| {
         d.feed().is_some_and(|f| {
@@ -1328,7 +1339,7 @@ fn a_file_menu_cannot_follow_a_replaced_session() {
         eprintln!("DOT_STALE_FILE_CALL {:?}", bus.file_calls());
         panic!("menu from replaced /old journal opened a relative path in /new");
     }
-    assert!(bus.file_calls().is_empty());
+    assert_no_file_calls(&bus);
     let id = tools(&mut rig)[0].1;
     let point = label_point(&mut rig, id, "different.rs");
     right_click(&mut rig, point);
@@ -1356,5 +1367,5 @@ fn a_file_menu_is_revoked_when_its_route_retires() {
     bus.retire_follow();
     rig.nudge();
     assert!(rig.center_of("Open in Editor").is_none());
-    assert!(bus.file_calls().is_empty());
+    assert_no_file_calls(&bus);
 }

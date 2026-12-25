@@ -155,17 +155,17 @@ impl AgentRows {
         authority: &AgentAuthority,
     ) -> Option<(AgentNames, Vec<u64>)> {
         let mut changed = FxHashSet::default();
-        let mut named = 0;
+        let mut resolved_count = 0;
         for (parent, child, ids) in self.routes() {
             #[cfg(feature = "probe")]
             count_work(0, 1);
             let title = authority.title(parent, child);
-            named += usize::from(title.is_some());
+            resolved_count += usize::from(title.is_some());
             if title != old.and_then(|names| names.title(parent, child)) {
                 changed.extend(ids.iter().copied());
             }
         }
-        if changed.is_empty() && named == old.map_or(0, AgentNames::len) {
+        if changed.is_empty() && resolved_count == old.map_or(0, AgentNames::len) {
             return None;
         }
         let mut names = AgentNames::default();
@@ -198,7 +198,7 @@ pub(super) fn count_work(kind: usize, count: u64) {
 }
 
 /// Key comparisons, row invalidations and reader-state publications made
-/// by agent-label refresh on this thread. Separate from FeedList reads.
+/// by agent-label refresh on this thread. Separate from `FeedList` reads.
 #[cfg(feature = "probe")]
 pub fn agent_name_work_here() -> [u64; 3] {
     NAME_WORK.with(std::cell::Cell::get)
