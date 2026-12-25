@@ -70,12 +70,22 @@ fn push_text(out: &mut Vec<Piece>, text: &mut String) {
 }
 
 /// Where the title `html` starts with ends: at its `</summary>`, or with
-/// `html` if it has none.
+/// `html` if it has none. A comment or another tag's quotes do not end it.
 fn title_end(html: &str) -> usize {
-    html.match_indices("</")
-        .map(|(at, _)| at)
-        .find(|&at| tag(&html[at..]).is_some_and(|tag| name(tag) == "/summary"))
-        .unwrap_or(html.len())
+    let mut rest = html;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at..];
+        rest = if rest.starts_with("<!--") {
+            after_comment(rest)
+        } else {
+            match tag(rest) {
+                Some(tag) if name(tag) == "/summary" => return html.len() - rest.len(),
+                Some(tag) => &rest[tag.len() + 2..],
+                None => &rest[1..],
+            }
+        };
+    }
+    html.len()
 }
 
 /// What follows the comment `html` starts with; nothing if it never ends.
@@ -194,6 +204,16 @@ mod tests {
                 "<summary>a</summary-x> b</summarys> c</SUMMARY\n>d",
                 vec![summary("a b c"), text("d")],
             ),
+            // nor does one in a comment, or inside another tag's quotes.
+            (
+                "<summary>a<!-- </summary> --> b</summary>c",
+                vec![summary("a b"), text("c")],
+            ),
+            (
+                r#"<summary><b title="</summary>">a</b> b</summary>c"#,
+                vec![summary("a b"), text("c")],
+            ),
+            ("<summary>a<!-- </summary>b", vec![summary("a")]),
             ("a<br/>\nb<br>c", vec![text("a\nb\nc")]),
             (
                 r#"<img width=9 alt="a > b" src='x.png?a=1&amp;b' />"#,
