@@ -1897,14 +1897,6 @@ mod tests {
     }
 
     #[test]
-    fn final_tick_at_max_remains_pending() {
-        let mut state = Interval::new(i64::MAX, 1, 1).unwrap();
-        state.advance(i64::MAX);
-        assert!(state.pending().is_some());
-        assert!(state.take(i64::MAX).is_some());
-    }
-
-    #[test]
     fn pause_discards_pending() {
         let mut state = Interval::new(0, 10, 1).unwrap();
         state.advance(0);
@@ -1916,15 +1908,14 @@ mod tests {
     #[test]
     fn validates_and_handles_extreme_clock_values() {
         assert!(Interval::new(0, -1, 0).is_none());
-        let mut state = Interval::new(i64::MIN, 2, 0).unwrap();
-        state.advance(i64::MAX);
-        assert_eq!(state.next_due(), None);
-        assert_eq!(
-            state.pending(),
-            Some(Occurrence {
-                due: i64::MAX - 1,
-                expires: None
-            })
-        );
+        for (first, period, due) in [(i64::MIN, 2, i64::MAX - 1), (i64::MAX, 1, i64::MAX)] {
+            let mut state = Interval::new(first, period, 0).unwrap();
+            let final_tick = Some(Occurrence { due, expires: None });
+            state.advance(i64::MAX);
+            assert_eq!(state.next_due(), None, "first tick {first}");
+            assert_eq!(state.pending(), final_tick, "first tick {first}");
+            assert_eq!(state.take(i64::MAX), final_tick, "first tick {first}");
+            assert_eq!(state.take(i64::MAX), None, "first tick {first}");
+        }
     }
 }
