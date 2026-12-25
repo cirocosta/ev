@@ -488,17 +488,6 @@ impl Store {
         Ok(lock)
     }
 
-    /// True only for the exact, validated terminal marker. Lists can skip
-    /// these IDs before choosing a page, without decoding ordinary records
-    /// or suppressing unreadable ones. The final record read still decides
-    /// visibility if a deletion races the listing.
-    pub fn has_deleted_marker(&self) -> bool {
-        std::fs::symlink_metadata(&self.path)
-            .is_ok_and(|metadata| metadata.len() == DELETED_MARKER.len() as u64)
-            && fs::read(&self.path, DELETED_MARKER.len() as u64)
-                .is_ok_and(|bytes| bytes == DELETED_MARKER)
-    }
-
     /// Deleted identities are absent to readers, but not available to writers.
     pub fn read(&self) -> Result<Option<Record>> {
         match self.read_stored()? {
@@ -1248,7 +1237,6 @@ mod tests {
             br#"{"version":1,"deleted":false}"#,
         ] {
             fs::replace(&store.path, bytes).unwrap();
-            assert!(!store.has_deleted_marker());
             assert!(store.read().is_err());
             assert!(store.create(100, 60, 1).is_err());
             assert!(
