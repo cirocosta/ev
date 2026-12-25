@@ -815,7 +815,9 @@ fn assert_replayed_file_route(moved: &SessionSnap, reference: &SessionSnap, sess
     let original = &reference_files[0];
     // Fake endpoints serve a shared journal header independently of their
     // URL IDs. The recorded file identity stays the same across replay.
-    assert_eq!(original.session, key("alpha", &reference.id));
+    let header: serde_json::Value = serde_json::from_str(&fixture("idle")[0]).unwrap();
+    let recorded_id = header["session"]["id"].as_str().unwrap();
+    assert_eq!(original.session, key("alpha", recorded_id));
     let mut expected = original.clone();
     expected.session.machine = Arc::clone(&session.machine);
     assert_eq!(
