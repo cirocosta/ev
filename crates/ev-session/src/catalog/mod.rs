@@ -1387,7 +1387,7 @@ impl<S: Sessions> Catalog<S> {
             if !exact {
                 let same_or_growing = |a: FileKey, b| a == b || a.grows_to(b, S::MAX_JOURNAL_BYTES);
                 if attempt < MAX_ATTEMPTS
-                    || key != before
+                    || !same_or_growing(key, before)
                     || !same_or_growing(before, after)
                     || !same_or_growing(after, path)
                     || !matches!(fold, Fold::Session { .. } | Fold::Empty)

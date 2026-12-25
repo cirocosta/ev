@@ -66,6 +66,7 @@ struct Shared {
     folding: AtomicUsize,
     most_folding: AtomicUsize,
     fold_gates: Mutex<HashMap<SessionId, Gate>>,
+    open_gates: Mutex<HashMap<SessionId, Gate>>,
     /// taken in order, one per call that finds the session loaded.
     loaded_gates: Mutex<VecDeque<Gate>>,
     /// taken by the next call that finds the session not loaded.
@@ -145,6 +146,8 @@ impl Sessions for Fake {
         let running = self.0.folding.fetch_add(1, Ordering::SeqCst) + 1;
         self.0.most_folding.fetch_max(running, Ordering::SeqCst);
         self.0.folds.lock().unwrap().push(id);
+        let gate = self.0.open_gates.lock().unwrap().remove(&id);
+        pass(gate);
         let capture = || -> io::Result<_> {
             let file = fs::File::open(self.0.dir.join(format!("{id}.jsonl")))?;
             let before = FileKey::of(&file.metadata()?);
@@ -381,6 +384,12 @@ impl World {
     fn pause_fold(&self, id: SessionId) -> Paused {
         let (gate, paused) = gate();
         self.shared.fold_gates.lock().unwrap().insert(id, gate);
+        paused
+    }
+
+    fn pause_open(&self, id: SessionId) -> Paused {
+        let (gate, paused) = gate();
+        self.shared.open_gates.lock().unwrap().insert(id, gate);
         paused
     }
 
@@ -1195,12 +1204,21 @@ fn a_replaced_file_is_not_cached_under_the_restored_path_key() {
 
 #[test]
 fn a_continuously_growing_journal_does_not_fail_the_listing() {
+    growing_journal(World::pause_fold, "appended-3");
+}
+
+#[test]
+fn a_journal_growing_before_each_open_does_not_fail_the_listing() {
+    growing_journal(World::pause_open, "appended-4");
+}
+
+fn growing_journal(pause: fn(&World, SessionId) -> Paused, expected: &str) {
     let w = world();
     let id = w.session(1, "1");
     w.session(2, "0");
     let initial_key = w.key(id);
     let now = w.catalog.clock.monotonic();
-    let mut captured = w.pause_fold(id);
+    let mut captured = pause(&w, id);
     thread::scope(|scope| {
         let reader = scope.spawn(|| w.catalog.list_at(now));
         for n in 2..=4 {
@@ -1209,7 +1227,7 @@ fn a_continuously_growing_journal_does_not_fail_the_listing() {
                 .recv_timeout(Duration::from_secs(5))
                 .unwrap();
             w.append(id, &format!("title {n} appended-{n}\n"));
-            let next = (n < 4).then(|| w.pause_fold(id));
+            let next = (n < 4).then(|| pause(&w, id));
             captured.release.send(()).unwrap();
             if let Some(next) = next {
                 captured = next;
@@ -1220,7 +1238,7 @@ fn a_continuously_growing_journal_does_not_fail_the_listing() {
             rows.iter()
                 .map(|row| row.title.as_str())
                 .collect::<Vec<_>>(),
-            ["appended-3", "t2"]
+            [expected, "t2"]
         );
         assert_eq!(deadline, now);
     });
