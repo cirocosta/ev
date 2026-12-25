@@ -385,3 +385,38 @@ fn a_skipped_jest_test_keeps_its_whole_name() {
         .collect();
     assert_eq!(skipped, ["refunds › skipped rows", "refunds › todo list"]);
 }
+
+#[test]
+fn repeated_parallel_summaries_keep_their_own_facts() {
+    let cases = [
+        ("cargo test", "cargo"),
+        ("go test -v", "go-v"),
+        ("go test -json", "go-json"),
+        ("pytest -v", "pytest-v"),
+        ("jest --verbose", "jest-verbose"),
+        ("vitest run", "vitest"),
+    ];
+    let reports: Vec<_> = cases
+        .into_iter()
+        .map(|(command, name)| {
+            let output = fixture(name);
+            let expected = serde_json::to_value(parse(command, &output).unwrap()).unwrap();
+            (command, output, expected)
+        })
+        .collect();
+    let start = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for thread in 0..4 {
+            let reports = &reports;
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                for n in 0..32 {
+                    let (command, output, expected) = &reports[(n + thread) % reports.len()];
+                    let actual = serde_json::to_value(parse(command, output).unwrap()).unwrap();
+                    assert_eq!(&actual, expected);
+                }
+            });
+        }
+    });
+}
