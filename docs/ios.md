@@ -102,8 +102,11 @@ overwritten: the sheet shows the labels as they are now with your changes, and
 you save again. If the result is unknown, **Save** sends the same change again.
 
 **Labels** on the New Session page chooses them before the start. New Session
-from a label's list begins with that label. If a start fails, trying again
-sends the labels it was first sent with.
+from a label's list begins with that label. Retry with the same choices to
+send the original request again. Different labels can start a separate
+session, so if the first result is unknown, check the session list before
+changing them. If the app cannot verify the changed labels, reconnect the
+original machine or restore the original selection.
 
 A machine needs the `session-labels-v1` capability. On an older server,
 sessions show no labels and have no **Labels** row, and a start with labels is
