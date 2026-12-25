@@ -5,6 +5,7 @@ use super::sidebar::query_excludes;
 use super::*;
 use crate::directory::Extra;
 use crate::tree::Change;
+use ev_protocol::session_labels::Label;
 
 /// The sidebar's rows as text: `id count` of what the session started.
 fn shape(rows: &Tree<SidebarRow>) -> Vec<String> {
@@ -57,8 +58,15 @@ fn expected(snap: &DirectorySnap, filter: &Filter) -> Vec<String> {
         .iter()
         .filter(|top| top.depth == 0 && !top.is_assistant() && !filter.machine_excludes(top))
         .filter_map(|top| {
+            let labeled = match &filter.label {
+                LabelFilter::Any => true,
+                LabelFilter::Unlabeled => top.labels() == Some(&[]),
+                LabelFilter::Id(id) => top
+                    .labels()
+                    .is_some_and(|labels| labels.iter().any(|label| label.id == **id)),
+            };
             let (d, matched) = totals.get(&top.key)?;
-            matched.then(|| {
+            (*matched && labeled).then(|| {
                 format!(
                     "{} {:?} {} {} {} {:?} {}",
                     top.key.id,
@@ -106,6 +114,24 @@ fn a_search_follows_random_changes_like_a_fresh_build() {
     });
 }
 
+#[test]
+fn sidebar_label_filters_follow_random_changes_like_a_fresh_build() {
+    for label in [LabelFilter::Id("one".into()), LabelFilter::Unlabeled] {
+        follow_random_changes(&Filter {
+            label,
+            hide_closed: true,
+            ..Filter::default()
+        });
+    }
+}
+
+fn with_labels(labels: impl Into<Arc<[Label]>>) -> Arc<Extra> {
+    Arc::new(Extra {
+        organization_labels: Some(labels.into()),
+        ..Extra::default()
+    })
+}
+
 // one oracle loop: rows, change lists and finding
 fn follow_random_changes(filter: &Filter) {
     let mut seed = 0x0bad_cafe_f00d_1234u64;
@@ -142,6 +168,18 @@ fn follow_random_changes(filter: &Filter) {
                 );
                 if next(30) == 0 {
                     s.extra = Some(assistant());
+                } else if filter.label != LabelFilter::Any {
+                    s.extra = match next(4) {
+                        0 => None,
+                        1 => Some(with_labels([])),
+                        n => {
+                            let name = if n == 2 { "one" } else { "two" };
+                            Some(with_labels([Label {
+                                id: name.into(),
+                                name: name.into(),
+                            }]))
+                        }
+                    };
                 }
                 model.insert(id.clone(), s.clone());
                 batch.push(SummaryChange::Upsert(s));
@@ -389,21 +427,12 @@ fn label_filter_combines_with_machine_and_uses_top_session() {
     let mut directory = Directory::new();
     let alpha: Arc<str> = "alpha".into();
     let mut labeled = titled("a1", None, "first", "alpha");
-    labeled.extra = Some(Arc::new(Extra {
-        organization_labels: Some(
-            vec![ev_protocol::session_labels::Label {
-                id: "one".into(),
-                name: "One".into(),
-            }]
-            .into(),
-        ),
-        ..Extra::default()
-    }));
+    labeled.extra = Some(with_labels([Label {
+        id: "one".into(),
+        name: "One".into(),
+    }]));
     let mut unlabeled = titled("a2", None, "second", "alpha");
-    unlabeled.extra = Some(Arc::new(Extra {
-        organization_labels: Some(Arc::default()),
-        ..Extra::default()
-    }));
+    unlabeled.extra = Some(with_labels([]));
     directory.relist(
         &alpha,
         &[
