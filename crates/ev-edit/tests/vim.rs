@@ -295,6 +295,76 @@ fn operators_with_motions_and_doubled() {
     assert_eq!(run("one two", "$d0"), "o");
 }
 
+/// `keys` in a file that holds `text`, which ends in a newline of its own:
+/// the lines after them, and the cursor's line and byte column.
+fn typed(text: &str, keys: &str) -> (String, usize, usize) {
+    let mut d = doc(&format!("{text}\n"));
+    d.vim_keys(keys);
+    let column = d.cursor() - d.buffer().line_start(d.line());
+    (d.buffer().contents(), d.line(), column)
+}
+
+// the expected values of these three tests are what Vim 9.1 does
+
+#[test]
+fn a_join_puts_no_space_before_a_closing_parenthesis() {
+    for (text, keys, expected, line, column) in [
+        ("foo(\n)", "J", "foo()", 0, 4),
+        ("foo(\n  );\nb", "J", "foo();\nb", 0, 4),
+        ("a \n)", "J", "a )", 0, 2),
+        // a selection in one line joins the next, as `J` alone does
+        ("a\nb\nc", "VJ", "a b\nc", 0, 1),
+        ("a b\nc", "vJ", "a b c", 0, 3),
+        ("a\nb", "jVJ", "a\nb", 1, 0),
+    ] {
+        let expected = (expected.to_owned(), line, column);
+        assert_eq!(typed(text, keys), expected, "{text:?} {keys}");
+    }
+}
+
+#[test]
+fn whole_lines_include_an_empty_last_line() {
+    for (text, keys, expected, line) in [
+        ("a\nb\n", "jcGx<esc>", "a\nx", 1),
+        ("a\nb\n", "jVjcx<esc>", "a\nx", 1),
+        ("a\nb\n", "jdj", "a", 0),
+        ("a\nb\n", "jVjd", "a", 0),
+        ("a\n", "dj", "", 0),
+        // it is one of the lines yanked, too
+        ("a\nb\n", "jyjggP", "b\n\na\nb\n", 0),
+        ("a\nb\n", "jVjyggP", "b\n\na\nb\n", 0),
+        ("a\nb\n", "jdjp", "a\nb\n", 1),
+        ("a\n", "jyyP", "a\n\n", 1),
+        ("a\n", "jddp", "a\n", 1),
+        // the cursor goes to the pasted line, an empty one included
+        ("a\n\nb", "jyyP", "a\n\n\nb", 1),
+        ("a\n\nb", "jyyggp", "a\n\n\nb", 1),
+        ("a\nb\n", "yyjVjp", "a\na", 1),
+        // without one, the last line goes back whole
+        ("a\nx", "jyyggP", "x\na\nx", 0),
+        ("a\nx", "jddP", "x\na", 0),
+    ] {
+        let expected = (expected.to_owned(), line, 0);
+        assert_eq!(typed(text, keys), expected, "{text:?} {keys}");
+    }
+}
+
+#[test]
+fn a_delete_of_all_the_words_of_some_lines_takes_the_lines() {
+    for (text, keys, expected) in [
+        ("one two\nthree four\nfive", "d4w", "five"),
+        ("one\ntwo  \nthree", "d2e", "three"),
+        ("one\ntwo\nthree", "2D", "three"),
+        ("  one\ntwo\nthree", "wd2$", "three"),
+        ("one\ntwo\nthree", "d2ep", "three\none\ntwo"),
+        // not when something is left of a line, and not for a change
+        ("a one\ntwo\nthree", "wd2e", "a \nthree"),
+        ("a\nb\nc", "c2$x<esc>", "x\nc"),
+    ] {
+        assert_eq!(typed(text, keys).0, expected, "{text:?} {keys}");
+    }
+}
+
 #[test]
 fn single_key_edits() {
     assert_eq!(run("abc", "x"), "bc");

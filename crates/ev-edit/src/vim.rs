@@ -483,14 +483,14 @@ impl Document {
                 (self.first_nonblank(row), Extent::Line)
             }
             "w" | "b" | "e" => return Some(self.word_motion(key, n, operator)),
-            "{" | "}" => return self.paragraph_motion(key == "}", n, operator),
-            "%" => return self.delimiter_motion(count, operator),
+            "{" | "}" => return self.paragraph_motion(key == "}", n),
+            "%" => return self.delimiter_motion(count),
             _ => return self.character_motion(key, n),
         };
         Some(Motion { to, extent })
     }
 
-    fn delimiter_motion(&self, count: Option<usize>, operator: Option<char>) -> Option<Motion> {
+    fn delimiter_motion(&self, count: Option<usize>) -> Option<Motion> {
         if let Some(percent) = count {
             if percent > 100 {
                 return None;
@@ -501,30 +501,8 @@ impl Document {
                 extent: Extent::Line,
             });
         }
-        let to = self.matching_delimiter()?;
-        if operator == Some('d') {
-            let low = self.cursor.min(to);
-            let high = self.cursor.max(to);
-            let first = self.buf.line_of(low);
-            let last = self.buf.line_of(high);
-            let after = self.buf.next_boundary(high);
-            if first != last
-                && low <= self.first_nonblank(first)
-                && self
-                    .buf
-                    .bytes_at(after)
-                    .take(self.buf.line_end(last).saturating_sub(after))
-                    .all(|b| matches!(b, b' ' | b'\t'))
-            {
-                // a delete covering the content of both outer lines is linewise
-                return Some(Motion {
-                    to,
-                    extent: Extent::Line,
-                });
-            }
-        }
         Some(Motion {
-            to,
+            to: self.matching_delimiter()?,
             extent: Extent::Inclusive,
         })
     }
@@ -725,7 +703,7 @@ impl Document {
         Some(Motion { to, extent })
     }
 
-    fn paragraph_motion(&self, forward: bool, n: usize, operator: Option<char>) -> Option<Motion> {
+    fn paragraph_motion(&self, forward: bool, n: usize) -> Option<Motion> {
         let empty = |line| self.buf.line_start(line) == self.buf.line_end(line);
         let mut line = self.line();
         let edge = if forward { self.last_line() } else { 0 };
@@ -753,19 +731,6 @@ impl Document {
                     to = self.clamp_line_end(self.buf.line_end(line));
                     extent = Extent::Inclusive;
                 }
-            }
-        }
-        if operator.is_some() {
-            let start = self.cursor.min(to);
-            let end = self.cursor.max(to);
-            let first = self.buf.line_of(start);
-            let last = self.buf.line_of(end);
-            if first != last
-                && extent == Extent::Inclusive
-                && operator == Some('d')
-                && start <= self.first_nonblank(first)
-            {
-                extent = Extent::Line;
             }
         }
         Some(Motion { to, extent })
@@ -940,7 +905,7 @@ impl Document {
     fn operate(&mut self, op: char, motion: Motion) {
         let mut range = self.cursor.min(motion.to)..self.cursor.max(motion.to);
         let mut extent = motion.extent;
-        let (first, last) = (self.buf.line_of(range.start), self.buf.line_of(range.end));
+        let (first, mut last) = (self.buf.line_of(range.start), self.buf.line_of(range.end));
         if extent == Extent::Exclusive && first != last && range.end == self.buf.line_start(last) {
             // an edge at column zero leaves the line break before it out of
             // the edit, unless whole lines are in it
@@ -949,12 +914,28 @@ impl Document {
             } else {
                 range.end = self.buf.line_end(last - 1);
             }
+            last -= 1;
+        } else if op == 'd' && extent != Extent::Line && first != last {
+            let after = match extent {
+                Extent::Inclusive => self.buf.next_boundary(range.end),
+                _ => range.end,
+            };
+            let end = self.buf.line_end(last);
+            if range.start <= self.first_nonblank(first)
+                && self
+                    .buf
+                    .bytes_at(after)
+                    .take(end.saturating_sub(after))
+                    .all(|b| matches!(b, b' ' | b'\t'))
+            {
+                // a delete that leaves no word of its lines takes the lines
+                extent = Extent::Line;
+            }
         }
         let linewise = matches!(extent, Extent::Line | Extent::LineBeforeBoundary);
         match extent {
             Extent::Line => {
-                range.start = self.buf.start_of_line(range.start);
-                let last = self.buf.line_of(range.end);
+                range.start = self.buf.line_start(first);
                 range.end = self.buf.line_start(last + 1);
             }
             Extent::LineBeforeBoundary => {
@@ -966,9 +947,11 @@ impl Document {
             }
             Extent::Exclusive => {}
         }
-        if !range.is_empty() {
+        if linewise && !self.buf.is_empty() {
+            self.set_yank(self.whole_lines(first, last), true);
+        } else if !range.is_empty() {
             let text = self.buf.slice(range.clone()).into_owned();
-            self.set_yank(text, linewise);
+            self.set_yank(text, false);
         }
         if op == 'y' {
             if !range.is_empty() && motion.to < self.cursor {
@@ -977,7 +960,7 @@ impl Document {
             return;
         }
         if linewise {
-            self.line_edit_range(&mut range, op);
+            range = self.line_edit_range(first, last, op);
         }
         if op == 'c' {
             self.enter_insert();
@@ -1000,21 +983,29 @@ impl Document {
         self.yank = Some(Yank { text, linewise });
     }
 
-    /// A linewise `c` keeps the last line's terminator; a linewise `d` of
-    /// the last line takes the terminator before it.
-    fn line_edit_range(&self, range: &mut Range<usize>, op: char) {
-        if op == 'c' {
-            if range.start < range.end {
-                range.end = self.buf.end_of_line(range.end - 1);
-            }
-            return;
+    /// The text of the lines `first..=last`, as a yank of whole lines keeps
+    /// it: a paste drops one final line end, so an empty last line of the file
+    /// gets one.
+    fn whole_lines(&self, first: usize, last: usize) -> String {
+        let end = self.buf.line_start(last + 1);
+        let mut text = self.buf.slice(self.buf.line_start(first)..end).into_owned();
+        if self.buf.line_start(last) == end {
+            text.push_str(self.newline());
         }
-        if range.end == self.buf.len() && self.buf.line_of(range.start) > 0 {
-            let ends_with_newline = self.buf.byte(self.buf.len().saturating_sub(1)) == Some(b'\n');
-            if !ends_with_newline || range.start == range.end {
-                let prev = self.buf.line_of(range.start) - 1;
-                range.start = self.buf.line_end(prev);
-            }
+        text
+    }
+
+    /// What an edit of the lines `first..=last` removes: a `c` keeps the last
+    /// one's terminator, and a `d` up to the last line of the file takes the
+    /// terminator before them.
+    fn line_edit_range(&self, first: usize, last: usize, op: char) -> Range<usize> {
+        let start = self.buf.line_start(first);
+        if op == 'c' {
+            start..self.buf.line_end(last)
+        } else if last == self.last_line() && first > 0 {
+            self.buf.line_end(first - 1)..self.buf.line_end(last)
+        } else {
+            start..self.buf.line_start(last + 1)
         }
     }
 
@@ -1048,13 +1039,13 @@ impl Document {
         else {
             return self.clear_visual();
         };
-        let replaced = self.selected_text();
+        let replaced = self.visual_text();
         let ranges = self.visual_ranges();
+        let ends_line = self.buf.line_of(self.visual_end()) < self.last_line();
         self.clear_visual();
         let nl = self.newline();
         let lines = kind == VisualKind::Line;
         let at = ranges[0].start;
-        let ends_line = self.buf.slice(ranges[0].clone()).ends_with('\n');
         let block = if lines || linewise {
             let body = text.strip_suffix(nl).unwrap_or(&text);
             let block = vec![body; n.max(1)].join(nl);
@@ -1105,21 +1096,15 @@ impl Document {
             let body = text.strip_suffix(nl).unwrap_or(&text);
             let block = vec![body; n].join(nl);
             let line = self.line();
-            let (at, insert) = if after {
-                let next = self.buf.line_start(line + 1);
-                if next == self.buf.len() && self.buf.byte(next.wrapping_sub(1)) != Some(b'\n') {
-                    // the last line has no terminator: add one first
-                    (next, format!("{nl}{block}"))
-                } else {
-                    (next, format!("{block}{nl}"))
-                }
+            let next = self.buf.line_start(line + 1);
+            let (at, insert, first_line_at) = if !after {
+                let at = self.buf.line_start(line);
+                (at, format!("{block}{nl}"), at)
+            } else if line == self.last_line() {
+                // the last line has no terminator: add one first
+                (next, format!("{nl}{block}"), next + nl.len())
             } else {
-                (self.buf.line_start(line), format!("{block}{nl}"))
-            };
-            let first_line_at = if insert.starts_with(nl) {
-                at + nl.len()
-            } else {
-                at
+                (next, format!("{block}{nl}"), next)
             };
             self.change(|d| {
                 d.splice(at..at, &insert);
@@ -1156,6 +1141,7 @@ impl Document {
                 .slice(self.buf.line_start(line)..self.buf.line_end(line));
             let content = text.trim_start_matches(char::is_whitespace);
             if !content.is_empty()
+                && !content.starts_with(')')
                 && joined
                     .chars()
                     .next_back()
@@ -1296,6 +1282,22 @@ impl Document {
         range
     }
 
+    /// The later end of the VISUAL selection.
+    fn visual_end(&self) -> usize {
+        let anchor = self.visual.as_ref().map_or(self.cursor, |v| v.anchor);
+        anchor.max(self.cursor)
+    }
+
+    /// What a command yanks from the VISUAL selection.
+    fn visual_text(&self) -> Option<String> {
+        let v = self.visual.as_ref()?;
+        if v.kind != VisualKind::Line {
+            return self.selected_text();
+        }
+        let first = self.buf.line_of(v.anchor.min(self.cursor));
+        Some(self.whole_lines(first, self.buf.line_of(self.visual_end())))
+    }
+
     /// The selected bytes, in document order; a block gives a range per row,
     /// empty rows included.
     pub(crate) fn visual_ranges(&self) -> Vec<Range<usize>> {
@@ -1371,9 +1373,10 @@ impl Document {
         };
         if key == "J" {
             let first = self.buf.line_of(v.anchor.min(self.cursor));
-            let last = self.buf.line_of(v.anchor.max(self.cursor));
+            let last = self.buf.line_of(self.visual_end());
             self.clear_visual();
-            self.join_lines(first, last);
+            // one line joins the next, as `J` alone does
+            self.join_lines(first, last.max(first + 1).min(self.last_line()));
             return true;
         }
         if key == "gq" {
@@ -1387,7 +1390,8 @@ impl Document {
         let key = if key == "s" { "c" } else { key };
         let left = self.block_columns(&v).start;
         let block_change = v.kind == VisualKind::Block && key == "c";
-        let text = self.selected_text();
+        let last = self.buf.line_of(self.visual_end());
+        let text = self.visual_text();
         if let Some(t) = text {
             self.set_yank(t, v.kind == VisualKind::Line);
         }
@@ -1422,7 +1426,8 @@ impl Document {
             Vec::new()
         };
         if v.kind == VisualKind::Line {
-            self.line_edit_range(&mut ranges[0], key.chars().next().unwrap_or('d'));
+            let first = self.buf.line_of(ranges[0].start);
+            ranges[0] = self.line_edit_range(first, last, key.chars().next().unwrap_or('d'));
         }
         let own = key != "c";
         if own {
