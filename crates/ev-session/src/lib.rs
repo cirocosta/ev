@@ -2446,27 +2446,10 @@ impl Session {
         let mut owner = lock(&self.inner);
         let transfer = self.admit_with_control(&owner, client, take_control)?;
         let is_pending = |approval: &&Value| text(approval, "id") == decision.approval;
-        let check_review = |approval: &Value| {
-            if matches!(
-                text(approval, "tool"),
-                ev_protocol::REQUEST_GOAL_TOOL | ev_protocol::REQUEST_PLAN_MODE_TOOL
-            ) {
-                if take_control {
-                    return Err(SessionError::conflict("this approval cannot take control"));
-                }
-                let effect = text(approval, "effect");
-                if decision.approved && (effect.is_empty() || reviewed_effect != Some(effect)) {
-                    return Err(SessionError::conflict(
-                        "confirm the full proposal before approving",
-                    ));
-                }
-            }
-            Ok(())
-        };
         if !take_control && owner.broken.is_some() {
             // an unreviewed request must not settle an uncertain decision.
             if let Some(approval) = owner.state.approval.as_ref().filter(is_pending) {
-                check_review(approval)?;
+                Self::check_decision_review(approval, decision.approved, false, reviewed_effect)?;
             }
             self.repair_storage(&mut owner)?;
         }
@@ -2487,7 +2470,7 @@ impl Session {
                 "decision for an approval that does not wait",
             ));
         };
-        check_review(approval)?;
+        Self::check_decision_review(approval, decision.approved, take_control, reviewed_effect)?;
         if take_control && owner.broken.is_some() {
             let other_pending = owner.state.question.is_some();
             return self.repair_decision(&mut owner, other_pending, matches);
@@ -2557,6 +2540,28 @@ impl Session {
             self.claim_locked(&mut owner, client);
         }
         self.changed.notify_all();
+        Ok(())
+    }
+    fn check_decision_review(
+        approval: &Value,
+        approved: bool,
+        take_control: bool,
+        reviewed_effect: Option<&str>,
+    ) -> Result<()> {
+        if matches!(
+            text(approval, "tool"),
+            ev_protocol::REQUEST_GOAL_TOOL | ev_protocol::REQUEST_PLAN_MODE_TOOL
+        ) {
+            if take_control {
+                return Err(SessionError::conflict("this approval cannot take control"));
+            }
+            let effect = text(approval, "effect");
+            if approved && (effect.is_empty() || reviewed_effect != Some(effect)) {
+                return Err(SessionError::conflict(
+                    "confirm the full proposal before approving",
+                ));
+            }
+        }
         Ok(())
     }
     pub fn answer(&self, client: &str, answer: ev_protocol::Answer) -> Result<()> {
