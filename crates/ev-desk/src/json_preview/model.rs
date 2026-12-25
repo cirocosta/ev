@@ -101,13 +101,15 @@ fn parse(mut source: String, format: Format, cut: bool) -> Model {
         source.truncate(end);
         model.notice = Some("More records not shown (2.5 MiB preview limit).");
     }
+    // some editors start the file with a byte order mark, which is not JSON
+    let json = source.strip_prefix('\u{feff}').unwrap_or(&source);
     if format == Format::Document {
-        if let Err(problem) = record(&source, &source, &mut model.rows) {
+        if let Err(problem) = record(&source, json, &mut model.rows) {
             model.rows.clear();
             model.rows.push(problem.row(None));
         }
     } else {
-        for (line, text) in source.split('\n').enumerate() {
+        for (line, text) in json.split('\n').enumerate() {
             if text.trim_matches(json_space).is_empty() {
                 continue;
             }
