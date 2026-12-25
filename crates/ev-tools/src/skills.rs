@@ -188,6 +188,8 @@ fn metadata(path: &Path) -> Result<Skill> {
         path: path.to_string_lossy().into(),
     };
     let text = read(std::slice::from_ref(&skill), &skill.path, "")?.replace("\r\n", "\n");
+    // some editors start the file with a byte order mark
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     if let Some(front) = text.strip_prefix("---\n") {
         let end = front
             .lines()
@@ -314,5 +316,20 @@ mod tests {
         )
         .unwrap();
         assert!(read(&catalog, location, "fifo").is_err());
+    }
+
+    #[test]
+    fn a_header_is_read_after_a_byte_order_mark_and_with_any_line_end() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("SKILL.md");
+        for text in [
+            "---\nname: a\ndescription: b\n---\nbody",
+            "---\r\nname: a\r\ndescription: b\r\n---\r\nbody",
+            "\u{feff}---\nname: a\ndescription: b\n---\nbody",
+        ] {
+            fs::write(&path, text).unwrap();
+            let skill = metadata(&path).unwrap();
+            assert_eq!((&*skill.name, &*skill.description), ("a", "b"), "{text:?}");
+        }
     }
 }

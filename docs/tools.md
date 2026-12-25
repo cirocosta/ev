@@ -87,8 +87,8 @@ A new skill or changed catalog does not retroactively alter a session.
 Write `$skill-name` in a message to include it on the next turn. If names
 collide, use `skill` with the exact installation path. Skill resources
 stay within the skill directory. A skill cannot grant tool permissions.
-See the [discovery code](../crates/ev-store/src) for supported directories
-and bounds.
+See the [discovery code](../crates/ev-tools/src/skills.rs) for supported
+directories and bounds.
 
 ## Code mode
 
