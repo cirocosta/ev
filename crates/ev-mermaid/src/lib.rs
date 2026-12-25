@@ -97,7 +97,7 @@ pub fn parse(source: &str) -> Result<Diagram, Error> {
         "erDiagram" => er::parse(&lines).map(Diagram::Er),
         "eventmodeling" => parse_eventmodeling(source, lines[0].num).map(Diagram::EventModeling),
         "gantt" => gantt::parse(&lines).map(Diagram::Gantt),
-        "swimlane-beta" => swimlane::parse(&lines).map(Diagram::Swimlane),
+        "swimlane" | "swimlane-beta" => swimlane::parse(&lines).map(Diagram::Swimlane),
         "classDiagram" | "classDiagram-v2" => {
             let config = class::Config {
                 hierarchical: source::setting(source, "hierarchicalNamespaces").unwrap_or(true),

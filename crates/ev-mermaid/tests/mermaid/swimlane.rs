@@ -283,6 +283,7 @@ fn rejects_malformed_syntax_and_input_limits() {
         "swimlane-beta LR\na -->",
         "swimlane-beta LR\nsubgraph Missing\na",
         "swimlane-betax LR\na",
+        "swimlanes LR\na",
         "swimlane-beta sideways\na",
     ] {
         assert!(ev_mermaid::parse(source).is_err(), "{source}");
@@ -769,5 +770,21 @@ fn deep_sibling_slots_include_titles_empty_groups_and_direct_children() {
                 );
             }
         }
+    }
+}
+
+/// Mermaid 13 dropped the suffix and kept the older header as an alias.
+#[test]
+fn both_headers_draw_the_same_diagram() {
+    for body in [
+        "\na --> b",
+        " LR\na --> b",
+        " TB\nsubgraph First\na --> b\nend\nsubgraph Second\nc\nend\nb --> c",
+    ] {
+        assert_eq!(
+            scene(&format!("swimlane{body}")),
+            scene(&format!("swimlane-beta{body}")),
+            "{body:?}"
+        );
     }
 }
