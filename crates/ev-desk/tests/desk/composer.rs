@@ -454,6 +454,60 @@ fn a_failed_send_keeps_the_draft_says_why_and_the_retry_reuses_the_input_id() {
 }
 
 #[test]
+fn the_work_rail_has_room_below_the_feed() {
+    let (mut rig, _) = Rig::with_bus(&head("idle", 4));
+    for width in [800.0, 420.0] {
+        rig.resize(width, 700.0);
+        rig.nudge();
+        let (_, y, _, _) = rig.rect_of("Working").expect("the live work rail");
+        let feed = rig.desk().feed().unwrap().view().presented_clip();
+        let gap = y - (feed.y + feed.h);
+        assert!(
+            gap >= ev_desk::theme::space::S12,
+            "the status starts only {gap} points below the feed at width {width}"
+        );
+    }
+}
+
+#[test]
+fn the_work_rail_yields_to_an_approval_then_leaves_at_turn_end() {
+    let running = head("idle", 4);
+    let (mut rig, bus) = Rig::with_bus(&running);
+    rig.resize(420.0, 700.0);
+    rig.nudge();
+    let (x, y, w, _) = rig.rect_of("Working").expect("the live work rail");
+    assert!(x >= 0.0 && x + w <= 420.0);
+    let (_, composer_y, _, _) = rig
+        .rect_of("Steer the running turn, or / for commands")
+        .expect("the composer");
+    assert!(y < composer_y);
+
+    let finished = calm_session();
+    let approval = finished
+        .lines()
+        .skip(4)
+        .take(2)
+        .collect::<Vec<_>>()
+        .join("\n");
+    bus.append(&approval);
+    rig.settle("approval", |desk| {
+        desk.feed().is_some_and(|f| f.facts().approval.is_some())
+    });
+    rig.nudge();
+    assert!(rig.center_of("Waiting for approval").is_some());
+    assert!(rig.center_of("Working").is_none());
+
+    let end = finished.lines().skip(6).collect::<Vec<_>>().join("\n");
+    bus.append(&end);
+    rig.settle("turn ended", |desk| {
+        desk.feed().is_some_and(|f| !f.facts().running)
+    });
+    rig.nudge();
+    assert!(rig.center_of("Waiting for approval").is_none());
+    assert!(rig.center_of("Working").is_none());
+}
+
+#[test]
 fn enter_steers_cmd_enter_queues_and_escape_stops_a_running_turn() {
     let (mut rig, bus) = Rig::with_bus(&head("idle", 4));
     assert!(rig.desk().feed().expect("feed").snapshot().running);

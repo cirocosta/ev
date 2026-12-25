@@ -278,6 +278,8 @@ pub struct SessionSnap {
     /// A streamed frame was missed: the text stays as it was until the
     /// message replaces it.
     pub gap: bool,
+    /// The current turn has live answer text not yet recorded as a message.
+    pub streaming: bool,
     /// What the server says the session is doing now (a `status` frame).
     pub activity: Arc<str>,
     pub model: Arc<str>,
@@ -432,6 +434,7 @@ impl SessionSnap {
             },
             pending: Arc::from([]),
             gap: false,
+            streaming: false,
             activity: Arc::clone(&empty),
             model: Arc::clone(&empty),
             effort: empty,
@@ -1324,6 +1327,7 @@ impl Folder {
             },
             pending,
             gap: self.streamed.gap,
+            streaming: !self.streamed.text.is_empty(),
             activity: self.shown_activity(prev),
             model: shared_str(&settings.model, prev.map(|p| &p.model)),
             effort: shared_str(&settings.effort, prev.map(|p| &p.effort)),

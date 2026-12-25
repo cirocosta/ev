@@ -256,16 +256,18 @@ fn commentary_folds_nest_under_the_original_activity_group_in_live_and_replay() 
             .rows
             .iter()
             .filter_map(|row| match &*row.body {
-                RowBody::Group(head) => Some((row.depth, head.calls, head.compact_off)),
+                RowBody::Group(head) => {
+                    Some((row.depth, head.calls, head.compact_off, head.compact_on))
+                }
                 _ => None,
             })
             .collect();
         assert_eq!(
             calls,
             [
-                (1, 5, Fold::Open),
-                (2, 1, Fold::Closed),
-                (2, 2, Fold::Closed)
+                (1, 5, Fold::Open, Fold::Closed),
+                (2, 1, Fold::Open, Fold::Open),
+                (2, 2, Fold::Open, Fold::Open)
             ]
         );
         let prose: Vec<_> = snap

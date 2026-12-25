@@ -205,8 +205,7 @@ fn copying_an_expanded_group_header_uses_its_commentary_title() {
     let title = "Check the checkout.";
     let mut rig = commentary_rig(title);
     let (index, id) = group(&mut rig);
-    rig.desk().toggle_fold(index).expect("open the group");
-    rig.nudge();
+    assert_eq!(rig.desk().feed().unwrap().fold_open(index), Some(true));
     assert_eq!(screen::painted(&mut rig, id).texts[0].text, title);
     assert_hover_copy(&mut rig, id, title);
 }
@@ -226,12 +225,12 @@ fn commentary_with_no_displayable_title_uses_the_activity_summary() {
     rig.nudge();
     tab(&mut rig, false);
     tab(&mut rig, false);
-    for state in ["collapsed", "expanded"] {
+    for state in ["expanded", "collapsed"] {
         let header = screen::painted(&mut rig, id);
         assert_eq!(header.texts[0].text, "Ran a command");
         assert_eq!(ring(&rig), Some(format!("Ran a command, {state}")));
-        if state == "collapsed" {
-            rig.desk().toggle_fold(index).expect("open the group");
+        if state == "expanded" {
+            rig.desk().toggle_fold(index).expect("close the group");
             rig.nudge();
         }
     }
@@ -249,11 +248,7 @@ fn commentary_titles_the_group_both_open_and_closed() {
     tab(&mut rig, false);
     tab(&mut rig, false);
 
-    for (open, state) in [
-        (false, "collapsed"),
-        (true, "expanded"),
-        (false, "collapsed"),
-    ] {
+    for (open, state) in [(true, "expanded"), (false, "collapsed"), (true, "expanded")] {
         let header = screen::painted(&mut rig, group);
         assert_eq!(header.texts[0].text, title, "{state}");
         assert_eq!(ring(&rig), Some(format!("{title}, {state}")));
@@ -296,6 +291,8 @@ fn expansion_keeps_notes_the_title_cannot_show_in_full() {
         )[0]
         .1;
         let title = screen::painted(&mut rig, group).texts[0].text.clone();
+        assert!(screen::painted(&mut rig, lead).has(ending));
+        screen::click_on(&mut rig, group, Hit::Fold);
         assert!(screen::row(&mut rig, lead).is_none());
         screen::click_on(&mut rig, group, Hit::Fold);
         assert_eq!(screen::painted(&mut rig, group).texts[0].text, title);
@@ -330,12 +327,12 @@ fn a_focused_commentary_group_keeps_its_fold_when_a_call_fails() {
     rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
     rig.nudge();
     tab(&mut rig, false);
-    assert_eq!(ring(&rig).as_deref(), Some("Check the config., collapsed"));
+    assert_eq!(ring(&rig).as_deref(), Some("Check the config., expanded"));
     let group = rows_where(&mut rig, |b| matches!(b, RowBody::Group(_)))[1].1;
 
     rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
     rig.nudge();
-    assert_eq!(ring(&rig).as_deref(), Some("Check the config., expanded"));
+    assert_eq!(ring(&rig).as_deref(), Some("Check the config., collapsed"));
 
     j.push(
         2,
@@ -355,7 +352,7 @@ fn a_focused_commentary_group_keeps_its_fold_when_a_call_fails() {
         rows_where(&mut rig, |b| matches!(b, RowBody::Group(_)))[1].1,
         group
     );
-    assert_eq!(ring(&rig).as_deref(), Some("Check the config., expanded"));
+    assert_eq!(ring(&rig).as_deref(), Some("Check the config., collapsed"));
     assert!(screen::painted(&mut rig, group).has("1 call failed"));
 }
 

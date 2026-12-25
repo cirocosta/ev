@@ -193,6 +193,7 @@ fn a_match_inside_a_folded_tool_result_opens_it() {
 #[test]
 fn a_match_in_commentary_output_opens_only_its_own_path() {
     use common::{events::Journal, screen};
+    use ev_desk::feed::hit::Hit;
     use serde_json::json;
 
     let mut log = Journal::new(json!({}));
@@ -218,6 +219,9 @@ fn a_match_in_commentary_output_opens_only_its_own_path() {
     let [(_, outer), (_, sibling), (_, match_group)] = *groups.as_slice() else {
         panic!("expected the outer fold and two inner folds: {groups:?}");
     };
+    for id in [outer, sibling, match_group, outer] {
+        screen::click_on(&mut rig, id, Hit::Fold);
+    }
     let output = screen::rows_where(&mut rig, |body| {
         matches!(body,
         RowBody::Output(output) if output.text().contains("distinct nested result"))

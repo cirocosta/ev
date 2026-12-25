@@ -307,13 +307,15 @@ pub(super) fn head_body(
     if group.request.is_some()
         && let Item::Assistant { text, .. } = &turn.items[group.first as usize]
     {
-        head.compact_off = Fold::Closed;
+        // once its parent is open, a commentary shows its calls in either mode.
+        head.compact_on = Fold::Open;
+        head.compact_off = Fold::Open;
         // A persisted commentary item is immutable. Refreshing the same
         // group's header only changes its activity totals, not its intent.
         if let Some(previous) = previous {
             head.intent.clone_from(&previous.intent);
             head.full_lead_intent = previous.full_lead_intent;
-            return (RowBody::Group(head), Fold::Closed);
+            return (RowBody::Group(head), Fold::Open);
         }
         // The full note is a child row, not part of the head's layout input.
         let text = text.trim();

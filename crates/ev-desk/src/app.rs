@@ -267,6 +267,8 @@ pub struct Desk {
     /// The icons of the chrome, and what this frame draws of them.
     pub(crate) icons: Icons,
     pub(crate) marks: Vec<Mark>,
+    /// Composer dots that can animate in the current presentation.
+    pub(crate) work_pulses: Vec<Id>,
     /// The icons of controls that float (the jump button, the find bar):
     /// they draw in their float's layer (`App::paint_float`).
     pub(crate) float_marks: crate::icons::FloatMarks,
@@ -793,6 +795,7 @@ impl Desk {
             unknown_views: Vec::new(),
             icons: Icons::new(cx.atlas.clone()),
             marks: Vec::with_capacity(32),
+            work_pulses: Vec::new(),
             float_marks: crate::icons::FloatMarks::with_capacity(8),
             toolbar_acts: Vec::with_capacity(4),
             history: History::default(),

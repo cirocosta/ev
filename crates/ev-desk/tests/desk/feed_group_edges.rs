@@ -186,7 +186,8 @@ fn commentary_disclosures_open_independently_inside_the_activity_group() {
     assert!(
         calls
             .iter()
-            .all(|&(_, id)| screen::row(&mut rig, id).is_none())
+            .all(|&(_, id)| screen::row(&mut rig, id).is_some()),
+        "opening Activity reveals the calls under each open-by-default commentary"
     );
     let heading = painted(&mut rig, middle);
     let title = heading.text("Compare both logs.").unwrap();
@@ -209,14 +210,14 @@ fn commentary_disclosures_open_independently_inside_the_activity_group() {
         let mut open = |at| rig.desk().feed().unwrap().fold_open(at);
         assert_eq!(
             [open(first_at), open(middle_at), open(last_at)],
-            [Some(false), Some(true), Some(false)]
+            [Some(true), Some(false), Some(true)]
         );
         assert_eq!(
             calls
                 .iter()
                 .map(|&(_, id)| screen::row(&mut rig, id).is_some())
                 .collect::<Vec<_>>(),
-            [false, true, true, false]
+            [true, false, false, true]
         );
         assert_eq!(
             screen::shown(&mut rig)
