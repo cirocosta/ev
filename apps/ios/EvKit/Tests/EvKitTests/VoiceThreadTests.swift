@@ -50,8 +50,11 @@ private func asked(_ id: String, wrapped: String, human: String) -> String {
 }
 
 @Test func aRoomWithNothingInItLeavesNothing() throws {
-    let t = try folded([voice("start"), voice("end"), voice("start"), voice("utterance", "user", "still there?")])
-    #expect(t.items.count == 2)
+    var t = try folded([voice("start")])
+    let end = #"{"seq":2,\#(voice("end"))}"#
+    #expect(try t.apply(JSONDecoder().decode(Event.self, from: Data(end.utf8))) == .rows)
+    #expect(t.items.isEmpty)
+    #expect(t.touched == 0)
     // two that said something are two: nothing in the journal says that
     // the second is the first come back.
     let two = try folded([voice("start"), line("t1", "user", "a"), voice("end"), voice("start"), line("t1", "user", "b")])

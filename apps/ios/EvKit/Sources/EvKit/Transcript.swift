@@ -98,16 +98,15 @@ public struct Transcript: Sendable {
             self.rawValue = rawValue
         }
 
-        /// The items the rows are made of: one added, or one edited, as a
-        /// tool's result or a decision edits a row that is already there.
+        /// An item was added, edited, or removed.
         public static let rows = Change(rawValue: 1)
         /// The text the model streams.
         public static let text = Change(rawValue: 2)
     }
 
-    /// The first of the items the last event added or edited, nil when it
-    /// touched none: everything before it is as it was, so whoever
-    /// projects the items into rows can keep the rows before it.
+    /// The first index the last event added, edited, or removed, or nil
+    /// if no item changed. A removal at the end can leave this index
+    /// equal to `items.count`. Earlier items are unchanged.
     public private(set) var touched: Int?
 
     private mutating func touch(_ index: Int) {
