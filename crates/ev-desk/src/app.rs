@@ -346,6 +346,9 @@ pub struct Desk {
     pub(crate) keys: Keys,
     pub(crate) persist: Option<Persist>,
     pub(crate) restored: Restored,
+    /// The unsent answers of closed tabs.
+    pub(crate) closed_answers:
+        rustc_hash::FxHashMap<SessionKey, crate::chrome::composer::KeptAnswers>,
     pub(crate) draft_reads: std::collections::BTreeMap<u64, crate::ops::DraftRead>,
     /// Changes when Home's recent sources do: the picker's rows are
     /// made again only then.
@@ -835,6 +838,7 @@ impl Desk {
             keys,
             persist,
             restored,
+            closed_answers: rustc_hash::FxHashMap::default(),
             recent_rev: 0,
             owner,
             requests: Arc::new(Requests::default()),

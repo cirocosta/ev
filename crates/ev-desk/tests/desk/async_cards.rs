@@ -4,6 +4,7 @@
 //! the same operation id once the session reconnects.
 
 use ev_desk::feed::hit::{CardAct, Hit};
+use ev_desk::keys;
 use ev_host::{Event, Key, KeyEvent, KeyState};
 use ev_live::{Command, RequestError, Signal};
 use ev_protocol::async_question::{Action, Status};
@@ -396,6 +397,31 @@ fn message_mode_keeps_the_first_reply_to_a_card() {
         .click_label("Write an answer or add detail to your choice");
     h.rig.type_text("the release team");
     h.rig.click_label("Message mode");
+    screen::click_on(&mut h.rig, row, Hit::Card(CardAct::Reply));
+    let form = &h.rig.desk().feed().unwrap().composer.form;
+    assert_eq!(form.field.text(), "the release team");
+    assert_eq!(form.picked(0), [1]);
+}
+
+#[test]
+fn a_reopened_tab_keeps_an_unsent_reply_to_a_card() {
+    let dir = tempfile::tempdir().expect("records");
+    let mut h = Cards::new(dir.path());
+    h.post();
+    let row = h.row();
+    screen::click_on(&mut h.rig, row, Hit::Card(CardAct::Reply));
+    h.rig.click_label("Maintainers");
+    h.rig
+        .click_label("Write an answer or add detail to your choice");
+    h.rig.type_text("the release team");
+    h.rig.desk().run(keys::Action::CloseTab);
+    h.rig.pump();
+    h.rig.desk().run(keys::Action::ReopenTab);
+    h.rig.settle("the card is back", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.snapshot().questions_waiting == 1)
+    });
+    let row = h.row();
     screen::click_on(&mut h.rig, row, Hit::Card(CardAct::Reply));
     let form = &h.rig.desk().feed().unwrap().composer.form;
     assert_eq!(form.field.text(), "the release team");
