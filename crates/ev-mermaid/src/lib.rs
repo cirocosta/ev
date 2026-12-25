@@ -177,6 +177,70 @@ mod tests {
     }
 
     #[test]
+    fn accessibility_directives_do_not_change_statement_diagrams() {
+        for (header, statement) in [
+            ("sequenceDiagram", "Alice->>Bob: Done"),
+            ("stateDiagram", "A --> B"),
+            ("stateDiagram-v2", "A --> B"),
+            ("erDiagram", "A ||--o{ B : owns"),
+        ] {
+            let plain = parse(&format!("{header}\n{statement}\n")).unwrap();
+            for directive in [
+                "accTitle: Orders",
+                "accTitle:Orders",
+                "accTitle :Orders",
+                "accDescr: Two; words",
+                "accDescr:Two; words",
+                "accDescr :Two; words",
+            ] {
+                let source = format!("{header}\n{directive}\n{statement}\n");
+                assert_eq!(
+                    parse(&source).unwrap_or_else(|e| panic!("{source}: {e}")),
+                    plain,
+                    "{source}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn accessibility_directives_after_a_flowchart_statement() {
+        let plain = parse("flowchart TD\nA --> B\n").unwrap();
+        for directive in [
+            "accTitle: Orders",
+            "accTitle:Orders",
+            "accDescr: More",
+            "accDescr:More",
+        ] {
+            let source = format!("flowchart TD\nA --> B; {directive}\n");
+            assert_eq!(parse(&source).unwrap(), plain, "{source}");
+        }
+    }
+
+    #[test]
+    fn accessibility_words_in_real_statements_are_preserved() {
+        for (header, statement, named) in [
+            (
+                "sequenceDiagram",
+                "Alice->>Bob: Done",
+                "accTitle->>Bob: Done",
+            ),
+            ("stateDiagram-v2", "A --> B", "accTitle --> B"),
+            ("flowchart TD", "A --> B", "accTitle --> B"),
+            ("swimlane TD", "A --> B", "accDescr --> B"),
+            ("erDiagram", "A ||--o{ B : owns", "accTitle ||--o{ B : owns"),
+        ] {
+            let plain = parse(&format!("{header}\n{statement}\n")).unwrap();
+            let with_name = parse(&format!("{header}\n{statement}\n{named}\n")).unwrap();
+            assert_ne!(with_name, plain);
+        }
+        let diagram =
+            parse("stateDiagram-v2\nA --> B\nnote right of A\naccTitle:literal\nend note\n")
+                .unwrap();
+        assert!(format!("{diagram:?}").contains("accTitle:literal"));
+    }
+
+    #[test]
     fn names_unsupported_diagrams() {
         let err = render("pie\n  title A", &FixedWidth(0.6)).expect_err("unsupported");
         assert_eq!(err.to_string(), "pie diagrams are not supported yet");
