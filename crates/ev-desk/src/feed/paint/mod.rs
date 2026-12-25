@@ -152,8 +152,12 @@ pub fn gap_above(row: &FeedRow) -> f32 {
             _ => S24,
         },
         RowBody::Text(b) if b.role == Role::Note => match before {
-            Before::Call | Before::Commentary | Before::Detail if !b.opens => S4,
-            Before::Call | Before::Commentary | Before::Detail => S12,
+            Before::Call | Before::CommentaryHead | Before::Commentary | Before::Detail
+                if !b.opens =>
+            {
+                S4
+            }
+            Before::Call | Before::CommentaryHead | Before::Commentary | Before::Detail => S12,
             Before::Plan => S16,
             _ => S24,
         },
@@ -169,12 +173,20 @@ pub fn gap_above(row: &FeedRow) -> f32 {
             Before::Commentary | Before::Detail => S12,
             _ => S16,
         },
+        RowBody::Group(g) if g.compact_off == g.compact_on => match before {
+            Before::Call
+            | Before::Detail
+            | Before::Commentary
+            | Before::CommentaryHead
+            | Before::Plan => S8,
+            _ => S24,
+        },
         // keep a pause after commentary, not between successive calls
         RowBody::Note(n) if n.kind == ev_live::row::NoteKind::Mail && row.nesting() > 1 => {
             match before {
                 Before::Commentary => S12,
                 Before::Plan => S8,
-                Before::Call | Before::Detail => S4,
+                Before::Call | Before::CommentaryHead | Before::Detail => S4,
                 _ => S24,
             }
         }
@@ -184,7 +196,7 @@ pub fn gap_above(row: &FeedRow) -> f32 {
         },
         RowBody::Tool(_) | RowBody::Child(_) | RowBody::Group(_) | RowBody::Thinking(_) => {
             match before {
-                Before::Commentary if row.nesting() > 1 => S12,
+                Before::Commentary | Before::CommentaryHead if row.nesting() > 1 => S8,
                 Before::Plan if row.nesting() > 1 => S8,
                 Before::Call | Before::Detail if row.nesting() > 1 => S4,
                 _ => S24,

@@ -149,6 +149,8 @@ pub enum Before {
     Table,
     /// A tool call, a group, a thinking head.
     Call,
+    /// An attached commentary heading.
+    CommentaryHead,
     /// A block of commentary between activity rows.
     Commentary,
     /// What is nested under a call: its output, a diff, a test run, the
@@ -179,6 +181,7 @@ impl Before {
             | RowBody::Tests(_)
             | RowBody::TestFile(_)
             | RowBody::TestCase(_) => Self::Detail,
+            RowBody::Group(g) if g.compact_off == g.compact_on => Self::CommentaryHead,
             RowBody::Tool(_) | RowBody::Child(_) | RowBody::Group(_) | RowBody::Thinking(_) => {
                 Self::Call
             }

@@ -75,7 +75,7 @@ impl Deriver<'_> {
         }
         for (i, built) in builts.iter().enumerate() {
             note_item(&mut st, i, built.user, &turn.items[i], built.preamble);
-            let (path, _) = Self::join_groups(&mut st, turn, i, built);
+            let (path, _) = Self::join_groups(&mut st, &cx, i, built);
             st.items.push(ItemRows {
                 off: 0,
                 len: 0,
@@ -300,7 +300,7 @@ impl Deriver<'_> {
                 st.plan = i as u32;
             }
             note_item(st, i, built.user, &turn.items[i], built.preamble);
-            let (path, formed) = Self::join_groups(st, turn, i, &built);
+            let (path, formed) = Self::join_groups(st, &cx, i, &built);
             // the item is listed before its group's head is built, so
             // that the head can read its hint.
             st.items.push(ItemRows {
@@ -354,19 +354,24 @@ impl Deriver<'_> {
     /// The second path lists the groups that just acquired a header.
     fn join_groups(
         st: &mut TurnRows,
-        turn: &Turn,
+        cx: &Cx<'_>,
         i: usize,
         built: &Built,
     ) -> (GroupPath, GroupPath) {
+        let turn = cx.turn;
         let item = &turn.items[i];
         if built.class == Class::Barrier {
             st.open = GroupPath::default();
         }
-        if st
-            .open
-            .commentary
-            .is_some_and(|g| !st.groups[g].admits(item))
-        {
+        if st.open.commentary.is_some_and(|g| {
+            let parent = match item {
+                Item::Tool(tool) if tool.message_seq == 0 && !tool.human_shell => {
+                    cx.transcript.parent(cx.entry, i)
+                }
+                _ => None,
+            };
+            !st.groups[g].admits(item, parent)
+        }) {
             st.open.commentary = None;
         }
         if !matches!(built.class, Class::Run | Class::Mail) {

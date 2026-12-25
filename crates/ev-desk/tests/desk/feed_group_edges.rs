@@ -131,7 +131,77 @@ fn commentary_has_space_on_both_sides_without_spreading_out_tool_rows() {
         .filter(|r| matches!(r.body(), RowBody::Tool(_)))
         .map(gap_above)
         .collect();
-    assert_eq!(tool_gaps, [4.0, 12.0, 4.0]);
+    assert_eq!(tool_gaps, [4.0, 8.0, 4.0]);
+}
+
+#[test]
+fn a_program_and_its_edits_share_the_commentary_column() {
+    let mut j = turn();
+    j.push(
+        1,
+        "message",
+        json!({"role":"assistant","phase":"commentary","text":"Update the fixture.","tool_calls":[
+            {"id":"program","name":"codemode","arguments":{"source":"fixture"}}
+        ]}),
+    );
+    for id in ["first", "second"] {
+        j.push(2, "codemode.call", json!({"parent":"program","call":{"id":id,"name":"edit_file","arguments":{"path":format!("{id}.rs")}}}));
+        j.push(
+            3,
+            "codemode.result",
+            json!({"parent":"program","call":id,"text":"done"}),
+        );
+    }
+    j.push(
+        4,
+        "message",
+        json!({"role":"tool","tool_call_id":"program","text":"done"}),
+    );
+    j.push(
+        5,
+        "mail",
+        json!({"id":"m1","key":"k","text":"Review is complete",
+        "from":{"machine":"","session":"abcdefghijklmnopqrstuvwxyz"},
+        "to":{"machine":"","session":"0123456789abcdef0123456789abcdef"}}),
+    );
+    let mut rig = Rig::with_journal(&j.text());
+    let [(_, outer), (_, commentary)] =
+        rows_where(&mut rig, |body| matches!(body, RowBody::Group(_)))[..]
+    else {
+        panic!("expected Activity and commentary");
+    };
+    click_on(&mut rig, outer, Hit::Fold);
+    let calls = rows_where(&mut rig, |body| matches!(body, RowBody::Tool(_)));
+    assert_eq!(calls.len(), 3);
+    let lines: Vec<_> = calls.iter().map(|&(_, id)| painted(&mut rig, id)).collect();
+    assert!(
+        lines
+            .iter()
+            .all(|line| (line.texts[0].x - lines[0].texts[0].x).abs() < 0.5)
+    );
+    let mail = rows_where(
+        &mut rig,
+        |b| matches!(b, RowBody::Note(n) if n.kind == ev_live::row::NoteKind::Mail),
+    )[0]
+    .1;
+    let mail_inset = |rig: &mut Rig| {
+        let row = painted(rig, mail);
+        row.texts[0].y - row.rect.y
+    };
+    let open_inset = mail_inset(&mut rig);
+    click_on(&mut rig, commentary, Hit::Fold);
+    assert!(
+        calls
+            .iter()
+            .all(|&(_, id)| screen::row(&mut rig, id).is_none())
+    );
+    assert_eq!(
+        mail_inset(&mut rig),
+        open_inset,
+        "folding commentary must not move the text within the mail row"
+    );
+    click_on(&mut rig, commentary, Hit::Fold);
+    assert_eq!(mail_inset(&mut rig), open_inset);
 }
 
 #[test]

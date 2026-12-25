@@ -7,7 +7,8 @@
 
 use std::sync::Arc;
 
-use ev_protocol::{Item, Turn};
+use ev_protocol::{CODEMODE_TOOL, Item, Turn};
+use rustc_hash::FxHashSet;
 
 use super::groups::{Agg, Contrib, Member};
 use super::items::Class;
@@ -87,6 +88,8 @@ pub(super) struct Group {
     visible_tools: u32,
     request: Option<u64>,
     seen_tool: bool,
+    // only commentary containing a program needs this index.
+    programs: Option<Box<FxHashSet<Arc<str>>>>,
     pub(super) agg: Agg,
 }
 
@@ -102,19 +105,27 @@ impl Group {
             visible_tools: 0,
             request,
             seen_tool: false,
+            programs: None,
             agg: Agg::default(),
         }
     }
 
-    /// A commentary admits leading thoughts and then only contiguous
-    /// calls from its own request, even when a call has no row.
-    pub(super) fn admits(&mut self, item: &Item) -> bool {
+    /// A commentary admits leading thoughts and contiguous calls from
+    /// its request, including the work of programs in that request.
+    pub(super) fn admits(&mut self, item: &Item, parent: Option<&str>) -> bool {
         let Some(request) = self.request else {
             return true;
         };
         match item {
             Item::Thinking { .. } => !self.seen_tool,
-            Item::Tool(tool) if tool.message_seq == request => {
+            Item::Tool(tool)
+                if tool.message_seq == request
+                    || parent.is_some_and(|id| {
+                        self.programs
+                            .as_ref()
+                            .is_some_and(|programs| programs.contains(id))
+                    }) =>
+            {
                 self.seen_tool = true;
                 true
             }
@@ -129,7 +140,12 @@ impl Group {
         if self.first_work == NONE && !matches!(item, Item::Assistant { .. }) {
             self.first_work = at as u32;
         }
-        if matches!(item, Item::Tool(_)) {
+        if let Item::Tool(tool) = item {
+            if self.request == Some(tool.message_seq) && tool.call.name == CODEMODE_TOOL {
+                self.programs
+                    .get_or_insert_with(Box::default)
+                    .insert(Arc::from(tool.call.id.as_str()));
+            }
             self.visible_tools += u32::from(visible);
             if contrib.kind == Member::Call {
                 if self.first_call == NONE {
