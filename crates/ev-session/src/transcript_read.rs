@@ -166,3 +166,25 @@ fn check_text(bytes: &[u8]) -> Result<()> {
 fn invalid_text() -> SessionError {
     SessionError::invalid("session transcript must be UTF-8 text of at most 2.5 MiB")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{RECORDS_PAGE, page};
+    use bytes::Bytes;
+
+    #[test]
+    fn pages_fit_whole_lines_unless_one_line_is_too_large() {
+        let oversized = Bytes::from(vec![b'x'; RECORDS_PAGE + 1]);
+        let half = oversized.slice(..RECORDS_PAGE / 2);
+        let small = Bytes::from_static(b"\n");
+        let lines = [small.clone(), half.clone(), half, small, oversized];
+        // including both halves from the beginning would be one byte over.
+        assert_eq!(page(&lines, 0), &lines[..2]);
+        assert_eq!(page(&lines, 1), &lines[1..3]);
+        // the oversized line fits only if it's the first line on its page.
+        assert_eq!(page(&lines, 3), &lines[3..4]);
+        assert_eq!(page(&lines, 4), &lines[4..]);
+        assert!(page(&lines, lines.len()).is_empty());
+        assert!(page(&lines, usize::MAX).is_empty());
+    }
+}
