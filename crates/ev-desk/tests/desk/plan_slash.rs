@@ -616,8 +616,11 @@ fn uncertain_explicit_steer_cannot_be_replaced_by_queue() {
     rig.type_text("draft");
     rig.click_label("Steer current turn");
     rig.settle("first steer", |_| !bus.sent().is_empty());
-    rig.answers_consumed();
-    assert_eq!(composer(&mut rig).error(), Some(UNKNOWN));
+    // Zero pending requests can also mean the publisher has not observed it yet.
+    rig.settle("uncertain steer outcome", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.error() == Some(UNKNOWN) && !f.composer.sending())
+    });
     let first = bus.sent()[0].clone();
     assert!(matches!(&first, Command::Steer { turn, .. } if turn == "t1"));
     rig.key(
