@@ -26,6 +26,10 @@ use crate::catalog::{
 pub(super) type SessionCatalog = Catalog<Source>;
 type Registry = Arc<Mutex<HashMap<String, Arc<Session>>>>;
 
+// version of the durable row and visibility projection, not the cache format.
+// keep in step with the recorded fixture projection below.
+const PROJECTION_VERSION: u32 = 10;
+
 pub(super) struct Source {
     directory: PathBuf,
     sessions: Registry,
@@ -47,7 +51,7 @@ pub(super) fn open(
         Box::new(SystemClock),
         Some(Cache {
             directory,
-            projection_version: 2,
+            projection_version: PROJECTION_VERSION,
         }),
     )
 }
@@ -147,8 +151,11 @@ impl Session {
 }
 
 fn fold(directory: &Path, id: SessionId) -> FoldRead<Value, Value> {
-    let path = directory.join(format!("{id}.jsonl"));
-    let file = journal::open_passive(&path)?;
+    capture(&directory.join(format!("{id}.jsonl")))
+}
+
+fn capture(path: &Path) -> FoldRead<Value, Value> {
+    let file = journal::open_passive(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Ok(None);
@@ -242,5 +249,73 @@ impl From<CatalogError> for SessionError {
             CatalogError::NotFound => Self::not_found(),
             CatalogError::Unavailable(message) => Self::unavailable(message),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn durable_projection_matches_the_recorded_fixtures() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut paths: Vec<_> = fs::read_dir(root.join("../ev-protocol/tests/fixtures"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+            .collect();
+        paths.push(root.join("src/summaries/waiting-question.jsonl"));
+        paths.sort();
+        let source = Source {
+            directory: root.into(),
+            sessions: Arc::default(),
+            dormancy: Arc::default(),
+        };
+        let mut summaries = serde_json::Map::new();
+        for path in paths {
+            let name = path.file_stem().unwrap().to_str().unwrap();
+            let captured = capture(&path).unwrap().unwrap();
+            let Fold::Session {
+                header_id,
+                hidden: false,
+                entry,
+            } = captured.fold
+            else {
+                panic!("{name}: expected a visible session");
+            };
+            assert_eq!(header_id, text(&entry, "id"), "{name}");
+            assert!(source.legacy_visible(&entry), "{name}");
+            assert_eq!(
+                source.decode(&source.encode(&entry)).as_ref(),
+                Some(&entry),
+                "{name}"
+            );
+
+            let mut decoded = AuthoritativeState::default();
+            for line in fs::read_to_string(&path).unwrap().lines() {
+                decoded.apply(&serde_json::from_str(line).unwrap()).unwrap();
+            }
+            assert_eq!(entry, summarize_durable(&decoded), "{name}");
+            summaries.insert(name.to_owned(), entry);
+        }
+
+        let current = json!({"version": PROJECTION_VERSION, "summaries": summaries});
+        let record = root.join("src/summaries/fixtures.json");
+        let recorded: Value = serde_json::from_reader(fs::File::open(&record).unwrap()).unwrap();
+        if recorded == current {
+            return;
+        }
+        assert_ne!(
+            recorded["version"], PROJECTION_VERSION,
+            "the durable rows changed: bump PROJECTION_VERSION before recording them"
+        );
+        assert!(
+            std::env::var_os("EV_UPDATE_SUMMARIES").is_some(),
+            "projection version changed: rerun with EV_UPDATE_SUMMARIES=1"
+        );
+        let mut bytes = serde_json::to_vec_pretty(&current).unwrap();
+        bytes.push(b'\n');
+        fs::write(record, bytes).unwrap();
     }
 }
