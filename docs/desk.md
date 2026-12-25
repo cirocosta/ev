@@ -58,15 +58,17 @@ including labels migrated from work projects. Edit labels in **Details**. If the
 start or edit and retains your draft. **Retry** after an uncertain start preserves the original labels and
 creation request.
 
-Use **Add context** or `@` to choose a machine, add a writable repository copy
-(`@repo:OWNER/NAME[#BRANCH]`), or use a directory on that machine (`@dir:PATH` or just `@PATH`; absolute
-or under `~/`). Copies cannot be combined with an in-place directory. A repository mention without a
-branch uses the default branch.
+Use **Add context** or `@` to choose a machine, add a writable copy (`@repo:OWNER/NAME[#BRANCH]`), or
+use an in-place directory (`@dir:PATH` or `@PATH`; absolute or under `~/`). Without a branch, a
+repository mention uses the default branch. You cannot combine a copy with an in-place directory.
 
-For multiple named inputs, choose **Add sources**. Give each source a unique folder name and a URL. A
-Git source requires an explicit **Branch**; **Advanced** can pin a full 40-character lowercase commit
-hash. Choose **Add source** to accept the entry locally; finish or cancel pending edits before sending.
-You can also use **Advanced > Edit batch**, one input per line, and **Apply batch** (Cmd-Enter):
+Paste a GitHub repository, pull request, or Jira browse URL right after `@` in the Home message.
+For example, use `@https://github.com/acme/app/pull/42` or `@gh-pr:acme/app#42`. Press Space or Tab
+to attach it, or Esc to keep it as text. Click an attached source to edit or remove it.
+
+Choose **Add sources** for multiple inputs. Use a unique folder name and URL. Git needs an explicit
+**Branch**; **Advanced** can pin a full 40-character lowercase commit hash. **Add source** saves locally.
+Finish or cancel edits before sending. In **Advanced > Edit batch**, use one line per input, then choose **Apply batch** (Cmd-Enter):
 
 ```text
 code=git:https://github.com/acme/app.git#main
@@ -74,10 +76,9 @@ review=github-pr:https://github.com/acme/app/pull/42
 ticket=jira:https://acme.atlassian.net/browse/APP-42
 ```
 
-A second `#` after a Git branch pins a commit. A pull request contributes a pinned head checkout and
-captured discussion; Jira contributes an `issue.json`, not comments or attachments. The selected
-server's credentials fetch the source. Capture only material the session's readers should see: the
-capture doesn't disappear if upstream access changes.
+A second `#` after a Git branch pins a commit. Pull requests add a pinned head checkout and captured
+discussion. Jira adds `issue.json`, not comments or attachments. The selected server uses its own
+credentials. Capture only what session readers should see: captures persist after upstream access changes.
 
 A source-backed start opens the conversation with your first message and setup progress. Network-source sessions
 are recorded before fetching; pod and local-only sessions when ready. Enter queues ordered turns even in hidden tabs.
