@@ -41,6 +41,34 @@ fn skill_context_is_not_a_user_bubble() {
     assert_eq!(users, ["hi"]);
 }
 
+#[test]
+fn a_scheduled_message_shows_only_its_instruction() {
+    let mut log = events(&[
+        r#"{"seq":1,"time":"2026-10-19T10:00:00Z","type":"session","session":{"id":"s","cwd":"/w"}}"#,
+        r#"{"seq":2,"time":"2026-10-19T10:00:01Z","type":"turn.start","turn_start":{"id":"t"}}"#,
+    ]);
+    let instruction = "check the rollout\n\nreport what changed";
+    let text = ev_protocol::scheduled_message("schedule", instruction);
+    log.push(
+        serde_json::from_value(serde_json::json!({
+            "seq":3,"time":"2026-10-19T10:00:02Z","type":"message",
+            "message":{"role":"user","from":"schedule","text":text}
+        }))
+        .unwrap(),
+    );
+    let borrowed = Transcript::from_events(&log);
+    let mut owned = Transcript::default();
+    for event in log {
+        owned.push_owned(Box::new(event));
+    }
+    for transcript in [&borrowed, &owned] {
+        assert!(matches!(
+            only_turn(transcript).items.as_slice(),
+            [Item::User { text, from: ev_protocol::WorkInput::Schedule, .. }] if text == instruction
+        ));
+    }
+}
+
 fn tools(turn: &Turn) -> Vec<&ev_protocol::ToolCallItem> {
     turn.items
         .iter()
