@@ -169,9 +169,9 @@ pub(super) fn definition() -> ToolSpec {
             "instruction":{"type":"string","description":"create: what each run is asked to do"},
             "at":{"type":"string","description":"create: first run, RFC 3339 with a UTC offset"},
             "in_seconds":{"type":"integer","minimum":0,"description":"create: first run, from now, in place of at"},
-            "every_seconds":{"type":"integer","minimum":60,"description":"create: repeat at this interval; omit for one run"},
-            "until":{"type":"string","description":"create: no run starts from here on, RFC 3339; required to repeat"},
-            "for_seconds":{"type":"integer","minimum":1,"description":"create: the same, from now, in place of until"},
+            "every_seconds":{"type":"integer","minimum":60,"description":"create: repeat at this interval; without at or in_seconds the first run is one interval from now. Omit for one run."},
+            "until":{"type":"string","description":"create: exclusive end in RFC 3339 with a UTC offset. Repeats need until or for_seconds. The end must be after the first run."},
+            "for_seconds":{"type":"integer","minimum":1,"description":"create: end in seconds from now, in place of until"},
             "id":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"cancel, pause, resume"}
         }),
         &["action"],
@@ -206,6 +206,16 @@ mod tests {
         assert_eq!(timer.first_due, 1_800_037_800);
         assert_eq!(timer.interval, 0);
         assert_eq!(timer.expires, timer.first_due + ev_protocol::TIMER_WAIT);
+        let dated = create(&json!({
+            "at":"2027-01-15T10:30:00-08:00",
+            "every_seconds":3600,
+            "until":"2027-01-15T20:30:00Z"
+        }))
+        .unwrap();
+        assert_eq!(
+            (dated.first_due, dated.interval, dated.expires),
+            (1_800_037_800, 3600, 1_800_045_000)
+        );
         assert_eq!(
             create(&json!({"in_seconds":0,"for_seconds":60}))
                 .unwrap()
