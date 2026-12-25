@@ -350,11 +350,12 @@ async fn private_socket_restart_does_not_restore_removed_legacy_label() {
     let mut retry = None;
     for _ in 0..2 {
         let (stop, stopped) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(crate::run_until(config.clone(), async move {
+        let mut task = tokio::spawn(crate::run_until(config.clone(), async move {
             let _ = stopped.await;
         }));
         tokio::time::timeout(Duration::from_secs(5), async {
             while !socket.exists() {
+                assert!(!task.is_finished(), "{:?}", (&mut task).await);
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })

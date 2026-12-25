@@ -685,7 +685,18 @@ async fn wait_shutdown(mut receiver: watch::Receiver<bool>) {
     let _ = receiver.changed().await;
 }
 
-fn prepare_state(directory: &Path) -> Result<std::fs::File, ServerError> {
+/// This server's exclusive use of a state directory.
+struct StateLock(std::fs::File);
+
+impl Drop for StateLock {
+    /// A process forked by another thread shares the lock until it execs, so
+    /// closing this descriptor alone can refuse a server started next.
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+
+fn prepare_state(directory: &Path) -> Result<StateLock, ServerError> {
     std::fs::create_dir_all(directory)?;
     std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))?;
     let lock = std::fs::OpenOptions::new()
@@ -699,7 +710,7 @@ fn prepare_state(directory: &Path) -> Result<std::fs::File, ServerError> {
     FileExt::try_lock_exclusive(&lock).map_err(|e| {
         ServerError::conflict(format!("another ev server owns this state directory: {e}"))
     })?;
-    Ok(lock)
+    Ok(StateLock(lock))
 }
 
 /// The OS error alone names neither the path nor the remedy, as for one
@@ -1220,7 +1231,13 @@ mod tests {
     #[test]
     fn state_lock_refuses_second_writer_and_socket_replacement() {
         let root = tempfile::tempdir().unwrap();
-        let _first = prepare_state(root.path()).unwrap();
+        let first = prepare_state(root.path()).unwrap();
+        assert!(prepare_state(root.path()).is_err());
+        // a duplicate shares the lock, as a child does between fork and exec.
+        let forked = first.0.try_clone().unwrap();
+        drop(first);
+        let _next = prepare_state(root.path()).unwrap();
+        drop(forked);
         assert!(prepare_state(root.path()).is_err());
         let socket = root.path().join("ev.sock");
         std::fs::write(&socket, "preserve").unwrap();
