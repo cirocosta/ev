@@ -662,19 +662,29 @@ fn code(source: &str, out: &mut String) {
     let _ = write!(out, "{ticks}{pad}{source}{pad}{ticks}");
 }
 
-/// Where a link goes, between angle brackets when a space or a
-/// parenthesis in it would end it.
+/// Where a link goes, between angle brackets when something in it would end
+/// it or read as an escape. Those are escaped inside the brackets.
 fn destination(url: &str, out: &mut String) {
     let mut depth = 0i32;
     let balanced = url.bytes().all(|b| {
         depth += i32::from(b == b'(') - i32::from(b == b')');
         depth >= 0
     }) && depth == 0;
-    if url.contains(' ') || !balanced {
-        let _ = write!(out, "<{url}>");
-    } else {
+    // a backslash before anything else is one
+    let escapes = (url.split('\\').skip(1))
+        .any(|after| after.is_empty() || after.starts_with(|c: char| c.is_ascii_punctuation()));
+    if balanced && !escapes && !url.contains(' ') && !url.starts_with('<') {
         out.push_str(url);
+        return;
     }
+    out.push('<');
+    for c in url.chars() {
+        if matches!(c, '<' | '>' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('>');
 }
 
 #[cfg(test)]
@@ -718,6 +728,32 @@ mod tests {
             "| a |\n| --- |\n| b |\n\n| c |\n| --- |\n| d |",
         ] {
             assert_eq!(copied(answer).1, answer);
+        }
+    }
+
+    /// Where a copied link goes is where the link went, whatever is in it.
+    #[test]
+    fn a_copied_link_goes_where_it_went() {
+        for (link, copy) in [
+            // between angle brackets, a bracket or a backslash is escaped
+            (r"<a b\>c>", r"<a b\>c>"),
+            (r"<a \<b>", r"<a \<b>"),
+            (r"<a b\\>", r"<a b\\>"),
+            (r"<C:\my files\x>", r"<C:\\my files\\x>"),
+            // these would mean something else without them
+            (r"\<a", r"<\<a>"),
+            (r"a\\_b", r"<a\\_b>"),
+            (r"a\\", r"<a\\>"),
+            // and these do not
+            (r"C:\files\x", r"C:\files\x"),
+            ("a<b>", "a<b>"),
+        ] {
+            for mark in ["", "!"] {
+                let answer = format!("{mark}[x]({link})");
+                let (blocks, copied_answer) = copied(&answer);
+                assert_eq!(copied_answer, format!("{mark}[x]({copy})"), "{answer}");
+                assert_eq!(copied(&copied_answer).0, blocks, "{answer}");
+            }
         }
     }
 
