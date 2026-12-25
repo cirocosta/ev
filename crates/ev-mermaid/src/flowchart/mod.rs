@@ -69,6 +69,15 @@ pub(crate) fn draw_with(
         };
     }
     let (mut cedges, labels) = edges(graph, measure, &sideways, &mut cnodes);
+    for ce in cedges.iter().filter(|ce| ce.src == ce.dst) {
+        // the label is centered on the node, and can reach past it both ways
+        let c = &mut cnodes[ce.src];
+        if sideways[ce.src] {
+            c.w = c.w.max(ce.label_w);
+        } else {
+            c.h = c.h.max(ce.label_h);
+        }
+    }
     let options = Options {
         node_sep: NODE_SEP,
         edge_sep: EDGE_SEP,
@@ -239,7 +248,8 @@ fn draw_edges(
         reach.add(ce.src, side(ce.route[0], &cnodes[ce.src]), edge.tail);
         reach.add(ce.dst, side(last, &cnodes[ce.dst]), edge.head);
     }
-    let mut loops: HashMap<usize, usize> = HashMap::new();
+    // how many loops a node has so far, and how far out their labels are
+    let mut loops: HashMap<usize, (usize, f64)> = HashMap::new();
     let mut label_items = Vec::new();
     for ((edge, ce), label) in graph.edges.iter().zip(cedges).zip(labels) {
         let (mut label_x, mut label_y) = (ce.label_x, ce.label_y);
@@ -247,7 +257,7 @@ fn draw_edges(
             let path = if ce.src == ce.dst {
                 let view = &views[ce.src];
                 let c = &cnodes[ce.src];
-                let k = loops.entry(ce.src).or_insert(0);
+                let (k, out) = loops.entry(ce.src).or_default();
                 let (path, center) = route::loop_path(
                     LoopNode {
                         x: c.x,
@@ -263,6 +273,13 @@ fn draw_edges(
                 );
                 *k += 1;
                 (label_x, label_y) = center;
+                if sideways[ce.src] {
+                    label_y += *out;
+                    *out += ce.label_h;
+                } else {
+                    label_x += *out;
+                    *out += ce.label_w;
+                }
                 path
             } else if ce.route.len() >= 2 {
                 let mut r = ce.route.clone();
@@ -385,5 +402,49 @@ mod tests {
             .position(|i| matches!(i, Item::Text { text, .. } if text == "a"));
         assert!(group.expect("a group") < node.expect("a node"));
         assert!(s.texts().any(|t| t == "Services"));
+    }
+
+    /// The boxes behind the labels of links, which cover their text.
+    fn link_labels(s: &Scene) -> Vec<(f32, f32, f32, f32)> {
+        let rect = |i: &Item| match i {
+            Item::Rect {
+                x,
+                y,
+                w,
+                h,
+                fill: Some(paint),
+                ..
+            } if paint.role == Role::Canvas => Some((*x, *y, x + w, y + h)),
+            _ => None,
+        };
+        s.items.iter().filter_map(rect).collect()
+    }
+
+    #[test]
+    fn labels_of_a_nodes_links_to_itself_fit_and_stay_apart() {
+        let wide = "a label wider than its node";
+        let tall = "several<br/>lines<br/>are<br/>taller<br/>than<br/>it";
+        for dir in ["LR", "RL", "TD", "BT"] {
+            for (label, links) in [(wide, 1), (tall, 1), (wide, 3), (tall, 3)] {
+                let link = format!("  A -->|{label}| A\n").repeat(links);
+                let s = scene(&format!("flowchart {dir}\n{link}  A --> B\n"));
+                let labels = link_labels(&s);
+                assert_eq!(labels.len(), links);
+                for (i, a) in labels.iter().enumerate() {
+                    assert!(
+                        a.0 >= 0. && a.1 >= 0. && a.2 <= s.width && a.3 <= s.height,
+                        "{dir} {label}: {a:?} in {} by {}",
+                        s.width,
+                        s.height
+                    );
+                    for b in &labels[..i] {
+                        assert!(
+                            a.0 >= b.2 || b.0 >= a.2 || a.1 >= b.3 || b.1 >= a.3,
+                            "{dir} {label}: {a:?} covers {b:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
