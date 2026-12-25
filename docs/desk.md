@@ -286,14 +286,13 @@ its files beside the commits. Click a file or click the selected row again to op
 narrow window opens the tab on the first click. Open a commit or group as a read-only diff tab.
 Use **Jump to file** and choose **Unified** when **Split** is too narrow. A diff counts the
 unmodified lines it skips and highlights changed words. A merge commit shows its first-parent
-patch. History refreshes while visible; a large change list refreshes less often. Use **Refresh
-Changes** for an immediate refresh or to retry an unavailable list. If a refresh fails after a
-successful read, the tab keeps the last known list and marks it as stale, even when it was empty.
+patch. History refreshes while visible, less often for large lists. Use **Refresh Changes** to retry
+or refresh immediately. If a read fails, History keeps any prior counts and an open Changes tab
+keeps its last file list, even if empty. An unavailable notice marks the data as not current.
 
-Use matching Desk and server builds that both support conflict reporting. When updating separately,
-update Desk first. On an older server, the newer Desk cannot verify the History summary or the Changes
-list and shows them as unavailable rather than reporting no conflicts. An older Desk may reject a newer
-server's file list if it contains a `conflicted` entry.
+Use matching builds and update Desk first if upgrading separately. If the server cannot report
+conflicts, the History summary and Changes list stay unavailable; update the server rather than
+retrying. An older Desk may reject a newer server's file list if it contains a `conflicted` entry.
 
 **Pull Requests** uses the selected checkout's GitHub origin and the owning server's access. Each row
 has the title, number, author, state and the age of the last update. Select a PR to open its tab;
