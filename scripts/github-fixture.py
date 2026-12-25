@@ -7,7 +7,8 @@ The log of attempt 1 (job 501) answers after --slow seconds, so a test can
 select the rerun while that answer is still on its way. Writes are kept in
 memory; with --lag, a created comment is listed only after that many
 seconds, as GitHub's index lags, and with --drop the first one is created
-and its reply is never sent.
+and its reply is never sent. Merging pull request #42 requires its current
+head SHA. The merge lasts until the fixture restarts.
 
 With --hold-counts PATH, an open-counts request creates PATH.requested and
 waits for PATH before answering. Other requests proceed independently.
@@ -60,7 +61,7 @@ ISSUES = [
     issue(7, "Lint fails on the parser module", "The lint job fails since the parser refactor.\n\n- `src/parse.rs:41` unused import", "maria", comments=1),
     issue(5, "Document the configuration file", "Explain each field of `app.toml`.", "dev", state_="closed"),
 ]
-PULL = {
+PULL_TEMPLATE = {
     "id": 4242, "number": 42, "title": "Parse headers lazily", "state": "open", "draft": False,
     "body": "Defers header parsing until a field is read.\n\nFixes #7.", "user": user("maria"),
     "created_at": "2026-11-21T12:00:00Z", "updated_at": "2026-11-23T08:30:00Z",
@@ -70,6 +71,7 @@ PULL = {
     "base": {"ref": "main", "sha": BASE, "label": "fixture:main", "repo": {"full_name": "fixture/app", "clone_url": "https://github.com/fixture/app.git"}},
     "mergeable_state": "unstable",
 }
+PULL = PULL_TEMPLATE.copy()
 PULLS = [
     PULL,
     {**PULL, "id": 4141, "number": 41, "title": "Bump the parser crate", "state": "closed", "merged_at": "2026-11-19T10:00:00Z", "draft": False},
@@ -202,8 +204,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == REPO + "/issues":
             wanted = query.get("state", ["open"])[0]
             rows = [i for i in ISSUES if wanted == "all" or i["state"] == wanted]
-            # the issues endpoint lists pull requests too.
-            rows += [{**PULL, "pull_request": {}}] if wanted != "closed" else []
+            # the issues endpoint lists pull requests too, with the same state filter.
+            with lock:
+                if wanted in ("all", PULL["state"]):
+                    rows.append({**PULL, "pull_request": {}})
             return self.reply(200, rows)
         if path == REPO + "/pulls":
             wanted = query.get("state", ["open"])[0]
@@ -307,13 +311,27 @@ class Handler(BaseHTTPRequestHandler):
                 number = 44 + len(state["pulls"])
                 head = body["head"].split(":", 1)[-1]
                 pull = {
-                    **PULL,
-                    "id": 10000 + number, "number": number, "title": body["title"],
+                    **PULL_TEMPLATE,
+                    "id": 10000 + number,
+                    "number": number,
+                    "title": body["title"],
                     "html_url": f"https://github.com/fixture/app/pull/{number}",
-                    "body": body.get("body", ""), "user": user("fixture-bot"),
-                    "draft": body.get("draft", False), "comments": 0,
-                    "head": {**PULL["head"], "ref": head, "label": body["head"] if ":" in body["head"] else f"fixture:{head}"},
-                    "base": {**PULL["base"], "ref": body["base"], "label": f"fixture:{body['base']}"},
+                    "body": body.get("body", ""),
+                    "user": user("fixture-bot"),
+                    "draft": body.get("draft", False),
+                    "comments": 0,
+                    "head": {
+                        **PULL_TEMPLATE["head"],
+                        "ref": head,
+                        "label": body["head"]
+                        if ":" in body["head"]
+                        else f"fixture:{head}",
+                    },
+                    "base": {
+                        **PULL_TEMPLATE["base"],
+                        "ref": body["base"],
+                        "label": f"fixture:{body['base']}",
+                    },
                 }
                 state["pulls"][number] = pull
                 state["comments"][number] = []
