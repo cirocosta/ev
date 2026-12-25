@@ -61,10 +61,16 @@ impl SeenIndex {
     /// Whether the session has a result the reader has not seen: its last
     /// turn ended after the record began and after they last looked.
     pub fn unread(&self, session: &Summary) -> bool {
-        session.last_turn.as_ref().is_some_and(|turn| {
-            turn.time_ms > self.since_ms
-                && turn.time_ms > self.last.get(&session.key).unwrap_or(self.since_ms)
-        })
+        session
+            .last_turn
+            .as_ref()
+            .is_some_and(|turn| self.unread_turn(&session.key, turn.time_ms))
+    }
+
+    /// Whether a turn of `key` that ended at `ended_ms` is a result the
+    /// reader has not seen.
+    pub fn unread_turn(&self, key: &SessionKey, ended_ms: i64) -> bool {
+        ended_ms > self.since_ms && ended_ms > self.last.get(key).unwrap_or(self.since_ms)
     }
 
     /// When the reader last saw the session.

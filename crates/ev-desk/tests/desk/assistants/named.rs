@@ -349,3 +349,72 @@ fn late_open_and_rollover_do_not_steal_the_other_assistants_draft() {
     live(&mut rig, &a, 2);
     assert_eq!(rig.composer_text(), "Scout's draft");
 }
+
+/// A window over the records of `dir`, `ahead` minutes from now.
+fn relaunched(server: &Named, dir: &std::path::Path, ahead: i64) -> Rig {
+    let mut setup = Setup::new(Arc::new(server.clone()));
+    let (persist, restored) =
+        ev_desk::persist::Persist::open(ev_desk::record::Records::new(dir)).expect("open");
+    setup.persist = Some(persist);
+    setup.restored = restored;
+    setup.restored.sidebar_open = true;
+    let now = (chrono::Utc::now() + chrono::Duration::minutes(ahead)).timestamp_millis();
+    setup.clock = Arc::new(move || now);
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle_frame("the assistants are listed", |rig| {
+        rig.rect_of("Reviewer, alpha").is_some()
+    });
+    rig
+}
+
+fn ended(server: &Named, id: &NamedAssistantId, ahead: i64) {
+    let time = (chrono::Utc::now() + chrono::Duration::minutes(ahead)).to_rfc3339();
+    let mut state = server.0.lock().unwrap();
+    let current = &mut state.row(id).unwrap().current;
+    current.get_or_insert_with(|| receipt(id, 1, None)).ended = Some(
+        serde_json::from_value(serde_json::json!({
+            "turn": "t1", "time": time, "status": "done"
+        }))
+        .expect("an ended turn"),
+    );
+}
+
+#[test]
+fn a_relaunch_keeps_what_was_read_of_a_named_assistant() {
+    let server = Named::default();
+    let (a, b) = {
+        let mut state = server.0.lock().unwrap();
+        (state.seed("Scout"), state.seed("Reviewer"))
+    };
+    let dir = tempfile::tempdir().expect("dir");
+    {
+        let mut rig = relaunched(&server, dir.path(), 0);
+        rig.desk().shutdown();
+    }
+    // a result that came while no window was open
+    ended(&server, &a, 10);
+    {
+        let mut rig = relaunched(&server, dir.path(), 20);
+        assert!(rig.rect_of("Scout, alpha, New result").is_some());
+        rig.click_label("Scout, alpha, New result");
+        live(&mut rig, &a, 1);
+        rig.click_label("Reviewer, alpha");
+        live(&mut rig, &b, 1);
+        rig.desk().shutdown();
+    }
+    {
+        let mut rig = relaunched(&server, dir.path(), 30);
+        assert!(
+            rig.rect_of("Scout, alpha").is_some(),
+            "the result was read before the relaunch"
+        );
+        rig.desk().shutdown();
+    }
+    ended(&server, &a, 40);
+    let rig = relaunched(&server, dir.path(), 50);
+    assert!(rig.rect_of("Scout, alpha, New result").is_some());
+}
