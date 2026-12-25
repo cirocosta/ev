@@ -154,7 +154,7 @@ fn attribute(tag: &str, wanted: &str) -> Option<String> {
     }
 }
 
-/// The words of a title: its own tags only style them.
+/// Flatten a title to one line, without joining words across breaks.
 fn words(html: &str) -> String {
     let mut out = String::new();
     let mut rest = html;
@@ -164,6 +164,9 @@ fn words(html: &str) -> String {
         if rest.starts_with("<!--") {
             rest = after_comment(rest);
         } else if let Some(tag) = tag(rest) {
+            if name(tag) == "br" {
+                out.push(' ');
+            }
             rest = &rest[tag.len() + 2..];
         } else {
             out.push('<');
@@ -198,6 +201,10 @@ mod tests {
             (
                 "<DETAILS><Summary>The <b>full</b>\nlog</SUMMARY>x</details>",
                 vec![summary("The full log"), text("x")],
+            ),
+            (
+                "<summary>First<br>second<BR/>third</summary>",
+                vec![summary("First second third")],
             ),
             // only `</summary>` itself ends the title, in any case.
             (
