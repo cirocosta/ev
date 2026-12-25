@@ -2070,17 +2070,7 @@ async fn confirmed_archive_retries_pending_workspace_cleanup_after_restart() {
     assert_eq!(value(refused).await["code"], "archive_turn_mismatch");
     fs::remove_file(blocker).unwrap();
 
-    let config = (*app.config).clone();
-    app.sessions.shutdown().unwrap();
-    drop(app);
-    let (shutdown, _) = tokio::sync::watch::channel(false);
-    let mut app = crate::make_app(
-        config,
-        "secret".into(),
-        shutdown,
-        crate::identity::synthetic(),
-    )
-    .unwrap();
+    let mut app = reopen(app);
     app.trusted = true;
     let stale = request(
         app.clone(),
@@ -2600,17 +2590,7 @@ async fn restart_discovers_active_grants_without_rewriting_targets() {
             b"not json",
         )
         .unwrap();
-        let config = (*app.config).clone();
-        app.sessions.shutdown().unwrap();
-        drop(app);
-        let (shutdown, _) = tokio::sync::watch::channel(false);
-        let reopened = crate::make_app(
-            config,
-            "secret".into(),
-            shutdown,
-            crate::identity::synthetic(),
-        )
-        .unwrap();
+        let reopened = reopen(app);
         assert_eq!(
             reopened
                 .sessions
@@ -3993,6 +3973,22 @@ fn fixture_for_owner(trusted: bool, owner: ev_protocol::OwnerDomain) -> (tempfil
     app.trusted = trusted;
     (root, app)
 }
+
+/// Stops the sessions of `app` and opens its state again, as a restart does.
+fn reopen(app: App) -> App {
+    let config = (*app.config).clone();
+    app.sessions.shutdown().unwrap();
+    drop(app);
+    let (shutdown, _) = tokio::sync::watch::channel(false);
+    crate::make_app(
+        config,
+        "secret".into(),
+        shutdown,
+        crate::identity::synthetic(),
+    )
+    .unwrap()
+}
+
 fn unix_now() -> i64 {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
