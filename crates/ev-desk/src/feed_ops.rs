@@ -103,15 +103,15 @@ impl FileMenuFence {
         let owner = hub.observed_session(&file.session)?;
         // Find the child's original row only when the reader opens a menu.
         // The retained index allows cheap checks in subsequent frames.
-        let child_row = if file.session != parent {
+        let child_row = if file.session == parent {
+            None
+        } else {
             let (index, original) = owner
                 .rows
                 .iter()
                 .enumerate()
                 .find(|(_, r)| Arc::ptr_eq(&r.body, &row.body))?;
             Some((index, original.id, original.rev))
-        } else {
-            None
         };
         let fence = Self {
             parent,

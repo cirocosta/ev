@@ -708,22 +708,7 @@ impl FeedTab {
             .iter()
             .filter_map(|change| drawn(change, &self.list, &list))
             .collect();
-        for change in &self.changes {
-            for row in self.list.rows().range(change.old.clone()) {
-                if matches!(&*row.body, RowBody::Group(_)) {
-                    self.groups.remove(&row.id.0);
-                }
-                self.agents_dirty |= self.agents.remove(row);
-            }
-        }
-        for change in &self.changes {
-            for row in list.rows().range(change.new.clone()) {
-                if matches!(&*row.body, RowBody::Group(_)) {
-                    self.groups.insert(row.id.0);
-                }
-                self.agents_dirty |= self.agents.add(row);
-            }
-        }
+        self.sync_row_dependencies(&list);
         self.list = list;
         if !self.changes.is_empty() {
             self.view.surface_mut().set_rows(self.list.clone(), &drawn);
@@ -752,6 +737,26 @@ impl FeedTab {
         self.settle_restore(cx);
         self.place(cx);
         true
+    }
+
+    /// Updates the sparse dependencies for the rows being replaced.
+    fn sync_row_dependencies(&mut self, list: &FeedList) {
+        for change in &self.changes {
+            for row in self.list.rows().range(change.old.clone()) {
+                if matches!(&*row.body, RowBody::Group(_)) {
+                    self.groups.remove(&row.id.0);
+                }
+                self.agents_dirty |= self.agents.remove(row);
+            }
+        }
+        for change in &self.changes {
+            for row in list.rows().range(change.new.clone()) {
+                if matches!(&*row.body, RowBody::Group(_)) {
+                    self.groups.insert(row.id.0);
+                }
+                self.agents_dirty |= self.agents.add(row);
+            }
+        }
     }
 
     /// Notes that the window took the snapshot shown (`ev_live::trace`).

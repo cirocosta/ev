@@ -163,8 +163,7 @@ fn publish_rows(rig: &mut Rig, edit: impl FnOnce(&mut SessionSnap)) {
     });
 }
 
-#[test]
-fn name_dependencies_follow_row_edits_and_replay_not_positions() {
+fn two_agent_rows_journal() -> (String, String) {
     let (mut journal, child) = crate::inline::parent("fixture", "alpha");
     let _ = write!(
         journal,
@@ -176,6 +175,12 @@ fn name_dependencies_follow_row_edits_and_replay_not_positions() {
             ]}
         })
     );
+    (journal, child)
+}
+
+#[test]
+fn name_dependencies_follow_row_edits_and_replay_not_positions() {
+    let (journal, child) = two_agent_rows_journal();
     let source = Arc::new(Listed::new(
         changed_child(&child, "fixture", "First worker", 3),
         &journal,
