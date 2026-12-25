@@ -404,7 +404,7 @@ These routes act with the server's GitHub credential on the repositories that `$
 | `GET /v1/github/repos/{owner}/{name}/issues` | client | A page of issues. Query: `state` (`open`, `closed`, `all`), `page`. |
 | `GET /v1/github/repos/{owner}/{name}/issues/{n}` | client | An issue with its comments and the actions the account may take. |
 | `GET /v1/github/repos/{owner}/{name}/pulls` | client | A page of pull requests; the same query. Open pulls also support the opt-in [warm list](http-api.md#warm-github-pull-requests). |
-| `GET /v1/github/repos/{owner}/{name}/pulls/{n}` | client | A pull request with comments, reviews, and inline threads, and, when GitHub gives them, its commits and the head's checks. `actions` says whether the account may comment, approve and merge; `merge_methods` how the repository merges. |
+| `GET /v1/github/repos/{owner}/{name}/pulls/{n}` | client | A pull request with comments, reviews, and inline threads, and, when GitHub gives them, its commits and the head's checks. `item.actions` reports `comment`, `edit`, `close`, `reopen`, `approve`, and `merge` flags. `item.mergeable_state` is GitHub's merge standing or null. `merge_methods` lists the repository's available methods: `squash`, `merge`, or `rebase`. |
 | `GET /v1/github/repos/{owner}/{name}/pulls/{n}/ready` | client | Check whether the account can mark the draft ready. |
 | `GET /v1/github/repos/{owner}/{name}/pulls/{n}/files` | client | Changed files with bounded patches and diff revisions. Query: `page`. |
 | `GET /v1/github/repos/{owner}/{name}/pulls/{n}/checks` | client | Check runs and statuses of the head, with their coverage. |

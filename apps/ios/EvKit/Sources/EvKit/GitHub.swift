@@ -75,8 +75,8 @@ public enum GitHub {
         public var actions: Actions?
         public var head: Branch?
         public var base: Branch?
-        /// GitHub's word on merging: `clean`, `unstable`, `blocked`,
-        /// `behind`, `dirty`, `draft`, or `unknown` while it computes it.
+        /// GitHub's merge standing, such as `clean`, `has_hooks`, `unstable`,
+        /// `blocked`, `behind`, `dirty`, `draft`, or `unknown` while it computes it.
         public var mergeableState: String?
 
         public init(id: Int, number: Int, kind: Kind, title: String, state: String) {
