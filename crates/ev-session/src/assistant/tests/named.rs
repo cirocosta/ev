@@ -258,3 +258,40 @@ fn an_unreadable_assistant_does_not_hide_the_others() {
         assert_eq!(listed(), both, "{case} repaired");
     }
 }
+
+/// The reasons already logged are those of the assistants that still fail.
+#[test]
+fn a_deleted_or_repaired_assistant_leaves_no_logged_reason() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fixture = fixture();
+    let manager = &fixture.manager;
+    let requests = ["Deleted", "Repaired", "Still broken"].map(|name| request(name, None));
+    let root = fixture.root.join("config/assistants");
+    let directory = |at: usize| root.join(requests[at].id.as_str());
+    let mode = |at, mode| {
+        fs::set_permissions(directory(at), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for (at, request) in requests.iter().enumerate() {
+        manager.create_assistant(request).unwrap();
+        mode(at, 0o755);
+    }
+    let logged = || {
+        let listed = manager.assistant_catalog().unwrap().len();
+        let reasons = lock(&manager.assistant_catalog);
+        let mut ids: Vec<_> = reasons.keys().cloned().collect();
+        ids.sort();
+        (listed, ids)
+    };
+    let mut all: Vec<_> = requests.iter().map(|request| request.id.clone()).collect();
+    all.sort();
+    assert_eq!(logged(), (0, all.clone()));
+    assert_eq!(logged(), (0, all), "a poll keeps them, to log each once");
+
+    fs::remove_dir_all(directory(0)).unwrap();
+    mode(1, 0o700);
+    assert_eq!(logged(), (1, vec![requests[2].id.clone()]));
+
+    // with no assistants at all, none fails.
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(logged(), (0, Vec::new()));
+}
