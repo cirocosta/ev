@@ -117,14 +117,16 @@ fn header_dir(header: &Line) -> Result<Dir, Error> {
 }
 
 /// Splits lines at semicolons outside quotes, labels, and shapes, and
-/// drops blank lines, `%%` comments, and descriptions in braces. A quoted label that a line leaves
-/// open goes on in the next one, whatever it holds.
+/// drops blank lines, `%%` comments, and accessibility directives. A
+/// quoted label that a line leaves open goes on in the next one, whatever
+/// it holds.
 fn statements(lines: &[Line]) -> Result<Vec<Line>, Error> {
     let mut out = Vec::new();
     let mut lines = lines.iter();
     let mut closes = true;
     while let Some(line) = lines.next() {
         if line.is_blank()
+            || is_accessibility_line(&line.text)
             || skips_description(&line.text, &mut lines, |l| l.text.as_str(), &mut closes)
         {
             continue;
@@ -194,6 +196,15 @@ fn statements(lines: &[Line]) -> Result<Vec<Line>, Error> {
         push_statement(&mut out, &text[start..end], line.num);
     }
     Ok(out)
+}
+
+fn is_accessibility_line(text: &str) -> bool {
+    ["accTitle", "accDescr"].into_iter().any(|word| {
+        text.strip_prefix(word)
+            .map(str::trim_start)
+            // a node with this name can still use `:::class`.
+            .is_some_and(|rest| rest.starts_with(':') && !rest.starts_with(":::"))
+    })
 }
 
 fn push_statement(out: &mut Vec<Line>, text: &str, num: usize) {
@@ -861,6 +872,8 @@ mod tests {
             "accDescr: { literal }",
             "accDescr {\nliteral\n}",
             "accDescr {literal",
+            "accTitle:Orders today; next",
+            "accDescr: step 1) start; two",
         ] {
             for kind in ["flowchart", "graph", "swimlane-beta", "swimlane"] {
                 let source = format!(
@@ -909,6 +922,23 @@ mod tests {
             error("flowchart TD\naccDescr {\nA --> B\n"),
             "line 2: unterminated label or shape"
         );
+    }
+
+    #[test]
+    fn single_line_accessibility_text_is_not_diagram_syntax() {
+        for directive in [
+            "accTitle:Orders",
+            "accTitle : Orders \"today [",
+            "accDescr: one; two",
+            "accDescr: step 1) start",
+        ] {
+            let g = graph(&format!(
+                "flowchart TD\n{directive}\naccTitle:::hot --> accDescr:::hot\n"
+            ));
+            let ids: Vec<_> = g.nodes.iter().map(|n| n.id.as_str()).collect();
+            assert_eq!(ids, ["accTitle", "accDescr"], "{directive}");
+            assert_eq!(g.edges.len(), 1, "{directive}");
+        }
     }
 
     /// An edge's id serves only its animation and styling.
