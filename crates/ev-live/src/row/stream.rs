@@ -220,7 +220,7 @@ fn provisional_top(parsed: &Parsed, src: &str) -> Option<Top> {
         .filter(|t| t.first < parsed.blocks.len());
     let last = *tops.next()?;
     match tops.next() {
-        Some(previous) if may_join(&parsed.blocks[previous.first].kind, src, last.start) => {
+        Some(previous) if may_join(&parsed.blocks[previous.first..last.first], src, last.start) => {
             Some(*previous)
         }
         _ => Some(last),
@@ -231,14 +231,23 @@ fn provisional_top(parsed: &Parsed, src: &str) -> Option<Top> {
 /// which more text can make part of the block before it, of kind `before`:
 /// a bare pipe becomes a table row, `#` the paragraph text `#12`, and `2`
 /// the next item of a numbered list.
-fn may_join(before: &BlockKind, src: &str, start: usize) -> bool {
+fn may_join(before: &[TextBlock], src: &str, start: usize) -> bool {
+    let Some(last) = before.last() else {
+        return false;
+    };
     let (lines, line) = src.rsplit_once('\n').unwrap_or(("", src));
     if start < src.len() - line.len() {
         return false;
     }
-    match before {
+    // a number can start another list item even if the list ends in code.
+    if matches!(before[0].kind, BlockKind::ListItem { .. })
+        && line.trim().bytes().all(|b| b.is_ascii_digit())
+    {
+        return true;
+    }
+    // a quote can start with a heading and end with a paragraph.
+    match last.kind {
         BlockKind::Code { .. } | BlockKind::Heading(_) | BlockKind::Rule => false,
-        BlockKind::ListItem { .. } if line.trim().bytes().all(|b| b.is_ascii_digit()) => true,
         _ => !is_blank_line(lines.rsplit('\n').next().unwrap_or("")),
     }
 }
@@ -483,6 +492,7 @@ mod tests {
             // `#` alone is a heading, and `*` alone a list item.
             "Fixes two reports:\n#123 and\n#456 as well\n\nDone.",
             "> A quote\n*with emphasis* after it\n\nDone.",
+            "> # Title\n> A quote\n#12 continues it, cafe\u{301}\n\nDone.",
             "- An item\n#12 continues it\n- Another item",
             // `1` alone is a paragraph.
             "1. One\n\n1. Two\n\n1. Three",
