@@ -2364,6 +2364,32 @@ mod tests {
     }
 
     #[test]
+    fn dim_text_recedes_and_hidden_text_takes_the_color_behind_it() {
+        const GRAY: u32 = wire::INDEX + 244;
+        const RED: u32 = wire::INDEX + 1;
+        const BLUE: u32 = wire::INDEX + 4;
+        for (style, fg, bg) in [
+            ("2", GRAY, 1),
+            ("2;37", GRAY, 1),
+            ("2;97", GRAY, 1),
+            // a color stays the color the program chose
+            ("2;31", RED, 1),
+            ("2;38;2;1;2;3", wire::RGB | 0x0001_0203, 1),
+            ("2;22", 0, 1),
+            ("8", 1, 1),
+            ("8;31;44", BLUE, BLUE),
+            // in reverse, the color behind the text is its foreground
+            ("7;8;31;44", RED, RED),
+            ("8;28;31;44", RED, BLUE),
+        ] {
+            let mut e = engine();
+            feed(&mut e, format!("\x1b[{style}mtext").as_bytes());
+            let run = state(&mut e, true).rows[0].runs[0].clone();
+            assert_eq!((run.fg, run.bg), (fg, bg), "{style}");
+            assert!(run.text.starts_with("text"), "{style}: it still copies");
+        }
+    }
+    #[test]
     fn projection_preserves_explicit_space_without_implicit_padding() {
         let mut e = engine();
         feed(&mut e, b"foo ");
