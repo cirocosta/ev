@@ -266,14 +266,22 @@ fn hunk(removed: usize, added: usize, start: usize, result: &mut [Marker]) {
 
 type Trimmed<'a, 'b> = (&'b [Line<'a>], &'b [Line<'a>], usize);
 
-fn trim<'a, 'b>(old: &'b [Line<'a>], new: &'b [Line<'a>], offset: usize) -> Trimmed<'a, 'b> {
+fn trim<'a, 'b>(
+    old: &'b [Line<'a>],
+    new: &'b [Line<'a>],
+    offset: usize,
+    at_eof: bool,
+) -> Trimmed<'a, 'b> {
     let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let (old, new) = (&old[prefix..], &new[prefix..]);
+    // only the two last buffer lines have no actual terminator. keep the
+    // inferred style for matches against terminated lines (append or delete).
     let suffix = old
         .iter()
         .rev()
         .zip(new.iter().rev())
-        .take_while(|(a, b)| a == b)
+        .enumerate()
+        .take_while(|(i, (a, b))| a == b || (at_eof && *i == 0 && a.0 == b.0))
         .count();
     (
         &old[..old.len() - suffix],
@@ -289,7 +297,7 @@ fn diff(
     result: &mut [Marker],
     budget: &mut usize,
 ) -> Option<()> {
-    let (old, new, offset) = trim(old, new, offset);
+    let (old, new, offset) = trim(old, new, offset, true);
     if old.is_empty() || new.is_empty() {
         hunk(old.len(), new.len(), offset, result);
         return Some(());
@@ -358,7 +366,7 @@ fn small_diff(
     result: &mut [Marker],
     budget: &mut usize,
 ) -> Option<()> {
-    let (old, new, offset) = trim(old, new, offset);
+    let (old, new, offset) = trim(old, new, offset, false);
     if old.is_empty() || new.is_empty() {
         hunk(old.len(), new.len(), offset, result);
         return Some(());
@@ -452,7 +460,8 @@ mod tests {
         assert_eq!(kinds("a\nb", "a\nb\r"), [same, (Modified, false)]);
         assert_eq!(kinds("a\r\nb\r", "a\r\nb"), [same, (Modified, false)]);
         assert_eq!(kinds("a\r", "a"), [(Modified, false)]);
-        // other line ends are a change
+        // other line ends are a change, but the last buffer line has none
+        assert_eq!(kinds("a\nb", "a\r\nb"), [(Modified, false), same]);
         assert_eq!(
             kinds("a\nb\nc", "a\r\nb\nc"),
             [(Modified, false), same, same]
