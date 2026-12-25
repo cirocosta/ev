@@ -86,8 +86,9 @@ impl Changes {
         let head = head
             .filter(|h| h.len() <= MAX_BYTES)
             .map(|h| {
-                let h = h.strip_suffix('\n').unwrap_or(h);
-                h.strip_suffix('\r').unwrap_or(h)
+                h.strip_suffix("\r\n")
+                    .or_else(|| h.strip_suffix('\n'))
+                    .unwrap_or(h)
             })
             .map(Arc::from);
         if self.head.as_deref() == head.as_deref() {
@@ -199,22 +200,48 @@ impl Changes {
     }
 }
 
-fn lines(text: &str) -> impl Iterator<Item = &str> {
-    // keep the terminators: changing only the final newline is a change
-    text.split_inclusive('\n')
+/// A line without its terminator, and whether that is a CRLF: changing
+/// only the line ends is a change.
+type Line<'a> = (&'a str, bool);
+
+/// The lines of `text`, which comes without its final newline, as the
+/// editor holds a file. The last line has no terminator to compare: it
+/// counts as one that ends in a CRLF when `crlf`, so a line added after it
+/// leaves it as it was. A `\r` at its end is text, with no `\n` after it.
+fn lines(text: &str, crlf: bool) -> Vec<Line<'_>> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let (ended, last) = match text.rsplit_once('\n') {
+        Some((ended, last)) => (Some(ended), last),
+        None => (None, text),
+    };
+    ended
+        .into_iter()
+        .flat_map(|ended| ended.split('\n'))
+        .map(|line| line.strip_suffix('\r').map_or((line, false), |l| (l, true)))
+        .chain([(last, crlf)])
+        .collect()
 }
 
-/// One marker per line of `draft` (at least one), or `None` when the diff
-/// is too big to trust.
+/// Whether the last terminator of `text` is a CRLF, if it has one.
+fn crlf(text: &str) -> Option<bool> {
+    let at = text.rfind('\n')?;
+    Some(text[..at].ends_with('\r'))
+}
+
+/// One marker per line of `draft`, or `None` when the diff is too big to
+/// trust. Both texts come without their final newline.
 pub fn markers(head: &str, draft: &str) -> Option<Vec<Marker>> {
     if head.len() > MAX_BYTES || draft.len() > MAX_BYTES {
         return None;
     }
     if head == draft {
-        return Some(vec![Marker::default(); lines(draft).count().max(1)]);
+        return Some(vec![Marker::default(); draft.split('\n').count()]);
     }
-    let old: Vec<_> = lines(head).collect();
-    let new: Vec<_> = lines(draft).collect();
+    let (of_head, of_draft) = (crlf(head), crlf(draft));
+    let old = lines(head, of_head.or(of_draft).unwrap_or(false));
+    let new = lines(draft, of_draft.or(of_head).unwrap_or(false));
     let mut result = vec![Marker::default(); new.len().max(1)];
     let mut budget = CELL_BUDGET;
     diff(&old, &new, 0, &mut result, &mut budget)?;
@@ -237,9 +264,9 @@ fn hunk(removed: usize, added: usize, start: usize, result: &mut [Marker]) {
     }
 }
 
-type Trimmed<'a, 'b> = (&'b [&'a str], &'b [&'a str], usize);
+type Trimmed<'a, 'b> = (&'b [Line<'a>], &'b [Line<'a>], usize);
 
-fn trim<'a, 'b>(old: &'b [&'a str], new: &'b [&'a str], offset: usize) -> Trimmed<'a, 'b> {
+fn trim<'a, 'b>(old: &'b [Line<'a>], new: &'b [Line<'a>], offset: usize) -> Trimmed<'a, 'b> {
     let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let (old, new) = (&old[prefix..], &new[prefix..]);
     let suffix = old
@@ -256,8 +283,8 @@ fn trim<'a, 'b>(old: &'b [&'a str], new: &'b [&'a str], offset: usize) -> Trimme
 }
 
 fn diff(
-    old: &[&str],
-    new: &[&str],
+    old: &[Line],
+    new: &[Line],
     offset: usize,
     result: &mut [Marker],
     budget: &mut usize,
@@ -271,14 +298,14 @@ fn diff(
         return None;
     }
     // lines that occur once on each side anchor the diff
-    let mut positions: HashMap<&str, Option<usize>> = HashMap::new();
+    let mut positions: HashMap<Line, Option<usize>> = HashMap::new();
     for (i, line) in old.iter().enumerate() {
         positions
             .entry(*line)
             .and_modify(|p| *p = None)
             .or_insert(Some(i));
     }
-    let mut counts: HashMap<&str, usize> = HashMap::new();
+    let mut counts: HashMap<Line, usize> = HashMap::new();
     for line in new {
         *counts.entry(*line).or_insert(0) += 1;
     }
@@ -325,8 +352,8 @@ fn diff(
 
 /// A longest-common-subsequence diff of two short runs of lines.
 fn small_diff(
-    old: &[&str],
-    new: &[&str],
+    old: &[Line],
+    new: &[Line],
     offset: usize,
     result: &mut [Marker],
     budget: &mut usize,
@@ -388,7 +415,7 @@ mod tests {
     fn added_modified_and_deleted_lines() {
         use Kind::{Added, Modified, Unchanged};
         assert_eq!(
-            kinds("a\nb\nc\n", "a\nB\nc\nd\n"),
+            kinds("a\nb\nc", "a\nB\nc\nd"),
             vec![
                 (Unchanged, false),
                 (Modified, false),
@@ -397,12 +424,39 @@ mod tests {
             ]
         );
         assert_eq!(
-            kinds("a\nb\nc\n", "a\nc\n"),
+            kinds("a\nb\nc", "a\nc"),
             vec![(Unchanged, false), (Unchanged, true)]
         );
-        assert_eq!(kinds("a\n", "a\n"), vec![(Unchanged, false)]);
-        // a changed final newline is a change
-        assert_eq!(kinds("a", "a\n").first().map(|m| m.0), Some(Modified));
+        assert_eq!(kinds("a", "a"), vec![(Unchanged, false)]);
+        assert_eq!(kinds("", "a\nb"), vec![(Added, false), (Added, false)]);
+        assert_eq!(kinds("a\nb", ""), vec![(Unchanged, true)]);
+    }
+
+    #[test]
+    fn a_change_at_the_end_leaves_the_line_before_it() {
+        use Kind::{Added, Modified, Unchanged};
+        let (same, added) = ((Unchanged, false), (Added, false));
+        for eol in ["\n", "\r\n"] {
+            let kinds = |head: &str, draft: &str| {
+                kinds(&head.replace('\n', eol), &draft.replace('\n', eol))
+            };
+            assert_eq!(kinds("a\nb", "a\nb\nc"), [same, same, added]);
+            assert_eq!(kinds("a", "a\nb\nc"), [same, added, added]);
+            // an empty line is a line
+            assert_eq!(kinds("a\nb", "a\nb\n"), [same, same, added]);
+            // the mark of a deleted last line is on the line above it
+            assert_eq!(kinds("a\nb\nc", "a\nb"), [same, (Unchanged, true)]);
+            assert_eq!(kinds("a\nb", "a"), [(Unchanged, true)]);
+        }
+        // a carriage return that no line feed follows is text
+        assert_eq!(kinds("a\nb", "a\nb\r"), [same, (Modified, false)]);
+        assert_eq!(kinds("a\r\nb\r", "a\r\nb"), [same, (Modified, false)]);
+        assert_eq!(kinds("a\r", "a"), [(Modified, false)]);
+        // other line ends are a change
+        assert_eq!(
+            kinds("a\nb\nc", "a\r\nb\nc"),
+            [(Modified, false), same, same]
+        );
     }
 
     #[test]
@@ -440,6 +494,16 @@ mod tests {
         assert_eq!(c.marker(0).kind, Kind::Modified);
         assert_eq!(c.marker(1).kind, Kind::Added);
         assert_eq!(c.marker(2).kind, Kind::Modified);
+    }
+
+    #[test]
+    fn the_head_loses_only_its_final_newline_as_a_document_does() {
+        for text in ["a\n", "a\r\n", "a\r", "a\n\r", "a", "a\r\r\n"] {
+            let mut c = Changes::default();
+            c.set_head(Some(text));
+            let body = crate::doc::Document::new(text).buffer().contents();
+            assert_eq!(c.head.as_deref(), Some(&*body), "{text:?}");
+        }
     }
 
     #[test]
