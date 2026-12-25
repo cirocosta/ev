@@ -199,9 +199,9 @@ canceling doesn't attach anything.
 
 The feed keeps your reading position while new output arrives. Send a message or click **Jump to
 latest** to follow streaming output; scrolling up stops following. Scrolling to the end by hand does not
-resume following. Expand an activity group to see its commentary and other work. Click a commentary
-heading to reveal its tool calls and results. **Toggle Compact** resets activity groups but keeps your
-commentary folds. A running shell call in the feed is not an interactive terminal.
+resume following. Expand a group, then a commentary heading to see its calls. With the feed focused,
+Tab and Shift-Tab move through visible fold headings; Enter or Space toggles the focused heading.
+**Toggle Compact** resets groups but preserves commentary folds. Groups start closed. Shell rows aren't terminals.
 
 An **Edited files** card lists a turn's file-tool edits. Click **Review changes** to read the recorded
 patches, or click a file to start there. Missing patches are marked. This is not the current Git diff.
