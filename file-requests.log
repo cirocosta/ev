@@ -1,0 +1,2 @@
+GET /v1/sessions/00000000000000000000000000000001/events?after=0
+GET /v1/sessions/00000000000000000000000000000001/file?path=museum%2Fmaps%2Flabels.toml&git_head=defer
