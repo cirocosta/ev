@@ -140,7 +140,9 @@ impl Preview {
         }
         let added = &observations[self.used..];
         for (offset, observation) in added.iter().enumerate() {
-            if self.warning.is_none() && warns(observation) {
+            // a single report needs its text for the tail anyway.
+            let text = (added.len() == 1).then(|| output(observation));
+            if self.warning.is_none() && warns(observation, text.as_deref()) {
                 self.warning = Some(self.used + offset);
             }
             if let Some(now) = observation.running {
@@ -152,25 +154,22 @@ impl Preview {
                 self.completed = true;
             }
             self.originals |= observation.at != process.origin;
-        }
-
-        match added {
-            [] => {}
-            [observation] => {
+            if let Some(text) = text {
                 if observation.truncated {
                     self.append(GAP);
                 }
-                self.append(&output(observation));
+                self.append(&text);
             }
-            _ => {
-                // only decode the suffix of a cold replay or an arriving batch.
-                let (tail, omitted) = tail(added);
-                if self.used == 0 || omitted {
-                    self.tail = tail;
-                    self.omitted = omitted;
-                } else {
-                    self.append(&tail);
-                }
+        }
+
+        if added.len() > 1 {
+            // only decode the suffix of a cold replay or an arriving batch.
+            let (tail, omitted) = tail(added);
+            if self.used == 0 || omitted {
+                self.tail = tail;
+                self.omitted = omitted;
+            } else {
+                self.append(&tail);
             }
         }
         self.used = observations.len();
@@ -256,13 +255,16 @@ impl Surface<'_> {
     }
 }
 
-fn warns(observation: &ShellObservation) -> bool {
+fn warns(observation: &ShellObservation, decoded: Option<&str>) -> bool {
     observation.output_warning
-        || observation
-            .output
-            .as_ref()
-            .and_then(|output| output.text_if_contains("warning"))
-            .is_some_and(|text| diagnostic_line(&text).is_some())
+        || match decoded {
+            Some(text) => text.contains("warning") && diagnostic_line(text).is_some(),
+            None => observation
+                .output
+                .as_ref()
+                .and_then(|output| output.text_if_contains("warning"))
+                .is_some_and(|text| diagnostic_line(&text).is_some()),
+        }
 }
 
 pub(super) fn diagnostic_line(text: &str) -> Option<&str> {
@@ -391,7 +393,7 @@ mod tests {
             "ld: warning: object format",
         ] {
             assert!(
-                warns(&observation(1, Some(text), false, None, None)),
+                warns(&observation(1, Some(text), false, None, None), None),
                 "{text}"
             );
         }
@@ -403,14 +405,14 @@ mod tests {
             "warning[example prose]: not a diagnostic",
         ] {
             assert!(
-                !warns(&observation(1, Some(text), false, None, None)),
+                !warns(&observation(1, Some(text), false, None, None), None),
                 "{text}"
             );
         }
         let mut partial = observation(1, None, true, None, None);
-        assert!(!warns(&partial));
+        assert!(!warns(&partial, None));
         partial.output_warning = true;
-        assert!(warns(&partial));
+        assert!(warns(&partial, None));
     }
 
     // the full-history status and tail fold, independent of the cached cursor.
