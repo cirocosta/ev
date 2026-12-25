@@ -99,6 +99,78 @@ fn rendered(snap: &SessionSnap) -> Vec<RenderedRow> {
 }
 
 #[test]
+fn feed_targets_keep_file_arguments_and_only_exact_owned_child_routes() {
+    let mut feed = Feed::new();
+    let child = ev_protocol::child_id("s", "call");
+    feed.call(
+        "read",
+        "read_file",
+        json!({"path": "/work/report:123", "start_line": 42}),
+    );
+    feed.call(
+        "call",
+        "subagent",
+        json!({"task": "test", "machine": "worker"}),
+    );
+    let snap = feed.snap();
+    let tools = |snap: &SessionSnap| {
+        snap.rows
+            .iter()
+            .filter_map(|row| match &*row.body {
+                RowBody::Tool(line) => Some((
+                    line.file_target.as_deref().cloned(),
+                    line.agent_targets.as_deref().map(|t| {
+                        (
+                            t.entries
+                                .iter()
+                                .map(|entry| (entry.label.clone(), entry.route.clone()))
+                                .collect::<Vec<_>>(),
+                            t.more,
+                        )
+                    }),
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = tools(&snap);
+    let file = before[0].0.as_ref().expect("recorded file");
+    assert_eq!(
+        (&*file.path, file.line, &*file.cwd, &*file.session.id),
+        ("/work/report:123", Some(42), "/work", "s")
+    );
+    assert!(
+        before[1].1.is_none(),
+        "predicted route is not even a binding"
+    );
+    feed.push("delegation", json!({"action":"start", "child":child, "call":"call", "task":"test", "machine":"worker", "permissions":"ask", "status":"starting"}));
+    feed.call(
+        "wait",
+        "subagent",
+        json!({"sessions": [&child[..8], child, "11111111111111111111111111111111", child], "machine":"not-worker"}),
+    );
+    feed.call("generic", "subagent", json!({}));
+    let after = tools(&feed.snap());
+    let route = ev_live::SessionKey::new("worker", &child);
+    assert_eq!(
+        after[1].1,
+        Some((vec![(String::new(), Some(route.clone()))], 0))
+    );
+    assert_eq!(
+        after[2].1,
+        Some((
+            vec![
+                (child[..8].into(), None),
+                (child[..12].into(), Some(route)),
+                ("111111111111".into(), None),
+            ],
+            1
+        ))
+    );
+    assert!(after[3].1.is_none());
+}
+
+#[test]
 fn commentary_groups_its_search_and_command_but_not_the_answer() {
     let mut feed = Feed::new();
     feed.push(

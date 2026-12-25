@@ -88,6 +88,10 @@ pub(crate) const EXPAND_CONTROL: u64 = LINK | (16 << 32);
 pub(crate) const IMAGE_RETRY: u64 = LINK | (19 << 32);
 pub(crate) const IMAGE_OPEN: u64 = LINK | (20 << 32);
 
+// No LINK bit: these rectangles do not affect the pointer or selection.
+pub(crate) const FILE_MENU: u64 = 1 << 40;
+pub(crate) const SESSION_MENU: u64 = 2 << 40;
+
 const KIND_SHIFT: u32 = 32;
 
 impl Hit {
@@ -185,6 +189,14 @@ mod tests {
         }
         assert_eq!(Hit::decode(5), None);
         assert_eq!(Hit::decode(LINK | (99 << 32)), None);
+    }
+
+    #[test]
+    fn secondary_labels_are_not_primary_actions() {
+        for id in [FILE_MENU, SESSION_MENU, SESSION_MENU + 1] {
+            assert_eq!(Hit::decode(id), None);
+            assert_eq!(Hit::decode(LINK | id), None);
+        }
     }
 
     #[test]

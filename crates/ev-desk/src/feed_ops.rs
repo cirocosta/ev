@@ -16,7 +16,7 @@ use ev_ui::{Anchor, Click, Id, Sizing, Ui};
 
 use crate::app::Desk;
 use crate::chrome::composer::{self, Action, Outcome, Send};
-use crate::feed::hit::Hit;
+use crate::feed::hit::{FILE_MENU, Hit, SESSION_MENU};
 use crate::feed::search::Back;
 use crate::feed::view::{FeedTab, PresentedAction};
 use crate::ops::find;
@@ -24,16 +24,35 @@ use crate::ops::find;
 pub(crate) struct LinkMenu {
     pub serial: u64,
     pub at: Point,
-    pub href: Arc<str>,
+    pub action: FeedMenuAction,
+}
+
+pub(crate) enum FeedMenuAction {
+    CopyAddress(Arc<str>),
+    OpenFile(ev_live::row::model::FileTarget),
+    OpenSession {
+        parent: SessionKey,
+        child: SessionKey,
+    },
+}
+
+impl FeedMenuAction {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::CopyAddress(_) => "Copy Link Address",
+            Self::OpenFile(_) => "Open in Editor",
+            Self::OpenSession { .. } => "Open Session",
+        }
+    }
 }
 
 /// Read the routed release, not hover (the pointer may already have moved).
 /// The caller has checked that the toolkit accepted a secondary click.
-pub(crate) fn link_at_secondary(
+pub(crate) fn action_at_secondary(
     ui: &Ui,
     feed: Id,
     data: &mut FeedTab,
-) -> Option<(Point, Arc<str>)> {
+) -> Option<(Point, FeedMenuAction)> {
     let mut pressed = None;
     let mut released = None;
     for event in ui.events() {
@@ -58,19 +77,68 @@ pub(crate) fn link_at_secondary(
     if !surface.hit_is_current(&hit) {
         return None;
     }
-    let Hit::Link(span) = Hit::decode(hit.hit?)? else {
-        return None;
-    };
     let row = data.row(hit.index).filter(|row| row.id.0 == hit.id)?;
-    let RowBody::Text(block) = &*row.body else {
-        return None;
+    let action = match &*row.body {
+        RowBody::Text(block) => {
+            let Hit::Link(span) = Hit::decode(hit.hit?)? else {
+                return None;
+            };
+            FeedMenuAction::CopyAddress(block.spans.get(span as usize)?.link.clone()?)
+        }
+        RowBody::Tool(line) => {
+            let chunk = data
+                .view()
+                .surface()
+                .shown_rows()
+                .find(|row| row.index == hit.index)?
+                .chunk?;
+            let contains = |id| {
+                chunk
+                    .hit_rect(id)
+                    .is_some_and(|rect| rect.contains(hit.local))
+            };
+            if let Some(targets) = &line.agent_targets {
+                let index = if targets.schedule && contains(SESSION_MENU) {
+                    0
+                } else {
+                    (0..targets.entries.len()).find(|&i| contains(SESSION_MENU + 1 + i as u64))?
+                };
+                FeedMenuAction::OpenSession {
+                    parent: targets.parent.clone(),
+                    child: targets.entries.get(index)?.route.clone()?,
+                }
+            } else if contains(FILE_MENU) {
+                FeedMenuAction::OpenFile(line.file_target.as_deref()?.clone())
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
     };
-    Some((at, block.spans.get(span as usize)?.link.clone()?))
+    Some((at, action))
+}
+
+fn workspace_relative<'a>(path: &'a str, cwd: &str) -> &'a str {
+    path.strip_prefix(cwd)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .filter(|_| !cwd.is_empty())
+        .unwrap_or(path)
 }
 
 const LINK_MENU: Id = Id::new("feed-link-menu");
 
 impl Desk {
+    pub(crate) fn feed_menu_available(&self, action: &FeedMenuAction) -> bool {
+        let FeedMenuAction::OpenSession { parent, child } = action else {
+            return true;
+        };
+        let directory = self.wiring.directory().load();
+        directory
+            .session(child)
+            .is_some_and(|row| row.parent.as_ref() == Some(parent))
+            || self.hub().observed_child(parent, child).is_some()
+    }
+
     pub(crate) fn dismiss_link_menu(&mut self, ui: &Ui) {
         // Only the previous menu owns the previous frame’s rectangle.
         if self.link_menu.is_some() && ui.rect(LINK_MENU).is_some() && ui.pressed_outside(LINK_MENU)
@@ -84,7 +152,9 @@ impl Desk {
         use crate::panes::Resource;
 
         let menu = self.link_menu.take()?;
-        if !self.resource_visible(Resource::Session(menu.serial)) {
+        if !self.resource_visible(Resource::Session(menu.serial))
+            || !self.feed_menu_available(&menu.action)
+        {
             return None;
         }
         let item = Id::new("copy-address");
@@ -97,13 +167,41 @@ impl Desk {
                 &self.styles,
                 &Popup::MENU,
                 item,
-                Item::new("Copy Link Address"),
+                Item::new(menu.action.label()),
             ) {
                 order = ui.last_click_order(ui.scoped(item));
             }
         });
         if let Some(order) = order {
-            Some((order, menu.href.to_string()))
+            match &menu.action {
+                FeedMenuAction::CopyAddress(href) => Some((order, href.to_string())),
+                FeedMenuAction::OpenSession { child, .. } => {
+                    if self.feed_menu_available(&menu.action)
+                        && let Some(origin) = self.resource_origin(Resource::Session(menu.serial))
+                    {
+                        self.open_session_in(origin, child);
+                    }
+                    None
+                }
+                FeedMenuAction::OpenFile(file) => {
+                    if let Some(origin) = self.resource_origin(Resource::Session(menu.serial)) {
+                        let path = workspace_relative(&file.path, &file.cwd);
+                        let line = file
+                            .line
+                            .and_then(|line| u32::try_from(line).ok())
+                            .unwrap_or(0);
+                        self.open_workspace_editor_in(
+                            origin.0,
+                            &file.session,
+                            &file.cwd,
+                            path,
+                            line,
+                            false,
+                        );
+                    }
+                    None
+                }
+            }
         } else {
             self.link_menu = Some(menu);
             None
@@ -458,11 +556,7 @@ impl Desk {
         let session = tab.key.clone();
         let cwd = Arc::clone(&tab.data.facts().facts.cwd);
         // a path inside the workspace is named by its place in it
-        let relative = path
-            .strip_prefix(&*cwd)
-            .and_then(|rest| rest.strip_prefix('/'))
-            .filter(|_| !cwd.is_empty())
-            .unwrap_or(path);
+        let relative = workspace_relative(path, &cwd);
         let root = self.session_root(&session);
         self.open_workspace_file_as_in(origin, &session, &root, relative, line, followed);
     }

@@ -1859,6 +1859,8 @@ fn process_line(process: Option<ev_live::row::ProcessStatus>) -> ev_live::row::T
         verb: "Ran".into(),
         hint: "cargo test".into(),
         path_hint_line: None,
+        file_target: None,
+        agent_targets: None,
         state: ToolState::Done,
         reason: Some("exit 101".into()),
         duration_ms: None,
@@ -1956,8 +1958,8 @@ fn narrowing_a_long_filename_does_not_hide_then_restore_its_line() {
     let bench = Bench::new();
     let mut lost_at = None;
     let mut saw_shortened = false;
-    for width in (160..=700).rev().step_by(2) {
-        let painted = bench.paint(&row, width as f32, 1.0);
+    for width in (160_u16..=700).rev().step_by(2) {
+        let painted = bench.paint(&row, f32::from(width), 1.0);
         let texts = painted.texts();
         if width == 700 {
             assert!(texts.contains(&hint), "{texts:?}");

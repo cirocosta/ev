@@ -612,6 +612,12 @@ impl<'a, 'b> Canvas<'a, 'b> {
         self.cx.builder.hit(rect, hit.id());
     }
 
+    /// Geometry for the feed menu, not a primary action. Draw before the
+    /// fold hit, which must remain the primary hit across the whole row.
+    pub fn secondary_hit(&mut self, rect: Rect, target: u64) {
+        self.cx.builder.hit(rect, target);
+    }
+
     /// `height` rounded up to whole device pixels.
     pub fn snap(&self, height: f32) -> f32 {
         let scale = self.cx.scale.0.max(1.0);

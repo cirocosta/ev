@@ -631,7 +631,25 @@ impl Desk {
         let mut go_earlier = false;
         let room = self.panel_room(index);
         let mut copy_candidates = Vec::new();
+        let names = self.tabs.get(index).and_then(|tab| {
+            tab.data
+                .agent_names_update(self.wiring.directory().load(), || {
+                    self.tabs.iter().filter_map(|child| {
+                        let snap = child.data.facts();
+                        if snap.id != child.key.id
+                            || snap.rows_epoch != snap.reset_epoch
+                            || snap.transcript_owner().is_none()
+                        {
+                            return None;
+                        }
+                        Some((&child.key, snap.parent.as_deref()?, snap.resolved_title()?))
+                    })
+                })
+        });
         if let Some(tab) = self.tabs.get_mut(index) {
+            if let Some(names) = names {
+                tab.data.sync_agent_names(names);
+            }
             let below = tab.data.end_below();
             ui.scope(Id::new("tab").with(tab.serial), |ui| {
                 if focus_feed {
@@ -651,9 +669,9 @@ impl Desk {
                 let view = tab.data.shown_view();
                 let response = crate::panel::declare_feed(ui, view, serial, room, target.map(|id| (id, &mut copy_candidates)));
                 if response.response.secondary_clicked()
-                    && let Some((at, href)) = crate::feed_ops::link_at_secondary(ui, response.response.id(), &mut tab.data)
+                    && let Some((at, action)) = crate::feed_ops::action_at_secondary(ui, response.response.id(), &mut tab.data)
                 {
-                    self.link_menu = Some(crate::feed_ops::LinkMenu { serial: tab.serial, at, href });
+                    self.link_menu = Some(crate::feed_ops::LinkMenu { serial: tab.serial, at, action });
                 }
                 setup_act = tab.data.setup_actions(ui, &self.styles);
                 if let Some((order, text)) = response.selection_copy {

@@ -1068,6 +1068,70 @@ impl FeedTab {
         Some(id)
     }
 
+    pub(crate) fn agent_names_update<
+        'a,
+        I: Iterator<Item = (&'a SessionKey, &'a SessionKey, &'a str)>,
+    >(
+        &self,
+        directory: Arc<ev_live::DirectorySnap>,
+        loaded: impl Fn() -> I,
+    ) -> Option<super::model::AgentNames> {
+        let same = self.list.agent_names.as_ref().is_some_and(|old| {
+            let mut current = loaded();
+            old.directory.rows.ptr_eq(&directory.rows)
+                && old.loaded.iter().all(|(key, parent, title)| {
+                    current
+                        .next()
+                        .is_some_and(|(current_key, current_parent, current_title)| {
+                            current_key == key
+                                && current_parent == parent
+                                && current_title == title.as_ref()
+                        })
+                })
+                && current.next().is_none()
+        });
+        (!same).then(|| super::model::AgentNames {
+            directory,
+            loaded: loaded()
+                .map(|(key, parent, title)| (key.clone(), parent.clone(), title.into()))
+                .collect(),
+        })
+    }
+
+    pub(crate) fn sync_agent_names(&mut self, names: super::model::AgentNames) {
+        let old = self.list.agent_names.as_deref();
+        let changed: Vec<_> = self
+            .list
+            .rows()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| {
+                let RowBody::Tool(line) = &*row.body else {
+                    return None;
+                };
+                let targets = line.agent_targets.as_ref()?;
+                targets
+                    .entries
+                    .iter()
+                    .filter_map(|entry| entry.route.as_ref())
+                    .any(|key| {
+                        super::model::agent_name(old, &targets.parent, key)
+                            != super::model::agent_name(Some(&names), &targets.parent, key)
+                    })
+                    .then_some((i, row.id.0))
+            })
+            .collect();
+        self.list.agent_names = Some(Arc::new(names));
+        if !changed.is_empty() {
+            let ids: Vec<_> = changed.iter().map(|(_, id)| *id).collect();
+            self.list = self.list.with_bumped(&ids);
+        }
+        let regions: Vec<_> = changed.into_iter().map(|(i, _)| one(i)).collect();
+        self.view
+            .surface_mut()
+            .set_rows(self.list.clone(), &regions);
+    }
+
     /// Whether the row at `index` is open (`None`: it does not fold).
     pub fn fold_open(&self, index: usize) -> Option<bool> {
         self.list.fold_at(index).map(|f| f.open)

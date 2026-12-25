@@ -817,6 +817,8 @@ fn build_tool(
         },
         hint: Arc::clone(&hint),
         path_hint_line: hints::path_hint_line(tool),
+        file_target: file_target(cx, tool).map(Box::new),
+        agent_targets: agent_targets(cx, tool).map(Box::new),
         state,
         reason: reason.as_deref().map(Into::into),
         duration_ms,
@@ -891,6 +893,85 @@ fn plan_row(plan: &ev_protocol::Plan, out: &mut Vec<Piece>) {
             steps,
         }),
     ));
+}
+
+/// Resolve only recorded parent bindings, never a predicted child ID or
+/// a machine supplied to a wait. Desk checks existence independently.
+fn agent_targets(cx: &Cx<'_>, tool: &ToolCallItem) -> Option<super::model::AgentTargets> {
+    let call = &tool.call;
+    let state = &cx.transcript.state;
+    if call.name != "subagent" || !tools::argument(call, "action").is_empty() {
+        return None;
+    }
+    let exact = |id: &str| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let route = |d: &ev_protocol::DelegationState| {
+        let machine = if d.machine.is_empty() {
+            cx.machine
+        } else {
+            &d.machine
+        };
+        crate::SessionKey::new(machine, &d.child)
+    };
+    let single = tools::argument(call, "session");
+    let many = match call.arguments.get("sessions") {
+        None | Some(serde_json::Value::Null) => &[][..],
+        Some(serde_json::Value::Array(ids)) => ids.as_slice(),
+        Some(_) => return None,
+    };
+    let schedule = !tools::argument(call, "task").trim().is_empty();
+    if schedule && (!single.is_empty() || !many.is_empty()) {
+        return None;
+    }
+    let (entries, more) = if schedule {
+        let child = tool.child.as_ref()?;
+        let binding = state.delegation(&child.session)?;
+        if binding.call != call.id || !exact(&binding.child) {
+            return None;
+        }
+        (
+            vec![super::model::AgentEntry {
+                label: String::new(),
+                route: Some(route(binding)),
+            }],
+            0,
+        )
+    } else {
+        let (shown, more) = hints::agent_preview(call);
+        let entries = shown
+            .into_iter()
+            .map(|(id, label)| super::model::AgentEntry {
+                label,
+                route: exact(id).then(|| state.delegation(id)).flatten().map(route),
+            })
+            .collect();
+        (entries, more)
+    };
+    entries
+        .iter()
+        .any(|entry| entry.route.is_some())
+        .then(|| super::model::AgentTargets {
+            parent: crate::SessionKey::new(cx.machine, &state.session.id),
+            entries,
+            schedule,
+            more,
+        })
+}
+
+fn file_target(cx: &Cx<'_>, tool: &ToolCallItem) -> Option<super::model::FileTarget> {
+    if !matches!(
+        tool.call.name.as_str(),
+        "read_file" | "write_file" | "edit_file"
+    ) {
+        return None;
+    }
+    let session = &cx.transcript.state.session;
+    let path = tools::argument(&tool.call, "path");
+    (!path.is_empty() && !session.id.is_empty()).then(|| super::model::FileTarget {
+        session: crate::SessionKey::new(cx.machine, &session.id),
+        cwd: cx.cwd.into(),
+        path: path.into(),
+        line: hints::path_hint_line(tool),
+    })
 }
 
 /// The status word of a delegation's result: `subagent ID on M: done in
