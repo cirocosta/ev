@@ -1,7 +1,7 @@
 # Native diagram examples
 
-These examples exercise ev-mermaid's native `eventmodeling`, `gantt`, and
-`swimlane-beta` renderers. The PNG snapshots show native `Scene` output exported
+These examples exercise ev-mermaid's native event modeling, Gantt, and
+swimlane renderers. The PNG snapshots show native `Scene` output exported
 by the [gallery test](../mermaid/gallery.rs) and rasterized to PNG. The gallery uses a
 dark palette and fixed-width text measurement (`FixedWidth(0.56)`). These are not
 ev-gui screenshots or claims of pixel equivalence to Pele.
@@ -82,9 +82,9 @@ or returns the application for changes.
 
 ![Approval workflow with a decision and return edge](swimlane-approval.png)
 
-`swimlane-beta` reuses flowchart node, shape, edge, and label syntax. Directions
-are `LR`, `RL`, `TB`, `TD`, and `BT`. Top-level `subgraph` declarations form ordered
-lanes with shared ranks. Nested and empty groups are supported; loose nodes join
+Both `swimlane` and `swimlane-beta` reuse flowchart node, shape, edge, and
+label syntax. Directions are `LR`, `RL`, `TB`, `TD`, and `BT`. Top-level
+`subgraph` declarations form ordered lanes with shared ranks. Nested and empty groups are supported; loose nodes join
 one unnamed lane after the declared lanes. Subgraph-local `direction` statements
 are ignored. Decisions, labeled edges, cycles, and parallel edges are supported.
 

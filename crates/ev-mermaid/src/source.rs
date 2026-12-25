@@ -30,7 +30,10 @@ impl Line {
 
     fn opens_flowchart(&self) -> bool {
         let keyword = self.text.split_whitespace().next();
-        matches!(keyword, Some("flowchart" | "graph" | "swimlane-beta"))
+        matches!(
+            keyword,
+            Some("flowchart" | "graph" | "swimlane" | "swimlane-beta")
+        )
     }
 }
 

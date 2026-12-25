@@ -803,10 +803,10 @@ mod tests {
     #[test]
     fn a_quoted_label_keeps_blank_and_percent_lines() {
         let source = "TD\n  %% before\n\n  A[\"one\n\n  %% two\n  three\"] --> B[\"four\n  %% five\"] %% after\n\n  %% C --> D\n  B --> A\n";
-        for kind in ["flowchart", "graph", "swimlane-beta"] {
+        for kind in ["flowchart", "graph", "swimlane-beta", "swimlane"] {
             let lines = prepare(&format!("{kind} {source}")).expect("prepares");
             let g = match kind {
-                "swimlane-beta" => crate::swimlane::parse(&lines),
+                "swimlane-beta" | "swimlane" => crate::swimlane::parse(&lines),
                 _ => parse(&lines),
             }
             .expect("parses");
@@ -836,13 +836,13 @@ mod tests {
             "accDescr {\nliteral\n}",
             "accDescr {literal",
         ] {
-            for kind in ["flowchart", "graph", "swimlane-beta"] {
+            for kind in ["flowchart", "graph", "swimlane-beta", "swimlane"] {
                 let source = format!(
                     "{kind} TD\n  A[\"one\n{literal}\nthree\"] --> B[\"{literal}\"]\n  B --> A\n"
                 );
                 let lines = prepare(&source).expect("prepares");
                 let g = match kind {
-                    "swimlane-beta" => crate::swimlane::parse(&lines),
+                    "swimlane-beta" | "swimlane" => crate::swimlane::parse(&lines),
                     _ => parse(&lines),
                 }
                 .unwrap_or_else(|e| panic!("{source}: {e}"));
