@@ -10,8 +10,9 @@ const MAX_MARKDOWN: usize = 256 << 10;
 const MAX_DEPTH: usize = 32;
 
 pub(super) fn markdown(doc: &Value) -> Result<String> {
-    let text = render(doc, 0)?;
-    Ok(text.trim_end().to_owned())
+    let mut text = render(doc, 0)?;
+    text.truncate(text.trim_end().len());
+    Ok(text)
 }
 
 fn children(node: &Value) -> &[Value] {
@@ -70,6 +71,7 @@ fn render(node: &Value, depth: usize) -> Result<String> {
             }
             out.push('\n');
         }
+        _ if out.is_empty() => out = body,
         _ => out.push_str(&body),
     }
     if matches!(kind, "paragraph" | "heading") {
@@ -212,7 +214,6 @@ fn flat(node: &Value, depth: usize) -> Result<String> {
             "rule" => String::new(),
             _ => flat(child, depth + 1)?,
         };
-        let text = text.replace('\n', " ");
         let text = text.trim();
         if text.is_empty() {
             continue;
@@ -229,7 +230,7 @@ fn flat(node: &Value, depth: usize) -> Result<String> {
             if ch == '|' && !cell.ends_with('\\') {
                 cell.push('\\');
             }
-            cell.push(ch);
+            cell.push(if ch == '\n' { ' ' } else { ch });
         }
         parts.push(cell);
     }
@@ -518,7 +519,8 @@ mod tests {
                     {"type":"bulletList","content":[
                         {"type":"listItem","content":[
                             {"type":"paragraph","content":[{"type":"text","text":"point"}]}]}]}]},
-                cell("tableCell", json!({}), "2")]},
+                {"type":"tableCell","content":[{"type":"paragraph","content":[
+                    {"type":"text","text":"a"}, {"type":"hardBreak"}, {"type":"text","text":"b"}]}]}]},
             {"type":"tableRow","content":[
                 cell("tableCell", json!({}), "3"),
                 cell("tableCell", json!({}), "4")]}
@@ -526,7 +528,7 @@ mod tests {
         assert_eq!(
             markdown(&doc).unwrap(),
             "| Case | Result |  |\n| --- | --- | --- |\n\
-             | a\\|b | `x\\|y` • point | 2 |\n|  | 3 | 4 |"
+             | a\\|b | `x\\|y` • point | a   b |\n|  | 3 | 4 |"
         );
     }
 
