@@ -640,9 +640,18 @@
       },
       "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "incarnation": "cccccccccccccccccccccccccccccccc",
-      "label_revision": 0,
-      "labels": [],
-      "last_seq": 8,
+      "label_revision": 1,
+      "labels": [
+        {
+          "id": "11111111111111111111111111111111",
+          "name": "UI"
+        },
+        {
+          "id": "22222222222222222222222222222222",
+          "name": "Design"
+        }
+      ],
+      "last_seq": 9,
       "meta": {
         "description": null,
         "title": null
@@ -658,7 +667,7 @@
       "status": "idle",
       "title": "add a settings page",
       "turn": "",
-      "updated": "2026-10-18T18:00:07+02:00",
+      "updated": "2026-10-18T18:00:08+02:00",
       "waiting_question": {
         "count": 1,
         "text": "Which framework?"

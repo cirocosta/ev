@@ -31,7 +31,7 @@ pub(crate) struct KeptSummaries {
 /// The format of the summaries this build writes. Bump it whenever
 /// `summarize` or the authoritative fold changes what a journal
 /// summarizes to: a saved summary of another format is folded again.
-/// `fixtures_summarize_as_this_version_recorded` fails until it is.
+/// `fixtures_summarize_as_this_version_recorded` checks the covered journals.
 pub(crate) const VERSION: u64 = 10;
 
 /// The summaries `directory` keeps for this format; none when it keeps
@@ -213,9 +213,10 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    /// The protocol fixtures' summaries, and one of a session whose question
-    /// card waits, as `VERSION` writes them. When they change, bump
-    /// `VERSION`; then record them again with `EV_UPDATE_SUMMARIES=1`.
+    /// The protocol fixtures and a labelled session with a waiting question
+    /// card, as `VERSION` summarizes them. For a format change, bump
+    /// `VERSION` and record again with `EV_UPDATE_SUMMARIES=1`. If only a
+    /// fixture changed, edit its recorded summary without bumping `VERSION`.
     #[test]
     fn fixtures_summarize_as_this_version_recorded() {
         let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
