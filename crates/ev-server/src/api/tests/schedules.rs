@@ -336,17 +336,7 @@ async fn delayed_create_cannot_resurrect_deleted_schedule() {
     );
 
     app.schedule_runners.shutdown();
-    let config = (*app.config).clone();
-    app.sessions.shutdown().unwrap();
-    drop(app);
-    let (shutdown, _) = tokio::sync::watch::channel(false);
-    let mut app = crate::make_app(
-        config,
-        "secret".into(),
-        shutdown,
-        crate::identity::synthetic(),
-    )
-    .unwrap();
+    let mut app = reopen(app);
     app.trusted = true;
     assert_eq!(app.schedule_runners.count(), 0);
     let chapter = app.sessions.current_assistant_chapter().unwrap().unwrap();
