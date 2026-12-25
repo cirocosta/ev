@@ -9,7 +9,9 @@
 use std::collections::HashMap;
 
 use crate::Error;
-use crate::source::{Line, MAX_EDGES, MAX_EVENTS, MAX_NESTING, MAX_NODES, unquote};
+use crate::source::{
+    Line, MAX_EDGES, MAX_EVENTS, MAX_NESTING, MAX_NODES, is_accessibility_line, unquote,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Participant {
@@ -233,6 +235,9 @@ const ARROWS: [(&str, Arrow); 10] = [
 impl Parser {
     fn statement(&mut self, l: &Line) -> Result<(), Error> {
         let text = l.text.as_str();
+        if is_accessibility_line(text) {
+            return Ok(());
+        }
         let command = text.split_whitespace().next().unwrap_or("");
         let rest = text[command.len()..].trim();
         match command {
@@ -258,7 +263,7 @@ impl Parser {
                 self.d.title = rest.to_string();
                 Ok(())
             }
-            "autonumber:" | "accTitle:" | "accDescr:" => Ok(()),
+            "autonumber:" => Ok(()),
             _ if command.eq_ignore_ascii_case("note") => self.note(l, rest),
             _ => self.message(l),
         }

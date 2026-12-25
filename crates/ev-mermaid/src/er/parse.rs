@@ -10,7 +10,9 @@
 use std::collections::HashMap;
 
 use crate::Error;
-use crate::source::{Line, MAX_EDGES, MAX_NESTING, MAX_NODES, without_classes};
+use crate::source::{
+    Line, MAX_EDGES, MAX_NESTING, MAX_NODES, is_accessibility_line, without_classes,
+};
 
 /// How many of an entity a relationship end allows. The names are
 /// Mermaid's.
@@ -245,6 +247,9 @@ impl Parser {
             self.d.entities[e].attributes.push(attribute);
             return Ok(());
         }
+        if is_accessibility_line(text) {
+            return Ok(());
+        }
         let first = text.split_whitespace().next().unwrap_or("");
         match first {
             "direction" => {
@@ -260,7 +265,7 @@ impl Parser {
             }
             "subgraph" => self.open_group(l, text["subgraph".len()..].trim()),
             "end" if text == "end" => self.close_group(l),
-            "classDef" | "class" | "style" | "title" | "accTitle:" | "accDescr:" => Ok(()),
+            "classDef" | "class" | "style" | "title" => Ok(()),
             _ => self.statement(l, text),
         }
     }

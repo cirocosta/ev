@@ -16,7 +16,9 @@ use crate::Error;
 use crate::layout::compound::Dir;
 use crate::route::Marker;
 use crate::shapes::Shape;
-use crate::source::{Line, MAX_EDGES, MAX_NESTING, MAX_NODES, skips_description, unquote};
+use crate::source::{
+    Line, MAX_EDGES, MAX_NESTING, MAX_NODES, is_accessibility_line, skips_description, unquote,
+};
 
 const MAX_GROUPS: usize = 200;
 
@@ -198,15 +200,6 @@ fn statements(lines: &[Line]) -> Result<Vec<Line>, Error> {
     Ok(out)
 }
 
-fn is_accessibility_line(text: &str) -> bool {
-    ["accTitle", "accDescr"].into_iter().any(|word| {
-        text.strip_prefix(word)
-            .map(str::trim_start)
-            // a node with this name can still use `:::class`.
-            .is_some_and(|rest| rest.starts_with(':') && !rest.starts_with(":::"))
-    })
-}
-
 fn push_statement(out: &mut Vec<Line>, text: &str, num: usize) {
     let text = text.trim();
     if !text.is_empty() {
@@ -290,6 +283,9 @@ struct Parser {
 
 impl Parser {
     fn statement(&mut self, s: &Line) -> Result<(), Error> {
+        if is_accessibility_line(&s.text) {
+            return Ok(());
+        }
         // `e1@{ animate: true }` styles an edge named before it.
         if let Some((id, _)) = s.text.split_once("@{")
             && self.edge_ids.contains(id.trim_end())
@@ -307,8 +303,7 @@ impl Parser {
                 }
                 Ok(())
             }
-            "classDef" | "class" | "style" | "linkStyle" | "click" | "accTitle" | "accDescr"
-            | "accTitle:" | "accDescr:" => Ok(()),
+            "classDef" | "class" | "style" | "linkStyle" | "click" => Ok(()),
             _ => self.chain(s),
         }
     }

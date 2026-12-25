@@ -9,7 +9,9 @@
 //! and change nothing, as in Mermaid.
 
 use crate::Error;
-use crate::source::{Line, MAX_EDGES, MAX_NESTING, MAX_NODES, without_classes};
+use crate::source::{
+    Line, MAX_EDGES, MAX_NESTING, MAX_NODES, is_accessibility_line, without_classes,
+};
 
 /// What a state statement says its state is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,6 +185,9 @@ impl Parser {
             lines.push(text.to_string());
             return Ok(());
         }
+        if is_accessibility_line(text) {
+            return Ok(());
+        }
         let first = text.split_whitespace().next().unwrap_or("");
         match first {
             "}" => self.close(l),
@@ -201,8 +206,7 @@ impl Parser {
                 Ok(())
             }
             "state" => self.state(l, text["state".len()..].trim()),
-            "classDef" | "class" | "style" | "click" | "scale" | "accTitle:" | "accDescr:"
-            | "accTitle" | "accDescr" | "hide" => Ok(()),
+            "classDef" | "class" | "style" | "click" | "scale" | "hide" => Ok(()),
             _ if first.eq_ignore_ascii_case("note") => self.note(l, text[first.len()..].trim()),
             _ => self.statement(l, text),
         }

@@ -81,6 +81,17 @@ pub fn prepare(source: &str) -> Result<Vec<Line>, Error> {
     Ok(lines)
 }
 
+/// A standalone one-line accessibility directive. Call only where the
+/// parser knows it is reading a statement, not literal content.
+pub(crate) fn is_accessibility_line(text: &str) -> bool {
+    ["accTitle", "accDescr"].into_iter().any(|word| {
+        text.strip_prefix(word)
+            .map(str::trim_start)
+            // a node with this name can still use `:::class`.
+            .is_some_and(|rest| rest.starts_with(':') && !rest.starts_with(":::"))
+    })
+}
+
 /// Whether `text` opens a description in braces, which may hold anything on
 /// several lines. `after` then goes on past the line that closes it. One
 /// that never closes hides nothing, and clears `closes` so that the next
