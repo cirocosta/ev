@@ -226,9 +226,15 @@ ev schedules create --approve --session ID --first-due TIME --instruction TEXT \
   --every SECONDS --expires TIME
 ev schedules list --session ID        # add --kind timer or --kind ticker
 ev schedules show ID                  # its state, last runs, and interval.revision
-ev schedules pause ID --revision N    # also resume, cancel and revise
+ev schedules pause ID --revision N    # also resume or cancel
+ev schedules revise ID --approve --revision N --first-due TIME \
+  --expires TIME --instruction TEXT
 ev schedules delete ID                # once it has ended
 ```
+
+The `revise` example is for a timer. Add `--every SECONDS` to revise a
+ticker, even if the interval has not changed. A revision cannot switch
+between a timer and a ticker.
 
 A run starts only while the session is idle and never interrupts a turn. A
 timer that comes due while the session is busy or the server is down waits,
