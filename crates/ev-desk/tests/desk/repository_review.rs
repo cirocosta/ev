@@ -63,6 +63,17 @@ fn a_delayed_discovery_failure_does_not_reopen_the_dismissed_picker() {
     assert!(rig.center_of("Relative or absolute directory").is_none());
 }
 
+fn history_commit(id: char, subject: &str) -> Commit {
+    Commit {
+        id: id.to_string().repeat(40),
+        parents: Vec::new(),
+        author: "Alex".to_owned(),
+        date: "fixture date".to_owned(),
+        subject: subject.to_owned(),
+        message: String::new(),
+    }
+}
+
 #[test]
 fn visible_history_reloads_when_head_moves() {
     use ev_protocol::git_review::{HistoryScope, HistoryTip};
@@ -70,16 +81,8 @@ fn visible_history_reloads_when_head_moves() {
     let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
     rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
     wait_for(&mut rig, &bus, 1);
-    let commit = |id: char, subject: &str| Commit {
-        id: id.to_string().repeat(40),
-        parents: Vec::new(),
-        author: "Alex".to_owned(),
-        date: "fixture date".to_owned(),
-        subject: subject.to_owned(),
-        message: String::new(),
-    };
-    let before = commit('a', "Previous tip");
-    let after = commit('b', "New tip");
+    let before = history_commit('a', "Previous tip");
+    let after = history_commit('b', "New tip");
     draw_reply(
         &mut rig,
         &bus,

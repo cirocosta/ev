@@ -75,7 +75,10 @@ fn review_changes_uses_the_clicked_turn_not_the_session_checkout() {
     screen::click_on(&mut rig, earlier, Hit::ReviewEdits);
     let views = rig.desk().views();
     let shown = views.shown.and_then(|serial| views.get(serial));
-    assert_eq!(shown.map(|view| view.label()), Some("Recorded changes"));
+    assert_eq!(
+        shown.map(ev_desk::views::View::label),
+        Some("Recorded changes")
+    );
     let shown = shown.unwrap();
     let serial = shown.serial;
     let Body::Recorded(review) = &shown.body else {
@@ -84,7 +87,7 @@ fn review_changes_uses_the_clicked_turn_not_the_session_checkout() {
     let words: Vec<_> = review
         .rows()
         .filter_map(|row| row.chunk)
-        .flat_map(|chunk| chunk.texts())
+        .flat_map(ev_draw::chunk::Chunk::texts)
         .filter_map(|text| text.shaped.source())
         .collect();
     assert!(
@@ -108,7 +111,7 @@ fn review_changes_uses_the_clicked_turn_not_the_session_checkout() {
         review
             .rows()
             .filter_map(|row| row.chunk)
-            .flat_map(|c| c.texts())
+            .flat_map(ev_draw::chunk::Chunk::texts)
             .any(|t| t.shaped.source() == Some("/notes/manifest.txt"))
     );
     assert!(

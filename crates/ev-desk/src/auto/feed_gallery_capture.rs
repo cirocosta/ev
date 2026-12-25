@@ -131,7 +131,7 @@ fn feed_showcase_matches_the_native_grid_and_type() {
             assert!(painted(&mut window, skipped, skip));
 
             open(&mut window, 4, "Prose");
-            assert!(groups(&mut window).is_empty());
+            assert_eq!(groups(&mut window), [] as [u64; 0]);
             assert!(visible_text(&mut window, "The difference matters"));
             prose_faces(&mut window);
             save(&mut window, target, "prose");
@@ -328,7 +328,7 @@ fn visible_text(window: &mut Window, text: &str) -> bool {
         .surface()
         .shown_rows()
         .filter_map(|row| row.chunk)
-        .flat_map(|chunk| chunk.texts())
+        .flat_map(ev_draw::chunk::Chunk::texts)
         .any(|placed| placed.shaped.source().is_some_and(|s| s.contains(text)))
 }
 
@@ -361,6 +361,8 @@ fn assert_output_edge(window: &mut Window, call: u64, line: &str) {
     );
 }
 
+// pixel bounds round inward and saturate at zero.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn assert_failure_signal(window: &mut Window, id: u64) {
     if painted(window, id, "1 call failed") {
         return;
@@ -378,7 +380,9 @@ fn assert_failure_signal(window: &mut Window, id: u64) {
     assert!(
         y.into_iter().any(|row| {
             pixels.bgra[(row * width + x.start) * 4..(row * width + x.end) * 4]
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|bgra| {
                     bgra[2] > bgra[1].saturating_add(24) && bgra[2] > bgra[0].saturating_add(16)
                 })

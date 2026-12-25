@@ -408,7 +408,7 @@ fn an_unnumbered_edit_infers_a_line_after_a_literal_colon_filename() {
     assert!(matches!(&*after.body, RowBody::Diff(diff) if &*diff.path == path));
 
     let wide = format!("{path}:1");
-    for width in [1400.0, 640.0] {
+    for (width, is_wide) in [(1400.0, true), (640.0, false)] {
         rig.resize(width, 800.0);
         let row = painted(&mut rig, id);
         let label = row
@@ -417,7 +417,7 @@ fn an_unnumbered_edit_infers_a_line_after_a_literal_colon_filename() {
             .find(|t| t.text.ends_with("report:123:1"))
             .unwrap_or_else(|| panic!("at {width}: painted {}", row.line()));
         assert_eq!(label.lines, 1);
-        if width == 1400.0 {
+        if is_wide {
             assert_eq!(label.text, wide);
         } else {
             assert!(label.text.len() < wide.len(), "{}", row.line());

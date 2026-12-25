@@ -111,7 +111,11 @@ fn commentary(log: &mut Journal, at: u32, note: &str, calls: &[Value]) {
 }
 
 fn call(id: &str, name: &str, arguments: Value) -> Value {
-    json!({"id":id,"name":name,"arguments":arguments})
+    Value::Object(serde_json::Map::from_iter([
+        ("id".into(), id.into()),
+        ("name".into(), name.into()),
+        ("arguments".into(), arguments),
+    ]))
 }
 
 fn result(log: &mut Journal, at: u32, id: &str, content: &str) {
