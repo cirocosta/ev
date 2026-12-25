@@ -1624,6 +1624,9 @@ try:
     press(b' /quit\r')
     wait_for(lambda: b'taking control' in raw[start:] and line().strip() == '>  /quit', 'escaped /quit claims and keeps literal draft')
     wait_for(lambda: controller() != 'observer-qa', 'literal input takes controller ownership')
+    # The terminal hears of the claim after the server records it, and claims
+    # again on an Enter read before that.
+    wait_for(lambda: y >= 2 and 'observing' not in ''.join(rows[y-2]), 'the prompt stops observing')
     os.write(master, b'\x03')
     wait_for(lambda: line().strip() == '>', 'clear unsent literal prompt')
     if (mode, presentation, detach) == ('plain', 'compact', 'ctrl-d'):
