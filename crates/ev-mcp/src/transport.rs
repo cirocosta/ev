@@ -250,7 +250,7 @@ impl Connection {
                     {
                         self.dirty = true;
                     }
-                    if value.get("id") == Some(&json!(id)) {
+                    if replies_to(&value, id) {
                         return Ok(value);
                     }
                     if value.get("method").is_some() && value.get("id").is_some() {
@@ -354,6 +354,11 @@ impl Connection {
         }
         Ok(())
     }
+}
+/// Whether `value` is the reply to request `id`. The server numbers its own
+/// requests, so one of them can carry the same id.
+fn replies_to(value: &Value, id: u64) -> bool {
+    value.get("method").is_none() && value.get("id").and_then(Value::as_u64) == Some(id)
 }
 fn reply_to_server(
     process: &mut Process,
@@ -802,7 +807,7 @@ impl Http {
                 }
                 let value: Value =
                     serde_json::from_slice(&bytes).map_err(|_| err("invalid MCP HTTP response"))?;
-                if value.get("id").and_then(Value::as_u64) != Some(id) {
+                if !replies_to(&value, id) {
                     return Err(err("MCP response ID mismatch").into());
                 }
                 Ok((Some(value), session))
@@ -891,7 +896,7 @@ impl EventDecoder {
                 .collect::<Vec<_>>()
                 .join("\n");
             if let Ok(value) = serde_json::from_str::<Value>(&data)
-                && value.get("id").and_then(Value::as_u64) == Some(id)
+                && replies_to(&value, id)
             {
                 return Ok(Some(value));
             }
@@ -930,6 +935,20 @@ mod stream_tests {
             "data: not json\n\ndata: {}\n\ndata: {}\n\ndata: {}\n\n",
             json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}),
             json!({"jsonrpc":"2.0","id":2,"result":{}}),
+            json!({"jsonrpc":"2.0","id":3,"result":{"ok":true}})
+        );
+        assert_eq!(
+            decoder.push(bytes.as_bytes(), 3).unwrap().unwrap()["result"]["ok"],
+            true
+        );
+    }
+    #[test]
+    fn sse_does_not_take_a_server_request_for_the_reply() {
+        let mut decoder = EventDecoder::default();
+        // each side numbers its own requests, so the ids can be equal.
+        let bytes = format!(
+            "data: {}\n\ndata: {}\n\n",
+            json!({"jsonrpc":"2.0","id":3,"method":"ping"}),
             json!({"jsonrpc":"2.0","id":3,"result":{"ok":true}})
         );
         assert_eq!(

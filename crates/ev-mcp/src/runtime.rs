@@ -1178,6 +1178,29 @@ done
         assert_eq!(result.text, "observed");
     }
     #[test]
+    fn a_ping_with_the_id_of_a_call_is_answered_and_is_not_its_reply() {
+        let (dir, config) = fixture();
+        let server = stdio_server(dir.path());
+        let script = dir.path().join("server.sh");
+        // the server numbers its own requests, and answers the call only
+        // once its ping is answered.
+        let pings = fs::read_to_string(&script).unwrap().replace(
+            r#"*'"method":"tools/call"'*) "#,
+            r#"*'"method":"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"method":"ping"}\n' "$id"
+            IFS= read -r pong; case "$pong" in *'"result":{}'*) ;; *) exit 1 ;; esac
+            "#,
+        );
+        assert!(pings.contains("ping"));
+        fs::write(&script, pings).unwrap();
+        config.save("local", server).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::new(config, BTreeMap::new());
+        let spec = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        let result = manager.call(&spec.name, &json!({}), &off).unwrap();
+        assert_eq!(result.text, "observed");
+    }
+    #[test]
     fn stdio_selection_is_promoted_only_for_next_request_and_revalidated_before_effect() {
         let (dir, config) = fixture();
         let server = stdio_server(dir.path());
