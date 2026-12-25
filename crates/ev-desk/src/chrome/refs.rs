@@ -255,6 +255,13 @@ fn git_url(url: &str) -> Option<(&'static str, String, String)> {
         .then_some((transport, shown, folder))
 }
 
+/// What follows `github.com/` in a web address there.
+fn github_path(url: &str) -> Option<&str> {
+    url.strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?
+        .strip_prefix("github.com/")
+}
+
 /// A pull request by its web address on GitHub or any other host:
 /// `http(s)://HOST/OWNER/REPO/pull/N`, a tab, query or anchor after N
 /// ignored.
@@ -418,6 +425,21 @@ fn read_grammar(token: &str) -> Reading {
             let url = parts.next().unwrap_or_default();
             let branch = parts.next().unwrap_or_default();
             let commit = parts.next().unwrap_or_default();
+            // a tab of the repository's front page, and an anchor in it
+            let (url, branch, commit) = match url.split_once('?') {
+                Some((url, _)) if github_path(url).is_some() => (url, "", ""),
+                _ => (url, branch, commit),
+            };
+            if let Some((owner, repo, page)) = github_path(url).and_then(|path| {
+                let (owner, rest) = path.split_once('/')?;
+                let (repo, page) = rest.split_once('/')?;
+                (!page.is_empty()).then_some((owner, repo, page))
+            }) {
+                return Reading::Wrong(format!(
+                    "\u{201c}{page}\u{201d} is a page of {owner}/{repo}: use {owner}/{repo}, \
+                     then #branch if not the default"
+                ));
+            }
             // an owner and its slash is a GitHub repository half typed
             let owner_only = !url.contains(':') && !url.contains('.') && url.ends_with('/');
             let partial = Reading::Partial {
@@ -571,20 +593,13 @@ fn read_grammar(token: &str) -> Reading {
                     site.trim_start_matches("https://")
                         .trim_start_matches("http://")
                         .to_owned(),
-                    key.to_owned(),
+                    // Jira's own Copy link adds a query to the key
+                    key.split(['/', '?', '#']).next().unwrap_or(key),
                 ),
-                None => (String::new(), body.to_owned()),
+                None => (String::new(), body),
             };
             let key = key.to_ascii_uppercase();
-            let well_formed = key.split_once('-').is_some_and(|(project, n)| {
-                !project.is_empty()
-                    && project
-                        .chars()
-                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-                    && !n.is_empty()
-                    && n.chars().all(|c| c.is_ascii_digit())
-            });
-            if !well_formed {
+            if !ev_protocol::valid_jira_issue_key(&key) {
                 return Reading::Partial {
                     kind: Kind::Jira,
                     what: "Jira ticket",
@@ -2138,6 +2153,51 @@ mod tests {
             panic!("reads");
         };
         assert!(!source.url.contains("http://"), "{}", source.url);
+    }
+
+    #[test]
+    fn a_jira_link_reads_as_jira_copies_it() {
+        for (tail, key) in [
+            ("EV-1?atlOrigin=eyJpIjoiYSJ9", "EV-1"),
+            ("EV-1?focusedCommentId=10#comment-10", "EV-1"),
+            ("EV-1/", "EV-1"),
+            ("EV_WEB-1", "EV_WEB-1"),
+        ] {
+            let token = format!("https://acme.atlassian.net/browse/{tail}");
+            let Reading::Ready { source, .. } = read(&token) else {
+                panic!("{token} reads");
+            };
+            let url = format!("https://acme.atlassian.net/browse/{key}");
+            assert_eq!((source.name.as_str(), source.url), (key, url));
+        }
+        assert!(matches!(
+            read("https://acme.atlassian.net/browse/EV-1x"),
+            Reading::Partial { .. }
+        ));
+    }
+
+    #[test]
+    fn a_github_page_is_not_a_repository() {
+        for page in ["issues/5", "tree/main", "blob/main/README.md", "pulls"] {
+            let token = format!("https://github.com/acme/app/{page}");
+            assert!(matches!(read(&token), Reading::Wrong(_)), "{token}");
+        }
+        // the address of a repository's front page still names it
+        for token in [
+            "https://github.com/acme/app?tab=readme-ov-file",
+            "https://github.com/acme/app?tab=readme-ov-file#install",
+            "https://github.com/acme/app/",
+        ] {
+            let Reading::Ready { source, .. } = read(token) else {
+                panic!("{token} reads");
+            };
+            assert_eq!((source.name.as_str(), source.branch.as_str()), ("app", ""));
+        }
+        // other hosts nest their groups as deep as they like
+        assert!(matches!(
+            read("https://gitlab.com/team/sub/app"),
+            Reading::Ready { .. }
+        ));
     }
 
     #[test]
