@@ -1977,11 +1977,9 @@ fn delegated_line(entries: &[Entry], words: &str) -> Option<(usize, Option<usize
                         return same.then_some((at, Some(i)));
                     }
                 }
-                if turn.end.is_none() {
-                    return None;
-                }
+                turn.end.as_ref()?;
             }
-            _ => {}
+            Entry::Setup(_) => {}
         }
     }
     None
