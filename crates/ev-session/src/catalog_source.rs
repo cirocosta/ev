@@ -1,13 +1,15 @@
 //! Projects journal records into catalog rows without opening a session owner.
 
 use crate::{
-    ErrorCode, Journal, Session, SessionError, attach::Dormancy, catalog_visible, lock,
+    ErrorCode, Session, SessionError, attach::Dormancy, catalog_visible, journal, lock,
     summarize_durable, text, uptime, volumes,
 };
+use bytes::Bytes;
 use ev_protocol::authority::AuthoritativeState;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    io::Read,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -17,8 +19,8 @@ use std::{
 };
 
 use crate::catalog::{
-    Cache, Catalog, CatalogError, Fold, FsDirectory, Loaded, LoadedKey, SessionId, Sessions,
-    SystemClock,
+    Cache, CapturedFold, Catalog, CatalogError, FileKey, Fold, FoldRead, FsDirectory, Loaded,
+    LoadedKey, SessionId, Sessions, SystemClock,
 };
 
 pub(super) type SessionCatalog = Catalog<Source>;
@@ -45,7 +47,7 @@ pub(super) fn open(
         Box::new(SystemClock),
         Some(Cache {
             directory,
-            projection_version: 1,
+            projection_version: 2,
         }),
     )
 }
@@ -58,8 +60,9 @@ pub(super) fn next_instance() -> u64 {
 impl Sessions for Source {
     type Entry = Value;
     type Header = Value;
+    const MAX_JOURNAL_BYTES: u64 = journal::MAX_LOG_BYTES + journal::ENDING_HEADROOM;
 
-    fn fold(&self, id: SessionId) -> Fold<Value, Value> {
+    fn fold(&self, id: SessionId) -> FoldRead<Value, Value> {
         fold(&self.directory, id)
     }
 
@@ -143,14 +146,44 @@ impl Session {
     }
 }
 
-pub(super) fn fold(directory: &Path, id: SessionId) -> Fold<Value, Value> {
+fn fold(directory: &Path, id: SessionId) -> FoldRead<Value, Value> {
     let path = directory.join(format!("{id}.jsonl"));
+    let file = journal::open_passive(&path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Ok(None);
+    }
+    let before = FileKey::of(&metadata);
+    let fold = if before.size > Source::MAX_JOURNAL_BYTES {
+        Fold::Invalid {
+            error: "session journal must be a bounded regular file".into(),
+            header: volumes::read_passive_header(&file),
+        }
+    } else {
+        let len = usize::try_from(before.size).expect("bounded journal length fits usize");
+        let mut bytes = Vec::with_capacity(len);
+        (&file).take(before.size).read_to_end(&mut bytes)?;
+        if bytes.len() != len {
+            // EOF before the selected length is truncation, not a torn record.
+            return Ok(None);
+        }
+        project(&Bytes::from(bytes))
+    };
+    let after = FileKey::of(&file.metadata()?);
+    Ok(Some(CapturedFold {
+        before,
+        after,
+        fold,
+    }))
+}
+
+fn project(bytes: &Bytes) -> Fold<Value, Value> {
     let mut state = AuthoritativeState::default();
     // The passive reader accepts a complete prefix and never repairs a torn tail.
-    match Journal::fold(&path, |text, line| {
+    match journal::scan_captured(bytes.clone(), |text, line| {
         state.apply_text(text, &line).map_err(SessionError::from)
     }) {
-        Ok(()) => {
+        Ok(_) => {
             let header_id = crate::text(&state.session, "id");
             if header_id.is_empty() {
                 return Fold::Empty;
@@ -167,10 +200,9 @@ pub(super) fn fold(directory: &Path, id: SessionId) -> Fold<Value, Value> {
             }
         }
         Err(error) => match error.code {
-            ErrorCode::NotFound => Fold::Missing,
             ErrorCode::Invalid => Fold::Invalid {
                 error: error.message,
-                header: volumes::passive_volume_header(&path).map(|(header, _)| header),
+                header: volumes::read_passive_header(bytes.as_ref()),
             },
             _ => Fold::Unavailable(error.message),
         },

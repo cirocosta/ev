@@ -13,7 +13,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use super::{FileKey, SessionId, CACHE_FILE_NAME};
+use super::{CACHE_FILE_NAME, FileKey, SessionId};
 
 const MAGIC: &[u8; 8] = b"evcatlg\n";
 const FORMAT: u32 = 1;
@@ -98,7 +98,7 @@ impl Store {
         if !meta.is_file() || meta.len() > MAX_BYTES as u64 {
             return None;
         }
-        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).ok()?);
         let limit = MAX_BYTES as u64 + 1;
         File::open(&self.path)
             .ok()?

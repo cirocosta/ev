@@ -77,9 +77,9 @@ impl SessionId {
     }
 
     pub(super) fn ascii(self) -> [u8; 32] {
-        let mut out = [0; 32];
         const HEX: &[u8; 16] = b"0123456789abcdef";
-        for (byte, pair) in self.0.into_iter().zip(out.chunks_exact_mut(2)) {
+        let mut out = [0; 32];
+        for (byte, pair) in self.0.into_iter().zip(out.as_chunks_mut::<2>().0) {
             pair[0] = HEX[usize::from(byte >> 4)];
             pair[1] = HEX[usize::from(byte & 15)];
         }
@@ -121,6 +121,13 @@ impl FileKey {
         }
     }
 
+    fn grows_to(self, after: Self, limit: u64) -> bool {
+        self.device == after.device
+            && self.inode == after.inode
+            && self.size < after.size
+            && after.size <= limit
+    }
+
     pub fn modified(&self) -> SystemTime {
         let seconds = Duration::from_secs(self.mtime_seconds.unsigned_abs());
         let whole = if self.mtime_seconds < 0 {
@@ -154,6 +161,7 @@ impl std::error::Error for CatalogError {}
 
 /// rows newest first. an unchanged listing is the same allocation.
 pub type Listing<E> = Arc<[Arc<E>]>;
+type LegacyListing<E> = (Vec<Arc<E>>, Instant);
 
 /// work done since the catalog opened.
 #[cfg(test)]
@@ -179,7 +187,6 @@ pub enum Fold<E, H> {
     },
     /// no complete record.
     Empty,
-    Missing,
     /// interior damage, or a journal over the size limit.
     Invalid {
         error: String,
@@ -187,6 +194,15 @@ pub enum Fold<E, H> {
     },
     Unavailable(String),
 }
+
+/// a fold and the version of its open descriptor before and after capture.
+pub struct CapturedFold<E, H> {
+    pub before: FileKey,
+    pub after: FileKey,
+    pub fold: Fold<E, H>,
+}
+
+pub(super) type FoldRead<E, H> = io::Result<Option<CapturedFold<E, H>>>;
 
 /// changes whenever a loaded session's row can change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,8 +235,11 @@ pub trait Sessions: Send + Sync {
     /// what a placeholder needs from a damaged journal's readable header.
     type Header;
 
-    /// must not lock, write, repair or load.
-    fn fold(&self, id: SessionId) -> Fold<Self::Entry, Self::Header>;
+    const MAX_JOURNAL_BYTES: u64;
+
+    /// must not lock, write, repair or load. `None` means the capture raced
+    /// with a replacement or truncation and must be retried.
+    fn fold(&self, id: SessionId) -> FoldRead<Self::Entry, Self::Header>;
     /// must not load. compares and projects under one session observation.
     fn loaded(&self, id: SessionId, known: Option<LoadedKey>) -> Loaded<Self::Entry>;
     /// viewers of an unloaded session.
@@ -395,6 +414,8 @@ impl<E> Content<E> {
 #[derive(Clone, Copy)]
 enum Source {
     Loaded(LoadedKey),
+    /// a validated append prefix that must be checked on the next read.
+    Prefix(Instant),
     File {
         key: FileKey,
         /// when the key was last seen on disk; `None` before the first check.
@@ -415,6 +436,7 @@ impl<E> Slot<E> {
     fn deadline(&self) -> Option<Instant> {
         match self.source {
             Source::File { checked, .. } => checked.map(|at| at + RECHECK),
+            Source::Prefix(at) => Some(at),
             Source::Loaded(_) => None,
         }
     }
@@ -422,7 +444,7 @@ impl<E> Slot<E> {
     fn file_key(&self) -> Option<FileKey> {
         match self.source {
             Source::File { key, .. } => Some(key),
-            Source::Loaded(_) => None,
+            Source::Loaded(_) | Source::Prefix(_) => None,
         }
     }
 }
@@ -576,7 +598,9 @@ impl<E> State<E> {
                     self.tick += 1;
                 }
             }
-            Source::File { .. } => self.find(peek.id, began).slot = Some(Arc::new(slot)),
+            Source::File { .. } | Source::Prefix(_) => {
+                self.find(peek.id, began).slot = Some(Arc::new(slot));
+            }
         }
         Some(content)
     }
@@ -814,10 +838,10 @@ impl<S: Sessions> Catalog<S> {
                 Look::Cold | Look::ConfirmLoaded => cold.push(at),
             }
         }
-        if let (true, true, Some(last)) = (looked.is_empty(), cold.is_empty(), last) {
-            if last.tick == view.tick {
-                return Ok((Arc::clone(&last.listing), deadline));
-            }
+        if let (true, true, Some(last)) = (looked.is_empty(), cold.is_empty(), last)
+            && last.tick == view.tick
+        {
+            return Ok((Arc::clone(&last.listing), deadline));
         }
 
         let mut changed = Vec::new();
@@ -872,10 +896,7 @@ impl<S: Sessions> Catalog<S> {
         self.legacy_at(self.clock.monotonic()).map(|(rows, _)| rows)
     }
 
-    pub(super) fn legacy_at(
-        &self,
-        now: Instant,
-    ) -> Result<(Vec<Arc<S::Entry>>, Instant), CatalogError> {
+    pub(super) fn legacy_at(&self, now: Instant) -> Result<LegacyListing<S::Entry>, CatalogError> {
         let (listing, deadline) = self.list_at(now)?;
         let visible = |row: &&Arc<S::Entry>| self.sessions.legacy_visible(row);
         Ok((listing.iter().filter(visible).cloned().collect(), deadline))
@@ -1072,7 +1093,10 @@ impl<S: Sessions> Catalog<S> {
         let wall = self.clock.wall();
         // before the scan, so a file added during it moves the next stamp.
         count(&self.counters.metadata_reads);
-        let stamp = self.directory.stamp().map_err(unavailable)?;
+        let stamp = self
+            .directory
+            .stamp()
+            .map_err(|error| unavailable(&error))?;
         let began = {
             let mut state = lock(&self.state);
             if let Some(scan) = state
@@ -1118,12 +1142,12 @@ impl<S: Sessions> Catalog<S> {
 
     fn scan_directory(&self) -> Result<Vec<SessionId>, CatalogError> {
         count(&self.counters.directory_scans);
-        self.directory.scan().map_err(unavailable)
+        self.directory.scan().map_err(|error| unavailable(&error))
     }
 
     fn stat(&self, id: SessionId) -> Result<Option<Stat>, CatalogError> {
         count(&self.counters.metadata_reads);
-        self.directory.stat(id).map_err(unavailable)
+        self.directory.stat(id).map_err(|error| unavailable(&error))
     }
 
     // --------------------------------------------------------- observing
@@ -1190,7 +1214,7 @@ impl<S: Sessions> Catalog<S> {
         let trusted = peek.slot.as_deref().filter(|_| peek.clean);
         let known = trusted.and_then(|slot| match slot.source {
             Source::Loaded(key) => Some(key),
-            Source::File { .. } => None,
+            Source::File { .. } | Source::Prefix(_) => None,
         });
         match self.sessions.loaded(peek.id, known) {
             Loaded::Changed { .. } | Loaded::Unchanged
@@ -1220,7 +1244,8 @@ impl<S: Sessions> Catalog<S> {
             Loaded::Absent | Loaded::Unchanged => {}
         }
         let checked = |slot: &&Slot<_>| {
-            matches!(mode, ReadMode::Listing)
+            !matches!(slot.source, Source::Prefix(_))
+                && matches!(mode, ReadMode::Listing)
                 && !peek.doubted
                 && slot.deadline().is_some_and(|until| now < until)
         };
@@ -1282,31 +1307,33 @@ impl<S: Sessions> Catalog<S> {
         };
         let slot = Slot {
             observed: began,
-            source: Source::File {
-                key: read.key,
+            source: read.key.map_or(Source::Prefix(now), |key| Source::File {
+                key,
                 checked: Some(now),
-            },
+            }),
             content: self.with_current_watchers(id, content),
         };
+        let deadline = slot.deadline();
         let content = {
             let mut state = lock(&self.state);
             let content = state.commit(began, peek, slot)?;
             state.version += u64::from(read.folded);
             content
         };
-        if let (true, Content::Damaged(_, error)) = (read.folded, &content) {
+        if let (true, Some(key), Content::Damaged(_, error)) = (read.folded, read.key, &content) {
             let logged = prior.is_some_and(|slot| {
-                matches!(slot.content, Content::Damaged(..)) && slot.file_key() == Some(read.key)
+                matches!(slot.content, Content::Damaged(..)) && slot.file_key() == Some(key)
             });
             if !logged {
                 self.sessions.log_damage(id, error);
             }
         }
-        Some(Ok((content, Some(now + RECHECK))))
+        Some(Ok((content, deadline)))
     }
 
-    /// read a journal and its identity for reuse. only a fold bracketed by
-    /// equal file keys can be kept under that key. `None` means missing.
+    /// a row can be kept only under the version of the descriptor it came
+    /// from. if appends keep moving that version, return a valid prefix for
+    /// this observation only. `None` means missing.
     fn read(
         &self,
         id: SessionId,
@@ -1315,11 +1342,11 @@ impl<S: Sessions> Catalog<S> {
         // A busy or replacing writer must not keep the listing here forever.
         const MAX_ATTEMPTS: usize = 3;
         let mut observed = self.stat(id)?;
-        for _ in 0..MAX_ATTEMPTS {
+        for attempt in 1..=MAX_ATTEMPTS {
             let Some(Stat { key, regular }) = observed else {
                 return Ok(None);
             };
-            let done = |content, folded| {
+            let done = |key, content, folded| {
                 Ok(Some(ReadJournal {
                     key,
                     content,
@@ -1327,10 +1354,10 @@ impl<S: Sessions> Catalog<S> {
                 }))
             };
             if !regular {
-                return done(Content::NotRegular, false);
+                return done(Some(key), Content::NotRegular, false);
             }
             if let Some(slot) = kept.filter(|slot| slot.file_key() == Some(key)) {
-                return done(slot.content.clone(), false);
+                return done(Some(key), slot.content.clone(), false);
             }
             let fold = {
                 let _permit = self.fold_permit();
@@ -1338,11 +1365,35 @@ impl<S: Sessions> Catalog<S> {
                 self.sessions.fold(id)
             };
             observed = self.stat(id)?;
-            if !observed.is_some_and(|after| after.regular && after.key == key) {
+            let Some(Stat {
+                key: path,
+                regular: true,
+            }) = observed
+            else {
                 continue;
+            };
+            let CapturedFold {
+                before,
+                after,
+                fold,
+            } = match fold {
+                Ok(Some(captured)) => captured,
+                Err(error) if path == key => return Err(unavailable(&error)),
+                Ok(None) | Err(_) => continue,
+            };
+            let exact = key == before && before == after && after == path;
+            if !exact {
+                let same_or_growing = |a: FileKey, b| a == b || a.grows_to(b, S::MAX_JOURNAL_BYTES);
+                if attempt < MAX_ATTEMPTS
+                    || key != before
+                    || !same_or_growing(before, after)
+                    || !same_or_growing(after, path)
+                    || !matches!(fold, Fold::Session { .. } | Fold::Empty)
+                {
+                    continue;
+                }
             }
             let content = match fold {
-                Fold::Missing => return Ok(None),
                 Fold::Unavailable(error) => return Err(CatalogError::Unavailable(error)),
                 Fold::Empty => Content::Hidden,
                 Fold::Session {
@@ -1360,7 +1411,7 @@ impl<S: Sessions> Catalog<S> {
                     Content::Damaged(Shown::new(entry), error.into())
                 }
             };
-            return done(content, true);
+            return done(exact.then_some(key), content, true);
         }
         if observed.is_none() {
             return Ok(None);
@@ -1476,7 +1527,7 @@ enum Look<E> {
 }
 
 struct ReadJournal<E> {
-    key: FileKey,
+    key: Option<FileKey>,
     content: Content<E>,
     folded: bool,
 }
@@ -1507,7 +1558,7 @@ fn parse(id: &str) -> Result<SessionId, CatalogError> {
     SessionId::parse(id).ok_or_else(|| CatalogError::Invalid("invalid session id".into()))
 }
 
-fn unavailable(error: io::Error) -> CatalogError {
+fn unavailable(error: &io::Error) -> CatalogError {
     CatalogError::Unavailable(error.to_string())
 }
 
