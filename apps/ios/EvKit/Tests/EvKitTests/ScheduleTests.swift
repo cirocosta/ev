@@ -15,7 +15,7 @@ private let statusFields = #"""
 "next_run":1800000000,"put_off":{"at":1800000001,"reason":"assistant busy"}
 """#
 
-@Test func scheduleListFollowsPagesAndRetainsUnreadableAndNewStates() async throws {
+@Test func scheduleListAcceptsPagedResponsesWithoutHistory() async throws {
     let client = ServerStub.client { index, request in
         #expect(request.httpMethod == "GET")
         #expect(request.url?.path() == "/v1/schedules")
@@ -44,6 +44,51 @@ private let statusFields = #"""
     #expect(unreadable.interval == nil)
     #expect(unreadable.error == "this schedule cannot be read: invalid JSON")
     #expect(ServerStub.requests(of: client).count == 2)
+}
+
+@Test func scheduleListReadsTimerAndTickerHistoryInOneResponse() async throws {
+    let timerID = String(repeating: "0", count: 32)
+    let page = #"""
+    {"schedules":[
+      {"id":"\#(timerID)","kind":"timer","state":"done","instruction":"check once",
+       "session":"\#(sessionID)","expires":1900000000,
+       "interval":{"interval":0,"next_due":null,"pending":null,"revision":1,"paused":false},
+       "bound":false,"budget":{"admitted":1,"limit":1},"next_run":null,"put_off":null,
+       "history":[{"run":{"session":"\#(sessionID)","incarnation":"dddddddddddddddddddddddddddddddd",
+         "input_id":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","revision":1,"admission":{"seq":9},
+         "occurrence":{"due":1800000000,"expires":null}},
+         "observation":{"delivery":"delivered","delivery_seq":11,"turn":"turn-1",
+         "outcome":{"status":"done","seq":12}}}]},
+      {"id":"\#(scheduleID)","kind":"ticker","state":"active","instruction":"check again",
+       "session":"\#(sessionID)","expires":1900000000,
+       "interval":{"interval":600,"next_due":1800000600,"pending":null,"revision":1,"paused":false},
+       "bound":false,"budget":{"admitted":0,"limit":256},"next_run":1800000600,"put_off":null,"history":[]}
+    ],"next_after":null}
+    """#
+    let client = ServerStub.client { _, request in
+        #expect(request.httpMethod == "GET")
+        #expect(request.url?.path() == "/v1/schedules")
+        #expect(request.url?.query() == "session=\(sessionID)")
+        return .init(body: Data(page.utf8))
+    }
+    let rows = try #require(await client.schedules(of: sessionID))
+    #expect(ServerStub.requests(of: client).count == 1)
+    try #require(rows.map(\.id) == [timerID, scheduleID])
+    #expect(rows.map(\.kind) == ["timer", "ticker"])
+    let timer = rows[0]
+    #expect(timer.state == "done")
+    #expect(timer.interval?.seconds == 0)
+    #expect(timer.interval?.nextDue == nil)
+    #expect(timer.nextRun == nil)
+    let history = try #require(timer.history)
+    try #require(history.count == 1)
+    let entry = history[0]
+    #expect(entry.run.occurrence.due == 1_800_000_000)
+    #expect(entry.run.occurrence.expires == nil)
+    #expect(entry.observation.outcome?.status == "done")
+    let ticker = rows[1]
+    #expect(ticker.interval?.seconds == 600)
+    #expect(ticker.history == [])
 }
 
 @Test func scheduleDetailSeparatesAdmissionDeliveryAndOutcome() async throws {
