@@ -84,11 +84,15 @@ from the current session; it returns a still image, not raw file bytes.
 ## Skills
 
 Put a UTF-8 `SKILL.md` in a skill directory. Its YAML header can name the
-skill and describe when to use it. EV discovers skills when it creates a
-session: from `$EV_HOME/skills` and supported skill directories in the
-workspace and its ancestors, stopping before the server home. A managed
-workspace searches only its own tree and rejects paths that escape it.
-A new skill or changed catalog does not retroactively alter a session.
+skill and describe when to use it. Start the file with a line containing
+only `---`, and end the header with another `---` line. EV accepts LF and
+CRLF line endings and an optional UTF-8 byte order mark.
+
+EV discovers skills when it creates a session: from `$EV_HOME/skills`
+and supported skill directories in the workspace and its ancestors,
+stopping before the server home. A managed workspace searches only its own
+tree and rejects paths that escape it. A new skill or changed catalog does
+not retroactively alter a session.
 
 Write `$skill-name` in a message to include it on the next turn. If names
 collide, use `skill` with the exact installation path. Skill resources

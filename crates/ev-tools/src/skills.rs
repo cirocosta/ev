@@ -319,17 +319,17 @@ mod tests {
     }
 
     #[test]
-    fn a_header_is_read_after_a_byte_order_mark_and_with_any_line_end() {
+    fn a_header_accepts_lf_and_crlf_with_or_without_a_bom() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("SKILL.md");
-        for text in [
-            "---\nname: a\ndescription: b\n---\nbody",
-            "---\r\nname: a\r\ndescription: b\r\n---\r\nbody",
-            "\u{feff}---\nname: a\ndescription: b\n---\nbody",
-        ] {
-            fs::write(&path, text).unwrap();
-            let skill = metadata(&path).unwrap();
-            assert_eq!((&*skill.name, &*skill.description), ("a", "b"), "{text:?}");
+        for ending in ["\n", "\r\n"] {
+            let header = ["---", "name: a", "description: b", "---", "body"].join(ending);
+            for prefix in ["", "\u{feff}"] {
+                let text = format!("{prefix}{header}");
+                fs::write(&path, &text).unwrap();
+                let skill = metadata(&path).unwrap();
+                assert_eq!((&*skill.name, &*skill.description), ("a", "b"), "{text:?}");
+            }
         }
     }
 }
