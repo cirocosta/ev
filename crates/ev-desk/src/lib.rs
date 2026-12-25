@@ -71,6 +71,8 @@ mod palette_ops;
 mod pane_drag;
 mod pane_ops;
 mod pane_record;
+// only the macOS shell shows it; the rest build it to keep it checked.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod panel;
 pub mod panes;
 pub mod paths;

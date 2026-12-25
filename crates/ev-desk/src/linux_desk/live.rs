@@ -77,7 +77,7 @@ pub(super) fn run(script: &mut PreviewScript, window: WindowId) -> io::Result<()
                     let stamped = script.host().now();
                     if let Some(event) = input(
                         script,
-                        event,
+                        &event,
                         sdl_modifiers(native.modifiers),
                         stamped,
                         &mut held,
@@ -132,19 +132,21 @@ fn request_frame(script: &mut PreviewScript, window: WindowId) {
 
 fn input(
     script: &PreviewScript,
-    event: SdlEvent,
+    event: &SdlEvent,
     modifiers: Modifiers,
     stamped: ev_host::Time,
     held: &mut Option<Button>,
 ) -> Option<Event> {
-    Some(match event {
+    Some(match *event {
         SdlEvent::Focus(focus) => {
             if !focus {
                 *held = None;
             }
             Event::Focus(focus)
         }
-        SdlEvent::Text(text) => Event::Text(TextEvent::Commit(text.as_str().to_owned()), stamped),
+        SdlEvent::Text(ref text) => {
+            Event::Text(TextEvent::Commit(text.as_str().to_owned()), stamped)
+        }
         SdlEvent::Key {
             down,
             scancode,

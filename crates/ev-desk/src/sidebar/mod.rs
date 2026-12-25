@@ -23,8 +23,10 @@ use ev_live::{DirectorySnap, Hub, MachineStatus, SessionKey, Slot};
 use ev_ui::surface::{Change, Row, RowList, Surface};
 use ev_ui::{Context, Id, SurfaceView, Ui, ViewResponse};
 
+#[cfg(target_os = "macos")]
+pub(crate) use model::display_title;
+pub(crate) use model::mark_of;
 pub use model::{Mark, SidebarList, SidebarRow, age, diff, row_id};
-pub(crate) use model::{display_title, mark_of};
 pub use paint::{CARD, PAD, ROW, SidebarPrepare, mark_word};
 pub use seen::SeenIndex;
 #[doc(hidden)]
