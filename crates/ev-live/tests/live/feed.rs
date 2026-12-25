@@ -111,6 +111,28 @@ fn commentary_groups_its_search_and_command_but_not_the_answer() {
 }
 
 #[test]
+fn commentary_titles_keep_literal_code_punctuation() {
+    for (note, expected) in [
+        (
+            "Search `crates/**/*.rs` for **stale** names.",
+            "Search crates/**/*.rs for stale names.",
+        ),
+        (
+            "Check ``2**10 `units`!`` here.",
+            "Check 2**10 `units`! here.",
+        ),
+    ] {
+        let mut feed = Feed::new();
+        feed.push(
+            "message",
+            json!({"role": "assistant", "phase": "commentary", "text": note,
+                "tool_calls": [{"id": "g", "name": "grep_files", "arguments": {"query":"stale"}}]}),
+        );
+        assert_eq!(group(&feed.snap(), 2).intent.as_deref(), Some(expected));
+    }
+}
+
+#[test]
 fn commentary_and_one_send_form_a_work_group_in_live_and_replay() {
     let derive = |incremental| {
         let mut feed = Feed::new();

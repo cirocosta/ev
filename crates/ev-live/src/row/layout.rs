@@ -309,13 +309,7 @@ pub(super) fn head_body(turn: &Turn, st: &TurnRows, g: usize) -> (RowBody, Fold)
             .char_indices()
             .nth(160)
             .map_or(text.len(), |(at, _)| at);
-        let intent = text[..end]
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            // a head paints plain text
-            .replace("**", "")
-            .replace('`', "");
+        let intent = intent_text(&text[..end]);
         if !intent.trim().is_empty() {
             head.full_lead_intent = intent == text;
             head.intent = Some(intent.into());
@@ -323,4 +317,33 @@ pub(super) fn head_body(turn: &Turn, st: &TurnRows, g: usize) -> (RowBody, Fold)
     }
     let fold = head.compact_off;
     (RowBody::Group(head), fold)
+}
+
+fn intent_text(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::with_capacity(flat.len());
+    let mut rest = flat.as_str();
+    let mut code = 0;
+    loop {
+        let (part, ticks) = rest.find('`').map_or((rest, ""), |at| rest.split_at(at));
+        if code == 0 {
+            out.extend(part.split("**"));
+        } else {
+            out.push_str(part);
+        }
+        if ticks.is_empty() {
+            return out;
+        }
+        let n = ticks.bytes().take_while(|&b| b == b'`').count();
+        // a different run length is literal inside code. the heading can
+        // end in code when its source was cut to the character limit.
+        if code == 0 {
+            code = n;
+        } else if code == n {
+            code = 0;
+        } else {
+            out.push_str(&ticks[..n]);
+        }
+        rest = &ticks[n..];
+    }
 }
