@@ -688,14 +688,15 @@ fn decorate(
         .and_then(|ended| (ended + CHECKING - now).to_std().ok())
         .map(|left| started + left);
     let origin = repo.as_deref().map(Value::from);
-    let with_name = legacy_label_name.map(|name| {
-        let mut info = info.clone();
-        info["labels"][0]["name"] = Value::from(name);
-        info
+    let labels = legacy_label_name.map(|name| {
+        let mut labels = info["labels"].clone();
+        labels[0]["name"] = Value::from(name);
+        labels
     });
     let decorated = Decorated {
-        info: with_name.as_ref().unwrap_or(info),
+        info,
         jev: jev.as_ref(),
+        labels: labels.as_ref(),
         repo: origin.as_ref(),
     };
     let bytes = serde_json::to_vec(&decorated).map_err(|e| ServerError::internal(e.to_string()))?;
@@ -718,11 +719,11 @@ thread_local! {
     static BODY_MATERIALIZED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DECORATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
-/// `info` with `jev` and `repo` set, encoded as setting them in a copy
-/// of it would be, without the copy.
+/// Encode overrides in key order without copying the shared summary.
 struct Decorated<'a> {
     info: &'a Value,
     jev: Option<&'a Value>,
+    labels: Option<&'a Value>,
     repo: Option<&'a Value>,
 }
 impl Serialize for Decorated<'_> {
@@ -731,10 +732,14 @@ impl Serialize for Decorated<'_> {
             return self.info.serialize(serializer);
         };
         // a sorted `Value` object keeps its keys sorted; these are too.
-        let mut set = [("jev", self.jev), ("repo", self.repo)]
-            .into_iter()
-            .filter_map(|(key, value)| Some((key, value?)))
-            .peekable();
+        let mut set = [
+            ("jev", self.jev),
+            ("labels", self.labels),
+            ("repo", self.repo),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| Some((key, value?)))
+        .peekable();
         let mut map = serializer.serialize_map(None)?;
         for (key, value) in object {
             let mut replaced = false;
@@ -833,27 +838,35 @@ mod tests {
             json!({"id":"s","title":"t"}),
             json!({"a":1,"jev":"old","repo":"old","z":[1.50]}),
             json!({"id":"s","project_id":"p","repo":{"x":1},"status":"idle"}),
+            json!({"id":"s","labels":[{"id":"project:p","name":"p"}]}),
             // out of order, for objects that keep insertion order.
             json!({"z":1,"repo":"old","id":"s","jev":"old"}),
             json!({"z":1,"jev":"old","a":2}),
         ];
         let jev = json!({"verdict":"checking"});
+        let labels = json!([{"id":"project:p","name":"Release notes"}]);
         let repo = json!("github.com/o/r");
         for info in &infos {
             for jev in [None, Some(&jev)] {
-                for repo in [None, Some(&repo)] {
-                    let mut copy = info.clone();
-                    if let Some(repo) = repo {
-                        copy["repo"] = repo.clone();
+                for labels in [None, Some(&labels)] {
+                    for repo in [None, Some(&repo)] {
+                        let mut copy = info.clone();
+                        for (key, value) in [("jev", jev), ("labels", labels), ("repo", repo)] {
+                            if let Some(value) = value {
+                                copy[key] = value.clone();
+                            }
+                        }
+                        let decorated = Decorated {
+                            info,
+                            jev,
+                            labels,
+                            repo,
+                        };
+                        assert_eq!(
+                            serde_json::to_vec(&decorated).unwrap(),
+                            serde_json::to_vec(&copy).unwrap()
+                        );
                     }
-                    if let Some(jev) = jev {
-                        copy["jev"] = jev.clone();
-                    }
-                    let decorated = Decorated { info, jev, repo };
-                    assert_eq!(
-                        serde_json::to_vec(&decorated).unwrap(),
-                        serde_json::to_vec(&copy).unwrap()
-                    );
                 }
             }
         }

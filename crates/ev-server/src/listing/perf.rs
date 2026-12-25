@@ -11,6 +11,48 @@ use tower::ServiceExt as _;
 
 #[test]
 #[ignore = "manual scoped performance comparison"]
+fn bench_legacy_label_decoration() {
+    perf::header("listing row decoration, with and without a resolved legacy label");
+    let rt = runtime();
+    let _context = rt.enter();
+    let root = perf::scratch("listing-label");
+    let app = app(&root);
+    let now = chrono::Utc::now().fixed_offset();
+    let started = std::time::Instant::now();
+    let info = serde_json::json!({
+        "id": perf::id(1), "incarnation": perf::id(2), "status": "idle",
+        "cwd": root.join("work"), "title": "check the release notes",
+        "description": "Review changes and note what remains. ".repeat(12),
+        "legacy_label_project": perf::id(3),
+        "labels": [{"id": format!("project:{}", perf::id(3)), "name": perf::id(3)}],
+        "ended": {"time": now, "status": "done", "turn": "t"},
+        "settings": {"provider": "fixture", "model": "fixture", "permissions": "ask"}
+    });
+    const ROWS: u64 = 1024;
+    for (case, name) in [
+        ("no override", None),
+        ("legacy override", Some("Release notes")),
+    ] {
+        let samples = perf::repeat(3, 30, Duration::ZERO, || {
+            let timer = Timer::start();
+            for _ in 0..ROWS {
+                black_box(super::decorate(&app, &info, None, false, now, started, name).unwrap());
+            }
+            timer.stop()
+        });
+        perf::report(
+            "listing.decorate",
+            case,
+            ROWS,
+            info.to_string().len() as u64 * ROWS,
+            &samples,
+        );
+    }
+    app.sessions.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "manual scoped performance comparison"]
 fn bench_server_session_listing() {
     perf::header("GET /v1/sessions through the router (listing, decoration, JSON, ETag)");
     let rt = runtime();
