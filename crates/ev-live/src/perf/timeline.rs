@@ -166,14 +166,19 @@ fn metadata_notes(run: &mut Run, timeline: &SessionTimeline) {
 /// New Graph-only work, with no pre-metadata comparator: derive aggregate
 /// frames from watched timing nodes. Returned-frame destruction is outside
 /// the sample; builder maps, clipping, union and stable sorting are inside.
-pub(super) fn aggregate_100k(run: &mut Run) {
+pub(super) fn aggregate_100k<const HOT_PATHS: bool>(run: &mut Run) {
     let (mut folder, _journal) = history(100_000, "graph-timeline");
     folder.watch_timeline(true);
     let timeline = folder.snapshot(Duration::ZERO).timeline;
     let key = crate::SessionKey::new("m", "graph-timeline");
     for _ in 0..30 {
-        let graph = run
-            .sample(|| crate::timeline::graph::aggregate(&key, &timeline, &[], None, timeline.at));
+        let graph = run.sample(|| {
+            if HOT_PATHS {
+                crate::timeline::graph::aggregate_hot_paths(&key, &timeline)
+            } else {
+                crate::timeline::graph::aggregate(&key, &timeline, &[], None, timeline.at)
+            }
+        });
         run.note(
             "aggregate_ms",
             count(usize::try_from(graph.aggregate_ms).unwrap_or(usize::MAX)),

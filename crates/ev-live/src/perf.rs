@@ -90,7 +90,13 @@ pub const CASES: &[Case] = &[
     Case::new(
         "live.timeline.aggregate_100k",
         20_000,
-        timeline::aggregate_100k,
+        timeline::aggregate_100k::<false>,
+    )
+    .report_only(),
+    Case::new(
+        "live.timeline.hot_paths_100k",
+        20_000,
+        timeline::aggregate_100k::<true>,
     )
     .report_only(),
     Case::new(

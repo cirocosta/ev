@@ -227,6 +227,22 @@ pub fn aggregate(
         .expect("uncancelled aggregation")
 }
 
+/// The Hot Paths aggregate without layout or publication, for measurements.
+#[cfg(feature = "perf")]
+pub(crate) fn aggregate_hot_paths(root_key: &SessionKey, root: &SessionTimeline) -> GraphFrame {
+    profile_walk(
+        root_key,
+        root,
+        &[],
+        None,
+        root.at,
+        Grouping::HotPaths,
+        &mut Walk::new(None),
+    )
+    .expect("uncancelled aggregation")
+    .0
+}
+
 fn aggregate_walk(
     root_key: &SessionKey,
     root: &SessionTimeline,
@@ -297,15 +313,16 @@ fn profile_walk(
         };
         earliest = earliest.min(clip.0);
         latest = latest.max(clip.1);
-        let mut frame = Builder::new(GraphKey {
-            kind: Some(Kind::Turn),
-            label: Arc::clone(&head.span.label),
-            identity: None,
+        let mut frame = (group == Grouping::Turns).then(|| {
+            Builder::new(GraphKey {
+                kind: Some(Kind::Turn),
+                label: Arc::clone(&head.span.label),
+                identity: None,
+            })
         });
-        frame.inclusive_ms = duration(clip);
         let mut coverage = Vec::new();
         context.add(
-            &mut frame,
+            frame.as_mut().unwrap_or(&mut output),
             &turn.nodes[1..],
             root,
             clip,
@@ -321,22 +338,8 @@ fn profile_walk(
             0
         };
         let covered_ms = union(&mut coverage, walk)?;
-        if group == Grouping::HotPaths {
-            for child in frame.children {
-                output.merge(child, walk)?;
-            }
-            let unobserved = frame.inclusive_ms.saturating_sub(covered_ms);
-            if unobserved > 0 {
-                let mut unknown = Builder::new(GraphKey {
-                    kind: None,
-                    label: Arc::clone(&UNATTRIBUTED),
-                    identity: None,
-                });
-                unknown.inclusive_ms = unobserved;
-                unknown.aggregate_ms = unobserved;
-                output.merge(unknown, walk)?;
-            }
-        } else {
+        if let Some(mut frame) = frame {
+            frame.inclusive_ms = duration(clip);
             frame.turn = Some(TurnTiming {
                 entry: turn.entry,
                 start: clip.0,
@@ -347,6 +350,18 @@ fn profile_walk(
             });
             frame.aggregate_ms = frame.child_sum(walk)?;
             output.children.push(frame);
+        } else {
+            let unobserved = duration(clip).saturating_sub(covered_ms);
+            if unobserved > 0 {
+                let mut unknown = Builder::new(GraphKey {
+                    kind: None,
+                    label: Arc::clone(&UNATTRIBUTED),
+                    identity: None,
+                });
+                unknown.inclusive_ms = unobserved;
+                unknown.aggregate_ms = unobserved;
+                output.merge(unknown, walk)?;
+            }
         }
     }
     output.aggregate_ms = output.child_sum(walk)?;

@@ -744,17 +744,25 @@ fn profiler_splits_observations_without_inventing_missing_process_or_model_phase
 
 #[test]
 fn hot_paths_coalesce_repeated_operations_without_folding_the_idle_gap_into_work() {
+    let tool = |label: &str, start, end, row| {
+        let mut span = node(Kind::Tool, label, start, end, 1);
+        span.span.target = Some(RowId(row));
+        span.graph = GraphMeta::Tool(label.into());
+        span
+    };
     let mut timeline = session(vec![
         node(Kind::Turn, "one", 0, 100, 0),
-        node(Kind::Model, "provider", 10, 40, 1),
-        node(Kind::Model, "provider", 20, 60, 1),
+        tool("first", 10, 40, 1),
+        tool("first", 20, 60, 1),
+        tool("alternate", 20, 90, 3),
     ]);
     timeline.turns.push(Arc::new(TurnSpans {
         entry: 1,
         finished: true,
         nodes: vec![
             node(Kind::Turn, "two", 110, 140, 0),
-            node(Kind::Model, "provider", 120, 140, 1),
+            tool("first", 120, 140, 2),
+            tool("alternate", 120, 140, 3),
         ]
         .into_boxed_slice(),
         busy: Busy::default(),
@@ -766,13 +774,20 @@ fn hot_paths_coalesce_repeated_operations_without_folding_the_idle_gap_into_work
     let (hot, w) = profile(Grouping::HotPaths);
     assert_eq!(w, 140);
     assert_eq!(hot.children.len(), 2);
-    assert_eq!(child(&hot, "provider").inclusive_ms, 90);
-    assert_eq!(child(&hot, "Unattributed within turns").inclusive_ms, 60);
+    let operations = &child(&hot, "tools").children;
+    assert_eq!(
+        operations
+            .iter()
+            .map(|frame| (frame.key.label.as_ref(), frame.inclusive_ms, frame.target))
+            .collect::<Vec<_>>(),
+        [("first", 90, None), ("alternate", 90, Some(RowId(3)))]
+    );
+    assert_eq!(child(&hot, "Unattributed within turns").inclusive_ms, 30);
     let (turns, wt) = profile(Grouping::Turns);
     assert_eq!(wt, w);
     for view in [hot, turns] {
         let rendered = flame::Flame::build(&view, w, &mut Walk::new(None)).unwrap();
-        assert_eq!(rendered.root().unwrap().weight(), 150);
+        assert_eq!(rendered.root().unwrap().weight(), 210);
     }
 }
 
