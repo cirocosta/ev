@@ -395,6 +395,8 @@ pub struct ThinkingHead {
     pub truncated: bool,
     /// "Thinking", "Thought for 2s", "Thought", "Thought (interrupted)".
     pub label: Arc<str>,
+    /// One line from the verified client-visible provider summary.
+    pub preview: Option<Arc<str>>,
 }
 
 /// How a call stands.

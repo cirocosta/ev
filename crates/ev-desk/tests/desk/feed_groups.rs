@@ -392,6 +392,107 @@ fn a_thought_is_closed_by_default_and_says_how_it_went() {
 }
 
 #[test]
+fn a_thought_previews_only_its_recorded_summary_in_the_available_width() {
+    let mut j = Journal::new(json!({}));
+    open_turn(&mut j);
+    think(&mut j, "legacy", "unlabelled fixture text", Some(json!({})));
+    j.push(
+        2,
+        "reasoning",
+        json!({"turn":"t1", "duration_ms":600, "text":"Unrelated summary"}),
+    );
+    shell(&mut j, 3, "a", "ls", 0, None);
+    let title = "Preparing the fixture and comparing both presentation widths";
+    let summary = format!("**{title}**\n\nA separate detail stays in the disclosure.");
+    think(&mut j, "summary", &summary, Some(json!({})));
+    let (mut rig, bus) = Rig::with_bus(&j.text());
+    let thoughts = rows_where(&mut rig, |b| matches!(b, RowBody::Thinking(_)));
+    let [(_, legacy), (_, summarized)] = *thoughts.as_slice() else {
+        panic!("expected two thoughts: {thoughts:?}");
+    };
+    rig.resize(1000.0, 720.0);
+    assert_eq!(painted(&mut rig, legacy).line(), "Thought");
+    let before = painted(&mut rig, summarized);
+    assert_eq!(before.line(), "Thought");
+    j.push(
+        4,
+        "reasoning",
+        json!({"turn":"t1", "duration_ms":900, "text":summary}),
+    );
+    let journal = j.text();
+    bus.append(journal.lines().last().unwrap());
+    let events = journal.lines().count() as u64;
+    rig.settle("recorded summary arrived", |desk| {
+        desk.feed()
+            .is_some_and(|feed| feed.snapshot().events >= events)
+    });
+    let wide = painted(&mut rig, summarized);
+    assert_eq!(before.rect.h, wide.rect.h);
+    let snippet = wide.texts.get(1).expect("the verified summary preview");
+    assert!(snippet.text.contains(title), "{}", wide.line());
+    assert!(!snippet.text.contains("**"), "{}", wide.line());
+    assert_eq!(snippet.ink, Some(ev_ui::slot::TEXT_DIM));
+    assert_eq!(wide.texts[0].ink, Some(ev_ui::slot::TEXT));
+
+    rig.resize(660.0, 720.0);
+    let narrow = painted(&mut rig, summarized);
+    let snippet = narrow.texts.get(1).expect("room for a shortened preview");
+    assert!(snippet.text.contains('\u{2026}'), "{}", narrow.line());
+    assert!(snippet.text.len() < wide.texts[1].text.len());
+    assert!(snippet.x + snippet.width <= narrow.rect.x + narrow.rect.w);
+    assert_eq!(narrow.rect.h, wide.rect.h);
+    rig.resize(470.0, 720.0);
+    let tight = painted(&mut rig, summarized);
+    assert_eq!(tight.line(), "Thought");
+    assert_eq!(tight.texts[0].ink, Some(ev_ui::slot::TEXT_DIM));
+    assert_eq!(tight.rect.h, wide.rect.h);
+    rig.resize(1000.0, 720.0);
+    assert!(
+        screen::shown(&mut rig)
+            .iter()
+            .all(|row| !row.has("A separate detail"))
+    );
+    click_on(&mut rig, summarized, Hit::Fold);
+    assert_eq!(painted(&mut rig, summarized).line(), "Thought");
+    let shown = screen::shown(&mut rig);
+    assert_eq!(shown.iter().filter(|row| row.has(title)).count(), 1);
+    assert!(shown.iter().any(|row| row.has("A separate detail")));
+    click_on(&mut rig, summarized, Hit::Fold);
+    assert_eq!(painted(&mut rig, summarized).line(), wide.line());
+}
+
+#[test]
+fn a_second_summary_cannot_claim_the_previous_thought() {
+    let mut j = Journal::new(json!({}));
+    open_turn(&mut j);
+    think(&mut j, "previous", "Prior summary fixture", Some(json!({})));
+    j.push(
+        3,
+        "reasoning",
+        json!({"turn":"t1","duration_ms":900,"text":"Different summary"}),
+    );
+    let (mut warm, bus) = Rig::with_bus(&j.text());
+    let id = rows_where(&mut warm, |b| matches!(b, RowBody::Thinking(_)))[0].1;
+    assert_eq!(painted(&mut warm, id).line(), "Thought");
+
+    j.push(
+        4,
+        "reasoning",
+        json!({"turn":"t1","duration_ms":900,"text":"Prior summary fixture"}),
+    );
+    let journal = j.text();
+    bus.append(journal.lines().last().unwrap());
+    warm.settle("second summary arrived", |desk| {
+        desk.feed()
+            .is_some_and(|feed| feed.snapshot().events >= journal.lines().count() as u64)
+    });
+    let mut cold = Rig::with_journal(&journal);
+    for rig in [&mut warm, &mut cold] {
+        assert_eq!(painted(rig, id).line(), "Thought");
+    }
+}
+
+#[test]
 fn a_group_that_forms_around_an_opened_call_is_open() {
     let mut j = Journal::new(json!({}));
     open_turn(&mut j);

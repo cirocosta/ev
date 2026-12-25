@@ -82,7 +82,7 @@ fn the_first_message_and_its_line_keep_their_places() {
     let under = |text: &str| (1, text.to_owned());
     let turn = (0, "turn".to_owned());
     let thinking = "Thinking(ThinkingHead { state: Live, duration_ms: None, truncated: false, \
-                    label: \"Thinking...\" })";
+                    label: \"Thinking...\", preview: None })";
     let fetching = "Fetching main from GitHub";
     let ready = "ev \u{b7} main @ bdcfcb7";
     let expected = [

@@ -59,6 +59,8 @@ pub struct Transcript {
     /// Locations of incoming notes, retained so delivery updates the receipt.
     mail_notes: HashMap<String, (usize, Option<usize>)>,
     question_notes: HashMap<String, (usize, Option<usize>)>,
+    /// Only the record immediately after a thinking end may verify its text.
+    last_thinking_end: Option<u64>,
     /// Tool items that code-mode programs made, by entry and item, with the
     /// id of each program's call. Entries and items stay their usual size.
     nested: Vec<((usize, usize), String)>,
@@ -362,6 +364,8 @@ pub enum Item {
     Thinking {
         segment: String,
         text: String,
+        /// The captured text matches the provider's client-visible summary.
+        verified_summary: bool,
         duration_ms: Option<u64>,
         ended: bool,
         truncated: bool,
@@ -823,7 +827,9 @@ impl Transcript {
         match e.kind.as_str() {
             crate::TYPE_MAIL => self.mail_receipt(e),
             crate::TYPE_FORK_CREATED | crate::TYPE_FORK_ORIGIN => self.fork_provenance(e),
-            crate::TYPE_THINKING | crate::TYPE_DIAGRAM_REPAIR => self.evidence(e),
+            crate::TYPE_THINKING | crate::TYPE_REASONING | crate::TYPE_DIAGRAM_REPAIR => {
+                self.evidence(e);
+            }
             crate::TYPE_FILE_EDIT => {
                 if let Some(edit) = &e.file_edit {
                     self.note(Note::FileEdit {
@@ -1451,7 +1457,39 @@ impl Transcript {
         if e.kind == crate::TYPE_THINKING
             && let Some(thinking) = e.thinking.as_deref()
         {
-            self.thinking(thinking);
+            self.thinking(e.seq, thinking);
+        } else if e.kind == crate::TYPE_REASONING
+            && self
+                .last_thinking_end
+                .take()
+                .and_then(|seq| seq.checked_add(1))
+                == Some(e.seq)
+            && let Some(summary) = e.reasoning.as_deref()
+            && let Some(text) = summary
+                .text
+                .as_deref()
+                .filter(|text| !text.trim().is_empty())
+        {
+            let entry = self.entries.len().wrapping_sub(1);
+            let Some(turn) = open_turn(&mut self.entries).filter(|turn| turn.id == summary.turn)
+            else {
+                return;
+            };
+            let item = turn.items.len().wrapping_sub(1);
+            // Legacy summaries carry no segment ID. Require exact text and
+            // the neighboring end record; never search back for a match.
+            if let Some(Item::Thinking {
+                text: captured,
+                verified_summary,
+                ended: true,
+                ..
+            }) = turn.items.last_mut()
+                && !*verified_summary
+                && captured == text
+            {
+                *verified_summary = true;
+                self.changes.mark(entry, Some(item));
+            }
         } else if e.kind == crate::TYPE_DIAGRAM_REPAIR
             && let Some(repair) = &e.diagram_repair
             && let last = self.entries.len().wrapping_sub(1)
@@ -1464,7 +1502,7 @@ impl Transcript {
         }
     }
 
-    fn thinking(&mut self, thinking: &crate::Thinking) {
+    fn thinking(&mut self, seq: u64, thinking: &crate::Thinking) {
         // the fold counted this event, and a segment's first delta has no item.
         let first = matches!(thinking, crate::Thinking::Delta { .. })
             && self.state.thinking.as_ref().is_some_and(|s| s.events == 1);
@@ -1487,6 +1525,7 @@ impl Transcript {
                 turn.items.push(Item::Thinking {
                     segment: segment.into(),
                     text: String::new(),
+                    verified_summary: false,
                     duration_ms: None,
                     ended: false,
                     truncated: false,
@@ -1518,6 +1557,7 @@ impl Transcript {
                     *ended = true;
                     *truncated = *cut;
                     *interrupted = *stopped;
+                    self.last_thinking_end = Some(seq);
                 }
             }
         }

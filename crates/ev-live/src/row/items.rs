@@ -400,6 +400,7 @@ pub fn build(
         Item::Thinking {
             segment,
             text,
+            verified_summary,
             duration_ms,
             ended,
             truncated,
@@ -425,6 +426,21 @@ pub fn build(
                 }
                 (ThinkingState::Done, _) => "Thought".to_owned(),
             };
+            let blocks = markdown::parse(text, Role::Thinking).blocks;
+            let preview = if *verified_summary && state == ThinkingState::Done {
+                let mut visible = blocks.iter().filter(|block| !block.text.trim().is_empty());
+                visible.next().map(|block| {
+                    let text = &block.text;
+                    let end = text.floor_char_boundary(768);
+                    let mut line = text[..end].split_whitespace().collect::<Vec<_>>().join(" ");
+                    if end < text.len() || visible.next().is_some() {
+                        line.push('\u{2026}');
+                    }
+                    Arc::from(line)
+                })
+            } else {
+                None
+            };
             out.push(piece(
                 0,
                 0,
@@ -434,9 +450,9 @@ pub fn build(
                     duration_ms: *duration_ms,
                     truncated: *truncated,
                     label: label.into(),
+                    preview,
                 }),
             ));
-            let blocks = markdown::parse(text, Role::Thinking).blocks;
             if blocks.is_empty() {
                 out[start].fold = Fold::None;
             }

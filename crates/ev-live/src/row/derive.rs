@@ -683,6 +683,7 @@ impl Deriver<'_> {
                     duration_ms: None,
                     truncated: false,
                     label: items::THINKING.into(),
+                    preview: None,
                 });
                 new_row(&mut self.index.clock, id, 1, Fold::None, body)
             }
