@@ -16,7 +16,7 @@ use ev_protocol::github_pulls::{
 };
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
-use super::page::{rule, text};
+use super::page::{rule, selectable, text};
 use crate::{
     chrome::{
         controls::{Button, Kind, button, icon_button},
@@ -1223,15 +1223,6 @@ fn facts(
     });
 }
 
-/// A row of the card that can be pressed: the fill follows the pointer.
-fn pressable(ui: &Ui, id: Id, style: Style) -> Style {
-    if ui.hovered() == Some(ui.scoped(id)) {
-        style.fill(Paint::indexed(role::FILL_1))
-    } else {
-        style
-    }
-}
-
 #[allow(clippy::too_many_lines)] // one row, read top to bottom
 fn check_rows(
     ui: &mut Ui,
@@ -1251,7 +1242,7 @@ fn check_rows(
         });
         return;
     }
-    let style = pressable(ui, id, style);
+    let style = selectable(ui, style, ui.scoped(id), false);
     let mark = if single {
         Icon::ExternalLink
     } else if folds.checks_open {
@@ -1333,7 +1324,7 @@ fn check_rows(
             }
         };
         if let Some(url) = &row.url {
-            let style = pressable(ui, id, style);
+            let style = selectable(ui, style, ui.scoped(id), false);
             if ui
                 .control(id, Role::Button, &row.label, &style, |ui, _| {
                     body(ui, marks);

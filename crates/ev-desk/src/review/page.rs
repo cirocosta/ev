@@ -1080,7 +1080,8 @@ pub(super) fn split_labels(ui: &mut Ui, styles: &Styles, split: bool) {
     }
 }
 
-fn selectable(ui: &Ui, style: Style, id: Id, selected: bool) -> Style {
+/// Apply the selected or hovered fill; `id` is already scoped.
+pub(super) fn selectable(ui: &Ui, style: Style, id: Id, selected: bool) -> Style {
     if selected {
         style.fill(Paint::indexed(role::FILL_2))
     } else if ui.hovered() == Some(id) {

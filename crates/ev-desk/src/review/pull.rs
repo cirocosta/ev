@@ -19,7 +19,7 @@ use super::{
     PullTarget,
     act::{self, Act, Offer},
     diff::Diff,
-    page::{bar, file_rows, rule, state, text},
+    page::{bar, file_rows, rule, selectable, state, text},
     same_repository,
     summary::{self, Folds, Overview},
 };
@@ -588,17 +588,13 @@ fn tabs(ui: &mut Ui, styles: &Styles, pull: &mut Pull) {
         for (label, changes) in [("Summary", false), ("Changes", true)] {
             let id = Id::new(label);
             let selected = shown == changes;
-            let mut style = Style::row()
+            let style = Style::row()
                 .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
                 .padding(Edges::xy(space::S12, 0.0))
                 .gap(space::S8)
                 .radius(radius::CONTROL)
                 .align(Align::Center, Align::Center);
-            if selected {
-                style = style.fill(Paint::indexed(role::FILL_2));
-            } else if ui.hovered() == Some(ui.scoped(id)) {
-                style = style.fill(Paint::indexed(role::FILL_1));
-            }
+            let style = selectable(ui, style, ui.scoped(id), selected);
             let totals = pull
                 .overview
                 .as_ref()

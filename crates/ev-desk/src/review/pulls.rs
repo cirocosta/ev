@@ -11,7 +11,7 @@ use ev_live::github_pulls::{PageRequest, Reply, Request, Scope};
 use ev_protocol::github_pulls::PullSummary;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
-use super::page::{state, text};
+use super::page::{selectable, state, text};
 use super::pull::failure;
 use super::summary::{Stamp, StateLook, age, age_due, now_ms, state_look};
 use crate::{
@@ -318,12 +318,7 @@ impl Pulls {
             ui.scroll(Id::new("pull-list"), &list, |ui| {
                 for row in &self.rows {
                     let id = Id::new("pull").with(row.number);
-                    let style = row_style();
-                    let style = if ui.hovered() == Some(ui.scoped(id)) {
-                        style.fill(Paint::indexed(role::FILL_1))
-                    } else {
-                        style
-                    };
+                    let style = selectable(ui, row_style(), ui.scoped(id), false);
                     let response = ui.control(id, Role::Button, &row.label, &style, |ui, _| {
                         let mark = Style::row().padding(Edges {
                             left: 0.0,
