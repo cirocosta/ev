@@ -750,47 +750,34 @@ mod tests {
     }
 
     #[test]
-    fn label_filter_preserves_other_choices() {
-        let mut filters = Filters::default();
-        filters.field.set_text("query");
-        filters.machine = Some("machine".into());
-        for label in [
-            ev_live::LabelFilter::Any,
-            ev_live::LabelFilter::Unlabeled,
-            ev_live::LabelFilter::Id("label".into()),
-        ] {
-            filters.label = label.clone();
-            let sent = filters.filter();
-            assert_eq!(sent.label, label);
-            assert_eq!(sent.query, "query");
-            assert_eq!(sent.machine.as_deref(), Some("machine"));
-            assert!(filters.sends(&sent));
-        }
-    }
-
-    #[test]
     fn the_sent_filter_is_compared_as_the_built_one_is() {
-        let choices = |query: &str, machine: Option<&str>| {
-            let mut filters = Filters::default();
-            filters.field.set_text(query);
-            filters.machine = machine.map(str::to_owned);
-            filters
-        };
-        let all: Vec<Filters> = ["", "fix"]
-            .into_iter()
-            .flat_map(|query| {
-                [None, Some("alpha")]
-                    .into_iter()
-                    .map(move |machine| choices(query, machine))
-            })
-            .collect();
-        for (a, filters) in all.iter().enumerate() {
-            for (b, other) in all.iter().enumerate() {
-                assert_eq!(
-                    filters.sends(&other.filter()),
-                    filters.filter() == other.filter(),
-                    "choices {a} against the filter of {b}"
-                );
+        use ev_live::LabelFilter;
+        let labels = [
+            LabelFilter::Any,
+            LabelFilter::Unlabeled,
+            LabelFilter::Id("a".into()),
+            LabelFilter::Id("b".into()),
+        ];
+        let mut cases = Vec::new();
+        for query in ["", "fix"] {
+            for machine in [None, Some("alpha")] {
+                for label in &labels {
+                    let mut filters = Filters::default();
+                    filters.field.set_text(query);
+                    filters.machine = machine.map(str::to_owned);
+                    filters.label = label.clone();
+                    let sent = filters.filter();
+                    assert_eq!(sent.query, query);
+                    assert_eq!(sent.machine.as_deref(), machine);
+                    assert_eq!(&sent.label, label);
+                    assert!(sent.hide_closed);
+                    cases.push((filters, sent));
+                }
+            }
+        }
+        for (filters, sent) in &cases {
+            for (_, other) in &cases {
+                assert_eq!(filters.sends(other), sent == other, "{sent:?} vs {other:?}");
             }
         }
     }
