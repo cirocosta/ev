@@ -219,21 +219,28 @@ fn provisional_top(parsed: &Parsed, src: &str) -> Option<Top> {
         .rev()
         .filter(|t| t.first < parsed.blocks.len());
     let last = *tops.next()?;
-
-    // A partial line such as a bare pipe can start a paragraph before
-    // more text makes it part of the preceding table.
-    if let Some(previous) = tops.next()
-        && matches!(
-            parsed.blocks[previous.first].kind,
-            BlockKind::TableRow { .. }
-        )
-        && !src[last.start..].contains('\n')
-        && let Some((before_line, _)) = src[..last.start].rsplit_once('\n')
-        && !is_blank_line(before_line.rsplit('\n').next().unwrap_or(""))
-    {
-        return Some(*previous);
+    match tops.next() {
+        Some(previous) if may_join(&parsed.blocks[previous.first].kind, src, last.start) => {
+            Some(*previous)
+        }
+        _ => Some(last),
     }
-    Some(last)
+}
+
+/// Whether the block that starts at `start` is only an unfinished line
+/// which more text can make part of the block before it, of kind `before`:
+/// a bare pipe becomes a table row, `#` the paragraph text `#12`, and `2`
+/// the next item of a numbered list.
+fn may_join(before: &BlockKind, src: &str, start: usize) -> bool {
+    let (lines, line) = src.rsplit_once('\n').unwrap_or(("", src));
+    if start < src.len() - line.len() {
+        return false;
+    }
+    match before {
+        BlockKind::Code { .. } | BlockKind::Heading(_) | BlockKind::Rule => false,
+        BlockKind::ListItem { .. } if line.trim().bytes().all(|b| b.is_ascii_digit()) => true,
+        _ => !is_blank_line(lines.rsplit('\n').next().unwrap_or("")),
+    }
 }
 
 // match pulldown-cmark's blank-line scan for a line split on LF.
@@ -317,7 +324,14 @@ fn open_fence_rows(src: &str, before: u32) -> Option<Parsed> {
 /// [`MAX_LINES`] lines.
 fn cut(rows: &[TextBlock], src: &str, resume: &Resume) -> Option<Cut> {
     match &rows.first()?.kind {
-        BlockKind::Paragraph if rows[0].indent == 0 && src.len() >= CUT + 2 => cut_paragraph(src),
+        // an unfinished line after the paragraph is not the paragraph's.
+        BlockKind::Paragraph
+            if rows[0].indent == 0
+                && src.len() >= CUT + 2
+                && rows.iter().all(|row| row.kind == BlockKind::Paragraph) =>
+        {
+            cut_paragraph(src)
+        }
         BlockKind::Code { .. } => cut_fence(src, resume),
         _ => None,
     }
@@ -438,6 +452,56 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Streams `text` a character at a time from byte `from` on: after each
+    /// one the rows are those of a full parse.
+    fn streams_as_parsed(text: &str, from: usize) {
+        let mut stream = StreamState::default();
+        let mut rev = 0;
+        let ends = text.char_indices().map(|(at, _)| at).chain([text.len()]);
+        for end in ends.filter(|&end| end > from) {
+            stream.update(RowId(10), 1, &text[..end], &mut || {
+                rev += 1;
+                rev
+            });
+            let mut expected = markdown::parse(&text[..end], Role::Answer).blocks;
+            if let Some(last) = expected.last_mut() {
+                last.live = true;
+            }
+            let rows = stream.rows().iter().map(|row| match &*row.body {
+                RowBody::Text(block) => block.clone(),
+                _ => panic!("a text row"),
+            });
+            assert_eq!(rows.collect::<Vec<_>>(), expected, "{:?}", &text[..end]);
+        }
+    }
+
+    #[test]
+    fn an_unfinished_line_can_still_join_the_block_above() {
+        for text in [
+            // `#` alone is a heading, and `*` alone a list item.
+            "Fixes two reports:\n#123 and\n#456 as well\n\nDone.",
+            "> A quote\n*with emphasis* after it\n\nDone.",
+            "- An item\n#12 continues it\n- Another item",
+            // `1` alone is a paragraph.
+            "1. One\n\n1. Two\n\n1. Three",
+            "1.\n1.\n1. Three",
+            // these lines do not join the block above.
+            "# Head\n#1 is text\n\n```\ncode\n```\n#2 is text",
+            "Text\n# A heading\n- An item",
+        ] {
+            streams_as_parsed(text, 0);
+        }
+    }
+
+    #[test]
+    fn a_long_paragraph_is_not_cut_in_the_unfinished_line_below_it() {
+        let paragraph = "A sentence of the paragraph. ".repeat(CUT / 29);
+        let below = "# A heading that passes the length of a cut. Then more of it.";
+        let text = format!("{}\n{below}\n\nDone.", paragraph.trim_end());
+        assert!(paragraph.len() < CUT && text.len() > CUT + 40);
+        streams_as_parsed(&text, paragraph.len() - 1);
     }
 
     #[test]
