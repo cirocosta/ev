@@ -38,13 +38,12 @@ pub(super) fn pieces(html: &str) -> Vec<Piece> {
                 rest = after.strip_prefix('\n').unwrap_or(after);
             }
             "summary" => {
-                let end = title_end(after);
                 push_text(&mut out, &mut text);
-                let title = words(&after[..end]);
+                let (title, next) = summary(after);
                 if !title.is_empty() {
                     out.push(Piece::Summary(title));
                 }
-                rest = &after[end..];
+                rest = next;
             }
             "img" if let Some(url) = attribute(tag, "src") => {
                 push_text(&mut out, &mut text);
@@ -67,25 +66,6 @@ fn push_text(out: &mut Vec<Piece>, text: &mut String) {
     if !text.is_empty() {
         out.push(Piece::Text(std::mem::take(text)));
     }
-}
-
-/// Where the title `html` starts with ends: at its `</summary>`, or with
-/// `html` if it has none. A comment or another tag's quotes do not end it.
-fn title_end(html: &str) -> usize {
-    let mut rest = html;
-    while let Some(at) = rest.find('<') {
-        rest = &rest[at..];
-        rest = if rest.starts_with("<!--") {
-            after_comment(rest)
-        } else {
-            match tag(rest) {
-                Some(tag) if name(tag) == "/summary" => return html.len() - rest.len(),
-                Some(tag) => &rest[tag.len() + 2..],
-                None => &rest[1..],
-            }
-        };
-    }
-    html.len()
 }
 
 /// What follows the comment `html` starts with; nothing if it never ends.
@@ -154,27 +134,31 @@ fn attribute(tag: &str, wanted: &str) -> Option<String> {
     }
 }
 
-/// Flatten a title to one line, without joining words across breaks.
-fn words(html: &str) -> String {
+/// Read a one-line summary title and the document after it.
+fn summary(mut rest: &str) -> (String, &str) {
     let mut out = String::new();
-    let mut rest = html;
-    while let Some(at) = rest.find('<') {
+    let next = loop {
+        let Some(at) = rest.find('<') else {
+            out.push_str(rest);
+            break "";
+        };
         out.push_str(&rest[..at]);
         rest = &rest[at..];
         if rest.starts_with("<!--") {
             rest = after_comment(rest);
         } else if let Some(tag) = tag(rest) {
-            if name(tag) == "br" {
-                out.push(' ');
-            }
             rest = &rest[tag.len() + 2..];
+            match name(tag).as_str() {
+                "/summary" => break rest,
+                "br" => out.push(' '),
+                _ => {}
+            }
         } else {
             out.push('<');
             rest = &rest[1..];
         }
-    }
-    out.push_str(rest);
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    (out.split_whitespace().collect::<Vec<_>>().join(" "), next)
 }
 
 #[cfg(test)]
