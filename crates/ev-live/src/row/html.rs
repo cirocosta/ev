@@ -31,13 +31,13 @@ pub(super) fn pieces(html: &str) -> Vec<Piece> {
             continue;
         };
         let after = &rest[tag.len() + 2..];
-        match name(tag).as_str() {
-            "details" | "/details" | "/summary" => rest = after,
-            "br" => {
+        match kind(tag) {
+            TagKind::DetailsBoundary | TagKind::ClosingSummary => rest = after,
+            TagKind::Break => {
                 text.push('\n');
                 rest = after.strip_prefix('\n').unwrap_or(after);
             }
-            "summary" => {
+            TagKind::Summary => {
                 push_text(&mut out, &mut text);
                 let (title, next) = summary(after);
                 if !title.is_empty() {
@@ -45,7 +45,7 @@ pub(super) fn pieces(html: &str) -> Vec<Piece> {
                 }
                 rest = next;
             }
-            "img" if let Some(url) = attribute(tag, "src") => {
+            TagKind::Image if let Some(url) = attribute(tag, "src") => {
                 push_text(&mut out, &mut text);
                 let alt = attribute(tag, "alt").unwrap_or_default();
                 out.push(Piece::Image { url, alt });
@@ -95,11 +95,34 @@ fn tag(html: &str) -> Option<&str> {
     None
 }
 
-fn name(tag: &str) -> String {
+enum TagKind {
+    DetailsBoundary,
+    ClosingSummary,
+    Break,
+    Summary,
+    Image,
+    Other,
+}
+
+/// Classify only the recognized tag names; the ASCII spelling is borrowed.
+fn kind(tag: &str) -> TagKind {
     let end = tag
         .find(|c: char| c.is_ascii_whitespace())
         .unwrap_or(tag.len());
-    tag[..end].trim_end_matches('/').to_ascii_lowercase()
+    let name = tag[..end].trim_end_matches('/');
+    if name.eq_ignore_ascii_case("details") || name.eq_ignore_ascii_case("/details") {
+        TagKind::DetailsBoundary
+    } else if name.eq_ignore_ascii_case("/summary") {
+        TagKind::ClosingSummary
+    } else if name.eq_ignore_ascii_case("br") {
+        TagKind::Break
+    } else if name.eq_ignore_ascii_case("summary") {
+        TagKind::Summary
+    } else if name.eq_ignore_ascii_case("img") {
+        TagKind::Image
+    } else {
+        TagKind::Other
+    }
 }
 
 /// The quoted or bare value of the attribute `wanted`.
@@ -148,9 +171,9 @@ fn summary(mut rest: &str) -> (String, &str) {
             rest = after_comment(rest);
         } else if let Some(tag) = tag(rest) {
             rest = &rest[tag.len() + 2..];
-            match name(tag).as_str() {
-                "/summary" => break rest,
-                "br" => out.push(' '),
+            match kind(tag) {
+                TagKind::ClosingSummary => break rest,
+                TagKind::Break => out.push(' '),
                 _ => {}
             }
         } else {
@@ -182,6 +205,14 @@ mod tests {
             ("<!-- open", vec![]),
             ("a<!-- b -->c", vec![text("ac")]),
             ("<details open>\n", vec![text("\n")]),
+            (
+                "<DeTaIlS/><SUMMARY/>A<EM>B</EM><bR />C</SuMmArY/></DETAILS>",
+                vec![summary("AB C")],
+            ),
+            (
+                "<BRé> <SUMMARY-other> <image>",
+                vec![text("<BRé> <SUMMARY-other> <image>")],
+            ),
             (
                 "<DETAILS><Summary>The <b>full</b>\nlog</SUMMARY>x</details>",
                 vec![summary("The full log"), text("x")],
