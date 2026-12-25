@@ -66,6 +66,12 @@ reply says a command is still running, use that process ID to poll or stop
 it rather than start it again. Stopping a turn and knowing which external
 effects happened are separate questions.
 
+If the initial shell call finishes without truncating the output, EV can
+show test counts and named failures for Cargo, Go, pytest, Jest, and Vitest.
+Use `go test -v` or `go test -json` for Go and `jest --verbose` for Jest to
+include individual results. If you collect the result by polling or no test
+summary appears, check the shell output and exit status instead.
+
 To use an uploaded image in a workspace, find its attachment ref in
 `session_context` with `section: "messages"` and ask the model to save
 it with `save_attachment`. A pasted image alone creates no file. Pick a
