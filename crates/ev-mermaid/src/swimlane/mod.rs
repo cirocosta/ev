@@ -14,11 +14,13 @@ pub type Diagram = Graph;
 pub fn parse(lines: &[Line]) -> Result<Diagram, Error> {
     let mut lines = lines.to_vec();
     let Some(header) = lines.first_mut() else {
-        return Err(Error::syntax(1, "expected a swimlane-beta header"));
+        return Err(Error::syntax(1, "expected a swimlane header"));
     };
-    let Some(rest) = header.text.strip_prefix("swimlane-beta") else {
-        return Err(Error::syntax(header.num, "expected a swimlane-beta header"));
+    // Mermaid 13 dropped the suffix; both headers mean the same.
+    let Some(rest) = header.text.strip_prefix("swimlane") else {
+        return Err(Error::syntax(header.num, "expected a swimlane header"));
     };
+    let rest = rest.strip_prefix("-beta").unwrap_or(rest);
     header.text = format!("flowchart{rest}");
     let mut graph = flowchart::parse(&lines)?;
     for group in &mut graph.groups {
