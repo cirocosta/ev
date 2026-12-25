@@ -281,10 +281,13 @@ fn a_tab_whose_question_left_while_hidden_returns_to_its_draft() {
     bus.answer_read(0, Ok(("", "v1")));
     rig.settle("the file has the keyboard", |desk| desk.keyboard_in_file());
     bus.append(&lines[6]);
-    rig.desk().open_session(&asked);
+    // a hidden tab draws nothing: what it will show is in its slot
     rig.settle("the question left", |desk| {
-        desk.feed().is_some_and(|f| f.snapshot().question.is_none())
+        let at = desk.tabs().find(&asked).expect("the hidden tab");
+        let tab = desk.tabs().get(at).expect("the hidden tab");
+        tab.data.slot().load().question.is_none()
     });
+    rig.desk().open_session(&asked);
     rig.nudge();
     assert_eq!(rig.desk().active_key(), Some(&asked));
     assert!(rig.desk().keyboard_in_draft());

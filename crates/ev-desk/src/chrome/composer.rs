@@ -781,6 +781,16 @@ impl Composer {
         self.focus = true;
     }
 
+    /// The reader went to this conversation: the box takes the keyboard.
+    /// An open draft knows itself whether it had it, unless the panel of a
+    /// question took it: that question can leave while the tab is hidden,
+    /// and nothing would have the keyboard then.
+    pub(crate) fn selected(&mut self) {
+        if self.draft.is_none() || self.answered.is_some() {
+            self.focus();
+        }
+    }
+
     /// Withdraws a request for keyboard focus that the next frame has not
     /// carried out: something else that opens with the conversation (the
     /// find bar) takes the keyboard.
