@@ -389,8 +389,13 @@ impl Desk {
                 self.notify(format!("Command {id} is not in this session"));
             }
             None => match link.map(|url| (url, scheme_of(url))) {
-                // `main.go:12` reads as a scheme, and is a file at a line
-                Some((url, Some(name))) if name.contains('.') && at_line(url).1 > 0 => {
+                // `main.go:12` reads as a scheme, and is a file at a line;
+                // so does `Makefile:12`, as schemes are written in lower case
+                Some((url, Some(name)))
+                    if name.contains(|c: char| c == '.' || c.is_ascii_uppercase())
+                        && !url.contains("://")
+                        && at_line(url).1 > 0 =>
+                {
                     self.open_linked_file(tab_index, url);
                 }
                 // only web and mail destinations reach the system's opener
@@ -405,7 +410,7 @@ impl Desk {
     }
 
     /// Opens the file a link with no scheme names: `a.rs`, `a.rs#L3`,
-    /// `a.rs:3` or `a.rs:3:7`, with its escapes read.
+    /// `a.rs:3`, `a.rs:3:7` or `a.rs:3-9`, with its escapes read.
     fn open_linked_file(&mut self, tab_index: usize, target: &str) {
         let (file, fragment) = target.split_once('#').unwrap_or((target, ""));
         let (file, suffix) = at_line(file);
@@ -1225,10 +1230,16 @@ fn steer_turn(turn: Option<&Arc<str>>) -> Option<Send> {
         .map(Send::Steer)
 }
 
-/// `path` without the `:line` or `:line:column` it ends with, and the line
-/// (0: none).
+/// `path` without the `:line`, `:line:column` or `:first-last` it ends with,
+/// and the line (0: none).
 fn at_line(path: &str) -> (&str, u32) {
     let number = |text: &str| text.parse::<u32>().ok();
+    if let Some((file, lines)) = path.rsplit_once(':')
+        && let Some((first, last)) = lines.split_once('-')
+        && let (Some(first), Some(_)) = (number(first), number(last))
+    {
+        return (file, first);
+    }
     let Some((before, last)) = path
         .rsplit_once(':')
         .and_then(|(before, n)| Some((before, number(n)?)))
@@ -1263,7 +1274,9 @@ mod tests {
         assert_eq!(at_line("src/main.go"), ("src/main.go", 0));
         assert_eq!(at_line("main.go:12"), ("main.go", 12));
         assert_eq!(at_line("src/main.go:12:5"), ("src/main.go", 12));
+        assert_eq!(at_line("src/main.go:12-20"), ("src/main.go", 12));
         assert_eq!(at_line("a/b:c"), ("a/b:c", 0));
+        assert_eq!(at_line("notes:2026-draft"), ("notes:2026-draft", 0));
     }
 
     #[test]
