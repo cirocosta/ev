@@ -3,6 +3,7 @@ use crate::{Result, ToolError};
 use cap_std::fs::OpenOptionsExt;
 use ev_protocol::Skill;
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
@@ -187,15 +188,8 @@ fn metadata(path: &Path) -> Result<Skill> {
         description: String::new(),
         path: path.to_string_lossy().into(),
     };
-    let text = read(std::slice::from_ref(&skill), &skill.path, "")?.replace("\r\n", "\n");
-    // some editors start the file with a byte order mark
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    if let Some(front) = text.strip_prefix("---\n") {
-        let end = front
-            .lines()
-            .position(|line| line == "---")
-            .ok_or_else(|| ToolError("unterminated YAML header; add a closing --- line".into()))?;
-        let header = front.lines().take(end).collect::<Vec<_>>().join("\n");
+    let text = read(std::slice::from_ref(&skill), &skill.path, "")?;
+    if let Some(header) = front_matter(&text)? {
         let header: Header = serde_yaml::from_str(&header)
             .map_err(|e| ToolError(format!("invalid skill front matter: {e}")))?;
         if !header.name.is_empty() {
@@ -204,6 +198,49 @@ fn metadata(path: &Path) -> Result<Skill> {
         skill.description = header.description.trim().into();
     }
     Ok(skill)
+}
+
+/// Find the YAML header without normalizing or copying the document body.
+fn front_matter(text: &str) -> Result<Option<Cow<'_, str>>> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let Some(front) = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))
+    else {
+        return Ok(None);
+    };
+    let mut size = 0;
+    let mut crlf = false;
+    for raw in front.split_inclusive('\n') {
+        if header_line(raw) == "---" {
+            let raw_header = &front[..size];
+            if !crlf {
+                return Ok(Some(Cow::Borrowed(
+                    raw_header.strip_suffix('\n').unwrap_or(raw_header),
+                )));
+            }
+            let mut header = String::with_capacity(size);
+            for raw in raw_header.split_inclusive('\n') {
+                header.push_str(header_line(raw));
+                header.push('\n');
+            }
+            header.pop();
+            return Ok(Some(Cow::Owned(header)));
+        }
+        size += raw.len();
+        crlf |= raw.ends_with("\r\n");
+    }
+    Err(ToolError(
+        "unterminated YAML header; add a closing --- line".into(),
+    ))
+}
+
+/// Preserve the former CRLF normalization followed by `str::lines`.
+fn header_line(raw: &str) -> &str {
+    raw.strip_suffix("\r\r\n")
+        .or_else(|| raw.strip_suffix("\r\n"))
+        .or_else(|| raw.strip_suffix('\n'))
+        .unwrap_or(raw)
 }
 
 pub fn read(catalog: &[Skill], location: &str, resource: &str) -> Result<String> {
@@ -316,6 +353,46 @@ mod tests {
         )
         .unwrap();
         assert!(read(&catalog, location, "fifo").is_err());
+        // A valid header does not exempt the body from whole-file validation.
+        fs::write(root.join("SKILL.md"), b"---\nname: a\n---\n\xff").unwrap();
+        assert!(metadata(&root.join("SKILL.md")).is_err());
+    }
+
+    #[test]
+    fn header_only_normalization_preserves_boundaries_and_scalar_text() {
+        assert!(matches!(
+            front_matter("---\nname: a\n---\nbody\r\n").unwrap(),
+            Some(Cow::Borrowed("name: a"))
+        ));
+        assert!(
+            matches!(front_matter("---\r\nname: a\r\n---\r\nbody").unwrap(), Some(Cow::Owned(ref header)) if header == "name: a")
+        );
+        for text in [
+            "",
+            "plain\r\nbody",
+            "\u{feff}---\r\nname: a\ndescription: |+\r\n  first\n  second\r\n---\r\nbody",
+            "---\n\nname: a\r\r\n---",
+            "---\n---\r\r\nbody",
+            "---\r\nname: a\n---\r",
+            "---\r\r\nname: a\n---",
+            "---\nname: a\n----\n--- trailing\n---\nbody",
+            "---\nname: a\n--- trailing",
+        ] {
+            let normalized = text.replace("\r\n", "\n");
+            let original = normalized.strip_prefix('\u{feff}').unwrap_or(&normalized);
+            let expected = original.strip_prefix("---\n").map(|front| {
+                let end = front.lines().position(|line| line == "---");
+                end.map(|end| front.lines().take(end).collect::<Vec<_>>().join("\n"))
+            });
+            match expected {
+                Some(Some(header)) => assert_eq!(
+                    front_matter(text).unwrap().as_deref(),
+                    Some(header.as_str())
+                ),
+                Some(None) => assert!(front_matter(text).is_err()),
+                None => assert_eq!(front_matter(text).unwrap(), None),
+            }
+        }
     }
 
     #[test]
