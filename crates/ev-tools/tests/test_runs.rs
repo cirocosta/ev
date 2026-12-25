@@ -350,6 +350,29 @@ fn jest_failures_keep_their_own_output() {
     assert!(!found[1][3].contains("another file"), "{:?}", found[1]);
 }
 
+#[test]
+fn jest_closes_groups_at_equal_indent() {
+    let facts = parse(
+        "jest --verbose",
+        concat!(
+            "PASS ./a.test.js\n",
+            "  one\n",
+            "    ✓ x (1 ms)\n",
+            "  two\n",
+            "    ✓ y (1 ms)\n",
+            "  ✓ root (1 ms)\n",
+            "\nTests:       3 passed, 3 total\n",
+        ),
+    )
+    .unwrap();
+    let names: Vec<_> = facts.files[0]
+        .cases
+        .iter()
+        .map(|case| case.name.as_str())
+        .collect();
+    assert_eq!(names, ["one › x", "two › y", "root"]);
+}
+
 /// Jest writes "skipped" or "todo" before the name; the name may too.
 #[test]
 fn a_skipped_jest_test_keeps_its_whole_name() {

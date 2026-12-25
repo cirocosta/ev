@@ -699,13 +699,7 @@ impl VitestTree {
         {
             self.group(outer, &group.name);
         }
-        while self
-            .groups
-            .last()
-            .is_some_and(|(outer, _)| *outer >= indent)
-        {
-            self.groups.pop();
-        }
+        close_groups(&mut self.groups, indent);
         let name = match self.groups.last() {
             Some((_, group)) => format!("{group} > {}", &m[3]),
             None => m[3].into(),
@@ -735,6 +729,12 @@ impl VitestTree {
     }
 }
 
+fn close_groups(groups: &mut Vec<(usize, String)>, indent: usize) {
+    while groups.last().is_some_and(|(outer, _)| *outer >= indent) {
+        groups.pop();
+    }
+}
+
 fn jest_line(
     line: &str,
     jest_case: &Regex,
@@ -742,13 +742,7 @@ fn jest_line(
     file: &mut TestFile,
 ) {
     if let Some(m) = jest_case.captures(line) {
-        let indent = m[1].len();
-        while describes
-            .last()
-            .is_some_and(|(previous, _)| *previous >= indent)
-        {
-            describes.pop();
-        }
+        close_groups(describes, m[1].len());
         let mut name = describes
             .iter()
             .map(|(_, s)| s.as_str())
@@ -769,12 +763,7 @@ fn jest_line(
         });
     } else if !line.trim().is_empty() {
         let indent = line.len() - line.trim_start_matches(' ').len();
-        while describes
-            .last()
-            .is_some_and(|(previous, _)| *previous >= indent)
-        {
-            describes.pop();
-        }
+        close_groups(describes, indent);
         describes.push((indent, line.trim().into()));
     }
 }
