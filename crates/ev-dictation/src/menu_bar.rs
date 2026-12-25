@@ -276,7 +276,7 @@ fn item(mtm: MainThreadMarker, title: &str, chosen: Chosen) -> Retained<NSMenuIt
     }
 }
 
-/// Opens the menu under the item. The bar is not borrowed while AppKit
+/// Opens the menu under the item. The bar is not borrowed while `AppKit`
 /// tracks the menu in its own run loop, where voice and dictation go on.
 fn open_menu(mtm: MainThreadMarker) {
     let mut bar = None;
