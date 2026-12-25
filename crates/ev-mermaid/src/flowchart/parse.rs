@@ -218,41 +218,52 @@ fn id_len(s: &str) -> usize {
 
 /// The index of `token` in `s` outside double quotes.
 fn outside(s: &str, token: &str) -> Option<usize> {
+    outside_match(s, |tail| tail.starts_with(token).then_some(())).map(|(i, ())| i)
+}
+
+fn outside_match<T>(s: &str, matches: impl Fn(&str) -> Option<T>) -> Option<(usize, T)> {
     let mut quoted = false;
     for (i, c) in s.char_indices() {
         if c == '"' {
             quoted = !quoted;
         }
-        if !quoted && s[i..].starts_with(token) {
-            return Some(i);
+        if !quoted && let Some(value) = matches(&s[i..]) {
+            return Some((i, value));
         }
     }
     None
 }
 
-const SHAPES: [(&str, &str, Shape); 13] = [
-    ("(((", ")))", Shape::DoubleCircle),
-    ("((", "))", Shape::Circle),
-    ("([", "])", Shape::Stadium),
-    ("[[", "]]", Shape::Subroutine),
-    ("[(", ")]", Shape::Cylinder),
-    ("{{", "}}", Shape::Hexagon),
-    ("[/", "/]", Shape::LeanRight),
-    ("[/", "\\]", Shape::TrapBottom),
-    ("[\\", "\\]", Shape::LeanLeft),
-    ("[\\", "/]", Shape::TrapTop),
-    ("[", "]", Shape::Rect),
-    ("(", ")", Shape::Rounded),
-    ("{", "}", Shape::Diamond),
+const SHAPES: &[(&str, &[(&str, Shape)])] = &[
+    ("(((", &[(")))", Shape::DoubleCircle)]),
+    ("((", &[("))", Shape::Circle)]),
+    ("([", &[("])", Shape::Stadium)]),
+    ("[[", &[("]]", Shape::Subroutine)]),
+    ("[(", &[(")]", Shape::Cylinder)]),
+    ("{{", &[("}}", Shape::Hexagon)]),
+    (
+        "[/",
+        &[("/]", Shape::LeanRight), ("\\]", Shape::TrapBottom)],
+    ),
+    ("[\\", &[("\\]", Shape::LeanLeft), ("/]", Shape::TrapTop)]),
+    ("[", &[("]", Shape::Rect)]),
+    ("(", &[(")", Shape::Rounded)]),
+    ("{", &[("}", Shape::Diamond)]),
 ];
 
-/// A label in a shape: where it ends (the closing delimiter, outside
-/// quotes) and its text.
-fn shape_label<'a>(rest: &'a str, open: &str, close: &str) -> Option<(&'a str, usize)> {
-    let inner = &rest[open.len()..];
-    let end = outside(inner, close)?;
-    // `[/a/]` and `[/a\]` share an opening: the nearest closing decides.
-    Some((&inner[..end], open.len() + end + close.len()))
+/// Try longer openings first. For shapes with the same opening, the
+/// first unquoted closing delimiter decides the shape.
+fn shape_label(rest: &str) -> Option<(&str, usize, Shape)> {
+    SHAPES.iter().find_map(|&(open, closings)| {
+        let inner = rest.strip_prefix(open)?;
+        let (end, (close, shape)) = outside_match(inner, |tail| {
+            closings
+                .iter()
+                .copied()
+                .find(|&(close, _)| tail.starts_with(close))
+        })?;
+        Some((&inner[..end], open.len() + end + close.len(), shape))
+    })
 }
 
 #[derive(Default)]
@@ -414,16 +425,9 @@ impl Parser {
             shaped = Some(shape_meta(&meta[..end], id, num)?);
             rest = meta[end + 1..].trim_start();
         } else {
-            for (open, close, shape) in SHAPES {
-                if !rest.starts_with(open) {
-                    continue;
-                }
-                let Some((label, used)) = shape_label(rest, open, close) else {
-                    continue;
-                };
+            if let Some((label, used, shape)) = shape_label(rest) {
                 shaped = Some((unquote(label).to_string(), shape));
                 rest = rest[used..].trim_start();
-                break;
             }
             if shaped.is_none() && rest.starts_with('>') {
                 let end =
@@ -705,6 +709,28 @@ mod tests {
         );
         let labels: Vec<_> = g.edges.iter().map(|e| e.label.as_str()).collect();
         assert_eq!(labels, ["", "yes", "no", ""]);
+    }
+
+    #[test]
+    fn a_slanted_shape_stops_at_its_first_unquoted_closing() {
+        for (chain, label, first, second) in [
+            (
+                r#"A[/"a/]"\] --> B[/b/]"#,
+                "a/]",
+                Shape::TrapBottom,
+                Shape::LeanRight,
+            ),
+            (r"A[\a/] --> B[\b\]", "a", Shape::TrapTop, Shape::LeanLeft),
+        ] {
+            let g = graph(&format!("flowchart TD\n{chain}"));
+            let nodes: Vec<_> = g
+                .nodes
+                .iter()
+                .map(|n| (n.id.as_str(), n.label.as_str(), n.shape))
+                .collect();
+            assert_eq!(nodes, [("A", label, first), ("B", "b", second)], "{chain}");
+            assert_eq!(g.edges.len(), 1, "{chain}");
+        }
     }
 
     #[test]
