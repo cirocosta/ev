@@ -15,6 +15,8 @@ use super::Rig;
 pub struct Placed {
     pub x: f32,
     pub y: f32,
+    pub width: f32,
+    pub height: f32,
     pub lines: usize,
     pub text: String,
     /// The palette slot of its first glyph's ink, when it is indexed.
@@ -74,6 +76,8 @@ pub fn shown(rig: &mut Rig) -> Vec<Shown> {
                         .map(|t| Placed {
                             x: row.rect.x + t.origin.x,
                             y: row.rect.y + t.origin.y,
+                            width: t.lines.size.w,
+                            height: t.lines.size.h,
                             lines: t.lines.lines.len(),
                             rows: t
                                 .lines

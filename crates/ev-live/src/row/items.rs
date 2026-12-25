@@ -817,6 +817,7 @@ fn build_tool(
             }
         },
         hint: Arc::clone(&hint),
+        path_hint_line: hints::path_hint_line(tool),
         state,
         reason: reason.as_deref().map(Into::into),
         duration_ms,

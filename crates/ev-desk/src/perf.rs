@@ -1107,6 +1107,7 @@ fn fetch_after_fold(run: &mut Run) {
             name: "shell".into(),
             verb: "Ran".into(),
             hint: "ls".into(),
+            path_hint_line: None,
             state: ToolState::Done,
             reason: None,
             duration_ms: None,

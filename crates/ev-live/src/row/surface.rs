@@ -134,6 +134,8 @@ fn call_line(tool: &ToolCallItem, hint: Arc<str>, lines: u64, output_warning: bo
         name: tool_name(&tool.call.name),
         verb: tools::verb(&tool.call, tool.result.as_ref()),
         hint,
+        // Original process observations are shell or experiment calls.
+        path_hint_line: None,
         state,
         reason: reason.map(|r| Arc::from(r.as_str())),
         duration_ms: tools::duration_ms(tool),

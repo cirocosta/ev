@@ -142,11 +142,12 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
         super::activity_text(&st, slot::TEXT_DIM)
     };
     // a finished file change names where it starts, as `path:line`
-    let named = match c.row.edit_line() {
+    let edit_line = c.row.edit_line();
+    let named = match edit_line {
         Some(at) => Cow::Owned(format!("{}:{at}", line.hint)),
         None => Cow::Borrowed(&*line.hint),
     };
-    let suffix = count_suffix(&named);
+    let suffix = if file { None } else { count_suffix(&named) };
     let mut edge = right;
     let verb = if shell {
         let verb_w = c.width(&line.verb, verb_style);
@@ -209,6 +210,10 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
     // keep the count whole, shortening the body first; if the count
     // cannot fit at all, show only the body
     let hint = match suffix {
+        _ if file => {
+            let line = line.path_hint_line.or(edit_line.map(u64::from));
+            fit_path(c, &named, line, hint_style, room)
+        }
         Some(at) if c.width(&named, hint_style) > room => {
             let (body, count) = named.split_at(at);
             let count_w = c.width(count, hint_style);
@@ -225,7 +230,6 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
             }
         }
         _ if shell => bounded_fit(c, &named, hint_style, room),
-        _ if file => path_fit(c, &named, hint_style, room),
         _ => c.fit(&named, hint_style, room),
     };
     c.label(&hint, hint_style, hint_at, text);
@@ -234,6 +238,55 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
         c.hit(rect, Hit::Fold);
     }
     top + LINE + bottom
+}
+
+/// Keep the whole label if possible. Otherwise grow the suffix from the
+/// filename toward the root, one whole parent at a time.
+fn fit_path<'a>(
+    c: &Canvas,
+    label: &'a str,
+    line: Option<u64>,
+    style: ev_draw::text::TextStyle,
+    room: f32,
+) -> Cow<'a, str> {
+    if c.width(label, style) <= room {
+        return Cow::Borrowed(label);
+    }
+    // Only a recorded line can separate the suffix from the filename.
+    let suffix = line.map(|line| format!(":{line}"));
+    let path = suffix
+        .as_deref()
+        .and_then(|suffix| label.strip_suffix(suffix))
+        .unwrap_or(label);
+    let line_suffix = &label[path.len()..];
+    let cuts = path.rmatch_indices('/').map(|(at, _)| at);
+    let name_at = cuts.clone().next().map_or(0, |at| at + 1);
+    let name = &label[name_at..];
+    if c.width(name, style) <= room {
+        let mut best = Cow::Borrowed(name);
+        for at in cuts {
+            let candidate = format!("{}{}", crate::text::ELLIPSIS, &label[at..]);
+            if c.width(&candidate, style) > room {
+                break;
+            }
+            best = Cow::Owned(candidate);
+        }
+        return best;
+    }
+    let filename = &path[name_at..];
+    let line_width = c.width(line_suffix, style);
+    // Keep the recorded line until it cannot fit, even if the bare
+    // filename would fit. Otherwise it can reappear as the pane narrows.
+    if line_suffix.is_empty() || line_width > room {
+        return bounded_fit(c, filename, style, room);
+    }
+    let fitted = bounded_fit(c, filename, style, room - line_width);
+    let candidate = format!("{fitted}{line_suffix}");
+    if c.width(&candidate, style) <= room {
+        Cow::Owned(candidate)
+    } else {
+        Cow::Borrowed(line_suffix)
+    }
 }
 
 /// Reserve critical status first. Otherwise give a whole preview count
@@ -316,28 +369,6 @@ pub(super) fn bounded_fit<'a>(
     } else {
         Cow::Borrowed("")
     }
-}
-
-/// `path` as it fits in `room`. The first directories give way, because the
-/// name and the line at its end are what tell one row from the next.
-fn path_fit<'a>(
-    c: &Canvas,
-    path: &'a str,
-    style: ev_draw::text::TextStyle,
-    room: f32,
-) -> Cow<'a, str> {
-    if c.width(path, style) <= room {
-        return Cow::Borrowed(path);
-    }
-    let mut name = path;
-    while let Some((_, rest)) = name.split_once('/').filter(|(_, rest)| !rest.is_empty()) {
-        name = rest;
-        let short = format!("{}/{name}", crate::text::ELLIPSIS);
-        if c.width(&short, style) <= room {
-            return Cow::Owned(short);
-        }
-    }
-    c.fit(name, style, room)
 }
 
 /// Where a hint's count of what it leaves out starts: the ` · +N more`
