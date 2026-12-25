@@ -691,13 +691,17 @@ pub(super) fn open_bounded(path: &Path) -> Result<File> {
 }
 
 fn open_bounded_with_metadata(path: &Path) -> Result<(File, std::fs::Metadata)> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    private_options(&mut options);
-    let file = options.open(path)?;
+    let file = open_passive(path)?;
     let metadata = file.metadata()?;
     check_bounded(&metadata)?;
     Ok((file, metadata))
+}
+
+pub(super) fn open_passive(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    private_options(&mut options);
+    options.open(path)
 }
 
 /// Refuse a journal that is not a regular file within the size bound.
@@ -745,10 +749,10 @@ fn scan_text(
 }
 
 pub(super) fn scan_captured(
-    bytes: Vec<u8>,
+    bytes: impl Into<Bytes>,
     mut each: impl FnMut(&str, Bytes) -> Result<()>,
 ) -> Result<(Vec<u64>, u64)> {
-    let bytes = Bytes::from(bytes);
+    let bytes = bytes.into();
     let complete = memchr::memrchr(b'\n', &bytes).map_or(0, |last| last + 1);
     let mut ends = Vec::new();
     let mut start = 0;

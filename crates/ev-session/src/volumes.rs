@@ -21,7 +21,7 @@ use ev_store::project::{Definition, cached_version, normalize_repository, switch
 use ev_store::volume::{Retired, Spec, Stage, Volume, Volumes};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io::{BufRead as _, BufReader, Read as _};
+use std::io::{BufRead as _, BufReader, Read};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio_util::sync::CancellationToken;
@@ -1467,7 +1467,6 @@ fn later_sources(path: &Path) -> Result<LaterSources> {
 }
 
 pub(super) fn passive_volume_header(path: &Path) -> Option<(Value, fs::Metadata)> {
-    const LIMIT: u64 = 1 << 20;
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(
@@ -1481,13 +1480,18 @@ pub(super) fn passive_volume_header(path: &Path) -> Option<(Value, fs::Metadata)
     if !metadata.is_file() {
         return None;
     }
+    Some((read_passive_header(file)?, metadata))
+}
+
+pub(super) fn read_passive_header(input: impl Read) -> Option<Value> {
+    const LIMIT: u64 = 1 << 20;
     let mut line = Vec::new();
-    BufReader::new(file.take(LIMIT + 1))
+    BufReader::new(input.take(LIMIT + 1))
         .read_until(b'\n', &mut line)
         .ok()?;
     if line.len() as u64 > LIMIT || line.last() != Some(&b'\n') {
         return None;
     }
     let event: Value = serde_json::from_slice(&line).ok()?;
-    (event["seq"] == 1 && event["type"] == "session").then_some((event, metadata))
+    (event["seq"] == 1 && event["type"] == "session").then_some(event)
 }

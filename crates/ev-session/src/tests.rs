@@ -1696,7 +1696,10 @@ fn shutdown_caches_loaded_summaries_for_the_next_start() {
     // listed from the cache, without folding the journal, as a fold would.
     let cached = restarted.describe(&id).unwrap();
     assert_eq!(restarted.catalog.stats().folds, 0);
-    assert_eq!(restarted.list_fresh().unwrap(), [cached.clone()]);
+    assert_eq!(
+        restarted.list_fresh().unwrap(),
+        std::slice::from_ref(&cached)
+    );
     assert_eq!(text(&cached, "status"), "idle");
     restarted.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();

@@ -4,7 +4,7 @@
 use super::*;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -139,12 +139,20 @@ fn parse_journal(id: SessionId, text: &str) -> Fold<Entry, Option<String>> {
 impl Sessions for Fake {
     type Entry = Entry;
     type Header = Option<String>;
+    const MAX_JOURNAL_BYTES: u64 = u64::MAX;
 
-    fn fold(&self, id: SessionId) -> Fold<Entry, Option<String>> {
+    fn fold(&self, id: SessionId) -> FoldRead<Entry, Option<String>> {
         let running = self.0.folding.fetch_add(1, Ordering::SeqCst) + 1;
         self.0.most_folding.fetch_max(running, Ordering::SeqCst);
         self.0.folds.lock().unwrap().push(id);
-        let text = fs::read_to_string(self.0.dir.join(format!("{id}.jsonl")));
+        let capture = || -> io::Result<_> {
+            let file = fs::File::open(self.0.dir.join(format!("{id}.jsonl")))?;
+            let before = FileKey::of(&file.metadata()?);
+            let mut text = String::new();
+            (&file).take(before.size).read_to_string(&mut text)?;
+            Ok((file, before, text))
+        };
+        let captured = capture();
         let barrier = self.0.rendezvous.lock().unwrap().clone();
         if let Some(barrier) = barrier {
             barrier.wait();
@@ -153,13 +161,15 @@ impl Sessions for Fake {
         pass(gate);
         self.0.folding.fetch_sub(1, Ordering::SeqCst);
         if self.0.unreadable.lock().unwrap().contains(&id) {
-            return Fold::Unavailable(format!("cannot read {id}"));
+            return Err(io::Error::other(format!("cannot read {id}")));
         }
-        match text {
-            Ok(text) => parse_journal(id, &text),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Fold::Missing,
-            Err(error) => Fold::Unavailable(error.to_string()),
-        }
+        let (file, before, text) = captured?;
+        let after = FileKey::of(&file.metadata()?);
+        Ok((text.len() as u64 == before.size).then(|| CapturedFold {
+            before,
+            after,
+            fold: parse_journal(id, &text),
+        }))
     }
 
     fn loaded(&self, id: SessionId, known: Option<LoadedKey>) -> Loaded<Entry> {
@@ -382,7 +392,7 @@ impl World {
     }
 
     fn advance(&self, time: Duration) {
-        let millis = time.as_millis() as u64;
+        let millis = u64::try_from(time.as_millis()).unwrap();
         self.shared.millis.fetch_add(millis, Ordering::SeqCst);
     }
 
@@ -411,7 +421,7 @@ fn titles(catalog: &Catalog<Fake>) -> Vec<String> {
     listing.iter().map(|row| row.title.clone()).collect()
 }
 
-fn invalid<T>(result: Result<T, CatalogError>) -> bool {
+fn invalid<T>(result: &Result<T, CatalogError>) -> bool {
     matches!(result, Err(CatalogError::Invalid(_)))
 }
 
@@ -442,13 +452,13 @@ fn rows_and_errors_follow_the_condition_table() {
     w.watch(damaged, 2);
 
     let listing = w.listing();
-    let order: Vec<_> = listing.iter().map(|row| row.id.as_str()).collect();
+    let actual: Vec<_> = listing.iter().map(|row| row.id.as_str()).collect();
     // placeholders are dated by nanoseconds with leading zeros, so they are last.
     let mut placeholders = [damaged, headerless].map(|id| (w.key(id).modified(), id));
     placeholders.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     let [(_, newer), (_, older)] = placeholders;
     let expected = [tied_low, tied_high, old, newer, older].map(|id| id.to_string());
-    assert_eq!(order, expected);
+    assert_eq!(actual, expected);
 
     let row = w.catalog.listed(&damaged.to_string()).unwrap();
     assert_eq!((row.status.as_str(), row.watchers), ("closed", 2));
@@ -468,8 +478,8 @@ fn rows_and_errors_follow_the_condition_table() {
         assert_eq!(w.catalog.describe(&hidden), Err(CatalogError::NotFound));
     }
     for bad in [link.to_string(), "../x".into(), "A".repeat(32)] {
-        assert!(invalid(w.catalog.listed(&bad)));
-        assert!(invalid(w.catalog.describe(&bad)));
+        assert!(invalid(&w.catalog.listed(&bad)));
+        assert!(invalid(&w.catalog.describe(&bad)));
     }
 
     // a named assistant's readable header hides its row; an unreadable one shows.
@@ -532,7 +542,7 @@ fn reads_are_passive_while_a_writer_holds_the_lock() {
     w.listing();
     w.catalog.list_fresh().unwrap();
     w.catalog.ids().unwrap();
-    assert!(invalid(w.catalog.describe(&damaged.to_string())));
+    assert!(invalid(&w.catalog.describe(&damaged.to_string())));
     w.catalog.flush().unwrap();
 
     assert_eq!(paths.each_ref().map(|path| state(path)), before);
@@ -710,7 +720,7 @@ fn frozen(w: &World) -> (Catalog<Fake>, Arc<Gates>) {
 fn a_directory_timestamp_is_trusted_only_once_it_has_settled() {
     let w = world();
     let (catalog, _) = frozen(&w);
-    assert!(titles(&catalog).is_empty());
+    assert_eq!(titles(&catalog), [] as [String; 0]);
     // another process adds a file within the timestamp's resolution.
     w.session(1, "1");
     assert_eq!(titles(&catalog), ["t1"]);
@@ -750,9 +760,9 @@ fn a_loaded_point_read_cannot_restore_a_missing_filename() {
 
     fs::remove_file(w.path(id)).unwrap();
     w.advance(RECHECK);
-    assert!(catalog.ids().unwrap().is_empty());
+    assert_eq!(catalog.ids().unwrap(), []);
     assert_eq!(catalog.describe(&id.to_string()).unwrap().title, "loaded");
-    assert!(catalog.ids().unwrap().is_empty());
+    assert_eq!(catalog.ids().unwrap(), []);
     assert!(catalog.list_shared().unwrap().is_empty());
     assert!(catalog.list_fresh().unwrap().is_empty());
 }
@@ -1152,6 +1162,88 @@ fn an_unhooked_append_during_a_fold_is_not_hidden_by_newer_metadata() {
 }
 
 #[test]
+fn a_replaced_file_is_not_cached_under_the_restored_path_key() {
+    let w = world();
+    let id = w.session(1, "1");
+    let (catalog, gates) = frozen(&w);
+    let path = w.path(id);
+    let original = w.dir().join("original");
+    let replacement = w.dir().join("replacement");
+    fs::write(&replacement, format!("header {id}\ntitle 2 replacement\n")).unwrap();
+    let (stop, selected) = gate();
+    *gates.stat.lock().unwrap() = Some(stop);
+    let captured = w.pause_fold(id);
+    thread::scope(|scope| {
+        let reader = scope.spawn(|| catalog.listed(&id.to_string()).unwrap());
+        selected
+            .entered
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        fs::rename(&path, &original).unwrap();
+        fs::rename(&replacement, &path).unwrap();
+        selected.release.send(()).unwrap();
+        captured
+            .entered
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        fs::rename(&original, &path).unwrap();
+        captured.release.send(()).unwrap();
+        assert_eq!(reader.join().unwrap().title, "t1");
+    });
+    assert_eq!(catalog.kept(id, w.key(id)).unwrap().title, "t1");
+}
+
+#[test]
+fn a_continuously_growing_journal_does_not_fail_the_listing() {
+    let w = world();
+    let id = w.session(1, "1");
+    w.session(2, "0");
+    let initial_key = w.key(id);
+    let now = w.catalog.clock.monotonic();
+    let mut captured = w.pause_fold(id);
+    thread::scope(|scope| {
+        let reader = scope.spawn(|| w.catalog.list_at(now));
+        for n in 2..=4 {
+            captured
+                .entered
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+            w.append(id, &format!("title {n} appended-{n}\n"));
+            let next = (n < 4).then(|| w.pause_fold(id));
+            captured.release.send(()).unwrap();
+            if let Some(next) = next {
+                captured = next;
+            }
+        }
+        let (rows, deadline) = reader.join().unwrap().unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.title.as_str())
+                .collect::<Vec<_>>(),
+            ["appended-3", "t2"]
+        );
+        assert_eq!(deadline, now);
+    });
+    assert!(w.catalog.kept(id, initial_key).is_none());
+    assert!(w.catalog.kept(id, w.key(id)).is_none());
+    w.catalog.flush().unwrap();
+    let restarted = open(&w.shared, 10);
+    assert_eq!(
+        w.folds_in(|| titles(&restarted)),
+        (1, vec!["appended-4".into(), "t2".into()])
+    );
+
+    assert_eq!(w.titles(), ["appended-4", "t2"]);
+    assert_eq!(w.catalog.kept(id, w.key(id)).unwrap().title, "appended-4");
+    w.catalog.flush().unwrap();
+    let restarted = open(&w.shared, 10);
+    assert_eq!(
+        w.folds_in(|| titles(&restarted)),
+        (0, vec!["appended-4".into(), "t2".into()])
+    );
+}
+
+#[test]
 fn a_fold_after_an_append_is_not_kept_under_the_earlier_key() {
     let w = world();
     let id = w.session(1, "1");
@@ -1195,7 +1287,7 @@ fn concurrent_cold_readers_share_bounded_folds() {
     // every fold waits for a full set of workers, so eight must run at once.
     let count = FOLD_WORKERS * 4;
     for n in 0..count {
-        w.session(n as u8 + 1, "1");
+        w.session(u8::try_from(n).unwrap() + 1, "1");
     }
     let barrier = Arc::new(std::sync::Barrier::new(FOLD_WORKERS));
     *w.shared.rendezvous.lock().unwrap() = Some(barrier);
@@ -1205,7 +1297,7 @@ fn concurrent_cold_readers_share_bounded_folds() {
         }
         // single readers share the same limit from the other end.
         for n in FOLD_WORKERS..count {
-            let (w, id) = (&w, id(n as u8 + 1).to_string());
+            let (w, id) = (&w, id(u8::try_from(n).unwrap() + 1).to_string());
             scope.spawn(move || w.catalog.listed(&id).unwrap());
         }
     });
@@ -1245,7 +1337,7 @@ fn shared_listing_equals_fresh_after_random_changes() {
         };
         let mut previous = w.listing();
         for step in 0..120 {
-            let n = next(8) as u8 + 1;
+            let n = u8::try_from(next(8)).unwrap() + 1;
             let a = id(n);
             let exists = w.path(a).exists();
             // a damaged journal cannot be loaded, so it has no final row either.
@@ -1271,7 +1363,7 @@ fn shared_listing_equals_fresh_after_random_changes() {
                         w.catalog.changed(a);
                     }
                 }
-                6 => w.watch(a, next(3) as usize),
+                6 => w.watch(a, usize::try_from(next(3)).unwrap()),
                 7 if exists && !is_loaded && next(3) == 0 => {
                     fs::remove_file(w.path(a)).unwrap();
                     w.catalog.changed(a);
