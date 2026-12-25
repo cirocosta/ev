@@ -112,6 +112,7 @@ pub(super) struct Caught {
     generation: u64,
     list: FeedList,
     groups: FxHashSet<u64>,
+    agents: super::agents::AgentRows,
     surface: Surface<FeedList, FeedPrepare>,
     stale: FxHashSet<u64>,
     changes: Vec<Change>,
@@ -225,6 +226,7 @@ impl Job {
             next,
             generation,
             groups: group_ids(list.rows().iter()).collect(),
+            agents: super::agents::AgentRows::from_rows(list.rows().iter()),
             list,
             surface,
             stale,
@@ -348,6 +350,8 @@ impl FeedTab {
             .adopt(&mut caught.surface, &caught.changes);
         let old = std::mem::replace(&mut self.list, caught.list);
         let old_groups = std::mem::replace(&mut self.groups, caught.groups);
+        let old_agents = std::mem::replace(&mut self.agents, caught.agents);
+        self.agents_dirty = true;
         self.stale = caught.stale;
         self.changes = caught.changes;
         self.live_seen |= super::opened_live(&caught.next);
@@ -364,9 +368,13 @@ impl FeedTab {
         let shown = std::mem::replace(&mut self.snap, next);
         // the old rows and list are dropped on the worker; the snapshot
         // they were of goes back to the hub as every replaced one does
-        let _ = catch
-            .garbage
-            .send(Box::new((caught.surface, old, old_groups, catch.base)));
+        let _ = catch.garbage.send(Box::new((
+            caught.surface,
+            old,
+            old_groups,
+            old_agents,
+            catch.base,
+        )));
         hub.retire(shown);
         // another view may have taken facts ahead of these rows
         if self

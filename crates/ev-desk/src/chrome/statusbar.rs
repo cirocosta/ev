@@ -203,7 +203,10 @@ pub(crate) fn paint_work_pulses(cx: &mut PaintCx, pulses: &[Id]) {
         frame.mid(Instance::quad(bounds, ink).radius(DOT / 2.0), slot);
     }
     if ink.is_some() {
-        cx.request_frame();
+        // A 2.8-second opacity pulse needs no continuous full-rate frames.
+        // Other draws still sample the current clock; on their own, the
+        // dots share one future deadline through the driver.
+        cx.request_frame_at(cx.now() + Duration::from_millis(33));
     }
 }
 

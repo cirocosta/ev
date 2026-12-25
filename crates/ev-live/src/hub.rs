@@ -970,13 +970,17 @@ impl Hub {
         parent: &SessionKey,
         child: &SessionKey,
     ) -> Option<Arc<SessionSnap>> {
-        let slot = self.inner.follows.lock().by_key.get(child)?.slot.clone();
+        let snap = self.observed_session(child)?;
+        (snap.parent.as_deref() == Some(parent) && snap.transcript_owner().is_some())
+            .then_some(snap)
+    }
+
+    /// Observe a followed session's current rows without starting or
+    /// retaining its follow. A caller must check its source authority.
+    pub fn observed_session(&self, session: &SessionKey) -> Option<Arc<SessionSnap>> {
+        let slot = self.inner.follows.lock().by_key.get(session)?.slot.clone();
         let snap = slot.load();
-        (snap.id == child.id
-            && snap.parent.as_deref() == Some(parent)
-            && snap.rows_epoch == snap.reset_epoch
-            && snap.transcript_owner().is_some())
-        .then_some(snap)
+        (snap.id == session.id && snap.rows_epoch == snap.reset_epoch).then_some(snap)
     }
 
     /// Pins writes on this open follow to the registration that started it.

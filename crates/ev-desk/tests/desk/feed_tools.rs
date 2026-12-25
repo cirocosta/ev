@@ -30,7 +30,8 @@ fn calls(calls: &[(&str, &str, Value, Value)], end: bool) -> String {
 }
 
 fn calls_in(cwd: &str, calls: &[(&str, &str, Value, Value)], end: bool) -> String {
-    let mut j = Journal::new(json!({"cwd": cwd}));
+    // Rig::with_bus follows alpha/fixture; its journal must identify that owner.
+    let mut j = Journal::new(json!({"id": "fixture", "cwd": cwd}));
     j.push(
         0,
         "input",
@@ -378,6 +379,36 @@ fn an_inline_file_action_uses_the_child_machine_and_workspace() {
     let (index, id) = rows_where(&mut rig, |body| matches!(body, RowBody::Child(_)))[0];
     rig.desk().toggle_inline_child(index, id);
     rig.settle("the child file row arrived", |d| {
+        d.feed().is_some_and(|f| {
+            f.snapshot().rows.iter().any(
+                |r| matches!(&*r.body, RowBody::Tool(line) if line.name.as_ref() == "write_file"),
+            )
+        })
+    });
+    let file = rows_where(
+        &mut rig,
+        |body| matches!(body, RowBody::Tool(line) if line.name.as_ref() == "write_file"),
+    )[0]
+    .1;
+    let point = label_point(&mut rig, file, "./report:123");
+    right_click(&mut rig, point);
+    assert!(rig.center_of("Open in Editor").is_some());
+    rig.desk().toggle_inline_child(index, id);
+    rig.settle("the child file row disappeared", |d| {
+        d.feed().is_some_and(|f| {
+            !f.snapshot().rows.iter().any(
+                |r| matches!(&*r.body, RowBody::Tool(line) if line.name.as_ref() == "write_file"),
+            )
+        })
+    });
+    rig.nudge();
+    assert!(
+        rig.center_of("Open in Editor").is_none(),
+        "collapsed child's menu"
+    );
+    assert!(bus.file_calls().is_empty());
+    rig.desk().toggle_inline_child(index, id);
+    rig.settle("the child file row returned", |d| {
         d.feed().is_some_and(|f| {
             f.snapshot().rows.iter().any(
                 |r| matches!(&*r.body, RowBody::Tool(line) if line.name.as_ref() == "write_file"),
@@ -1253,4 +1284,77 @@ fn a_remote_tool_reads_tool_on_server_and_the_mcp_tools_have_their_labels() {
         lines[2].contains("Selected | create_issue on github"),
         "{lines:#?}"
     );
+}
+
+#[test]
+fn a_file_menu_cannot_follow_a_replaced_session() {
+    let journal = |cwd: &str, incarnation: &str, file: &str| {
+        let text = calls_in(
+            cwd,
+            &[(
+                "read",
+                "read_file",
+                json!({"path": file}),
+                json!({"text":"old"}),
+            )],
+            true,
+        );
+        let mut lines = text.lines();
+        let mut header: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        header["session"]["incarnation"] = json!(incarnation);
+        std::iter::once(header.to_string())
+            .chain(lines.map(str::to_owned))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let (mut rig, bus) = Rig::with_bus(&journal("/old", "old-life", "/old/report.rs"));
+    let id = tools(&mut rig)[0].1;
+    let point = label_point(&mut rig, id, "report.rs");
+    right_click(&mut rig, point);
+    assert!(rig.center_of("Open in Editor").is_some(), "old file menu");
+    let replacement = journal("/new", "new-life", "/new/different.rs");
+    bus.later.lock().unwrap().push(ev_live::Signal::Reset);
+    bus.append(&replacement);
+    rig.settle("replacement owner and rows adopted", |d| d.feed().is_some_and(|f| {
+        f.facts().facts.cwd.as_ref() == "/new" && f.snapshot().reset_epoch > 0 &&
+        f.snapshot().rows.iter().any(|r| matches!(&*r.body, RowBody::Tool(t) if t.file_target.as_ref().is_some_and(|file| file.path.as_ref() == "/new/different.rs")))
+    }));
+    rig.nudge();
+    if rig.center_of("Open in Editor").is_some() {
+        rig.click_label("Open in Editor");
+        rig.settle("stale file request escaped", |_| {
+            !bus.file_calls().is_empty()
+        });
+        eprintln!("DOT_STALE_FILE_CALL {:?}", bus.file_calls());
+        panic!("menu from replaced /old journal opened a relative path in /new");
+    }
+    assert!(bus.file_calls().is_empty());
+    let id = tools(&mut rig)[0].1;
+    let point = label_point(&mut rig, id, "different.rs");
+    right_click(&mut rig, point);
+    rig.click_label("Open in Editor");
+    rig.settle("the new file request", |_| bus.file_calls().len() == 1);
+    assert_eq!(bus.file_calls()[0].0, "different.rs");
+}
+
+#[test]
+fn a_file_menu_is_revoked_when_its_route_retires() {
+    let (mut rig, bus) = Rig::with_bus(&calls_in(
+        "/work",
+        &[(
+            "read",
+            "read_file",
+            json!({"path": "/work/report.rs"}),
+            json!({"text":"ok"}),
+        )],
+        true,
+    ));
+    let id = tools(&mut rig)[0].1;
+    let point = label_point(&mut rig, id, "report.rs");
+    right_click(&mut rig, point);
+    assert!(rig.center_of("Open in Editor").is_some());
+    bus.retire_follow();
+    rig.nudge();
+    assert!(rig.center_of("Open in Editor").is_none());
+    assert!(bus.file_calls().is_empty());
 }
