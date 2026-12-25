@@ -245,20 +245,25 @@ if scenario == "replay":
     session["status"] = "idle"
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 36, 0, 0))
 raw = bytearray()
+def pump(timeout):
+    if select.select([master], [], [], timeout)[0]:
+        raw.extend(os.read(master, 65536))
+
+
+def press(keys):
+    await_prompt(proc.pid, raw, pump)
+    os.write(master, keys)
+
+
 def wait(text):
     marker = text.encode()
     end = time.monotonic() + 10
     while marker not in raw:
         assert time.monotonic() < end, (text, bytes(raw[-1200:]), decisions, goal_writes)
-        if select.select([master], [], [], .05)[0]:
-            raw.extend(os.read(master, 65536))
+        pump(.05)
     end = raw.index(marker) + len(marker)
     seen = bytes(raw[:end])
     del raw[:end]
-    # the client records a prompt just after it flushes it, and drops an
-    # Enter it read before that. nothing on the screen says when it has.
-    if scenario != "replay":
-        time.sleep(.02)
     return seen
 
 
@@ -305,7 +310,7 @@ def exercise(proc):
     if scenario == "navigation":
         wait("\r\n> ")
         advance.set()
-        os.write(master, ("/resume " + other + "\r").encode())
+        press(("/resume " + other + "\r").encode())
         wait("session: " + other)
         wait("\r\n> ")
         # the session left is given back on its own time.
@@ -313,47 +318,46 @@ def exercise(proc):
         while len(commands) < 3 and time.monotonic() < deadline:
             time.sleep(0.01)
         assert sorted(commands) == ["control.claim", "control.claim", "control.release"], commands
-        os.write(master, b"/quit\r")
+        press(b"/quit\r")
         assert proc.wait(timeout=5) == 0
         return
     if scenario == "preview":
         wait("\r\n> ")
-        os.write(master, b"/plan show\r")
+        press(b"/plan show\r")
         assert history.wait(5), previews
-        os.write(master, b"/goal pause\r")
+        press(b"/goal pause\r")
         assert received.wait(3), ("goal.pause waited behind the plan preview", commands)
-        os.write(master, b"/plan show\r")
+        press(b"/plan show\r")
         wait("plan preview is already loading")
         assert len(previews) == 1, previews
         receipt.set()
         wait("First preview")
         wait("\r\n> ")
-        os.write(master, b"/plan show\r")
+        press(b"/plan show\r")
         assert replay.wait(5), previews
-        os.write(master, ("/resume " + other + "\r").encode())
+        press(("/resume " + other + "\r").encode())
         seen = wait("session: " + other) + wait("\r\n> ")
         advance.set()
         for _ in range(5):
-            os.write(master, b"/plan show\r")
+            press(b"/plan show\r")
             end = time.monotonic() + .3
             while time.monotonic() < end and b"Current session preview" not in raw:
-                if select.select([master], [], [], .05)[0]:
-                    raw.extend(os.read(master, 65536))
+                pump(.05)
             if b"Current session preview" in raw:
                 break
         assert b"Stale session preview" not in seen + wait("Current session preview")
         assert len(previews) == 3, previews
-        os.write(master, b"/quit\r")
+        press(b"/quit\r")
         assert proc.wait(timeout=5) == 0
         return
     if scenario == "goal-observer":
         wait("[observing")
         assert commands == ["control.claim"], commands  # attachment before the other client took control
-        os.write(master, b"/goal clear\r")
+        press(b"/goal clear\r")
         wait("press Enter again to take control and change the goal")
         wait("> /goal clear")
         assert commands == ["control.claim"] and not goal_writes, (commands, goal_writes)
-        os.write(master, b"\r")
+        press(b"\r")
         wait("the goal changed")
         wait("> /goal clear")
         assert commands == ["control.claim", "goal.clear"], commands
@@ -364,11 +368,11 @@ def exercise(proc):
         wait("goal started")
         # an Enter read before the prompt shows the new goal is dropped.
         wait("> /goal clear")
-        os.write(master, b"\x03/goal clear\r")
+        press(b"\x03/goal clear\r")
         wait("press Enter again to take control and change the goal")
         wait("> /goal clear")
         assert len(goal_writes) == 1, goal_writes
-        os.write(master, b"\r")
+        press(b"\r")
         end = time.monotonic() + 5
         while len(goal_writes) < 2 and time.monotonic() < end:
             time.sleep(.01)
@@ -378,36 +382,36 @@ def exercise(proc):
         assert commands == ["control.claim", "goal.clear", "goal.clear"], commands
         assert receipt.wait(5) and goal_owner["goal"] is None, goal_owner
         assert goal_owner["controller"] != "other-client", goal_owner
-        os.write(master, b"/quit\r")
+        press(b"/quit\r")
         assert proc.wait(timeout=5) == 0
         return
     if scenario == "goal-start":
         wait("\r\n> ")
         replay.set()  # B exists on the server but its event is still held.
-        os.write(master, b"/goal First objective\r")
+        press(b"/goal First objective\r")
         wait("the goal changed")
         wait("> /goal First objective")
         assert len(goal_writes) == 1 and goal_writes[0]["expect"] == {"kind": "absent"}, goal_writes
         advance.set()
         wait("goal started")
         wait("1 queued")
-        os.write(master, b"\r")
+        press(b"\r")
         wait("the goal changed while you were editing")
         assert len(goal_writes) == 1, goal_writes
-        os.write(master, b"\x03/quit\r")
+        press(b"\x03/quit\r")
         assert proc.wait(timeout=5) == 0
         return
     if scenario == "goal-draft":
         wait("\r\n> ")
-        os.write(master, b"/goal Ship something else\r")
+        press(b"/goal Ship something else\r")
         wait("> /goal replace Ship something else")
         replay.set()  # The server knows about B. Its journal event is still held.
-        os.write(master, b"\r")
+        press(b"\r")
         wait("the goal changed")
         wait("> /goal replace Ship something else")
-        os.write(master, b"\x03/goal edit\r")
+        press(b"\x03/goal edit\r")
         wait("> /goal edit Check the build")
-        os.write(master, b" quickly\r")
+        press(b" quickly\r")
         assert received.wait(5), goal_writes
         os.write(master, b"newer draft")
         wait("> newer draft")
@@ -415,7 +419,7 @@ def exercise(proc):
         wait("the goal changed")
         wait("> newer draft")
         # B is still hidden from the stream. A budget edit must target A.
-        os.write(master, b"\x03/goal budget off\r")
+        press(b"\x03/goal budget off\r")
         wait("the goal changed")
         wait("> /goal budget off")
         os.write(master, b"\x03newer draft")
@@ -426,30 +430,30 @@ def exercise(proc):
         wait("1 queued")
         os.write(master, b"\x1b[A")
         wait("> /goal budget off")
-        os.write(master, b"\r")
+        press(b"\r")
         wait("the goal changed while you were editing")
         wait("> /goal budget off")
         os.write(master, b"\x1b[A")
         wait("> /goal edit Check the build quickly")
-        os.write(master, b"\r")
+        press(b"\r")
         wait("the goal changed while you were editing")
         wait("> /goal edit Check the build quickly")
         os.write(master, b"\x1b[B")
         wait("> /goal budget off")
         os.write(master, b"\x1b[B")
         wait("> newer draft")
-        os.write(master, b"\x12replace\r")
+        press(b"\x12replace\r")
         wait("> /goal replace Ship something else")
-        os.write(master, b"\r")
+        press(b"\r")
         wait("the goal changed while you were editing")
         wait("> /goal replace Ship something else")
-        os.write(master, b"\x03/goal\r")
+        press(b"\x03/goal\r")
         wait("Deliver the release")
-        os.write(master, b"/queue\r")
+        press(b"/queue\r")
         wait("Goal continuation")
         # A newly typed edit can still target B. Its arrival drains the write lane.
         received.clear()
-        os.write(master, b"/goal edit Deliver the next release\r")
+        press(b"/goal edit Deliver the next release\r")
         assert received.wait(5), goal_writes
         assert [(cmd["type"], cmd["expect"], cmd.get("objective", "")) for cmd in goal_writes] == [
             ("goal.set", {"kind": "matching", **shown_goal}, "Ship something else"),
@@ -457,44 +461,44 @@ def exercise(proc):
             ("goal.edit", {"kind": "matching", **shown_goal}, ""),
             ("goal.edit", {"kind": "matching", **replacement_goal}, "Deliver the next release"),
         ], goal_writes
-        os.write(master, b"/quit\r")
+        press(b"/quit\r")
         assert proc.wait(timeout=5) == 0
         return
     if scenario == "observe":
         assert b"recorded-only" not in wait("[observing")
-        os.write(master, b"/output sh27\r")
+        press(b"/output sh27\r")
         wait("│ recorded-only")
         wait("[observing")
-        os.write(master, b"y\r")
+        press(b"y\r")
         wait("draft kept")
         # Even a frame naming this client can't turn a watcher into a controller.
         advance.set()
         wait("Which directory?")
         wait("Which branch?")
         preceding = wait("owner updated") + wait("> y")
-        os.write(master, b"\r\t\x03/status\r")
+        press(b"\r\t\x03/status\r")
         preceding += wait("Reported tokens")
         for repeated in [b"draft kept", b"Which directory?", b"Which branch?"]:
             assert repeated not in preceding, preceding
-        os.write(master, ("/resume " + other + "\r").encode())
+        press(("/resume " + other + "\r").encode())
         wait("target running")
         wait("> ")
-        os.write(master, b"\x1b")
+        press(b"\x1b")
         wait("[observing")
-        os.write(master, b"/output sh27\r")
+        press(b"/output sh27\r")
         assert b"recorded-only" not in wait("No recent output for sh27")
-        os.write(master, b"/status\r")
+        press(b"/status\r")
         wait("Reported tokens")
         received.set()  # Drop the stream and reject its cursor once.
         wait("history cursor reset")
         wait("requests approval: after restart")
         wait("[observing")
         wait("> ")
-        os.write(master, b"/output sh27\r")
+        press(b"/output sh27\r")
         assert b"recorded-only" not in wait("No recent output for sh27")
-        os.write(master, b"y\r\x03/status\r")
+        press(b"y\r\x03/status\r")
         wait("Reported tokens")
-        os.write(master, b"/quit\r")
+        press(b"/quit\r")
         departure = wait("\r\n  ev resume --remote fixture --observe " + other + "\r\n")
         assert b"Esc to interrupt" not in departure, departure
         assert proc.wait(timeout=5) == 0
@@ -508,10 +512,10 @@ def exercise(proc):
         assert banner.endswith(expected.encode()), banner
         assert history.wait(5)
         wait("loading> ")
-        os.write(master, b"/help close\r")
+        press(b"/help close\r")
         wait("Closes this session and exits the terminal client.")
         wait("loading> ")
-        os.write(master, b"/quit\r")
+        press(b"/quit\r")
         wait("ev: detached\r\n  ev resume " + sid + "\r\n")
         deadline = time.monotonic() + 5
         while proc.poll() is None and time.monotonic() < deadline:
@@ -529,20 +533,20 @@ def exercise(proc):
         os.write(master, b"\x18")
         wait("y + Enter allow")
         wait("approve [y/N]> ")
-    os.write(master, b"yes\r")
+    press(b"yes\r")
     wait("deciding> ")
     assert received.wait(5)
     received.clear()
     # A different answer tests the retry payload. An identical new spelling
     # tests that late acknowledgement leaves independently typed text alone.
     draft = "n" if scenario == "refused" else "yes"
-    os.write(master, draft.encode() + b"\x01\t\r")
+    press(draft.encode() + b"\x01\t\r")
     wait("deciding> " + draft)
     receipt.set()
     wait("decision refused" if scenario == "refused" else "decision unconfirmed")
     wait("retry yes [Enter]> " + draft)
     if scenario == "refused":
-        os.write(master, b"\r")
+        press(b"\r")
         assert received.wait(5)
         wait("deciding> " + draft)
         advance.set()

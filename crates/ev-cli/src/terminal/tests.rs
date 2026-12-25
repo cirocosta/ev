@@ -15,9 +15,12 @@ impl Ui<'_> {
             .map(|entry| entry.text.as_str())
             .collect()
     }
+    fn take_replay(&mut self, id: &str) -> Vec<feed::Block> {
+        self.replay.take(id, &self.args)
+    }
 }
 
-fn test_ui(app: &App) -> Ui<'_> {
+fn test_ui(app: &App) -> TestUi<'_> {
     test_ui_with_prompt(app, "")
 }
 fn test_session() -> SessionInfo {
@@ -35,12 +38,30 @@ fn replay_header(ui: &mut Ui<'_>, incarnation: &str) {
     ui.event(serde_json::from_value(header).unwrap()).unwrap();
 }
 
-fn test_ui_with_prompt<'a>(app: &'a App, prompt: &str) -> Ui<'a> {
-    let (sender, receiver) = mpsc::sync_channel(64);
-    // a request worker stops once nobody receives its updates, and later
-    // sends are then refused. it outlives this call, so the receiver must.
-    std::mem::forget(receiver);
-    test_ui_with_sender(app, prompt, sender)
+/// A UI and the receiver its request workers report to. a worker stops once
+/// nobody receives its updates, and later sends are then refused.
+struct TestUi<'a> {
+    ui: Ui<'a>,
+    _updates: mpsc::Receiver<Envelope>,
+}
+impl<'a> std::ops::Deref for TestUi<'a> {
+    type Target = Ui<'a>;
+    fn deref(&self) -> &Ui<'a> {
+        &self.ui
+    }
+}
+impl std::ops::DerefMut for TestUi<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.ui
+    }
+}
+
+fn test_ui_with_prompt<'a>(app: &'a App, prompt: &str) -> TestUi<'a> {
+    let (sender, updates) = mpsc::sync_channel(64);
+    TestUi {
+        ui: test_ui_with_sender(app, prompt, sender),
+        _updates: updates,
+    }
 }
 fn test_ui_with_sender<'a>(
     app: &'a App,
@@ -248,7 +269,7 @@ fn exceptional_turn_notice_has_one_gutter_in_replay_and_live_rendering() {
     let app = test_app();
     let mut ui = test_ui(&app);
     recorded_turn_endings(&mut ui, &[("error", "first\n  indented \x1b[31m")]);
-    let blocks = ui.replay.take("abc", &ui.args);
+    let blocks = ui.take_replay("abc");
     assert_eq!(blocks.len(), 1);
     assert_eq!(blocks[0].kind, feed::Kind::Detail);
     assert_eq!(
@@ -1278,9 +1299,10 @@ fn a_new_question_cannot_take_enter_queued_for_the_ordinary_draft() {
         "question":{"id":"q","questions":[{"question":"Which directory?"}]}
     }))
     .unwrap();
+    let generation = ui.generation;
     ui.batch(
         Envelope {
-            generation: ui.generation,
+            generation,
             update: Update::Follow(Signal::Event(Box::new(question))),
         },
         &queue,
@@ -2165,9 +2187,10 @@ fn history_search_keys_in_the_same_batch_as_an_approval_stay_local() {
     let approval = event(
         serde_json::json!({"seq":3,"time":"2026-11-13T00:00:00Z","type":"approval","approval":{"id":"approval","tool":"shell"}}),
     );
+    let generation = ui.generation;
     ui.batch(
         Envelope {
-            generation: ui.generation,
+            generation,
             update: Update::Follow(Signal::Event(Box::new(approval))),
         },
         &queue,
@@ -4234,7 +4257,7 @@ fn a_skill_is_a_receipt_before_body_processing_including_empty_text() {
             }),
         )
         .unwrap();
-        let blocks = ui.replay.take("s", &ui.args);
+        let blocks = ui.take_replay("s");
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].kind, feed::Kind::Context);
         assert_eq!(blocks[0].text, "· skill: draft");
@@ -4258,7 +4281,7 @@ fn scheduled_instruction_keeps_a_literal_schedule_prefix_live() {
         }),
     )
     .unwrap();
-    let blocks = ui.replay.take("s", &ui.args);
+    let blocks = ui.take_replay("s");
     assert_eq!(blocks[0].kind, feed::Kind::Context);
     assert_eq!(
         blocks[0].text,
@@ -4307,7 +4330,7 @@ fn submission_style_requires_input_and_excludes_every_generated_provenance() {
             let mut ui = test_ui(&app);
             ui.compact = compact;
             ui.message(1, Some(message.clone())).unwrap();
-            let blocks = ui.replay.take("s", &ui.args);
+            let blocks = ui.take_replay("s");
             assert_eq!(blocks[0].kind, kind, "{field}");
             match field {
                 "skill" if compact => assert_eq!(blocks[0].text, "· skill: draft"),
@@ -4367,7 +4390,7 @@ fn ignored_roles_and_whitespace_bodies_do_not_create_blocks_or_change_grouping()
         )
         .unwrap();
     }
-    assert!(ui.replay.take("s", &ui.args).is_empty());
+    assert!(ui.take_replay("s").is_empty());
     assert_eq!(
         ui.grouping.borrow_mut().append(
             &feed::Block::new(feed::Kind::Detail, "detail".into()),
@@ -4391,7 +4414,7 @@ fn ignored_roles_and_whitespace_bodies_do_not_create_blocks_or_change_grouping()
         }),
     )
     .unwrap();
-    let blocks = ui.replay.take("s", &ui.args);
+    let blocks = ui.take_replay("s");
     assert_eq!(blocks.len(), 2);
     assert_eq!(blocks[0].text, "  [1 attachment]");
     assert!(blocks.iter().all(|block| !block.text.contains("hidden")));
@@ -4420,7 +4443,7 @@ fn public_progress_stays_with_tool_rows_and_the_answer_stands_apart() {
         }
     }
     let mut group = feed::Grouping::default();
-    let blocks = ui.replay.take("s", &ui.args);
+    let blocks = ui.take_replay("s");
     let rows = blocks
         .iter()
         .map(|b| group.append_at(b, false, Some(40)))
@@ -4518,7 +4541,7 @@ fn assistant_replay_formats_at_print_width_and_keeps_notices_outside_code() {
         }),
     )
     .unwrap();
-    let blocks = ui.replay.take("s", &ui.args);
+    let blocks = ui.take_replay("s");
     assert_eq!(blocks.len(), 1);
     let block = &blocks[0];
     let mut group = feed::Grouping::default();

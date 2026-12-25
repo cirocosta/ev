@@ -142,7 +142,8 @@ fn an_uncertain_withdrawal_retries_only_its_original_input() {
     ui.send_line("/queue edit".into(), "queue").unwrap();
     assert_eq!(&*ui.draft, "");
     ui.paste("/queue edit stable");
-    ui.send_line(ui.draft.to_string(), "queue").unwrap();
+    let draft = ui.draft.to_string();
+    ui.send_line(draft, "queue").unwrap();
     assert_eq!(request.join().unwrap()["input"], "stable");
     ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())
         .unwrap();
@@ -163,7 +164,8 @@ fn an_uncertain_withdrawal_retries_only_its_original_input() {
     // recall the exact command while keeping the newer draft parked.
     ui.key(KeyCode::Up.into()).unwrap();
     assert_eq!(&*ui.draft, "/queue edit stable");
-    ui.send_line(ui.draft.to_string(), "queue").unwrap();
+    let draft = ui.draft.to_string();
+    ui.send_line(draft, "queue").unwrap();
     assert_eq!(&*ui.draft, "same words");
     assert!(ui.withdrawn_edit.is_none());
     ui.key(KeyCode::Down.into()).unwrap();
@@ -193,7 +195,8 @@ fn a_recalled_withdrawal_retry_preserves_the_parked_draft_and_caret() {
     assert_eq!(&*ui.draft, "/queue edit stable");
     let (second, request) = one_command("200 OK", "{}", None);
     ui.client = second;
-    ui.send_line(ui.draft.to_string(), "queue").unwrap();
+    let draft = ui.draft.to_string();
+    ui.send_line(draft, "queue").unwrap();
     assert_eq!(request.join().unwrap()["input"], "stable");
     ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())
         .unwrap();

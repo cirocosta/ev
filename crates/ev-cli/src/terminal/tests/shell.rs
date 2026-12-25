@@ -11,11 +11,9 @@ fn attached<'a>(
     let socket = dir.join("server.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let mut ui = test_ui(app);
-    ui.client = Client::new(ev_client::Endpoint::Socket(socket), &app.client_id);
     let (sender, updates) = mpsc::sync_channel(16);
-    ui.requests = Requests::new(sender.clone(), ui.current_generation.clone());
-    ui.sender = sender;
+    let mut ui = test_ui_with_sender(app, "", sender);
+    ui.client = Client::new(ev_client::Endpoint::Socket(socket), &app.client_id);
     ui.go_live(Some(&ev_protocol::Live {
         controller: app.client_id.clone(),
         ..Default::default()
