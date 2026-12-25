@@ -13,11 +13,25 @@ pub const MAX_EDGES: usize = 1_000;
 pub const MAX_EVENTS: usize = 2_000;
 pub const MAX_NESTING: usize = 32;
 
-/// A trimmed, nonempty source line and its one-based number.
+/// A trimmed source line and its one-based number. Only a flowchart has
+/// lines that are blank, a comment, or a description in braces: a quoted
+/// label may go on over them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
     pub text: String,
     pub num: usize,
+}
+
+impl Line {
+    /// Whether the line says nothing, unless a label goes on over it.
+    pub fn is_blank(&self) -> bool {
+        self.text.is_empty() || self.text.starts_with("%%")
+    }
+
+    fn opens_flowchart(&self) -> bool {
+        let keyword = self.text.split_whitespace().next();
+        matches!(keyword, Some("flowchart" | "graph" | "swimlane-beta"))
+    }
 }
 
 pub fn prepare(source: &str) -> Result<Vec<Line>, Error> {
@@ -29,24 +43,66 @@ pub fn prepare(source: &str) -> Result<Vec<Line>, Error> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut lines = Vec::new();
     let mut front_matter = false;
-    for (i, raw) in source.lines().enumerate() {
+    let mut raw_lines = source.lines().enumerate();
+    let mut closes = true;
+    while let Some((i, raw)) = raw_lines.next() {
         let text = raw.trim();
         if text == "---" && (front_matter || lines.is_empty()) {
             front_matter = !front_matter;
             continue;
         }
-        if front_matter || text.is_empty() || text.starts_with("%%") {
+        if front_matter {
             continue;
         }
-        lines.push(Line {
+        let line = Line {
             text: text.to_string(),
             num: i + 1,
-        });
+        };
+        if line.is_blank() && !lines.first().is_some_and(Line::opens_flowchart) {
+            continue;
+        }
+        // event modeling reads its own descriptions, and only a flowchart's
+        // parser knows whether a quoted label is open.
+        let keeps =
+            |header: &Line| header.text.starts_with("eventmodeling") || header.opens_flowchart();
+        if !lines.first().is_some_and(keeps)
+            && skips_description(text, &mut raw_lines, |(_, raw)| raw, &mut closes)
+        {
+            continue;
+        }
+        lines.push(line);
     }
     if lines.is_empty() {
         return Err(Error::syntax(1, "expected a diagram header"));
     }
     Ok(lines)
+}
+
+/// Whether `text` opens a description in braces, which may hold anything on
+/// several lines. `after` then goes on past the line that closes it. One
+/// that never closes hides nothing, and clears `closes` so that the next
+/// one does not look again.
+pub(crate) fn skips_description<'a, I: Iterator + Clone>(
+    text: &str,
+    after: &mut I,
+    text_of: impl Fn(I::Item) -> &'a str,
+    closes: &mut bool,
+) -> bool {
+    let Some(description) = text.strip_prefix("accDescr") else {
+        return false;
+    };
+    if !description.trim_start().starts_with('{') {
+        return false;
+    }
+    if description.contains('}') {
+        return true;
+    }
+    let mut rest = after.clone();
+    *closes = *closes && rest.any(|line| text_of(line).contains('}'));
+    if *closes {
+        *after = rest;
+    }
+    *closes
 }
 
 /// A `true` or `false` setting named `key` in the front matter or an
@@ -114,11 +170,43 @@ mod tests {
 
     #[test]
     fn skips_front_matter_comments_and_directives() {
-        let lines =
-            prepare("---\ntitle: x\n---\n%%{init: {}}%%\n\nflowchart LR\n  %% note\n  A --> B\n")
-                .expect("prepares");
-        let texts: Vec<_> = lines.iter().map(|l| (l.num, l.text.as_str())).collect();
-        assert_eq!(texts, [(6, "flowchart LR"), (8, "A --> B")]);
+        let read = |diagram: &str| {
+            let source = format!("---\ntitle: x\n---\n%%{{init: {{}}}}%%\n\n{diagram}");
+            let lines = prepare(&source).expect("prepares");
+            let texts: Vec<_> = lines.into_iter().map(|l| (l.num, l.text)).collect();
+            texts
+        };
+        let expected = |lines: &[(usize, &str)]| -> Vec<_> {
+            lines.iter().map(|(n, t)| (*n, (*t).to_owned())).collect()
+        };
+        assert_eq!(
+            read("erDiagram\n  %% note\n\n  A ||--o{ B : has\n"),
+            expected(&[(6, "erDiagram"), (9, "A ||--o{ B : has")])
+        );
+        // a flowchart's parser skips them where no label is open.
+        assert_eq!(
+            read("flowchart LR\n  %% note\n\n  A --> B\n"),
+            expected(&[(6, "flowchart LR"), (7, "%% note"), (8, ""), (9, "A --> B")])
+        );
+    }
+
+    #[test]
+    fn skips_a_description_over_lines() {
+        for block in [
+            "accDescr {\n  Two --> lines\n  of text\n}",
+            "accDescr{ Two\n lines }",
+            "accDescr: { one line",
+            "accDescr { one line }",
+        ] {
+            let lines = prepare(&format!("erDiagram\n  {block}\n  A ||--o{{ B : has\n")).unwrap();
+            let last = lines.last().unwrap();
+            assert_eq!(last.text, "A ||--o{ B : has", "{block}");
+            assert!(lines.len() <= 3, "{lines:?}");
+            assert!(lines.iter().all(|l| !l.text.contains("Two")), "{lines:?}");
+        }
+        // one that never closes hides nothing.
+        let lines = prepare("erDiagram\n accDescr {\n A ||--o{ B : has\n").unwrap();
+        assert_eq!(lines.len(), 3);
     }
 
     #[test]
