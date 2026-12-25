@@ -255,11 +255,18 @@ fn git_url(url: &str) -> Option<(&'static str, String, String)> {
         .then_some((transport, shown, folder))
 }
 
-/// What follows `github.com/` in a web address there.
+/// Whether `host` is GitHub's own: a host name has no case.
+fn is_github(host: &str) -> bool {
+    host.eq_ignore_ascii_case("github.com")
+}
+
+/// What follows `github.com/` in a web address there, as it was written.
 fn github_path(url: &str) -> Option<&str> {
-    url.strip_prefix("https://")
+    let (host, path) = url
+        .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))?
-        .strip_prefix("github.com/")
+        .split_once('/')?;
+    is_github(host).then_some(path)
 }
 
 /// A pull request by its web address on GitHub or any other host:
@@ -276,7 +283,7 @@ fn pull_url(body: &str, name: Option<&str>) -> Option<Reading> {
     }
     let number = parts.next().unwrap_or_default();
     let number = number.split(['?', '#']).next().unwrap_or(number);
-    let github = host == "github.com";
+    let github = is_github(host);
     let repo_path = &rest[host.len() + 1..][..owner.len() + 1 + repo.len()];
     if github && split_repo(repo_path).is_none() {
         return None;
@@ -523,7 +530,7 @@ fn read_grammar(token: &str) -> Reading {
             }
         }
         "gh" | "repo" => {
-            let body = body.strip_prefix("https://github.com/").unwrap_or(body);
+            let body = github_path(body).unwrap_or(body);
             let (repo, branch) = body.split_once('#').unwrap_or((body, ""));
             if !branch.is_empty() && branch.chars().all(|c| c.is_ascii_digit()) {
                 return named(format!("gh-pr:{body}"));
@@ -2182,6 +2189,31 @@ mod tests {
             let token = format!("https://github.com/acme/app/{page}");
             assert!(matches!(read(&token), Reading::Wrong(_)), "{token}");
         }
+        // a host name has no case; the owner and the name keep theirs
+        let Reading::Wrong(why) = read("https://GitHub.com/Acme/App/tree/Main") else {
+            panic!("a page is not a repository");
+        };
+        assert!(why.contains("Main\u{201d} is a page of Acme/App:"), "{why}");
+        for (token, name) in [
+            ("https://GitHub.com/Acme/App?tab=readme-ov-file", "App"),
+            ("gh:https://GITHUB.COM/Acme/App", "App"),
+            ("https://GitHub.com/Acme/App/pull/12", "pr-12"),
+        ] {
+            let Reading::Ready { source, title, .. } = read(token) else {
+                panic!("{token} reads");
+            };
+            assert_eq!((source.name.as_str(), source.branch.as_str()), (name, ""));
+            assert!(source.url.contains("/Acme/App"), "{}", source.url);
+            assert!(
+                name == "App" || title == "GitHub pull request #12",
+                "{title}"
+            );
+        }
+        // only the host itself is GitHub
+        assert!(matches!(
+            read("https://github.com.example/acme/app/tree"),
+            Reading::Ready { .. }
+        ));
         // the address of a repository's front page still names it
         for token in [
             "https://github.com/acme/app?tab=readme-ov-file",
