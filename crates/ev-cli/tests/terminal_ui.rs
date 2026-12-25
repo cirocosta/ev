@@ -254,7 +254,18 @@ fn terminal_case(no_color: bool, compact: bool, detach: &str) {
 
 /// What both clients of a server need; `root` is set by each script.
 const HELPERS: &str = r"
-import http.client, json, os, socket
+import http.client, json, os, signal, socket, time
+def await_prompt(pid, raw, pump):
+    # The client records a prompt after flushing it, and drops an Enter, Tab or
+    # Esc read before that. One thread does both, and erases only a composer it
+    # has recorded, so an erase from here on means the prompt takes those keys.
+    # A resize repaints without a key; repeat it until the client listens.
+    start = len(raw)
+    deadline = time.monotonic() + 15
+    while raw.find(b'\r\x1b[2K', start) < 0:
+        assert time.monotonic() < deadline, ('no repaint', bytes(raw[-1200:]))
+        os.kill(pid, signal.SIGWINCH)
+        pump(0.05)
 def private_json(name, value):
     fd = os.open(os.path.join(root, 'home', name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, 'w') as file:
@@ -554,8 +565,14 @@ def pump(timeout):
     return bool(chunk)
 def text(start=0):
     return re.sub(rb'\x1b\[[0-9;?]*[A-Za-z]', b'', bytes(raw[start:])).decode(errors='replace')
+attached = None
 def client(*args):
-    return subprocess.Popen([binary, *args], cwd=root, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+    global attached
+    attached = subprocess.Popen([binary, *args], cwd=root, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+    return attached
+def press(keys):
+    await_prompt(attached.pid, raw, pump)
+    os.write(master, keys)
 def session_id(start=0):
     return re.search(r'session:\s+([a-f0-9]+)', text(start)).group(1)
 def session(id):
@@ -584,8 +601,7 @@ def detach():
     process = client('HANG')
     wait(lambda: 'session:' in text(start) and session(session_id(start))['status'] == 'running', 'running')
     id = session_id(start)
-    os.write(master, b'/help\r')
-    wait(lambda: 'Commands:' in text(start), 'help')
+    enter(b'/help', 'Commands:')
     assert 'Ctrl-C clears the draft' in text(start) and 'keeps running' in text(start), text(start)
     wait(lambda: '[waiting for fixture-model]' in text(start), 'terminal sees the active turn')
     mark = len(raw)
@@ -602,7 +618,7 @@ def detach():
     id = session_id(start)
     wait(lambda: session(id)['status'] == 'idle', 'idle')
     # a later journal record confirms the terminal has seen the turn end.
-    os.write(master, b'/plan on\r')
+    press(b'/plan on\r')
     wait(lambda: 'ev: plan mode on' in text(start), 'terminal sees the completed turn')
     mark = len(raw)
     os.write(master, b'\x04')
@@ -615,7 +631,7 @@ def detach():
     wait(lambda: 'session:' in text(start) and session(session_id(start))['status'] == 'idle', 'new session')
     enter(b'/effort', 'ev: effort:')
     mark = len(raw)
-    os.write(master, b'/close\r')
+    press(b'/close\r')
     ended(process, 'close')
     assert 'detached' not in text(mark) and 'ev resume' not in text(mark), (text(mark), bytes(raw[mark:]))
 
@@ -674,11 +690,11 @@ def interrupt():
     wait(lambda: '[run sleep 20' in text(start), 'running shell in the status')
     # the shell call is still waiting: the turn has not moved on.
     assert session(session_id(start))['status'] == 'running'
-    os.write(master, b'\x1b')
+    press(b'\x1b')
     wait(lambda: 'turn interrupted' in text(start), 'interrupted')
     wait(lambda: '1 shell still running' in text(start), 'surviving shell named')
     assert session(session_id(start)).get('shells') == 1, 'an interrupt leaves shells running'
-    os.write(master, b'/quit\r')
+    press(b'/quit\r')
     ended(process, 'quit')
 
 def file_approval():
@@ -703,7 +719,7 @@ def file_approval():
     mark = len(raw)
     process = client('resume', sid)
     proposal(mark)
-    os.write(master, b'\x1b')
+    press(b'\x1b')
     wait(lambda: 'fixture-answer' in text(mark), 'answer after denial')
     assert 'sample.txt [declined]' in text(mark), text(mark)
     assert 'do not retry' not in text(mark) and '[failed]' not in text(mark), text(mark)
@@ -718,14 +734,6 @@ def file_approval():
     os.write(master, b'\x04')
     ended(process, 'detach after replay')
 
-def run_painted_shell():
-    # the reader may see Enter between flushing the command and publishing
-    # its token. a cursor move paints after publication without editing it.
-    mark = len(raw)
-    os.write(master, b'\x1b[D')
-    wait(lambda: b'\x1b[1D' in raw[mark:], 'shell draft accepts cursor movement')
-    os.write(master, b'\r')
-
 def lookup_output(command):
     # a shell result may reach stdout before the old draft has cleared.
     mark = len(raw)
@@ -733,7 +741,7 @@ def lookup_output(command):
     wait(lambda: '> ' + command in text(mark), 'visible lookup draft')
     if command.startswith('/output '):
         assert 'Enter show ' + command.split()[1] in text(mark), text(mark)
-    os.write(master, b'\r')
+    press(b'\r')
     return mark
 
 def shell_draft():
@@ -745,7 +753,7 @@ def shell_draft():
     os.write(master, command)
     wait(lambda: re.search(r'\[shell\][^\n]*\s+« [^\n]*tail', text(mark)), 'visible shell mode')
     assert '│ shell-marker' not in text(mark)
-    run_painted_shell()
+    press(b'\r')
     wait(lambda: '│ shell-marker' in text(mark), 'command output')
     os.write(master, b'\x04')
     ended(process, 'shell detach')
@@ -760,7 +768,7 @@ def recorded_output():
         f.write(line + '\noutput-end\n')
     os.write(master, b'/shell cat shell-output # a long command that wraps')
     wait(lambda: '[shell]' in text() and 'wraps' in text(), 'shell draft')
-    run_painted_shell()
+    press(b'\r')
     wait(lambda: '… /output sh1' in text(), 'recorded command hint')
     assert '│ output-end' in text(), text()
     mark = lookup_output('/output')
@@ -773,7 +781,7 @@ def recorded_output():
     mark = len(raw)
     os.write(master, b'/shell printf \'newer\\n\'')
     wait(lambda: '[shell]' in text(mark) and 'newer' in text(mark), 'second shell draft')
-    run_painted_shell()
+    press(b'\r')
     wait(lambda: '│ newer' in text(mark), 'second command output')
     mark = lookup_output('/output sh1')
     wait(lambda: '│ output-end' in text(mark), 'earlier command')
@@ -786,7 +794,7 @@ def recorded_output():
     mark = len(raw)
     os.write(master, b'/shell cat build.log | cat')
     wait(lambda: '[shell]' in text(mark) and 'build.log | cat' in text(mark), 'pipeline draft')
-    run_painted_shell()
+    press(b'\r')
     wait(lambda: 'diagnostic  error[E0308]' in text(mark), 'late diagnostic')
     shown = text(mark)
     assert 'exit 0 | check output' in shown and '… /output sh3' in shown, shown
@@ -805,7 +813,7 @@ def long_output():
         f.write(half)
     os.write(master, b'/shell cat long-line; while [ ! -f ready ]; do sleep .05; done; cat long-line')
     wait(lambda: '[shell]' in text() and 'done; cat long-line' in text(), 'shell draft')
-    run_painted_shell()
+    press(b'\r')
     try:
         wait(lambda: '│ xxxxx' in text(), 'first half')
     finally:
@@ -814,6 +822,7 @@ def long_output():
     os.write(master, b'/output')
     wait(lambda: '> /output' in text(), 'output draft')
     mark = len(raw)
+    await_prompt(process.pid, raw, pump)
     sent = time.perf_counter_ns()
     os.write(master, b'\rk')
     wait(lambda: raw.find(b'> k', mark) != -1, 'queued key')
@@ -884,19 +893,19 @@ def control():
     request('POST', '/v1/sessions/'+id+'/commands', {'type':'control.claim'})
     wait(lambda: 'takes control' in text(start) and re.search(r'\[observing[^\]]*\]\s*> ', text(start)), 'observer prompt after the control notice')
     mark = len(raw)
-    os.write(master, b'\r/help\r')
+    press(b'\r/help\r')
     wait(lambda: 'Commands:' in text(mark), 'help after a bare Enter')
     assert session(id)['controller'] == 'observer-qa', 'a bare Enter took control'
     assert 'taking control' not in text(mark), text(mark)
-    os.write(master, b'/status extra\r')
+    press(b'/status extra\r')
     wait(lambda: 'usage: /status; draft kept' in text(mark), 'malformed status keeps the draft')
-    os.write(master, b'\x17\x7f\r')
+    press(b'\x17\x7f\r')
     wait(lambda: 'Reported tokens (ended turns)' in text(mark), 'corrected status while observing')
     assert 'Session  ' + id in text(mark), text(mark)
     info = session(id)
     assert info['controller'] == 'observer-qa' and info['status'] == 'running', info
     mark = len(raw)
-    os.write(master, b'mine\r')
+    press(b'mine\r')
     wait(lambda: session(id)['controller'] != 'observer-qa', 'Enter on a draft takes control')
     wait(lambda: 'send the draft' in text(mark), 'taking control said')
     # the server can commit the claim before the client paints its new controller.
@@ -906,7 +915,7 @@ def control():
     mark = len(raw)
     os.write(master, b'!')
     wait(lambda: '> mine!' in text(mark), 'claimed controller accepted an edit')
-    os.write(master, b'\x03/quit\r')
+    press(b'\x03/quit\r')
     ended(process, 'quit')
 
 def prompt_input():
@@ -968,14 +977,14 @@ def prompt_input():
     assert text(mark).count('=TEXT sends literal text.') == 1, text(mark)
     os.write(master, b'=2')
     wait(lambda: '?> =2' in text(mark), 'literal answer in the second prompt')
-    os.write(master, b'\r')
+    press(b'\r')
     wait(lambda: 'fixture-answer' in text(mark) and received_replies, 'finished answers')
     assert len(received_replies) == 1 and 'tests' in str(received_replies[0]), received_replies
     with open(root+'/state/sessions/'+session_id()+'.jsonl') as journal:
         answers = [e['answer']['answers'] for e in map(json.loads, journal) if e['type'] == 'answer']
     assert answers == [[{'options':[1]}, {'text':'2'}]], answers
     sid = session_id()
-    os.write(master, b'/quit\r')
+    press(b'/quit\r')
     ended(process, 'quit after answering')
     saved = tty_command('show', sid, '--transcript')
     assert b'? answered  Which directory?\n  ? answered  Which branch?' in saved, saved
@@ -989,12 +998,12 @@ def question_outage():
     server.wait()
     wait(lambda: 'waiting> ' in text() and '[disconnected]' in text(), 'waiting for question reconnect')
     mark = len(raw)
-    os.write(master, b'unsent reply\r')
+    press(b'unsent reply\r')
     wait(lambda: 'waiting for the session connection' in text(mark) and 'waiting> unsent reply' in text(mark), 'offline reply kept')
     mark = len(raw)
-    os.write(master, b'\x03/status\r')
+    press(b'\x03/status\r')
     wait(lambda: 'last known status (disconnected)' in text(mark) and 'Reported tokens (ended turns)' in text(mark), 'held question shows local status')
-    os.write(master, b'\x03/quit\r')
+    press(b'\x03/quit\r')
     ended(process, 'local quit with disconnected question')
 
 def status_freshness():
@@ -1024,6 +1033,10 @@ def status_freshness():
         def log_message(self, *args):
             pass
         def do_GET(self):
+            # the voice follower reconnects on its own time.
+            if self.path == '/v1/voice/events':
+                self.send_error(404)
+                return
             requests.append((self.command, self.path))
             if self.command == 'GET' and self.path == '/v1/info':
                 self.send_response(200)
@@ -1059,7 +1072,7 @@ def status_freshness():
                     headers.set()
                     wait(lambda: 'ev: reconnected' in text(mark), 'follow headers')
                     wait(lambda: ('GET', '/v1/info') in requests, 'reconnect capability check')
-                os.write(master, keys)
+                press(keys)
                 label = 'last known status ('+phase+'); draft kept'
                 wait(lambda: label in text(mark) and '> /status' in text(mark).partition(label)[2], phase+' kept draft')
                 assert 'Session  '+sid in text(mark), text(mark)
@@ -1067,13 +1080,13 @@ def status_freshness():
             live.set()
             wait(lambda: '[observing; caught-up-marker]' in text(mark), 'live observer again')
             mark = len(raw)
-            os.write(master, b'\r')
+            press(b'\r')
             wait(lambda: 'Reported tokens (ended turns)' in text(mark), 'current snapshot')
             assert 'last known' not in text(mark), text(mark)
             mark = len(raw)
-            os.write(master, b'/help close\r')
+            press(b'/help close\r')
             wait(lambda: 'Closes this session' in text(mark), 'read help as a live observer')
-            os.write(master, b'/quit\r')
+            press(b'/quit\r')
             ended(process, 'quit after current status cleared the draft')
             assert requests[0][0] == 'GET' and requests[1:] == [('GET', '/v1/info')], requests
         finally:
@@ -1126,8 +1139,9 @@ def outage():
     assert 'voice' not in text(start), 'voice was never in use: ' + text(start)
     # the next ev command brings it back, and the client with it.
     subprocess.run([binary, 'sessions'], cwd=root, env=env, check=True, stdout=subprocess.DEVNULL)
-    wait(lambda: 'reconnected' in text(start), 'reconnected after a restart')
-    os.write(master, b'/quit\r')
+    # replay ends in a new prompt, which drops an Enter meant for loading.
+    wait(lambda: '\r\n> ' in text(start).partition('reconnected')[2], 'live prompt after a restart')
+    press(b'/quit\r')
     ended(process, 'quit')
 
 def settings():
@@ -1140,34 +1154,32 @@ def settings():
                                    ('/model fixture-model', 'model fixture-model applies', None),
                                    ('/model bogus-model', 'model bogus-model applies', 'fixture-model')]:
         mark = len(raw)
-        os.write(master, (line + '\r').encode())
+        press((line + '\r').encode())
         wait(lambda: applied in text(mark), line + ' acknowledged')
         assert ('may fail' in text(mark)) == (warning is not None), text(mark)
         assert warning is None or warning in text(mark), text(mark)
     # a warned value still applies: the catalog does not list all a provider takes.
     mark = len(raw)
-    os.write(master, b'/model\r')
+    press(b'/model\r')
     wait(lambda: 'ev: model: bogus-model' in text(mark), 'the model changed')
     enter(b'/bogus', 'unknown command; /help lists commands')
     os.write(master, b'\x03')
     # a malformed command stays editable and names its accepted arguments.
     mark = len(raw)
-    os.write(master, b'/plan typo\r')
+    press(b'/plan typo\r')
     wait(lambda: 'usage: /plan [on|off|show|implement]; draft kept' in text(mark), 'specific usage')
-    os.write(master, b'\x17on\r')
+    press(b'\x17on\r')
     wait(lambda: 'ev: plan mode on' in text(mark), 'correct the same draft')
     enter(b'/plan off', 'ev: plan mode off')
     # a bare /plan toggles, so it has to say which way it went.
     for state in ('on', 'off'):
-        mark = len(raw)
-        os.write(master, b'/plan\r')
-        wait(lambda: 'ev: plan mode ' + state in text(mark), 'plan mode ' + state)
+        enter(b'/plan', 'ev: plan mode ' + state)
     # a pasted pair: the model goes with the provider before it, not the session's so far.
     mark = len(raw)
-    os.write(master, b'/provider other\r/model other-model\r')
+    press(b'/provider other\r/model other-model\r')
     wait(lambda: 'model other-model applies' in text(mark), 'model after provider acknowledged')
     assert 'may fail' not in text(mark), text(mark)
-    os.write(master, b'/quit\r')
+    press(b'/quit\r')
     ended(process, 'quit')
 
 def resume():
@@ -1177,14 +1189,14 @@ def resume():
     id = session_id(start)
     assert 'ev  ·  full-access  ·  model: fixture-model\r\n' in text(start), text(start)
     enter(b'/effort', 'ev: effort:')
-    os.write(master, b'/quit\r')
+    press(b'/quit\r')
     ended(process, 'quit')
     start = len(raw)
     process = client('resume', '--model', 'other-model', '--effort', 'high', id)
     wait(lambda: 'model: other-model#high' in text(start), 'configured model in banner')
     enter(b'/model', 'ev: model: other-model')
     enter(b'/effort', 'ev: effort: high')
-    os.write(master, b'/quit\r')
+    press(b'/quit\r')
     ended(process, 'quit')
 
 def streaming():
@@ -1193,7 +1205,7 @@ def streaming():
     wait(lambda: '[partial-text]' in text(start), 'streamed text')
     request('POST', '/v1/sessions/'+session_id(start)+'/commands', {'type':'control.claim'})
     wait(lambda: '[observing; partial-text]' in text(start), 'observing over streamed text', 5)
-    os.write(master, b'/quit\r')
+    press(b'/quit\r')
     ended(process, 'quit')
 
 def close_stderr():
@@ -1212,15 +1224,15 @@ def skills():
     process = client()
     wait(lambda: 'session:' in text() and session(session_id())['status'] == 'idle', 'idle')
     enter(b'/effort', 'ev: effort:')
-    enter(b'/skills local note', 'Session skills')
-    assert '$fixture-note  Format a local note' in text(), text()
+    enter(b'/skills local note', '$fixture-note  Format a local note')
+    assert 'Session skills' in text(), text()
     assert session(session_id())['status'] == 'idle'
     os.write(master, b'Use $fix')
     wait(lambda: 'Right: $fixture-note' in text() and 'Format a local note' in text(), 'skill hint')
     os.write(master, b'\x1b[C')
     wait(lambda: '> Use $fixture-note' in text(), 'completed mention')
     assert 'fixture-answer' not in text()
-    os.write(master, b'\r')
+    press(b'\r')
     wait(lambda: 'fixture-answer' in text(), 'skill reply')
     assert 'skill: fixture-note' in text() and 'other-folder' not in text(), text()
     assert 'private skill body' not in text(), text()
@@ -1271,7 +1283,7 @@ def zero_columns():
     enter(b'/effort', 'ev: effort:')
     os.write(master, b'typed text')
     wait(lambda: '> typed text' in text(start), 'the draft')
-    os.write(master, b'\x03/quit\r')
+    press(b'\x03/quit\r')
     ended(process, 'quit')
 
 server = serve()
@@ -1413,20 +1425,26 @@ def screen_feed(text):
 
 def line():
     return ''.join(rows[y]) if y < len(rows) else ''
+def pump(timeout):
+    # None means the terminal closed.
+    if not select.select([master], [], [], timeout)[0]: return False
+    try: data = os.read(master, 65536)
+    except OSError as error:
+        if error.errno == errno.EIO: return None
+        raise
+    if not data: return None
+    raw.extend(data)
+    screen_feed(decoder.decode(data))
+    return True
+def press(keys):
+    await_prompt(process.pid, raw, pump)
+    os.write(master, keys)
 def wait_for(predicate, label):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         if predicate(): return
-        ready, _, _ = select.select([master], [], [], 0.05)
-        if ready:
-            try: data = os.read(master, 65536)
-            except OSError as error:
-                if error.errno == errno.EIO: break
-                raise
-            if not data: break
-            raw.extend(data)
-            screen_feed(decoder.decode(data))
-        if process.poll() is not None and not ready: break
+        received = pump(0.05)
+        if received is None or process.poll() is not None and not received: break
     raise AssertionError(label + '\nline=' + repr(line()) + '\nraw=' + repr(bytes(raw)))
 try:
     # The initial prompt is submitted only after replay is ready.
@@ -1528,9 +1546,9 @@ try:
         assert '/model [ID]' not in '\n'.join(''.join(row) for row in rows[len(committed):])
         assert_committed()
     start = len(raw)
-    os.write(master, b'second test prompt\r')
+    press(b'second test prompt\r')
     marker = b'\x1b[1;36m>\x1b[0m ' if mode == 'color' else b'> '
-    wait_for(lambda: marker + b'second test prompt' in raw[start:] and session_info()['status'] == 'idle' and line().strip() == '>', 'second committed submission')
+    wait_for(lambda: marker + b'second test prompt\r\n' in raw[start:] and session_info()['status'] == 'idle' and line().strip() == '>', 'second committed submission')
     assert_committed()
     # the VT model ignores SGR. check that only the marker gets a style.
     for prompt in (b'test prompt', b'second test prompt'):
@@ -1545,7 +1563,7 @@ try:
         assert_committed()
         os.write(master, b'\x03!')
         wait_for(lambda: line().strip() == '> draf!t', 'cancel restores the cursor')
-        os.write(master, b'\x12second\r')
+        press(b'\x12second\r')
         wait_for(lambda: line().strip() == '> second test prompt', 'Enter selects without sending')
         assert controller() == 'observer-qa', 'selecting history took control'
         assert_committed()
@@ -1558,21 +1576,21 @@ try:
         name = next(n for n in os.listdir(root) if n.startswith('picker-caf'))
         spelling = name.replace('\n', r'\n').replace('\x1b', r'\u{1b}').replace('\u202e', r'\u{202e}')
         start = len(raw)
-        os.write(master, b'left  right\x01' + b'\x1b[C' * 5 + b'\x14')
+        press(b'left  right\x01' + b'\x1b[C' * 5 + b'\x14')
         wait_for(lambda: line().strip() == 'file>', 'file query at a middle caret')
-        os.write(master, b'picker-cafx\r')
+        press(b'picker-cafx\r')
         wait_for(lambda: 'no matching paths' in line(), 'file query with a typo')
         assert 'Ctrl-T edit query' in ''.join(rows[y-2])
-        os.write(master, b'\x14')
+        press(b'\x14')
         wait_for(lambda: line().strip() == 'file> picker-cafx', 'restore the search')
         os.write(master, b'\x7f')
         wait_for(lambda: line().strip() == 'file> picker-caf', 'correct the query')
         assert_committed()
-        os.write(master, b'\r')
+        press(b'\r')
         wait_for(lambda: line().strip() == '1/1> ' + spelling, 'complete printable file choice')
         assert 'Ctrl-T edit' in ''.join(rows[y-2])
         assert_committed()
-        os.write(master, b'\r')
+        press(b'\r')
         wait_for(lambda: line().strip() == '> left ' + spelling + ' right', 'insert only the path')
         os.write(master, b'!')
         wait_for(lambda: line().strip() == '> left ' + spelling + '! right', 'caret after inserted path')
@@ -1586,7 +1604,7 @@ try:
                             ('help', b'Commands:'), ('help /close', b'Closes this session'),
                             ('help /exit', b'Detaches this terminal')]:
         start = len(raw)
-        os.write(master, ('/' + command + '\r').encode())
+        press(('/' + command + '\r').encode())
         wait_for(lambda: marker in raw[start:] and line().strip() == '>', 'read-only /' + command)
         assert b'usage:' not in raw[start:] and b'taking control' not in raw[start:], bytes(raw[start:])
         assert controller() == 'observer-qa', 'local query took control: /' + command
@@ -1594,25 +1612,25 @@ try:
     if (mode, presentation, detach) == ('plain', 'compact', 'ctrl-d'):
         committed = [''.join(row) for row in rows[:max(0, y-3)]]
         start = len(raw)
-        os.write(master, b'/help closX\r')
+        press(b'/help closX\r')
         wait_for(lambda: b'unknown help topic' in raw[start:] and line().strip() == '> /help closX', 'keep unrecognized topic for correction')
         assert controller() == 'observer-qa'
-        os.write(master, b'\x7fe\r')
+        press(b'\x7fe\r')
         wait_for(lambda: b'Closes this session' in raw[start:] and line().strip() == '>', 'correct topic in place')
         assert controller() == 'observer-qa'
         assert_committed()
     start = len(raw)
     # A leading space quotes even an exact local command, including /quit.
-    os.write(master, b' /quit\r')
+    press(b' /quit\r')
     wait_for(lambda: b'taking control' in raw[start:] and line().strip() == '>  /quit', 'escaped /quit claims and keeps literal draft')
     wait_for(lambda: controller() != 'observer-qa', 'literal input takes controller ownership')
     os.write(master, b'\x03')
     wait_for(lambda: line().strip() == '>', 'clear unsent literal prompt')
     if (mode, presentation, detach) == ('plain', 'compact', 'ctrl-d'):
         start = len(raw)
-        os.write(master, b'\x12second\r again')
+        press(b'\x12second\r again')
         wait_for(lambda: line().strip() == '> second test prompt again', 'edit selected input')
-        os.write(master, b'\r')
+        press(b'\r')
         wait_for(lambda: b'> second test prompt again\r\n' in raw[start:] and session_info()['status'] == 'idle' and line().strip() == '>', 'send edited input deliberately')
     if detach != 'ctrl-d':
         request('POST', '/v1/sessions/'+session_id+'/commands', {'type':'control.claim'})
@@ -1620,7 +1638,7 @@ try:
         before_exit = session_info()
         assert before_exit['controller'] == 'observer-qa'
     start = len(raw)
-    os.write(master, b'\x04' if detach == 'ctrl-d' else (detach+'\r').encode())
+    press(b'\x04' if detach == 'ctrl-d' else (detach+'\r').encode())
     wait_for(lambda: b'\x1b[?2004l' in raw[start:], detach+' restores terminal')
     process.wait(timeout=5)
     assert process.returncode == 0, process.returncode

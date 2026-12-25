@@ -50,10 +50,8 @@ fn fixture<'a>(
     let socket = dir.join("files.sock");
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let mut ui = test_ui(app);
     let (sender, replies) = mpsc::sync_channel(16);
-    ui.requests = Requests::new(sender.clone(), ui.current_generation.clone());
-    ui.sender = sender;
+    let mut ui = test_ui_with_sender(app, "", sender);
     ui.client = Client::new(ev_client::Endpoint::Socket(socket), &app.client_id);
     ui.live = true;
     ui.controller = "other".into();

@@ -1078,7 +1078,8 @@ fn transcript_page() -> Rig {
     rig.settle("the page has its lines", |desk| desk.transcript_loaded());
     rig.click_label("Context");
     rig.pump();
-    assert!(rig.center_of("Instructions").is_some());
+    // the list opens at its end, so the first groups are above the view
+    assert!(rig.center_of("Conversation").is_some());
     rig
 }
 
