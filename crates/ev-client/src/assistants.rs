@@ -33,14 +33,14 @@ fn checked_config(
     }
 }
 
-fn checked_session(info: SessionInfo, id: &NamedAssistantId) -> Result<SessionInfo, Error> {
+fn validate_session(info: &SessionInfo, id: &NamedAssistantId) -> Result<(), Error> {
     if info
         .assistant
         .as_ref()
         .is_some_and(|chapter| matches!(&chapter.owner, AssistantId::Named(owner) if owner == id))
         && info.incarnation.as_ref().is_some_and(|id| !id.is_empty())
     {
-        Ok(info)
+        Ok(())
     } else {
         Err(Error::Decode(
             "answer is not a fenced chapter of the requested assistant".into(),
@@ -55,7 +55,7 @@ fn checked_catalog(rows: Vec<AssistantCatalogEntry>) -> Result<Vec<AssistantCata
             return Err(Error::Decode("duplicate named assistant in catalog".into()));
         }
         if let Some(current) = &row.current {
-            checked_session(current.clone(), &row.config.id)?;
+            validate_session(current, &row.config.id)?;
         }
     }
     Ok(rows)
@@ -72,10 +72,9 @@ impl Client {
 
     pub fn open_assistant(&self, id: &NamedAssistantId) -> Result<SessionInfo, Error> {
         let path = format!("{CATALOG}/{id}/open");
-        checked_session(
-            decode(&path, &self.exchange("PUT", &path, &serde_json::json!({}))?)?,
-            id,
-        )
+        let info = decode(&path, &self.exchange("PUT", &path, &serde_json::json!({}))?)?;
+        validate_session(&info, id)?;
+        Ok(info)
     }
 
     pub fn rename_assistant(
@@ -113,15 +112,15 @@ impl Transport {
     }
 
     pub async fn open_assistant(&self, id: &NamedAssistantId) -> Result<SessionInfo, Error> {
-        checked_session(
-            self.send_json(
+        let info = self
+            .send_json(
                 Method::PUT,
                 &format!("{CATALOG}/{id}/open"),
                 &serde_json::json!({}),
             )
-            .await?,
-            id,
-        )
+            .await?;
+        validate_session(&info, id)?;
+        Ok(info)
     }
 
     pub async fn rename_assistant(
