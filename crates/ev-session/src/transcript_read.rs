@@ -184,7 +184,7 @@ mod tests {
         // the oversized line fits only if it's the first line on its page.
         assert_eq!(page(&lines, 3), &lines[3..4]);
         assert_eq!(page(&lines, 4), &lines[4..]);
-        assert!(page(&lines, lines.len()).is_empty());
-        assert!(page(&lines, usize::MAX).is_empty());
+        assert_eq!(page(&lines, lines.len()), &[] as &[Bytes]);
+        assert_eq!(page(&lines, usize::MAX), &[] as &[Bytes]);
     }
 }

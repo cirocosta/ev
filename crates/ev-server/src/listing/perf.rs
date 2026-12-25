@@ -12,6 +12,7 @@ use tower::ServiceExt as _;
 #[test]
 #[ignore = "manual scoped performance comparison"]
 fn bench_legacy_label_decoration() {
+    const ROWS: u64 = 1024;
     perf::header("listing row decoration, with and without a resolved legacy label");
     let rt = runtime();
     let _context = rt.enter();
@@ -28,7 +29,6 @@ fn bench_legacy_label_decoration() {
         "ended": {"time": now, "status": "done", "turn": "t"},
         "settings": {"provider": "fixture", "model": "fixture", "permissions": "ask"}
     });
-    const ROWS: u64 = 1024;
     for (case, name) in [
         ("no override", None),
         ("legacy override", Some("Release notes")),
