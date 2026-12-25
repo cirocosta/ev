@@ -322,3 +322,22 @@ fn a_line_of_prose_reads_as_the_parser_reads_it() {
         assert_eq!(a, b, "{text:?}");
     }
 }
+
+#[test]
+fn a_blank_line_after_an_items_link_definition_is_read() {
+    // pulldown-cmark 0.13.4 panics on these.
+    for src in [
+        "- [ref]: /u\n\t\t",
+        "1. [ref]: /u\n      ",
+        "> * [ref]: /u\n\t",
+    ] {
+        let rows: Vec<String> = parse(src, Role::Answer).blocks.iter().map(show).collect();
+        assert_eq!(rows.len(), 1, "{src:?}: {rows:?}");
+        let rows: Vec<String> = parse(&format!("{src}\n\nAfter."), Role::Answer)
+            .blocks
+            .iter()
+            .map(show)
+            .collect();
+        assert_eq!(rows.last().map(String::as_str), Some("p|After."), "{src:?}");
+    }
+}
