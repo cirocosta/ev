@@ -61,6 +61,7 @@ struct Live {
 struct Shared {
     dir: PathBuf,
     loaded: Mutex<HashMap<SessionId, Live>>,
+    loaded_probes: AtomicUsize,
     watchers: Mutex<HashMap<SessionId, usize>>,
     folds: Mutex<Vec<SessionId>>,
     folding: AtomicUsize,
@@ -72,6 +73,7 @@ struct Shared {
     /// taken by the next call that finds the session not loaded.
     absent_gate: Mutex<Option<Gate>>,
     sort_gate: Mutex<Option<Gate>>,
+    updated_reads: AtomicUsize,
     encode_gate: Mutex<Option<Gate>>,
     unreadable: Mutex<BTreeSet<SessionId>>,
     damage_log: Mutex<Vec<SessionId>>,
@@ -176,6 +178,7 @@ impl Sessions for Fake {
     }
 
     fn loaded(&self, id: SessionId, known: Option<LoadedKey>) -> Loaded<Entry> {
+        self.0.loaded_probes.fetch_add(1, Ordering::Relaxed);
         let loaded = self.0.loaded.lock().unwrap();
         let Some(live) = loaded.get(&id) else {
             drop(loaded);
@@ -200,6 +203,19 @@ impl Sessions for Fake {
             key,
             entry: Some(entry),
         }
+    }
+
+    fn dynamic_ids(&self) -> HashSet<SessionId> {
+        let mut ids: HashSet<_> = self.0.loaded.lock().unwrap().keys().copied().collect();
+        ids.extend(
+            self.0
+                .watchers
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|(&id, &n)| (n != 0).then_some(id)),
+        );
+        ids
     }
 
     fn watchers(&self, id: SessionId) -> usize {
@@ -230,6 +246,7 @@ impl Sessions for Fake {
     }
 
     fn updated<'a>(&self, entry: &'a Entry) -> &'a str {
+        self.0.updated_reads.fetch_add(1, Ordering::Relaxed);
         let gate = self.0.sort_gate.lock().unwrap().take();
         pass(gate);
         &entry.updated
@@ -565,8 +582,11 @@ fn a_change_replaces_one_allocation_and_costs_one_fold() {
     let (folds, first) = w.folds_in(|| w.listing());
     assert_eq!(folds, 3);
     let generation = w.catalog.listing_generation();
+    w.shared.loaded_probes.store(0, Ordering::Relaxed);
     let (folds, again) = w.folds_in(|| w.listing());
     assert_eq!(folds, 0);
+    assert_eq!(w.shared.loaded_probes.load(Ordering::Relaxed), 0);
+    w.shared.loaded_probes.store(0, Ordering::Relaxed);
     assert!(Arc::ptr_eq(&first, &again));
     assert_eq!(w.catalog.listing_generation(), generation);
 
@@ -576,6 +596,7 @@ fn a_change_replaces_one_allocation_and_costs_one_fold() {
     assert!(w.catalog.listing_generation() > generation);
     let (folds, second) = w.folds_in(|| w.listing());
     assert_eq!(folds, 1);
+    assert!(w.shared.loaded_probes.load(Ordering::Relaxed) <= 2);
     assert_eq!(second[0].title, "mail");
     assert!(Arc::ptr_eq(&second[1], &first[0]));
     assert!(Arc::ptr_eq(&second[2], &first[2]));
@@ -591,6 +612,30 @@ fn a_change_replaces_one_allocation_and_costs_one_fold() {
     assert_eq!(fresh, third);
     assert!(fresh.iter().zip(&*third).all(|(a, b)| !Arc::ptr_eq(a, b)));
     assert!(Arc::ptr_eq(&w.listing(), &third));
+
+    // The last viewer has left the dynamic ID set, but the prior row
+    // still needs a point observation until that count has been cleared.
+    w.watch(ids[0], 0);
+    let (folds, fourth) = w.folds_in(|| w.listing());
+    assert_eq!((folds, fourth[2].watchers), (0, 0));
+    assert!(Arc::ptr_eq(&fourth[0], &third[0]));
+}
+
+#[test]
+fn one_changed_row_moves_into_a_tie_without_sorting_the_rest() {
+    let w = world();
+    let first = w.session(1, "0");
+    for n in 2..=64 {
+        w.session(n, "1");
+    }
+    w.listing();
+    w.append(first, "title 1 moved\n");
+    w.catalog.changed(first);
+    w.shared.updated_reads.store(0, Ordering::Relaxed);
+    let listed = w.listing();
+    assert_eq!(listed[0].title, "moved");
+    assert!(w.shared.updated_reads.load(Ordering::Relaxed) <= 16);
+    assert_eq!(listed, w.catalog.list_fresh().unwrap());
 }
 
 #[test]

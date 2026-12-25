@@ -192,6 +192,16 @@ impl Dormancy {
                 .count()
         })
     }
+    /// visit IDs that may have parked viewers; disconnected viewers are
+    /// filtered when counting a row, not while gathering candidates.
+    pub(super) fn visit_watched(&self, mut visit: impl FnMut(&str)) {
+        for (id, parked) in &*lock(&self.parked) {
+            if !parked.watches.is_empty() {
+                visit(id);
+            }
+        }
+    }
+
     /// The controller session `id` had when it unloaded.
     pub(crate) fn controller(&self, id: &str) -> String {
         lock(&self.parked)

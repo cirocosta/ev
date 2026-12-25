@@ -8,7 +8,7 @@ use bytes::Bytes;
 use ev_protocol::authority::AuthoritativeState;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Read,
     path::{Path, PathBuf},
     sync::{
@@ -75,6 +75,19 @@ impl Sessions for Source {
         let id = std::str::from_utf8(&ascii).expect("hex session id");
         let session = lock(&self.sessions).get(id).cloned();
         session.map_or(Loaded::Absent, |session| session.catalog_row(known))
+    }
+
+    fn dynamic_ids(&self) -> HashSet<SessionId> {
+        let mut ids: HashSet<_> = lock(&self.sessions)
+            .keys()
+            .filter_map(|id| SessionId::parse(id))
+            .collect();
+        self.dormancy.visit_watched(|id| {
+            if let Some(id) = SessionId::parse(id) {
+                ids.insert(id);
+            }
+        });
+        ids
     }
 
     fn watchers(&self, id: SessionId) -> usize {

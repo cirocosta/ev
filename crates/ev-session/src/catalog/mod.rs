@@ -226,10 +226,8 @@ pub enum Loaded<E> {
 
 /// the existing session machinery, as the catalog sees it.
 ///
-/// every listing calls `loaded` once per session, and `watchers` once per
-/// session that is not loaded. that is the whole cost of an unchanged listing,
-/// so both should be a map lookup that does no I/O and, when nothing changed,
-/// does not allocate.
+/// the catalog can skip individual lookups for checked, quiet rows. every
+/// port here is passive: listing must not load an owner or repair its journal.
 pub trait Sessions: Send + Sync {
     type Entry: Clone + PartialEq + Send + Sync;
     /// what a placeholder needs from a damaged journal's readable header.
@@ -242,6 +240,9 @@ pub trait Sessions: Send + Sync {
     fn fold(&self, id: SessionId) -> FoldRead<Self::Entry, Self::Header>;
     /// must not load. compares and projects under one session observation.
     fn loaded(&self, id: SessionId, known: Option<LoadedKey>) -> Loaded<Self::Entry>;
+    /// loaded owners and parked IDs with watchers, collected without probing
+    /// the catalog's dormant rows. extra IDs are safe; missing IDs are not.
+    fn dynamic_ids(&self) -> HashSet<SessionId>;
     /// viewers of an unloaded session.
     fn watchers(&self, id: SessionId) -> usize;
 
@@ -502,6 +503,23 @@ struct Peek<E> {
 }
 
 impl<E> Peek<E> {
+    /// skip the owner and watcher ports only for a settled file row.
+    /// a formerly watched row must still observe its last viewer leaving.
+    fn quiet_until(&self, now: Instant) -> Option<Instant> {
+        let slot = self.slot.as_deref()?;
+        if !self.clean || self.doubted || !matches!(slot.source, Source::File { .. }) {
+            return None;
+        }
+        if slot
+            .content
+            .shown()
+            .is_some_and(|row| row.watchers != Some(0))
+        {
+            return None;
+        }
+        slot.deadline().filter(|&until| now < until)
+    }
+
     fn still(&self, record: Option<&Record<E>>) -> bool {
         match (&self.slot, record.and_then(|record| record.slot.as_ref())) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -537,6 +555,7 @@ struct Published<E> {
     /// a view that showed these rows.
     tick: u64,
     by_id: Vec<Arc<E>>,
+    order: Arc<[usize]>,
     listing: Listing<E>,
 }
 
@@ -826,8 +845,20 @@ impl<S: Sessions> Catalog<S> {
     fn list_at(&self, now: Instant) -> Result<(Listing<S::Entry>, Instant), CatalogError> {
         let mut deadline = self.refresh_index(now)?;
         let (view, last) = self.view();
+        let generation = self.listing_generation();
+        let dynamic = self.sessions.dynamic_ids();
+        // The two source registries are sampled separately. If anything
+        // moved across the sample, use individual observations instead.
+        let quiet = generation == self.listing_generation();
         let (mut looked, mut cold) = (Vec::new(), Vec::new());
         for (at, peek) in view.records.iter().enumerate() {
+            if quiet
+                && let Some(until) = peek.quiet_until(now)
+                && !dynamic.contains(&peek.id)
+            {
+                deadline = deadline.min(until);
+                continue;
+            }
             match self.look(now, view.tick, peek, ReadMode::Listing) {
                 Look::Same => {
                     if let Some(until) = peek.slot.as_deref().and_then(Slot::deadline) {
@@ -1466,11 +1497,7 @@ impl<S: Sessions> Catalog<S> {
     /// the records still show the same rows, and no newer one is kept.
     fn publish(&self, by_id: Vec<Arc<S::Entry>>) -> Listing<S::Entry> {
         let (view, last) = self.view();
-        let last = last.filter(|last| same_rows(last.by_id.iter(), &by_id));
-        let listing = match last {
-            Some(last) => Arc::clone(&last.listing),
-            None => self.sorted(by_id.clone()),
-        };
+        let (order, listing) = self.order_rows(&by_id, last.as_deref());
         let shown = view.records.iter().filter_map(Peek::shown);
         if !same_rows(shown.map(|shown| &shown.row), &by_id) {
             return listing;
@@ -1478,6 +1505,7 @@ impl<S: Sessions> Catalog<S> {
         let published = Arc::new(Published {
             tick: view.tick,
             by_id,
+            order,
             listing: Arc::clone(&listing),
         });
         let mut state = lock(&self.state);
@@ -1499,6 +1527,52 @@ impl<S: Sessions> Catalog<S> {
                 listing
             }
         }
+    }
+
+    /// repair the previous permutation when just one visible offset changed.
+    /// immutable rows at every other offset retain their relative order.
+    fn order_rows(
+        &self,
+        by_id: &[Arc<S::Entry>],
+        last: Option<&Published<S::Entry>>,
+    ) -> (Arc<[usize]>, Listing<S::Entry>) {
+        let cmp = |a: usize, b: usize| {
+            self.sessions
+                .updated(&by_id[b])
+                .cmp(self.sessions.updated(&by_id[a]))
+                .then_with(|| a.cmp(&b))
+        };
+        let repaired = last
+            .filter(|last| last.by_id.len() == by_id.len())
+            .and_then(|last| {
+                let mut changed = last
+                    .by_id
+                    .iter()
+                    .zip(by_id)
+                    .enumerate()
+                    .filter_map(|(at, (old, new))| (!Arc::ptr_eq(old, new)).then_some(at));
+                match (changed.next(), changed.next()) {
+                    (None, _) => Some((Arc::clone(&last.order), Arc::clone(&last.listing))),
+                    (Some(at), None) => {
+                        let mut order: Vec<_> =
+                            last.order.iter().copied().filter(|&i| i != at).collect();
+                        let insert = order.partition_point(|&other| cmp(other, at).is_lt());
+                        order.insert(insert, at);
+                        Some(Self::ordered(by_id, order))
+                    }
+                    _ => None,
+                }
+            });
+        repaired.unwrap_or_else(|| {
+            let mut order: Vec<_> = (0..by_id.len()).collect();
+            order.sort_unstable_by(|&a, &b| cmp(a, b));
+            Self::ordered(by_id, order)
+        })
+    }
+
+    fn ordered(by_id: &[Arc<S::Entry>], order: Vec<usize>) -> (Arc<[usize]>, Listing<S::Entry>) {
+        let listing = order.iter().map(|&at| Arc::clone(&by_id[at])).collect();
+        (order.into(), listing)
     }
 
     /// newest `updated` string first. the sort is stable and its input is in id
