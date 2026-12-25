@@ -323,7 +323,8 @@ impl Document {
         let result = if repeated {
             let line = (self.line() + n - 1).min(self.last_line());
             Some(Motion {
-                to: self.buf.line_start(line),
+                // a yank leaves the cursor where it is
+                to: self.buf.line_start(line).max(self.cursor),
                 extent: Extent::Line,
             })
         } else {
@@ -759,21 +760,10 @@ impl Document {
             let end = self.cursor.max(to);
             let first = self.buf.line_of(start);
             let last = self.buf.line_of(end);
-            let from_indent = start <= self.first_nonblank(first);
-            if first != last && extent == Extent::Exclusive && end == self.buf.line_start(last) {
-                if from_indent {
-                    // the exclusive paragraph edge at column zero is outside the edit
-                    // for a backwards motion it is the original cursor that is excluded
-                    return Some(Motion {
-                        to,
-                        extent: Extent::LineBeforeBoundary,
-                    });
-                }
-                to = self.buf.line_end(last - 1);
-            } else if first != last
+            if first != last
                 && extent == Extent::Inclusive
                 && operator == Some('d')
-                && from_indent
+                && start <= self.first_nonblank(first)
             {
                 extent = Extent::Line;
             }
@@ -840,10 +830,15 @@ impl Document {
                 at = self.word_forward_from(at);
             }
             if key == "w" && operator.is_some() && !inclusive && i + 1 == n {
-                // the last word of an operator stops at the line's end
+                // the last word of an operator stops at the line's end, and
+                // an empty line is a word up to the next line
                 let end = self.buf.end_of_line(old);
-                if self.buf.line_of(at) > self.buf.line_of(old) && old < end {
-                    at = end;
+                if self.buf.line_of(at) > self.buf.line_of(old) {
+                    at = if old < end {
+                        end
+                    } else {
+                        self.buf.next_boundary(end)
+                    };
                 }
             }
             if at == old && !(change_word && i == 0) {
@@ -871,8 +866,17 @@ impl Document {
         (at > 0).then(|| self.buf.prev_boundary(at))
     }
 
+    /// Whether an empty line starts at `at`: a word of its own to `w` and
+    /// `b`.
+    fn empty_line_at(&self, at: usize) -> bool {
+        // the byte first: a long run of spaces asks at each of them
+        matches!(self.buf.byte(at), Some(b'\n' | b'\r'))
+            && self.buf.start_of_line(at) == at
+            && self.buf.end_of_line(at) == at
+    }
+
     /// The start of the next word: past the current run and the space after
-    /// it, line ends included; the end of the text at the last word. Every
+    /// it, up to an empty line; the end of the text at the last word. Every
     /// step is a cluster, so the result is on a boundary.
     fn word_forward_from(&self, from: usize) -> usize {
         let len = self.buf.len();
@@ -882,7 +886,7 @@ impl Document {
                 at = self.buf.next_boundary(at);
             }
         }
-        while at < len && self.class_at(at) == Some(0) {
+        while at < len && self.class_at(at) == Some(0) && (at == from || !self.empty_line_at(at)) {
             at = self.buf.next_boundary(at);
         }
         at
@@ -895,6 +899,9 @@ impl Document {
                 break;
             }
             at = s;
+            if self.empty_line_at(at) {
+                return at;
+            }
         }
         if let Some(k) = self.cluster_before(at).and_then(|s| self.class_at(s)) {
             while let Some(s) = self.cluster_before(at) {
@@ -932,8 +939,19 @@ impl Document {
 
     fn operate(&mut self, op: char, motion: Motion) {
         let mut range = self.cursor.min(motion.to)..self.cursor.max(motion.to);
-        let linewise = matches!(motion.extent, Extent::Line | Extent::LineBeforeBoundary);
-        match motion.extent {
+        let mut extent = motion.extent;
+        let (first, last) = (self.buf.line_of(range.start), self.buf.line_of(range.end));
+        if extent == Extent::Exclusive && first != last && range.end == self.buf.line_start(last) {
+            // an edge at column zero leaves the line break before it out of
+            // the edit, unless whole lines are in it
+            if range.start <= self.first_nonblank(first) {
+                extent = Extent::LineBeforeBoundary;
+            } else {
+                range.end = self.buf.line_end(last - 1);
+            }
+        }
+        let linewise = matches!(extent, Extent::Line | Extent::LineBeforeBoundary);
+        match extent {
             Extent::Line => {
                 range.start = self.buf.start_of_line(range.start);
                 let last = self.buf.line_of(range.end);
@@ -968,7 +986,11 @@ impl Document {
         } else {
             self.change(|d| {
                 d.splice(range.clone(), "");
-                d.cursor = range.start;
+                d.cursor = if linewise {
+                    d.first_nonblank(d.buf.line_of(range.start))
+                } else {
+                    range.start
+                };
             });
         }
     }
@@ -1411,7 +1433,9 @@ impl Document {
         for r in ranges.iter().rev() {
             self.splice(r.clone(), "");
         }
-        self.cursor = if v.kind == VisualKind::Line {
+        self.cursor = if v.kind == VisualKind::Line && own {
+            self.first_nonblank(self.buf.line_of(ranges[0].start))
+        } else if v.kind == VisualKind::Line {
             ranges[0].start
         } else {
             start
