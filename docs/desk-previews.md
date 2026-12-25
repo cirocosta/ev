@@ -26,6 +26,9 @@ Markdown supports Mermaid, document links and local images. Desk resolves
 images relative to the document on the server, within the workspace.
 It does not fetch web images.
 
+HTML comments are hidden. The preview reads `<br>`, `<img>`, `<details>`
+and `<summary>`; it shows other HTML tags as text.
+
 Oversized documents report **Preview unavailable**. Oversized diagrams
 show their source. To adjust the diagram budgets, edit
 `preview.max_mermaid_diagrams`, `preview.max_mermaid_bytes`, or
