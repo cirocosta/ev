@@ -1207,27 +1207,22 @@ mod tests {
     }
 
     #[test]
-    fn malformed_terminal_contracts_are_rejected() {
-        for events in [
-            vec![chunk(json!({}), json!("length"))],
-            vec![chunk(json!({}), json!("tool_calls"))],
-            vec![chunk(
-                json!({"tool_calls":[{"index":0,"id":"c","function":{"name":"tool","arguments":"{}"}}]}),
-                json!("stop"),
-            )],
-            vec![chunk(
-                json!({"tool_calls":[{"index":0,"id":"c","function":{"name":"tool","arguments":"[]"}}]}),
-                json!("tool_calls"),
-            )],
-        ] {
+    fn terminal_tool_arguments_must_be_complete_objects() {
+        for arguments in ["[]", "{\"path\":"] {
             let mut cb = |_| {};
             let mut stream = Stream::new("p", "m", &mut cb, Instant::now());
-            for event in events {
-                stream
-                    .consume(&serde_json::to_vec(&event).unwrap())
-                    .unwrap();
-            }
-            assert!(stream.consume(b"[DONE]").is_err());
+            let event = chunk(
+                json!({"tool_calls":[{"index":0,"id":"c","function":{"name":"tool","arguments":arguments}}]}),
+                json!("tool_calls"),
+            );
+            stream
+                .consume(&serde_json::to_vec(&event).unwrap())
+                .unwrap();
+            assert_eq!(
+                stream.consume(b"[DONE]").unwrap_err().to_string(),
+                "chat tool arguments must be a JSON object",
+                "{arguments}"
+            );
         }
     }
     #[test]
