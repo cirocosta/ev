@@ -3474,9 +3474,14 @@ fn a_signal_in_the_delegation_wait_keeps_the_answer_in_the_object() {
         .unwrap();
     let ends = turn_ends(root, &ask.session);
     assert_eq!(ends.len(), 1);
-    // the signal's own lines follow the child's activity.
+    // a line of the child's activity can come after the signal's own lines.
     let said = stderr.find("ev: no turn is running").unwrap();
-    let error = stderr[said..].strip_prefix("ev: ").unwrap().trim_end();
+    let own: Vec<_> = stderr[said..]
+        .lines()
+        .take_while(|line| line.starts_with("ev: "))
+        .collect();
+    let own = own.join("\n");
+    let error = own.strip_prefix("ev: ").unwrap();
     assert!(error.contains("subagents still running: 1"), "{error}");
     assert_eq!(
         json_result(&stdout),
