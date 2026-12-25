@@ -1029,6 +1029,14 @@ impl Review {
                         self.pending = None;
                     }
                 }
+                // The tip poll observes this branch, not the rest of the ref list.
+                if (previous.head != repo.head || previous.branch != repo.branch)
+                    && let (Some(head), Some(branch)) = (&repo.head, &repo.branch)
+                    && branch.starts_with("refs/heads/")
+                    && let Some(reference) = previous.refs.iter_mut().find(|r| r.name == *branch)
+                {
+                    reference.commit.clone_from(head);
+                }
                 previous.head.clone_from(&repo.head);
                 previous.branch.clone_from(&repo.branch);
             }

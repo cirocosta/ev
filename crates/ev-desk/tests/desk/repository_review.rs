@@ -74,7 +74,7 @@ fn visible_history_reloads_when_head_moves() {
         id: id.to_string().repeat(40),
         parents: Vec::new(),
         author: "Alex".to_owned(),
-        date: "2026-11-19T09:00:00Z".to_owned(),
+        date: "fixture date".to_owned(),
         subject: subject.to_owned(),
         message: String::new(),
     };
@@ -87,6 +87,14 @@ fn visible_history_reloads_when_head_moves() {
         Answer::Repository(Repository {
             root: "/w".to_owned(),
             head: Some(before.id.clone()),
+            branch: Some("refs/heads/topic".into()),
+            refs: ["refs/heads/topic", "refs/heads/keep"]
+                .into_iter()
+                .map(|name| Reference {
+                    name: name.into(),
+                    commit: before.id.clone(),
+                })
+                .collect(),
             ..Repository::default()
         }),
     );
@@ -113,6 +121,7 @@ fn visible_history_reloads_when_head_moves() {
     wait_for(&mut rig, &bus, 4);
     draw_reply(&mut rig, &bus, 3, Answer::Files(Vec::new()));
     assert!(rig.rect_of("Previous tip").is_some());
+    assert!(rig.rect_of("Alex · fixture date · HEAD").is_some());
 
     rig.script.advance(std::time::Duration::from_secs(3));
     rig.nudge();
@@ -127,7 +136,7 @@ fn visible_history_reloads_when_head_moves() {
         5,
         Answer::HistoryTip(HistoryTip {
             head: Some(after.id.clone()),
-            branch: None,
+            branch: Some("refs/heads/topic".into()),
         }),
     );
     wait_for(&mut rig, &bus, 7);
@@ -156,6 +165,12 @@ fn visible_history_reloads_when_head_moves() {
     );
     rig.settle("new HEAD is shown without refresh", |_| true);
     assert!(rig.rect_of("New tip").is_some());
+    assert!(rig.rect_of("Alex · fixture date · HEAD").is_some());
+    assert!(
+        rig.rect_of("Alex · fixture date · keep").is_some(),
+        "only the other branch still points at the old tip"
+    );
+    assert!(rig.rect_of("Alex · fixture date · topic").is_none());
 }
 
 /// Commit `id` of a straight line of commits that starts at 0.
