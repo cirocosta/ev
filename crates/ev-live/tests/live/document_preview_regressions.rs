@@ -2,7 +2,25 @@
 
 use ev_live::RowBody;
 use ev_live::row::document::{Limits, Piece, derive_with_limits};
-use ev_live::row::model::BlockKind;
+use ev_live::row::model::{BlockKind, SpanStyle};
+
+#[test]
+fn markdown_details_show_a_title_and_their_contents() {
+    let source =
+        "<details>\n<summary>Full<br>log</summary>\n\nThe test body.\n\n</details>\n\nAfter.\n";
+    let doc = derive_with_limits(source, Limits::default()).expect("Markdown preview");
+    let blocks: Vec<_> = doc
+        .rows
+        .iter()
+        .map(|row| match &*row.body {
+            RowBody::Text(block) => block,
+            other => panic!("unexpected preview row: {other:?}"),
+        })
+        .collect();
+    let text: Vec<_> = blocks.iter().map(|block| &*block.text).collect();
+    assert_eq!(text, ["Full log", "The test body.", "After."]);
+    assert!(blocks[0].spans[0].style.has(SpanStyle::BOLD));
+}
 
 #[test]
 fn malformed_front_matter_keeps_fences_and_links_as_literal_yaml() {
