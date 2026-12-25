@@ -101,20 +101,20 @@ chapter. **Show earlier messages** opens the prior chapter; **Continue conversat
 
 ### The panel in the menu bar
 
-On macOS, click ev's menu-bar waves and choose an assistant by name and machine. The local Default opens
-in quick chat; the other assistants open in Desk. The panel grows with the latest exchange. Scroll for older
-messages, or paste or drop images.
+On macOS, click ev's menu-bar waves. The number counts sessions waiting for approval or an answer.
+**Needs You** lists the newest of these, and **Working** lists running sessions, not their helpers.
+Choose an assistant by name and machine: the local Default opens in quick chat; others open in Desk.
+The panel grows with the latest exchange. Scroll for older messages, or paste or drop images.
 
 - **Esc**, **Cmd-W**, or a click elsewhere hides the panel. A running turn goes
   on; **Stop** in the header ends it.
-- **Open in ev** goes on in the main window. Files, changes, other sessions and
-  settings open there too.
+- **Open in ev** continues in the main window. Files, changes, other sessions, and settings open there too.
 - Plain unsent text can follow you between windows if the other box is available.
   Drafts with images, a model or effort choice, or Plan or Goal mode stay where you wrote them.
 - **More** in the panel opens the native menu again.
 
-**Window > Assistant Panel** opens it from the application. The command has no default shortcut; [bind
-one](#settings-and-shortcuts) to `app.assistant_panel`.
+**Window > Assistant Panel** shows or hides the local Default's panel. The command has no default
+shortcut; [bind one](#settings-and-shortcuts) to `app.assistant_panel`.
 
 ## Send a message or run work
 
