@@ -288,14 +288,16 @@ impl Manager {
                 "limit must be 1 to {MAX_PAGE}"
             )));
         }
-        let ids = self.journal_ids()?;
+        let ids = self.catalog.id_snapshot()?;
         let start = usize::try_from(after).unwrap_or(usize::MAX).min(ids.len());
         let mut sessions = Vec::new();
         let mut bytes = 0;
         let mut next = start;
         let mut has_more = false;
-        for (index, id) in ids.iter().enumerate().skip(start) {
-            let info = match self.describe(id) {
+        for (index, id) in ids.iter().copied().enumerate().skip(start) {
+            let ascii = id.ascii();
+            let id = std::str::from_utf8(&ascii).expect("hex session id");
+            let info = match self.catalog.describe(id).map_err(SessionError::from) {
                 Ok(info) => info,
                 // companions, deletions, sessions gone since the read, and
                 // damaged journals, which a listing reports.
@@ -404,8 +406,7 @@ impl Manager {
         drop(journal);
         // a summary kept for the journal predates the mail; a listing within
         // the restamp window would serve it unchanged.
-        lock(&self.stamped).loaded.insert(id.to_owned());
-        self.generation.fetch_add(1, Ordering::Release);
+        self.catalog_changed(id);
         drop(running);
         drop(reservation);
         // viewers of the unloaded session attach again and read it.

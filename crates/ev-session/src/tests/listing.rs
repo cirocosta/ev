@@ -68,17 +68,18 @@ fn loaded_row_and_reuse_key_share_one_shell_count() {
     let runner = Arc::new(ChangingRunner::default());
     let tools = ev_tools::ToolSet::new(root.clone(), BTreeMap::new()).with_runner(runner.clone());
     assert!(session.tools.set(Arc::new(tools)).is_ok());
-    let id = session.id();
-    let mut shared = Shared::default();
+    let mut known = None;
     for (index, expected) in [1, 0, 1].into_iter().enumerate() {
-        let (row, _) = manager
-            .describe_kept_as(&id, true, Some(&mut shared))
-            .unwrap()
-            .unwrap();
+        let catalog::Loaded::Changed {
+            key,
+            entry: Some(row),
+        } = session.catalog_row(known)
+        else {
+            panic!("shell changes publish a row");
+        };
         assert_eq!(row["shells"], expected);
-        assert!(
-            matches!(&shared.summaries[&id].1, Source::Loaded { shells, .. } if *shells == expected)
-        );
+        assert_eq!(key.shells, expected);
+        known = Some(key);
         assert_eq!(runner.0.load(Ordering::Relaxed), index + 1);
     }
     manager.shutdown().unwrap();
@@ -187,45 +188,13 @@ fn loading_and_unloading_move_the_generation() {
 }
 
 #[test]
-fn heads_order_as_their_times_do() {
-    let long = "2026-11-10T07:22:34.123456789+02:00";
-    let times = [
-        "",
-        "a",
-        "a\0",
-        "ab",
-        "2026-11-10T07:22:34.123456789Z",
-        "2026-11-10T07:22:34.123456790Z",
-        "2026-11-10T07:22:34Z",
-        // as long as a head holds, then one byte more, then alike past it.
-        &long[..32],
-        &long[..33],
-        long,
-        "2026-11-10T07:22:34.123456789+02:30",
-    ];
-    for a in times {
-        for b in times {
-            let (head_a, head_b) = (head(&json!({"updated": a})), head(&json!({"updated": b})));
-            let by_head = head_a.cmp(&head_b).then_with(|| {
-                if head_a.1 < LONGER {
-                    std::cmp::Ordering::Equal
-                } else {
-                    a.cmp(b)
-                }
-            });
-            assert_eq!(by_head, a.cmp(b), "{a:?} and {b:?}");
-        }
-    }
-}
-
-#[test]
 fn a_write_leaves_the_summary_current_for_readers_without_the_lock() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);
     let kept = |session: &Session| {
         let kept = lock(&session.summary);
         let (version, summary) = kept.as_ref().expect("a kept summary");
-        (*version, summary.clone())
+        (*version, summary.row.clone())
     };
     let title = |text: &str| MetaChange {
         title: Some(text.into()),
@@ -249,182 +218,21 @@ fn a_write_leaves_the_summary_current_for_readers_without_the_lock() {
 }
 
 #[test]
-fn journal_ids_are_kept_while_the_directory_stands() {
-    let script = Script::new(vec![]);
-    let (root, manager, session) = fixture(&script);
-    let id = text(&session.info(), "id").to_owned();
-    let directory = root.join("sessions");
-    let stand = |ago: Duration| {
-        let time = std::time::SystemTime::now() - ago;
-        fs::File::open(&directory)
-            .unwrap()
-            .set_modified(time)
-            .unwrap();
-    };
-    let aged = |manager: &Manager, by: Duration| {
-        let mut kept = lock(&manager.ids);
-        let kept = kept.kept.as_mut().unwrap();
-        kept.read = Instant::now().checked_sub(by).unwrap();
-        kept.settled
-    };
-    // ids read from a directory that just changed stand, unsettled, for
-    // two seconds past their read.
-    let first = manager.journal_ids().unwrap();
-    assert_eq!(*first, *std::slice::from_ref(&id));
-    assert!(Arc::ptr_eq(&first, &manager.journal_ids().unwrap()));
-    assert!(!aged(&manager, RACY));
-    assert!(!Arc::ptr_eq(&first, &manager.journal_ids().unwrap()));
-    // ids read from one that stood a while stand for a minute.
-    stand(Duration::from_secs(10));
-    let kept = manager.journal_ids().unwrap();
-    assert!(aged(&manager, RACY));
-    assert!(Arc::ptr_eq(&kept, &manager.journal_ids().unwrap()));
-    assert!(aged(&manager, RESTAMP_EVERY));
-    assert!(!Arc::ptr_eq(&kept, &manager.journal_ids().unwrap()));
-    // a journal another process adds moves the directory's time: the ids
-    // are read again.
-    let other = new_id();
-    fs::copy(
-        directory.join(format!("{id}.jsonl")),
-        directory.join(format!("{other}.jsonl")),
-    )
-    .unwrap();
-    let mut both = vec![id.clone(), other.clone()];
-    both.sort();
-    assert_eq!(*manager.journal_ids().unwrap(), both);
-    // a session this manager creates or deletes is in the kept ids
-    // without another read, and unsettles them.
-    stand(Duration::from_secs(10));
-    manager.journal_ids().unwrap();
-    assert!(aged(&manager, Duration::ZERO));
-    let created = manager
-        .create(
-            &new_id(),
-            root.to_str().unwrap(),
-            vec![],
-            settings_for_test(),
-            None,
-        )
-        .unwrap();
-    let created = text(&created.info(), "id").to_owned();
-    let read = lock(&manager.ids).kept.as_ref().unwrap().read;
-    let mut all = vec![id, other, created.clone()];
-    all.sort();
-    assert_eq!(*manager.journal_ids().unwrap(), all);
-    manager.archive(&created, "client", false, false).unwrap();
-    manager.delete(&created).unwrap();
-    all.retain(|id| *id != created);
-    assert_eq!(*manager.journal_ids().unwrap(), all);
-    {
-        let kept = lock(&manager.ids);
-        let kept = kept.kept.as_ref().unwrap();
-        assert_eq!(kept.read, read, "the directory was read again");
-        assert!(!kept.settled);
-    }
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-
-/// A journal this manager creates, forks, deletes or removes as empty in
-/// the tick of the last read of the directory leaves the directory's
-/// time as the kept ids have it. Read before the change is noted, the
-/// ids still show the directory as it is.
-#[test]
-fn journal_ids_show_a_change_made_within_their_tick() {
-    let script = Script::new(vec![]);
-    let (root, manager, session) = fixture(&script);
-    let id = text(&session.info(), "id").to_owned();
-    let directory = root.join("sessions");
-    let noted = Arc::new(Mutex::new(Vec::new()));
-    BEFORE_NOTE.set(Some(Box::new({
-        let (manager, directory, noted) = (manager.clone(), directory.clone(), noted.clone());
-        move |changed: &str| {
-            // the change lands in the tick of the kept read.
-            let modified = lock(&manager.ids).kept.as_ref().map(|kept| kept.modified);
-            if let Some(modified) = modified {
-                fs::File::open(&directory)
-                    .unwrap()
-                    .set_modified(modified)
-                    .unwrap();
-            }
-            let ids = manager.journal_ids().unwrap();
-            let held = directory.join(format!("{changed}.jsonl")).exists();
-            assert_eq!(ids.iter().any(|id| id == changed), held, "{changed}");
-            lock(&noted).push(changed.to_owned());
-        }
-    })));
-    manager.journal_ids().unwrap();
-    let created = manager
-        .create(
-            &new_id(),
-            root.to_str().unwrap(),
-            vec![],
-            settings_for_test(),
-            None,
-        )
-        .unwrap();
-    let created = text(&created.info(), "id").to_owned();
-    let message = {
-        let mut owner = lock(&session.inner);
-        for (kind, key, payload) in [
-            ("turn.start", "turn_start", json!({"id":"turn"})),
-            (
-                "message",
-                "message",
-                json!({"role":"assistant","text":"answer"}),
-            ),
-            ("turn.end", "turn_end", json!({"id":"turn","status":"done"})),
-        ] {
-            session
-                .append(&mut owner, kind, key, payload, AppendClass::Normal)
-                .unwrap();
-        }
-        owner.state.last_seq - 1
-    };
-    let fork = manager.fork(&id, &new_id(), message).unwrap();
-    let fork = text(&fork.info(), "id").to_owned();
-    manager.archive(&created, "client", false, false).unwrap();
-    manager.delete(&created).unwrap();
-    // an empty journal a crash left behind goes at its first load.
-    let empty = new_id();
-    fs::File::create(directory.join(format!("{empty}.jsonl"))).unwrap();
-    manager.journal_ids().unwrap();
-    assert!(
-        manager
-            .get(&empty)
-            .is_err_and(|e| e.code == ErrorCode::NotFound)
-    );
-    BEFORE_NOTE.take();
-    assert_eq!(*lock(&noted), [created.clone(), fork, created, empty]);
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-
-/// A listing on another thread while this manager creates a session,
-/// whose journal the directory holds in the tick of the kept read, lists
-/// what the directory holds; so does the next one.
-#[test]
 fn a_listing_during_a_create_lists_its_journal() {
     let script = Script::new(vec![]);
     let (root, manager, _session) = fixture(&script);
-    let directory = root.join("sessions");
     manager.list().unwrap();
     let listed = |manager: &Manager, id: &str| {
         let list = std::thread::scope(|scope| scope.spawn(|| manager.list().unwrap()).join());
         list.unwrap().iter().any(|row| row["id"] == id)
     };
     BEFORE_NOTE.set(Some(Box::new({
-        let (manager, directory) = (manager.clone(), directory.clone());
+        let manager = manager.clone();
         move |changed: &str| {
-            let modified = lock(&manager.ids).kept.as_ref().map(|kept| kept.modified);
-            if let Some(modified) = modified {
-                fs::File::open(&directory)
-                    .unwrap()
-                    .set_modified(modified)
-                    .unwrap();
-            }
-            let folds = manager.describe_folded(changed).is_ok();
-            assert_eq!(listed(&manager, changed), folds);
+            assert!(
+                listed(&manager, changed),
+                "the complete journal is already visible"
+            );
         }
     })));
     let created = manager
@@ -454,76 +262,38 @@ fn unloaded_sessions_list_no_shells_rather_than_none() {
     assert_eq!(manager.describe(&id).unwrap()["shells"], 0);
     // a manager that only folds the journal.
     let observer = Manager::open(private_config(root.join("sessions"))).unwrap();
-    assert_eq!(observer.describe_folded(&id).unwrap()["shells"], 0);
+    assert_eq!(observer.describe(&id).unwrap()["shells"], 0);
     observer.shutdown().unwrap();
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
-fn a_listing_shows_kept_stale_and_unkept_journals_as_folds_do() {
-    let script = Script::new(vec![]);
-    let (root, manager, first) = fixture(&script);
-    let mut sessions = vec![first];
-    for _ in 0..11 {
-        let settings = Settings {
-            provider: "test".into(),
-            model: "test-model".into(),
-            permissions: "full-access".into(),
-            ..Settings::default()
-        };
-        let cwd = root.to_str().unwrap();
-        sessions.push(
-            manager
-                .create(&new_id(), cwd, Vec::new(), settings, None)
-                .unwrap(),
-        );
-    }
+fn a_dormant_point_read_sees_an_append_after_a_warm_listing() {
+    let (root, writer, session) = fixture(&Script::new(vec![]));
+    let id = session.id();
     let observer = Manager::open(private_config(root.join("sessions"))).unwrap();
-    let (ids, cold) = observer.describe_journals().unwrap();
-    assert_eq!(ids.len(), sessions.len());
-    // stale: the journal changed since its summary was kept.
-    for session in [&sessions[2], &sessions[7]] {
+    let original = observer.list_shared().unwrap().pop().unwrap();
+    assert_eq!(original["turn"], "");
+    {
         let mut owner = lock(&session.inner);
-        let turn = json!({"id":"later"});
         session
             .append(
                 &mut owner,
                 "turn.start",
                 "turn_start",
-                turn,
+                json!({"id":"later"}),
                 AppendClass::Normal,
             )
             .unwrap();
     }
-    // unkept: nothing is kept for the journal, so only a fold describes it.
-    let unkept = text(&sessions[5].info(), "id").to_owned();
-    observer.summaries().map.remove(&unkept);
-    // a minute on, when a listing reads every journal's metadata again.
-    lock(&observer.stamped).at = None;
-    let (listed_ids, mixed) = observer.describe_journals().unwrap();
-    assert_eq!(listed_ids, ids);
-    let folds: Vec<_> = ids
-        .iter()
-        .map(|id| observer.describe_folded(id).unwrap())
-        .collect();
-    let mixed: Vec<_> = mixed
-        .into_iter()
-        .map(|m| Arc::unwrap_or_clone(m.unwrap()))
-        .collect();
-    assert_eq!(mixed, folds);
-    let cold: Vec<_> = cold
-        .into_iter()
-        .map(|c| Arc::unwrap_or_clone(c.unwrap()))
-        .collect();
-    let changed: Vec<_> = (0..ids.len()).filter(|&n| cold[n] != mixed[n]).collect();
-    let later: Vec<_> = (0..ids.len())
-        .filter(|&n| mixed[n]["turn"] == "later")
-        .collect();
-    assert_eq!(changed, later);
-    assert_eq!(later.len(), 2);
+    assert_eq!(observer.describe(&id).unwrap()["turn"], "later");
+    let listed = observer.listed(&id).unwrap();
+    assert_eq!(listed["turn"], "later");
+    assert!(!Arc::ptr_eq(&original, &listed));
+    assert!(Arc::ptr_eq(&observer.list_shared().unwrap()[0], &listed));
     observer.shutdown().unwrap();
-    manager.shutdown().unwrap();
+    writer.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -584,8 +354,6 @@ fn listings_share_the_summaries_that_did_not_change() {
         &kept[&b],
         &by_id(observer.list_shared().unwrap())[&b]
     ));
-    // with no watchers, the listing shares the summary it keeps.
-    assert!(Arc::ptr_eq(&kept[&b], &observer.summaries().map[&b].1));
     observer.shutdown().unwrap();
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
@@ -645,7 +413,7 @@ fn a_damaged_journal_lists_as_a_row_and_stays_strict_to_load() {
     assert_eq!(peers.sessions.len(), 1);
 
     fs::write(&path, &whole).unwrap();
-    lock(&reopened.stamped).at = None;
+    reopened.describe(&damaged).unwrap();
     assert!(
         reopened
             .list()
@@ -657,13 +425,10 @@ fn a_damaged_journal_lists_as_a_row_and_stays_strict_to_load() {
 
     // the row is never saved: another build may read the journal.
     fs::write(&path, &broken).unwrap();
-    fs::remove_file(directory.join(".summaries.json")).unwrap();
-    let again = Manager::open(private_config(directory.clone())).unwrap();
+    let again = Manager::open(private_config(directory)).unwrap();
     again.list().unwrap();
+    assert_eq!(again.catalog.stats().folds, 1, "only damage was refolded");
     again.shutdown().unwrap();
-    let saved = fs::read_to_string(directory.join(".summaries.json")).unwrap();
-    assert!(saved.contains(&healthy));
-    assert!(!saved.contains(&damaged));
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -744,14 +509,12 @@ fn in_each_state(root: &Path, manager: &Manager, other: &str, check: impl Fn(&Ma
     assert!(manager.with_links(other, |_, _| ()).is_some());
     check(manager);
     manager.shutdown().unwrap();
-    fs::remove_file(directory.join(".summaries.json")).unwrap();
+    fs::remove_file(directory.join(catalog::CACHE_FILE_NAME)).unwrap();
     let reopened = Manager::open(private_config(directory)).unwrap();
-    assert!(reopened.summaries().map.is_empty());
     assert!(reopened.with_links(other, |_, _| ()).is_none());
     check(&reopened);
     reopened.list().unwrap();
     assert!(reopened.loaded(other).is_none());
-    assert!(reopened.summaries().map.contains_key(other));
     assert!(reopened.with_links(other, |_, _| ()).is_some());
     check(&reopened);
     reopened.shutdown().unwrap();

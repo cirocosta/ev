@@ -303,6 +303,7 @@ impl Background {
             }
         }
         let sessions = self.manager.list_shared()?;
+        self.manager.flush_catalog();
         if self.policy("background")?.0 {
             for info in &sessions {
                 self.check_cancel(cancel)?;

@@ -259,7 +259,7 @@ fn bench_server_scale_dependents() {
     measure("cold", false, total);
     manager.list().unwrap();
     // every journal answers from its summary, so the row mixes no paths
-    assert!((1..=JOURNALS).all(|n| manager.summaries().map.contains_key(&perf::id(n))));
+    assert!((1..=JOURNALS).all(|n| manager.with_links(&perf::id(n), |_, _| ()).is_some()));
     // no journal bytes are read, so there is no rate to print
     measure("kept", true, 0);
     manager.shutdown().unwrap();

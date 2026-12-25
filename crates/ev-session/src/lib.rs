@@ -6,6 +6,8 @@ pub use assistant::{
 mod background;
 mod blobs;
 pub mod bugs;
+mod catalog;
+mod catalog_source;
 mod context;
 mod coordination;
 mod delegation;
@@ -48,7 +50,6 @@ mod save_attachment;
 pub mod schedules;
 mod session_update;
 pub(crate) use read_budget::ReadBudget;
-mod summaries;
 pub mod timing;
 mod unload;
 mod voice;
@@ -71,7 +72,7 @@ use manager_state::ManagerState;
 pub(crate) use pods::{Compute, Pods};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -199,15 +200,16 @@ impl std::ops::Deref for Manager {
 }
 mod manager_state {
     use super::{
-        Arc, AtomicBool, AtomicU64, Config, Environment, HashMap, Marks, Mutex, Session, Shared,
-        Stamped, attach, delegation, operations, origins, peers, pods, summaries,
+        Arc, AtomicBool, AtomicU64, Config, Environment, HashMap, Mutex, Session, attach,
+        delegation, operations, origins, peers, pods,
     };
 
     /// What every clone of a [`Manager`](super::Manager) shares.
     pub struct ManagerState {
         pub(crate) config: Arc<Config>,
         pub(super) jira: super::jira::Service,
-        pub(crate) sessions: Mutex<HashMap<String, Arc<Session>>>,
+        pub(crate) sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
+        pub(super) catalog: super::catalog_source::SessionCatalog,
         pub(crate) operations: operations::Operations,
         pub(crate) fork_staging: Mutex<()>,
         /// Serializes catalog reads and writes. Holds why each unreadable
@@ -217,26 +219,6 @@ mod manager_state {
         pub(crate) assistant_open: Mutex<()>,
         pub(crate) blob_proofs: Mutex<crate::blobs::Proofs>,
         pub(crate) stopped: AtomicBool,
-        /// Summaries of unloaded sessions, kept across restarts.
-        pub(crate) summaries: Mutex<summaries::KeptSummaries>,
-        /// One listing at a time fills `summaries`; a concurrent one, such as the
-        /// background tick at startup, then reads them instead of decoding the
-        /// same journals again. It holds the summaries the last listing
-        /// shared, which the next shares again while their sources stand.
-        pub(crate) listing: Mutex<Shared>,
-        /// The sessions whose rows a listing must describe again, noted
-        /// where the manager changes what an unloaded session's row is
-        /// made from, or whether a session is loaded.
-        pub(crate) marks: Arc<Mutex<Marks>>,
-        /// When a listing last read the metadata of every journal it kept a
-        /// summary for, and the sessions loaded since, whose journals this
-        /// manager may have written. Until the next pass, the other kept
-        /// summaries stand without a `stat` each: over tens of thousands of
-        /// journals those took most of a listing.
-        pub(crate) stamped: Mutex<Stamped>,
-        /// The directory's journal ids as last read, with its modification
-        /// time then and when they were read, and the changes in flight.
-        pub(crate) ids: Mutex<super::JournalIds>,
         /// The last `ev compute` listing, and the checks it runs.
         pub(crate) compute: Arc<pods::Listing>,
         /// The environments of sessions unloaded while idle: a session's
@@ -285,30 +267,28 @@ impl Manager {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&config.directory, fs::Permissions::from_mode(0o700))?;
         }
+        let sessions = Arc::new(Mutex::new(HashMap::new()));
+        let dormancy = Arc::new(attach::Dormancy::default());
+        let catalog =
+            catalog_source::open(config.directory.clone(), sessions.clone(), dormancy.clone());
+        let generation = catalog.generation_counter();
         let manager = Self(Arc::new(ManagerState {
             jira: jira::Service::new(&config.config_directory),
             config: Arc::new(config),
-            sessions: Mutex::default(),
+            sessions,
+            catalog,
             operations: operations::Operations::default(),
             fork_staging: Mutex::new(()),
             assistant_catalog: Mutex::default(),
             assistant_open: Mutex::new(()),
             blob_proofs: Mutex::default(),
             stopped: AtomicBool::new(false),
-            summaries: Mutex::new(summaries::KeptSummaries {
-                pending: true,
-                ..summaries::KeptSummaries::default()
-            }),
-            listing: Mutex::default(),
-            marks: Arc::default(),
-            stamped: Mutex::default(),
-            ids: Mutex::default(),
             compute: Arc::default(),
             environments: Mutex::default(),
             environment_copies: Mutex::default(),
-            generation: Arc::default(),
+            generation,
             summaries_read: Arc::default(),
-            dormancy: Arc::default(),
+            dormancy,
             followers: Arc::default(),
             launches: Arc::default(),
             passive: peers::Passive::default(),
@@ -598,10 +578,6 @@ impl Manager {
         environment: Vec<String>,
     ) -> Result<Arc<Session>> {
         description["incarnation"] = json!(new_id());
-        // noted after the first record, which lands before the generation
-        // moves: until then a listing reads the directory, and its test
-        // check knows the journal may still fold differently.
-        let change = self.journal_change();
         let journal = Journal::create(&self.path(id))?;
         let session = Session::new(self, journal, environment);
         {
@@ -614,7 +590,11 @@ impl Manager {
                 AppendClass::Normal,
             )?;
         }
-        change.note(id, true);
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_NOTE.take() {
+            hook(id);
+        }
+        self.catalog_changed(id);
         Ok(session)
     }
     /// The loaded session `id`, loading it if needed. The journal is read,
@@ -692,9 +672,8 @@ impl Manager {
         };
         if journal.is_empty() {
             drop(journal);
-            let change = self.journal_change();
             fs::remove_file(self.path(id))?;
-            change.note(id, false);
+            self.catalog_changed(id);
             return Err(SessionError::not_found());
         }
         // a session unloaded while idle keeps its environment.
@@ -798,11 +777,6 @@ impl Manager {
             .push(Arc::downgrade(&environment));
         environment
     }
-    /// Note that the listing row of `id` may have changed in a way the
-    /// row itself does not show: call it before moving the generation.
-    pub(crate) fn mark(&self, id: &str) {
-        lock(&self.marks).note(id);
-    }
     fn insert_loaded(&self, id: &str, session: &Arc<Session>) {
         // pin plain local directories before the session can run a turn.
         // managed roots may not exist yet; pin those after workspace verification.
@@ -818,143 +792,31 @@ impl Manager {
         if let Some(cwd) = cwd {
             let _ = save_attachment::WorkspaceRoot::pinned(&session.attachment_root, &cwd);
         }
-        lock(&self.stamped).loaded.insert(id.to_owned());
         lock(&self.sessions).insert(id.to_owned(), session.clone());
-        // a listing between the two lines above stamps anew and lists the
-        // session unloaded; one after a delete and a create of this id may
-        // still hold the session that went. either row is described again.
-        self.mark(id);
-        self.generation.fetch_add(1, Ordering::Release);
+        self.catalog_changed(id);
         self.release_parked(id);
     }
     /// A number that changes after anything `list` shows of a loaded
     /// session, or which sessions are loaded, may have changed. Changes
     /// to journal files made outside this manager do not move it.
     pub fn listing_generation(&self) -> u64 {
-        self.generation.load(Ordering::Acquire)
+        self.catalog.listing_generation()
+    }
+
+    fn catalog_changed(&self, id: &str) {
+        let id = catalog::SessionId::parse(id).expect("published session id");
+        self.catalog.changed(id);
     }
     pub fn describe(&self, id: &str) -> Result<Value> {
-        self.describe_kept(id)
-            .unwrap_or_else(|| self.describe_folded(id))
+        validate_id(id)?;
+        Ok(Arc::unwrap_or_clone(self.catalog.describe(id)?))
     }
     /// Session `id`'s entry of the listing, without listing the others.
     /// Unlike [`Self::describe`], a damaged journal answers the row the
     /// listing keeps for it.
     pub fn listed(&self, id: &str) -> Result<Arc<Value>> {
-        match self.describe_kept_as(id, false, None) {
-            Some(summary) => summary.map(|(summary, _)| summary),
-            None => self.describe_cold(id).map(|(_, summary)| summary),
-        }
-    }
-    /// A loaded session's summary, or what is kept for the journal as it
-    /// is now. `None` when only a fold can tell, without reading the
-    /// journal's metadata when nothing is kept for it.
-    fn describe_kept(&self, id: &str) -> Option<Result<Value>> {
-        let summary = self.describe_kept_as(id, false, None)?;
-        Some(summary.and_then(|(summary, _)| {
-            // a damaged journal's row answers as its fold did.
-            match summary.get("damaged").and_then(Value::as_str) {
-                Some(damage) => Err(SessionError::invalid(damage)),
-                None => Ok(Arc::unwrap_or_clone(summary)),
-            }
-        }))
-    }
-    /// [`Self::describe_kept`], taking the kept summary as it stands when
-    /// `trusted`, without reading the journal's metadata, and sharing the
-    /// summary `shared` holds while what it was made from stands.
-    fn describe_kept_as(
-        &self,
-        id: &str,
-        trusted: bool,
-        mut shared: Option<&mut Shared>,
-    ) -> Option<Result<(Arc<Value>, Head)>> {
-        if let Err(error) = validate_id(id) {
-            return Some(Err(error));
-        }
-        if let Some(session) = self.loaded(id) {
-            // read before the summary: a change between them re-describes
-            // the session next time rather than going unseen.
-            let version = session.summary_version.load(Ordering::Acquire);
-            let shells = session.running_shells();
-            let source = Source::Loaded {
-                session: Arc::downgrade(&session),
-                version,
-                shells,
-            };
-            if let Some(shared) = shared.as_mut().and_then(|s| s.get(id, &source)) {
-                return Some(Ok(shared));
-            }
-            // The row and its reuse key must carry the same observation.
-            let summary = Arc::new(session.info_with_shells(shells));
-            let head = match shared {
-                Some(shared) => shared.put(id, source, &summary),
-                None => head(&summary),
-            };
-            return Some(Ok((summary, head)));
-        }
-        if !self.summaries().map.contains_key(id) {
-            return None;
-        }
-        let stamp = if trusted {
-            None
-        } else {
-            match journal_stamp(&self.path(id)) {
-                Ok(stamp) => Some(stamp),
-                Err(error) => return Some(Err(error)),
-            }
-        };
-        // the viewers following it without keeping it loaded.
-        let watchers = self.dormancy.watchers(id);
-        let summaries = self.summaries();
-        let (kept, summary) = summaries
-            .map
-            .get(id)
-            .filter(|(previous, _)| stamp.as_ref().is_none_or(|stamp| previous == stamp))?;
-        let source = Source::Kept {
-            stamp: kept.clone(),
-            watchers: watchers as u64,
-        };
-        if let Some(shared) = shared.as_mut().and_then(|s| s.get(id, &source)) {
-            return Some(Ok(shared));
-        }
-        let summary = summary.clone();
-        drop(summaries);
-        let summary = watched(summary, watchers);
-        let head = match shared {
-            Some(shared) => shared.put(id, source, &summary),
-            None => head(&summary),
-        };
-        Some(Ok((summary, head)))
-    }
-    /// Fold the journal of `id` into its summary, and keep it.
-    fn describe_folded(&self, id: &str) -> Result<Value> {
-        self.fold_summary(id)
-            .map(|(_, summary)| Arc::unwrap_or_clone(summary))
-    }
-    /// [`Self::describe_folded`], with the stamp of the journal it folded.
-    fn fold_summary(&self, id: &str) -> Result<(String, Arc<Value>)> {
-        let stamp = journal_stamp(&self.path(id))?;
-        let mut state = AuthoritativeState::default();
-        // retained records keep their lines, as a load's do, rather than
-        // copies of the decoded messages.
-        Journal::fold(&self.path(id), |text, line| {
-            state.apply_text(text, &line).map_err(SessionError::from)
-        })?;
-        if text(&state.session, "id") != id
-            || state.session["companion"].is_object()
-            || state.delete.is_some()
-        {
-            return Err(SessionError::not_found());
-        }
-        let summary = Arc::new(summarize_durable(&state));
-        let mut summaries = self.summaries();
-        summaries
-            .map
-            .insert(id.to_owned(), (stamp.clone(), summary.clone()));
-        summaries.changed = true;
-        drop(summaries);
-        self.mark(id);
-        Ok((stamp, watched(summary, self.dormancy.watchers(id))))
+        validate_id(id)?;
+        Ok(self.catalog.listed(id)?)
     }
     /// A session's durable records.
     #[cfg(test)]
@@ -966,389 +828,45 @@ impl Manager {
         Journal::snapshot(&self.path(id))
     }
     pub fn list(&self) -> Result<Vec<Value>> {
-        Ok(self
-            .list_shared()?
-            .into_iter()
-            .map(Arc::unwrap_or_clone)
-            .collect())
+        Ok(self.catalog.list()?)
     }
     /// The listing as `list` gives it, with each summary shared: one that
     /// did not change since the last listing is the same allocation.
     pub fn list_shared(&self) -> Result<Vec<Arc<Value>>> {
-        self.list_with(false, false)
+        Ok(self.catalog.list_shared()?.iter().cloned().collect())
     }
     /// Legacy discovery keeps its pre-catalog visibility and ordering.
     pub fn list_legacy_shared(&self) -> Result<Vec<Arc<Value>>> {
-        self.list_with(false, true)
+        Ok(self.catalog.list_legacy_shared()?)
+    }
+    /// Read the legacy listing and its earliest journal or directory recheck.
+    /// A derived response must not be cached past this deadline.
+    pub fn legacy_listing_at(&self, started: Instant) -> Result<(Vec<Arc<Value>>, Instant)> {
+        Ok(self.catalog.legacy_at(started)?)
     }
     /// The listing as `list` gives it, built without the summaries the
     /// last one shared: what a shared listing must equal, for checks.
     pub fn list_fresh(&self) -> Result<Vec<Value>> {
         Ok(self
-            .list_with(true, false)?
-            .into_iter()
-            .map(Arc::unwrap_or_clone)
+            .catalog
+            .list_fresh()?
+            .iter()
+            .map(|row| (**row).clone())
             .collect())
     }
-    fn list_with(&self, fresh: bool, legacy: bool) -> Result<Vec<Arc<Value>>> {
-        let mut list = Vec::new();
-        let mut heads = Vec::new();
-        for described in self.describe_journals_with(fresh)?.1 {
-            match described {
-                Ok((summary, head)) => {
-                    if legacy && !assistant::legacy_visible(&summary) {
-                        continue;
-                    }
-                    list.push(summary);
-                    heads.push(head);
-                }
-                // an invalid entry here is no regular file, so not a journal.
-                Err(e)
-                    if e.code == ErrorCode::NotFound
-                        || e.code == ErrorCode::Closed
-                        || e.code == ErrorCode::Invalid => {}
-                Err(e) => return Err(e),
-            }
-        }
-        // newest first, by the head of each time: reading a time out of
-        // its summary is a cache miss or two per session, a quarter of a
-        // listing of thousands.
-        let mut order: Vec<usize> = (0..list.len()).collect();
-        order.sort_by(|a, b| {
-            heads[*b].cmp(&heads[*a]).then_with(|| {
-                if heads[*a].1 < LONGER {
-                    return std::cmp::Ordering::Equal;
-                }
-                text(&list[*b], "updated").cmp(text(&list[*a], "updated"))
-            })
-        });
-        Ok(order.into_iter().map(|at| list[at].clone()).collect())
-    }
-    /// Describe every journal in the directory, by id, and keep the
-    /// summaries for the next start.
-    fn describe_journals(&self) -> Result<(Arc<Vec<String>>, Summaries)> {
-        let (ids, described) = self.describe_journals_with(false)?;
-        let described = described.into_iter().map(|d| d.map(|(summary, _)| summary));
-        Ok((ids, described.collect()))
-    }
-    /// [`Self::describe_journals`], sharing nothing from the last listing
-    /// when `fresh`.
-    fn describe_journals_with(&self, fresh: bool) -> Result<(Arc<Vec<String>>, Described)> {
-        let ids = self.journal_ids()?;
-        let mut listing = lock(&self.listing);
-        // a change noted before this is marked before it: the marks and
-        // loads taken below hold it.
-        #[cfg(test)]
-        let generation = self.generation.load(Ordering::Acquire);
-        #[cfg(test)]
-        let changing = lock(&self.ids).changing;
-        let started = Instant::now();
-        let mut stamped = lock(&self.stamped);
-        let trusted = stamped.at.is_some_and(|at| at.elapsed() < RESTAMP_EVERY);
-        let loaded = if trusted {
-            std::mem::take(&mut stamped.loaded)
+    fn retire_catalog_row(&self, id: &str, row: Option<(catalog::FileKey, Option<Value>)>) {
+        let id = catalog::SessionId::parse(id).expect("published session id");
+        if let Some((key, entry)) = row {
+            self.catalog.retired(id, key, entry);
         } else {
-            stamped.loaded.clear();
-            HashSet::new()
-        };
-        drop(stamped);
-        let mut unshared = Shared::default();
-        let shared = if fresh { &mut unshared } else { &mut *listing };
-        // taken before any row is described: a change after this is noted
-        // again, for the next listing.
-        let marks = (!fresh).then(|| std::mem::take(&mut *lock(&self.marks)));
-        let last = marks
-            .as_ref()
-            .filter(|marks| trusted && !marks.all)
-            .and_then(|_| shared.last.take())
-            .filter(|last| last.stamped == lock(&self.stamped).at);
-        let changed = last.is_some();
-        let untrusted = |id: &str| !trusted || loaded.contains(id);
-        // the sessions noted, and those whose kept summaries are read
-        // again until the next stamp, each in order.
-        let mut noted: Vec<&str> = marks
-            .iter()
-            .flat_map(|marks| &marks.ids)
-            .map(String::as_str)
-            .collect();
-        noted.sort_unstable();
-        let mut restamped: Vec<&str> = loaded.iter().map(String::as_str).collect();
-        restamped.sort_unstable();
-        let last = last.map(|last| (last, &noted[..], &restamped[..]));
-        let (described, rows) = self.describe_all(&ids, |id| !untrusted(id), shared, last);
-        let mut stamped = lock(&self.stamped);
-        if trusted {
-            stamped.loaded.extend(loaded.iter().cloned());
-        } else {
-            stamped.at = Some(started);
-        }
-        if !fresh {
-            // the rows stand for the stamp they were described under.
-            shared.last = Some(Last::of(&ids, &described, rows, shared, stamped.at));
-        }
-        drop(stamped);
-        // in tests, a listing that described only what changed is held to
-        // one that describes everything, unless something moved meanwhile:
-        // the generation, or a journal being created, whose records land
-        // before its first move.
-        #[cfg(test)]
-        if changed {
-            let (full, _) =
-                self.describe_all(&ids, |id| !untrusted(id), &mut Shared::default(), None);
-            if self.generation.load(Ordering::Acquire) == generation
-                && changing == 0
-                && lock(&self.ids).changing == 0
-            {
-                for ((id, part), full) in ids.iter().zip(&described).zip(&full) {
-                    let same = match (part, full) {
-                        (Ok((part, _)), Ok((full, _))) => part == full,
-                        (Err(part), Err(full)) => part.code == full.code,
-                        _ => false,
-                    };
-                    assert!(same, "session {id} lists differently described anew");
-                }
-            }
-        }
-        #[cfg(not(test))]
-        let _ = changed;
-        let snapshot = summaries::snapshot(&mut self.summaries(), &ids);
-        drop(listing);
-        // written unlocked: an unload takes the summaries under the map
-        // and its session's locks.
-        if let Some(snapshot) = snapshot {
-            snapshot.write(&self.config.directory);
-            // the write renames a file in the sessions directory.
-            self.directory_changed();
-        }
-        Ok((ids, described))
-    }
-    /// The ids of the directory's journals, in order. Reading tens of
-    /// thousands of entries takes milliseconds, and a directory's
-    /// modification time moves when an entry is added, removed, or
-    /// renamed, not when a journal grows: the ids last read stand while
-    /// it does. Ids read from a directory at rest stand as long as kept
-    /// summaries stand unstamped. Ids read soon after a change, or
-    /// changed since by a [`JournalChange`], stand two seconds past their
-    /// read: a coarse file clock gives a change within a tick of the last
-    /// one the same time, so a journal another process wrote in that tick
-    /// shows at the next read. While this manager changes a journal, the
-    /// directory is read every time: its time may not show the change.
-    pub(crate) fn journal_ids(&self) -> Result<Arc<Vec<String>>> {
-        let modified = fs::metadata(&self.config.directory)?.modified()?;
-        let mut held = lock(&self.ids);
-        if held.changing == 0
-            && let Some(kept) = &held.kept
-            && kept.modified == modified
-            && kept.read.elapsed() < if kept.settled { RESTAMP_EVERY } else { RACY }
-        {
-            #[cfg(test)]
-            assert_eq!(
-                *kept.ids,
-                self.read_journal_ids()?,
-                "the kept journal ids differ from the directory"
-            );
-            return Ok(kept.ids.clone());
-        }
-        let began = std::time::SystemTime::now();
-        let ids = Arc::new(self.read_journal_ids()?);
-        held.kept = Some(KeptIds {
-            modified,
-            read: Instant::now(),
-            settled: began.duration_since(modified).is_ok_and(|age| age >= RACY),
-            ids: ids.clone(),
-        });
-        Ok(ids)
-    }
-    fn read_journal_ids(&self) -> Result<Vec<String>> {
-        let mut ids: Vec<_> = fs::read_dir(&self.config.directory)?
-            .filter_map(std::result::Result::ok)
-            .filter_map(|entry| {
-                entry
-                    .file_name()
-                    .to_str()?
-                    .strip_suffix(".jsonl")
-                    .filter(|id| valid_id(id))
-                    .map(str::to_owned)
-            })
-            .collect();
-        ids.sort();
-        Ok(ids)
-    }
-    /// Note that this manager changed the sessions directory without
-    /// adding or removing a journal, as when it writes the kept summaries:
-    /// the kept ids stand for the directory as it is now, rather than be
-    /// read again at the next listing.
-    pub(crate) fn directory_changed(&self) {
-        let mut held = lock(&self.ids);
-        let modified = fs::metadata(&self.config.directory).and_then(|m| m.modified());
-        match (held.kept.as_mut(), modified) {
-            (Some(kept), Ok(modified)) => {
-                kept.modified = modified;
-                kept.settled = false;
-            }
-            _ => held.kept = None,
+            self.catalog.changed(id);
         }
     }
-    /// Begin a change to a journal of the sessions directory: call it
-    /// before the directory gains or loses the journal, and note the
-    /// change on what this returns once the directory holds it.
-    pub(crate) fn journal_change(&self) -> JournalChange<'_> {
-        lock(&self.ids).changing += 1;
-        JournalChange {
-            manager: self,
-            noted: false,
+
+    fn flush_catalog(&self) {
+        if let Err(error) = self.catalog.flush() {
+            eprintln!("ev: saving the session catalog: {error}");
         }
-    }
-    /// Describe sessions in `ids` order. Kept summaries are served on this
-    /// thread; the rest fold their journals on a few threads, since a fold
-    /// decodes the whole journal and is CPU bound (1000 cold journals:
-    /// 242 ms on one thread, 84 on 4, 61 on 8). A warm listing starts no
-    /// threads, and a cold one reads no metadata before its workers do.
-    fn describe_all(
-        &self,
-        ids: &[String],
-        trusted: impl Fn(&str) -> bool,
-        shared: &mut Shared,
-        last: Option<(Last, &[&str], &[&str])>,
-    ) -> (Described, Vec<Option<Row>>) {
-        // a pass over every session notes which it saw, to forget the
-        // rest; one that takes rows from the last listing sees only some.
-        let whole = last.is_none();
-        if whole {
-            shared.pass += 1;
-        }
-        let (last, noted, restamped) = last.unwrap_or_default();
-        let mut stands = last.rows(noted, restamped);
-        let mut described = Vec::with_capacity(ids.len());
-        // the rows taken from the last listing, for the next one.
-        let mut rows = Vec::with_capacity(ids.len());
-        let mut cold = Vec::new();
-        for (index, id) in ids.iter().enumerate() {
-            let row = stands(id);
-            let kept = match &row {
-                Some(row) => Some(Ok((row.summary.clone(), row.head))),
-                None => self.describe_kept_as(id, trusted(id), Some(shared)),
-            };
-            if kept.is_none() {
-                cold.push(index);
-            }
-            described.push(kept);
-            rows.push(row);
-        }
-        let workers = std::thread::available_parallelism()
-            .map_or(1, std::num::NonZero::get)
-            .min(8)
-            .min(cold.len());
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let fold = || {
-            let mut folded = Vec::new();
-            while let Some(&index) = cold.get(next.fetch_add(1, Ordering::Relaxed)) {
-                folded.push((index, self.describe_cold(&ids[index])));
-            }
-            folded
-        };
-        let folded = std::thread::scope(|scope| {
-            // this thread folds too, so one cold journal starts no thread.
-            let helpers: Vec<_> = (1..workers).map(|_| scope.spawn(fold)).collect();
-            let mut folded = fold();
-            for helper in helpers {
-                folded.extend(helper.join().expect("describe worker"));
-            }
-            folded
-        });
-        for (index, result) in folded {
-            let result = result.map(|(source, summary)| {
-                // a fold shares its summary as kept from the stamp it read.
-                let head = match source {
-                    Some(source) => shared.put(&ids[index], source, &summary),
-                    None => head(&summary),
-                };
-                (summary, head)
-            });
-            described[index] = Some(result);
-        }
-        // a journal gone from the directory leaves no summary behind.
-        if whole {
-            let pass = shared.pass;
-            shared.summaries.retain(|_, (seen, ..)| *seen == pass);
-        }
-        let described = described
-            .into_iter()
-            .map(|result| result.expect("every journal described"))
-            .collect();
-        (described, rows)
-    }
-    /// A journal nothing is kept for: the loaded session's summary, which
-    /// is not shared, or a fold of it, shared as kept at the stamp it
-    /// read rather than at whatever another thread kept since.
-    fn describe_cold(&self, id: &str) -> Result<(Option<Source>, Arc<Value>)> {
-        if let Some(session) = self.loaded(id) {
-            return Ok((None, Arc::new(session.info())));
-        }
-        let (stamp, summary) = match self.fold_summary(id) {
-            Err(error) if error.code == ErrorCode::Invalid => self.keep_damaged(id, &error)?,
-            folded => folded?,
-        };
-        let source = Source::Kept {
-            stamp,
-            watchers: summary["watchers"].as_u64().unwrap_or(0),
-        };
-        Ok((Some(source), summary))
-    }
-    /// Keep a row for a journal that does not fold, so that one damaged
-    /// session does not fail every listing. Until the journal changes,
-    /// listings neither fold it again nor repeat the log line. The row
-    /// closes the session to whatever acts on listed sessions.
-    fn keep_damaged(&self, id: &str, error: &SessionError) -> Result<(String, Arc<Value>)> {
-        let path = self.path(id);
-        let stamp = journal_stamp(&path)?;
-        let updated: chrono::DateTime<chrono::Utc> =
-            fs::symlink_metadata(&path)?.modified()?.into();
-        eprintln!("ev: session {id} has a damaged journal: {error}");
-        // with its watchers, as every later description of the row shows.
-        let mut row = json!({"id":id,"cwd":"","status":"closed","title":"Damaged journal",
-            "updated":updated,"damaged":error.to_string(),
-            "watchers":self.dormancy.watchers(id)});
-        if let Some((header, _)) = volumes::passive_volume_header(&path)
-            && let Some(description) = header["session"].as_object()
-        {
-            if let Some(assistant) = description.get("assistant") {
-                row["assistant"] = assistant.clone();
-            }
-        } else {
-            row["assistant_discovery_unknown"] = json!(true);
-        }
-        let row = Arc::new(row);
-        self.summaries()
-            .map
-            .insert(id.to_owned(), (stamp.clone(), row.clone()));
-        self.mark(id);
-        Ok((stamp, row))
-    }
-    /// The kept summaries, read from their file on first use rather than
-    /// at open: parsing them there delayed startup by about 6 ms per
-    /// thousand sessions before the server served anything.
-    pub(crate) fn summaries(&self) -> MutexGuard<'_, summaries::KeptSummaries> {
-        let mut summaries = lock(&self.summaries);
-        if summaries.pending {
-            *summaries = summaries::load(&self.config.directory);
-        }
-        summaries
-    }
-    /// Keep the listing summary of loaded session `id` for when it is
-    /// not loaded: `state` is folded from the journal as it is now, so
-    /// the summary is the one `describe` would fold. Call it once the
-    /// journal takes no more appends.
-    fn cache_summary(&self, id: &str, state: &AuthoritativeState) {
-        let Ok(metadata) = fs::symlink_metadata(self.path(id)) else {
-            return;
-        };
-        let summary = Arc::new(summarize_durable(state));
-        let mut summaries = self.summaries();
-        summaries
-            .map
-            .insert(id.to_owned(), (stamp(&metadata), summary));
-        summaries.changed = true;
     }
     /// Counts the loaded sessions by what they are doing, with the shells
     /// they run, without copying their summaries.
@@ -1447,20 +965,18 @@ impl Manager {
             session.signal_shutdown(&mut lock(&session.inner));
         }
         for (id, session) in sessions {
-            match session.finish_shutdown(lock(&session.inner)) {
-                // the next start lists this session without folding it.
-                Ok(()) => self.cache_summary(&id, &lock(&session.inner).state),
+            match session.finish_shutdown(lock(&session.inner), |owner| {
+                if session.inner.is_poisoned() {
+                    return None;
+                }
+                let metadata = owner.journal.metadata()?;
+                durable_catalog_row(owner, &metadata)
+            }) {
+                Ok(row) => self.retire_catalog_row(&id, row),
                 Err(error) => failure = Some(error),
             }
         }
-        let snapshot = {
-            let mut summaries = self.summaries();
-            let ids: Vec<_> = summaries.map.keys().cloned().collect();
-            summaries::snapshot(&mut summaries, &ids)
-        };
-        if let Some(snapshot) = snapshot {
-            snapshot.write(&self.config.directory);
-        }
+        self.flush_catalog();
         if let Some(error) = failure {
             Err(error)
         } else {
@@ -1600,6 +1116,8 @@ pub struct Session {
     recovered_remote_stops: Mutex<std::collections::HashSet<String>>,
     remote_refill: AtomicBool,
     remote_retry: Mutex<Option<Instant>>,
+    /// Distinguishes in-memory owners, even when the durable incarnation is unchanged.
+    catalog_instance: u64,
     /// Listing row version, including watcher membership changes.
     summary_version: AtomicU64,
     /// Version of the cached state, independent of watcher membership.
@@ -1608,7 +1126,7 @@ pub struct Session {
     skill_root_resolutions: AtomicU64,
     /// The last summary, derived from `inner` at the version it names, so
     /// a listing need not take `inner` while nothing it shows changed.
-    summary: Mutex<Option<(u64, Value)>>,
+    summary: Mutex<Option<(u64, SummaryProjection)>>,
     /// The manager's time of the last read of any session's summary.
     summaries_read: Arc<AtomicU64>,
     /// The manager's listing generation, bumped with `summary_version`.
@@ -1852,6 +1370,7 @@ impl Session {
             recovered_remote_stops: Mutex::default(),
             remote_refill: AtomicBool::new(false),
             remote_retry: Mutex::default(),
+            catalog_instance: catalog_source::next_instance(),
             summary_version: AtomicU64::new(0),
             state_version: AtomicU64::new(0),
             #[cfg(feature = "test-support")]
@@ -1964,6 +1483,10 @@ impl Session {
     /// Reads the summary, which is reused while its version stands, so a
     /// reader that needs one field copies none of it.
     fn with_summary<T>(&self, read: impl FnOnce(&Value) -> T) -> T {
+        self.with_summary_projection(|projection| read(&projection.row))
+    }
+
+    fn with_summary_projection<T>(&self, read: impl FnOnce(&SummaryProjection) -> T) -> T {
         let current = self.state_version.load(Ordering::Acquire);
         {
             let kept = lock(&self.summary);
@@ -1976,7 +1499,7 @@ impl Session {
         let owner = lock(&self.inner);
         // changes bump the version under `inner`, so this one is exact.
         let version = self.state_version.load(Ordering::Acquire);
-        let summary = summarize(&owner.state, &owner.controller, 0, &owner.activity);
+        let summary = SummaryProjection::new(&owner);
         drop(owner);
         let answer = read(&summary);
         let mut kept = lock(&self.summary);
@@ -2003,7 +1526,7 @@ impl Session {
         {
             return;
         }
-        let summary = summarize(&owner.state, &owner.controller, 0, &owner.activity);
+        let summary = SummaryProjection::new(owner);
         *lock(&self.summary) = Some((version, summary));
     }
     /// End delivery; the draining streams remove their diagnostics on drop.
@@ -2760,7 +2283,7 @@ impl Session {
     fn shutdown(&self) -> Result<()> {
         let mut owner = lock(&self.inner);
         self.signal_shutdown(&mut owner);
-        self.finish_shutdown(owner)
+        self.finish_shutdown(owner, |_| ())
     }
     fn signal_shutdown(&self, owner: &mut Inner) {
         owner.stopping = true;
@@ -2768,14 +2291,20 @@ impl Session {
         owner.cancel_preparation();
         self.cancel_work(owner);
     }
-    fn finish_shutdown<'a>(&'a self, owner: MutexGuard<'a, Inner>) -> Result<()> {
+    fn finish_shutdown<'a, T>(
+        &'a self,
+        owner: MutexGuard<'a, Inner>,
+        capture: impl FnOnce(&Inner) -> T,
+    ) -> Result<T> {
         let owner = self.wait_work_settled(owner);
         self.end_subscriptions(&owner);
         // cleanup joins autonomous lifecycle publishers, which need the inner lock
         // and a writable journal even after logical close.
         let cleanup = self.close_resources(owner);
-        let journal = lock(&self.inner).journal.close();
-        cleanup.and(journal)
+        let mut owner = lock(&self.inner);
+        let observation = capture(&owner);
+        let journal = owner.journal.close();
+        cleanup.and(journal).map(|()| observation)
     }
     #[expect(
         clippy::unused_self,
@@ -3460,356 +2989,16 @@ fn refuse_disabled_reclaim(state: &AuthoritativeState) -> Result<()> {
     Ok(())
 }
 
-/// What a shared summary was made from: a loaded session at a version
-/// with some shells running, or a kept summary of a journal as stamped,
-/// with some viewers watching it. A loaded session is held weakly, so a
-/// session loaded again later cannot take its address.
-enum Source {
-    Loaded {
-        session: std::sync::Weak<Session>,
-        version: u64,
-        shells: usize,
-    },
-    Kept {
-        stamp: String,
-        watchers: u64,
-    },
-}
-
-impl PartialEq for Source {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (
-                Self::Loaded {
-                    session: a,
-                    version: av,
-                    shells: ash,
-                },
-                Self::Loaded {
-                    session: b,
-                    version: bv,
-                    shells: bsh,
-                },
-            ) => std::sync::Weak::ptr_eq(a, b) && av == bv && ash == bsh,
-            (
-                Self::Kept {
-                    stamp: a,
-                    watchers: aw,
-                },
-                Self::Kept {
-                    stamp: b,
-                    watchers: bw,
-                },
-            ) => a == b && aw == bw,
-            _ => false,
-        }
-    }
-}
-
-/// Each journal's shared summary, in the order of its id, or why not.
-/// A session's environment variables.
 type Environment = BTreeMap<String, String>;
-type Described = Vec<Result<(Arc<Value>, Head)>>;
-/// The summaries alone.
-type Summaries = Vec<Result<Arc<Value>>>;
 
-/// The first bytes of a summary's `updated` time, zero padded, and its
-/// length, or one more than the bytes held for a longer time. Heads
-/// order as their times do, and equal heads of times held whole are of
-/// equal times: only longer times with equal heads need comparing
-/// themselves, so listings order without reading the summaries.
-type Head = ([u8; 32], u8);
-/// The length a head gives a time it does not hold whole.
-const LONGER: u8 = 33;
-fn head(summary: &Value) -> Head {
-    let updated = text(summary, "updated").as_bytes();
-    let mut head = [0; 32];
-    let length = updated.len().min(head.len());
-    head[..length].copy_from_slice(&updated[..length]);
-    let length = u8::try_from(updated.len()).map_or(LONGER, |length| length.min(LONGER));
-    (head, length)
-}
-
-/// The summaries the last listing shared, by session id, each with the
-/// pass that last listed it and what it was made from.
-#[derive(Default)]
-pub(crate) struct Shared {
-    pass: u64,
-    summaries: HashMap<String, (u64, Source, Arc<Value>, Head)>,
-    /// The last listing's rows, which the next takes where nothing says
-    /// they changed.
-    last: Option<Last>,
-}
-
-/// The sessions a listing must describe again; all of them once more are
-/// noted than is worth telling apart.
-#[derive(Default)]
-pub(crate) struct Marks {
-    all: bool,
-    ids: Vec<String>,
-}
-
-impl Marks {
-    const MOST: usize = 4096;
-    pub(crate) fn note(&mut self, id: &str) {
-        if self.ids.len() >= Self::MOST {
-            self.all = true;
-            self.ids.clear();
-        }
-        if !self.all {
-            self.ids.push(id.to_owned());
-        }
-    }
-}
-
-/// A listing's rows by session, in id order, for the next listing: it
-/// reads a summary again only where the manager noted a change, or where
-/// a loaded session's version or shells moved, rather than look every
-/// session up, which was over a third of a listing of thousands.
-#[derive(Default)]
-struct Last {
-    ids: Arc<Vec<String>>,
-    /// When kept summaries were stamped, as the listing found it.
-    stamped: Option<Instant>,
-    /// `None` where the session did not describe: it is described again.
-    rows: Vec<Option<Row>>,
-}
-
-struct Row {
-    summary: Arc<Value>,
-    head: Head,
-    /// A loaded session, with the version and running shells it listed.
-    loaded: Option<(std::sync::Weak<Session>, u64, usize)>,
-}
-
-impl Last {
-    /// The rows of a listing: those `taken` from the one before, and for
-    /// the others what was just described and shared.
-    fn of(
-        ids: &Arc<Vec<String>>,
-        described: &Described,
-        taken: Vec<Option<Row>>,
-        shared: &Shared,
-        stamped: Option<Instant>,
-    ) -> Self {
-        let rows = ids
-            .iter()
-            .zip(described)
-            .zip(taken)
-            .map(|((id, described), taken)| {
-                if taken.is_some() {
-                    return taken;
-                }
-                let (summary, head) = described.as_ref().ok()?;
-                let loaded = match shared.summaries.get(id) {
-                    // a row another pass replaced is described again.
-                    Some((_, _, shared, _)) if !Arc::ptr_eq(shared, summary) => return None,
-                    Some((
-                        _,
-                        Source::Loaded {
-                            session,
-                            version,
-                            shells,
-                        },
-                        ..,
-                    )) => Some((session.clone(), *version, *shells)),
-                    Some((_, Source::Kept { .. }, ..)) => None,
-                    // not shared, as a loaded session described cold.
-                    None => return None,
-                };
-                Some(Row {
-                    summary: summary.clone(),
-                    head: *head,
-                    loaded,
-                })
-            })
-            .collect();
-        Self {
-            ids: ids.clone(),
-            stamped,
-            rows,
-        }
-    }
-
-    /// For each id of the next listing, asked in order: its row here, if
-    /// it stands. One `noted` does not; nor a kept summary `restamped`,
-    /// which is read again; nor a loaded session's once its version or
-    /// its running shells moved. The two lists are in order.
-    fn rows<'a>(
-        self,
-        noted: &'a [&'a str],
-        restamped: &'a [&'a str],
-    ) -> impl FnMut(&str) -> Option<Row> + 'a {
-        /// Whether `list`, read in step from `at`, holds `id`.
-        fn holds(list: &[&str], at: &mut usize, id: &str) -> bool {
-            while list.get(*at).is_some_and(|listed| *listed < id) {
-                *at += 1;
-            }
-            list.get(*at).is_some_and(|listed| *listed == id)
-        }
-        let (ids, mut rows, mut at) = (self.ids, self.rows, 0);
-        let (mut noted_at, mut restamped_at) = (0, 0);
-        move |id| {
-            while ids.get(at).is_some_and(|last| last.as_str() < id) {
-                at += 1;
-            }
-            let row = ids
-                .get(at)
-                .filter(|last| *last == id)
-                .and_then(|_| rows[at].take())?;
-            if holds(noted, &mut noted_at, id) {
-                return None;
-            }
-            match &row.loaded {
-                None if holds(restamped, &mut restamped_at, id) => return None,
-                None => {}
-                Some((session, version, shells)) => {
-                    let session = session.upgrade()?;
-                    if session.summary_version.load(Ordering::Acquire) != *version
-                        || session.running_shells() != *shells
-                    {
-                        return None;
-                    }
-                }
-            }
-            Some(row)
-        }
-    }
-}
-
-impl Shared {
-    /// The summary of `id` while `source` stands, noted as listed now.
-    fn get(&mut self, id: &str, source: &Source) -> Option<(Arc<Value>, Head)> {
-        let pass = self.pass;
-        let (seen, kept, summary, head) = self.summaries.get_mut(id)?;
-        if kept != source {
-            return None;
-        }
-        *seen = pass;
-        Some((summary.clone(), *head))
-    }
-
-    /// Shares `summary`; returns its head.
-    fn put(&mut self, id: &str, source: Source, summary: &Arc<Value>) -> Head {
-        let head = head(summary);
-        self.summaries
-            .insert(id.to_owned(), (self.pass, source, summary.clone(), head));
-        head
-    }
-}
-
-/// A kept `summary` showing `watchers`: still shared unless that changes
-/// it, as kept summaries show none.
-fn watched(mut summary: Arc<Value>, watchers: usize) -> Arc<Value> {
-    if summary.get("watchers").and_then(Value::as_u64) != Some(watchers as u64) {
-        Arc::make_mut(&mut summary)["watchers"] = json!(watchers);
-    }
-    summary
-}
-
-/// How long kept summaries stand without a `stat` of their journals.
-/// It bounds how long a journal another process wrote goes unlisted, as
-/// the server's listing cache already does.
-const RESTAMP_EVERY: Duration = Duration::from_secs(60);
-/// A directory's journal ids, with its modification time when they were
-/// read and when that was.
-struct KeptIds {
-    /// The directory's modification time the ids stand for.
-    modified: std::time::SystemTime,
-    /// When the directory was last read.
-    read: Instant,
-    /// Whether the directory had stood [`RACY`] when it was read and no
-    /// change was applied since.
-    settled: bool,
-    ids: Arc<Vec<String>>,
-}
-/// How long a directory must have stood before its entries are kept by
-/// its modification time.
-const RACY: Duration = Duration::from_secs(2);
-
-/// The directory's journal ids as last read, and the changes to its
-/// journals this manager has begun and not noted yet.
-#[derive(Default)]
-pub(crate) struct JournalIds {
-    kept: Option<KeptIds>,
-    changing: usize,
-}
-
-/// A change to a journal of the sessions directory, begun by
-/// [`Manager::journal_change`]. Dropped without [`Self::note`], as when
-/// the change failed midway, it leaves the directory to be read again.
-#[must_use]
-pub(crate) struct JournalChange<'a> {
-    manager: &'a Manager,
-    noted: bool,
-}
-
-impl JournalChange<'_> {
-    /// Note that the directory now holds the journal of `id` (`exists`)
-    /// or no longer does, so the kept ids follow without another read of
-    /// the directory: while sessions come and go, every listing read all
-    /// of it, 40% of a listing of thousands.
-    pub(crate) fn note(mut self, id: &str, exists: bool) {
-        #[cfg(test)]
-        if let Some(mut hook) = BEFORE_NOTE.take() {
-            hook(id);
-            BEFORE_NOTE.set(Some(hook));
-        }
-        let directory = &self.manager.config.directory;
-        let mut held = lock(&self.manager.ids);
-        held.changing -= 1;
-        self.noted = true;
-        let Some(kept) = held.kept.as_mut() else {
-            return;
-        };
-        let Ok(modified) = fs::metadata(directory).and_then(|m| m.modified()) else {
-            held.kept = None;
-            return;
-        };
-        let ids = Arc::make_mut(&mut kept.ids);
-        match (ids.binary_search_by(|kept| kept.as_str().cmp(id)), exists) {
-            (Err(at), true) => ids.insert(at, id.to_owned()),
-            (Ok(at), false) => {
-                ids.remove(at);
-            }
-            _ => {}
-        }
-        // whatever else changed the directory since shows at the next
-        // read, at most two seconds after the last.
-        kept.modified = modified;
-        kept.settled = false;
-    }
-}
-
-impl Drop for JournalChange<'_> {
-    fn drop(&mut self) {
-        if !self.noted {
-            let mut held = lock(&self.manager.ids);
-            held.changing -= 1;
-            held.kept = None;
-        }
-    }
-}
-
-/// What a test runs where the manager notes a change of the journal it
-/// names, which the directory already holds.
 #[cfg(test)]
-type NoteHook = Box<dyn FnMut(&str)>;
+type NoteHook = Box<dyn FnOnce(&str)>;
 #[cfg(test)]
 thread_local! {
-    /// The hook of this thread.
     static BEFORE_NOTE: std::cell::Cell<Option<NoteHook>> = const { std::cell::Cell::new(None) };
 }
 
-/// When a listing last stamped every kept journal, and the sessions
-/// loaded or sent mail since, whose kept summaries it cannot trust.
-#[derive(Default)]
-struct Stamped {
-    at: Option<Instant>,
-    loaded: HashSet<String>,
-}
-
-/// The stamp of the journal at `path`, which must be a regular file.
+/// File identity used to revalidate passive reads and volume dependency proofs.
 fn journal_stamp(path: &Path) -> Result<String> {
     let metadata = fs::symlink_metadata(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -3826,8 +3015,6 @@ fn journal_stamp(path: &Path) -> Result<String> {
     Ok(stamp(&metadata))
 }
 
-/// What identifies a journal's contents for the summary cache: a write
-/// changes its size or modification time.
 fn stamp(metadata: &fs::Metadata) -> String {
     #[cfg(unix)]
     {
@@ -3864,6 +3051,38 @@ static ALLOCATOR: perf::alloc::Counting<mimalloc::MiMalloc> =
 mod scale_perf;
 #[cfg(all(test, feature = "perf"))]
 mod session_perf;
+
+/// The row and its catalog visibility, captured from the same state.
+struct SummaryProjection {
+    row: Value,
+    hidden: bool,
+}
+
+impl SummaryProjection {
+    fn new(owner: &Inner) -> Self {
+        Self {
+            row: summarize(&owner.state, &owner.controller, 0, &owner.activity),
+            hidden: !catalog_visible(&owner.state),
+        }
+    }
+}
+
+fn catalog_visible(state: &AuthoritativeState) -> bool {
+    state.delete.is_none() && !state.session["companion"].is_object()
+}
+
+fn durable_catalog_row(
+    owner: &Inner,
+    metadata: &fs::Metadata,
+) -> Option<(catalog::FileKey, Option<Value>)> {
+    // A failed sync can leave a complete record on disk that the owner
+    // has not applied. Never pair that file key with its previous state.
+    if owner.broken.is_some() || owner.journal.pending() {
+        return None;
+    }
+    let row = catalog_visible(&owner.state).then(|| summarize_durable(&owner.state));
+    Some((catalog::FileKey::of(metadata), row))
+}
 
 /// The summary from durable state alone, without a live owner's fields.
 fn summarize_durable(state: &AuthoritativeState) -> Value {

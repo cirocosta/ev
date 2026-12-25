@@ -57,10 +57,23 @@ command promises, not that a later worker started. A timeout or generic
 gateway conflict is not proof of refusal. Retries that need same-journal
 deduplication keep their original identity and content. See [HTTP API](http-api.md).
 
-The loaded cache can unload an idle session and reconstruct it from disk.
-Listing caches derive summaries from files; they are not a substitute for
-a guarded read or write. See [unload.rs](../crates/ev-session/src/unload.rs)
-and [listing.rs](../crates/ev-server/src/listing.rs).
+The [session catalog](../crates/ev-session/src/catalog/mod.rs) projects
+listing rows from loaded owners or folds dormant journals without loading,
+repairing, or locking them for writing. A durable deletion hides the row
+before the journal is unlinked. A damaged journal can appear as a placeholder,
+but strict reads still report the damage. A missing or damaged listing row
+is not evidence that a lifecycle operation has no dependents.
+
+When an idle owner [unloads](../crates/ev-session/src/unload.rs), the catalog
+can reuse its final durable row for the exact journal version. Background
+maintenance and clean shutdown persist disposable rows. The cache is not
+part of the journal format; a missing or incompatible cache costs refolds.
+One manager writes the cache for a sessions directory.
+
+The [HTTP listing](../crates/ev-server/src/listing.rs) separately caches the
+encoded response. Its deadline cannot extend the catalog's earliest journal
+or directory recheck, even when decorations change. A dormant point read
+checks its journal's file identity instead of waiting for listing expiry.
 
 ### Event types
 

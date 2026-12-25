@@ -449,12 +449,18 @@ fn artifact_viewer_does_not_keep_its_session_alive() {
 }
 
 #[test]
-fn deleting_records_the_tombstone_before_retiring_blob_storage() {
+fn deleting_hides_the_durable_tombstone_before_retiring_blob_storage() {
     let (root, manager, session) = fixture(&Script::new(Vec::new()));
     let id = text(&session.info(), "id").to_owned();
+    let listed = || {
+        manager
+            .list_shared()
+            .map(|rows| rows.iter().any(|row| text(row, "id") == id))
+    };
     session.close("owner").unwrap();
-    let upload = lock(&session.blob_lock);
+    assert!(listed().unwrap(), "archive alone keeps the session visible");
     thread::scope(|scope| {
+        let upload = lock(&session.blob_lock);
         let (finished, receive) = std::sync::mpsc::channel();
         let manager = &manager;
         let id = &id;
@@ -463,19 +469,24 @@ fn deleting_records_the_tombstone_before_retiring_blob_storage() {
             finished.send(result).unwrap();
         });
         wait(|| lock(&session.inner).state.delete.is_some());
-        assert!(
-            fs::read_to_string(manager.path(id))
-                .unwrap()
-                .lines()
-                .any(|line| serde_json::from_str::<Value>(line)
-                    .is_ok_and(|event| text(&event, "type") == "delete")),
-            "the tombstone must be in the journal before blob retirement"
-        );
+        let has_tombstone = fs::read_to_string(manager.path(id))
+            .unwrap()
+            .lines()
+            .any(|line| {
+                serde_json::from_str::<Value>(line)
+                    .is_ok_and(|event| text(&event, "type") == "delete")
+            });
+        let visible_during_retirement = listed();
         drop(upload);
         receive
             .recv_timeout(Duration::from_secs(5))
             .unwrap()
             .unwrap();
+        assert!(has_tombstone, "record deletion before blob retirement");
+        assert!(
+            !visible_during_retirement.unwrap(),
+            "hide the durable tombstone even while the journal is still present"
+        );
     });
     assert!(!manager.path(&id).exists());
     assert_eq!(
@@ -1614,12 +1625,9 @@ fn listing_summaries_survive_a_restart_until_the_journal_changes() {
     let listed = observer.list().unwrap();
     observer.shutdown().unwrap();
     let restarted = Manager::open(private_config(directory.clone())).unwrap();
-    // open leaves the file to the first user of the summaries.
-    assert!(lock(&restarted.summaries).pending);
-    // the summary is there before any listing folds the journal.
-    assert!(restarted.summaries().map.contains_key(&id));
-    assert!(!lock(&restarted.summaries).pending);
+    assert!(directory.join(catalog::CACHE_FILE_NAME).is_file());
     assert_eq!(restarted.list().unwrap(), listed);
+    assert_eq!(restarted.catalog.stats().folds, 0);
     {
         let mut owner = lock(&session.inner);
         session
@@ -1633,36 +1641,8 @@ fn listing_summaries_survive_a_restart_until_the_journal_changes() {
             .unwrap();
     }
     assert_eq!(restarted.describe(&id).unwrap()["turn"], "later");
+    assert_eq!(restarted.catalog.stats().folds, 1);
     restarted.shutdown().unwrap();
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-#[test]
-fn listings_read_journal_metadata_once_a_minute() {
-    let script = Script::new(vec![]);
-    let (root, manager, session) = fixture(&script);
-    let id = text(&session.info(), "id").to_owned();
-    let observer = Manager::open(private_config(root.join("sessions"))).unwrap();
-    let listed = observer.list().unwrap();
-    {
-        // another process appends to a journal the observer keeps a summary of.
-        let mut owner = lock(&session.inner);
-        session
-            .append(
-                &mut owner,
-                "turn.start",
-                "turn_start",
-                json!({"id":"later"}),
-                AppendClass::Normal,
-            )
-            .unwrap();
-    }
-    assert_eq!(observer.list().unwrap(), listed, "kept within the minute");
-    // a minute later, the next listing reads every journal's metadata.
-    lock(&observer.stamped).at = Instant::now().checked_sub(RESTAMP_EVERY);
-    assert_eq!(observer.list().unwrap()[0]["turn"], "later");
-    assert_eq!(observer.describe(&id).unwrap()["turn"], "later");
-    observer.shutdown().unwrap();
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
@@ -1714,14 +1694,43 @@ fn shutdown_caches_loaded_summaries_for_the_next_start() {
     manager.shutdown().unwrap();
     let restarted = Manager::open(private_config(root.join("sessions"))).unwrap();
     // listed from the cache, without folding the journal, as a fold would.
-    assert!(restarted.summaries().map.contains_key(&id));
     let cached = restarted.describe(&id).unwrap();
-    restarted.summaries().map.clear();
-    assert_eq!(cached, restarted.describe(&id).unwrap());
+    assert_eq!(restarted.catalog.stats().folds, 0);
+    assert_eq!(restarted.list_fresh().unwrap(), [cached.clone()]);
     assert_eq!(text(&cached, "status"), "idle");
     restarted.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+#[test]
+fn shutdown_does_not_cache_a_row_for_an_uncertain_append() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let id = session.id();
+    {
+        let mut owner = lock(&session.inner);
+        owner.journal.fail_next_sync();
+        assert!(
+            session
+                .append(
+                    &mut owner,
+                    "turn.start",
+                    "turn_start",
+                    json!({"id":"uncertain"}),
+                    AppendClass::Normal,
+                )
+                .is_err()
+        );
+        assert!(owner.journal.pending());
+        assert!(owner.state.turn.is_none());
+    }
+    manager.shutdown().unwrap();
+    let restarted = Manager::open(private_config(root.join("sessions"))).unwrap();
+    let described = restarted.describe(&id).unwrap();
+    assert_eq!(described["turn"], "uncertain");
+    assert_eq!(restarted.catalog.stats().folds, 1);
+    restarted.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 struct BranchFactory {
     parent: Script,
     child: Script,

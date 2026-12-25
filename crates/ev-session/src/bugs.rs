@@ -889,22 +889,24 @@ impl Manager {
             return Ok(());
         };
         if !service.indexed.swap(true, Ordering::AcqRel) {
-            let (ids, described) = match self.describe_journals() {
-                Ok(described) => described,
+            let ids = match self.catalog.ids() {
+                Ok(ids) => ids,
                 Err(error) => {
                     service.indexed.store(false, Ordering::Release);
-                    return Err(error);
+                    return Err(error.into());
                 }
             };
+            let described = self.catalog.describe_each(ids);
             let now = Instant::now();
             let mut queue = lock(&service.shared.queue);
-            for (id, summary) in ids.iter().zip(described) {
+            for (id, summary) in described {
+                let summary = summary.map_err(SessionError::from);
                 match summary {
                     Ok(summary) if has_pending_reports(&summary) => {
-                        queue.pending_loads.insert(id.clone());
+                        queue.pending_loads.insert(id.to_string());
                     }
                     Err(error) if error.code == ErrorCode::Unavailable => {
-                        queue.pending_summaries.insert(id.clone(), now);
+                        queue.pending_summaries.insert(id.to_string(), now);
                     }
                     // unrelated corrupt or missing history must not disable reports.
                     _ => (),

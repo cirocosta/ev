@@ -805,8 +805,14 @@ fn restart_retries_a_pending_source(summary_blocked: bool) {
     let writer = (!summary_blocked).then(|| Journal::open(&path).unwrap());
     let permissions = std::fs::metadata(&path).unwrap().permissions();
     if summary_blocked {
-        // force a reader open, not a hit on the kept startup summaries.
-        std::fs::remove_file(fixture.root.join("sessions/.summaries.json")).unwrap();
+        // force a reader open, not a hit on a persisted catalog row.
+        let cache = fixture
+            .root
+            .join("sessions")
+            .join(crate::catalog::CACHE_FILE_NAME);
+        if let Err(error) = std::fs::remove_file(cache) {
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        }
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
         if std::fs::File::open(&path).is_ok() {
             // a privileged runner may be able to read it despite the mode.
@@ -824,7 +830,8 @@ fn restart_retries_a_pending_source(summary_blocked: bool) {
     assert_eq!(lock(&backend.publications)[0].id, other_report);
     assert_eq!(lock(&backend.publications).len(), 1);
 
-    assert!(lock(&manager.listing).last.take().is_some());
+    let scans = manager.catalog.stats().directory_scans;
+    assert!(scans > 0, "startup indexed the journals");
     drop(writer);
     if summary_blocked {
         std::fs::set_permissions(&path, permissions).unwrap();
@@ -849,9 +856,10 @@ fn restart_retries_a_pending_source(summary_blocked: bool) {
         manager.loaded(&blocked).unwrap().info()["pending_bug_reports"],
         0
     );
-    assert!(
-        lock(&manager.listing).last.is_none(),
-        "retried without a new listing"
+    assert_eq!(
+        manager.catalog.stats().directory_scans,
+        scans,
+        "retry did not rescan the directory"
     );
     assert!(lock(&service.shared.queue).pending_loads.is_empty());
     assert!(lock(&service.shared.queue).pending_summaries.is_empty());
@@ -923,7 +931,7 @@ fn restart_loads_only_sessions_with_pending_reports() {
     for kept in [true, false] {
         if !kept {
             // without kept summaries the scan folds the journals instead.
-            std::fs::remove_file(fixture.root.join("sessions/.summaries.json")).unwrap();
+            std::fs::remove_file(config.directory.join(crate::catalog::CACHE_FILE_NAME)).unwrap();
         }
         let service = BugService::with_options(
             backend.clone(),

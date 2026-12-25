@@ -77,7 +77,7 @@ fn bench_server_session_listing() {
             perf::write(&directory, &id, &bytes);
         }
         let size = sessions * each;
-        let summaries = directory.join(".summaries.json");
+        let summaries = directory.join(perf::SESSION_CATALOG_FILE);
         let budget = Duration::from_secs(2);
 
         let samples = perf::repeat(0, 5, budget, || {
@@ -88,6 +88,7 @@ fn bench_server_session_listing() {
             let sample = timer.stop();
             let listed: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(listed.as_array().unwrap().len() as u64, sessions);
+            app.sessions.shutdown().unwrap();
             sample
         });
         perf::report(
@@ -309,12 +310,14 @@ fn bench_server_startup() {
         perf::write(&directory, &id, &bytes);
     }
     let size = sessions * each;
-    let summaries = directory.join(".summaries.json");
+    let summaries = directory.join(perf::SESSION_CATALOG_FILE);
     let budget = Duration::from_secs(2);
     for cold in [true, false] {
         let state = if cold { "cold" } else { "kept" };
         if !cold {
-            app(&root).sessions.list().unwrap();
+            let seeded = app(&root);
+            seeded.sessions.list().unwrap();
+            seeded.sessions.shutdown().unwrap();
         }
         let samples = perf::repeat(0, 5, budget, || {
             if cold {
@@ -655,7 +658,7 @@ fn bench_server_listing_scale() {
     let mut records = perf::journal(&perf::id(0), cwd, 8, Mix::Small);
     let tail = perf::encode(&records[1..]);
     let each = (perf::encode(&records[..1]).len() + tail.len()) as u64;
-    let summaries = directory.join(".summaries.json");
+    let summaries = directory.join(perf::SESSION_CATALOG_FILE);
     let budget = Duration::from_secs(1);
     let mut written = 0;
     for sessions in counts {
@@ -673,7 +676,9 @@ fn bench_server_listing_scale() {
             let app = app(&root);
             let timer = Timer::start();
             black_box(get(&rt, &app));
-            timer.stop()
+            let sample = timer.stop();
+            app.sessions.shutdown().unwrap();
+            sample
         });
         perf::report(
             "listing.scale",

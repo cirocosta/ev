@@ -106,28 +106,16 @@ impl Manager {
             owner.unloaded = true;
             owner.stopping = true;
             let metadata = owner.journal.metadata();
-            // listings and returning viewers describe it without folding
-            // the journal again; a poisoned lock may hold a half-applied
-            // change, so a listing folds the journal instead.
-            if let Some(metadata) = metadata.as_ref().filter(|_| !poisoned) {
-                let summary = Arc::new(crate::summarize_durable(&owner.state));
-                let mut summaries = self.summaries();
-                summaries
-                    .map
-                    .insert(id.to_owned(), (crate::stamp(metadata), summary));
-                summaries.changed = true;
-            }
+            // a poisoned lock may hold a half-applied change; fold on demand instead.
+            let row = metadata
+                .as_ref()
+                .filter(|_| !poisoned)
+                .and_then(|metadata| crate::durable_catalog_row(&owner, metadata));
             if let Some(metadata) = &metadata {
                 self.dormancy
                     .park(id, &owner.controller, &owner.journal, metadata);
             }
-            self.mark(id);
-            // once the listing can describe the session unloaded. moved
-            // before its summary was kept, a listing in between took the
-            // summary kept before it last loaded, and kept showing it, as
-            // nothing else would move the generation.
-            self.generation
-                .fetch_add(1, std::sync::atomic::Ordering::Release);
+            self.retire_catalog_row(id, row);
             // passive subscribers drain their queues, then attach again.
             session.end_subscriptions(&owner);
             session.observer_cancel.set();
