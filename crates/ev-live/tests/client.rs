@@ -796,6 +796,40 @@ fn bodies(snap: &SessionSnap) -> Vec<String> {
         .collect()
 }
 
+/// The fixture's visible rows replay unchanged, but file actions must use
+/// the currently routed machine, not the reference follow's route.
+fn assert_replayed_file_route(moved: &SessionSnap, reference: &SessionSnap, session: &SessionKey) {
+    use ev_live::RowBody;
+    use ev_live::row::model::FileTarget;
+    let files = |snap: &SessionSnap| -> Vec<FileTarget> {
+        snap.rows
+            .iter()
+            .filter_map(|row| match &*row.body {
+                RowBody::Tool(tool) => tool.file_target.as_deref().cloned(),
+                _ => None,
+            })
+            .collect()
+    };
+    let reference_files = files(reference);
+    assert_eq!(reference_files.len(), 1, "fixture has one recorded file");
+    let original = &reference_files[0];
+    assert_eq!(original.session, key("alpha", &session.id));
+    let mut expected = original.clone();
+    expected.session = session.clone();
+    assert_eq!(
+        files(moved),
+        [expected.clone()],
+        "file action follows the new machine"
+    );
+    let original = format!("{original:?}");
+    let expected = format!("{expected:?}");
+    let expected_rows: Vec<_> = bodies(reference)
+        .into_iter()
+        .map(|row| row.replace(&original, &expected))
+        .collect();
+    assert_eq!(bodies(moved), expected_rows, "all other row contents match");
+}
+
 fn error_notes(snap: &SessionSnap) -> usize {
     bodies(snap)
         .iter()
@@ -1301,7 +1335,7 @@ fn a_moved_follow_replays_from_zero_when_neither_endpoint_reports_lineage() {
         &ev_client::Endpoint::Socket(new.path().into())
     );
     let reference = rig.hub.open(key("alpha", &id(2)));
-    assert_eq!(bodies(&snap), bodies(&live(&reference)), "the same rows");
+    assert_replayed_file_route(&snap, &live(&reference), &session);
     assert_eq!(snap.reset_epoch, 1, "a new route needs proof of lineage");
     assert_eq!(error_notes(&snap), 0, "no gap or repeat");
     let afters: Vec<String> = new
