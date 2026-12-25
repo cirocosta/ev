@@ -439,7 +439,7 @@ fn dialog(
                     if form.focus_name && ui.focus_requests_allowed() { ui.focus(Id::new("name")); form.focus_name = false; }
                     field(ui, styles, "name", "Name", &mut form.name, false, pending);
                     ui.label(Id::new("machine-label"), "Machine", &styles.label, false);
-                    if creating && machines.len() > 1 && !pending {
+                    if creating && !pending && machines.iter().any(|&name| name != form.machine.as_ref()) {
                         let select = format!("Machine: {}", form.machine);
                         if action(ui, styles, "machine", &select, Kind::Secondary, true) { form.choosing_machine = !form.choosing_machine; ui.request_frame(); }
                         if form.choosing_machine {

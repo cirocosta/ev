@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use ev_client::SessionInfo;
 use ev_desk::app::Setup;
 use ev_live::{
-    AssistantCatalog, AssistantCatalogEntry, BoxFuture, DirectoryUpdate, Firehose, Params,
-    RequestError, SessionKey, Source,
+    AssistantCatalog, AssistantCatalogEntry, BoxFuture, DirectoryUpdate, Firehose, MachineStatus,
+    Params, RequestError, SessionKey, Source,
 };
 use ev_protocol::assistants::{
     AssistantConfig, CreateAssistant, NamedAssistantId, RenameAssistant, SaveAssistantInstructions,
@@ -22,6 +22,8 @@ struct Named(Arc<Mutex<Server>>);
 #[derive(Default)]
 struct Server {
     rows: Vec<AssistantCatalogEntry>,
+    directory_updates: Arc<Mutex<Vec<DirectoryUpdate>>>,
+    creates: Vec<Arc<str>>,
     hold: Option<(NamedAssistantId, oneshot::Receiver<()>)>,
     roll: Option<NamedAssistantId>,
     refuse_instructions: bool,
@@ -69,15 +71,15 @@ impl Source for Named {
         cancel: CancellationToken,
         out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
     ) -> BoxFuture<'static, ()> {
-        Box::pin(async move {
-            let _ = out
-                .send(DirectoryUpdate::Listing {
-                    machine: "alpha".into(),
-                    sessions: Vec::new(),
-                })
-                .await;
-            cancel.cancelled().await;
-        })
+        common::listed::watch_updates(
+            vec![DirectoryUpdate::Listing {
+                machine: "alpha".into(),
+                sessions: Vec::new(),
+            }],
+            Arc::clone(&self.0.lock().unwrap().directory_updates),
+            cancel,
+            out,
+        )
     }
 
     fn follow(
@@ -104,7 +106,7 @@ impl Source for Named {
 
     fn create_assistant(
         &self,
-        _machine: Arc<str>,
+        machine: Arc<str>,
         request: CreateAssistant,
     ) -> BoxFuture<'static, Result<AssistantConfig, RequestError>> {
         let config = AssistantConfig {
@@ -114,7 +116,9 @@ impl Source for Named {
             instructions: request.instructions,
             revision: "created".into(),
         };
-        self.0.lock().unwrap().rows.push(AssistantCatalogEntry {
+        let mut server = self.0.lock().unwrap();
+        server.creates.push(machine);
+        server.rows.push(AssistantCatalogEntry {
             config: config.clone(),
             current: None,
         });
@@ -283,6 +287,49 @@ fn supported_empty_create_rename_and_retry_rejected_instructions() {
         },
     );
     live(&mut rig, &id, 1);
+}
+
+#[test]
+fn an_offline_machine_can_be_changed_without_retyping_the_draft() {
+    let server = Named::default();
+    let mut rig = rig(&server);
+    let updates = Arc::clone(&server.0.lock().unwrap().directory_updates);
+    updates.lock().unwrap().push(DirectoryUpdate::Listing {
+        machine: "beta".into(),
+        sessions: Vec::new(),
+    });
+    rig.click_label("New assistant");
+    rig.settle_frame("both machines can be picked", |rig| {
+        rig.rect_of("Machine: alpha").is_some()
+    });
+    replace_field(&mut rig, "Name", "Scout");
+    replace_field(&mut rig, "Project folder (optional)", "/project");
+    replace_field(&mut rig, "Instructions", "Find regressions");
+
+    updates.lock().unwrap().push(DirectoryUpdate::Machine {
+        machine: "alpha".into(),
+        status: MachineStatus::Lost("unreachable".into()),
+    });
+    rig.settle_frame("the selected machine is offline", |rig| {
+        rig.rect_of("This assistant’s machine is offline.")
+            .is_some()
+    });
+    assert!(
+        rig.rect_of("Machine: alpha").is_some(),
+        "beta is still available"
+    );
+    rig.click_label("Machine: alpha");
+    rig.click_label("beta");
+    rig.click_label("Create assistant");
+    rig.settle("the new machine receives the draft", |_| {
+        !server.0.lock().unwrap().rows.is_empty()
+    });
+    let submitted = server.0.lock().unwrap();
+    assert_eq!(submitted.creates.as_slice(), [Arc::<str>::from("beta")]);
+    let config = &submitted.rows[0].config;
+    assert_eq!(config.name, "Scout");
+    assert_eq!(config.project.as_deref(), Some("/project"));
+    assert_eq!(config.instructions, "Find regressions");
 }
 
 #[test]
