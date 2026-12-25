@@ -107,20 +107,9 @@ impl GithubMcp {
                     "threads" => format!("/pulls/{number}/comments"),
                     _ => return Err(crate::SessionError::invalid("unknown discussion section")),
                 };
-                let answer = service
-                    .get(
-                        &access,
-                        &path,
-                        &[("per_page", "20".into()), ("page", page.to_string())],
-                        "discussion",
-                    )
-                    .await?;
-                let rows = answer.body.as_array().ok_or_else(|| {
-                    crate::SessionError::unavailable(
-                        "GitHub returned an unreadable discussion page",
-                    )
-                })?;
-                let items: Vec<_> = rows
+                let answer = fetch_discussion_page(service, &access, &path, page).await?;
+                let next = answer.next_page().filter(|next| *next > page);
+                let items: Vec<_> = discussion_rows(answer.body)?
                     .iter()
                     .map(|row| {
                         let mut item = if section == "reviews" {
@@ -147,7 +136,7 @@ impl GithubMcp {
                     })
                     .collect();
                 Ok(
-                    json!({"repository":a.repository,"number":number,"section":section,"page":page,"next":answer.next_page().filter(|next| *next > page),"items":items}),
+                    json!({"repository":a.repository,"number":number,"section":section,"page":page,"next":next,"items":items}),
                 )
             }
             "get_body" => {
@@ -289,27 +278,42 @@ impl RecentPage {
     }
 }
 
-async fn recent_page(service: &Service, access: &Access, path: &str) -> crate::Result<RecentPage> {
-    // Use the same per_page as get_discussion_page so its cursor can continue.
-    let fetch = |page: u32| async move {
-        service
-            .get(
-                access,
-                path,
-                &[("per_page", "20".into()), ("page", page.to_string())],
-                "discussion",
-            )
-            .await
-    };
-    let first = fetch(1).await?;
-    let page = first.last_page().filter(|&page| page > 1).unwrap_or(1);
-    let answer = if page == 1 { first } else { fetch(page).await? };
-    let next = answer.next_page().filter(|&next| next > page);
-    let Value::Array(rows) = answer.body else {
-        return Err(crate::SessionError::unavailable(
+/// Watch and explicit reads share a page size so their cursors agree.
+async fn fetch_discussion_page(
+    service: &Service,
+    access: &Access,
+    path: &str,
+    page: u32,
+) -> crate::Result<super::Answer> {
+    service
+        .get(
+            access,
+            path,
+            &[("per_page", "20".into()), ("page", page.to_string())],
+            "discussion",
+        )
+        .await
+}
+
+fn discussion_rows(body: Value) -> crate::Result<Vec<Value>> {
+    match body {
+        Value::Array(rows) => Ok(rows),
+        _ => Err(crate::SessionError::unavailable(
             "GitHub returned an unreadable discussion page",
-        ));
+        )),
+    }
+}
+
+async fn recent_page(service: &Service, access: &Access, path: &str) -> crate::Result<RecentPage> {
+    let first = fetch_discussion_page(service, access, path, 1).await?;
+    let page = first.last_page().filter(|&page| page > 1).unwrap_or(1);
+    let answer = if page == 1 {
+        first
+    } else {
+        fetch_discussion_page(service, access, path, page).await?
     };
+    let next = answer.next_page().filter(|&next| next > page);
+    let rows = discussion_rows(answer.body)?;
     Ok(RecentPage { page, next, rows })
 }
 
@@ -837,4 +841,55 @@ fn reply(value: Value) -> Result<ToolResult> {
         failed: false,
         data: Some(value),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::github::tests::{Fixture, Reply, github, home, run, service};
+
+    #[test]
+    fn watch_and_discussion_page_use_the_same_upstream_pages() {
+        let fixture = Fixture::start(|world, req, url| {
+            let path = "/repos/o/r/issues/3/comments";
+            if req.path != path {
+                return github(world, req, url);
+            }
+            if req.query.get("per_page").map(String::as_str) != Some("20") {
+                return Reply::Json(400, json!({"message": "expected 20 rows per page"}));
+            }
+            let page = req.query["page"].parse::<u32>().unwrap();
+            let rows = json!([{"id": page * 20, "body": "a comment"}]);
+            if page < 3 {
+                Reply::Headers(
+                    200,
+                    format!(
+                        "Link: <{url}{path}?page={}>; rel=\"next\", <{url}{path}?page=3>; rel=\"last\"\r\n",
+                        page + 1
+                    ),
+                    rows,
+                )
+            } else {
+                Reply::Json(200, rows)
+            }
+        });
+        let home = home();
+        let mcp = GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
+        let args = serde_json::from_value(json!({"repository": "o/r", "number": 3})).unwrap();
+        let watch = run(mcp.read("watch_pull_request", &args)).unwrap();
+        assert_eq!(watch["discussion_upstream"]["comments"]["page"], 3);
+        assert_eq!(
+            watch["discussion_upstream"]["comments"]["prior_pages_omitted"],
+            true
+        );
+        assert_eq!(watch["comments"][0]["id"], 60);
+
+        let args = serde_json::from_value(
+            json!({"repository": "o/r", "number": 3, "section": "comments", "page": 2}),
+        )
+        .unwrap();
+        let older = run(mcp.read("get_discussion_page", &args)).unwrap();
+        assert_eq!(older["items"][0]["id"], 40);
+        assert_eq!(older["next"], 3);
+    }
 }
