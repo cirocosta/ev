@@ -31,19 +31,9 @@ POSTS = []
 CLOSED = threading.Event()
 SETTLED = threading.Event()
 LOCK = threading.Lock()
-LATE = False
-PLAN_COMMENT = False
-REFUSE = False
-CATALOGUE_LAG = False
-HELD_REPLAY = False
-SCHEDULES = False
-SCHEDULE_RETRY = False
+MODE = "unconfirmed"
 SCHEDULE_READS = 0
 SCHEDULE_WRITES = []
-DIRECT_OPEN = False
-TITLE_EDGES = False
-SCHEDULED_RUN = False
-HELD_ASSISTANT = False
 ASSISTANT_RELEASED = threading.Event()
 SCHEDULE_CHANGED = threading.Event()
 SUCCESSOR_CLOSED = threading.Event()
@@ -55,7 +45,7 @@ INPUT_TEXT = "keep this on chapter A"
 def chapter(id):
     old = id == OLD
     title = "Chapter A" if old else "Chapter B" if id == NEW else "Chapter C"
-    assistant = {"title": "Review the next release" if TITLE_EDGES else title}
+    assistant = {"title": "Review the next release" if MODE == "title-edges" else title}
     if not old:
         assistant["previous"] = OLD if id == NEW else NEW
     return {
@@ -65,7 +55,7 @@ def chapter(id):
         "assistant": assistant,
         "cwd": "/private/fixture/assistant-workspace",
         "permissions": "full-access",
-        "model": "gpt-6.2-sol" if TITLE_EDGES else "",
+        "model": "gpt-6.2-sol" if MODE == "title-edges" else "",
     }
 
 
@@ -107,23 +97,26 @@ class Fixture(BaseHTTPRequestHandler):
                 "name": "chapter-fixture",
                 "capabilities": ["assistant-v1", "session-inputs-v3"],
             })
-        elif path.path == SESSIONS and DIRECT_OPEN:
+        elif path.path == SESSIONS and MODE == "direct-open":
             self.reply([chapter(NEW)])
         elif path.path == SESSIONS:
-            self.reply([chapter(NEW), chapter(OLD)] if CLOSED.is_set() and not CATALOGUE_LAG else [chapter(OLD)])
+            if CLOSED.is_set() and MODE != "catalogue-lag":
+                self.reply([chapter(NEW), chapter(OLD)])
+            else:
+                self.reply([chapter(OLD)])
         elif path.path in (f"{SESSIONS}/{OLD}", f"{SESSIONS}/{NEW}", f"{SESSIONS}/{THIRD}"):
             self.reply(chapter(path.path.split("/")[-1]))
         elif path.path in (f"{SESSIONS}/{OLD}/events", f"{SESSIONS}/{NEW}/events", f"{SESSIONS}/{THIRD}/events"):
             self.events(path.path.split("/")[-2], int(parse_qs(path.query).get("after", ["0"])[0]))
-        elif PLAN_COMMENT and path.path == f"{SESSIONS}/{OLD}/file":
+        elif MODE == "plan-comment" and path.path == f"{SESSIONS}/{OLD}/file":
             self.reply({"path": f".ev.local/plans/{OLD}.md", "version": "fixture-plan", "content": "Verify the rollback."})
         elif path.path == "/v1/models":
             self.reply({})
-        elif (SCHEDULES or SCHEDULE_RETRY) and path.path == "/v1/schedules":
+        elif MODE in ("schedules", "schedule-retry") and path.path == "/v1/schedules":
             with LOCK:
                 SCHEDULE_READS += 1
                 reads = SCHEDULE_READS
-            if SCHEDULE_RETRY and reads <= 2:
+            if MODE == "schedule-retry" and reads <= 2:
                 self.reply({"code": "unavailable", "error": "fixture transient read"}, 503)
                 return
             changed = SCHEDULE_CHANGED.is_set()
@@ -136,7 +129,7 @@ class Fixture(BaseHTTPRequestHandler):
                 "next_run": None if changed else 1800000000, "put_off": None,
             }], "next_after": None})
         elif path.path == "/fixture/mode":
-            self.reply("held-assistant" if HELD_ASSISTANT else "scheduled-run" if SCHEDULED_RUN else "title-edges" if TITLE_EDGES else "schedule-retry" if SCHEDULE_RETRY else "direct-open" if DIRECT_OPEN else "schedules" if SCHEDULES else "late" if LATE else "plan-comment" if PLAN_COMMENT else "refuse" if REFUSE else "catalogue-lag" if CATALOGUE_LAG else "held-replay" if HELD_REPLAY else "unconfirmed")
+            self.reply(MODE)
         elif path.path == "/fixture/schedule-writes":
             with LOCK:
                 writes = SCHEDULE_WRITES[:]
@@ -168,13 +161,13 @@ class Fixture(BaseHTTPRequestHandler):
             self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
 
         def journal():
-            if DIRECT_OPEN:
+            if MODE == "direct-open":
                 return [
                     {"seq": 2, "type": "message", "message": {"role": "assistant", "text": "An answer in chapter A"}},
                     {"seq": 3, "type": "close"},
                 ]
-            if not LATE:
-                return [{"seq": 6 if PLAN_COMMENT else 2, "type": "close"}]
+            if MODE != "late":
+                return [{"seq": 6 if MODE == "plan-comment" else 2, "type": "close"}]
             # Status is learned from the server before the event stream
             # catches up. A settings record prompts the status refresh.
             records = [{"seq": 2, "type": "settings", "settings": {"model": "fixture"}}]
@@ -201,7 +194,7 @@ class Fixture(BaseHTTPRequestHandler):
             if cursor < 1:
                 write({"seq": 1, "type": "session", "session": {"id": id, "incarnation": id}})
                 cursor = 1
-            if SCHEDULED_RUN and id == OLD and cursor < 3:
+            if MODE == "scheduled-run" and id == OLD and cursor < 3:
                 text = "Check the release notes, review the build results, and summarize anything that still needs attention."
                 if cursor < 2:
                     write({"seq": 2, "type": "input", "input": {
@@ -211,7 +204,7 @@ class Fixture(BaseHTTPRequestHandler):
                     "role": "user", "input": THIRD, "from": "schedule", "text": text,
                 }})
                 cursor = 3
-            if TITLE_EDGES and id == OLD:
+            if MODE == "title-edges" and id == OLD:
                 initial = [{"type": "question.async", "async_question": {
                     "kind": "posted", "id": "d" * 32, "turn": "fixture-turn", "call_id": "fixture-call",
                     "questions": [{"question": "Who should review the release?"}],
@@ -225,7 +218,7 @@ class Fixture(BaseHTTPRequestHandler):
                     if seq > cursor:
                         write(dict(event, seq=seq))
                         cursor = seq
-            if PLAN_COMMENT and id == OLD:
+            if MODE == "plan-comment" and id == OLD:
                 initial = [
                     {"seq": 2, "type": "planning", "planning": {"enabled": True}},
                     {"seq": 3, "type": "message", "message": {"role": "assistant", "text": "Review the proposed changes."}},
@@ -238,7 +231,7 @@ class Fixture(BaseHTTPRequestHandler):
                     if event["seq"] > cursor:
                         write(event)
                         cursor = event["seq"]
-            if HELD_REPLAY and id == NEW:
+            if MODE == "held-replay" and id == NEW:
                 if not SUCCESSOR_RELEASED.wait(20):
                     return
                 if cursor < 2:
@@ -271,14 +264,14 @@ class Fixture(BaseHTTPRequestHandler):
         global SUCCESSOR_LOOKUPS
         self.read_json()
         if self.path == "/v1/assistant":
-            if HELD_ASSISTANT:
+            if MODE == "held-assistant":
                 if ASSISTANT_RELEASED.wait(20):
                     self.reply(chapter(NEW))
                 return
-            if (CATALOGUE_LAG or HELD_REPLAY) and CLOSED.is_set():
+            if MODE in ("catalogue-lag", "held-replay") and CLOSED.is_set():
                 with LOCK:
                     SUCCESSOR_LOOKUPS += 1
-                    refused = CATALOGUE_LAG and SUCCESSOR_LOOKUPS > 1
+                    refused = MODE == "catalogue-lag" and SUCCESSOR_LOOKUPS > 1
                 if refused:
                     self.reply({"code": "unavailable", "message": "Assistant lookup unavailable"}, 503)
                     return
@@ -290,25 +283,35 @@ class Fixture(BaseHTTPRequestHandler):
     def do_POST(self):
         self.record_schedule_write()
         body = self.read_json()
-        if HELD_ASSISTANT and self.path in ("/fixture/hold-assistant", "/fixture/release-assistant"):
+        if MODE == "held-assistant" and self.path in (
+            "/fixture/hold-assistant",
+            "/fixture/release-assistant",
+        ):
             if self.path == "/fixture/hold-assistant":
                 ASSISTANT_RELEASED.clear()
             else:
                 ASSISTANT_RELEASED.set()
             self.reply({})
             return
-        if SCHEDULES and self.path == f"/v1/schedules/{OLD}/pause" and body == {"revision": 1}:
+        if (
+            MODE == "schedules"
+            and self.path == f"/v1/schedules/{OLD}/pause"
+            and body == {"revision": 1}
+        ):
             SCHEDULE_CHANGED.set()
             self.reply({"error": "schedule revision changed"}, 409)
             return
-        if HELD_REPLAY and self.path in ("/fixture/close-successor", "/fixture/release-successor"):
+        if MODE == "held-replay" and self.path in (
+            "/fixture/close-successor",
+            "/fixture/release-successor",
+        ):
             if self.path == "/fixture/close-successor":
                 SUCCESSOR_CLOSED.set()
             else:
                 SUCCESSOR_RELEASED.set()
             self.reply({})
             return
-        if LATE and self.path in ("/fixture/close", "/fixture/settle"):
+        if MODE == "late" and self.path in ("/fixture/close", "/fixture/settle"):
             if not POSTS or (self.path == "/fixture/settle" and not CLOSED.is_set()):
                 self.missing()
                 return
@@ -330,48 +333,41 @@ class Fixture(BaseHTTPRequestHandler):
             if len(POSTS) != 1 or self.path != f"{SESSIONS}/{OLD}/commands":
                 self.missing()
                 return
-        if PLAN_COMMENT:
+        if MODE == "plan-comment":
             assert body.get("plan_revision") == "fixture-plan"
             CLOSED.set()
             self.reply({"code": "closed", "message": "The chapter closed before feedback arrived"}, 410)
             return
-        if REFUSE:
+        if MODE == "refuse":
             CLOSED.set()
             self.reply({"code": "closed", "message": "The chapter closed before the message arrived"}, 410)
             return
         self.close_connection = True
-        if not LATE:
+        if MODE != "late":
             CLOSED.set()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--late-settlement", action="store_true")
-    mode.add_argument("--plan-comment", action="store_true")
-    mode.add_argument("--refuse", action="store_true")
-    mode.add_argument("--catalogue-lag", action="store_true")
-    mode.add_argument("--held-successor-replay", action="store_true")
-    mode.add_argument("--schedules", action="store_true")
-    mode.add_argument("--schedule-retry", action="store_true")
-    mode.add_argument("--direct-open", action="store_true")
-    mode.add_argument("--title-edges", action="store_true")
-    mode.add_argument("--scheduled-run", action="store_true")
-    mode.add_argument("--held-assistant", action="store_true")
-    args = parser.parse_args()
-    HELD_ASSISTANT = args.held_assistant
-    SCHEDULED_RUN = args.scheduled_run
-    TITLE_EDGES = args.title_edges
-    DIRECT_OPEN = args.direct_open
-    if DIRECT_OPEN:
+    modes = parser.add_mutually_exclusive_group()
+    for flag, name in (
+        ("--late-settlement", "late"),
+        ("--plan-comment", "plan-comment"),
+        ("--refuse", "refuse"),
+        ("--catalogue-lag", "catalogue-lag"),
+        ("--held-successor-replay", "held-replay"),
+        ("--schedules", "schedules"),
+        ("--schedule-retry", "schedule-retry"),
+        ("--direct-open", "direct-open"),
+        ("--title-edges", "title-edges"),
+        ("--scheduled-run", "scheduled-run"),
+        ("--held-assistant", "held-assistant"),
+    ):
+        modes.add_argument(flag, dest="mode", action="store_const", const=name)
+    parser.set_defaults(mode=MODE)
+    MODE = parser.parse_args().mode
+    if MODE == "direct-open":
         CLOSED.set()
-    SCHEDULES = args.schedules
-    SCHEDULE_RETRY = args.schedule_retry
-    LATE = args.late_settlement
-    PLAN_COMMENT = args.plan_comment
-    REFUSE = args.refuse
-    CATALOGUE_LAG = args.catalogue_lag
-    HELD_REPLAY = args.held_successor_replay
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         print(f"http://127.0.0.1:{server.server_port}", flush=True)
         server.serve_forever()
