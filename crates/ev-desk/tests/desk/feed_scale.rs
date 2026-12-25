@@ -1,7 +1,7 @@
 //! The feed's scale, pinned on every row of the fixture journals: the
-//! leftmost text of a row sits at one of three lefts from the column's
-//! edge (0, 24 or 48), so a change that drifts a row onto another edge
-//! fails here. Chevrons and marks hang in the 24 point gutter of their
+//! leftmost text of a row sits on the 24 point grid, up to the
+//! third rung for deeply nested work. A change that drifts a row off
+//! the grid fails here. Chevrons and marks hang in the gutter of their
 //! level and are not text edges.
 
 use std::sync::Arc;
@@ -51,7 +51,7 @@ fn lists() -> Vec<(String, FeedList)> {
 // gutter and line numbers are small whole counts
 #[allow(clippy::cast_possible_truncation)]
 #[test]
-fn every_row_starts_at_zero_24_or_48_from_the_columns_edge() {
+fn every_row_starts_on_the_bounded_activity_grid() {
     let heap = Arc::new(HeapBlocks::new());
     let arena = Arena::new(heap.clone(), 1 << 16);
     let atlas = Atlas::default();
@@ -118,7 +118,12 @@ fn every_row_starts_at_zero_24_or_48_from_the_columns_edge() {
             };
             checked += 1;
             let from = left - COLUMN;
-            if ![0.0, 24.0, 48.0].iter().any(|l| (from - l).abs() < 0.6) {
+            let edges = if row.nesting() >= 3 {
+                &[0.0, 24.0, 48.0, 72.0][..]
+            } else {
+                &[0.0, 24.0, 48.0][..]
+            };
+            if !edges.iter().any(|l| (from - l).abs() < 0.6) {
                 let what: String = format!("{:?}", row.body()).chars().take(48).collect();
                 off.push(format!("{name} row {at} {what}: {from}"));
             }

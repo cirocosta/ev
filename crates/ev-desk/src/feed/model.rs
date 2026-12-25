@@ -227,8 +227,16 @@ pub struct FeedRow {
     /// changed line of its diff, which follows the call. The old viewer
     /// shows it after the path.
     edit_line: Option<u32>,
-    /// The preceding group can show this plain lead note in its title.
-    lead_intent: bool,
+    /// The preceding group may already show this plain note in full.
+    lead: Option<LeadNote>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct LeadNote {
+    pub(super) calls: u32,
+    pub(super) failed: u32,
+    pub(super) running: bool,
+    head_revision: u32,
 }
 
 impl FeedRow {
@@ -247,8 +255,8 @@ impl FeedRow {
         self.row.depth
     }
 
-    pub(super) fn is_group_lead_intent(&self) -> bool {
-        self.lead_intent && self.found.is_none()
+    pub(super) fn lead_note(&self) -> Option<LeadNote> {
+        self.lead.filter(|_| self.found.is_none())
     }
 
     /// The row is open: its default, unless the reader chose.
@@ -385,7 +393,7 @@ impl FeedRow {
             source: false,
             inline: false,
             edit_line: None,
-            lead_intent: false,
+            lead: None,
         }
     }
 
@@ -543,8 +551,10 @@ impl Row for FeedRow {
             ^ self.bump.wrapping_mul(0x9E37_79B9)
             ^ (u32::from(self.source) << 7)
             ^ (u32::from(self.inline) << 8)
-            ^ (u32::from(self.pointed) << 9)
-            ^ (u32::from(self.lead_intent) << 10);
+            ^ (u32::from(self.pointed) << 9);
+        let rev = self.lead.map_or(rev, |lead| {
+            rev.wrapping_mul(0x85EB_CA6B) ^ lead.head_revision
+        });
         let rev = match &self.found {
             Some(found) => rev.wrapping_mul(0xC2B2_AE35) ^ found.print(),
             None => rev,
@@ -916,7 +926,7 @@ impl FeedList {
             inline: self.inline.contains(&row.id.0),
             pointed: self.pointed == Some(row.id.0),
             edit_line: edit_line(row, after),
-            lead_intent: false,
+            lead: None,
             row: row.clone(),
         })
     }
@@ -1010,8 +1020,15 @@ impl RowList for FeedList {
             && let Some(previous) = index.checked_sub(1).and_then(|i| self.read(i))
             && previous.depth + 1 == row.nesting()
             && let RowBody::Group(head) = &*previous.body
+            && head.full_lead_intent
+            && head.title() == &*block.text
         {
-            row.lead_intent = head.full_lead_intent && head.title() == &*block.text;
+            row.lead = Some(LeadNote {
+                calls: head.calls,
+                failed: head.failed,
+                running: head.running,
+                head_revision: previous.rev,
+            });
         }
         Some(row)
     }

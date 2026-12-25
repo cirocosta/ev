@@ -49,10 +49,10 @@ impl EntryKind {
 pub(super) struct ItemRows {
     /// The offset of its first row from the turn's head row.
     pub(super) off: u32,
-    /// Its rows, with the group head in front when it has one.
+    /// Its rows, including any group heads, in outer-to-inner order.
     pub(super) len: u32,
-    pub(super) head: bool,
-    pub(super) group: u32,
+    pub(super) heads: u8,
+    pub(super) path: GroupPath,
     pub(super) class: Class,
     pub(super) id: RowId,
     pub(super) contrib: Contrib,
@@ -62,24 +62,36 @@ pub(super) struct ItemRows {
     pub(super) call: u32,
 }
 
-/// A run of calls and thoughts, which is nested under a head once it has
-/// two items.
+/// The activity run and, within it, the item's commentary request.
+#[derive(Clone, Copy, Default)]
+pub(super) struct GroupPath {
+    pub(super) outer: Option<usize>,
+    pub(super) commentary: Option<usize>,
+}
+
+impl GroupPath {
+    pub(super) fn iter(self) -> impl Iterator<Item = usize> {
+        [self.outer, self.commentary].into_iter().flatten()
+    }
+}
+
+/// A run of calls and thoughts. A commentary heads its own request;
+/// an ordinary run needs two items to get a head.
 pub(super) struct Group {
     pub(super) first: u32,
     pub(super) last: u32,
-    pub(super) first_call: u32,
-    pub(super) last_call: u32,
-    // a note can precede the work, but never keys its disclosure.
+    first_call: u32,
+    last_call: u32,
     first_work: u32,
     visible: u32,
-    note: Option<(usize, u64)>,
-    intent: Option<usize>,
+    visible_tools: u32,
+    request: Option<u64>,
+    seen_tool: bool,
     pub(super) agg: Agg,
-    pub(super) fold: Fold,
 }
 
 impl Group {
-    pub(super) fn new(first: usize) -> Self {
+    pub(super) fn new(first: usize, request: Option<u64>) -> Self {
         Self {
             first: first as u32,
             last: first as u32,
@@ -87,64 +99,75 @@ impl Group {
             last_call: NONE,
             first_work: NONE,
             visible: 0,
-            note: None,
-            intent: None,
+            visible_tools: 0,
+            request,
+            seen_tool: false,
             agg: Agg::default(),
-            fold: Fold::Open,
         }
     }
 
-    pub(super) fn add(
-        &mut self,
-        at: usize,
-        contrib: &Contrib,
-        item: &Item,
-        attachment: Option<u64>,
-        visible: bool,
-    ) {
+    /// A commentary admits leading thoughts and then only contiguous
+    /// calls from its own request, even when a call has no row.
+    pub(super) fn admits(&mut self, item: &Item) -> bool {
+        let Some(request) = self.request else {
+            return true;
+        };
+        match item {
+            Item::Thinking { .. } => !self.seen_tool,
+            Item::Tool(tool) if tool.message_seq == request => {
+                self.seen_tool = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn add(&mut self, at: usize, contrib: &Contrib, item: &Item, visible: bool) {
         self.visible += u32::from(visible);
         self.agg.add(contrib);
         self.last = at as u32;
-        if let Some(request) = attachment {
-            self.note = Some((at, request));
-            self.intent = None;
-            return;
-        }
-        if self.first_work == NONE {
+        if self.first_work == NONE && !matches!(item, Item::Assistant { .. }) {
             self.first_work = at as u32;
         }
-        if let Item::Tool(tool) = item
-            && contrib.kind == Member::Call
-        {
-            let covered = self
-                .note
-                .filter(|&(_, request)| request == tool.message_seq)
-                .map(|(note, _)| note);
-            if self.first_call == NONE {
-                self.first_call = at as u32;
-                self.intent = covered;
-            } else if covered != self.intent {
-                self.intent = None;
+        if matches!(item, Item::Tool(_)) {
+            self.visible_tools += u32::from(visible);
+            if contrib.kind == Member::Call {
+                if self.first_call == NONE {
+                    self.first_call = at as u32;
+                }
+                self.last_call = at as u32;
             }
-            self.last_call = at as u32;
         }
     }
 
     /// Whether the run shows under a head.
     pub(super) fn active(&self) -> bool {
-        self.visible != 0
-            && (self.agg.items() >= 2 || (self.note.is_some() && self.first_call != NONE))
+        if self.request.is_some() {
+            self.visible_tools != 0
+        } else {
+            self.visible != 0 && self.agg.items() >= 2
+        }
     }
 
     /// A result can supply the group's first drawable row or remove its last.
-    pub(super) fn change_visibility(&mut self, was: bool, now: bool) -> bool {
+    pub(super) fn change_visibility(&mut self, tool: bool, was: bool, now: bool) -> bool {
         let active = self.active();
         self.visible = self.visible - u32::from(was) + u32::from(now);
+        if tool {
+            self.visible_tools = self.visible_tools - u32::from(was) + u32::from(now);
+        }
         active != self.active()
     }
 
     pub(super) fn id(&self, items: &[ItemRows]) -> RowId {
-        RowId::of(super::Kind::Group, items[self.first_work as usize].id.0)
+        // the outer head keeps the legacy work-based ID even when it sits
+        // before a commentary. the inner head follows the note itself.
+        let at = if self.request.is_some() {
+            self.first
+        } else {
+            self.first_work
+        };
+        RowId::of(super::Kind::Group, items[at as usize].id.0)
     }
 }
 
@@ -153,8 +176,10 @@ impl Group {
 pub(super) struct TurnRows {
     pub(super) items: Vec<ItemRows>,
     pub(super) groups: Vec<Group>,
-    /// A commentary item still waiting for the next model request.
-    pub(super) pending_note: Option<usize>,
+    /// The groups still accepting adjacent items, including across appends.
+    pub(super) open: GroupPath,
+    /// The pending note and the outer run it would continue if attached.
+    pub(super) pending_note: Option<(usize, Option<usize>)>,
     /// The rows of the items together.
     pub(super) rows: u32,
     /// The turn's end row exists.
@@ -167,6 +192,28 @@ pub(super) struct TurnRows {
     pub(super) plan: u32,
     /// The last item that is a user message with rows.
     pub(super) last_user: Option<u32>,
+}
+
+impl TurnRows {
+    pub(super) fn active_groups(&self, path: GroupPath) -> impl Iterator<Item = usize> + '_ {
+        path.iter().filter(|&g| self.groups[g].active())
+    }
+
+    pub(super) fn item_depth(&self, path: GroupPath) -> u8 {
+        1 + self.active_groups(path).count() as u8
+    }
+
+    /// The offset within the first item and the depth of a group's head.
+    pub(super) fn head_slot(&self, g: usize) -> (usize, u8) {
+        let first = self.groups[g].first;
+        let item = &self.items[first as usize];
+        let outer = item
+            .path
+            .outer
+            .filter(|&outer| outer != g && self.groups[outer].active());
+        let offset = usize::from(outer.is_some_and(|outer| self.groups[outer].first == first));
+        (offset, 1 + u8::from(outer.is_some()))
+    }
 }
 
 /// Where one entry's rows are.
@@ -232,7 +279,7 @@ pub(super) fn materialize(
 }
 
 /// The head of group `g`, and its fold default.
-pub(super) fn head_body(turn: &Turn, st: &mut TurnRows, g: usize) -> (RowBody, Fold) {
+pub(super) fn head_body(turn: &Turn, st: &TurnRows, g: usize) -> (RowBody, Fold) {
     let group = &st.groups[g];
     let call_at = |at: u32| match turn.items.get(at as usize) {
         Some(Item::Tool(tool)) => Some(tool),
@@ -252,7 +299,10 @@ pub(super) fn head_body(turn: &Turn, st: &mut TurnRows, g: usize) -> (RowBody, F
     });
     let elapsed = group.agg.elapsed_ms();
     let mut head = group.agg.head(preview, started, elapsed);
-    if let Some(Item::Assistant { text, .. }) = group.intent.and_then(|at| turn.items.get(at)) {
+    if group.request.is_some()
+        && let Item::Assistant { text, .. } = &turn.items[group.first as usize]
+    {
+        head.compact_off = Fold::Closed;
         // The full note is a child row, not part of the head's layout input.
         let text = text.trim();
         let end = text
@@ -267,11 +317,10 @@ pub(super) fn head_body(turn: &Turn, st: &mut TurnRows, g: usize) -> (RowBody, F
             .replace("**", "")
             .replace('`', "");
         if !intent.trim().is_empty() {
-            head.full_lead_intent = group.intent == Some(group.first as usize) && intent == text;
+            head.full_lead_intent = intent == text;
             head.intent = Some(intent.into());
         }
     }
-    let body = RowBody::Group(head);
-    // the row's own default is the one for Compact off; see `GroupHead`.
-    (body, Fold::Open)
+    let fold = head.compact_off;
+    (RowBody::Group(head), fold)
 }

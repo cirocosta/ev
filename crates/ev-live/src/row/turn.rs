@@ -14,7 +14,9 @@ use ev_protocol::{Entry, Item, Turn};
 use super::derive::Deriver;
 use super::entries;
 use super::items::{self, Built, Class, Cx, Preamble};
-use super::layout::{EntryKind, Group, ItemRows, NONE, TurnRows, head_body, materialize, new_row};
+use super::layout::{
+    EntryKind, Group, GroupPath, ItemRows, NONE, TurnRows, head_body, materialize, new_row,
+};
 use super::model::{Fold, Row};
 use super::{Kind, Piece, RowId};
 
@@ -51,7 +53,7 @@ impl Deriver<'_> {
             let prev = old.and_then(|(rows, st)| {
                 let Item::Tool(tool) = item else { return None };
                 let at = st.items.get(i)?;
-                let row = rows.get(at.off as usize + usize::from(at.head))?;
+                let row = rows.get(at.off as usize + usize::from(at.heads))?;
                 (row.id == items::tool_id(key, &tool.call.id)).then_some(&*row.body)
             });
             let built = items::build(
@@ -71,18 +73,14 @@ impl Deriver<'_> {
         for i in 0..turn.items.len() {
             self.note_report(at, i);
         }
-        let mut previous = NONE;
         for (i, built) in builts.iter().enumerate() {
-            let (group, _) = Self::join_group(&mut st, turn, i, built, previous);
-            if built.class != Class::Hidden {
-                previous = group;
-            }
             note_item(&mut st, i, built.user, &turn.items[i], built.preamble);
+            let (path, _) = Self::join_groups(&mut st, turn, i, built);
             st.items.push(ItemRows {
                 off: 0,
                 len: 0,
-                head: false,
-                group,
+                heads: 0,
+                path,
                 class: built.class,
                 id: built.id,
                 contrib: built.contrib,
@@ -106,41 +104,46 @@ impl Deriver<'_> {
         st.prompted = turn.prompt().is_some();
         for (i, built) in builts.into_iter().enumerate() {
             let off = rows.len();
-            let g = st.items[i].group;
-            let active = g != NONE && st.groups[g as usize].active();
-            let is_head = active && st.groups[g as usize].first as usize == i;
-            // the item's old rows, without a head.
+            let path = st.items[i].path;
+            // the item's old rows, without group heads.
             let old_item: &[Row] = match old {
                 Some((old_rows, old_st)) => old_st
                     .items
                     .get(i)
                     .filter(|o| o.id == built.id)
                     .and_then(|o| {
-                        let from = o.off as usize + usize::from(o.head);
+                        let from = o.off as usize + usize::from(o.heads);
                         old_rows.get(from..(o.off + o.len) as usize)
                     })
                     .unwrap_or_default(),
                 None => &[],
             };
-            if is_head {
-                let (body, fold) = head_body(turn, &mut st, g as usize);
-                st.groups[g as usize].fold = fold;
-                let hid = st.groups[g as usize].id(&st.items);
+            for g in st
+                .active_groups(path)
+                .filter(|&g| st.groups[g].first as usize == i)
+            {
+                let (body, fold) = head_body(turn, &st, g);
+                let (slot, depth) = st.head_slot(g);
+                debug_assert_eq!(off + slot, rows.len());
+                let hid = st.groups[g].id(&st.items);
                 let old_head = old.and_then(|(old_rows, old_st)| {
                     let o = old_st.items.get(i)?;
-                    o.head.then(|| old_rows.get(o.off as usize)).flatten()
+                    let from = o.off as usize;
+                    old_rows
+                        .get(from..from + usize::from(o.heads))?
+                        .iter()
+                        .find(|r| r.id == hid)
                 });
                 rows.push(match old_head {
-                    Some(r) if r.id == hid && *r.body == body && r.fold == fold && r.depth == 1 => {
-                        r.clone()
-                    }
-                    _ => new_row(&mut self.index.clock, hid, 1, fold, body),
+                    Some(r) if *r.body == body && r.fold == fold && r.depth == depth => r.clone(),
+                    _ => new_row(&mut self.index.clock, hid, depth, fold, body),
                 });
             }
+            let heads = (rows.len() - off) as u8;
             if built.plan {
                 st.plan = i as u32;
             }
-            let base = 1 + u8::from(active);
+            let base = st.item_depth(path);
             materialize(
                 &mut self.index.clock,
                 built.id,
@@ -152,7 +155,7 @@ impl Deriver<'_> {
             let item = &mut st.items[i];
             item.off = off as u32;
             item.len = (rows.len() - off) as u32;
-            item.head = is_head;
+            item.heads = heads;
         }
         st.rows = (rows.len() - 1) as u32;
         let cwd = &self.transcript.state.session.cwd;
@@ -194,13 +197,6 @@ impl Deriver<'_> {
             later.off = later.off.saturating_add_signed(delta as i32);
         }
         st.rows = st.rows.saturating_add_signed(delta as i32);
-    }
-
-    /// The item before `item` that is not hidden.
-    fn previous_visible(st: &TurnRows, item: usize) -> Option<usize> {
-        (0..item)
-            .rev()
-            .find(|&j| st.items[j].class != Class::Hidden)
     }
 
     /// Brings the rows of turn `entry`'s items to the transcript's count:
@@ -277,8 +273,6 @@ impl Deriver<'_> {
             machine: self.machine,
         };
         self.replay_pending_note(st, &mut range, &cx);
-        let mut previous =
-            Self::previous_visible(st, range.start).map_or(NONE, |p| st.items[p].group);
         for i in range {
             if Self::plan_changes(turn, i) {
                 return true;
@@ -307,26 +301,22 @@ impl Deriver<'_> {
                 st.plan = i as u32;
             }
             note_item(st, i, built.user, &turn.items[i], built.preamble);
-            let (group, forms) = Self::join_group(st, turn, i, &built, previous);
-            if class != Class::Hidden {
-                previous = group;
-            }
-            let active = group != NONE && st.groups[group as usize].active();
+            let (path, formed) = Self::join_groups(st, turn, i, &built);
             // the item is listed before its group's head is built, so
             // that the head can read its hint.
             st.items.push(ItemRows {
                 off: 1 + st.rows,
                 len: 0,
-                head: false,
-                group,
+                heads: 0,
+                path,
                 class,
                 id,
                 contrib,
                 hint,
                 call,
             });
-            if forms {
-                self.form_group(entry, st, turn, group as usize);
+            for g in formed.iter() {
+                self.form_group(entry, st, turn, g);
             }
             // a stream's rows become the message's: equal ones are kept.
             let streamed = if self.index.stream.id() == Some(id) {
@@ -338,7 +328,7 @@ impl Deriver<'_> {
             materialize(
                 &mut self.index.clock,
                 id,
-                1 + u8::from(active),
+                st.item_depth(path),
                 scratch.drain(..),
                 streamed,
                 &mut rows,
@@ -350,8 +340,8 @@ impl Deriver<'_> {
             self.replace(entry, at..at, rows);
             st.rows += len;
             st.items[i].len = len;
-            if active && !forms {
-                self.refresh_head(entry, st, turn, group as usize);
+            for g in path.iter().filter(|g| !formed.iter().any(|new| new == *g)) {
+                self.refresh_head(entry, st, turn, g);
             }
         }
         if !st.prompted && turn.prompt().is_some() {
@@ -361,44 +351,59 @@ impl Deriver<'_> {
         false
     }
 
-    /// Adds an item to its group and reports whether the group became active.
-    fn join_group(
+    /// Adds an item to its outer run and, if covered, a commentary request.
+    /// The second path lists the groups that just acquired a header.
+    fn join_groups(
         st: &mut TurnRows,
         turn: &Turn,
         i: usize,
         built: &Built,
-        previous: u32,
-    ) -> (u32, bool) {
-        if !matches!(built.class, Class::Run | Class::Mail) {
-            return (NONE, false);
+    ) -> (GroupPath, GroupPath) {
+        let item = &turn.items[i];
+        if built.class == Class::Barrier {
+            st.open = GroupPath::default();
         }
-        let group = if previous != NONE {
-            previous
-        } else if built.class == Class::Run {
-            st.groups.push(Group::new(i));
-            (st.groups.len() - 1) as u32
-        } else {
-            return (NONE, false);
+        if st
+            .open
+            .commentary
+            .is_some_and(|g| !st.groups[g].admits(item))
+        {
+            st.open.commentary = None;
+        }
+        if !matches!(built.class, Class::Run | Class::Mail) {
+            return (GroupPath::default(), GroupPath::default());
+        }
+        if st.open.outer.is_none() && built.class == Class::Run {
+            st.open.outer = Some(st.groups.len());
+            st.groups.push(Group::new(i, None));
+        }
+        if let Preamble::Attached(request) = built.preamble {
+            st.open.commentary = Some(st.groups.len());
+            st.groups.push(Group::new(i, Some(request)));
+        }
+        let path = st.open;
+        let mut forms = |group: Option<usize>| {
+            group.filter(|&g| {
+                let run = &mut st.groups[g];
+                let was_active = run.active();
+                run.add(i, &built.contrib, item, !built.pieces.is_empty());
+                !was_active && run.active()
+            })
         };
-        let run = &mut st.groups[group as usize];
-        let was_active = run.active();
-        run.add(
-            i,
-            &built.contrib,
-            &turn.items[i],
-            attachment(built.preamble),
-            !built.pieces.is_empty(),
-        );
-        (group, !was_active && run.active())
+        let formed = GroupPath {
+            outer: forms(path.outer),
+            commentary: forms(path.commentary),
+        };
+        (path, formed)
     }
 
     fn replay_pending_note(&mut self, st: &mut TurnRows, range: &mut Range<usize>, cx: &Cx<'_>) {
         let entry = cx.entry;
         let turn = cx.turn;
         // Only the standalone note and the thoughts after it need replay.
-        // While pending, the note separated those thoughts from earlier work.
-        // Replaying the suffix can now join the preceding group in place.
-        if let Some(note) = st.pending_note
+        // A pending note temporarily closes the previous activity run.
+        // Nothing in the suffix has affected its totals, so restore it.
+        if let Some((note, outer)) = st.pending_note
             && range
                 .clone()
                 .any(|i| matches!(&turn.items[i], Item::Tool(_)))
@@ -418,25 +423,28 @@ impl Deriver<'_> {
                 .groups
                 .partition_point(|group| (group.first as usize) < note);
             st.groups.truncate(groups);
+            st.open = GroupPath {
+                outer,
+                commentary: None,
+            };
             range.start = note;
         }
     }
 
-    /// Group `g` has its second member: its first member's rows move
-    /// under a new head.
+    /// Wraps the group's existing rows, including any already formed inner head.
     fn form_group(&mut self, entry: usize, st: &mut TurnRows, turn: &Turn, g: usize) {
         let first = st.groups[g].first as usize;
         let start = self.index.entries[entry].start;
-        let off = st.items[first].off as usize;
-        // A preamble may sit between the first thought and the first call.
+        let (slot, depth) = st.head_slot(g);
+        let off = st.items[first].off as usize + slot;
+        // the current item's rows have not been inserted yet.
         let end = st.items[st.groups[g].last as usize].off as usize;
         let old = self.rows_of(start + off..start + end);
         let (body, fold) = head_body(turn, st, g);
-        st.groups[g].fold = fold;
         let hid = st.groups[g].id(&st.items);
         let clock = &mut self.index.clock;
         let mut new = Vec::with_capacity(old.len() + 1);
-        new.push(new_row(clock, hid, 1, fold, body));
+        new.push(new_row(clock, hid, depth, fold, body));
         for row in old {
             *clock = clock.wrapping_add(1);
             new.push(Row {
@@ -447,32 +455,30 @@ impl Deriver<'_> {
         }
         self.replace(entry, start + off..start + end, new);
         st.items[first].len += 1;
-        st.items[first].head = true;
+        st.items[first].heads += 1;
         Self::shift(st, first, 1);
         // every row already in the group moved one slot right.
     }
 
     /// Builds the head of group `g` again from its totals.
-    fn refresh_head(&mut self, entry: usize, st: &mut TurnRows, turn: &Turn, g: usize) {
+    fn refresh_head(&mut self, entry: usize, st: &TurnRows, turn: &Turn, g: usize) {
         if !st.groups[g].active() {
             return;
         }
         let first = st.groups[g].first as usize;
-        if !st.items[first].head {
-            return;
-        }
+        let (slot, depth) = st.head_slot(g);
         let (body, fold) = head_body(turn, st, g);
-        st.groups[g].fold = fold;
-        let at = self.index.entries[entry].start + st.items[first].off as usize;
+        let at = self.index.entries[entry].start + st.items[first].off as usize + slot;
         let hid = st.groups[g].id(&st.items);
         if let Some(old) = self.rows.get(at)
             && old.id == hid
+            && old.depth == depth
             && old.fold == fold
             && *old.body == body
         {
             return;
         }
-        let row = new_row(&mut self.index.clock, hid, 1, fold, body);
+        let row = new_row(&mut self.index.clock, hid, depth, fold, body);
         self.detach();
         self.rows.set(at, row);
     }
@@ -534,7 +540,7 @@ impl Deriver<'_> {
         let start = self.index.entries[entry].start;
         let (off, len, head) = {
             let it = &st.items[item];
-            (it.off as usize, it.len as usize, usize::from(it.head))
+            (it.off as usize, it.len as usize, usize::from(it.heads))
         };
         let old = self.rows_of(start + off + head..start + off + len);
         let prev = old.first().map(|r| Arc::clone(&r.body));
@@ -559,16 +565,16 @@ impl Deriver<'_> {
             (entry, item),
             built.id,
         );
-        let group = st.items[item].group;
-        if group != NONE {
-            let g = &mut st.groups[group as usize];
-            if g.change_visibility(!old.is_empty(), !built.pieces.is_empty()) {
+        let path = st.items[item].path;
+        let tool = matches!(&turn.items[item], Item::Tool(_));
+        for group in path.iter() {
+            let g = &mut st.groups[group];
+            if g.change_visibility(tool, !old.is_empty(), !built.pieces.is_empty()) {
                 self.index.pieces = scratch;
                 return true;
             }
             g.agg.replace(&st.items[item].contrib, &built.contrib);
         }
-        let active = group != NONE && st.groups[group as usize].active();
         st.items[item].contrib = built.contrib;
         st.items[item].hint.clone_from(&built.hint);
         if built.plan {
@@ -581,7 +587,7 @@ impl Deriver<'_> {
         materialize(
             &mut self.index.clock,
             built.id,
-            1 + u8::from(active),
+            st.item_depth(path),
             scratch.drain(..),
             &old,
             &mut rows,
@@ -593,8 +599,8 @@ impl Deriver<'_> {
             st.items[item].len = st.items[item].len.saturating_add_signed(delta as i32);
             Self::shift(st, item, delta);
         }
-        if active {
-            self.refresh_head(entry, st, turn, group as usize);
+        for g in path.iter() {
+            self.refresh_head(entry, st, turn, g);
         }
         false
     }
@@ -611,18 +617,11 @@ impl Deriver<'_> {
     }
 }
 
-fn attachment(preamble: Preamble) -> Option<u64> {
-    match preamble {
-        Preamble::Attached(request) => Some(request),
-        _ => None,
-    }
-}
-
 /// Notes what item `i` tells the turn's rows about the turn: whether it
 /// is the latest user message with rows.
 fn note_item(st: &mut TurnRows, i: usize, user: bool, item: &Item, preamble: Preamble) {
     if preamble == Preamble::Pending {
-        st.pending_note = Some(i);
+        st.pending_note = Some((i, st.open.outer));
     } else if !matches!(item, Item::Thinking { .. }) {
         st.pending_note = None;
     }

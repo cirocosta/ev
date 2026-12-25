@@ -305,9 +305,9 @@ fn expansion_keeps_notes_the_title_cannot_show_in_full() {
 }
 
 #[test]
-fn a_focused_group_refreshes_its_label_without_changing_its_fold() {
+fn a_focused_commentary_group_keeps_its_fold_when_a_call_fails() {
     use common::events::Journal;
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     let mut j = Journal::new(json!({}));
     j.push(0, "input", json!({"id":"i","text":"go","mode":"queue"}));
@@ -317,7 +317,8 @@ fn a_focused_group_refreshes_its_label_without_changing_its_fold() {
         1,
         "message",
         json!({"role":"assistant","phase":"commentary","text":"Check the config.","tool_calls":[
-            {"id":"a","name":"read_file","arguments":{"path":"config"}}
+            {"id":"a","name":"read_file","arguments":{"path":"config"}},
+            {"id":"b","name":"read_file","arguments":{"path":"log"}}
         ]}),
     );
     let (mut rig, bus) = Rig::with_bus(&j.text());
@@ -325,25 +326,37 @@ fn a_focused_group_refreshes_its_label_without_changing_its_fold() {
     rig.nudge();
     tab(&mut rig, false);
     tab(&mut rig, false);
+    assert_eq!(ring(&rig).as_deref(), Some("Read 2 files, collapsed"));
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    rig.nudge();
+    tab(&mut rig, false);
     assert_eq!(ring(&rig).as_deref(), Some("Check the config., collapsed"));
-    let group = rows_where(&mut rig, |b| matches!(b, RowBody::Group(_)))[0].1;
+    let group = rows_where(&mut rig, |b| matches!(b, RowBody::Group(_)))[1].1;
 
-    j.call(2, "b", "read_file", json!({"path":"log"}), Value::Null);
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    rig.nudge();
+    assert_eq!(ring(&rig).as_deref(), Some("Check the config., expanded"));
+
+    j.push(
+        2,
+        "message",
+        json!({"role":"tool","tool_call_id":"b","text":"not found","failed":true}),
+    );
     bus.append(j.text().lines().last().unwrap());
-    rig.settle("the group gets its second call", |desk| {
+    rig.settle("the group reports its failed call", |desk| {
         desk.feed().is_some_and(|feed| {
-            feed.snapshot().rows.iter().any(|row| {
-                matches!(&*row.body,
-            RowBody::Group(head) if head.calls == 2)
-            })
+            feed.snapshot().rows.iter().filter(|row| {
+                matches!(&*row.body, RowBody::Group(head) if head.calls == 2 && head.failed == 1)
+            }).count() == 2
         })
     });
     rig.nudge();
     assert_eq!(
-        rows_where(&mut rig, |b| matches!(b, RowBody::Group(_)))[0].1,
+        rows_where(&mut rig, |b| matches!(b, RowBody::Group(_)))[1].1,
         group
     );
-    assert_eq!(ring(&rig).as_deref(), Some("Read 2 files, collapsed"));
+    assert_eq!(ring(&rig).as_deref(), Some("Check the config., expanded"));
+    assert!(screen::painted(&mut rig, group).has("1 call failed"));
 }
 
 #[test]

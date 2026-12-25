@@ -199,9 +199,9 @@ canceling doesn't attach anything.
 
 The feed keeps your reading position while new output arrives. Send a message or click **Jump to
 latest** to follow streaming output; scrolling up stops following. Scrolling to the end by hand does not
-resume following. The **Toggle Compact** action folds routine activity into expandable groups. Open a
-group to inspect commentary, tool calls, plans, and results. A running shell call in the feed is not an
-interactive terminal.
+resume following. Expand an activity group to see its commentary and other work. Click a commentary
+heading to reveal its tool calls and results. **Toggle Compact** resets activity groups but keeps your
+commentary folds. A running shell call in the feed is not an interactive terminal.
 
 A turn that edited files with the file tools ends with an **Edited files** card. Click a file to open
 its diff, or **Review changes** to see all. The line with the turn's duration and tokens shows while the

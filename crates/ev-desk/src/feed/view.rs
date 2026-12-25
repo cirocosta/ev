@@ -1249,8 +1249,8 @@ impl FeedTab {
         super::paint::message::source(self.list.rows(), range, role)
     }
 
-    /// Compact changed: every group follows the new default and the
-    /// reader's folds of groups are dropped, including groups still replaying.
+    /// Drop overrides for the groups whose default changes with Compact,
+    /// including those still replaying. Commentary groups keep their folds.
     pub fn set_compact(&mut self, compact: bool) {
         let mut folds = (**self.list.folds()).clone();
         self.stale
@@ -1270,9 +1270,11 @@ impl FeedTab {
         self.stale.retain(|id| surface.row_index(*id).is_none());
         let mut changes = Vec::with_capacity(self.groups.len());
         for id in &self.groups {
-            folds.expanded.remove(id);
-            folds.collapsed.remove(id);
-            if let Some(index) = surface.row_index(*id) {
+            if let Some(index) = surface.row_index(*id)
+                && self.list.rows().get(index).is_some_and(compact_group)
+            {
+                folds.expanded.remove(id);
+                folds.collapsed.remove(id);
                 changes.push(one(index));
             }
         }
@@ -1497,7 +1499,11 @@ fn group_ids<'a>(rows: impl Iterator<Item = &'a ev_live::Row>) -> impl Iterator<
     rows.filter_map(|row| matches!(&*row.body, RowBody::Group(_)).then_some(row.id.0))
 }
 
-/// The folds of `list` with the groups open that formed around a row the
+fn compact_group(row: &ev_live::Row) -> bool {
+    matches!(&*row.body, RowBody::Group(head) if head.compact_on != head.compact_off)
+}
+
+/// The folds of `list` with the generic groups open that formed around a row the
 /// reader had opened in `old`, or `None` when no such group formed. A
 /// closed group would take away what they are reading.
 fn opened_groups(
@@ -1514,7 +1520,7 @@ fn opened_groups(
     let rows = list.rows();
     for change in changes {
         for (at, head) in change.new.clone().zip(rows.range(change.new.clone())) {
-            if !matches!(&*head.body, RowBody::Group(_)) || groups.contains(&head.id.0) {
+            if !compact_group(head) || groups.contains(&head.id.0) {
                 continue;
             }
             let held = rows
@@ -1552,7 +1558,7 @@ fn drop_stale(
             let Some(row) = list.rows().get(at) else {
                 continue;
             };
-            if stale.remove(&row.id.0) && matches!(&*row.body, RowBody::Group(_)) {
+            if stale.remove(&row.id.0) && compact_group(row) {
                 changed |= folds.expanded.remove(&row.id.0);
                 changed |= folds.collapsed.remove(&row.id.0);
             }

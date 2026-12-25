@@ -191,6 +191,49 @@ fn a_match_inside_a_folded_tool_result_opens_it() {
 }
 
 #[test]
+fn a_match_in_commentary_output_opens_only_its_own_path() {
+    use common::{events::Journal, screen};
+    use serde_json::json;
+
+    let mut log = Journal::new(json!({}));
+    log.push(0, "turn.start", json!({"id":"t"}));
+    for (id, note, output) in [
+        ("a", "Check the config.", "configuration loaded"),
+        ("b", "Verify the result.", "distinct nested result"),
+    ] {
+        log.push(
+            1,
+            "message",
+            json!({"role":"assistant","phase":"commentary","text":note,
+            "tool_calls":[{"id":id,"name":"shell","arguments":{"command":"true"}}]}),
+        );
+        log.push(
+            2,
+            "message",
+            json!({"role":"tool","tool_call_id":id,"text":output}),
+        );
+    }
+    let mut rig = Rig::with_journal(&log.text());
+    let groups = screen::rows_where(&mut rig, |body| matches!(body, RowBody::Group(_)));
+    let [(_, outer), (_, sibling), (_, match_group)] = *groups.as_slice() else {
+        panic!("expected the outer fold and two inner folds: {groups:?}");
+    };
+    let output = screen::rows_where(&mut rig, |body| {
+        matches!(body,
+        RowBody::Output(output) if output.text().contains("distinct nested result"))
+    })[0]
+        .1;
+    let hidden = |rig: &mut Rig| screen::row(rig, output).is_none();
+    assert!(hidden(&mut rig));
+    search_for(&mut rig, "distinct nested result");
+    assert!(!hidden(&mut rig));
+    let surface = rig.desk().feed().unwrap().view().surface();
+    assert!(!surface.is_folded(outer));
+    assert!(!surface.is_folded(match_group));
+    assert!(surface.is_folded(sibling));
+}
+
+#[test]
 fn a_match_in_the_hidden_part_of_a_cut_prompt_opens_the_prompt() {
     let prompt = (1..=20)
         .map(|n| format!("line {n}"))

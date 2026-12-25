@@ -100,8 +100,9 @@ fn commentary_groups_its_search_and_command_but_not_the_answer() {
         json!({"role": "assistant", "phase": "final_answer", "text": "We can build it ourselves."}),
     );
     let snap = feed.snap();
-    assert_eq!(shape(&snap), "T0 U1 R1 N2 X2 X2 o3 A1");
-    let head = group(&snap, 2);
+    assert_eq!(shape(&snap), "T0 U1 R1 R2 N3 X3 X3 o4 A1");
+    assert!(group(&snap, 2).intent.is_none());
+    let head = group(&snap, 3);
     assert_eq!(
         head.intent.as_deref(),
         Some("I'll verify the macOS permission APIs and Ev's existing hooks.")
@@ -157,7 +158,7 @@ fn commentary_and_one_send_form_a_work_group_in_live_and_replay() {
 }
 
 #[test]
-fn commentary_extends_the_existing_work_group_in_live_and_replay() {
+fn commentary_folds_nest_under_the_original_activity_group_in_live_and_replay() {
     let replay = |incremental| {
         let mut feed = Feed::new();
         feed.call("a", "read_file", json!({"path":"a"}));
@@ -178,7 +179,10 @@ fn commentary_extends_the_existing_work_group_in_live_and_replay() {
             event(
                 feed.seq + 3,
                 "message",
-                json!({"role":"assistant","phase":"commentary","text":"Have an agent check the result.","tool_calls":[{"id":"review","name":"subagent","arguments":{"task":"Review the result"}}]}),
+                json!({"role":"assistant","phase":"commentary","text":"Have an agent check the result.","tool_calls":[
+                    {"id":"review","name":"subagent","arguments":{"task":"Review the result"}},
+                    {"id":"read","name":"read_file","arguments":{"path":"result"}}
+                ]}),
             ),
             event(
                 feed.seq + 4,
@@ -190,13 +194,13 @@ fn commentary_extends_the_existing_work_group_in_live_and_replay() {
             for event in events {
                 feed.folder.apply(vec![event]);
                 let next = feed.snap();
-                // attaching the pending note to a tool must not replace or reorder rows.
+                // attaching a note may replace its position, not the earlier work.
                 assert!(
-                    next.rows
+                    next.rows.iter().take(5).map(|row| row.id).eq(previous
+                        .rows
                         .iter()
-                        .take(previous.rows.len())
-                        .map(|row| row.id)
-                        .eq(previous.rows.iter().map(|row| row.id))
+                        .take(5)
+                        .map(|row| row.id))
                 );
                 previous = next;
             }
@@ -212,10 +216,25 @@ fn commentary_extends_the_existing_work_group_in_live_and_replay() {
                 _ => None,
             })
             .collect();
-        assert_eq!(heads, [(original, None)]);
+        assert_eq!(heads.len(), 3);
+        assert_eq!(heads[0], (original, None));
+        assert_eq!(heads[1].1, Some("Run the check."));
+        assert_eq!(heads[2].1, Some("Have an agent check the result."));
+        let calls: Vec<_> = snap
+            .rows
+            .iter()
+            .filter_map(|row| match &*row.body {
+                RowBody::Group(head) => Some((row.depth, head.calls, head.compact_off)),
+                _ => None,
+            })
+            .collect();
         assert_eq!(
-            &*group(&snap, 2).label,
-            "Read 2 files, ran a command, used an agent"
+            calls,
+            [
+                (1, 5, Fold::Open),
+                (2, 1, Fold::Closed),
+                (2, 2, Fold::Closed)
+            ]
         );
         let prose: Vec<_> = snap
             .rows
@@ -225,7 +244,7 @@ fn commentary_extends_the_existing_work_group_in_live_and_replay() {
                 _ => None,
             })
             .collect();
-        assert_eq!(prose, [(Role::Note, 2), (Role::Note, 2), (Role::Answer, 1)]);
+        assert_eq!(prose, [(Role::Note, 3), (Role::Note, 3), (Role::Answer, 1)]);
         snap.rows
             .iter()
             .map(|row| (row.id, row.depth, row.fold, row.body.clone()))
@@ -235,7 +254,7 @@ fn commentary_extends_the_existing_work_group_in_live_and_replay() {
 }
 
 #[test]
-fn brief_thinking_and_artifact_calls_keep_commentary_in_one_run() {
+fn commentary_binds_across_brief_thinking_but_not_to_the_earlier_read() {
     let mut feed = Feed::new();
     feed.call("read", "read_file", json!({"path":"a"}));
     feed.push(
@@ -256,8 +275,9 @@ fn brief_thinking_and_artifact_calls_keep_commentary_in_one_run() {
         json!({"role":"assistant","phase":"final_answer","text":"Done."}),
     );
     let snap = feed.snap();
-    assert_eq!(shape(&snap), "T0 U1 R1 X2 N2 X2 A1");
+    assert_eq!(shape(&snap), "T0 U1 R1 X2 R2 N3 X3 A1");
     assert_eq!(group(&snap, 2).calls, 2);
+    assert_eq!(group(&snap, 4).calls, 1);
 }
 
 #[test]
@@ -376,7 +396,7 @@ fn an_empty_response_consumes_an_unused_commentary_note() {
 }
 
 #[test]
-fn shared_work_grouping_keeps_polls_and_plan_with_their_notes() {
+fn a_consumed_poll_keeps_outer_work_together_without_an_inner_disclosure() {
     let journal =
         include_str!("../../../ev-protocol/tests/fixtures/grouping/work-group-parity.jsonl");
     let events = || {
@@ -391,13 +411,12 @@ fn shared_work_grouping_keeps_polls_and_plan_with_their_notes() {
             for signal in events() {
                 folder.apply([signal]);
                 let prefix = folder.snapshot(Duration::ZERO);
-                let mut heads = prefix
+                if let Some(head) = prefix
                     .rows
                     .iter()
-                    .filter(|row| matches!(&*row.body, RowBody::Group(_)));
-                if let Some(head) = heads.next() {
+                    .find(|row| matches!(&*row.body, RowBody::Group(group) if row.depth == 1 && group.intent.is_none()))
+                {
                     assert_eq!(*head_id.get_or_insert(head.id), head.id);
-                    assert!(heads.next().is_none());
                 }
             }
         } else {
@@ -408,19 +427,36 @@ fn shared_work_grouping_keeps_polls_and_plan_with_their_notes() {
             .rows
             .iter()
             .filter_map(|row| match &*row.body {
-                RowBody::Group(head) => Some(head),
+                RowBody::Group(head) => Some((row.depth, head)),
                 _ => None,
             })
             .collect();
-        assert_eq!(heads.len(), 1, "{}", shape(&snap));
-        assert_eq!(heads[0].calls, 4);
-        assert!(heads[0].intent.is_none());
-        assert!(!heads[0].running);
+        assert_eq!(heads.len(), 4, "{}", shape(&snap));
+        assert!(heads.iter().all(|(_, head)| !head.running));
+        assert_eq!(
+            heads
+                .iter()
+                .map(|(depth, head)| (*depth, head.calls))
+                .collect::<Vec<_>>(),
+            [(1, 4), (2, 1), (2, 1), (2, 1)]
+        );
+        assert_eq!(
+            heads
+                .iter()
+                .map(|(_, head)| head.intent.as_deref())
+                .collect::<Vec<_>>(),
+            [
+                None,
+                Some("I’ll start the build."),
+                Some("I’ll mark the check complete."),
+                Some("I’ll inspect the build log.")
+            ]
+        );
         let tools: Vec<_> = snap
             .rows
             .iter()
             .filter_map(|row| match &*row.body {
-                RowBody::Tool(tool) if row.depth == 2 => Some(tool.name.as_ref()),
+                RowBody::Tool(tool) if row.depth >= 2 && row.depth <= 3 => Some(tool.name.as_ref()),
                 _ => None,
             })
             .collect();
@@ -442,17 +478,17 @@ fn shared_work_grouping_keeps_polls_and_plan_with_their_notes() {
         assert_eq!(
             notes,
             [
-                ("I’ll start the build.", 2),
+                ("I’ll start the build.", 3),
                 ("I’ll check the result.", 2),
-                ("I’ll mark the check complete.", 2),
-                ("I’ll inspect the build log.", 2),
+                ("I’ll mark the check complete.", 3),
+                ("I’ll inspect the build log.", 3),
                 ("The build passed.", 1)
             ]
         );
         assert!(
             snap.rows
                 .iter()
-                .any(|row| row.depth == 2 && matches!(&*row.body, RowBody::Plan(_)))
+                .any(|row| row.depth == 3 && matches!(&*row.body, RowBody::Plan(_)))
         );
         snap.rows
             .iter()
@@ -460,6 +496,57 @@ fn shared_work_grouping_keeps_polls_and_plan_with_their_notes() {
             .collect::<Vec<_>>()
     };
     assert_eq!(replay(false), replay(true));
+}
+
+#[test]
+fn commentary_gains_a_disclosure_when_a_merged_poll_fails() {
+    let journal =
+        include_str!("../../../ev-protocol/tests/fixtures/grouping/work-group-parity.jsonl");
+    let mut lines = journal.lines();
+    let prefix: Vec<_> = lines.by_ref().take(8).collect();
+    let mut failure: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    failure["message"] = json!({
+        "role":"tool", "tool_call_id":"poll", "failed":true, "text":"poll failed"
+    });
+    let failure = failure.to_string();
+    let parse = |line: &str| Signal::Event(Box::new(serde_json::from_str(line).unwrap()));
+    let mut live = Folder::new(Arc::from("failed-poll"));
+    live.apply(prefix.iter().map(|line| parse(line)));
+    let before = live.snapshot(Duration::ZERO);
+    assert!(before.rows.iter().any(|row| row.depth == 2 && matches!(&*row.body,
+        RowBody::Text(text) if text.role == Role::Note && text.text.as_ref() == "I’ll check the result.")));
+    let outer = before
+        .rows
+        .iter()
+        .find(|row| {
+            row.depth == 1
+                && matches!(&*row.body,
+        RowBody::Group(head) if head.intent.is_none() && head.calls == 2)
+        })
+        .unwrap()
+        .id;
+    live.apply([parse(&failure)]);
+    let after = live.snapshot(Duration::ZERO);
+    assert!(after.rows.iter().any(|row| row.depth == 2 && matches!(&*row.body,
+        RowBody::Group(head) if head.intent.as_deref() == Some("I’ll check the result.") && head.calls == 1 && head.failed == 1)));
+    assert!(after.rows.iter().any(|row| row.id == outer
+        && row.depth == 1
+        && matches!(&*row.body,
+        RowBody::Group(head) if head.intent.is_none() && head.calls == 2 && head.failed == 1)));
+    let mut replay = Folder::new(Arc::from("failed-poll"));
+    replay.apply(
+        prefix
+            .iter()
+            .map(|line| parse(line))
+            .chain([parse(&failure)]),
+    );
+    let rendered = |snap: &SessionSnap| {
+        snap.rows
+            .iter()
+            .map(|row| (row.id, row.depth, row.fold, row.body.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rendered(&after), rendered(&replay.snapshot(Duration::ZERO)));
 }
 
 #[test]

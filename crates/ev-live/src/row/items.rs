@@ -234,7 +234,6 @@ pub(super) fn preamble(cx: &Cx<'_>, at: usize) -> Preamble {
     let responses = &cx.turn.calls;
     let next = responses.get(responses.partition_point(|response| response.seq <= *seq));
     let mut request = 0;
-    let mut work = false;
     for (i, item) in cx.turn.items.iter().enumerate().skip(at + 1) {
         match item {
             Item::Thinking { .. } if request == 0 => {}
@@ -248,18 +247,18 @@ pub(super) fn preamble(cx: &Cx<'_>, at: usize) -> Preamble {
             {
                 request = tool.message_seq;
                 match classify(cx, i) {
-                    Class::Run => work = true,
+                    // even a merged poll belongs to the outer activity.
+                    // drawing an inner fold depends on whether the calls have rows.
+                    Class::Run => return Preamble::Attached(request),
                     Class::Hidden => {}
-                    Class::Mail | Class::Barrier => return Preamble::None,
+                    Class::Mail | Class::Barrier => break,
                 }
             }
             _ if request == 0 => return Preamble::None,
             _ => break,
         }
     }
-    if work {
-        Preamble::Attached(request)
-    } else if request == 0 && next.is_none() {
+    if request == 0 && next.is_none() {
         Preamble::Pending
     } else {
         Preamble::None

@@ -20,6 +20,51 @@ fn commentary_group_captures() {
     let journal =
         include_str!("../../../ev-protocol/tests/fixtures/grouping/work-group-parity.jsonl");
     capture_journal(&directory.join("contract"), journal, None, 4, 2);
+    capture_journal(
+        &directory.join("edit-and-test"),
+        &edit_and_test_journal(),
+        None,
+        4,
+        4,
+    );
+}
+
+// a short red-to-green edit session: multiple calls per request and a
+// failure that should stay legible while its commentary is closed.
+fn edit_and_test_journal() -> String {
+    let mut log = Journal::new(json!({}));
+    log.push(1, "turn.start", json!({"id":"edit"})).push(
+        2,
+        "message",
+        json!({"role":"user","text":"Make the counter ignore blank lines."}),
+    );
+    for (at, note, edit, check, failed) in [
+        (
+            3,
+            "I’ll add the counter and run the first check.",
+            "draft",
+            "initial",
+            true,
+        ),
+        (
+            6,
+            "I’ll ignore whitespace-only lines and rerun.",
+            "fix",
+            "rerun",
+            false,
+        ),
+    ] {
+        log.push(at, "message", json!({"role":"assistant","phase":"commentary","text":note,"tool_calls":[
+            {"id": edit,"name":"write_file","arguments":{"path":"count.sh","content":"# count lines"}},
+            {"id": check,"name":"shell","arguments":{"command":"sh ./test.sh"}}
+        ]}))
+        .push(at + 1, "message", json!({"role":"tool","tool_call_id":edit,"text":"Wrote count.sh"}))
+        .push(at + 2, "message", json!({"role":"tool","tool_call_id":check,"failed":failed,
+            "text":if failed { "Expected 0; got 2" } else { "Three cases passed" }}));
+    }
+    log.push(9, "message", json!({"role":"assistant","phase":"final_answer","text":"The counter now passes all three tests."}))
+        .push(10, "turn.end", json!({"id":"edit","status":"done"}));
+    log.text()
 }
 
 fn capture(directory: &std::path::Path, mixed: bool) {
@@ -49,7 +94,7 @@ fn capture(directory: &std::path::Path, mixed: bool) {
     capture_journal(
         directory,
         &log.text(),
-        (!mixed).then_some(note),
+        None,
         if mixed { 4 } else { 2 },
         if mixed { 4 } else { 2 },
     );
@@ -81,7 +126,7 @@ fn activity_hierarchy_captures() {
         for (pane, width) in [("wide", 880), ("narrow", 390)] {
             present(
                 &journal,
-                (width, 760, dark),
+                (width, 960, dark),
                 (None, 4, 2, 3),
                 Some(&directory.join(format!("{theme}-{pane}"))),
             );
@@ -93,7 +138,7 @@ fn activity_hierarchy_captures() {
 fn expanded_activity_obeys_the_grid() {
     let journal = activity_journal();
     for (width, dark) in [(880, false), (390, false), (880, true), (390, true)] {
-        let mut window = present(&journal, (width, 760, dark), (None, 4, 2, 3), None);
+        let mut window = present(&journal, (width, 960, dark), (None, 4, 2, 3), None);
         let (group, plan) = check_grid(&mut window, width == 390);
         let feed = window.desk().feed().unwrap();
         let snapshot = feed.snapshot();
@@ -175,12 +220,10 @@ fn check_grid(window: &mut Window, narrow: bool) -> (u64, u64) {
                     .texts()
                     .iter()
                     .find(|t| {
-                        t.shaped.source().is_some_and(|s| {
-                            if matches!(prefix, "Read" | "Ran" | "Thought") {
-                                s == prefix
-                            } else {
-                                s.starts_with(prefix)
-                            }
+                        t.shaped.source().is_some_and(|s| match prefix {
+                            "Read" | "Ran" | "Thought" => s == prefix,
+                            "settings.rs" => s.contains(prefix),
+                            _ => s.starts_with(prefix),
                         })
                     })
                     .map(|t| (row, t))
@@ -193,7 +236,7 @@ fn check_grid(window: &mut Window, narrow: bool) -> (u64, u64) {
     let (group, head) = text("Ran a command,");
     let (plan, title) = text("Use the existing archive worker");
     let (_, count) = text("1/3");
-    let (_, path) = text("./crates/archive-worker/");
+    let (_, path) = text("settings.rs");
     let (thinking, thought) = text("Thought for 1s");
     let (note, commentary) = text("I’ll check whether");
     let (read, verb) = text("Read");
@@ -219,34 +262,36 @@ fn check_grid(window: &mut Window, narrow: bool) -> (u64, u64) {
     assert_ne!(style(head).font, verb_style.font);
     assert_ne!(style(path).font, verb_style.font);
     assert!(style(count).size < verb_style.size);
-    for t in [thought, commentary, completed, goal, path] {
+    for t in [thought, completed, goal, path] {
         assert_eq!(style(t).paint, Paint::indexed(slot::TEXT_DIM));
     }
-    for t in [head, title, verb, pending, active] {
+    for t in [head, title, commentary, verb, pending, active] {
         assert_eq!(style(t).paint, Paint::indexed(slot::TEXT));
     }
     assert_eq!(style(failure).paint, Paint::indexed(slots::FAILED));
-    for t in [thought, commentary, title, goal, failure] {
-        near(t.origin.x, verb.origin.x);
+    for t in [thought, commentary, title, goal] {
+        near(t.origin.x - head.origin.x, 24.0);
     }
-    near(verb.origin.x - head.origin.x, 24.0);
+    for t in [verb, failure] {
+        near(t.origin.x - commentary.origin.x, 24.0);
+    }
     for t in [completed, active, pending] {
         near(t.origin.x - title.origin.x, 24.0);
         for line in &t.lines.lines {
             near(line.left, 0.0);
         }
     }
-    near(commentary.origin.y, 4.0);
-    near(verb.origin.y, 4.0);
+    assert_eq!(commentary.lines.lines.len(), 1);
+    near(verb.origin.y, 12.0);
     near(title.origin.y, 8.0);
     near(text("Thought").1.origin.y, 8.0);
     near(note.rect.y, thinking.rect.y + thinking.rect.h);
-    near(read.rect.y, note.rect.y + note.rect.h);
+    assert!(read.rect.y >= note.rect.y + note.rect.h - 0.51);
     near(plan.rect.y, search.rect.y + search.rect.h);
     near(second_thinking.rect.y, plan.rect.y + plan.rect.h);
     assert!(title.origin.x + title.lines.size.w + 7.5 <= count.origin.x);
     if narrow {
-        assert!(commentary.lines.lines.len() > 1 && active.lines.lines.len() > 1);
+        assert!(active.lines.lines.len() > 1);
         assert!(title.lines.lines.len() > 1);
     }
     assert!(
@@ -326,24 +371,26 @@ fn present(
     let mut window = Window::new(setup, width, height, dark);
     window.desk().set_compact(true);
     let deadline = Instant::now() + Duration::from_secs(20);
-    let (point, group, calls) = loop {
+    let (point, group, nested, calls) = loop {
         window.draw();
         if let Some(found) = window.desk().feed().and_then(|feed| {
             let snapshot = feed.snapshot();
-            let mut groups = snapshot.rows.iter().filter_map(|row| match &*row.body {
-                RowBody::Group(head) => Some((row.id.0, head)),
-                _ => None,
-            });
-            let (group, head) = groups.next()?;
-            assert!(groups.next().is_none());
-            assert_eq!(head.intent.as_deref(), intent);
-            assert_eq!((head.calls, head.thoughts), (call_count, thoughts));
-            let calls: Vec<_> = snapshot
-                .rows
-                .iter()
-                .filter(|row| row.depth == 2 && matches!(&*row.body, RowBody::Tool(_)))
-                .map(|row| row.id.0)
-                .collect();
+            let mut rows = snapshot.rows.iter();
+            let head = rows.find(|row| {
+                matches!(&*row.body, RowBody::Group(head)
+                if row.depth == 1 && head.intent.as_deref() == intent
+                    && (head.calls, head.thoughts) == (call_count, thoughts))
+            })?;
+            let group = head.id.0;
+            let mut nested = Vec::new();
+            let mut calls = Vec::new();
+            for row in rows.take_while(|row| row.depth > head.depth) {
+                match &*row.body {
+                    RowBody::Group(_) => nested.push(row.id.0),
+                    RowBody::Tool(_) if row.depth <= 3 => calls.push((row.id.0, row.depth)),
+                    _ => {}
+                }
+            }
             let mut shown = feed.view().surface().shown_rows();
             let row = shown.find(|row| row.id == group)?;
             let area = row.chunk?.hit_rect(Hit::Fold.id())?;
@@ -351,7 +398,7 @@ fn present(
                 row.rect.x + area.x + area.w / 2.0,
                 row.rect.y + area.y + area.h / 2.0,
             );
-            Some((point, group, calls))
+            Some((point, group, nested, calls))
         }) {
             break found;
         }
@@ -373,20 +420,31 @@ fn present(
             .map(|row| row.id)
             .collect::<Vec<_>>()
     };
-    assert!(
-        calls
-            .iter()
-            .all(|call| !visible(&mut window).contains(call))
-    );
+    let collapsed = visible(&mut window);
+    assert!(nested.iter().all(|id| !collapsed.contains(id)));
+    assert!(calls.iter().all(|(id, _)| !collapsed.contains(id)));
     if let Some(directory) = directory {
         window.save(directory, "collapsed");
     }
     window.click_at(point);
     let expanded = visible(&mut window);
     assert!(expanded.contains(&group));
-    assert!(calls.iter().all(|call| expanded.contains(call)));
+    assert!(nested.iter().all(|id| expanded.contains(id)));
+    assert!(
+        calls
+            .iter()
+            .all(|(id, depth)| expanded.contains(id) == (*depth == 2))
+    );
     if let Some(directory) = directory {
         window.save(directory, "expanded");
+    }
+    for id in nested {
+        click_fold(&mut window, id);
+    }
+    let details = visible(&mut window);
+    assert!(calls.iter().all(|(id, _)| details.contains(id)));
+    if let Some(directory) = directory {
+        window.save(directory, "details");
     }
     window
 }

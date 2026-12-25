@@ -107,7 +107,8 @@ fn commentary_has_space_on_both_sides_without_spreading_out_tool_rows() {
         "message",
         json!({"role":"assistant","phase":"commentary",
         "text":"Check again.\n\nThis is the same note.","tool_calls":[
-            {"id":"b","name":"read_file","arguments":{"path":"/w/b"}}
+            {"id":"b","name":"read_file","arguments":{"path":"/w/b"}},
+            {"id":"c","name":"read_file","arguments":{"path":"/w/c"}}
         ]}),
     );
     j.push(
@@ -115,7 +116,6 @@ fn commentary_has_space_on_both_sides_without_spreading_out_tool_rows() {
         "message",
         json!({"role":"tool","tool_call_id":"b","text":"two"}),
     );
-    call(&mut j, "c", json!({"text": "three"}));
     let mut rig = Rig::with_journal(&j.text());
     let snap = rig.desk().feed().expect("feed").snapshot();
     let list = FeedList::new(snap.rows.clone(), Arc::new(Folds::default()));
@@ -135,11 +135,131 @@ fn commentary_has_space_on_both_sides_without_spreading_out_tool_rows() {
 }
 
 #[test]
+fn commentary_disclosures_open_independently_inside_the_activity_group() {
+    let mut j = turn();
+    for (note, paths) in [
+        ("Read the inputs.", &["input-only"][..]),
+        ("Compare both logs.", &["left-log", "right-log"][..]),
+        ("Check the output.", &["output-only"][..]),
+    ] {
+        let calls: Vec<_> = paths
+            .iter()
+            .map(|path| json!({"id":path,"name":"read_file","arguments":{"path":path}}))
+            .collect();
+        j.push(
+            1,
+            "message",
+            json!({"role":"assistant","phase":"commentary","text":note,"tool_calls":calls}),
+        );
+        for path in paths {
+            j.push(
+                1,
+                "message",
+                json!({"role":"tool","tool_call_id":path,"text":"done"}),
+            );
+        }
+    }
+    let mut rig = Rig::with_journal(&j.text());
+    let heads = rows_where(&mut rig, |b| matches!(b, RowBody::Group(_)));
+    let [
+        (_, outer),
+        (first_at, first),
+        (middle_at, middle),
+        (last_at, last),
+    ] = *heads.as_slice()
+    else {
+        panic!("expected an outer group and three commentary disclosures: {heads:?}");
+    };
+    let calls = rows_where(&mut rig, |b| matches!(b, RowBody::Tool(_)));
+    assert_eq!(calls.len(), 4);
+    assert!(
+        [first, middle, last]
+            .into_iter()
+            .all(|id| screen::row(&mut rig, id).is_none())
+    );
+    click_on(&mut rig, outer, Hit::Fold);
+    assert!(
+        [first, middle, last]
+            .into_iter()
+            .all(|id| screen::row(&mut rig, id).is_some())
+    );
+    assert!(
+        calls
+            .iter()
+            .all(|&(_, id)| screen::row(&mut rig, id).is_none())
+    );
+    let heading = painted(&mut rig, middle);
+    let title = heading.text("Compare both logs.").unwrap();
+    let count = heading
+        .text("2 calls")
+        .expect("the commentary has its own call count");
+    assert!(count.x > title.x + title.width);
+    assert_eq!(count.ink, Some(ev_ui::slot::TEXT_DIM));
+    rig.click(count.x + count.width / 2.0, count.y + count.height / 2.0);
+    click_on(&mut rig, outer, Hit::Fold);
+    assert!(screen::row(&mut rig, middle).is_none());
+    click_on(&mut rig, outer, Hit::Fold);
+    for compact in [false, true, false] {
+        rig.desk().set_compact(compact);
+        rig.nudge();
+        if compact {
+            assert!(screen::row(&mut rig, middle).is_none());
+            click_on(&mut rig, outer, Hit::Fold);
+        }
+        let mut open = |at| rig.desk().feed().unwrap().fold_open(at);
+        assert_eq!(
+            [open(first_at), open(middle_at), open(last_at)],
+            [Some(false), Some(true), Some(false)]
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .map(|&(_, id)| screen::row(&mut rig, id).is_some())
+                .collect::<Vec<_>>(),
+            [false, true, true, false]
+        );
+        assert_eq!(
+            screen::shown(&mut rig)
+                .iter()
+                .filter(|row| row.has("Compare both logs."))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn long_commentary_shows_a_running_mark_when_its_preview_cannot_fit() {
+    let mut j = turn();
+    j.push(1, "message", json!({
+        "role":"assistant", "phase":"commentary",
+        "text":"Inspect each generated configuration before proceeding with the build. ".repeat(3),
+        "tool_calls":[{"id":"r","name":"read_file","arguments":{"path":"config-preview"}}]
+    }));
+    let mut rig = Rig::with_journal(&j.text());
+    rig.resize(640.0, 800.0);
+    let id = group(&mut rig);
+    let snap = rig.desk().feed().unwrap().snapshot();
+    assert!(snap.rows.iter().any(|row| row.id.0 == id && matches!(&*row.body,
+        RowBody::Group(head) if head.running && head.preview.as_ref().is_some_and(|p| p.contains("config-preview")))));
+    assert!(!painted(&mut rig, id).has("config-preview"));
+    let status = marks(&mut rig, id);
+    assert_eq!(status.len(), 1);
+    assert_eq!(status[0].1, Paint::indexed(ev_ui::slot::TEXT_DIM));
+}
+
+#[test]
 fn a_pending_plan_shows_a_running_mark_without_a_preview() {
     let mut j = turn();
-    j.push(1, "message", json!({"role":"assistant","phase":"commentary","text":"Set the plan.","tool_calls":[
+    j.push(1, "message", json!({"role":"assistant","phase":"commentary","text":"Read and set the plan.","tool_calls":[
+        {"id":"r","name":"read_file","arguments":{"path":"config"}},
         {"id":"p","name":"plan","arguments":{"title":"T","steps":[{"text":"Check","status":"pending"}]}}
     ]}));
+    j.push(
+        1,
+        "message",
+        json!({"role":"tool","tool_call_id":"r","text":"ok"}),
+    );
     let (mut rig, bus) = Rig::with_bus(&j.text());
     let group = group(&mut rig);
     let live = marks(&mut rig, group);

@@ -1,16 +1,10 @@
 //! An activity group's header.
 //!
-//! The header reads as the iOS app's tool group does: a chevron, then
-//! the intent or a sentence of what ran in the ink
-//! of a call's verb. While the group runs, the last call's hint or
-//! a running mark follows it. How many calls failed is in the failure
-//! color, and at
-//! the right, while it runs, the lines added and removed, and the time
-//! it took. The items
-//! under the header are separate rows, nested one level deeper. A click
-//! anywhere on the header toggles the fold.
+//! The outer activity summary leads with a chevron. Inside it, a commentary
+//! reads as prose with a plain call count and chevron on the trailing edge.
+//! The whole header is a fold target in either layout.
 
-use ev_draw::geom::Rect;
+use ev_draw::geom::{Point, Rect};
 use ev_live::row::GroupHead;
 use ev_ui::slot;
 
@@ -23,8 +17,109 @@ use crate::theme::{slots, space};
 const PAD: f32 = space::S2;
 pub(super) const HEIGHT: f32 = LINE + 2.0 * PAD;
 
-pub(super) fn title_room(width: f32) -> f32 {
+fn summary_title_room(width: f32) -> f32 {
     width - 2.0 * LEVEL - space::S8
+}
+
+pub(super) fn commentary_style(st: &super::Styles) -> super::TextStyle {
+    super::activity_text(st, slot::TEXT)
+}
+
+fn failures(n: u32) -> String {
+    match n {
+        0 => String::new(),
+        1 => "1 call failed".to_owned(),
+        n => format!("{n} calls failed"),
+    }
+}
+
+pub(super) struct CommentaryTail {
+    count: String,
+    failure: String,
+    pub(super) title_room: f32,
+}
+
+pub(super) fn commentary_tail(
+    width: f32,
+    calls: u32,
+    failed: u32,
+    running: bool,
+    measure: impl Fn(&str) -> f32,
+) -> CommentaryTail {
+    let mut room = width - LEVEL - super::GUTTER_CHEVRON - space::S4;
+    if running {
+        room -= LEVEL;
+    }
+    if failed > 0 {
+        room -= LEVEL;
+    }
+    // retain some prose before spending the rest of the row on metadata.
+    let min_title = (width * 0.38).min(110.0);
+    let mut count = if calls == 1 {
+        "1 call".to_owned()
+    } else {
+        format!("{calls} calls")
+    };
+    if measure(&count) + space::S8 + min_title > room {
+        count = calls.to_string();
+    }
+    if measure(&count) + space::S8 + min_title <= room {
+        room -= measure(&count) + space::S8;
+    } else {
+        count.clear();
+    }
+    let mut failure = failures(failed);
+    if !failure.is_empty() {
+        let extra = measure(&failure) + space::S8 - LEVEL;
+        if extra + min_title <= room {
+            room -= extra;
+        } else {
+            failure.clear();
+        }
+    }
+    CommentaryTail {
+        count,
+        failure,
+        title_room: room.max(0.0),
+    }
+}
+
+fn commentary(c: &mut Canvas, head: &GroupHead) {
+    let style = commentary_style(&c.st);
+    let left = c.left + LEVEL;
+    let tail = commentary_tail(c.w, head.calls, head.failed, head.running, |s| {
+        c.width(s, c.st.faint)
+    });
+    let label = c.fit(head.title(), style, tail.title_room);
+    c.label(&label, style, left, PAD);
+
+    let chevron = if c.row.open() {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    let mut edge = c.right() - super::GUTTER_CHEVRON;
+    c.icon(
+        chevron,
+        Point::new(edge, PAD + (LINE - super::GUTTER_CHEVRON) / 2.0),
+        super::GUTTER_CHEVRON,
+        slots::FAINT,
+    );
+    edge -= space::S4;
+    if !tail.count.is_empty() {
+        edge -= c.label_right(&tail.count, tint(c.st.faint, slot::TEXT_DIM), edge, PAD) + space::S8;
+    }
+    if head.running {
+        edge -= LEVEL;
+        c.gutter_kind(Icon::Loader, slot::TEXT_DIM, edge, (PAD, LINE));
+    }
+    if head.failed > 0 {
+        if tail.failure.is_empty() {
+            c.gutter_kind(Icon::CircleAlert, slots::FAILED, edge - LEVEL, (PAD, LINE));
+        } else {
+            c.label_right(&tail.failure, tint(c.st.faint, slots::FAILED), edge, PAD);
+        }
+    }
 }
 
 /// The group's header line: disclosure, label, status and tally, then
@@ -35,21 +130,21 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
     let (x, right) = (c.left, c.right());
     let top = PAD;
     let bounds = Rect::new(x - PAD, 0.0, c.w + 2.0 * PAD, HEIGHT);
-    // no frame: the fold chevron marks the disclosure, and a box would
-    // compete with the prose around it
+    // no frame: a box would compete with the prose around it.
+    if head.compact_on == head.compact_off {
+        commentary(c, head);
+        c.hit(bounds, Hit::Fold);
+        return HEIGHT;
+    }
     let text = top + (LINE - LABEL) / 2.0;
     // one glyph in the gutter: the fold chevron
     c.gutter_chevron(c.row.open(), x, (top, LINE));
     let mut at = x + LEVEL;
     // disclosure, the primary label and the state survive at narrow widths.
     let title_style = super::activity_title(&st);
-    let label = c.fit(head.title(), title_style, title_room(c.w));
+    let label = c.fit(head.title(), title_style, summary_title_room(c.w));
     at += c.label(&label, title_style, at, text) + space::S8;
-    let failed = match head.failed {
-        0 => String::new(),
-        1 => "1 call failed".to_owned(),
-        n => format!("{n} calls failed"),
-    };
+    let failed = failures(head.failed);
     let timing = head.elapsed_ms.and_then(fmt::notable).unwrap_or_default();
     // reserve secondary summaries before painting either end of the line.
     // a failure remains visible in the icon when its count cannot fit.
@@ -98,7 +193,8 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
     // use one status slot. when the failure count cannot fit, keep its
     // ink even if the live call has no preview.
     let hidden_failure = head.failed > 0 && !show_failed;
-    let mark = if head.running && preview.is_none() {
+    let preview_room = edge - at - space::S8 - if hidden_failure { LEVEL } else { 0.0 };
+    let mark = if head.running && (preview.is_none() || preview_room <= 24.0) {
         let ink = if hidden_failure {
             slots::FAILED
         } else {

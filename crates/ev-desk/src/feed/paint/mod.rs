@@ -631,19 +631,20 @@ impl<'a, 'b> Canvas<'a, 'b> {
     }
 }
 
-/// The origin of a row: nothing for the turn and its items, one level
-/// for each nesting below (a group's rows, and a call's output under it).
-/// A row whose text starts one level after its origin stops at one level
-/// and the rest at two, so no text starts past 48: a call nested deeper
-/// than a group, and the file and case rows of a test run, share the
-/// last edge.
+/// One column for the activity summary, one for commentary, and one for
+/// its tools. Deeper results share the last edge rather than squeezing
+/// the reading column further.
 pub fn indent_of(row: &FeedRow) -> f32 {
-    let deepest = if has_text_gutter(row.body()) {
-        LEVEL
-    } else {
+    indentation(row.nesting(), has_text_gutter(row.body()))
+}
+
+fn indentation(depth: u8, text_gutter: bool) -> f32 {
+    let deepest = if text_gutter {
         2.0 * LEVEL
+    } else {
+        3.0 * LEVEL
     };
-    (f32::from(row.nesting().saturating_sub(1)) * LEVEL).min(deepest)
+    (f32::from(depth.saturating_sub(1)) * LEVEL).min(deepest)
 }
 
 /// Activity leaves a gutter before the text, even without an icon.
@@ -690,23 +691,17 @@ impl FeedPrepare {
         syntax: &[Span],
         cx: &mut PrepareCx<'_>,
     ) -> Prepared {
-        if row.is_group_lead_intent()
+        if let Some(lead) = row.lead_note()
             && let RowBody::Text(block) = row.body()
         {
             let (_, col_w) = self.column(cx.width);
-            let head_indent = if row.nesting() > 2 { LEVEL } else { 0.0 };
-            let room = group::title_room((col_w - head_indent).max(80.0));
-            if self
-                .shapes
-                .shape(
-                    cx.shaper,
-                    &block.text,
-                    &[run(&block.text, activity_title(&self.styles))],
-                )
-                .width()
-                <= room
-            {
-                return Canvas::new(self, cx, row).finish(0.0);
+            let width = (col_w - indentation(row.nesting().saturating_sub(1), true)).max(80.0);
+            let c = Canvas::new(self, cx, row);
+            let tail = group::commentary_tail(width, lead.calls, lead.failed, lead.running, |s| {
+                c.width(s, c.st.faint)
+            });
+            if c.width(&block.text, group::commentary_style(&c.st)) <= tail.title_room {
+                return c.finish(0.0);
             }
         }
         let gap = self.gap_above(row);
