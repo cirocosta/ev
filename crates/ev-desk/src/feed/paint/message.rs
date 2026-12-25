@@ -663,7 +663,8 @@ fn code(source: &str, out: &mut String) {
 }
 
 /// Where a link goes, between angle brackets when something in it would end
-/// it or read as an escape. Those are escaped inside the brackets.
+/// it or read as an escape. Those are escaped inside the brackets, and an
+/// ampersand that would read as an entity is written as one anywhere.
 fn destination(url: &str, out: &mut String) {
     let mut depth = 0i32;
     let balanced = url.bytes().all(|b| {
@@ -673,18 +674,28 @@ fn destination(url: &str, out: &mut String) {
     // a backslash before anything else is one
     let escapes = (url.split('\\').skip(1))
         .any(|after| after.is_empty() || after.starts_with(|c: char| c.is_ascii_punctuation()));
-    if balanced && !escapes && !url.contains(' ') && !url.starts_with('<') {
-        out.push_str(url);
-        return;
+    let bare = balanced && !escapes && !url.contains(' ') && !url.starts_with('<');
+    if !bare {
+        out.push('<');
     }
-    out.push('<');
-    for c in url.chars() {
-        if matches!(c, '<' | '>' | '\\') {
-            out.push('\\');
+    for (at, c) in url.char_indices() {
+        match c {
+            '&' if ends_an_entity(&url[at + 1..]) => out.push_str("&amp;"),
+            '<' | '>' | '\\' if !bare => out.extend(['\\', c]),
+            _ => out.push(c),
         }
-        out.push(c);
     }
-    out.push('>');
+    if !bare {
+        out.push('>');
+    }
+}
+
+/// Whether what follows an ampersand makes it an entity, like `amp;` or
+/// `#38;`. A name that is none counts too: escaping it changes nothing.
+fn ends_an_entity(after: &str) -> bool {
+    let name = after.strip_prefix('#').unwrap_or(after);
+    let rest = name.trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+    rest.len() < name.len() && rest.starts_with(';')
 }
 
 #[cfg(test)]
@@ -747,6 +758,15 @@ mod tests {
             // and these do not
             (r"C:\files\x", r"C:\files\x"),
             ("a<b>", "a<b>"),
+            // what would read as an entity is one of its ampersand
+            ("a&amp;amp;b", "a&amp;amp;b"),
+            ("a&amp;#38;b&amp;#x26;c", "a&amp;#38;b&amp;#x26;c"),
+            (r"a\&amp;b", "a&amp;amp;b"),
+            (r"a\\&amp;lt;b", r"<a\\&amp;lt;b>"),
+            ("<a b&amp;copy;>", "<a b&amp;copy;>"),
+            // and any other ampersand is itself
+            ("a?b=1&c=2;d&e", "a?b=1&c=2;d&e"),
+            ("a&amp;b&;&#;", "a&b&;&#;"),
         ] {
             for mark in ["", "!"] {
                 let answer = format!("{mark}[x]({link})");
