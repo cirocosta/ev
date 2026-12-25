@@ -304,9 +304,8 @@ fn expanded_terminal_retains_tool_payloads() {
 
 #[test]
 fn observing_quit_restores_terminal_without_taking_control() {
-    for (no_color, compact) in [(true, true), (false, true), (true, false)] {
-        terminal_case(no_color, compact, "/quit");
-    }
+    // the Ctrl-D cases already cover color and tool presentation.
+    terminal_case(true, true, "/quit");
 }
 
 #[test]
