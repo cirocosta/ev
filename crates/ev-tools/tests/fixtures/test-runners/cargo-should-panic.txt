@@ -1,0 +1,26 @@
+     Running unittests src/lib.rs (/work/shop/target/debug/deps/shop-f6434d911f8a078d)
+
+running 3 tests
+test tests::passes ... ok
+test tests::should - should panic ... FAILED
+test tests::wrong - should panic ... FAILED
+
+failures:
+
+---- tests::should stdout ----
+note: test did not panic as expected at src/lib.rs:9:29
+---- tests::wrong stdout ----
+
+thread 'tests::wrong' (3816319) panicked at src/lib.rs:10:55:
+bang
+note: panic did not contain expected string
+      panic message: "bang"
+ expected substring: "boom"
+
+failures:
+    tests::should
+    tests::wrong
+
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

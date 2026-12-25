@@ -1,0 +1,72 @@
+
+ RUN  v4.1.12 /work/shop
+
+ ✓ user.test.js (1 test) 2ms
+ ❯ cart.test.js (8 tests | 4 failed | 1 skipped | 1 todo) 8ms
+     ✓ adds 1ms
+     ✓ rounds (2) 0ms
+     × full 5ms
+       × full 0ms
+       ↓ later
+       □ someday
+   × rejects 1 0ms
+   × rejects 2 0ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  cart.test.js > refunds > full
+AssertionError: expected 1 to be 2 // Object.is equality
+
+- Expected
++ Received
+
+- 2
++ 1
+
+ ❯ cart.test.js:7:34
+      5| })
+      6| describe('refunds', () => {
+      7|   test('full', () => { expect(1).toBe(2) })
+       |                                  ^
+      8|   describe('partial', () => {
+      9|     test('full', () => { expect(3).toBe(4) })
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/4]⎯
+
+ FAIL  cart.test.js > refunds > partial > full
+AssertionError: expected 3 to be 4 // Object.is equality
+
+- Expected
++ Received
+
+- 4
++ 3
+
+ ❯ cart.test.js:9:36
+      7|   test('full', () => { expect(1).toBe(2) })
+      8|   describe('partial', () => {
+      9|     test('full', () => { expect(3).toBe(4) })
+       |                                    ^
+     10|     test.skip('later', () => {})
+     11|     test.todo('someday')
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/4]⎯
+
+ FAIL  cart.test.js > rejects 1
+ FAIL  cart.test.js > rejects 2
+Error: no stock
+ ❯ cart.test.js:14:47
+     12|   })
+     13| })
+     14| test.each([1, 2])('rejects %i', () => { throw new Error('no stock') })
+       |                                               ^
+     15|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯
+
+
+ Test Files  1 failed | 1 passed (2)
+      Tests  4 failed | 3 passed | 1 skipped | 1 todo (9)
+   Start at  19:17:31
+   Duration  382ms (transform 272ms, setup 0ms, import 293ms, tests 10ms, environment 0ms)
+

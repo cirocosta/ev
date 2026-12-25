@@ -110,13 +110,24 @@ fn index_file(files: &mut Vec<TestFile>, name: &str) -> usize {
         files.len() - 1
     }
 }
+/// What a runner printed for one failure, in the order it printed them.
+struct Block {
+    file: String,
+    title: String,
+    lines: Vec<String>,
+}
+/// Takes the first block that fits, so that tests of one name get one each.
+fn take_block(blocks: &mut Vec<Block>, fits: impl Fn(&Block) -> bool) -> Option<Block> {
+    let at = blocks.iter().position(fits)?;
+    Some(blocks.remove(at))
+}
 fn number(text: &str) -> u64 {
     text.parse().unwrap_or(0)
 }
 fn status(text: &str) -> String {
     match text {
         "PASS" | "pass" | "ok" | "PASSED" | "XPASS" | "✓" | "√" => "pass",
-        "SKIP" | "skip" | "ignored" | "SKIPPED" | "XFAIL" | "○" | "✎" | "↓" => "skip",
+        "SKIP" | "skip" | "ignored" | "SKIPPED" | "XFAIL" | "○" | "✎" | "↓" | "□" => "skip",
         _ => "fail",
     }
     .into()
@@ -129,7 +140,7 @@ fn parse_cargo(output: &str) -> Option<TestFacts> {
     let case = re(r"^test (.+) \.\.\. (ok|FAILED|ignored)");
     let stdout = re(r"^---- (.+) stdout ----$");
     let result = re(r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;");
-    let panic = re(r"panicked at (?:'.*', )?([^\s:']+:\d+:\d+)");
+    let panic = re(r"(?:panicked|did not panic as expected) at (?:'.*', )?([^\s:']+:\d+:\d+)");
     let (mut files, mut name, mut current, mut failed) =
         (Vec::<TestFile>::new(), String::new(), None, String::new());
     let mut blocks = BTreeMap::<String, Vec<String>>::new();
@@ -173,7 +184,12 @@ fn parse_cargo(output: &str) -> Option<TestFacts> {
                 }] += 1;
                 if case.status == "fail" {
                     let mut kept = Vec::new();
-                    for line in blocks.get(&case.name).into_iter().flatten() {
+                    // a test's line may add its mode, as in "- should panic".
+                    let output = blocks.get(&case.name).or_else(|| {
+                        let (name, _mode) = case.name.rsplit_once(" - ")?;
+                        blocks.get(name)
+                    });
+                    for line in output.into_iter().flatten() {
                         if case.location.is_empty()
                             && let Some(m) = panic.captures(line)
                         {
@@ -383,21 +399,21 @@ fn parse_pytest(output: &str) -> Option<TestFacts> {
     let progress = re(r"^(\S+\.py) ([.FEsxX]+)\s*(\[\s*\d+%\])?$");
     let section = re(r"^=+ (.+?) =+$");
     let block = re(r"^_+ (.+?) _+$");
-    let summary = re(r"^(FAILED|ERROR) (\S+?\.py)::(.+?)(?: - (.*))?$");
+    let summary = re(r"^(FAILED|ERROR) (\S+?\.py)::(.+)$");
     let count = re(r"(\d+) (passed|failed|skipped|errors?|xfailed|xpassed)");
     let location = re(r"^(\S+\.py:\d+): ");
     let (mut files, mut active, mut heading, mut blocks, mut totals, mut confirmed) = (
         Vec::new(),
+        false,
         String::new(),
-        String::new(),
-        BTreeMap::<String, Vec<String>>::new(),
+        Vec::<Block>::new(),
         TestTotals::default(),
         false,
     );
     for line in output.lines() {
         if let Some(m) = section.captures(line) {
             heading = m[1].into();
-            active.clear();
+            active = false;
             if heading.contains(" in ") {
                 for m in count.captures_iter(&heading) {
                     let n = number(&m[1]);
@@ -415,22 +431,28 @@ fn parse_pytest(output: &str) -> Option<TestFacts> {
         match heading.as_str() {
             "FAILURES" | "ERRORS" => {
                 if let Some(m) = block.captures(line) {
-                    active = m[1]
-                        .trim_start_matches("ERROR at setup of ")
-                        .trim_start_matches("ERROR at teardown of ")
-                        .into();
-                } else if !active.is_empty() {
-                    blocks.entry(active.clone()).or_default().push(line.into());
+                    active = true;
+                    blocks.push(Block {
+                        file: String::new(),
+                        title: m[1]
+                            .trim_start_matches("ERROR at setup of ")
+                            .trim_start_matches("ERROR at teardown of ")
+                            .into(),
+                        lines: Vec::new(),
+                    });
+                } else if let Some(block) = blocks.last_mut().filter(|_| active) {
+                    block.lines.push(line.into());
                 }
             }
             "short test summary info" => {
                 if let Some(m) = summary.captures(line) {
                     let index = index_file(&mut files, &m[2]);
-                    if !files[index].cases.iter().any(|c| c.name == m[3]) {
+                    let (name, reason) = pytest_summary(&m[3], &blocks);
+                    if !files[index].cases.iter().any(|c| c.name == name) {
                         files[index].cases.push(TestCase {
-                            name: m[3].into(),
+                            name: name.into(),
                             status: "fail".into(),
-                            message: m.get(4).map_or("", |m| m.as_str()).into(),
+                            message: reason.into(),
                             ..TestCase::default()
                         });
                     }
@@ -454,23 +476,54 @@ fn parse_pytest(output: &str) -> Option<TestFacts> {
     if !confirmed {
         return None;
     }
-    for file in &mut files {
+    explain_pytest(&mut files, blocks, &location);
+    facts("pytest", files, Some(totals))
+}
+
+fn explain_pytest(files: &mut [TestFile], mut blocks: Vec<Block>, location: &Regex) {
+    for file in files {
+        let here = format!("{}:", file.file);
         for case in &mut file.cases {
-            if case.status == "fail"
-                && let Some(lines) = blocks.get(&case.name.replace("::", "."))
-            {
-                let end = lines
-                    .iter()
-                    .rposition(|line| location.is_match(line))
-                    .unwrap_or(lines.len());
-                if end < lines.len() {
-                    case.location = location.captures(&lines[end]).unwrap()[1].into();
-                }
-                case.message = message(&lines[..end]);
+            if case.status != "fail" {
+                continue;
             }
+            // a block names no file, but its traceback usually does.
+            let title = case.name.replace("::", ".");
+            let Some(Block { lines, .. }) = take_block(&mut blocks, |block| {
+                block.title == title && block.lines.iter().any(|line| line.starts_with(&here))
+            })
+            .or_else(|| take_block(&mut blocks, |block| block.title == title)) else {
+                continue;
+            };
+            let mut end = lines.len();
+            if let Some(last) = lines.iter().rposition(|line| location.is_match(line)) {
+                let place = location.captures(&lines[last]).unwrap();
+                case.location = place[1].into();
+                // a short traceback goes on after each location.
+                if !lines[last][place[0].len()..].starts_with("in ") {
+                    end = last;
+                }
+            }
+            case.message = message(&lines[..end]);
         }
     }
-    facts("pytest", files, Some(totals))
+}
+
+/// The name and reason of a line in pytest's summary. A parameter may hold
+/// the " - " that parts them, so the name is one that has output, if any.
+fn pytest_summary<'a>(text: &'a str, blocks: &[Block]) -> (&'a str, &'a str) {
+    let known = |name: &str| {
+        let title = name.replace("::", ".");
+        blocks.iter().any(|block| block.title == title)
+    };
+    if known(text) {
+        return (text, "");
+    }
+    text.match_indices(" - ")
+        .map(|(at, dash)| (&text[..at], &text[at + dash.len()..]))
+        .find(|(name, _)| known(name))
+        .or_else(|| text.split_once(" - "))
+        .unwrap_or((text, ""))
 }
 
 fn parse_js(output: &str, vitest: bool) -> Option<TestFacts> {
@@ -480,19 +533,20 @@ fn parse_js(output: &str, vitest: bool) -> Option<TestFacts> {
     let jest_summary = re(r"^Tests:\s+(.*\d+ total)");
     let jest_location = re(r"at (?:.* \()?([^()\s]+:\d+:\d+)\)?$");
     let vi_file = re(r"^\s*([✓❯×↓])\s+(\S+)\s+\((\d+) tests?(?:\s*\|[^)]*)?\)");
-    let vi_case = re(r"^\s+([✓×↓])\s+(.+?)(?:\s+(\d+)ms)?$");
     let vi_block = re(r"^\s*FAIL\s+(\S+) > (.+)$");
     let vi_location = re(r"^\s*❯ (\S+:\d+:\d+)$");
     let vi_summary = re(r"^\s+Tests\s+(.*)\((\d+)\)\s*$");
-    let (mut files, mut current, mut active, mut blocks, mut totals, mut confirmed, mut describes) = (
+    let (mut files, mut current, mut file, mut active, mut blocks, mut totals, mut confirmed) = (
         Vec::new(),
         None,
         String::new(),
-        BTreeMap::<String, Vec<String>>::new(),
+        false,
+        Vec::<Block>::new(),
         TestTotals::default(),
         false,
-        Vec::<(usize, String)>::new(),
     );
+    let mut describes = Vec::<(usize, String)>::new();
+    let mut tree = VitestTree::default();
     for line in output.lines() {
         let summary = if vitest {
             vi_summary.captures(line)
@@ -502,7 +556,7 @@ fn parse_js(output: &str, vitest: bool) -> Option<TestFacts> {
         if let Some(m) = summary {
             confirmed = true;
             current = None;
-            active.clear();
+            active = false;
             totals = js_totals(&m[1], if vitest { number(&m[2]) } else { 0 });
             continue;
         }
@@ -511,47 +565,55 @@ fn parse_js(output: &str, vitest: bool) -> Option<TestFacts> {
                 let index = index_file(&mut files, &m[2]);
                 files[index].tests = number(&m[3]);
                 current = Some(index);
+                tree = VitestTree::default();
                 continue;
             }
             if let Some(m) = vi_block.captures(line) {
                 current = None;
-                active = format!("{} > {}", &m[1], &m[2]);
+                active = true;
+                blocks.push(Block {
+                    file: m[1].into(),
+                    title: m[2].into(),
+                    lines: Vec::new(),
+                });
                 continue;
             }
             if line.starts_with('⎯') {
-                active.clear();
+                active = false;
                 continue;
             }
         } else {
             if let Some(m) = jest_file.captures(line) {
-                current = Some(index_file(&mut files, m[2].trim_start_matches("./")));
+                file = m[2].trim_start_matches("./").into();
+                current = Some(index_file(&mut files, &file));
                 describes.clear();
-                active.clear();
+                active = false;
                 continue;
             }
             if let Some(m) = jest_block.captures(line) {
-                active = m[1].into();
+                current = None;
+                active = true;
+                blocks.push(Block {
+                    file: file.clone(),
+                    title: m[1].into(),
+                    lines: Vec::new(),
+                });
                 continue;
             }
+            // a failure's lines are indented further than what follows it.
+            if !line.trim().is_empty() && !line.starts_with("    ") {
+                active = false;
+            }
         }
-        if !active.is_empty() {
-            blocks.entry(active.clone()).or_default().push(line.into());
+        if let Some(block) = blocks.last_mut().filter(|_| active) {
+            block.lines.push(line.into());
             continue;
         }
         let Some(index) = current else {
             continue;
         };
         if vitest {
-            if let Some(m) = vi_case.captures(line) {
-                files[index].cases.push(TestCase {
-                    name: m[2].into(),
-                    status: status(&m[1]),
-                    duration_ms: m
-                        .get(3)
-                        .map_or(0, |m| i64::try_from(number(m.as_str())).unwrap_or(i64::MAX)),
-                    ..TestCase::default()
-                });
-            }
+            tree.line(line, &mut files[index]);
         } else {
             jest_line(line, &jest_case, &mut describes, &mut files[index]);
         }
@@ -561,43 +623,113 @@ fn parse_js(output: &str, vitest: bool) -> Option<TestFacts> {
     }
     explain_js(
         &mut files,
-        &blocks,
+        blocks,
         if vitest { &vi_location } else { &jest_location },
         vitest,
     );
     facts(if vitest { "vitest" } else { "jest" }, files, Some(totals))
 }
 
-fn explain_js(
-    files: &mut [TestFile],
-    blocks: &BTreeMap<String, Vec<String>>,
-    location: &Regex,
-    vitest: bool,
-) {
+fn explain_js(files: &mut [TestFile], mut blocks: Vec<Block>, location: &Regex, vitest: bool) {
+    // tests that failed alike have their headings above one error.
+    for at in (1..blocks.len()).rev() {
+        if blocks[at - 1].lines.is_empty() {
+            let shared = blocks[at].lines.clone();
+            blocks[at - 1].lines = shared;
+        }
+    }
     for file in files {
         for case in &mut file.cases {
             if case.status != "fail" {
                 continue;
             }
-            if let Some(lines) = blocks
-                .get(&format!("{} > {}", file.file, case.name))
-                .or_else(|| blocks.get(&case.name))
-            {
-                let mut end = lines.len();
-                for (index, line) in lines.iter().enumerate() {
-                    if let Some(m) = location.captures(line)
-                        && !m[1].contains("node_modules")
-                    {
-                        case.location = m[1].into();
-                        if vitest {
-                            end = index;
-                        }
-                        break;
+            let Some(block) = take_block(&mut blocks, |block| {
+                block.file == file.file && block.title == case.name
+            })
+            .or_else(|| {
+                // Vitest 4 leaves the groups out of a test's line.
+                let inner = format!(" > {}", case.name);
+                take_block(&mut blocks, |block| {
+                    vitest && block.file == file.file && block.title.ends_with(&inner)
+                })
+            }) else {
+                continue;
+            };
+            case.name = block.title;
+            let mut end = block.lines.len();
+            for (index, line) in block.lines.iter().enumerate() {
+                if let Some(m) = location.captures(line)
+                    && !m[1].contains("node_modules")
+                {
+                    case.location = m[1].into();
+                    if vitest {
+                        end = index;
                     }
+                    break;
                 }
-                case.message = message(&lines[..end]);
             }
+            case.message = message(&block.lines[..end]);
         }
+    }
+}
+
+static VITEST_ROW: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^(\s+)([✓❯×↓□])\s+(.+?)(?:\s+(\d+)ms)?$"));
+static VITEST_COUNT: LazyLock<Regex> = LazyLock::new(|| re(r" \(\d+\)$"));
+
+/// The rows under a file in Vitest's output. Vitest 5 has one for each
+/// group, "name (tests)", and its tests are indented further.
+#[derive(Default)]
+struct VitestTree {
+    /// The indentation and the full name of each group around the next row.
+    groups: Vec<(usize, String)>,
+    /// The indentation of the last test, if its row may be a group's.
+    maybe_group: Option<usize>,
+}
+impl VitestTree {
+    fn line(&mut self, line: &str, file: &mut TestFile) {
+        let Some(m) = VITEST_ROW.captures(line) else {
+            return;
+        };
+        let indent = m[1].len();
+        if let Some(outer) = self.maybe_group.take_if(|outer| *outer < indent)
+            && let Some(group) = file.cases.pop()
+        {
+            self.group(outer, &group.name);
+        }
+        while self
+            .groups
+            .last()
+            .is_some_and(|(outer, _)| *outer >= indent)
+        {
+            self.groups.pop();
+        }
+        let name = match self.groups.last() {
+            Some((_, group)) => format!("{group} > {}", &m[3]),
+            None => m[3].into(),
+        };
+        self.maybe_group = None;
+        if &m[2] == "❯" {
+            self.group(indent, &name);
+            return;
+        }
+        // a group's row has a count and no time.
+        if m.get(4).is_none() && VITEST_COUNT.is_match(&name) {
+            self.maybe_group = Some(indent);
+        }
+        file.cases.push(TestCase {
+            name,
+            status: status(&m[2]),
+            duration_ms: m
+                .get(4)
+                .map_or(0, |m| i64::try_from(number(m.as_str())).unwrap_or(i64::MAX)),
+            ..TestCase::default()
+        });
+    }
+
+    fn group(&mut self, indent: usize, name: &str) {
+        self.groups
+            .push((indent, VITEST_COUNT.replace(name, "").into_owned()));
     }
 }
 
@@ -619,10 +751,12 @@ fn jest_line(
             .iter()
             .map(|(_, s)| s.as_str())
             .collect::<Vec<_>>();
-        name.push(
-            m[3].trim_start_matches("skipped ")
-                .trim_start_matches("todo "),
-        );
+        let mode = match &m[2] {
+            "○" => "skipped ",
+            "✎" => "todo ",
+            _ => "",
+        };
+        name.push(m[3].strip_prefix(mode).unwrap_or(&m[3]));
         file.cases.push(TestCase {
             name: name.join(" › "),
             status: status(&m[2]),
