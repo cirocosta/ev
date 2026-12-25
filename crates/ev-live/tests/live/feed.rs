@@ -23,6 +23,9 @@ use ev_live::{Firehose, Folder, Params, Row, RowId, SessionSnap, Signal, Source,
 use ev_protocol::{Event, ToolCall, ToolResult};
 use serde_json::{Value, json};
 
+const WORK_GROUP_PARITY: &str =
+    include_str!("../../../ev-protocol/tests/fixtures/grouping/work-group-parity.jsonl");
+
 fn event(seq: u64, kind: &str, payload: Value) -> Signal {
     let mut event =
         json!({"seq": seq, "time": format!("2026-11-01T12:00:{:02}Z", seq % 60), "type": kind});
@@ -83,6 +86,16 @@ impl Feed {
 
 fn rows(snap: &SessionSnap) -> Vec<&Row> {
     snap.rows.iter().collect()
+}
+
+type RenderedRow = (RowId, u8, Fold, Arc<RowBody>);
+
+/// Live and replay agree on the rendered rows, not their revisions.
+fn rendered(snap: &SessionSnap) -> Vec<RenderedRow> {
+    snap.rows
+        .iter()
+        .map(|row| (row.id, row.depth, row.fold, Arc::clone(&row.body)))
+        .collect()
 }
 
 #[test]
@@ -171,10 +184,7 @@ fn commentary_and_one_send_form_a_work_group_in_live_and_replay() {
         let head = group(&snap, 2);
         assert_eq!(head.calls, 1);
         assert_eq!(head.intent.as_deref(), Some("I'll send the result."));
-        snap.rows
-            .iter()
-            .map(|row| (row.id, row.depth, row.fold, row.body.clone()))
-            .collect::<Vec<_>>()
+        rendered(&snap)
     };
     assert_eq!(derive(true), derive(false));
 }
@@ -267,10 +277,7 @@ fn commentary_folds_nest_under_the_original_activity_group_in_live_and_replay() 
             })
             .collect();
         assert_eq!(prose, [(Role::Note, 3), (Role::Note, 3), (Role::Answer, 1)]);
-        snap.rows
-            .iter()
-            .map(|row| (row.id, row.depth, row.fold, row.body.clone()))
-            .collect::<Vec<_>>()
+        rendered(&snap)
     };
     assert_eq!(replay(true), replay(false));
 }
@@ -395,12 +402,6 @@ fn a_late_question_card_regroups_the_same_work_as_replay() {
     let replay = derive(false);
     assert_eq!(shape(&replay), "T0 U1 R1 N2 X2 Q1 A1");
     let live = derive(true);
-    let rendered = |snap: &SessionSnap| {
-        snap.rows
-            .iter()
-            .map(|row| (row.id, row.depth, row.fold, row.body.clone()))
-            .collect::<Vec<_>>()
-    };
     assert_eq!(rendered(&live), rendered(&replay));
 }
 
@@ -419,10 +420,8 @@ fn an_empty_response_consumes_an_unused_commentary_note() {
 
 #[test]
 fn a_consumed_poll_keeps_outer_work_together_without_an_inner_disclosure() {
-    let journal =
-        include_str!("../../../ev-protocol/tests/fixtures/grouping/work-group-parity.jsonl");
     let events = || {
-        journal
+        WORK_GROUP_PARITY
             .lines()
             .map(|line| Signal::Event(Box::new(serde_json::from_str(line).unwrap())))
     };
@@ -512,19 +511,14 @@ fn a_consumed_poll_keeps_outer_work_together_without_an_inner_disclosure() {
                 .iter()
                 .any(|row| row.depth == 3 && matches!(&*row.body, RowBody::Plan(_)))
         );
-        snap.rows
-            .iter()
-            .map(|row| (row.id, row.depth, row.fold, row.body.clone()))
-            .collect::<Vec<_>>()
+        rendered(&snap)
     };
     assert_eq!(replay(false), replay(true));
 }
 
 #[test]
 fn commentary_gains_a_disclosure_when_a_merged_poll_fails() {
-    let journal =
-        include_str!("../../../ev-protocol/tests/fixtures/grouping/work-group-parity.jsonl");
-    let mut lines = journal.lines();
+    let mut lines = WORK_GROUP_PARITY.lines();
     let prefix: Vec<_> = lines.by_ref().take(8).collect();
     let mut failure: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
     failure["message"] = json!({
@@ -562,12 +556,6 @@ fn commentary_gains_a_disclosure_when_a_merged_poll_fails() {
             .map(|line| parse(line))
             .chain([parse(&failure)]),
     );
-    let rendered = |snap: &SessionSnap| {
-        snap.rows
-            .iter()
-            .map(|row| (row.id, row.depth, row.fold, row.body.clone()))
-            .collect::<Vec<_>>()
-    };
     assert_eq!(rendered(&after), rendered(&replay.snapshot(Duration::ZERO)));
 }
 
@@ -1447,10 +1435,7 @@ fn incoming_mail_stays_in_order_with_work_in_live_and_replay() {
             assert_eq!(note.kind, NoteKind::Mail);
             assert_eq!((&*note.text, &*note.detail), (sender, body));
         }
-        snap.rows
-            .iter()
-            .map(|row| (row.id, row.depth, row.fold, row.body.clone()))
-            .collect::<Vec<_>>()
+        rendered(&snap)
     };
     assert_eq!(derive(true), derive(false));
 }
