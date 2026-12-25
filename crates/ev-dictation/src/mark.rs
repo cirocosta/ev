@@ -1,7 +1,6 @@
 //! ev's mark for the menu bar: the waves of the app icon in one ink, which
 //! the system tints. A gap keeps the bands apart, since the colors that do
 //! it in the icon are not there, and the waves are taller to survive 18 points.
-#![allow(unsafe_code)]
 
 use block2::RcBlock;
 use objc2::{rc::Retained, runtime::Bool};
@@ -93,32 +92,35 @@ fn paint(scale: f64) {
 
 #[cfg(test)]
 mod tests {
-    use objc2::AnyThread;
-    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
+    use objc2::{AnyThread, rc::Retained};
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
     use objc2_foundation::NSDictionary;
+
+    fn bitmap(image: &NSImage) -> Retained<NSBitmapImageRep> {
+        let tiff = image.TIFFRepresentation().expect("drawn");
+        NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &tiff).unwrap()
+    }
 
     /// Draws it for a look: `EV_MARK_PNG=<file>`.
     #[test]
     fn the_mark_draws_three_bands() {
         let image = super::image();
         assert!(image.isTemplate());
-        let tiff = image.TIFFRepresentation().expect("drawn");
-        let bitmap = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &tiff).unwrap();
-        let (width, height) = (bitmap.pixelsWide(), bitmap.pixelsHigh());
+        let mark = bitmap(&image);
+        let (width, height) = (mark.pixelsWide(), mark.pixelsHigh());
         let ink = |y| {
-            let color = bitmap.colorAtX_y(width / 2, y).expect("a pixel");
+            let color = mark.colorAtX_y(width / 2, y).expect("a pixel");
             color.alphaComponent() > 0.5
         };
         let column: Vec<bool> = (0..height).map(ink).collect();
         let bands = column.windows(2).filter(|p| !p[0] && p[1]).count();
         assert_eq!(bands, 3, "{column:?}");
         if let Some(path) = std::env::var_os("EV_MARK_PNG") {
-            let large = super::sized(super::SIDE * 16.0);
-            let tiff = large.TIFFRepresentation().expect("drawn");
-            let bitmap = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &tiff).unwrap();
+            let large = bitmap(&super::sized(super::SIDE * 16.0));
             // SAFETY: no properties are given.
+            #[allow(unsafe_code)]
             let png = unsafe {
-                bitmap.representationUsingType_properties(
+                large.representationUsingType_properties(
                     NSBitmapImageFileType::PNG,
                     &NSDictionary::new(),
                 )
