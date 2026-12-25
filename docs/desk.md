@@ -109,8 +109,8 @@ messages, or paste or drop images.
   on; **Stop** in the header ends it.
 - **Open in ev** goes on in the main window. Files, changes, other sessions and
   settings open there too.
-- Text you did not send follows you between the panel and the main window. A
-  draft with images stays in the window where you attached them.
+- Plain unsent text can follow you between windows if the other box is available.
+  Drafts with images, a model or effort choice, or Plan or Goal mode stay where you wrote them.
 - **More** in the panel opens the native menu again.
 
 **Window > Assistant Panel** opens it from the application. The command has no default shortcut; [bind
