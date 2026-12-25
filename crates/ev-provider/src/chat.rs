@@ -396,7 +396,8 @@ struct Stream<'a> {
     /// Whether `usage` counted the cache.
     reported: CacheReported,
     finish: String,
-    done: bool,
+    /// Validated arguments in `calls` order, present after [DONE].
+    completed_arguments: Option<Vec<Value>>,
     observed: bool,
     thinking: bool,
     start: Instant,
@@ -422,7 +423,7 @@ impl<'a> Stream<'a> {
             usage: Usage::default(),
             reported: CacheReported::default(),
             finish: String::new(),
-            done: false,
+            completed_arguments: None,
             observed: false,
             thinking: false,
             start,
@@ -438,8 +439,7 @@ impl<'a> Stream<'a> {
             return Err(Error::Protocol("chat stream exceeds limit".into()));
         }
         if data == b"[DONE]" {
-            self.validate()?;
-            self.done = true;
+            self.completed_arguments = Some(self.finish_arguments()?);
             return Ok(true);
         }
         let value = sse::event(data)?;
@@ -608,7 +608,7 @@ impl<'a> Stream<'a> {
         }
         Ok(())
     }
-    fn validate(&self) -> Result<(), Error> {
+    fn finish_arguments(&self) -> Result<Vec<Value>, Error> {
         let invalid = match self.finish.as_str() {
             "stop" if !self.calls.is_empty() => {
                 Some("chat completion stopped with unfinished tool calls")
@@ -625,6 +625,7 @@ impl<'a> Stream<'a> {
             return Err(Error::Protocol(message.into()));
         }
         let mut ids = HashSet::new();
+        let mut arguments = Vec::with_capacity(self.calls.len());
         for call in self.calls.values() {
             if call.id.is_empty() || call.name.is_empty() || !ids.insert(&call.id) {
                 return Err(Error::Protocol(
@@ -639,25 +640,29 @@ impl<'a> Stream<'a> {
                     "chat tool arguments must be a JSON object".into(),
                 ));
             }
+            arguments.push(value);
         }
-        Ok(())
+        Ok(arguments)
     }
     fn into_response(self) -> Result<Response, Error> {
-        if !self.done {
+        let Some(arguments) = self.completed_arguments else {
             return Err(Error::Protocol("chat stream has no DONE marker".into()));
-        }
+        };
         let mut message = Message {
             role: "assistant".into(),
             text: self.text,
+            tool_calls: self
+                .calls
+                .into_values()
+                .zip(arguments)
+                .map(|(call, arguments)| ToolCall {
+                    arguments,
+                    id: call.id,
+                    name: call.name,
+                })
+                .collect(),
             ..Message::default()
         };
-        for call in self.calls.into_values() {
-            message.tool_calls.push(ToolCall {
-                arguments: call.arguments()?,
-                id: call.id,
-                name: call.name,
-            });
-        }
         if !self.reasoning.is_empty() || !self.reasoning_content.is_empty() {
             message.replay = Some(Replay {
                 provider: self.provider.into(),
@@ -1064,7 +1069,7 @@ mod tests {
         }
     }
     #[test]
-    fn terminal_conversion_remains_fallible_and_releases_callback() {
+    fn terminal_conversion_requires_done_and_releases_callback() {
         let mut progress = Vec::new();
         let mut callback = |p| progress.push(p);
         let state = Stream::new("fixture", "m", &mut callback, Instant::now());
@@ -1072,18 +1077,6 @@ mod tests {
             matches!(state.into_response(), Err(Error::Protocol(message))
             if message == "chat stream has no DONE marker")
         );
-        // synthetic terminal corruption: normal DONE admission rejects these arguments.
-        let mut state = Stream::new("fixture", "m", &mut callback, Instant::now());
-        state.done = true;
-        state.calls.insert(
-            0,
-            Call {
-                id: "call".into(),
-                name: "tool".into(),
-                arguments: "{".into(),
-            },
-        );
-        assert!(matches!(state.into_response(), Err(Error::Json(_))));
         callback(Progress::Text("reused".into()));
         assert_eq!(progress, vec![Progress::Text("reused".into())]);
     }
