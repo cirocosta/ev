@@ -136,6 +136,25 @@ private let statusFields = #"""
     #expect(error?.status == 404, "a later page failure must not masquerade as an unsupported server")
 }
 
+@Test func scheduleListRejectsACursorThatDoesNotAdvance() async throws {
+    let client = ServerStub.client { index, request in
+        switch index {
+        case 0:
+            #expect(request.url?.query() == "session=\(sessionID)")
+        case 1:
+            #expect(request.url?.query() == "session=\(sessionID)&after=\(scheduleID)")
+        default:
+            // Keep the fixture finite even if the client repeats a request.
+            return .init(body: Data(#"{"schedules":[],"next_after":null}"#.utf8))
+        }
+        return .init(body: Data(#"{"schedules":[],"next_after":"\#(scheduleID)"}"#.utf8))
+    }
+    let error = await #expect(throws: EvError.self) { try await client.schedules(of: sessionID) }
+    #expect(error?.status == 502)
+    #expect(error?.code == "invalid_result")
+    #expect(ServerStub.requests(of: client).count == 2)
+}
+
 @Test func scheduleChangesSendObservedRevisionAndSurfaceConflicts() async throws {
     let client = ServerStub.client { index, request in
         let path = "/v1/schedules/\(scheduleID)"
