@@ -3,9 +3,9 @@
 //! tasks left behind. The wire is tested in `terminal_wire.rs`.
 //!
 //! This is its own test target, not a module of the combined binary:
-//! the burst test samples snapshots while 100,000 lines stream and
-//! asserts how many lines changed between two samples, so it fails when
-//! other tests starve its sampling thread.
+//! the burst test gates only the first two published batches to check
+//! sharing deterministically, then measures refresh pacing while the
+//! rest of the 100,000-line stream runs without pacing from the test.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -577,38 +577,46 @@ fn a_resize_tells_the_server_once_and_the_screen_follows() {
 #[test]
 fn a_burst_of_100000_lines_publishes_at_most_once_per_refresh_and_shares_unchanged_lines() {
     let rig = rig();
+    let gate = rig.source.gate_burst();
     let handle = rig.live();
     let slot = handle.slot().clone();
     type_str(&handle, "burst");
     enter(&handle);
-    // the screen the shell starts with still fills in (its banner) until
-    // the burst scrolls it away; those lines change because the server
-    // wrote them, and a sample taken among them is no claim of the burst
-    wait_for("the burst to scroll", || slot.load().history_len() > 0);
-    let before = slot.generation();
+    // Force two actual publications with overlapping history. A latest-only
+    // slot can otherwise skip the whole burst on a starved sampling thread.
+    wait_screen(&handle, "the first batch", |s| s.contains("line    499"));
+    let first = slot.load();
+    gate.add_permits(1);
+    wait_screen(&handle, "the second batch", |s| s.contains("line    999"));
+    let (second, before) = slot.load_with_generation();
+    let compare = |previous: &TerminalSnap, snap: &TerminalSnap| {
+        let mut compared = 0;
+        let by_id: std::collections::HashMap<u64, &Arc<ev_live::terminal::Line>> =
+            previous.lines().map(|l| (l.id, l)).collect();
+        let mut rebuilt = 0;
+        for line in snap.lines() {
+            if let Some(old) = by_id.get(&line.id) {
+                compared += 1;
+                rebuilt += usize::from(!Arc::ptr_eq(old, line));
+            }
+        }
+        (compared, rebuilt)
+    };
+    let (mut compared, mut rebuilt_most) = compare(&first, &second);
+    assert!(compared > 0, "the gated batches share history");
+    // Keep the original refresh bound on the unrestricted remainder.
     let started = Instant::now();
-    // sample the snapshots the way a UI does, on every change
-    let mut last: Option<Arc<TerminalSnap>> = Some(slot.load());
-    let (mut rebuilt_most, mut compared) = (0usize, 0usize);
+    gate.close();
+    let mut last = second;
     let mut seen = before;
     wait_for("the burst to finish", || {
-        let snap = slot.load();
-        if slot.generation() != seen {
-            seen = slot.generation();
-            if let Some(previous) = &last {
-                // lines both snapshots hold, by id, are the same Arc
-                let by_id: std::collections::HashMap<u64, &Arc<ev_live::terminal::Line>> =
-                    previous.lines().map(|l| (l.id, l)).collect();
-                let mut rebuilt = 0;
-                for line in snap.lines() {
-                    if let Some(old) = by_id.get(&line.id) {
-                        compared += 1;
-                        rebuilt += usize::from(!Arc::ptr_eq(old, line));
-                    }
-                }
-                rebuilt_most = rebuilt_most.max(rebuilt);
-            }
-            last = Some(Arc::clone(&snap));
+        let (snap, generation) = slot.load_with_generation();
+        if generation != seen {
+            seen = generation;
+            let (shared, rebuilt) = compare(&last, &snap);
+            compared += shared;
+            rebuilt_most = rebuilt_most.max(rebuilt);
+            last = Arc::clone(&snap);
         }
         screen(&snap).contains("line  99999")
     });

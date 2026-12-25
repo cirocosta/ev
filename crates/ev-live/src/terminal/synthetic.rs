@@ -81,6 +81,7 @@ pub struct SyntheticTerminals {
     /// Closes wait while this is false.
     close_gate: tokio::sync::watch::Sender<bool>,
     text_gate: Arc<Mutex<()>>,
+    burst_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     #[cfg(feature = "probe")]
     start_gate: tokio::sync::watch::Sender<bool>,
 }
@@ -91,6 +92,7 @@ impl Default for SyntheticTerminals {
             world: Arc::default(),
             close_gate: tokio::sync::watch::Sender::new(true),
             text_gate: Arc::default(),
+            burst_gate: Mutex::default(),
             #[cfg(feature = "probe")]
             start_gate: tokio::sync::watch::Sender::new(true),
         }
@@ -118,6 +120,15 @@ impl SyntheticTerminals {
     /// send in `stats`. Drop the guard to let it consume commands again.
     pub fn hold_text(&self) -> parking_lot::MutexGuard<'_, ()> {
         self.text_gate.lock()
+    }
+
+    /// Before attaching, arm a gate after each sent burst batch. Release one
+    /// batch with a permit, then close the gate to let the remaining burst
+    /// run freely. Only the synthetic driver is affected.
+    pub fn gate_burst(&self) -> Arc<tokio::sync::Semaphore> {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *self.burst_gate.lock() = Some(gate.clone());
+        gate
     }
 
     /// The grid size applied by the shell, independent of viewer frames.
@@ -291,6 +302,7 @@ impl TerminalSource for SyntheticTerminals {
         let world = Arc::clone(&self.world);
         let id = id.to_owned();
         let text_gate = Arc::clone(&self.text_gate);
+        let burst_gate = self.burst_gate.lock().take();
         Box::pin(async move {
             let shell = {
                 let mut w = world.lock();
@@ -305,7 +317,7 @@ impl TerminalSource for SyntheticTerminals {
             let (input, inputs) = mpsc::unbounded_channel();
             // the previous attachment's driver ends with its guard, and
             // releases the shell's inbox to this one
-            let driver = tokio::spawn(drive(Arc::clone(&shell), frames, inputs));
+            let driver = tokio::spawn(drive(Arc::clone(&shell), frames, inputs, burst_gate));
             world.lock().stats.attached += 1;
             Ok(Attachment {
                 input: Arc::new(Sink {
@@ -387,6 +399,7 @@ async fn drive(
     shell: Arc<Shell>,
     frames: async_channel::Sender<Result<Frame, String>>,
     mut inputs: mpsc::UnboundedReceiver<WireInput>,
+    mut burst_gate: Option<Arc<tokio::sync::Semaphore>>,
 ) {
     let mut inbox = shell.inbox.lock().await;
     let mut tick = tokio::time::interval(TOP_TICK);
@@ -416,6 +429,13 @@ async fn drive(
             // a burst goes on at once; a prompt waits for input
             let burst = shell.engine.lock().program == Program::Burst;
             if burst {
+                if let Some(gate) = &burst_gate {
+                    if let Ok(permit) = gate.acquire().await {
+                        permit.forget();
+                    } else {
+                        burst_gate = None;
+                    }
+                }
                 shell.engine.lock().burst_step();
                 continue;
             }
