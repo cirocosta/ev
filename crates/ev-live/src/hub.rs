@@ -964,6 +964,21 @@ impl Hub {
         open_session(&self.inner, session)
     }
 
+    /// Observe an already followed child without starting or retaining a follow.
+    pub fn observed_child(
+        &self,
+        parent: &SessionKey,
+        child: &SessionKey,
+    ) -> Option<Arc<SessionSnap>> {
+        let slot = self.inner.follows.lock().by_key.get(child)?.slot.clone();
+        let snap = slot.load();
+        (snap.id == child.id
+            && snap.parent.as_deref() == Some(parent)
+            && snap.rows_epoch == snap.reset_epoch
+            && snap.transcript_owner().is_some())
+        .then_some(snap)
+    }
+
     /// Pins writes on this open follow to the registration that started it.
     pub fn pin_start_route(&self, session: &SessionKey, route: crate::DirectoryRoute) {
         let mut follows = self.inner.follows.lock();

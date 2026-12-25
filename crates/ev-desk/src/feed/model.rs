@@ -227,6 +227,7 @@ pub struct FeedRow {
     /// changed line of its diff, which follows the call. The old viewer
     /// shows it after the path.
     edit_line: Option<u32>,
+    pub(super) agent_names: Option<Arc<AgentNames>>,
     /// The preceding group may already show this plain note in full.
     lead: Option<LeadNote>,
 }
@@ -394,6 +395,7 @@ impl FeedRow {
             inline: false,
             edit_line: None,
             lead: None,
+            agent_names: None,
         }
     }
 
@@ -481,6 +483,8 @@ pub fn default_fold(row: &LiveRow, next: Next, compact: bool, clip: Option<&Clip
 /// start (a hunk that adds nothing starts one line on), counted on over
 /// context lines, up to the first line added or removed. A diff the
 /// server did not number (a replacement built from the call) starts at 1.
+/// This is display-only: editor targets take their line from recorded
+/// diff facts, not from the synthetic replacement preview.
 fn edit_line(call: &LiveRow, after: Option<&LiveRow>) -> Option<u32> {
     let RowBody::Tool(tool) = &*call.body else {
         return None;
@@ -527,6 +531,35 @@ fn hidden_chunk(body: &RowBody) -> bool {
         RowBody::Diff(d) => d.more,
         _ => false,
     }
+}
+
+pub(crate) struct AgentNames {
+    pub(super) directory: Arc<ev_live::DirectorySnap>,
+    pub(super) loaded: Vec<(ev_live::SessionKey, ev_live::SessionKey, Arc<str>)>,
+}
+
+pub(super) fn agent_name<'a>(
+    names: Option<&'a AgentNames>,
+    parent: &ev_live::SessionKey,
+    child: &'a ev_live::SessionKey,
+) -> &'a str {
+    names
+        .and_then(|names| {
+            names
+                .loaded
+                .iter()
+                .find(|(key, owner, _)| key == child && owner == parent)
+                .map(|(_, _, name)| name.as_ref())
+                .or_else(|| {
+                    names
+                        .directory
+                        .session(child)
+                        .filter(|row| row.parent.as_ref() == Some(parent))
+                        .map(|row| row.title.as_ref())
+                })
+        })
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or_else(|| super::view::short(&child.id))
 }
 
 impl Row for FeedRow {
@@ -621,6 +654,7 @@ pub struct FeedList {
     pointed: Option<u64>,
     /// only exact root targets offer actions; note text is presentation.
     waits: Arc<Waits>,
+    pub(super) agent_names: Option<Arc<AgentNames>>,
     /// How many times a row fetch read the rows' storage, shared by the
     /// clones of a list: what a test asserts to show that fetching a row
     /// costs no more in a long transcript than in a short one.
@@ -643,6 +677,7 @@ impl FeedList {
             inline: Arc::default(),
             pointed: None,
             waits: Arc::default(),
+            agent_names: None,
             #[cfg(feature = "probe")]
             reads: Arc::default(),
         }
@@ -681,6 +716,11 @@ impl FeedList {
             && self.compact == other.compact
             && self.history_folded == other.history_folded
             && Arc::ptr_eq(&self.waits, &other.waits)
+            && match (&self.agent_names, &other.agent_names) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            }
             && match (&self.look, &other.look) {
                 (None, None) => true,
                 (Some(a), Some(b)) => Arc::ptr_eq(&a.set, &b.set) && a.current == b.current,
@@ -926,6 +966,10 @@ impl FeedList {
             inline: self.inline.contains(&row.id.0),
             pointed: self.pointed == Some(row.id.0),
             edit_line: edit_line(row, after),
+            agent_names: match &*row.body {
+                RowBody::Tool(line) if line.agent_targets.is_some() => self.agent_names.clone(),
+                _ => None,
+            },
             lead: None,
             row: row.clone(),
         })

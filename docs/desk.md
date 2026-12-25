@@ -214,7 +214,7 @@ so in the feed. Escape returns focus without clearing your message draft. Hover 
 copy it (answers use Markdown source), use **Copy code** for the whole block, or drag-select and press
 Cmd-C. When you return to a session with an empty message box, Cmd-C still copies that session's
 retained feed selection. A draft or an image attachment keeps its normal copy behavior.
-Right-click a Markdown link and choose **Copy Link Address** to copy without opening.
+Right-click a Markdown link to **Copy Link Address**; a read, create, write, or edit path to **Open in Editor** in the call's workspace (at the recorded line if available, not a synthetic preview line); or a child's name or scheduling task to **Open Session** after Desk confirms the exact child on its bound machine. Unconfirmed wait entries are inert. Narrow wait rows prefer compact IDs and count entries that don't fit.
 
 A fork starts a new top-level session with conversation history through a recorded message. Use the
 message's fork icon for an earlier point or `/fork [PROMPT]` for the latest eligible message. Bare

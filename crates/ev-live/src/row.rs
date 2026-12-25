@@ -59,7 +59,7 @@ pub use detail::changed_words;
 pub use dump::dump;
 pub use edited::{RecordedFile, recorded_files};
 pub(crate) use entries::voice_line;
-pub use hints::{scoped_hint, tool_label};
+pub use hints::{atom as label_atom, scoped_hint, tool_label};
 pub(crate) use items::tool_id;
 pub use model::*;
 

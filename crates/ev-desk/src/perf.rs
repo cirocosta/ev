@@ -1108,6 +1108,8 @@ fn fetch_after_fold(run: &mut Run) {
             verb: "Ran".into(),
             hint: "ls".into(),
             path_hint_line: None,
+            file_target: None,
+            agent_targets: None,
             state: ToolState::Done,
             reason: None,
             duration_ms: None,
