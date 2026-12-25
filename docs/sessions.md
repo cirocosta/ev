@@ -84,8 +84,9 @@ next turn's value with one. They do not change a turn in flight.
 
 ## The assistant
 
-Each server has one assistant: a conversation for the machine that never
-ends. It is created on first use.
+Each server has a Default assistant: a conversation for the machine that
+never ends. It is created on first use. The commands and sections below are
+about this one. A server can also have [named assistants](#named-assistants).
 
 ```sh
 ev assistant                          # open it in the terminal
@@ -113,6 +114,19 @@ The assistant can also work on other sessions when you ask it to, as the
 sections below describe. It needs no control of its own session for these
 operations, but a change of control after it proposes one refuses it. One
 approval shows at most 4 KiB.
+
+### Named assistants
+
+In Desk you can [create an assistant](desk.md#the-assistant) with its own
+name, instructions and optional project folder. It cannot be closed or
+archived either, and its conversation also continues in chapters. It differs
+from the Default assistant:
+
+- `ev assistant` does not open it, and `ev sessions` does not list it.
+- It can list and inspect other sessions, but it cannot edit their metadata,
+  submit input to them, answer their questions, or archive them.
+- It cannot run schedules.
+- Its old chapters cannot be deleted.
 
 ### Inspect sessions on demand
 
