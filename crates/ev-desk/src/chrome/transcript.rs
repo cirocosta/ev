@@ -564,9 +564,7 @@ impl Page {
         // request moves a pick that the reader did not make
         let stepped = std::mem::take(&mut self.stepped);
         let stays = self.held && (self.chose || !stepped);
-        let listed = self
-            .picked
-            .is_some_and(|picked| self.rows.iter().any(|row| row.is(picked)));
+        let listed = self.picked_row().is_some();
         // An explicit line can still arrive after a failed read is retried.
         let missing = stays
             && self.chose
@@ -773,7 +771,8 @@ impl Page {
     fn picked_row(&self) -> Option<usize> {
         let picked = self.picked?;
         if self.lens == Lens::Journal {
-            // Journal rows have one pick each, in increasing sequence order.
+            // the records endpoint returns lines in sequence order, which
+            // filtering preserves. each Journal row has exactly one pick.
             self.rows
                 .binary_search_by_key(&Some(picked), Row::pick)
                 .ok()
