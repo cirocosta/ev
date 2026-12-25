@@ -232,14 +232,14 @@ Use **Cmd-P** to find a workspace file, or **Cmd-E** / `/files` for the tree. Se
 the owning server; `ev open PATH` is a separate local editor. Opening a file again focuses its existing
 tab. Files open in the editor; Markdown links in answers open a rendered companion tab.
 
-Use **Cmd-Shift-V** or **Open Preview** in the palette to preview a draft. Open a workspace picture in
-**Files** or click an inline image to zoom. See [File previews](desk-previews.md) for supported formats
-and limits.
+**Cmd-Shift-V** or **Open Preview** previews a draft. Open a picture in **Files** or click an inline
+image to zoom. See [File previews](desk-previews.md) for formats and limits.
 
-The editor opens in Vim NORMAL mode. Use `i` to type, Esc to return, `/` then `n`/`N` to search,
-`v`/`V`/Ctrl-V for visual selection, and `u`/Ctrl-R for undo/redo. Cmd-S, `:w`, or NORMAL Enter saves.
-`:q` refuses unsaved edits; `:wq`/`:x` save and close. **`:q!` and Discard draft permanently discard
-local edits.**
+The editor opens in Vim NORMAL mode. Use `i` to type, Esc to return, and `/` then `n`/`N` to search.
+Select with `v`/`V`/Ctrl-V; use `u`/Ctrl-R to undo/redo. Yanking or deleting replaces the clipboard.
+Over a selection, `p` also copies the replaced text; `P` keeps the clipboard. A single-line paste of
+characters fills each row a block reaches. Save with Cmd-S, `:w`, or NORMAL Enter.
+`:q` refuses unsaved edits; `:wq`/`:x` save and close. **`:q!` and Discard draft discard local edits.**
 
 Versioned saves refuse to overwrite newer disk changes. **Copy draft** preserves your text before
 **Reload from disk**. **Take control to save** retries that same save after control is granted. The
