@@ -148,6 +148,45 @@ fn a_voice_delegation_waits_then_takes_the_place_of_its_line() {
     assert_eq!(texts(&snap), [(Role::User, true, "run tests")]);
 }
 
+#[test]
+fn a_voice_delegation_finds_its_line_after_the_turn_ends() {
+    let utterance = |id: &str, text: &str| json!({"action":"utterance","room":"r","generation":1,"utterance_id":id,"role":"user","text":text});
+    for latest in ["run tests", "never mind"] {
+        let events = number(vec![
+            ("session", json!({"id":"s","cwd":"/tmp"})),
+            ("voice", utterance("older", "run tests")),
+            ("turn.start", json!({"id":"t1"})),
+            ("message", json!({"role":"assistant","text":"Ready."})),
+            ("voice", utterance("latest", latest)),
+            ("turn.end", json!({"id":"t1","status":"done"})),
+            (
+                "input",
+                json!({"id":"in1","text":"voice context","mode":"steer","voice":{"request":"d1","human":"run tests","revision":1}}),
+            ),
+            ("turn.start", json!({"id":"t2"})),
+            (
+                "message",
+                json!({"role":"user","text":"voice context","input":"in1"}),
+            ),
+        ]);
+        let mut expected = vec![
+            (Role::Said, false, "run tests"),
+            (Role::Answer, false, "Ready."),
+        ];
+        let queued = same_every_way("voice input not delivered yet", &events[..7]);
+        expected.push((Role::Said, false, latest));
+        assert_eq!(texts(&queued), expected);
+        assert_eq!(queued.pending.len(), 1);
+        // never skip the most recent line to hide an older match.
+        if latest == "run tests" {
+            expected.pop();
+        }
+        expected.push((Role::User, true, "run tests"));
+        let delivered = same_every_way("voice delegation across a turn end", &events);
+        assert_eq!(texts(&delivered), expected, "latest line: {latest}");
+    }
+}
+
 /// The words of a conversation: who has them, and whether Live Voice
 /// handed them over.
 fn texts(snap: &SessionSnap) -> Vec<(Role, bool, &str)> {

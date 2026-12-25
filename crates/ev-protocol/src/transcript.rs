@@ -1940,13 +1940,13 @@ impl Transcript {
 const RECORDED: chrono::TimeDelta = chrono::TimeDelta::seconds(60);
 const RECORDED_LINES: usize = 8;
 
-/// How far back the line of a voice delegation is looked for: the log
-/// records it just before the delegation, but a running turn can add to
-/// the transcript between the two.
+/// The log records a line just before its delegation, but a running
+/// turn can add items or end between the two records. Bound both the
+/// number of entries and the total number of turn items searched.
 const DELEGATED_WITHIN: usize = 8;
 
 /// Where the person said `words`, when that is the last thing they said:
-/// an entry, and the item of it when that is the open turn.
+/// an entry and, for a line inside a turn, its item.
 fn delegated_line(entries: &[Entry], words: &str) -> Option<(usize, Option<usize>)> {
     let said = |note: &Note| match note {
         Note::Voice { voice, .. }
@@ -1956,29 +1956,35 @@ fn delegated_line(entries: &[Entry], words: &str) -> Option<(usize, Option<usize
         }
         _ => None,
     };
-    let last = entries.len().checked_sub(1)?;
-    let (at, same) = match &entries[last] {
-        Entry::Turn(turn) if turn.end.is_none() => turn
-            .items
-            .iter()
-            .enumerate()
-            .rev()
-            .take(DELEGATED_WITHIN)
-            .find_map(|(at, item)| match item {
-                Item::Note(note) => said(note).map(|same| ((last, Some(at)), same)),
-                _ => None,
-            })?,
-        _ => entries
-            .iter()
-            .enumerate()
-            .rev()
-            .take(DELEGATED_WITHIN)
-            .find_map(|(at, entry)| match entry {
-                Entry::Note(note) => said(note).map(|same| ((at, None), same)),
-                _ => None,
-            })?,
-    };
-    same.then_some(at)
+    let mut items_left = DELEGATED_WITHIN;
+    for (at, entry) in entries.iter().enumerate().rev().take(DELEGATED_WITHIN) {
+        match entry {
+            Entry::Note(note) => {
+                if let Some(same) = said(note) {
+                    return same.then_some((at, None));
+                }
+            }
+            Entry::Turn(turn) => {
+                for (i, item) in turn.items.iter().enumerate().rev() {
+                    // do not match older words past an unchecked item.
+                    if items_left == 0 {
+                        return None;
+                    }
+                    items_left -= 1;
+                    if let Item::Note(note) = item
+                        && let Some(same) = said(note)
+                    {
+                        return same.then_some((at, Some(i)));
+                    }
+                }
+                if turn.end.is_none() {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The person's own words for a user message that carries more, if it does.
