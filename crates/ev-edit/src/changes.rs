@@ -86,8 +86,9 @@ impl Changes {
         let head = head
             .filter(|h| h.len() <= MAX_BYTES)
             .map(|h| {
-                let h = h.strip_suffix('\n').unwrap_or(h);
-                h.strip_suffix('\r').unwrap_or(h)
+                h.strip_suffix("\r\n")
+                    .or_else(|| h.strip_suffix('\n'))
+                    .unwrap_or(h)
             })
             .map(Arc::from);
         if self.head.as_deref() == head.as_deref() {
@@ -206,19 +207,21 @@ type Line<'a> = (&'a str, bool);
 /// The lines of `text`, which comes without its final newline, as the
 /// editor holds a file. The last line has no terminator to compare: it
 /// counts as one that ends in a CRLF when `crlf`, so a line added after it
-/// leaves it as it was.
+/// leaves it as it was. A `\r` at its end is text, with no `\n` after it.
 fn lines(text: &str, crlf: bool) -> Vec<Line<'_>> {
     if text.is_empty() {
         return Vec::new();
     }
-    let mut lines: Vec<Line> = text
-        .split('\n')
+    let (ended, last) = match text.rsplit_once('\n') {
+        Some((ended, last)) => (Some(ended), last),
+        None => (None, text),
+    };
+    ended
+        .into_iter()
+        .flat_map(|ended| ended.split('\n'))
         .map(|line| line.strip_suffix('\r').map_or((line, false), |l| (l, true)))
-        .collect();
-    if let Some(last) = lines.last_mut() {
-        last.1 |= crlf;
-    }
-    lines
+        .chain([(last, crlf)])
+        .collect()
 }
 
 /// Whether the last terminator of `text` is a CRLF, if it has one.
@@ -445,6 +448,10 @@ mod tests {
             assert_eq!(kinds("a\nb\nc", "a\nb"), [same, (Unchanged, true)]);
             assert_eq!(kinds("a\nb", "a"), [(Unchanged, true)]);
         }
+        // a carriage return that no line feed follows is text
+        assert_eq!(kinds("a\nb", "a\nb\r"), [same, (Modified, false)]);
+        assert_eq!(kinds("a\r\nb\r", "a\r\nb"), [same, (Modified, false)]);
+        assert_eq!(kinds("a\r", "a"), [(Modified, false)]);
         // other line ends are a change
         assert_eq!(
             kinds("a\nb\nc", "a\r\nb\nc"),
@@ -487,6 +494,16 @@ mod tests {
         assert_eq!(c.marker(0).kind, Kind::Modified);
         assert_eq!(c.marker(1).kind, Kind::Added);
         assert_eq!(c.marker(2).kind, Kind::Modified);
+    }
+
+    #[test]
+    fn the_head_loses_only_its_final_newline_as_a_document_does() {
+        for text in ["a\n", "a\r\n", "a\r", "a\n\r", "a", "a\r\r\n"] {
+            let mut c = Changes::default();
+            c.set_head(Some(text));
+            let body = crate::doc::Document::new(text).buffer().contents();
+            assert_eq!(c.head.as_deref(), Some(&*body), "{text:?}");
+        }
     }
 
     #[test]
