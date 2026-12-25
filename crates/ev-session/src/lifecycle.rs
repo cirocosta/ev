@@ -740,6 +740,9 @@ impl Manager {
             archive.keep_workspace = false;
             archive.review = Some(normalize_review(review)?);
         }
+        if !archive.keep_workspace {
+            self.catalog.load_cache();
+        }
         let id = session.id();
         let _lifecycle = lock(&session.lifecycle);
         {
@@ -909,6 +912,7 @@ impl Manager {
             Err(error) if error.code == ErrorCode::Closed => None,
             Err(error) => return Err(error),
         };
+        self.catalog.load_cache();
         let lifecycle = loaded.as_ref().map(|session| lock(&session.lifecycle));
         if loaded.is_some() && !self.path(id).exists() {
             return Ok(());
