@@ -290,6 +290,43 @@ fn supported_empty_create_rename_and_retry_rejected_instructions() {
 }
 
 #[test]
+fn using_the_latest_revision_keeps_edited_instructions() {
+    let server = Named::default();
+    let id = server.0.lock().unwrap().seed("Scout");
+    let mut rig = rig(&server);
+    rig.settle_frame("Scout is in the sidebar", |rig| {
+        rig.rect_of("Scout, alpha").is_some()
+    });
+    rig.click_label("Scout, alpha");
+    live(&mut rig, &id, 1);
+    rig.click_label("Assistant details");
+    replace_field(&mut rig, "Instructions", "My unsaved instructions");
+    {
+        let mut server = server.0.lock().unwrap();
+        let row = server.row(&id).unwrap();
+        row.config.name = "Updated Scout".into();
+        row.config.instructions = "Other instructions".into();
+        row.config.revision = "another revision".into();
+    }
+    rig.click_label("Save instructions");
+    rig.settle_frame("the conflict offers the newer baseline", |rig| {
+        rig.rect_of("wrong revision for save").is_some()
+            && rig.rect_of("Use latest revision").is_some()
+    });
+    rig.click_label("Use latest revision");
+    assert!(rig.rect_of("Use latest revision").is_none());
+    assert!(rig.rect_of("wrong revision for save").is_none());
+    rig.click_label("Save instructions");
+    rig.settle("the next save keeps my instructions", |_| {
+        server.0.lock().unwrap().rows[0].config.instructions == "My unsaved instructions"
+    });
+    assert_eq!(
+        server.0.lock().unwrap().rows[0].config.name,
+        "Updated Scout"
+    );
+}
+
+#[test]
 fn an_offline_machine_can_be_changed_without_retyping_the_draft() {
     let server = Named::default();
     let mut rig = rig(&server);

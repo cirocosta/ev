@@ -69,6 +69,20 @@ impl Form {
         form
     }
 
+    /// Adopt the new revision without overwriting an unsaved edit.
+    fn merge_config(&mut self, config: AssistantConfig, action: Action) {
+        let old = self.baseline.as_ref();
+        if action == Action::Rename || old.is_some_and(|old| self.name.text() == old.name) {
+            self.name.set_text(&config.name);
+        }
+        if action == Action::Instructions
+            || old.is_some_and(|old| self.instructions.text() == old.instructions)
+        {
+            self.instructions.set_text(&config.instructions);
+        }
+        self.baseline = Some(config);
+    }
+
     fn identity(&self) -> Identity {
         Identity {
             machine: Arc::clone(&self.machine),
@@ -186,15 +200,7 @@ impl Desk {
             Some(Action::UseLatest) => {
                 if let Some(config) = self.named_assistants.entry(&who).map(|e| e.config.clone()) {
                     let form = self.named_assistants.form.as_mut().expect("form present");
-                    if let Some(old) = &form.baseline {
-                        if form.name.text() == old.name {
-                            form.name.set_text(&config.name);
-                        }
-                        if form.instructions.text() == old.instructions {
-                            form.instructions.set_text(&config.instructions);
-                        }
-                    }
-                    form.baseline = Some(config);
+                    form.merge_config(config, Action::UseLatest);
                     form.error = None;
                     self.again = true;
                 }
@@ -343,25 +349,7 @@ impl Desk {
             }
             return;
         }
-        if pending.action == Action::Rename {
-            form.name.set_text(&config.name);
-        }
-        if pending.action == Action::Instructions {
-            form.instructions.set_text(&config.instructions);
-        }
-        // A receipt's other field may have changed on the server. Keep a
-        // locally edited field, but otherwise show the authoritative value.
-        if let Some(old) = &form.baseline {
-            if pending.action != Action::Rename && form.name.text() == old.name {
-                form.name.set_text(&config.name);
-            }
-            if pending.action != Action::Instructions
-                && form.instructions.text() == old.instructions
-            {
-                form.instructions.set_text(&config.instructions);
-            }
-        }
-        form.baseline = Some(config);
+        form.merge_config(config, pending.action);
     }
 }
 
