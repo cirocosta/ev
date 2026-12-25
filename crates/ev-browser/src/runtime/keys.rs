@@ -54,10 +54,12 @@ pub(super) fn parse_key(text: &str) -> Result<KeyInput> {
             _ => return Err(err("unknown key modifier")),
         };
     }
+    // CDP expects the standard DOM key name, even for an accepted alias.
+    let key = if key == "Esc" { "Escape" } else { key };
     let (code, virtual_key, printable) = match key {
         "Enter" => ("Enter".to_string(), 13, "\r".to_string()),
         "Tab" => ("Tab".into(), 9, String::new()),
-        "Escape" | "Esc" => ("Escape".into(), 27, String::new()),
+        "Escape" => ("Escape".into(), 27, String::new()),
         "Backspace" => ("Backspace".into(), 8, String::new()),
         "Insert" => ("Insert".into(), 45, String::new()),
         "Delete" => ("Delete".into(), 46, String::new()),
@@ -131,6 +133,20 @@ mod tests {
         assert_eq!(key.virtual_key, 0);
         assert_eq!(parse_key("Space").unwrap().key, " ");
         assert_eq!(parse_key("Insert").unwrap().virtual_key, 45);
+        for (chord, modifiers) in [("Esc", 0), ("Escape", 0), ("Control+Esc", 2)] {
+            let key = parse_key(chord).unwrap();
+            assert_eq!(
+                (
+                    &*key.key,
+                    &*key.code,
+                    key.virtual_key,
+                    key.text.is_empty(),
+                    key.modifiers
+                ),
+                ("Escape", "Escape", 27, true, modifiers),
+                "{chord}"
+            );
+        }
     }
 
     #[test]

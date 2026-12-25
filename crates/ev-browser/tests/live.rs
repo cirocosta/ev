@@ -92,6 +92,17 @@ impl Drop for Fixture {
 }
 fn page(path: &str) -> (&'static str, &'static str) {
     match path {
+        "/keys" => (
+            r##"<!doctype html><title>Keys</title><input id=target><div id=status></div>
+<script>
+const events = [];
+for (const type of ["keydown","keyup"]) document.addEventListener(type, e => {
+  events.push([e.type,e.key,e.code,e.ctrlKey,e.shiftKey]);
+  document.querySelector("#status").textContent=JSON.stringify(events);
+});
+</script>"##,
+            "",
+        ),
         "/svg" => (
             r#"<svg xmlns="http://www.w3.org/2000/svg"><text x="10" y="20">Diagram text</text></svg>"#,
             "",
@@ -325,4 +336,36 @@ fn closing_live_browser_interrupts_pending_wait_and_joins_owned_work() {
     browser.close();
     assert!(waiting.join().unwrap().unwrap_err().is_transport());
     assert!(before.elapsed() < Duration::from_secs(3));
+}
+
+#[test]
+#[ignore = "requires Chrome with a usable sandbox; set EV_BROWSER_TEST_CHROME"]
+fn key_chords_reach_the_dom_with_canonical_keys_and_modifiers() {
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let browser = owner(directory.path());
+    run(
+        &browser,
+        &json!({"action":"open","url":fixture.url("/keys")}),
+    );
+    run(&browser, &json!({"action":"click","selector":"#target"}));
+    let mut expected = Vec::new();
+    for (chord, key, code, ctrl, shift) in [
+        ("Escape", "Escape", "Escape", false, false),
+        ("Esc", "Escape", "Escape", false, false),
+        ("Control+Esc", "Escape", "Escape", true, false),
+        ("Control++", "+", "Equal", true, false),
+        ("Shift+/", "?", "Slash", false, true),
+    ] {
+        run(&browser, &json!({"action":"press","text":chord}));
+        for event in ["keydown", "keyup"] {
+            expected.push(json!([event, key, code, ctrl, shift]));
+        }
+        let got = run(&browser, &json!({"action":"read","selector":"#status"}));
+        assert_eq!(
+            serde_json::from_str::<Value>(&got.text).unwrap(),
+            json!(expected),
+            "{chord}"
+        );
+    }
 }
