@@ -1561,11 +1561,19 @@ fn repeated_find_stays_in_the_editor_beside_its_companion() {
     rig.click(area.x + 20.0, area.y + 20.0);
     rig.cmd('f', code::F);
     assert_eq!(rig.desk().views().shown, Some(editor));
+    rig.type_text("Original");
     rig.cmd('f', code::F);
     assert_eq!(
         rig.desk().views().shown,
         Some(editor),
         "repeated cmd-f should leave the editor selected"
+    );
+    rig.type_text("paragraph");
+    let tab = rig.desk().file_tabs().shown_tab().unwrap();
+    assert_eq!(
+        tab.host.editor().document().find().query(),
+        "paragraph",
+        "the second cmd-f selects the old query"
     );
 }
 

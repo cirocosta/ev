@@ -1448,11 +1448,12 @@ impl Editor {
 
     // --- the frame: declaration ---
 
-    /// Opens or refocuses Find in this editor.
+    /// Opens Find and selects its query, even if it already has focus.
     pub fn open_find_bar(&mut self) {
         self.doc.open_find_bar();
         let q = self.doc.find().query().to_owned();
         self.find_field.set_text(&q);
+        self.find_field.select(0, q.len());
         self.want_find_focus = true;
     }
 
