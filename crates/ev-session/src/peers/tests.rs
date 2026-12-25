@@ -3114,18 +3114,13 @@ fn machine_pages_list_each_session_once_in_id_order() {
         .map(|_| id_of(&fixture.session("listed", &new_id(), None)))
         .collect();
     ids.sort();
-    // a journal another session wrote lists as nothing, here at the end.
-    fs::copy(
-        fixture
-            .root
-            .join("sessions")
-            .join(format!("{}.jsonl", ids[0])),
-        fixture
-            .root
-            .join("sessions")
-            .join(format!("{}.jsonl", "f".repeat(32))),
-    )
-    .unwrap();
+    // mismatched headers are skipped, but their filenames still count
+    // toward the raw offset. the trailing one is not a lookahead row.
+    let directory = fixture.root.join("sessions");
+    let source = directory.join(format!("{}.jsonl", ids[0]));
+    for filename in ["0".repeat(32), "f".repeat(32)] {
+        fs::copy(&source, directory.join(format!("{filename}.jsonl"))).unwrap();
+    }
     let mut seen = Vec::new();
     let mut after = 0;
     let mut pages = 0;
@@ -3140,6 +3135,7 @@ fn machine_pages_list_each_session_once_in_id_order() {
     }
     assert_eq!(seen, ids);
     assert_eq!(pages, 3);
+    assert_eq!(after, 8);
 }
 
 #[test]

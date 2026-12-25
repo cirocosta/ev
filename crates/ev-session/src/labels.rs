@@ -57,8 +57,7 @@ impl Manager {
         drop(journal);
         // The open may have synced a complete record whose earlier append
         // had uncertain durability. Refresh passive readers on retry too.
-        lock(&self.stamped).loaded.insert(id.to_owned());
-        self.generation.fetch_add(1, Ordering::Release);
+        self.catalog_changed(id);
         drop(running);
         drop(reservation);
         self.signal_changed(id);

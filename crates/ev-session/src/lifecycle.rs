@@ -323,7 +323,6 @@ impl Manager {
         self.publish_branch(&stage.0, target, &events)?;
         drop(stage);
         // publishing removed its stage from the sessions directory.
-        self.directory_changed();
         let fork = self.load_locked(target)?;
         self.record_fork_created(source, target, &fork, true)?;
         drop(volume_hold);
@@ -587,7 +586,6 @@ impl Manager {
         if copied {
             fs::rename(stage.join("blobs"), &blobs)?;
         }
-        let change = self.journal_change();
         if let Err(error) = fs::hard_link(&log, self.path(target)) {
             if copied {
                 let _ = fs::remove_dir_all(&blobs);
@@ -595,9 +593,8 @@ impl Manager {
             return Err(error.into());
         }
         fs::File::open(&self.config.directory)?.sync_all()?;
-        change.note(target, true);
         // listed even if loading it fails.
-        self.generation.fetch_add(1, Ordering::Release);
+        self.catalog_changed(target);
         Ok(())
     }
 
@@ -1027,12 +1024,10 @@ impl Manager {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        let change = self.journal_change();
         fs::remove_file(self.path(id))?;
         fs::File::open(&self.config.directory)?.sync_all()?;
-        change.note(id, false);
         lock(&self.sessions).remove(id);
-        self.generation.fetch_add(1, Ordering::Release);
+        self.catalog_changed(id);
         // viewers waiting for a change attach again, and find it gone.
         self.release_parked(id);
         lock(&session.inner).broken = Some(SessionError::closed());
@@ -1147,21 +1142,14 @@ impl Manager {
             }
             return Some(read(owner.state.closed, &owner.state.session));
         }
-        // A miss must replay the journal anyway. Don't open it just to
-        // discover that no summary exists.
-        if !self.summaries().map.contains_key(other) {
-            return None;
-        }
-        // the file a reader would open, so its stamp is the one it would read.
+        let id = crate::catalog::SessionId::parse(other)?;
+        // The catalog can only reuse a positive, undamaged row for the
+        // exact file a journal reader would open. Otherwise the caller folds.
         let metadata = Journal::reader_metadata(&self.path(other)).ok()?;
-        let stamp = crate::stamp(&metadata);
-        let summary = {
-            let summaries = self.summaries();
-            let (kept, summary) = summaries.map.get(other)?;
-            (*kept == stamp).then(|| summary.clone())?
-        };
-        // a damaged journal's row is a placeholder, not its links.
-        if summary.get("damaged").is_some() || text(&summary, "id") != other {
+        let summary = self
+            .catalog
+            .kept(id, crate::catalog::FileKey::of(&metadata))?;
+        if text(&summary, "id") != other {
             return None;
         }
         Some(read(text(&summary, "status") == "closed", &summary))

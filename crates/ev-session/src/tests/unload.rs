@@ -40,11 +40,11 @@ fn an_idle_session_unloads_and_reloads_without_recovery() {
     assert!(!lock(&manager.sessions).contains_key(&id));
     // the writer lock and descriptor are released.
     drop(Journal::open(&manager.path(&id)).unwrap());
-    // listings use the summary it left, which is what a fold describes.
-    assert!(manager.summaries().map.contains_key(&id));
+    // the retired projection matches a fresh fold without reading the journal.
+    let folds = manager.catalog.stats().folds;
     let cached = manager.describe(&id).unwrap();
-    manager.summaries().map.clear();
-    assert_eq!(cached, manager.describe(&id).unwrap());
+    assert_eq!(manager.catalog.stats().folds, folds);
+    assert_eq!(manager.list_fresh().unwrap(), [cached]);
     let reloaded = manager.get(&id).unwrap();
     // recovery had nothing to record.
     assert_eq!(reloaded.events(), before);
@@ -556,8 +556,7 @@ fn a_session_unloaded_again_lists_its_new_summary() {
     wait(|| manager.unload_idle(Duration::ZERO).len() == 1);
     let listed = manager.describe(&id).unwrap();
     assert_eq!(listed["meta"]["title"]["text"], "title 7");
-    manager.summaries().map.clear();
-    assert_eq!(manager.describe(&id).unwrap(), listed);
+    assert_eq!(manager.list_fresh().unwrap(), [listed]);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

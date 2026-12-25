@@ -275,8 +275,8 @@ fn jira_retirement_replay_allows_creates_and_rechecks_capture_references() {
     let mut config = (*fixture.manager.config).clone();
     config.bugs = None;
     fixture.manager.shutdown().unwrap();
+    std::fs::remove_file(config.directory.join(crate::catalog::CACHE_FILE_NAME)).unwrap();
     fixture.manager = Manager::open(config).unwrap();
-    fixture.manager.summaries().map.remove(&worker);
     assert!(fixture.manager.with_links(&worker, |_, _| ()).is_none());
 
     let manager = &fixture.manager;

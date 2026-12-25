@@ -544,7 +544,7 @@ fn rebuild(
     let now = chrono::Utc::now().fixed_offset();
     #[cfg(test)]
     let (started, now) = kept.clock.unwrap_or((started, now));
-    let infos = app.sessions.list_legacy_shared()?;
+    let (infos, catalog_until) = app.sessions.legacy_listing_at(started)?;
     // origins change rarely, and asking for them visits every session: a
     // rebuild asks only once one is due, or a directory has none yet.
     let refresh = |kept: &mut Kept| {
@@ -555,7 +555,7 @@ fn rebuild(
     if refreshed {
         refresh(kept);
     }
-    let mut until = started + MAX_AGE;
+    let mut until = catalog_until.min(started + MAX_AGE);
     let mut entries =
         HashMap::with_capacity_and_hasher(infos.len(), foldhash::fast::RandomState::default());
     let mut rows = Vec::with_capacity(infos.len());
@@ -1110,6 +1110,57 @@ mod tests {
         // the listing kept names the count it read, so this one sees the
         // write, rather than reusing a listing that misses it.
         assert!(listed(&app).windows(8).any(|w| w == b"verified"));
+        app.sessions.shutdown().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rebuilding_near_expiry_does_not_extend_journal_freshness() {
+        use axum::{body::to_bytes, http::StatusCode};
+        use std::io::Write as _;
+
+        let (root, app) = finished(1);
+        let started = Instant::now();
+        let wall = chrono::Utc::now().fixed_offset();
+        let path = "/v1/sessions";
+        let id = finished_id(0);
+        let set_time = |seconds| {
+            app.listing.set_time(
+                started + Duration::from_secs(seconds),
+                wall + chrono::Duration::seconds(i64::try_from(seconds).unwrap()),
+            );
+        };
+        set_time(0);
+        let first = get_with_tag(&app, path, None).await.unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        let first_tag = first.headers()["ETag"].to_str().unwrap().to_owned();
+
+        // A decoration rebuild just before expiry may reuse the journal row.
+        set_time(59);
+        put(&app, "jev", &id, "verified");
+        let rebuilt = get_with_tag(&app, path, Some(&first_tag)).await.unwrap();
+        assert_eq!(rebuilt.status(), StatusCode::OK);
+        let tag = rebuilt.headers()["ETag"].to_str().unwrap().to_owned();
+        let mut journal = std::fs::OpenOptions::new()
+            .append(true)
+            .open(root.path().join(format!("state/sessions/{id}.jsonl")))
+            .unwrap();
+        writeln!(
+            journal,
+            "{}",
+            json!({
+                "seq": 4, "time": "2025-01-01T00:00:01Z", "type": "turn.start",
+                "turn_start": {"id": "later"}
+            })
+        )
+        .unwrap();
+        journal.sync_all().unwrap();
+
+        set_time(60);
+        let fresh = get_with_tag(&app, path, Some(&tag)).await.unwrap();
+        assert_eq!(fresh.status(), StatusCode::OK);
+        let body = to_bytes(fresh.into_body(), 1 << 20).await.unwrap();
+        let rows: Vec<Value> = serde_json::from_slice(&body).unwrap();
+        assert_eq!(rows[0]["turn"], "later");
         app.sessions.shutdown().unwrap();
     }
 

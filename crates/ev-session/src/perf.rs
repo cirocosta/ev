@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
+pub use crate::catalog::CACHE_FILE_NAME as SESSION_CATALOG_FILE;
+
 pub mod alloc {
     //! A counting wrapper for the test executable's allocator. Counts
     //! are process wide, so run the perf tests on one test thread.
