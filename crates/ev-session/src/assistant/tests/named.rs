@@ -206,17 +206,25 @@ fn an_unreadable_assistant_does_not_hide_the_others() {
     use std::os::unix::fs::PermissionsExt as _;
     let fixture = fixture();
     let manager = &fixture.manager;
-    let (broken, healthy) = (request("Broken", None), request("Healthy", None));
+    let broken = CreateAssistant {
+        id: NamedAssistantId::try_from("b".repeat(32)).unwrap(),
+        ..request("Broken", None)
+    };
+    let healthy = CreateAssistant {
+        id: NamedAssistantId::try_from("a".repeat(32)).unwrap(),
+        ..request("Healthy", None)
+    };
     manager.create_assistant(&broken).unwrap();
     manager.create_assistant(&healthy).unwrap();
     let listed = || {
-        let catalog = manager.assistant_catalog().unwrap();
-        let mut ids: Vec<_> = catalog.into_iter().map(|entry| entry.config.id).collect();
-        ids.sort();
-        ids
+        manager
+            .assistant_catalog()
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.config.id)
+            .collect::<Vec<_>>()
     };
-    let mut both = vec![broken.id.clone(), healthy.id.clone()];
-    both.sort();
+    let both = [healthy.id.clone(), broken.id.clone()];
     assert_eq!(listed(), both);
 
     // what an editor, a sync tool or a stray chmod leaves behind.

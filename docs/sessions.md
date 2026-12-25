@@ -128,6 +128,10 @@ from the Default assistant:
 - It cannot run schedules.
 - Its old chapters cannot be deleted.
 
+If a named assistant is missing from Desk, the server may be unable to read
+its stored files. The other assistants stay listed. Check the server log
+for the reason.
+
 ### Inspect sessions on demand
 
 Ask the assistant to list sessions by status or age since the last
