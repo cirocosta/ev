@@ -20,51 +20,6 @@ fn commentary_group_captures() {
     let journal =
         include_str!("../../../ev-protocol/tests/fixtures/grouping/work-group-parity.jsonl");
     capture_journal(&directory.join("contract"), journal, None, 4, 2);
-    capture_journal(
-        &directory.join("edit-and-test"),
-        &edit_and_test_journal(),
-        None,
-        4,
-        4,
-    );
-}
-
-// a short red-to-green edit session: multiple calls per request and a
-// failure that should stay legible while its commentary is closed.
-fn edit_and_test_journal() -> String {
-    let mut log = Journal::new(json!({}));
-    log.push(1, "turn.start", json!({"id":"edit"})).push(
-        2,
-        "message",
-        json!({"role":"user","text":"Make the counter ignore blank lines."}),
-    );
-    for (at, note, edit, check, failed) in [
-        (
-            3,
-            "I’ll add the counter and run the first check.",
-            "draft",
-            "initial",
-            true,
-        ),
-        (
-            6,
-            "I’ll ignore whitespace-only lines and rerun.",
-            "fix",
-            "rerun",
-            false,
-        ),
-    ] {
-        log.push(at, "message", json!({"role":"assistant","phase":"commentary","text":note,"tool_calls":[
-            {"id": edit,"name":"write_file","arguments":{"path":"count.sh","content":"# count lines"}},
-            {"id": check,"name":"shell","arguments":{"command":"sh ./test.sh"}}
-        ]}))
-        .push(at + 1, "message", json!({"role":"tool","tool_call_id":edit,"text":"Wrote count.sh"}))
-        .push(at + 2, "message", json!({"role":"tool","tool_call_id":check,"failed":failed,
-            "text":if failed { "Expected 0; got 2" } else { "Three cases passed" }}));
-    }
-    log.push(9, "message", json!({"role":"assistant","phase":"final_answer","text":"The counter now passes all three tests."}))
-        .push(10, "turn.end", json!({"id":"edit","status":"done"}));
-    log.text()
 }
 
 fn capture(directory: &std::path::Path, mixed: bool) {
