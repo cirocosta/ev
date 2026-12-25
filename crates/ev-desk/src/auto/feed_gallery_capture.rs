@@ -54,7 +54,9 @@ fn feed_showcase_matches_the_native_grid_and_type() {
             save(&mut window, target, "edit-collapsed");
             click_fold(&mut window, outer);
             assert_failure_signal(&mut window, first);
-            click_fold(&mut window, first);
+            assert!(!folded(&mut window, first));
+            assert!(!folded(&mut window, retry));
+            click_fold(&mut window, retry);
             assert!(folded(&mut window, retry));
             assert!(painted(&mut window, calls[0], "Wrote"));
             click_fold(&mut window, calls[1]);
@@ -99,7 +101,7 @@ fn feed_showcase_matches_the_native_grid_and_type() {
             click_fold(&mut window, outer);
             let last = groups(&mut window)[2];
             assert_eq!(status(&mut window, last), (true, 0, 2));
-            click_fold(&mut window, last);
+            assert!(!folded(&mut window, last));
             let live_calls = tools(&mut window);
             assert_eq!(live_calls.len(), 3);
             assert_eq!(
@@ -116,7 +118,7 @@ fn feed_showcase_matches_the_native_grid_and_type() {
             let [outer, note] = groups(&mut window).try_into().expect("outer and inner");
             assert_eq!(status(&mut window, outer), (false, 1, 3));
             click_fold(&mut window, outer);
-            click_fold(&mut window, note);
+            assert!(!folded(&mut window, note));
             let skipped = tools(&mut window)[2];
             assert_eq!(
                 tool_states(&mut window),
@@ -430,10 +432,15 @@ fn review(window: &mut Window, target: Option<&Path>) -> [u64; 3] {
     click_fold(window, outer);
     assert!(painted(window, note, "I’ll compare"));
     assert!(painted(window, note, "2 calls"));
-    assert!(!painted(window, calls[0], "Read"));
+    assert!(!folded(window, note));
+    assert!(!folded(window, sibling));
+    assert!(painted(window, calls[0], "Read"));
     save(window, target, "review-activity");
-    click_fold(window, note);
+    click_fold(window, sibling);
     assert!(folded(window, sibling));
+    click_fold(window, note);
+    assert!(!painted(window, calls[0], "Read"));
+    click_fold(window, note);
     assert!(!painted(window, calls[2], "Read"));
     let desk = window.desk();
     let (regular, medium) = (

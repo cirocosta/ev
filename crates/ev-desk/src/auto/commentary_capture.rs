@@ -237,7 +237,7 @@ fn check_grid(window: &mut Window, narrow: bool) -> (u64, u64) {
         }
     }
     assert_eq!(commentary.lines.lines.len(), 1);
-    near(verb.origin.y, 12.0);
+    near(verb.origin.y, 8.0);
     near(title.origin.y, 8.0);
     near(text("Thought").1.origin.y, 8.0);
     near(note.rect.y, thinking.rect.y + thinking.rect.h);
@@ -385,14 +385,20 @@ fn present(
     let expanded = visible(&mut window);
     assert!(expanded.contains(&group));
     assert!(nested.iter().all(|id| expanded.contains(id)));
-    assert!(
-        calls
-            .iter()
-            .all(|(id, depth)| expanded.contains(id) == (*depth == 2))
-    );
+    // Commentary opens by default in either mode once Activity is visible.
+    assert!(calls.iter().all(|(id, _)| expanded.contains(id)));
     if let Some(directory) = directory {
         window.save(directory, "expanded");
     }
+    for &id in &nested {
+        click_fold(&mut window, id);
+    }
+    let folded = visible(&mut window);
+    assert!(
+        calls
+            .iter()
+            .all(|(id, depth)| folded.contains(id) == (*depth == 2))
+    );
     for id in nested {
         click_fold(&mut window, id);
     }
