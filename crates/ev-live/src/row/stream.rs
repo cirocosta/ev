@@ -219,6 +219,11 @@ fn provisional_top(parsed: &Parsed, src: &str) -> Option<Top> {
         .rev()
         .filter(|t| t.first < parsed.blocks.len());
     let last = *tops.next()?;
+    let first = &parsed.blocks[last.first];
+    // an ATX heading with text cannot turn into a lazy continuation.
+    if first.indent == 0 && matches!(first.kind, BlockKind::Heading(_)) && !first.text.is_empty() {
+        return Some(last);
+    }
     match tops.next() {
         Some(previous) if may_join(&parsed.blocks[previous.first..last.first], src, last.start) => {
             Some(*previous)
@@ -538,6 +543,38 @@ mod tests {
 #[cfg(all(test, feature = "perf"))]
 mod perf_tests {
     use super::*;
+
+    #[test]
+    fn an_atx_heading_does_not_reparse_the_list_above() {
+        for history in [64, 4096] {
+            let mut text = "- A settled list item.\n".repeat(history);
+            let mut stream = StreamState::default();
+            let mut rev = 0;
+            let mut next_rev = || {
+                rev += 1;
+                rev
+            };
+            stream.update(RowId(10), 1, &text, &mut next_rev);
+            for heading in ["#", "# A"] {
+                text.truncate(text.rfind('\n').unwrap() + 1);
+                text.push_str(heading);
+                stream.update(RowId(10), 1, &text, &mut next_rev);
+            }
+            let old_rows = stream.rows().to_vec();
+            text.push_str(" heading");
+            markdown::work::start();
+            let (first, old_len) = stream.update(RowId(10), 1, &text, &mut next_rev);
+            let (read, _) = markdown::work::finish();
+            assert_eq!(read, "# A heading".len(), "{history} items");
+            assert_eq!((first, old_len), (history, history + 1));
+            assert!(
+                stream.rows()[..history]
+                    .iter()
+                    .zip(&old_rows)
+                    .all(|(new, old)| new.same(old))
+            );
+        }
+    }
 
     #[test]
     fn settled_plain_rows_are_outside_the_next_parse() {
