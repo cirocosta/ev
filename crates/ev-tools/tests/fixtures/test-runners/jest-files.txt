@@ -1,0 +1,56 @@
+  console.log
+    looking up
+
+      at Object.log (user.test.js:2:32)
+
+FAIL ./cart.test.js
+  refunds
+    ✕ full (5 ms)
+    ○ skipped skipped rows
+    ✎ todo todo list
+
+  ● refunds › full
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      1 | describe('refunds', () => {
+    > 2 |   test('full', () => { expect(1).toBe(2); });
+        |                                  ^
+      3 |   test.skip('skipped rows', () => {});
+      4 |   test.todo('todo list');
+      5 | });
+
+      at Object.toBe (cart.test.js:2:34)
+
+FAIL ./user.test.js
+  refunds
+    ✕ full (22 ms)
+
+  ● refunds › full
+
+    no user
+
+      1 | describe('refunds', () => {
+    > 2 |   test('full', () => { console.log('looking up'); throw new Error('no user'); });
+        |                                                         ^
+      3 | });
+      4 |
+
+      at Object.<anonymous> (user.test.js:2:57)
+
+  console.log
+    from another file
+
+      at Object.log (zlog.test.js:1:30)
+
+PASS ./zlog.test.js
+  ✓ logs (21 ms)
+
+Test Suites: 2 failed, 1 passed, 3 total
+Tests:       2 failed, 1 skipped, 1 todo, 1 passed, 5 total
+Snapshots:   0 total
+Time:        0.519 s
+Ran all test suites.

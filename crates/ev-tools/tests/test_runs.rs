@@ -186,3 +186,179 @@ fn incomplete_or_inconsistent_evidence_produces_no_facts() {
     assert!(parse("cargo test","running 2 tests\ntest a ... ok\ntest b ... ok\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured\n").is_none());
     assert!(parse("go test -v","=== RUN   TestA\n--- PASS: TestA (0.00s)\nPASS\nok  \tx/a\t0.1s\n# x/b\nb/b_test.go:3:1: syntax error\nFAIL\tx/b [build failed]\n").is_none());
 }
+
+/// Every failure of a run: its file, name, location, and message.
+fn failures(command: &str, name: &str) -> Vec<[String; 4]> {
+    let facts = parse(command, &fixture(name)).unwrap_or_else(|| panic!("missing facts: {name}"));
+    let mut failures = Vec::new();
+    for file in &facts.files {
+        for case in file.cases.iter().filter(|case| case.status == "fail") {
+            failures.push([
+                file.file.clone(),
+                case.name.clone(),
+                case.location.clone(),
+                case.message.clone(),
+            ]);
+        }
+    }
+    assert_eq!(failures.len() as u64, facts.totals.failed, "{name}");
+    failures
+}
+
+/// Libtest adds "- should panic" to a test's line, but not to its output's.
+#[test]
+fn a_failed_should_panic_test_says_why() {
+    assert_eq!(
+        failures("cargo test", "cargo-should-panic"),
+        [
+            [
+                "src/lib.rs",
+                "tests::should - should panic",
+                "src/lib.rs:9:29",
+                "note: test did not panic as expected at src/lib.rs:9:29",
+            ],
+            [
+                "src/lib.rs",
+                "tests::wrong - should panic",
+                "src/lib.rs:10:55",
+                "bang\nnote: panic did not contain expected string\n      panic message: \"bang\"\n expected substring: \"boom\"",
+            ],
+        ]
+    );
+}
+
+/// Two files have a `test_total`, and one test's name holds " - ", which
+/// also parts a name from its reason in pytest's summary.
+#[test]
+fn pytest_failures_keep_their_own_names_and_output() {
+    for (command, name) in [("pytest", "pytest-names"), ("pytest -v", "pytest-names-v")] {
+        let found = failures(command, name);
+        let places: Vec<_> = found.iter().map(|f| [&*f[0], &*f[1], &*f[2]]).collect();
+        assert_eq!(
+            places,
+            [
+                ["test_cart.py", "test_total", "test_cart.py:5"],
+                ["test_cart.py", "test_label[x - y]", "test_cart.py:10"],
+                ["test_user.py", "test_total", "test_user.py:3"],
+            ],
+            "{name}"
+        );
+        assert!(found[0][3].ends_with("assert 1 == 2"), "{:?}", found[0]);
+        assert!(found[1][3].contains("- a\n"), "{:?}", found[1]);
+        assert!(found[2][3].ends_with("assert 3 == 4"), "{:?}", found[2]);
+    }
+}
+
+/// A short traceback starts with the location that ends a long one.
+#[test]
+fn a_short_pytest_traceback_keeps_its_message() {
+    let found = failures("pytest --tb=short", "pytest-short");
+    assert_eq!(found[0][2], "test_cart.py:5");
+    assert_eq!(
+        found[0][3],
+        "test_cart.py:5: in test_total\n    assert 1 == 2\nE   assert 1 == 2"
+    );
+    assert_eq!(found[2][2], "test_user.py:3");
+    assert!(found[2][3].contains("E   assert 3 == 4"), "{:?}", found[2]);
+}
+
+/// Vitest 5 prints a row for each group and Vitest 4 only its indentation.
+/// Both name a test without its groups, and print one error for the tests
+/// that failed alike.
+#[test]
+fn vitest_failures_in_groups_say_why() {
+    for name in ["vitest-4", "vitest-5"] {
+        let facts = parse("vitest run", &fixture(name)).expect(name);
+        assert_eq!(
+            (
+                facts.totals.tests,
+                facts.totals.passed,
+                facts.totals.failed,
+                facts.totals.skipped
+            ),
+            (9, 3, 4, 2),
+            "{name}"
+        );
+        let cart = facts.files.iter().find(|f| f.file == "cart.test.js");
+        assert_eq!(cart.map(|f| f.cases.len()), Some(8), "{name}");
+        let found = failures("vitest run", name);
+        let places: Vec<_> = found.iter().map(|f| [&*f[1], &*f[2]]).collect();
+        assert_eq!(
+            places,
+            [
+                ["refunds > full", "cart.test.js:7:34"],
+                ["refunds > partial > full", "cart.test.js:9:36"],
+                ["rejects 1", "cart.test.js:14:47"],
+                ["rejects 2", "cart.test.js:14:47"],
+            ],
+            "{name}"
+        );
+        assert!(found[0][3].contains("expected 1 to be 2"), "{:?}", found[0]);
+        assert!(found[1][3].contains("expected 3 to be 4"), "{:?}", found[1]);
+        assert_eq!(found[2][3], "Error: no stock", "{name}");
+        assert_eq!(found[3][3], "Error: no stock", "{name}");
+    }
+}
+
+/// Every heading above one long error gets its whole message, and the
+/// failure after them keeps its own.
+#[test]
+fn many_vitest_headings_share_one_error() {
+    use std::fmt::Write as _;
+    let (mut rows, mut headings) = (String::new(), String::new());
+    for n in 0..50 {
+        writeln!(rows, "   × rejects {n} 1ms").unwrap();
+        writeln!(headings, " FAIL  cart.test.js > rejects {n}").unwrap();
+    }
+    let detail = "  detail\n".repeat(20);
+    let output = format!(
+        " ❯ cart.test.js (51 tests | 51 failed) 9ms\n{rows}   × alone 1ms\n\n\
+         {headings}Error: no stock\n{detail} ❯ cart.test.js:14:47\n\
+         ⎯⎯⎯\n FAIL  cart.test.js > alone\nError: other\n ❯ cart.test.js:20:1\n⎯⎯⎯\n\
+         \n      Tests  51 failed (51)\n"
+    );
+    let facts = parse("vitest run", &output).expect("facts");
+    let cases = &facts.files[0].cases;
+    assert_eq!(cases.len(), 51);
+    let shared = format!("Error: no stock\n{}", detail.trim_end());
+    for case in &cases[..50] {
+        assert_eq!(case.message, shared, "{}", case.name);
+        assert_eq!(case.location, "cart.test.js:14:47", "{}", case.name);
+    }
+    assert_eq!(cases[50].message, "Error: other");
+    assert_eq!(cases[50].location, "cart.test.js:20:1");
+}
+
+/// Two files have a `refunds › full`; a passing file logs after the last.
+#[test]
+fn jest_failures_keep_their_own_output() {
+    let found = failures("jest --verbose", "jest-files");
+    let places: Vec<_> = found.iter().map(|f| [&*f[0], &*f[1], &*f[2]]).collect();
+    assert_eq!(
+        places,
+        [
+            ["cart.test.js", "refunds › full", "cart.test.js:2:34"],
+            ["user.test.js", "refunds › full", "user.test.js:2:57"],
+        ]
+    );
+    assert!(
+        found[0][3].starts_with("expect(received)"),
+        "{:?}",
+        found[0]
+    );
+    assert!(found[1][3].starts_with("no user\n"), "{:?}", found[1]);
+    assert!(!found[1][3].contains("another file"), "{:?}", found[1]);
+}
+
+/// Jest writes "skipped" or "todo" before the name; the name may too.
+#[test]
+fn a_skipped_jest_test_keeps_its_whole_name() {
+    let facts = parse("jest --verbose", &fixture("jest-files")).unwrap();
+    let skipped: Vec<_> = facts.files[0]
+        .cases
+        .iter()
+        .filter(|case| case.status == "skip")
+        .map(|case| &*case.name)
+        .collect();
+    assert_eq!(skipped, ["refunds › skipped rows", "refunds › todo list"]);
+}

@@ -1,0 +1,48 @@
+============================= test session starts ==============================
+platform linux -- Python 3.13.14, pytest-9.2.0, pluggy-1.7.0 -- /work/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /work/shop
+collecting ... collected 5 items
+
+test_cart.py::test_total FAILED                                          [ 20%]
+test_cart.py::test_label[a] PASSED                                       [ 40%]
+test_cart.py::test_label[x - y] FAILED                                   [ 60%]
+test_user.py::test_total FAILED                                          [ 80%]
+test_user.py::test_name PASSED                                           [100%]
+
+=================================== FAILURES ===================================
+__________________________________ test_total __________________________________
+
+    def test_total():
+>       assert 1 == 2
+E       assert 1 == 2
+
+test_cart.py:5: AssertionError
+______________________________ test_label[x - y] _______________________________
+
+label = 'x - y'
+
+    @pytest.mark.parametrize("label", ["a", "x - y"])
+    def test_label(label):
+>       assert label == "a"
+E       AssertionError: assert 'x - y' == 'a'
+E         
+E         - a
+E         + x - y
+
+test_cart.py:10: AssertionError
+__________________________________ test_total __________________________________
+
+    def test_total():
+        print("looking up")
+>       assert 3 == 4
+E       assert 3 == 4
+
+test_user.py:3: AssertionError
+----------------------------- Captured stdout call -----------------------------
+looking up
+=========================== short test summary info ============================
+FAILED test_cart.py::test_total - assert 1 == 2
+FAILED test_cart.py::test_label[x - y] - AssertionError: assert 'x - y' == 'a'
+FAILED test_user.py::test_total - assert 3 == 4
+========================= 3 failed, 2 passed in 0.02s ==========================
