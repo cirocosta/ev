@@ -1,8 +1,10 @@
 //! The Schedules section of the Details tab: the timers and tickers of the
 //! session, when each runs next and what came of its last run.
 
+use std::fmt::Display;
 use std::sync::Arc;
 
+use chrono::{DateTime, TimeZone};
 use ev_host::Waker;
 use ev_live::{Hub, ScheduleAct, ScheduleControl, ScheduleStatus, SessionKey, SessionSnap};
 use ev_ui::{Align, Edges, Id, Sizing, Style, Ui, slot};
@@ -117,7 +119,7 @@ impl State {
         match answer {
             Ok(rows) => {
                 self.error = None;
-                self.list(&rows, &chrono::Local::now().fixed_offset());
+                self.list(&rows, &chrono::Local::now());
             }
             Err(error) if error.is_empty() => {}
             Err(error) => {
@@ -129,7 +131,11 @@ impl State {
     }
 
     /// Lists what can still run, the next first, then what ended last.
-    fn list(&mut self, statuses: &[ScheduleStatus], now: &Now) {
+    fn list<Z: TimeZone<Offset: Display>>(
+        &mut self,
+        statuses: &[ScheduleStatus],
+        now: &DateTime<Z>,
+    ) {
         let live = |s: &ScheduleStatus| matches!(s.state.as_str(), "active" | "paused");
         let (mut current, mut ended): (Vec<_>, Vec<_>) =
             statuses.iter().partition(|status| live(status));
@@ -158,9 +164,11 @@ impl State {
     }
 }
 
-type Now = chrono::DateTime<chrono::FixedOffset>;
-
-fn row(status: &ScheduleStatus, live: bool, now: &Now) -> Row {
+fn row<Z: TimeZone<Offset: Display>>(
+    status: &ScheduleStatus,
+    live: bool,
+    now: &DateTime<Z>,
+) -> Row {
     Row {
         id: status.id.clone(),
         revision: status.interval.as_ref().map_or(0, |i| i.revision),
@@ -174,12 +182,13 @@ fn row(status: &ScheduleStatus, live: bool, now: &Now) -> Row {
 }
 
 /// A moment as short as the reader needs it: the time alone today, the
-/// weekday within a week, else the date.
-fn moment(at: i64, now: &Now) -> String {
-    let Some(time) = chrono::DateTime::from_timestamp(at, 0) else {
+/// weekday within a week, else the date. The clock may change between now
+/// and then, so the zone gives the offset, not `now`.
+fn moment<Z: TimeZone<Offset: Display>>(at: i64, now: &DateTime<Z>) -> String {
+    let Some(time) = DateTime::from_timestamp(at, 0) else {
         return at.to_string();
     };
-    let time = time.with_timezone(now.offset());
+    let time = time.with_timezone(&now.timezone());
     let days = (time.date_naive() - now.date_naive()).num_days();
     let format = match days {
         0 => "%H:%M",
@@ -189,7 +198,7 @@ fn moment(at: i64, now: &Now) -> String {
     time.format(format).to_string()
 }
 
-fn when(status: &ScheduleStatus, now: &Now) -> String {
+fn when<Z: TimeZone<Offset: Display>>(status: &ScheduleStatus, now: &DateTime<Z>) -> String {
     let at = |time: Option<i64>| time.map(|time| moment(time, now)).unwrap_or_default();
     let timer = status.kind == "timer";
     let every = status
@@ -233,7 +242,10 @@ fn last_due(status: &ScheduleStatus) -> Option<i64> {
 }
 
 /// What came of the latest run, and its ink.
-fn last_run(status: &ScheduleStatus, now: &Now) -> Option<(String, u8)> {
+fn last_run<Z: TimeZone<Offset: Display>>(
+    status: &ScheduleStatus,
+    now: &DateTime<Z>,
+) -> Option<(String, u8)> {
     let seen = &status.history.as_ref()?.last()?["observation"];
     let at = moment(last_due(status)?, now);
     let dim = slot::TEXT_DIM;
@@ -332,8 +344,8 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
-    fn now() -> Now {
-        chrono::DateTime::parse_from_rfc3339("2026-12-22T10:00:00-08:00").unwrap()
+    fn now() -> DateTime<chrono::FixedOffset> {
+        DateTime::parse_from_rfc3339("2026-12-22T10:00:00-08:00").unwrap()
     }
 
     fn status(over: &Value) -> ScheduleStatus {
@@ -379,6 +391,48 @@ mod tests {
         ] {
             assert_eq!(when(&status(&over), &now()), expected);
         }
+    }
+
+    /// A zone eight hours behind UTC until 2026-12-24, and seven after.
+    #[derive(Clone)]
+    struct Changing;
+
+    impl TimeZone for Changing {
+        type Offset = chrono::FixedOffset;
+        fn from_offset(_: &Self::Offset) -> Self {
+            Self
+        }
+        fn offset_from_local_date(
+            &self,
+            day: &chrono::NaiveDate,
+        ) -> chrono::MappedLocalTime<Self::Offset> {
+            self.offset_from_local_datetime(&day.and_time(chrono::NaiveTime::MIN))
+        }
+        fn offset_from_local_datetime(
+            &self,
+            time: &chrono::NaiveDateTime,
+        ) -> chrono::MappedLocalTime<Self::Offset> {
+            chrono::MappedLocalTime::Single(self.offset_from_utc_datetime(time))
+        }
+        fn offset_from_utc_date(&self, day: &chrono::NaiveDate) -> Self::Offset {
+            self.offset_from_utc_datetime(&day.and_time(chrono::NaiveTime::MIN))
+        }
+        fn offset_from_utc_datetime(&self, time: &chrono::NaiveDateTime) -> Self::Offset {
+            let after = time.date() >= chrono::NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
+            chrono::FixedOffset::west_opt(if after { 7 } else { 8 } * 3600).unwrap()
+        }
+    }
+
+    #[test]
+    fn a_time_past_a_clock_change_reads_as_that_day_will() {
+        let now = now().with_timezone(&Changing);
+        assert_eq!(now.format("%H:%M").to_string(), "10:00");
+        let timer = |days: i64| {
+            let due = now.timestamp() + days * 86_400;
+            status(&json!({"kind":"timer","next_run":due}))
+        };
+        assert_eq!(when(&timer(1), &now), "Once at Wed 10:00");
+        assert_eq!(when(&timer(3), &now), "Once at Fri 11:00");
     }
 
     #[test]
