@@ -230,7 +230,6 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
             }
         }
         _ if shell => bounded_fit(c, &named, hint_style, room),
-        _ if file => path_fit(c, &named, hint_style, room),
         _ => c.fit(&named, hint_style, room),
     };
     c.label(&hint, hint_style, hint_at, text);
@@ -266,7 +265,7 @@ fn fit_path<'a>(
     if c.width(name, style) <= room {
         let mut best = Cow::Borrowed(name);
         for at in cuts {
-            let candidate = format!("…{}", &label[at..]);
+            let candidate = format!("{}{}", crate::text::ELLIPSIS, &label[at..]);
             if c.width(&candidate, style) > room {
                 break;
             }
@@ -370,28 +369,6 @@ pub(super) fn bounded_fit<'a>(
     } else {
         Cow::Borrowed("")
     }
-}
-
-/// `path` as it fits in `room`. The first directories give way, because the
-/// name and the line at its end are what tell one row from the next.
-fn path_fit<'a>(
-    c: &Canvas,
-    path: &'a str,
-    style: ev_draw::text::TextStyle,
-    room: f32,
-) -> Cow<'a, str> {
-    if c.width(path, style) <= room {
-        return Cow::Borrowed(path);
-    }
-    let mut name = path;
-    while let Some((_, rest)) = name.split_once('/').filter(|(_, rest)| !rest.is_empty()) {
-        name = rest;
-        let short = format!("{}/{name}", crate::text::ELLIPSIS);
-        if c.width(&short, style) <= room {
-            return Cow::Owned(short);
-        }
-    }
-    c.fit(name, style, room)
 }
 
 /// Where a hint's count of what it leaves out starts: the ` · +N more`
