@@ -422,6 +422,10 @@ pub struct ToolLine {
     pub hint: Arc<str>,
     /// The recorded file line included in the hint, if any.
     pub path_hint_line: Option<u64>,
+    /// A recorded file argument, independent of the fitted hint.
+    pub file_target: Option<Box<FileTarget>>,
+    /// Recorded routes, not proof that a child journal exists.
+    pub agent_targets: Option<Box<AgentTargets>>,
     pub state: ToolState,
     /// Why a call failed (`exit 1`, the first line of its error), or
     /// `skipped for new input`.
@@ -443,6 +447,28 @@ pub struct ToolLine {
     pub output_warning: bool,
     /// File-tool evidence behind the turn's Edited files card, if recorded.
     pub recorded_edit: Option<Box<RecordedEdit>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct AgentTargets {
+    pub parent: crate::SessionKey,
+    pub entries: Vec<AgentEntry>,
+    pub schedule: bool,
+    pub more: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct AgentEntry {
+    pub label: String,
+    pub route: Option<crate::SessionKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileTarget {
+    pub session: crate::SessionKey,
+    pub cwd: Arc<str>,
+    pub path: Arc<str>,
+    pub line: Option<u64>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

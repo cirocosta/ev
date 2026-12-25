@@ -229,6 +229,465 @@ fn edit(path: &str) -> (Value, Value) {
     )
 }
 
+fn right_click(rig: &mut Rig, point: (f32, f32)) {
+    use ev_host::{Button, Event, Pointer, PointerKind};
+    for kind in [PointerKind::Down, PointerKind::Up] {
+        let mut pointer = Pointer::new(kind, point);
+        pointer.button = Some(Button::Right);
+        pointer.clicks = 1;
+        rig.send(Event::Pointer(pointer));
+    }
+    rig.pump();
+}
+
+#[test]
+fn a_shortened_recorded_file_label_opens_the_raw_path_and_line() {
+    let path = format!(
+        "/outside/{}/src/report:123.md",
+        "long-directory/".repeat(12)
+    );
+    let path = path.replace("//", "/");
+    let (mut rig, bus) = Rig::with_bus(&calls(
+        &[(
+            "read",
+            "read_file",
+            json!({"path": path, "start_line": 42}),
+            json!({"text": "result"}),
+        )],
+        true,
+    ));
+    rig.resize(640.0, 800.0);
+    let id = tools(&mut rig)[0].1;
+    let row = painted(&mut rig, id);
+    let label = row
+        .text("report:123.md:42")
+        .expect("fitted path with its line");
+    assert_ne!(label.text, format!("{path}:42"));
+    right_click(&mut rig, (label.x + 3.0, label.y + label.height / 2.0));
+    assert!(rig.center_of("Open in Editor").is_some());
+    rig.click_label("Open in Editor");
+    rig.settle("file requested", |_| bus.file_calls().len() == 1);
+    assert_eq!(bus.file_calls()[0].0, path);
+    bus.answer_read(0, Ok((&"line\n".repeat(60), "v1")));
+    rig.settle("editor at recorded line", |desk| {
+        desk.file_tabs()
+            .shown_tab()
+            .is_some_and(|tab| tab.host.editor().document().line() == 41)
+    });
+}
+
+#[test]
+fn edit_action_uses_recorded_hunks_but_not_replacement_preview_lines() {
+    let path = "/work/report:123";
+    let (_, recorded) = edit(path);
+    for (result, label, requested, expected) in [
+        (recorded, "report:123:11", Some(11), 10),
+        (json!({"text": "ok"}), "report:123:1", None, 0),
+    ] {
+        let (mut rig, bus) = Rig::with_bus(&calls_in(
+            "/work",
+            &[(
+                "edit",
+                "edit_file",
+                json!({"path": path, "old_string": "old", "new_string": "new"}),
+                result,
+            )],
+            true,
+        ));
+        let index = tools(&mut rig)[0].0;
+        let id = tools(&mut rig)[0].1;
+        let row = rig.desk().feed().unwrap().row(index).unwrap();
+        let RowBody::Tool(tool) = &*row.body else {
+            panic!("edit tool row")
+        };
+        assert_eq!(
+            tool.file_target.as_deref().expect("file target").line,
+            requested
+        );
+        let point = label_point(&mut rig, id, label);
+        let was_open = rig.desk().feed().unwrap().fold_open(index).unwrap();
+        rig.click(point.0, point.1);
+        assert_eq!(rig.desk().feed().unwrap().fold_open(index), Some(!was_open));
+        assert_eq!(bus.file_calls().first(), None);
+        let point = label_point(&mut rig, id, label);
+        right_click(&mut rig, point);
+        rig.click_label("Open in Editor");
+        rig.settle("edit read requested", |_| bus.file_calls().len() == 1);
+        assert_eq!(bus.file_calls()[0].0, "report:123");
+        bus.answer_read(0, Ok((&"line\n".repeat(30), "v1")));
+        rig.settle("file arrived at the expected editor line", |desk| {
+            desk.file_tabs().shown_tab().is_some_and(|tab| {
+                tab.host.editor().document().line() == expected
+                    && tab.host.editor().document().text().starts_with("line\n")
+            })
+        });
+    }
+}
+
+fn label_point(rig: &mut Rig, row: u64, text: &str) -> (f32, f32) {
+    let shown = painted(rig, row);
+    let label = shown
+        .text(text)
+        .unwrap_or_else(|| panic!("{text} absent: {}", shown.line()));
+    (label.x + 3.0, label.y + label.height / 2.0)
+}
+
+#[test]
+fn an_inline_file_action_uses_the_child_machine_and_workspace() {
+    let parent_id = "0123456789abcdef0123456789abcdef";
+    let (parent, child) = crate::inline::parent(parent_id, "worker");
+    let journal = calls_in(
+        "/worker/project",
+        &[(
+            "create",
+            "write_file",
+            json!({"path": "/worker/project/report:123"}),
+            json!({"text": "ok", "facts": {"edit": {"path": "/worker/project/report:123", "created": true, "added": 1}}}),
+        )],
+        true,
+    );
+    let mut lines = journal.lines();
+    let mut header: Value = serde_json::from_str(lines.next().expect("session")).expect("header");
+    header["session"]["id"] = json!(child);
+    header["session"]["incarnation"] = json!(child);
+    header["session"]["parent"] = json!({"session": parent_id, "machine": "alpha", "call": "call"});
+    let journal = std::iter::once(header.to_string())
+        .chain(lines.map(str::to_owned))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut source = common::Fixture::parse(&parent);
+    source
+        .children
+        .insert(child.clone(), common::Fixture::parse(&journal).events);
+    let bus = source.bus();
+    let mut setup = ev_desk::app::Setup::new(std::sync::Arc::new(source));
+    setup.open = vec![ev_live::SessionKey::new("alpha", parent_id)];
+    let firehose = std::sync::Arc::new(ev_live::Firehose::new(ev_live::Params {
+        sessions: 0,
+        ..common::calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle("the parent child row arrived", |d| {
+        d.feed().is_some_and(|f| {
+            f.snapshot()
+                .rows
+                .iter()
+                .any(|r| matches!(&*r.body, RowBody::Child(_)))
+        })
+    });
+    let (index, id) = rows_where(&mut rig, |body| matches!(body, RowBody::Child(_)))[0];
+    rig.desk().toggle_inline_child(index, id);
+    rig.settle("the child file row arrived", |d| {
+        d.feed().is_some_and(|f| {
+            f.snapshot().rows.iter().any(
+                |r| matches!(&*r.body, RowBody::Tool(line) if line.name.as_ref() == "write_file"),
+            )
+        })
+    });
+    let file = rows_where(
+        &mut rig,
+        |body| matches!(body, RowBody::Tool(line) if line.name.as_ref() == "write_file"),
+    )[0]
+    .1;
+    let point = label_point(&mut rig, file, "./report:123");
+    right_click(&mut rig, point);
+    rig.click_label("Open in Editor");
+    rig.settle("the child file was requested", |_| {
+        bus.file_calls().len() == 1
+    });
+    let calls = bus.files.lock().unwrap();
+    assert_eq!(calls[0].session, ev_live::SessionKey::new("worker", &child));
+    assert_eq!(calls[0].path, "report:123");
+    let file = rig.desk().file_tabs().shown_tab().expect("opened editor");
+    assert_eq!(file.identity.root.as_ref(), "/worker/project");
+    drop(calls);
+    rig.desk()
+        .open_session(&ev_live::SessionKey::new("alpha", parent_id));
+    rig.pump();
+    let schedule = tools(&mut rig)[0].1;
+    let point = label_point(&mut rig, schedule, "look it up");
+    right_click(&mut rig, point);
+    rig.click_label("Open Session");
+    assert_eq!(
+        rig.desk().active_key(),
+        Some(&ev_live::SessionKey::new("worker", &child))
+    );
+}
+
+#[test]
+fn scheduling_and_waiting_open_only_the_exact_listed_child() {
+    use common::listed::{Listed, summary};
+    use ev_desk::app::Setup;
+    use ev_live::{Firehose, Params, SessionKey};
+    use std::sync::Arc;
+
+    let (parent, first) = crate::inline::parent("fixture", "beta");
+    let second = ev_protocol::child_id("fixture", "second");
+    let mut journal = parent;
+    for (n, (kind, payload)) in [
+        ("message", json!({"role":"assistant", "tool_calls":[{"id":"second", "name":"subagent", "arguments":{"task":"another task"}}]})),
+        ("delegation", json!({"action":"start", "child":second, "call":"second", "machine":"alpha", "task":"another task", "permissions":"ask", "status":"starting"})),
+        ("message", json!({"role":"tool", "tool_call_id":"second", "text":"scheduled"})),
+        ("message", json!({"role":"assistant", "tool_calls":[{"id":"wait", "name":"subagent", "arguments":{"sessions":[first, &first[..8], second, "abcdef0123456789abcdef0123456789", first]}},{"id":"generic", "name":"subagent", "arguments":{}}]})),
+    ].into_iter().enumerate() {
+        let _ = write!(journal, "\n{}", json!({"seq": n + 7, "time":"2026-11-01T12:00:00Z", "type": kind, kind: payload}));
+    }
+
+    let parent_key = SessionKey::new("alpha", "fixture");
+    let first_key = SessionKey::new("beta", &first);
+    let second_key = SessionKey::new("alpha", &second);
+    let mut second_row = summary(&second, Some("fixture"), 2);
+    second_row.title = "Second worker".into();
+    let mut wrong_machine = summary(&first, Some("fixture"), 3);
+    wrong_machine.title = "Wrong machine".into();
+    let source = Arc::new(Listed::new(
+        vec![summary("fixture", None, 1), second_row, wrong_machine],
+        &journal,
+    ));
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..common::calm()
+    }));
+    let mut rig = Rig::with_setup(Setup::new(source.clone()), firehose);
+    rig.settle("parent and two children listed", |d| {
+        d.sidebar().snapshot().total == 3
+    });
+    rig.desk().open_session(&parent_key);
+    rig.settle("four calls", |d| {
+        d.feed().is_some_and(|f| {
+            f.snapshot()
+                .rows
+                .iter()
+                .filter(|row| matches!(&*row.body, RowBody::Tool(_)))
+                .count()
+                == 4
+        })
+    });
+    let rows = tools(&mut rig);
+    let schedule = rows[0].1;
+    let wait = rows[2].1;
+    let generic = rows[3].1;
+    for (row, label) in [(schedule, "look it up"), (generic, "agent")] {
+        let point = label_point(&mut rig, row, label);
+        right_click(&mut rig, point);
+        assert!(rig.center_of("Open Session").is_none());
+        assert_eq!(rig.desk().tabs().len(), 1);
+        assert!(!rig.desk().wants(&first));
+    }
+
+    verify_remote_child_listing(&mut rig, &source, &first_key, &parent_key, schedule);
+    let mixed = painted(&mut rig, wait).line();
+    let first_at = mixed.find("First worker").expect(&mixed);
+    let short_at = mixed.find(&first[..8]).expect(&mixed);
+    let second_at = mixed.find("Second worker").expect(&mixed);
+    assert!(first_at < short_at && short_at < second_at, "{mixed}");
+    assert!(
+        mixed.contains("+2") && !mixed.contains("abcdef012345"),
+        "{mixed}"
+    );
+    let point = label_point(&mut rig, wait, &first[..8]);
+    right_click(&mut rig, point);
+    assert!(rig.center_of("Open Session").is_none());
+    for (row, label, expected) in [
+        (schedule, "look it up", &first_key),
+        (wait, "First worker", &first_key),
+        (wait, "Second worker", &second_key),
+    ] {
+        let point = label_point(&mut rig, row, label);
+        right_click(&mut rig, point);
+        assert!(rig.center_of("Open Session").is_some());
+        rig.click_label("Open Session");
+        assert_eq!(rig.desk().active_key(), Some(expected));
+        rig.desk().open_session(&parent_key);
+        rig.pump();
+    }
+    assert_eq!(rig.desk().tabs().len(), 3);
+    assert!(painted(&mut rig, schedule).has("First worker"));
+}
+
+fn verify_remote_child_listing(
+    rig: &mut Rig,
+    source: &common::listed::Listed,
+    first_key: &ev_live::SessionKey,
+    parent_key: &ev_live::SessionKey,
+    schedule: u64,
+) {
+    use ev_live::{DirectoryUpdate, SessionKey};
+
+    let remote_row = |parent_machine: Option<&str>, title: &str, updated: &str| {
+        let mut parent = json!({"session": "fixture", "call": "call"});
+        if let Some(machine) = parent_machine {
+            parent["machine"] = json!(machine);
+        }
+        let info: ev_client::SessionInfo = serde_json::from_value(json!({
+            "id": first_key.id.as_ref(), "parent": parent, "title": title, "cwd": "/project",
+            "status": "idle", "updated": updated,
+        }))
+        .expect("wire listing entry");
+        ev_live::Summary::from_info(&"beta".into(), &info, &mut ev_live::Interner::default())
+    };
+    let publish = |row| {
+        source.later.lock().unwrap().push(DirectoryUpdate::Listing {
+            machine: "beta".into(),
+            sessions: vec![row],
+        });
+    };
+    let unqualified = remote_row(None, "Different owner", "2026-11-01T12:04:00Z");
+    assert_eq!(
+        unqualified.parent.as_ref(),
+        Some(&SessionKey::new("beta", "fixture"))
+    );
+    publish(unqualified);
+    // The menu checks current directory authority, not the sidebar's held order.
+    let directory = rig.desk().hub().directory();
+    rig.settle("child listed with a different owner", |_| {
+        directory
+            .load()
+            .session(first_key)
+            .is_some_and(|row| row.parent.as_ref() == Some(&SessionKey::new("beta", "fixture")))
+    });
+    let point = label_point(rig, schedule, "look it up");
+    right_click(rig, point);
+    assert!(rig.center_of("Open Session").is_none());
+    let shown = painted(rig, schedule);
+    assert!(!shown.has("Different owner"), "{}", shown.line());
+    assert!(shown.has(&first_key.id[..8]), "{}", shown.line());
+    let qualified = remote_row(Some("alpha"), "First worker", "2026-11-01T12:05:00Z");
+    assert_eq!(qualified.parent.as_ref(), Some(parent_key));
+    publish(qualified);
+    rig.settle("the exact child appeared", |_| {
+        directory
+            .load()
+            .session(first_key)
+            .is_some_and(|row| row.parent.as_ref() == Some(parent_key))
+    });
+}
+
+#[test]
+fn narrow_wait_keeps_compact_ids_and_counts_hidden_entries() {
+    use common::listed::{Listed, summary};
+    use ev_desk::app::Setup;
+    use ev_live::{DirectoryUpdate, Firehose, Params, SessionKey};
+    use std::sync::Arc;
+
+    let (mut journal, child) = crate::inline::parent("fixture", "alpha");
+    let _ = write!(
+        journal,
+        "\n{}",
+        json!({
+            "seq": 7, "time": "2026-11-01T12:00:00Z", "type": "message",
+            "message": {"role": "assistant", "tool_calls": [{"id": "wait", "name": "subagent",
+                "arguments": {"sessions": [child, "unknown1", "unknown2", "unknown3"]}}]},
+        })
+    );
+    let mut listed = summary(&child, Some("fixture"), 2);
+    listed.title = "".into();
+    let source = Arc::new(Listed::new(
+        vec![summary("fixture", None, 1), listed.clone()],
+        &journal,
+    ));
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..common::calm()
+    }));
+    let mut rig = Rig::with_setup(Setup::new(source.clone()), firehose);
+    let parent = SessionKey::new("alpha", "fixture");
+    rig.desk().open_session(&parent);
+    rig.settle("the wait arrived", |d| {
+        d.feed().is_some_and(|f| f.snapshot().rows.iter().any(|r| {
+            matches!(&*r.body, RowBody::Tool(line) if line.agent_targets.as_ref().is_some_and(|t| !t.schedule))
+        }))
+    });
+    let (index, wait) = tools(&mut rig)[1];
+    let short = &child[..8];
+    let width = compact_wait_width(&mut rig, wait, short);
+
+    listed.title =
+        "Long worker title that would otherwise consume the entire narrow wait row".into();
+    listed.updated_ms += 1;
+    let key = listed.key.clone();
+    source.later.lock().unwrap().push(DirectoryUpdate::Listing {
+        machine: "alpha".into(),
+        sessions: vec![listed],
+    });
+    let directory = rig.desk().hub().directory();
+    rig.settle("the long title arrived", |_| {
+        directory
+            .load()
+            .session(&key)
+            .is_some_and(|row| row.title.starts_with("Long worker"))
+    });
+    rig.resize(1400.0, 800.0);
+    assert!(painted(&mut rig, wait).has("Long worker"));
+    rig.resize(width, 800.0);
+    assert_eq!(rig.desk().feed().unwrap().fold_open(index), None);
+    verify_compact_wait_actions(&mut rig, wait, short, &parent, &key);
+}
+
+fn compact_wait_width(rig: &mut Rig, wait: u64, short: &str) -> f32 {
+    rig.resize(1400.0, 800.0);
+    let wide = painted(rig, wait);
+    assert!(
+        wide.has(short) && wide.has("unknown1") && wide.has("unknown2"),
+        "{}",
+        wide.line()
+    );
+    // Calibrate against actual shaped text and sidebar/pane geometry: two
+    // compact labels fit comfortably, but the third no longer fits whole.
+    (320..=760_u16)
+        .step_by(4)
+        .rev()
+        .map(f32::from)
+        .find(|&width| {
+            rig.resize(width, 800.0);
+            let row = painted(rig, wait);
+            row.has(short) && row.has("unknown1") && !row.has("unknown2")
+        })
+        .expect("a pane with room for two compact labels but not all three")
+}
+
+fn verify_compact_wait_actions(
+    rig: &mut Rig,
+    wait: u64,
+    short: &str,
+    parent: &ev_live::SessionKey,
+    key: &ev_live::SessionKey,
+) {
+    let narrow = painted(rig, wait);
+    assert!(
+        narrow.has(short) && narrow.has("unknown1") && narrow.has("+2"),
+        "{}",
+        narrow.line()
+    );
+    assert!(
+        !narrow.has("Long worker") && !narrow.has("unknown2"),
+        "{}",
+        narrow.line()
+    );
+    let point = label_point(rig, wait, short);
+    rig.click(point.0, point.1);
+    assert_eq!(rig.desk().active_key(), Some(parent));
+    let hit = rig
+        .desk()
+        .feed()
+        .unwrap()
+        .view()
+        .surface()
+        .hit(ev_draw::geom::Point::new(point.0, point.1))
+        .and_then(|hit| hit.hit)
+        .expect("the wait label's secondary geometry");
+    assert_eq!(hit & ev_ui::LINK, 0);
+    assert_eq!(Hit::decode(hit), None);
+    for label in ["unknown1", "+2"] {
+        let point = label_point(rig, wait, label);
+        right_click(rig, point);
+        assert!(rig.center_of("Open Session").is_none());
+    }
+    right_click(rig, point);
+    rig.click_label("Open Session");
+    assert_eq!(rig.desk().active_key(), Some(key));
+}
+
 #[test]
 fn narrow_file_calls_keep_the_filename_line_and_nearest_parent() {
     let cwd = "/assistant/state";
@@ -408,7 +867,7 @@ fn an_unnumbered_edit_infers_a_line_after_a_literal_colon_filename() {
     assert!(matches!(&*after.body, RowBody::Diff(diff) if &*diff.path == path));
 
     let wide = format!("{path}:1");
-    for (width, is_wide) in [(1400.0, true), (640.0, false)] {
+    for (width, full_label) in [(1400.0, true), (640.0, false)] {
         rig.resize(width, 800.0);
         let row = painted(&mut rig, id);
         let label = row
@@ -417,7 +876,7 @@ fn an_unnumbered_edit_infers_a_line_after_a_literal_colon_filename() {
             .find(|t| t.text.ends_with("report:123:1"))
             .unwrap_or_else(|| panic!("at {width}: painted {}", row.line()));
         assert_eq!(label.lines, 1);
-        if is_wide {
+        if full_label {
             assert_eq!(label.text, wide);
         } else {
             assert!(label.text.len() < wide.len(), "{}", row.line());

@@ -232,12 +232,134 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
         _ if shell => bounded_fit(c, &named, hint_style, room),
         _ => c.fit(&named, hint_style, room),
     };
-    c.label(&hint, hint_style, hint_at, text);
+    if let Some(targets) = &line.agent_targets {
+        agent_labels(c, line, targets, hint_style, hint_at, text, room);
+    } else {
+        let used = c.label(&hint, hint_style, hint_at, text);
+        if line.file_target.is_some() && used > 0.0 {
+            c.secondary_hit(
+                Rect::new(hint_at, text, used.min(room), LABEL),
+                crate::feed::hit::FILE_MENU,
+            );
+        }
+    }
     if c.row.foldable() {
         let rect = Rect::new(x - 6.0, top - 2.0, c.w + 12.0, LINE + 4.0);
         c.hit(rect, Hit::Fold);
     }
     top + LINE + bottom
+}
+
+fn agent_labels(
+    c: &mut Canvas,
+    line: &ToolLine,
+    targets: &ev_live::row::model::AgentTargets,
+    style: ev_draw::text::TextStyle,
+    mut x: f32,
+    y: f32,
+    room: f32,
+) {
+    use crate::feed::hit::SESSION_MENU;
+
+    if !targets.schedule {
+        wait_labels(c, targets, style, x, y, room);
+        return;
+    }
+    let right = x + room;
+    let Some(entry) = targets.entries.first() else {
+        return;
+    };
+    if let Some(child) = &entry.route {
+        let name = ev_live::row::label_atom(super::super::model::agent_name(
+            c.row.agent_names.as_deref(),
+            &targets.parent,
+            child,
+        ));
+        let label = bounded_fit(c, &name, style, room * 0.55);
+        let used = c.label(&label, style, x, y);
+        if used > 0.0 {
+            c.secondary_hit(Rect::new(x, y, used, LABEL), SESSION_MENU + 1);
+            x += used;
+            let divider = " · ";
+            if x + c.width(divider, style) < right {
+                x += c.label(divider, style, x, y);
+            }
+        }
+    }
+    let task = bounded_fit(c, &line.hint, style, right - x);
+    let used = c.label(&task, style, x, y);
+    if used > 0.0 {
+        c.secondary_hit(Rect::new(x, y, used, LABEL), SESSION_MENU);
+    }
+}
+
+fn wait_labels(
+    c: &mut Canvas,
+    targets: &ev_live::row::model::AgentTargets,
+    style: ev_draw::text::TextStyle,
+    mut x: f32,
+    y: f32,
+    room: f32,
+) {
+    use crate::feed::hit::SESSION_MENU;
+
+    const DIVIDER: &str = ", ";
+    let gap = c.width(DIVIDER, style);
+    let entries = &targets.entries;
+    let prefix_width = |count: usize| {
+        entries[..count]
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| c.width(&entry.label, style) + if i == 0 { 0.0 } else { gap })
+            .sum::<f32>()
+    };
+    // First budget for a compact prefix and a count of everything omitted,
+    // including entries beyond Live's preview. Titles may use only spare room.
+    let Some((count, marker, mut spare)) = (0..=entries.len()).rev().find_map(|count| {
+        let omitted = targets.more + entries.len() - count;
+        let marker = if omitted == 0 {
+            String::new()
+        } else if count == 0 {
+            format!("+{omitted}")
+        } else {
+            format!(" +{omitted}")
+        };
+        let need = prefix_width(count) + c.width(&marker, style);
+        (need <= room).then_some((count, marker, room - need))
+    }) else {
+        return;
+    };
+    for (i, entry) in entries[..count].iter().enumerate() {
+        if i > 0 {
+            x += c.label(DIVIDER, style, x, y);
+        }
+        let name = entry
+            .route
+            .as_ref()
+            .filter(|_| count == entries.len())
+            .map(|child| {
+                ev_live::row::label_atom(super::super::model::agent_name(
+                    c.row.agent_names.as_deref(),
+                    &targets.parent,
+                    child,
+                ))
+            });
+        let compact = c.width(&entry.label, style);
+        let label = name
+            .as_deref()
+            .map(|name| bounded_fit(c, name, style, compact + spare))
+            .filter(|label| !label.is_empty())
+            .unwrap_or(Cow::Borrowed(&entry.label));
+        let used = c.label(&label, style, x, y);
+        // A visible bound ID is a menu candidate. The menu rechecks the
+        // current exact parent authority before offering or opening it.
+        if used > 0.0 && entry.route.is_some() {
+            c.secondary_hit(Rect::new(x, y, used, LABEL), SESSION_MENU + 1 + i as u64);
+        }
+        x += used;
+        spare += compact - used;
+    }
+    c.label(&marker, style, x, y);
 }
 
 /// Keep the whole label if possible. Otherwise grow the suffix from the

@@ -377,30 +377,37 @@ fn agent_hint(call: &ToolCall) -> String {
     }
 }
 
-fn agent_targets(call: &ToolCall) -> String {
-    const SHOWN: usize = 3;
-    let preview = |id| atom(super::entries::short(id));
-    let single = preview(argument(call, "session"));
-    if !single.is_empty() {
-        return format!("agent {single}");
-    }
-
-    let mut ids = call
+/// Keep the same first three requested labels and overflow count whether
+/// or not Desk can offer actions for their exact routes.
+pub(super) fn agent_preview(call: &ToolCall) -> (Vec<(&str, String)>, usize) {
+    let many = call
         .arguments
         .get("sessions")
         .and_then(serde_json::Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(serde_json::Value::as_str)
-        .map(preview)
-        .filter(|id| !id.is_empty());
-    let shown: Vec<_> = ids.by_ref().take(SHOWN).collect();
+        .filter_map(serde_json::Value::as_str);
+    let mut ids = std::iter::once(argument(call, "session"))
+        .chain(many)
+        .filter_map(|id| {
+            let label = atom(super::entries::short(id));
+            (!label.is_empty()).then_some((id, label))
+        });
+    let shown = ids.by_ref().take(3).collect();
+    (shown, ids.count())
+}
+
+fn agent_targets(call: &ToolCall) -> String {
+    let (shown, more) = agent_preview(call);
     match shown.as_slice() {
         [] => "agent".into(),
-        [id] => format!("agent {id}"),
+        [(_, label)] => format!("agent {label}"),
         _ => {
-            let more = ids.count();
-            let shown = shown.join(", ");
+            let shown = shown
+                .iter()
+                .map(|(_, label)| label.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
             if more == 0 {
                 format!("agents {shown}")
             } else {

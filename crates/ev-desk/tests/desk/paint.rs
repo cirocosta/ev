@@ -1859,6 +1859,8 @@ fn process_line(process: Option<ev_live::row::ProcessStatus>) -> ev_live::row::T
         verb: "Ran".into(),
         hint: "cargo test".into(),
         path_hint_line: None,
+        file_target: None,
+        agent_targets: None,
         state: ToolState::Done,
         reason: Some("exit 101".into()),
         duration_ms: None,

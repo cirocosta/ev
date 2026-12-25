@@ -373,6 +373,22 @@ impl Desk {
             self.open_workspace_picture(session, &root, &path, route);
             return;
         }
+        self.open_workspace_editor_in(origin, session, cwd, &path, line, preview);
+    }
+
+    pub(crate) fn open_workspace_editor_in(
+        &mut self,
+        origin: crate::panes::PaneId,
+        session: &SessionKey,
+        cwd: &Arc<str>,
+        path: &str,
+        line: u32,
+        preview: bool,
+    ) {
+        let path = normalized(path);
+        if path.is_empty() || self.panes.pane(origin).is_none() {
+            return;
+        }
         let identity = identity_of(&session.machine, cwd, path);
         let shared_root = self.shared_file_root(session, cwd);
         let serial = self.open_file_route(origin, session, identity, line, shared_root, preview);
