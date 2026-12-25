@@ -56,14 +56,21 @@ fn paging_an_unloaded_journal_folds_each_version_once() {
     assert_eq!(error.reason, Some("session_incarnation_mismatch"));
 
     // nor does it hide a record written since, or the session's end.
-    let append = |kind: &str, payload: Value| {
-        let whole = fs::read(&path).unwrap();
-        let after = lines(&whole) as u64;
-        let record = json!({"seq":after + 1,"time":"2026-01-01T00:00:00Z","type":kind,
+    let mut seq = lines(&stored) as u64;
+    let mut append = |kind: &str, payload: Value| {
+        use std::io::Write;
+
+        seq += 1;
+        let record = json!({"seq":seq,"time":"2026-01-01T00:00:00Z","type":kind,
             kind:payload});
         let line = crate::journal::encode(&record).unwrap();
-        fs::write(&path, [&whole[..], &line[..]].concat()).unwrap();
-        (after, line)
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(&line)
+            .unwrap();
+        (seq - 1, line)
     };
     let (after, line) = append("status", json!({"text":"later"}));
     assert_eq!(
