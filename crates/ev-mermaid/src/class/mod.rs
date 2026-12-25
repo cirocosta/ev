@@ -1023,6 +1023,15 @@ impl Drawing<'_> {
             paths: Vec::new(),
             laid_labels: Vec::new(),
         };
+        // where the next label of a class's loops starts: past its outermost
+        // loop, and past the labels before it
+        let mut loops: HashMap<usize, f64> = HashMap::new();
+        for (ce, &k) in cedges.iter().zip(loop_at) {
+            if ce.src == ce.dst {
+                #[allow(clippy::cast_precision_loss)] // few loops on a class
+                loops.insert(ce.src, LOOP + k as f64 * 8. + 4.);
+            }
+        }
         for (i, ce) in cedges.iter_mut().enumerate() {
             let e = &self.gedges[self.edges.drawn[i]];
             let label = &self.edges.labels[i];
@@ -1036,7 +1045,9 @@ impl Drawing<'_> {
                 let y = c.y + oy;
                 let spread = (view.h / 2. - 4.).min(8. + k * 6.);
                 let reach = LOOP + k * 8.;
-                ce.label_x = c.x + view.w / 2. + reach + 4. + ce.label_w / 2.;
+                let out = loops.entry(ce.src).or_default();
+                ce.label_x = c.x + view.w / 2. + *out + ce.label_w / 2.;
+                *out += ce.label_w;
                 ce.label_y = c.y;
                 route::EdgePath {
                     segs: vec![
@@ -1341,5 +1352,44 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn labels_of_relations_from_a_class_to_itself_stay_apart() {
+        for direction in ["LR", "TB"] {
+            let source = format!(
+                "classDiagram\n  direction {direction}\n  Node --> Node : left\n  Node --> Node : right\n  Node --> Node : parent\n"
+            );
+            let d = parse(&prepare(&source).expect("prepares"), Config::default()).expect("parses");
+            let laid = layout(&d, &FixedWidth(0.6));
+            let labels: Vec<_> = laid
+                .scene
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Rect {
+                        x,
+                        w,
+                        stroke: None,
+                        fill: Some(paint),
+                        ..
+                    } if paint.role == Role::Canvas => Some((*x, x + w)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(labels.len(), 3);
+            assert!(
+                labels.windows(2).all(|w| w[0].1 <= w[1].0),
+                "{direction}: {labels:?}"
+            );
+            assert!(labels[2].1 <= laid.scene.width);
+            // and off the curves: a cubic reaches 3/4 of the way to its handles
+            for path in &laid.paths {
+                let [Seg::Move(from), Seg::Cubic(a, ..)] = path[..] else {
+                    panic!("{path:?} is a loop");
+                };
+                assert!(from.x + (a.x - from.x) * 0.75 <= labels[0].0, "{direction}");
+            }
+        }
     }
 }
