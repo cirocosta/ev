@@ -219,8 +219,8 @@ pub struct Fanout {
 pub struct Regimes {
     /// Everything outside the other regimes.
     pub other_ns: u64,
-    /// Provider calls (model turns, compaction, diagram repair, goal
-    /// audit) and the hosted Claude Code runtime's run.
+    /// Provider calls (model turns, compaction, diagram repair) and the
+    /// hosted Claude Code runtime's run.
     pub model_ns: u64,
     /// Tool calls, including a subagent wait inside one.
     pub tools_ns: u64,
