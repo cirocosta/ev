@@ -1078,6 +1078,10 @@ impl FeedTab {
         self.list.rows().get(index).cloned()
     }
 
+    pub(crate) fn recorded_files(&self, index: usize) -> Option<Vec<ev_live::row::RecordedFile>> {
+        ev_live::row::recorded_files(self.list.rows(), index)
+    }
+
     /// Notes the row the pointer is over (`over`, an index of the
     /// snapshot shown), or that the pointer is on the message's controls
     /// (`hot`), which keeps the message hovered. Returns the message

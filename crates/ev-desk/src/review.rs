@@ -31,6 +31,7 @@ mod page;
 mod pinned;
 pub(crate) mod pull;
 pub(crate) mod pulls;
+pub(crate) mod recorded;
 mod repository_picker;
 #[cfg(feature = "perf")]
 pub(crate) mod stack_perf;
@@ -1609,29 +1610,6 @@ impl Desk {
         if let Some(root) = self.repository_review_root(owner) {
             self.open_review(origin, Arc::clone(&owner.machine), root, None);
         }
-    }
-
-    /// Opens what is not staged where `owner` works, at `path` when one is
-    /// named. False when that directory is not one Git can read from here.
-    pub(crate) fn open_worktree_review(
-        &mut self,
-        origin: PaneId,
-        owner: &SessionKey,
-        path: Option<&str>,
-    ) -> bool {
-        let Some(root) = self.repository_review_root(owner) else {
-            return false;
-        };
-        self.open_review(
-            origin,
-            Arc::clone(&owner.machine),
-            root,
-            Some(OpenReview::Worktree(
-                WorktreeSide::Unstaged,
-                path.map(str::to_owned),
-            )),
-        );
-        true
     }
 
     pub(crate) fn repository_review_root(&self, owner: &SessionKey) -> Option<String> {

@@ -17,8 +17,8 @@ use super::links;
 use super::markdown;
 use super::model::{
     ApprovalRow, ChildRef, Decision, Fold, OutputKind, PlanRow, PlanStep, ProcessStatus, QueryRow,
-    QuestionRow, QuestionState, Role, RowBody, StepStatus, TextBlock, ThinkingHead, ThinkingState,
-    ToolLine, ToolState,
+    QuestionRow, QuestionState, RecordedEdit, Role, RowBody, StepStatus, TextBlock, ThinkingHead,
+    ThinkingState, ToolLine, ToolState,
 };
 use super::process;
 use super::surface;
@@ -827,6 +827,16 @@ fn build_tool(
         process: surface.as_ref().map(|s| s.status),
         process_has_reports: surface.as_ref().is_some_and(|s| s.originals),
         output_warning: surface.as_ref().is_some_and(|s| s.warning.is_some()),
+        recorded_edit: super::edited::evidence(result).map(|(edit, facts)| {
+            Box::new(RecordedEdit {
+                path: edit.path.as_str().into(),
+                has_patch: matches!(call.name.as_str(), "edit_file" | "write_file")
+                    && facts
+                        .diff
+                        .as_ref()
+                        .is_some_and(|diff| diff.path == edit.path),
+            })
+        }),
     };
     out.insert(start, piece(0, 0, fold, RowBody::Tool(line)));
     let mut built = Built::new(id, class, out, start);

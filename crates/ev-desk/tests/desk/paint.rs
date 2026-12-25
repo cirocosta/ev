@@ -1869,6 +1869,7 @@ fn process_line(process: Option<ev_live::row::ProcessStatus>) -> ev_live::row::T
         process,
         process_has_reports: false,
         output_warning: false,
+        recorded_edit: None,
     }
 }
 

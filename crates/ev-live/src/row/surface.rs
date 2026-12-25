@@ -146,5 +146,6 @@ fn call_line(tool: &ToolCallItem, hint: Arc<str>, lines: u64, output_warning: bo
         process: None,
         process_has_reports: false,
         output_warning,
+        recorded_edit: None,
     }
 }

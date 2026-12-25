@@ -439,6 +439,15 @@ pub struct ToolLine {
     pub process_has_reports: bool,
     /// Recorded warning evidence on this process or original observation.
     pub output_warning: bool,
+    /// File-tool evidence behind the turn's Edited files card, if recorded.
+    pub recorded_edit: Option<Box<RecordedEdit>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct RecordedEdit {
+    pub path: Arc<str>,
+    /// Distinguishes recorded hunks from a preview of the call arguments.
+    pub has_patch: bool,
 }
 
 /// Where a shell process stands, in the product's words (`label`).

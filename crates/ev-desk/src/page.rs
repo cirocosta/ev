@@ -591,6 +591,9 @@ impl Desk {
                         Some(crate::views::Body::Review(_)) => {
                             self.review_page(ui, serial, width, clipboard);
                         }
+                        Some(crate::views::Body::Recorded(_)) => {
+                            self.recorded_page(ui, serial, clipboard)
+                        }
                         Some(_) => self.view_page(ui, serial),
                         None => {}
                     },
@@ -1260,6 +1263,7 @@ impl Desk {
                             && !self.paint_preview_tab(cx, serial)
                             && !self.views.paint_term(cx, serial)
                             && !self.paint_review(cx, serial)
+                            && !self.paint_recorded_review(cx, serial)
                         {
                             self.paint_timeline(cx, serial);
                         }

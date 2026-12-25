@@ -1118,6 +1118,7 @@ fn fetch_after_fold(run: &mut Run) {
             process: None,
             process_has_reports: false,
             output_warning: false,
+            recorded_edit: None,
         })),
     };
     let result = |id: u64| Row {

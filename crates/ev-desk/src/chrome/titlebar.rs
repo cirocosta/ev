@@ -189,6 +189,7 @@ fn one_of<'a>(
                 | Body::Details
                 | Body::Transcript(_)
                 | Body::Review(_)
+                | Body::Recorded(_)
                 | Body::Browser(_)
                 | Body::Timeline(_) => One {
                     id: Id::new("view-tab").with(serial),
@@ -198,7 +199,7 @@ fn one_of<'a>(
                         Body::Preview(_) => Icon::FileText,
                         Body::Details => Icon::Info,
                         Body::Review(review) if review.is_pull() => Icon::GitPullRequest,
-                        Body::Review(_) => Icon::FilePen,
+                        Body::Review(_) | Body::Recorded(_) => Icon::FilePen,
                         Body::Timeline(_) => Icon::ChartGantt,
                         Body::Browser(_) => Icon::Globe,
                         _ => Icon::MessageSquareText,

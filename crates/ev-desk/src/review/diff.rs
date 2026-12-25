@@ -827,6 +827,72 @@ impl Diff {
         self.view.surface_mut().scroll_to_top();
     }
 
+    /// Display recorded per-call patches without a Git source or a refresh.
+    pub(super) fn show_recorded(&mut self, files: &[ev_live::row::RecordedFile]) {
+        use ev_live::row::DiffKind;
+        self.groups.clear();
+        let mut rows = Vec::new();
+        for (index, file) in files.iter().enumerate() {
+            let title = Content::File(FileTitle {
+                path: Arc::clone(&file.file.path),
+                added: file.file.added,
+                removed: file.file.removed,
+                ruled: index > 0,
+            });
+            let heading = self.item(Some(index), title);
+            rows.push(heading.clone());
+            self.groups.push(Group {
+                heading,
+                ready: true,
+            });
+            if file.patches.is_empty() {
+                rows.push(self.item(Some(index), Content::Header("No patch recorded".into())));
+            }
+            let language = Language::detect(&file.file.path, "");
+            for (at, patch) in file.patches.iter().enumerate() {
+                if file.patches.len() > 1 {
+                    let label = format!("Edit {} of {}", at + 1, file.patches.len());
+                    rows.push(self.item(Some(index), Content::Header(label.into())));
+                }
+                if !patch
+                    .iter()
+                    .any(|chunk| !chunk.lines.is_empty() || chunk.omitted != 0)
+                {
+                    rows.push(self.item(Some(index), Content::Header("No patch recorded".into())));
+                }
+                for chunk in patch {
+                    for (at, line) in chunk.lines.iter().enumerate() {
+                        let text: Arc<str> = chunk.line_text(line).into();
+                        let sign = match line.kind {
+                            DiffKind::Hunk => {
+                                rows.push(self.item(Some(index), Content::Header(text)));
+                                continue;
+                            }
+                            DiffKind::Context => b' ',
+                            DiffKind::Added => b'+',
+                            DiffKind::Removed => b'-',
+                        };
+                        let old = (line.old != 0).then_some(u64::from(line.old));
+                        let new = (line.new != 0).then_some(u64::from(line.new));
+                        let code = Line {
+                            number: new.or(old).unwrap_or(0),
+                            sign,
+                            language,
+                            text,
+                            mark: chunk.mark_of(at).cloned().unwrap_or_default(),
+                        };
+                        rows.push(self.item(Some(index), Content::Unified(old, new, code)));
+                    }
+                    if chunk.omitted > 0 {
+                        let text = format!("{} patch lines were not recorded", chunk.omitted);
+                        rows.push(self.item(Some(index), Content::Header(text.into())));
+                    }
+                }
+            }
+        }
+        self.replace_rows(Rows(rows.into_iter().collect()));
+    }
+
     fn file_item(&mut self, file: &File, group: usize) -> Item {
         self.item(
             Some(group),

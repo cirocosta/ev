@@ -35,6 +35,8 @@ pub enum Body {
     Transcript(Box<transcript::Page>),
     /// Git review of a worktree or pinned commit.
     Review(Box<crate::review::Review>),
+    /// File tool patches recorded by a completed turn.
+    Recorded(Box<crate::review::recorded::Recorded>),
     /// Where the owner's session's time went.
     Timeline(Box<TimelineView>),
 }
@@ -91,6 +93,7 @@ impl View {
             Body::Details => "Details",
             Body::Transcript(_) => "Transcript",
             Body::Review(review) => &review.label,
+            Body::Recorded(_) => "Recorded changes",
             Body::Timeline(_) => "Timeline",
         }
     }

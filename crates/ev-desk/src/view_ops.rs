@@ -128,6 +128,7 @@ impl Desk {
             | Body::Details
             | Body::Transcript(_)
             | Body::Review(_)
+            | Body::Recorded(_)
             | Body::Browser(_)
             | Body::Preview(_)
             | Body::Timeline(_) => {}
@@ -241,7 +242,11 @@ impl Desk {
             .filter(|view| {
                 matches!(
                     view.body,
-                    Body::Details | Body::Transcript(_) | Body::Timeline(_) | Body::Browser(_)
+                    Body::Details
+                        | Body::Transcript(_)
+                        | Body::Timeline(_)
+                        | Body::Browser(_)
+                        | Body::Recorded(_)
                 )
             })
             .map(|view| view.serial)

@@ -65,7 +65,10 @@ impl Desk {
                         },
                         extra,
                     },
-                    Body::Transcript(_) | Body::Browser(_) | Body::Preview(_) => return None,
+                    Body::Transcript(_)
+                    | Body::Browser(_)
+                    | Body::Preview(_)
+                    | Body::Recorded(_) => return None,
                 })
             }
         }

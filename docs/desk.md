@@ -203,9 +203,9 @@ resume following. Expand an activity group to see its commentary and other work.
 heading to reveal its tool calls and results. **Toggle Compact** resets activity groups but keeps your
 commentary folds. A running shell call in the feed is not an interactive terminal.
 
-A turn that edited files with the file tools ends with an **Edited files** card. Click a file to open
-its diff, or **Review changes** to see all. The line with the turn's duration and tokens shows while the
-pointer is on the answer or the line; a failed turn always shows it.
+An **Edited files** card lists a turn's file-tool edits. Click **Review changes** to read the recorded
+patches, or click a file to start there. Missing patches are marked. This is not the current Git diff.
+The duration and tokens show while the pointer is on the answer or its end line, and always on failure.
 
 Use **Cmd-F**, `/search`, or `/` while the feed has focus. Search is case sensitive and includes folded
 output, not diff or review rows. Enter/ Shift-Enter navigate matches in the search field, and `n`/`N` do

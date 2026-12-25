@@ -133,8 +133,10 @@ impl Desk {
         let Some(row) = tab.data.row(index).filter(|r| r.id.0 == id) else {
             return;
         };
-        if matches!(hit, Hit::Decide(_) | Hit::Composer | Hit::OpenSettings)
-            && !tab.data.view().surface().hit_is_current(&click.hit)
+        if matches!(
+            hit,
+            Hit::Decide(_) | Hit::Composer | Hit::OpenSettings | Hit::Edited(_) | Hit::ReviewEdits
+        ) && !tab.data.view().surface().hit_is_current(&click.hit)
         {
             return;
         }
@@ -257,15 +259,8 @@ impl Desk {
                     self.open_context(&key, end.turn.0);
                 }
             }
-            Hit::Edited(at) => {
-                if let RowBody::TurnEnd(end) = &*row.body
-                    && let Some(file) = end.edited.get(at as usize)
-                {
-                    let path = file.path.to_string();
-                    self.review_edits(tab_index, Some(&path));
-                }
-            }
-            Hit::ReviewEdits => self.review_edits(tab_index, None),
+            Hit::Edited(at) => self.review_edits(tab_index, index, row.id, at as usize),
+            Hit::ReviewEdits => self.review_edits(tab_index, index, row.id, 0),
             Hit::Composer => self.resume_question_at(tab_index, click, &row),
             Hit::Card(act) => {
                 if click.hit.present {
@@ -285,33 +280,32 @@ impl Desk {
         });
     }
 
-    /// Opens the diff of the uncommitted changes where the session works,
-    /// at `path` when one is named. A session whose files this window
-    /// cannot read with Git opens the file itself.
-    fn review_edits(&mut self, tab_index: usize, path: Option<&str>) {
-        let name = path.map(str::to_owned);
-        if self.tab_leaves(tab_index, move |desk, at| {
-            desk.review_edits(at, name.as_deref());
-        }) {
-            return;
-        }
+    /// Takes the clicked turn's evidence from this view before forwarding.
+    fn review_edits(&mut self, tab_index: usize, index: usize, end: ev_live::RowId, file: usize) {
+        use crate::panes::Resource;
+
         let Some(tab) = self.tabs.get(tab_index) else {
             return;
         };
-        let key = tab.key.clone();
-        let origin = self.resource_origin(crate::panes::Resource::Session(tab.serial));
-        if let Some((origin, _)) = origin
-            && self.open_worktree_review(origin, &key, path)
-        {
+        let Some(files) = tab.data.recorded_files(index) else {
+            return;
+        };
+        if files.get(file).is_none() {
             return;
         }
-        match path {
-            Some(path) => self.open_file_as_at(tab_index, path, 0, true),
-            None => {
-                self.notify(
-                    "The changes of this session are not in a Git checkout here".to_owned(),
-                );
-            }
+        let key = tab.key.clone();
+        if self.panel.is_some() {
+            self.tab_leaves(tab_index, move |desk, at| {
+                let Some(tab) = desk.tabs.get(at) else {
+                    return;
+                };
+                let Some(origin) = desk.panes.placement(Resource::Session(tab.serial)) else {
+                    return;
+                };
+                desk.open_recorded_review(origin, &key, end, files, file);
+            });
+        } else if let Some((origin, _)) = self.resource_origin(Resource::Session(tab.serial)) {
+            self.open_recorded_review(origin, &key, end, files, file);
         }
     }
 

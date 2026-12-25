@@ -39,6 +39,85 @@ fn hover(rig: &mut Rig, id: u64, up: f32) {
 }
 
 #[test]
+fn review_changes_uses_the_clicked_turn_not_the_session_checkout() {
+    use ev_desk::{feed::hit::Hit, views::Body};
+
+    let mut j = Journal::new(json!({"cwd": "/private/assistant", "purpose": "general"}));
+    for (id, at, word) in [("first", 1, "earlier"), ("second", 5, "later")] {
+        let path = "/workspaces/catalog/index.txt";
+        j.push(at, "turn.start", json!({"id": id}));
+        j.call(
+            at + 1,
+            id,
+            "edit_file",
+            json!({"path": path}),
+            json!({"text":"Edited", "facts": {
+                "edit":{"path":path,"added":1,"removed":1,"before_hash":"old","after_hash":word},
+                "diff":{"path":path,"hunks":[{"old_start":1,"old_lines":1,"new_start":1,
+                    "new_lines":1,"lines":["-original",format!("+{word}")]}]}
+            }}),
+        );
+        if id == "first" {
+            let path = "/notes/manifest.txt";
+            j.call(
+                at + 2,
+                "without-hunks",
+                "edit_file",
+                json!({"path":path,"old_string":"guess-before","new_string":"guess-after"}),
+                json!({"text":"Edited","facts":{"edit":{"path":path,"added":1,"removed":1}}}),
+            );
+        }
+        j.push(at + 4, "turn.end", json!({"id": id, "status": "done"}));
+    }
+    let (mut rig, bus) = Rig::with_bus(&j.text());
+    let earlier = ends(&mut rig)[0];
+    assert!(painted(&mut rig, earlier).has("Edited 2 files"));
+    screen::click_on(&mut rig, earlier, Hit::ReviewEdits);
+    let views = rig.desk().views();
+    let shown = views.shown.and_then(|serial| views.get(serial));
+    assert_eq!(shown.map(|view| view.label()), Some("Recorded changes"));
+    let shown = shown.unwrap();
+    let serial = shown.serial;
+    let Body::Recorded(review) = &shown.body else {
+        panic!("not a recorded review");
+    };
+    let words: Vec<_> = review
+        .rows()
+        .filter_map(|row| row.chunk)
+        .flat_map(|chunk| chunk.texts())
+        .filter_map(|text| text.shaped.source())
+        .collect();
+    assert!(
+        words.contains(&"/workspaces/catalog/index.txt"),
+        "{words:?}"
+    );
+    assert!(words.contains(&"earlier"), "{words:?}");
+    assert!(!words.contains(&"later"), "{words:?}");
+    assert!(words.contains(&"/notes/manifest.txt"), "{words:?}");
+    assert!(words.contains(&"No patch recorded"), "{words:?}");
+    assert!(!words.contains(&"guess-after"), "{words:?}");
+
+    rig.cmd('1', ev_host::code::DIGIT_1);
+    screen::click_on(&mut rig, earlier, Hit::Edited(1));
+    let views = rig.desk().views();
+    assert_eq!(views.shown, Some(serial), "reuse the earlier turn's view");
+    let Body::Recorded(review) = &views.get(serial).unwrap().body else {
+        panic!("not a recorded review");
+    };
+    assert!(
+        review
+            .rows()
+            .filter_map(|row| row.chunk)
+            .flat_map(|c| c.texts())
+            .any(|t| t.shaped.source() == Some("/notes/manifest.txt"))
+    );
+    assert!(
+        bus.git.lock().unwrap().is_empty(),
+        "recorded edits need no Git request"
+    );
+}
+
+#[test]
 fn a_finished_turns_line_shows_while_the_pointer_is_on_its_answer() {
     let mut j = Journal::new(json!({}));
     let usage = json!({"status": "done", "usage": {"input_tokens": 10, "output_tokens": 2}});

@@ -7,10 +7,91 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use ev_protocol::{DiffFacts, EditFacts, Item, Turn};
+use ev_protocol::{DiffFacts, EditFacts, Facts, Item, ToolResult, Turn};
 
 use super::hints::workspace_path;
-use super::model::EditedFile;
+use super::model::{DiffChunk, EditedFile, Row, RowBody};
+use crate::Tree;
+
+/// The recorded edits behind one file on a turn's Edited files card.
+#[derive(Debug)]
+pub struct RecordedFile {
+    pub file: EditedFile,
+    /// In call order. An empty patch means that call recorded no hunks.
+    pub patches: Vec<Vec<DiffChunk>>,
+}
+
+/// Takes the evidence for one presented turn, even inside an inline child.
+/// Folded details are still in the tree. No new parsing or reads are needed.
+pub fn recorded_files(rows: &Tree<Row>, end: usize) -> Option<Vec<RecordedFile>> {
+    let tail = rows.get(end)?;
+    let RowBody::TurnEnd(summary) = &*tail.body else {
+        return None;
+    };
+    let start = (0..end)
+        .rev()
+        .find(|&i| rows.get(i).is_some_and(|row| row.depth < tail.depth))?;
+    if !matches!(&*rows.get(start)?.body, RowBody::Turn(_)) {
+        return None;
+    }
+    let indices: rustc_hash::FxHashMap<_, _> = summary
+        .edited
+        .iter()
+        .enumerate()
+        .map(|(i, file)| (&*file.path, i))
+        .collect();
+    let mut files: Vec<_> = summary
+        .edited
+        .iter()
+        .map(|file| RecordedFile {
+            file: file.clone(),
+            patches: Vec::new(),
+        })
+        .collect();
+    let mut child = None;
+    let mut patch = None;
+    for row in rows.range(start + 1..end) {
+        if child.is_some_and(|depth| row.depth > depth) {
+            continue;
+        }
+        child = None;
+        if let Some((depth, _)) = patch
+            && row.depth <= depth
+        {
+            patch = None;
+        }
+        match &*row.body {
+            RowBody::Child(_) => {
+                child = Some(row.depth);
+            }
+            RowBody::Tool(call) => {
+                patch = None;
+                if let Some(edit) = &call.recorded_edit
+                    && let Some(&index) = indices.get(&*edit.path)
+                {
+                    files[index].patches.push(Vec::new());
+                    if edit.has_patch {
+                        patch = Some((row.depth, index));
+                    }
+                }
+            }
+            RowBody::Diff(chunk) => {
+                if let Some((depth, index)) = patch
+                    && row.depth == depth + 1
+                    && chunk.path == files[index].file.path
+                {
+                    files[index]
+                        .patches
+                        .last_mut()
+                        .expect("current patch")
+                        .push(chunk.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(files)
+}
 
 /// One file while its edits are walked.
 struct Net<'a> {
@@ -107,21 +188,19 @@ fn blocks(diff: &DiffFacts) -> Vec<(Range<u64>, Range<u64>)> {
     out
 }
 
+/// Evidence of a successful edit, shared by the card and its review.
+pub(super) fn evidence(result: Option<&ToolResult>) -> Option<(&EditFacts, &Facts)> {
+    let facts = super::tools::facts(super::tools::succeeded(result)?)?;
+    Some((facts.edit.as_ref()?, facts))
+}
+
 /// The files the calls of `turn` changed, in the order they were first
 /// changed. A file that ended as it began is not one of them.
 pub(super) fn files(turn: &Turn, cwd: &str) -> Arc<[EditedFile]> {
     let mut nets: Vec<Net> = Vec::new();
     for item in &turn.items {
         let Item::Tool(call) = item else { continue };
-        let Some(facts) = call
-            .result
-            .as_ref()
-            .filter(|result| !result.failed)
-            .and_then(|result| result.facts.as_deref())
-        else {
-            continue;
-        };
-        let Some(edit) = facts.edit.as_ref() else {
+        let Some((edit, facts)) = evidence(call.result.as_ref()) else {
             continue;
         };
         let at = nets

@@ -57,6 +57,7 @@ pub use derive::duplicate_id;
 pub(crate) use derive::{EntryIndex, derive, turn_key};
 pub use detail::changed_words;
 pub use dump::dump;
+pub use edited::{RecordedFile, recorded_files};
 pub(crate) use entries::voice_line;
 pub use hints::{scoped_hint, tool_label};
 pub(crate) use items::tool_id;
