@@ -140,14 +140,13 @@ impl Desk {
         if self.home_images.chips().len() > MAX_IMAGES {
             return Err("Home can keep at most 256 image descriptors".into());
         }
-        let draft = Payload {
+        let mut draft = Payload {
             text: text.into(),
             labels: labels.into(),
             mentions: mentions.as_slice().into(),
             pinned: pull
                 .map(|(scope, _)| scope.machine.as_ref())
                 .or(pinned.as_deref())
-                .or(self.filters.machine.as_deref())
                 .map(Cow::Borrowed),
             aim,
             pills: refs.pills.as_slice().into(),
@@ -182,6 +181,12 @@ impl Desk {
         if draft.empty() {
             persist.home_draft(None);
         } else {
+            // Without a routed pull, machine mention or pin, Home shows the
+            // current default. Keep that name, not the next launch's default.
+            if draft.pinned.is_none() && !mentions.iter().any(|m| matches!(m, Mention::Machine(_)))
+            {
+                draft.pinned = self.default_machine().map(Cow::Owned);
+            }
             // Most payloads are just text and the fixed envelope. Avoid
             // growing and copying that buffer while handling Quit.
             let capacity = text.len().saturating_add(256);

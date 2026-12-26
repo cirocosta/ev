@@ -88,16 +88,17 @@ server.
 
 On normal **Quit**, Desk saves the unsent Home draft, even if you put the page away.
 Open Home after relaunch to resume it. Restoring the draft does not start a session or send a
-message. The draft keeps the message, labels, mode, source pills, literal text and explicit machine
-selection. A pull request staged from Changes needs its current route selected again. Images come
+message. The draft keeps the message, labels, mode, source pills, literal text and the machine Home
+would have used, if known. A different default at relaunch does not replace that machine.
+A pull request staged from Changes needs its current route selected again. Images come
 back as named, unavailable selections in their original order, not as file paths or uploads.
 Remove them and attach the images again before starting.
 
 Desk waits for the Workbench save. If the draft exceeds 1 MiB encoded or 256 image selections, or the
 writer fails, Quit is refused and the draft stays open. If a saved reference cannot be read,
 Home offers explicit discard instead of overwriting it. To recover it instead, restore the
-original payload and manifest and relaunch. This is a normal Quit guarantee, not continuous
-Home autosave or recovery from a crash, force quit, or interrupted submission.
+original payload and manifest and relaunch. Only normal host Quit waits for this save. Fallback
+shutdown, force quit, a crash, or interrupted submission does not guarantee recovery.
 
 A source-backed start opens the conversation with your first message and setup progress. Network-source sessions
 are recorded before fetching; local-only sessions are recorded when ready. Enter queues ordered turns even in hidden tabs.
