@@ -1084,7 +1084,15 @@ impl Directory {
     /// An update that keeps the session under its parent: it stays, or it
     /// moves among its siblings with its descendants.
     fn update_in_place(&mut self, old: &Arc<Summary>, incoming: Summary) {
-        let in_place = sibling_order(old, &incoming) == Ordering::Equal;
+        // An only child has no siblings to move past. A session whose
+        // parent is missing still competes with the other roots.
+        let in_place = sibling_order(old, &incoming) == Ordering::Equal
+            || (old.depth > 0
+                && old
+                    .parent
+                    .as_ref()
+                    .and_then(|key| self.children.get(key))
+                    .is_some_and(|kids| kids.len() == 1));
         // find the old row while the map still holds the old summary:
         // the descendants' rows are compared through their ancestors in
         // the map.
