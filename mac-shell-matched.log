@@ -1,0 +1,108 @@
+
+=== base ordinary observe ===
+
+running 1 test
+test shell::construction_tests::matched_output_observation_probe ... shell_probe mode=ordinary scenario=observe calls=2000000 total_ns=129083459 ns_per_call=64.542
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 247 filtered out; finished in 0.14s
+
+
+=== head ordinary observe ===
+
+running 1 test
+test shell::construction_tests::matched_output_observation_probe ... shell_probe mode=ordinary scenario=observe calls=2000000 total_ns=116308708 ns_per_call=58.154
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 249 filtered out; finished in 0.12s
+
+
+=== head machine observe ===
+
+running 1 test
+test shell::construction_tests::matched_output_observation_probe ... shell_probe mode=machine scenario=observe calls=2000000 total_ns=115100542 ns_per_call=57.550
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 249 filtered out; finished in 0.12s
+
+
+=== head machine observe ===
+
+running 1 test
+test shell::construction_tests::matched_output_observation_probe ... shell_probe mode=machine scenario=observe calls=2000000 total_ns=114449250 ns_per_call=57.225
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 249 filtered out; finished in 0.12s
+
+
+=== head ordinary observe ===
+
+running 1 test
+test shell::construction_tests::matched_output_observation_probe ... shell_probe mode=ordinary scenario=observe calls=2000000 total_ns=104228334 ns_per_call=52.114
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 249 filtered out; finished in 0.11s
+
+
+=== base ordinary observe ===
+
+running 1 test
+test shell::construction_tests::matched_output_observation_probe ... shell_probe mode=ordinary scenario=observe calls=2000000 total_ns=101767792 ns_per_call=50.884
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 247 filtered out; finished in 0.10s
+
+
+=== base ordinary run ===
+
+running 1 test
+test shell::construction_tests::matched_output_observation_probe ... shell_probe mode=ordinary scenario=run calls=100 ns_p50=1305375 ns_p95=1396750 ns_min=1258583 ns_max=1498000
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 247 filtered out; finished in 0.13s
+
+
+=== head ordinary run ===
+
+running 1 test
+test shell::construction_tests::matched_output_observation_probe ... shell_probe mode=ordinary scenario=run calls=100 ns_p50=1302791 ns_p95=1363250 ns_min=1249791 ns_max=1394000
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 249 filtered out; finished in 0.13s
+
+
+=== head machine run ===
+
+running 1 test
+test shell::construction_tests::matched_output_observation_probe ... shell_probe mode=machine scenario=run calls=100 ns_p50=1295584 ns_p95=1332709 ns_min=1268708 ns_max=1396083
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 249 filtered out; finished in 0.13s
+
+
+=== head machine run ===
+
+running 1 test
+test shell::construction_tests::matched_output_observation_probe ... shell_probe mode=machine scenario=run calls=100 ns_p50=1291084 ns_p95=1349792 ns_min=1255500 ns_max=1719625
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 249 filtered out; finished in 0.13s
+
+
+=== head ordinary run ===
+
+running 1 test
+test shell::construction_tests::matched_output_observation_probe ... shell_probe mode=ordinary scenario=run calls=100 ns_p50=1296250 ns_p95=1342417 ns_min=1198083 ns_max=1360083
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 249 filtered out; finished in 0.13s
+
+
+=== base ordinary run ===
+
+running 1 test
+test shell::construction_tests::matched_output_observation_probe ... shell_probe mode=ordinary scenario=run calls=100 ns_p50=1295167 ns_p95=1336167 ns_min=1262667 ns_max=1390125
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 247 filtered out; finished in 0.13s
+

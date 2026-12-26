@@ -1,0 +1,44 @@
+
+running 37 tests
+test shell::construction_tests::a_quiet_output_reader_does_not_wake ... ok
+test shell::construction_tests::a_stop_ends_a_reader_whose_pipe_stays_open_and_keeps_its_output ... ok
+test shell::construction_tests::a_wake_ends_an_observation_cancelled_while_it_waits ... ok
+test shell::construction_tests::bench_retained_completed_shell_threads ... ignored, manual completed-shell resource comparison
+test shell::construction_tests::completed_waiter_exits_before_cleanup_and_leader_is_reaped_after_stop ... ok
+test shell::construction_tests::completed_waiter_exits_even_when_descendant_holds_output ... ok
+test shell::construction_tests::exited_process_does_not_end_its_utf8_output_stream ... exited before EOF, exact combined output="{\"text\":\"café\"}"
+exited before EOF, exact combined output="{\"text\":\"caf��\"}"
+ok
+test shell::construction_tests::failure_output_recognition_is_bounded_and_survives_chunk_boundaries ... ok
+test shell::construction_tests::flooded_buffer_keeps_the_first_output_and_counts_all_of_it ... ok
+test shell::construction_tests::flooded_buffer_keeps_the_latest_output ... ok
+test shell::construction_tests::group_members_count_live_processes_but_not_zombies ... ok
+test shell::construction_tests::lifecycle_exit_is_autonomous_ordered_and_duration_is_frozen ... ok
+test shell::construction_tests::lifecycle_failed_explicit_stop_rejects_signal_but_cleanup_still_runs ... ok
+test shell::construction_tests::lifecycle_sink_failure_can_reenter_wake_without_deadlocking_cleanup ... ok
+test shell::construction_tests::lifecycle_waitid_error_is_unknown_not_a_signal_exit ... ok
+test shell::construction_tests::only_a_lone_ampersand_backgrounds ... ok
+test shell::construction_tests::only_an_unfinished_character_is_cut ... ok
+test shell::construction_tests::output_arrives_in_order_and_a_closed_pipe_ends_the_reader ... ok
+test shell::construction_tests::output_completion_is_independent_of_process_exit_and_wire_unchanged ... ok
+test shell::construction_tests::programs_resolve_through_the_child_path_as_execvp_does ... ok
+test shell::construction_tests::running_count_does_not_wait_for_registry_or_output_state ... ok
+test shell::construction_tests::running_count_skips_shells_that_ended ... ok
+test shell::construction_tests::running_count_tracks_admission_and_lifecycle_settlement ... ok
+test shell::construction_tests::unread_output_of_an_exited_shell_keeps_it_unsettled ... ok
+test shell::construction_tests::waiter_start_failure_kills_and_reaps_provisional_group_and_joins_reader ... ok
+test tests::a_flooded_shell_result_keeps_whole_lines_from_both_ends ... ok
+test tests::a_long_shell_result_stays_an_observation ... ok
+test tests::experiment_reads_yield_time_ms_and_clamps_like_the_shell ... ok
+test tests::shell_buffer_truncation_resets_after_observation ... ok
+test tests::shell_environment_and_directory_do_not_change_process_state ... ok
+test tests::shell_limits_running_processes_and_close_refuses_new_work ... ok
+test tests::shell_observations_consume_new_output_and_reserve_historical_handles ... ok
+test tests::shell_reads_yield_time_ms_and_reports_a_shortened_wait ... ok
+test tests::shell_runs_a_command_without_an_action ... ok
+test worker::tests::a_socket_worker_keeps_shells_across_connections ... ok
+test worker::tests::reserved_shell_ids_reach_every_new_worker ... ok
+test worker::tests::stopping_a_socket_worker_ends_its_shells ... ok
+
+test result: ok. 36 passed; 0 failed; 1 ignored; 0 measured; 206 filtered out; finished in 3.65s
+

@@ -1,0 +1,3 @@
+   Compiling ev-tools v0.1.0 (/private/tmp/dot-ev-context-identity.vOfJt4/mac-repo/crates/ev-tools)
+    Finished `release` profile [optimized] target(s) in 13.75s
+  Executable unittests src/lib.rs (/tmp/dot-ev-context-identity.vOfJt4/mac-shell-target/release/deps/ev_tools-0c5783c5d881d43f)

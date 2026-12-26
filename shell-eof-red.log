@@ -1,0 +1,18 @@
+
+running 1 test
+test shell::construction_tests::exited_process_does_not_end_its_utf8_output_stream ... exited before EOF, exact combined output="{\"text\":\"caf��\"}"
+
+thread 'shell::construction_tests::exited_process_does_not_end_its_utf8_output_stream' (2741249) panicked at crates/ev-tools/src/shell.rs:1761:9:
+assertion `left == right` failed
+  left: "{\"text\":\"caf��\"}"
+ right: "{\"text\":\"café\"}"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    shell::construction_tests::exited_process_does_not_end_its_utf8_output_stream
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 241 filtered out; finished in 0.11s
+

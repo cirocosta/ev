@@ -1,0 +1,106 @@
+diff --git a/crates/ev-session/src/bugs/github.rs b/crates/ev-session/src/bugs/github.rs
+index a87259d..59629a2 100644
+--- a/crates/ev-session/src/bugs/github.rs
++++ b/crates/ev-session/src/bugs/github.rs
+@@ -464,4 +464,48 @@ mod tests {
+         assert!(!calls.contains("third-normal"));
+         std::fs::remove_dir_all(root).unwrap();
+     }
++
++    #[test]
++    fn machine_json_waits_for_stdout_after_parent_exit() {
++        use std::sync::mpsc;
++        let root = std::env::temp_dir().join(format!("ev-gh-eof-{}", crate::new_id()));
++        std::fs::create_dir(&root).unwrap();
++        let command = fixture_command(
++            &root,
++            r#"#!/bin/sh
++        printf '{"text":"caf'
++        (
++            i=0
++            while [ ! -f ../release ] && [ "$i" -lt 500 ]; do i=$((i+1)); sleep .01; done
++            [ -f ../release ] && printf '\303\251"}'
++        ) &
++        touch ../prefix
++        exit 0
++        "#,
++        );
++        let github = GitHub::new(
++            root.join("private"),
++            BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
++        ).with_command(command);
++        let (tx, rx) = mpsc::sync_channel(1);
++        let worker = std::thread::spawn(move || {
++            tx.send(github.api(&[], None, &AtomicBool::new(false))).unwrap();
++        });
++        let deadline = Instant::now() + Duration::from_secs(3);
++        while !root.join("prefix").exists() {
++            assert!(Instant::now() < deadline, "fake command never wrote prefix");
++            std::thread::sleep(Duration::from_millis(1));
++        }
++        // Keep the output deliberately withheld for ten old 100ms observer
++        // waits. Returning an error before the gate is released is a failure.
++        let early = rx.recv_timeout(Duration::from_secs(1)).ok();
++        std::fs::write(root.join("release"), b"").unwrap();
++        let returned_early = early.is_some();
++        let result = early.unwrap_or_else(|| rx.recv_timeout(Duration::from_secs(5)).unwrap());
++        worker.join().unwrap();
++        std::fs::remove_dir_all(root).unwrap();
++        eprintln!("returned before gate={returned_early}, result={result:?}");
++        assert_eq!(result.unwrap(), json!({"text":"café"}));
++        assert!(!returned_early);
++    }
+ }
+diff --git a/crates/ev-tools/src/shell.rs b/crates/ev-tools/src/shell.rs
+index cff9719..f457af8 100644
+--- a/crates/ev-tools/src/shell.rs
++++ b/crates/ev-tools/src/shell.rs
+@@ -1716,4 +1716,48 @@ mod construction_tests {
+         reader.thread.join().unwrap();
+         drop(writer);
+     }
++
++    #[test]
++    fn exited_process_does_not_end_its_utf8_output_stream() {
++        let root = tempfile::tempdir().unwrap();
++        // The descendant belongs to this synthetic process group and its
++        // gate has an independent finite upper limit if the test fails.
++        let command = r#"printf '{"text":"caf\303'
++        (
++            i=0
++            while [ ! -f release ] && [ "$i" -lt 500 ]; do i=$((i+1)); sleep .01; done
++            [ -f release ] && printf '\251"}'
++        ) &
++        exit 0"#;
++        let process = Process::spawn(
++            "sh-test".into(),
++            command,
++            root.path(),
++            &BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
++        ).unwrap();
++        let cancel = AtomicBool::new(false);
++        let ended = process.await_exit(Duration::from_secs(3), &cancel);
++        assert!(ended.ended.is_some());
++        assert_eq!(ended.exit_code, Some(0));
++        drop(ended);
++        let deadline = Instant::now() + Duration::from_secs(3);
++        while lock(&process.state.0).written == 0 {
++            assert!(Instant::now() < deadline);
++            thread::sleep(Duration::from_millis(1));
++        }
++        assert!(!lock(&process.state.0).drained);
++        let first = process.observe(Duration::ZERO, &cancel);
++        assert!(!first.running);
++        assert_eq!(first.exit_code, Some(0));
++        assert!(!lock(&process.state.0).drained);
++        std::fs::write(root.path().join("release"), b"").unwrap();
++        let state = drained(&process.state);
++        assert!(state.drained);
++        drop(state);
++        let second = process.observe(Duration::ZERO, &cancel);
++        let output = first.output + &second.output;
++        eprintln!("exited before EOF, exact combined output={output:?}");
++        process.stop(true);
++        assert_eq!(output, r#"{"text":"café"}"#);
++    }
+ }

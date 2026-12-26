@@ -1,0 +1,5 @@
+   Compiling ev-tools v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-context-identity.lK7Npb/shell-eof-red/crates/ev-tools)
+   Compiling ev-session v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-context-identity.lK7Npb/shell-eof-red/crates/ev-session)
+    Finished `release` profile [optimized] target(s) in 3m 07s
+  Executable unittests src/lib.rs (/home/cirocosta/workspace/dot-scratch/ev-context-identity.lK7Npb/target/release/deps/ev_session-90c954cc9b53783f)
+  Executable unittests src/lib.rs (/home/cirocosta/workspace/dot-scratch/ev-context-identity.lK7Npb/target/release/deps/ev_tools-0a1f057911019f94)

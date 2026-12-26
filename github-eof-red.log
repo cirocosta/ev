@@ -1,0 +1,16 @@
+
+running 1 test
+test bugs::github::tests::machine_json_waits_for_stdout_after_parent_exit ... returned before gate=true, result=Err(SessionError { code: Invalid, message: "GitHub returned unreadable JSON", reason: None, children: None })
+
+thread 'bugs::github::tests::machine_json_waits_for_stdout_after_parent_exit' (2771301) panicked at crates/ev-session/src/bugs/github.rs:508:27:
+called `Result::unwrap()` on an `Err` value: SessionError { code: Invalid, message: "GitHub returned unreadable JSON", reason: None, children: None }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    bugs::github::tests::machine_json_waits_for_stdout_after_parent_exit
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1289 filtered out; finished in 0.11s
+

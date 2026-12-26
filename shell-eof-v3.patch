@@ -1,0 +1,593 @@
+diff --git a/crates/ev-session/src/bugs/github.rs b/crates/ev-session/src/bugs/github.rs
+index a87259d..1c02591 100644
+--- a/crates/ev-session/src/bugs/github.rs
++++ b/crates/ev-session/src/bugs/github.rs
+@@ -1,5 +1,6 @@
+ use super::{Candidate, PublicReport, check_cancel, validate_url};
+ use crate::{Result, SessionError, clip};
++use ev_tools::shell::OutputEnd;
+ use serde_json::{Value, json};
+ use std::{
+     collections::{BTreeMap, HashSet},
+@@ -237,7 +238,7 @@ impl GitHub {
+                 .collect::<Vec<_>>()
+                 .join(" ")
+         );
+-        let manager = ev_tools::shell::Manager::new(self.environment.clone());
++        let manager = ev_tools::shell::Manager::for_machine_output(self.environment.clone());
+         let mut observation = manager
+             .run(&command, &self.directory, Duration::ZERO, cancel)
+             .map_err(|_| request_error())?;
+@@ -246,20 +247,34 @@ impl GitHub {
+             if observation.truncated || output.len() + observation.output.len() > 8 << 20 {
+                 return Ok(ApiOutput::TooLarge);
+             }
++            if observation.invalid_utf8 {
++                return Err(SessionError::invalid("GitHub returned non-UTF-8 output"));
++            }
+             output.push_str(&observation.output);
+-            if !observation.running {
+-                if observation.exit_code != Some(0) {
+-                    return Err(request_error());
++            if !observation.running && observation.exit_code != Some(0) {
++                return Err(request_error());
++            }
++            match observation.output_end {
++                OutputEnd::Eof if !observation.running => break,
++                OutputEnd::Aborted => {
++                    return Err(SessionError::unavailable(
++                        "GitHub command output was incomplete; its mutation outcome may be unknown",
++                    ));
+                 }
+-                break;
++                _ => {}
+             }
+-            if cancel.load(std::sync::atomic::Ordering::Acquire) || Instant::now() >= until {
++            let remaining = until.saturating_duration_since(Instant::now());
++            if cancel.load(std::sync::atomic::Ordering::Acquire) || remaining.is_zero() {
+                 return Err(SessionError::unavailable(
+                     "GitHub request cancelled or timed out; its mutation outcome may be unknown",
+                 ));
+             }
+             observation = manager
+-                .poll(&observation.id, Duration::from_millis(10), cancel)
++                .poll(
++                    &observation.id,
++                    remaining.min(Duration::from_millis(10)),
++                    cancel,
++                )
+                 .map_err(|_| request_error())?;
+         }
+         check_cancel(cancel)?;
+@@ -464,4 +479,144 @@ mod tests {
+         assert!(!calls.contains("third-normal"));
+         std::fs::remove_dir_all(root).unwrap();
+     }
++
++    #[test]
++    fn machine_json_waits_for_stdout_after_parent_exit() {
++        assert_eq!(gated_machine_json(false).unwrap(), json!({"text":"café"}));
++    }
++
++    #[test]
++    fn machine_json_can_cancel_while_waiting_for_eof() {
++        assert_eq!(
++            gated_machine_json(true).unwrap_err().message,
++            "GitHub request cancelled or timed out; its mutation outcome may be unknown"
++        );
++    }
++
++    fn gated_machine_json(cancel_while_waiting: bool) -> Result<Value> {
++        use std::sync::{Arc, atomic::Ordering, mpsc};
++        let root = std::env::temp_dir().join(format!("ev-gh-eof-{}", crate::new_id()));
++        std::fs::create_dir(&root).unwrap();
++        let command = fixture_command(
++            &root,
++            r#"#!/bin/sh
++        printf '{"text":"caf'
++        (
++            i=0
++            while [ ! -f ../release ] && [ "$i" -lt 500 ]; do i=$((i+1)); sleep .01; done
++            [ -f ../release ] && printf '\303\251"}'
++        ) &
++        touch ../prefix
++        exit 0
++        "#,
++        );
++        let github = GitHub::new(
++            root.join("private"),
++            BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
++        )
++        .with_command(command);
++        let (tx, rx) = mpsc::sync_channel(1);
++        let cancel = Arc::new(AtomicBool::new(false));
++        let worker_cancel = cancel.clone();
++        let worker = std::thread::spawn(move || {
++            tx.send(github.api(&[], None, &worker_cancel)).unwrap();
++        });
++        let deadline = Instant::now() + Duration::from_secs(3);
++        while !root.join("prefix").exists() {
++            assert!(Instant::now() < deadline, "fake command never wrote prefix");
++            std::thread::sleep(Duration::from_millis(1));
++        }
++        // Keep the output deliberately withheld for ten old 100ms observer
++        // waits. Returning an error before the gate is released is a failure.
++        let early = rx.recv_timeout(Duration::from_secs(1)).ok();
++        if cancel_while_waiting {
++            cancel.store(true, Ordering::Release);
++        } else {
++            std::fs::write(root.join("release"), b"").unwrap();
++        }
++        let returned_early = early.is_some();
++        let result = early.unwrap_or_else(|| rx.recv_timeout(Duration::from_secs(5)).unwrap());
++        worker.join().unwrap();
++        std::fs::remove_dir_all(root).unwrap();
++        eprintln!("returned before gate={returned_early}, result={result:?}");
++        assert!(!returned_early);
++        result
++    }
++
++    #[test]
++    fn machine_json_rejects_invalid_utf8_in_a_json_string() {
++        let root = std::env::temp_dir().join(format!("ev-gh-utf8-{}", crate::new_id()));
++        std::fs::create_dir(&root).unwrap();
++        let command = fixture_command(
++            &root,
++            r#"#!/bin/sh
++        printf '{"text":"caf\377"}'
++        "#,
++        );
++        let github = GitHub::new(
++            root.join("private"),
++            BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
++        )
++        .with_command(command);
++        let result = github.api(&[], None, &AtomicBool::new(false));
++        std::fs::remove_dir_all(root).unwrap();
++        assert_eq!(
++            result.unwrap_err().message,
++            "GitHub returned non-UTF-8 output"
++        );
++    }
++
++    #[test]
++    fn machine_json_does_not_parse_a_valid_prefix_before_eof_at_deadline() {
++        let root = std::env::temp_dir().join(format!("ev-gh-deadline-{}", crate::new_id()));
++        std::fs::create_dir(&root).unwrap();
++        let command = fixture_command(
++            &root,
++            r#"#!/bin/sh
++        printf '{"text":"valid"}'
++        ( sleep 5 ) &
++        exit 0
++        "#,
++        );
++        let github = GitHub::new(
++            root.join("private"),
++            BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
++        )
++        .with_command(command);
++        let result = github.api_until(
++            &[],
++            None,
++            &AtomicBool::new(false),
++            Instant::now() + Duration::from_millis(350),
++        );
++        std::fs::remove_dir_all(root).unwrap();
++        let Err(error) = result else {
++            panic!("valid prefix accepted before EOF")
++        };
++        assert_eq!(
++            error.message,
++            "GitHub request cancelled or timed out; its mutation outcome may be unknown"
++        );
++    }
++
++    #[test]
++    fn machine_json_rejects_a_complete_valid_response_from_failed_command() {
++        let root = std::env::temp_dir().join(format!("ev-gh-exit-{}", crate::new_id()));
++        std::fs::create_dir(&root).unwrap();
++        let command = fixture_command(
++            &root,
++            r#"#!/bin/sh
++        printf '{"text":"valid"}'
++        exit 7
++        "#,
++        );
++        let github = GitHub::new(
++            root.join("private"),
++            BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
++        )
++        .with_command(command);
++        let result = github.api(&[], None, &AtomicBool::new(false));
++        std::fs::remove_dir_all(root).unwrap();
++        assert_eq!(result.unwrap_err(), request_error());
++    }
+ }
+diff --git a/crates/ev-tools/src/shell.rs b/crates/ev-tools/src/shell.rs
+index cff9719..78a5288 100644
+--- a/crates/ev-tools/src/shell.rs
++++ b/crates/ev-tools/src/shell.rs
+@@ -52,12 +52,29 @@ const MAX_BUFFERED: usize = 1 << 20;
+ /// covers the head a capped result shows, so that head is the command's.
+ const HEAD: usize = crate::MAX_OUTPUT / 2;
+ 
++/// Whether the output pipe can still deliver bytes. Process exit alone
++/// does not prove that all output has been read.
++#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
++pub enum OutputEnd {
++    #[default]
++    Pending,
++    Eof,
++    Aborted,
++}
++
+ #[derive(Debug, Clone, Default, Serialize)]
+ pub struct Observation {
+     pub id: String,
+     pub running: bool,
+     pub exit_code: Option<i64>,
+     pub output: String,
++    /// Reader completion, independent of the command's exit status.
++    #[serde(skip)]
++    pub output_end: OutputEnd,
++    /// The chunk required lossy UTF-8 conversion. Machine consumers reject
++    /// it instead of accepting silently changed data.
++    #[serde(skip)]
++    pub invalid_utf8: bool,
+     #[serde(skip_serializing_if = "is_false")]
+     pub truncated: bool,
+     #[serde(skip)]
+@@ -120,7 +137,7 @@ struct State {
+     carry: Vec<u8>,
+     exit_code: Option<i64>,
+     ended: Option<Instant>,
+-    drained: bool,
++    output_end: OutputEnd,
+     stop_reader: Option<Instant>,
+     /// Wakes the output reader for a stop; see [`stop_reader`]. The
+     /// reader closes it when it ends, so a finished shell keeps no pipe.
+@@ -325,6 +342,7 @@ pub struct Manager {
+     environment: BTreeMap<String, String>,
+     sink: Option<LifecycleSink>,
+     counts: Counts,
++    complete_output: bool,
+ }
+ impl Manager {
+     pub fn new(environment: BTreeMap<String, String>) -> Self {
+@@ -338,8 +356,17 @@ impl Manager {
+             environment,
+             sink: None,
+             counts: Counts::default(),
++            complete_output: false,
+         }
+     }
++    /// Keep split characters across process exit and report real output
++    /// completion for machine consumers that poll through EOF. Interactive
++    /// observations retain their ordinary exit-flush behavior.
++    pub fn for_machine_output(environment: BTreeMap<String, String>) -> Self {
++        let mut manager = Self::new(environment);
++        manager.complete_output = true;
++        manager
++    }
+     pub fn set_lifecycle_sink(&mut self, sink: LifecycleSink) {
+         self.sink = Some(sink);
+     }
+@@ -454,10 +481,10 @@ impl Manager {
+                 ..Observation::default()
+             });
+         }
+-        Ok(process.observe(wait, cancelled))
++        Ok(process.observe(wait, cancelled, self.complete_output))
+     }
+     pub fn poll(&self, id: &str, wait: Duration, cancelled: &AtomicBool) -> Result<Observation> {
+-        Ok(self.get(id)?.observe(wait, cancelled))
++        Ok(self.get(id)?.observe(wait, cancelled, self.complete_output))
+     }
+     pub fn stop(&self, id: &str, force: bool, cancelled: &AtomicBool) -> Result<Observation> {
+         let process = self.get(id)?;
+@@ -469,7 +496,7 @@ impl Manager {
+             })?;
+         }
+         process.stop(force);
+-        Ok(process.observe(Duration::ZERO, cancelled))
++        Ok(process.observe(Duration::ZERO, cancelled, self.complete_output))
+     }
+     /// Cleanup only: stop this owned process even when the journal cannot
+     /// record another request, as `close` does for its whole registry.
+@@ -797,14 +824,26 @@ impl Process {
+         }
+         state
+     }
+-    fn observe(&self, wait: Duration, cancelled: &AtomicBool) -> Observation {
++    fn observe(
++        &self,
++        wait: Duration,
++        cancelled: &AtomicBool,
++        complete_output: bool,
++    ) -> Observation {
+         let _observation = lock(&self.observation);
++        let deadline = complete_output.then(|| Instant::now() + wait);
+         let mut state = self.await_exit(wait, cancelled);
+-        if state.ended.is_some() && !state.drained {
++        if state.ended.is_some() && state.output_end == OutputEnd::Pending {
++            let remaining = deadline.map_or(Duration::from_millis(100), |deadline| {
++                deadline.saturating_duration_since(Instant::now())
++            });
+             state = self
+                 .state
+                 .1
+-                .wait_timeout_while(state, Duration::from_millis(100), |s| !s.drained)
++                .wait_timeout_while(state, remaining, |s| {
++                    s.output_end == OutputEnd::Pending
++                        && (!complete_output || !cancelled.load(Ordering::Acquire))
++                })
+                 .unwrap_or_else(std::sync::PoisonError::into_inner)
+                 .0;
+         }
+@@ -813,9 +852,15 @@ impl Process {
+         let carried = bytes.len();
+         bytes.append(&mut state.head);
+         let tail = std::mem::take(&mut state.output);
+-        // an observation that reports the exit holds nothing back, even
+-        // while a descendant keeps the pipe open.
+-        let last = state.ended.is_some();
++        // Interactive observations flush on exit, even if a descendant
++        // keeps the pipe open. Machine consumers keep the UTF-8 carry until
++        // the reader actually ends.
++        let exited = state.ended.is_some();
++        let last = if complete_output {
++            state.output_end != OutputEnd::Pending
++        } else {
++            exited
++        };
+         let output_bytes = std::mem::take(&mut state.written);
+         let output_lines = std::mem::take(&mut state.newlines)
+             + u64::from(!std::mem::replace(&mut state.ends_line, true));
+@@ -823,13 +868,17 @@ impl Process {
+         // background, or when something still holds the output; only then
+         // is the group scanned.
+         // a stop has signalled the group already, or is doing so now.
+-        let stopping = self.stopped.try_lock().map_or(true, |stopped| *stopped);
+-        let left = last && !stopping && (!state.drained || backgrounds(&self.command));
++        let left = !complete_output
++            && exited
++            && !self.stopped.try_lock().map_or(true, |stopped| *stopped)
++            && (state.output_end == OutputEnd::Pending || backgrounds(&self.command));
+         let mut observation = Observation {
+             id: self.id.clone(),
+             running: state.ended.is_none(),
+             exit_code: state.exit_code,
+             output: String::new(),
++            output_end: state.output_end,
++            invalid_utf8: false,
+             failure_like_output: state.failure_output.seen,
+             output_bytes,
+             output_lines,
+@@ -857,8 +906,10 @@ impl Process {
+         if !last && let Some(at) = cut_character(&bytes) {
+             lock(&self.state.0).carry = bytes.split_off(at);
+         }
+-        observation.output = String::from_utf8(bytes)
+-            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
++        observation.output = String::from_utf8(bytes).unwrap_or_else(|error| {
++            observation.invalid_utf8 = true;
++            String::from_utf8_lossy(error.as_bytes()).into_owned()
++        });
+         observation
+     }
+     fn stop(&self, force: bool) {
+@@ -927,14 +978,14 @@ fn stop_reader(state: &(Mutex<State>, Condvar)) {
+ /// costs no wakeups.
+ fn read_output(mut reader: PipeReader, woken: &PipeReader, output_state: &(Mutex<State>, Condvar)) {
+     let mut buffer = vec![0; 32 << 10];
+-    loop {
++    let end = loop {
+         let stopped = lock(&output_state.0).stop_reader;
+         let timeout = match stopped {
+             None => None,
+             Some(at) => {
+                 let left = READER_GRACE.saturating_sub(at.elapsed());
+                 if left.is_zero() {
+-                    break;
++                    break OutputEnd::Aborted;
+                 }
+                 // rounded up, so the grace ends in the wait and not in a spin.
+                 Some(u16::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(u16::MAX))
+@@ -948,7 +999,7 @@ fn read_output(mut reader: PipeReader, woken: &PipeReader, output_state: &(Mutex
+         let watched = if stopped.is_some() { 1 } else { 2 };
+         match poll(&mut descriptors[..watched], timeout) {
+             Ok(0) | Err(nix::errno::Errno::EINTR) => continue,
+-            Err(_) => break,
++            Err(_) => break OutputEnd::Aborted,
+             Ok(_) => {}
+         }
+         if descriptors[0]
+@@ -958,7 +1009,7 @@ fn read_output(mut reader: PipeReader, woken: &PipeReader, output_state: &(Mutex
+             continue;
+         }
+         match reader.read(&mut buffer) {
+-            Ok(0) => break,
++            Ok(0) => break OutputEnd::Eof,
+             Ok(n) => {
+                 let mut state = lock(&output_state.0);
+                 let chunk = &buffer[..n];
+@@ -976,11 +1027,15 @@ fn read_output(mut reader: PipeReader, woken: &PipeReader, output_state: &(Mutex
+                 }
+             }
+             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+-            Err(_) => break,
++            Err(_) => break OutputEnd::Aborted,
+         }
+-    }
++    };
+     let mut state = lock(&output_state.0);
+-    state.drained = true;
++    state.output_end = if state.stop_reader.is_some() {
++        OutputEnd::Aborted
++    } else {
++        end
++    };
+     state.reader_wake = None;
+     drop(state);
+     output_state.1.notify_all();
+@@ -1351,7 +1406,8 @@ mod construction_tests {
+             .id;
+         let process = manager.get(&id).unwrap();
+         let until = Instant::now() + Duration::from_secs(5);
+-        while process.running() || !process.state.0.lock().unwrap().drained {
++        while process.running() || process.state.0.lock().unwrap().output_end == OutputEnd::Pending
++        {
+             assert!(Instant::now() < until);
+             thread::sleep(Duration::from_millis(5));
+         }
+@@ -1394,7 +1450,7 @@ mod construction_tests {
+         let environment = BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]);
+         let process =
+             Process::spawn("fixture".into(), command, Path::new("/"), &environment).unwrap();
+-        let observed = process.observe(Duration::from_secs(2), &AtomicBool::new(false));
++        let observed = process.observe(Duration::from_secs(2), &AtomicBool::new(false), false);
+         assert_eq!(observed.exit_code, Some(7));
+         assert!(observed.output.contains("done"));
+         process
+@@ -1560,7 +1616,8 @@ mod construction_tests {
+         let mut output = String::new();
+         while !output.ends_with('\n') {
+             assert!(Instant::now() < until, "no zombie pid in {output:?}");
+-            let observed = process.observe(Duration::from_millis(50), &AtomicBool::new(false));
++            let observed =
++                process.observe(Duration::from_millis(50), &AtomicBool::new(false), false);
+             output.push_str(&observed.output);
+         }
+         let zombie = format!("/proc/{}/stat", output.trim());
+@@ -1654,7 +1711,9 @@ mod construction_tests {
+     fn drained(state: &(Mutex<State>, Condvar)) -> std::sync::MutexGuard<'_, State> {
+         let (state, timeout) = state
+             .1
+-            .wait_timeout_while(lock(&state.0), Duration::from_secs(10), |s| !s.drained)
++            .wait_timeout_while(lock(&state.0), Duration::from_secs(10), |s| {
++                s.output_end == OutputEnd::Pending
++            })
+             .unwrap();
+         assert!(!timeout.timed_out(), "the output reader did not end");
+         state
+@@ -1694,6 +1753,7 @@ mod construction_tests {
+         writer.write_all(b"second\n").unwrap();
+         drop(writer);
+         let state = drained(&reader.state);
++        assert_eq!(state.output_end, OutputEnd::Eof);
+         assert_eq!(state.head, b"first\nsecond\n");
+         assert_eq!(state.newlines, 2);
+         drop(state);
+@@ -1707,6 +1767,7 @@ mod construction_tests {
+         writer.write_all(b"last words").unwrap();
+         stop_reader(&reader.state);
+         let state = drained(&reader.state);
++        assert_eq!(state.output_end, OutputEnd::Aborted);
+         assert_eq!(state.head, b"last words");
+         assert!(
+             state.reader_wake.is_none(),
+@@ -1716,4 +1777,103 @@ mod construction_tests {
+         reader.thread.join().unwrap();
+         drop(writer);
+     }
++
++    #[test]
++    fn exited_process_does_not_end_its_utf8_output_stream() {
++        assert_eq!(split_output_after_exit(true), r#"{"text":"café"}"#);
++        // Interactive output deliberately flushes on exit. This remains
++        // byte-for-byte compatible; only machine consumers opt into EOF.
++        assert_eq!(split_output_after_exit(false), r#"{"text":"caf��"}"#);
++    }
++
++    fn split_output_after_exit(complete_output: bool) -> String {
++        let root = tempfile::tempdir().unwrap();
++        // The descendant belongs to this synthetic process group and its
++        // gate has an independent finite upper limit if the test fails.
++        let command = r#"printf '{"text":"caf\303'
++        (
++            i=0
++            while [ ! -f release ] && [ "$i" -lt 500 ]; do i=$((i+1)); sleep .01; done
++            [ -f release ] && printf '\251"}'
++        ) &
++        exit 0"#;
++        let process = Process::spawn(
++            "sh-test".into(),
++            command,
++            root.path(),
++            &BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
++        )
++        .unwrap();
++        let cancel = AtomicBool::new(false);
++        let ended = process.await_exit(Duration::from_secs(3), &cancel);
++        assert!(ended.ended.is_some());
++        assert_eq!(ended.exit_code, Some(0));
++        drop(ended);
++        let deadline = Instant::now() + Duration::from_secs(3);
++        while lock(&process.state.0).written == 0 {
++            assert!(Instant::now() < deadline);
++            thread::sleep(Duration::from_millis(1));
++        }
++        assert_eq!(lock(&process.state.0).output_end, OutputEnd::Pending);
++        let first = process.observe(Duration::ZERO, &cancel, complete_output);
++        assert!(!first.running);
++        assert_eq!(first.exit_code, Some(0));
++        assert_eq!(first.output_end, OutputEnd::Pending);
++        assert_eq!(first.invalid_utf8, !complete_output);
++        assert_eq!(lock(&process.state.0).output_end, OutputEnd::Pending);
++        std::fs::write(root.path().join("release"), b"").unwrap();
++        let state = drained(&process.state);
++        assert_eq!(state.output_end, OutputEnd::Eof);
++        drop(state);
++        let second = process.observe(Duration::ZERO, &cancel, complete_output);
++        assert_eq!(second.output_end, OutputEnd::Eof);
++        assert_eq!(second.invalid_utf8, !complete_output);
++        let output = first.output + &second.output;
++        eprintln!("exited before EOF, exact combined output={output:?}");
++        process.stop(true);
++        output
++    }
++
++    #[test]
++    fn output_completion_is_independent_of_process_exit_and_wire_unchanged() {
++        let root = tempfile::tempdir().unwrap();
++        let manager =
++            Manager::for_machine_output(BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]));
++        let cancel = AtomicBool::new(false);
++        let first = manager
++            .run(
++                r#"printf valid; exec >/dev/null 2>&1
++            i=0
++            while [ ! -f release ] && [ "$i" -lt 500 ]; do i=$((i+1)); sleep .01; done
++            [ -f release ]"#,
++                root.path(),
++                Duration::ZERO,
++                &cancel,
++            )
++            .unwrap();
++        let process = manager.get(&first.id).unwrap();
++        drop(drained(&process.state));
++        let second = manager.poll(&first.id, Duration::ZERO, &cancel).unwrap();
++        assert!(second.running);
++        assert_eq!(second.output_end, OutputEnd::Eof);
++        let mut output = first.output;
++        output.push_str(&second.output);
++        assert_eq!(output, "valid");
++        let mut ordinary = second.clone();
++        ordinary.output_end = OutputEnd::Pending;
++        ordinary.invalid_utf8 = true;
++        assert_eq!(
++            serde_json::to_value(ordinary).unwrap(),
++            serde_json::to_value(&second).unwrap()
++        );
++        std::fs::write(root.path().join("release"), b"").unwrap();
++        let final_observation = manager
++            .poll(&first.id, Duration::from_secs(3), &cancel)
++            .unwrap();
++        assert_eq!(final_observation.exit_code, Some(0));
++        assert!(!final_observation.running);
++        assert_eq!(final_observation.output_end, OutputEnd::Eof);
++        assert!(!final_observation.invalid_utf8);
++        assert!(manager.settled());
++    }
+ }

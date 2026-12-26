@@ -1,0 +1,16 @@
+    Blocking waiting for file lock on build directory
+   Compiling ev-remote v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-context-identity.lK7Npb/shell-eof-red/crates/ev-remote)
+   Compiling ev-visuals v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-context-identity.lK7Npb/shell-eof-red/crates/ev-visuals)
+   Compiling ev-client v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-context-identity.lK7Npb/shell-eof-red/crates/ev-client)
+   Compiling ev-browser v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-context-identity.lK7Npb/shell-eof-red/crates/ev-browser)
+   Compiling ev-computer v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-context-identity.lK7Npb/shell-eof-red/crates/ev-computer)
+   Compiling ev-mcp v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-context-identity.lK7Npb/shell-eof-red/crates/ev-mcp)
+   Compiling ev-mermaid v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-context-identity.lK7Npb/shell-eof-red/crates/ev-mermaid)
+   Compiling ev-validate v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-context-identity.lK7Npb/shell-eof-red/crates/ev-validate)
+   Compiling ev-provider v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-context-identity.lK7Npb/shell-eof-red/crates/ev-provider)
+   Compiling ev-tools v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-context-identity.lK7Npb/shell-eof-red/crates/ev-tools)
+   Compiling ev-store v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-context-identity.lK7Npb/shell-eof-red/crates/ev-store)
+   Compiling ev-vm v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-context-identity.lK7Npb/shell-eof-red/crates/ev-vm)
+   Compiling ev-session v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-context-identity.lK7Npb/shell-eof-red/crates/ev-session)
+    Finished `release` profile [optimized] target(s) in 4m 29s
+  Executable unittests src/lib.rs (/home/cirocosta/workspace/dot-scratch/ev-context-identity.lK7Npb/target/release/deps/ev_session-0f816e0d0840270b)

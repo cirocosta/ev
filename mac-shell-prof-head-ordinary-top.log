@@ -1,0 +1,31 @@
+/tmp/dot-ev-context-identity.vOfJt4/mac-shell-prof-head-ordinary: instruments, 1.55 s recorded, 2 tracks, 99 functions
+
+     #  kind    unit  samples   weight  name
+  >  1  points  time        3  3.00 ms  Main Thread (0xb39d5a) (mac-shell-head-probe, pid: 54283)
+  >  2  points  time     1540   1.54 s  shell::construction_tests::matched_output_observation_probe (0xb39d61) (mac-shell-head-probe, pid: 54283)
+
+Selection: tracks 1,2, all of it: 1543 samples, 1.54 s
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 99)
+        own    own%      total  total%  function
+  269.00 ms  17.43%  269.00 ms  17.43%  mach_absolute_time  libsystem_kernel.dylib
+  134.00 ms   8.68%  965.00 ms  62.54%  <ev_tools::shell::Process>::observe  mac-shell-head-probe
+  118.00 ms   7.65%  118.00 ms   7.65%  _xzm_free_tc  libsystem_malloc.dylib
+   99.00 ms   6.42%     1.36 s  87.82%  ev_tools::shell::construction_tests::matched_output_observation_probe  mac-shell-head-probe
+   97.00 ms   6.29%   97.00 ms   6.29%  _xzm_malloc_tc  libsystem_malloc.dylib
+   93.00 ms   6.03%   93.00 ms   6.03%  pthread_mutex_lock  libsystem_pthread.dylib
+   90.00 ms   5.83%   90.00 ms   5.83%  pthread_mutex_unlock  libsystem_pthread.dylib
+   85.00 ms   5.51%   85.00 ms   5.51%  _platform_memmove  libsystem_platform.dylib
+   66.00 ms   4.28%   66.00 ms   4.28%  core::str::converts::from_utf8  mac-shell-head-probe
+   65.00 ms   4.21%   65.00 ms   4.21%  _free  libsystem_malloc.dylib
+   58.00 ms   3.76%   58.00 ms   3.76%  _malloc_zone_malloc  libsystem_malloc.dylib
+   36.00 ms   2.33%   82.00 ms   5.31%  <alloc::string::String as core::clone::Clone>::clone  mac-shell-head-probe
+   36.00 ms   2.33%   36.00 ms   2.33%  DYLD-STUB$$pthread_mutex_unlock  mac-shell-head-probe
+   26.00 ms   1.69%   26.00 ms   1.69%  <std::sys::pal::unix::time::Timespec>::sub_timespec  mac-shell-head-probe
+   25.00 ms   1.62%   25.00 ms   1.62%  DYLD-STUB$$free  mac-shell-head-probe
+   24.00 ms   1.56%   37.00 ms   2.40%  clock_gettime_nsec_np  libsystem_c.dylib
+   21.00 ms   1.36%   46.00 ms   2.98%  <std::time::Instant>::duration_since  mac-shell-head-probe
+   20.00 ms   1.30%  113.00 ms   7.32%  <std::sys::pal::unix::sync::mutex::Mutex>::lock  mac-shell-head-probe
+   19.00 ms   1.23%   19.00 ms   1.23%  DYLD-STUB$$pthread_mutex_lock  mac-shell-head-probe
+   19.00 ms   1.23%   19.00 ms   1.23%  <alloc::vec::Vec<u8>>::extend_trusted::<alloc::collections::vec_deque::into_iter::IntoIter<u8>>  mac-shell-head-probe
