@@ -29,8 +29,9 @@ pub enum Attached {
 }
 /// An unloaded session's records after the cursor, read from its journal.
 pub struct Dormant {
-    /// The records as journaled, one JSON line each.
-    pub replay: Vec<u8>,
+    /// The records as journaled, one JSON line each, in pieces of whole
+    /// lines.
+    pub replay: Vec<bytes::Bytes>,
     /// The cursor after `replay`.
     pub next: u64,
     /// The live frame the session would send once loaded and idle.
@@ -374,7 +375,7 @@ impl Manager {
         drop(reservation);
         self.dormancy.step(id, "released");
         Ok(Ok(Dormant {
-            replay,
+            replay: vec![replay.into()],
             next,
             live: frame(
                 "live",

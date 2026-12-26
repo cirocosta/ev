@@ -295,7 +295,7 @@ fn follow(
                     subscription.next,
                 ),
                 ev_session::Attached::Dormant(dormant) => (
-                    vec![Bytes::from(std::mem::take(&mut dormant.replay))],
+                    std::mem::take(&mut dormant.replay),
                     &dormant.live,
                     dormant.next,
                 ),

@@ -287,7 +287,10 @@ impl Journal {
         checked: u64,
         mut ended: impl FnMut(u64, u64),
     ) -> Result<(Vec<u8>, u64, u64)> {
-        let mut bytes = Vec::new();
+        // a bounded reader gives no size hint: without this the buffer
+        // grows to a long journal's size by doubling.
+        let unread = file.metadata()?.len().min(limit).saturating_sub(offset);
+        let mut bytes = Vec::with_capacity(usize::try_from(unread).unwrap_or(0));
         let mut reader = file;
         reader.seek(std::io::SeekFrom::Start(offset))?;
         reader
