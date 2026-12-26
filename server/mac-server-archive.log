@@ -1,0 +1,19 @@
+
+running 14 tests
+test api::tests::archive_checks_the_turn_the_client_observed ... ok
+test api::tests::archive_cleanup_only_preserves_the_existing_archive_decision ... ok
+test api::tests::archive_repairs_prior_metadata_failure_on_the_same_loaded_session ... ok
+test api::tests::archive_retries_a_failed_close_on_the_same_loaded_session ... ok
+test api::tests::archive_retries_close_after_refresh_observes_durable_turn_end ... ok
+test api::tests::async_question_routes_fence_identical_cards_on_other_owners_and_archive ... ok
+test api::tests::delayed_archive_and_input_leave_a_replacement_session_untouched ... ok
+test api::tests::session_labels::legacy_moves_and_missing_catalog_survive_archive_and_replay ... ok
+test terminal::tests::an_archived_session_closes_its_terminals_and_takes_no_new_one ... ok
+test terminal::tests::archive_drains_terminal_and_preserves_the_session_volume ... ok
+test terminal::tests::archive_waits_for_a_starting_terminal_to_acknowledge_close ... ok
+test terminal::tests::archive_waits_for_a_terminal_already_closing ... ok
+test terminal::tests::terminal_drain_is_bound_to_the_archived_incarnation ... ok
+test volumes::tests::archive_chunks_have_a_hard_byte_bound ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 410 filtered out; finished in 0.40s
+
