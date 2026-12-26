@@ -1,0 +1,23 @@
+   Compiling ev-protocol v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/h1-control/crates/ev-protocol)
+   Compiling ev-client v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/h1-control/crates/ev-client)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 16.23s
+     Running unittests src/lib.rs (/home/cirocosta/.cache/dot-ev2334.lSyMMY/target/debug/deps/ev_client-1828749cac9d54c3)
+
+running 1 test
+test tests::nonblank_input_requires_the_same_receipt_on_every_transport ... FAILED
+
+failures:
+
+---- tests::nonblank_input_requires_the_same_receipt_on_every_transport stdout ----
+
+thread 'tests::nonblank_input_requires_the_same_receipt_on_every_transport' (710399) panicked at crates/ev-client/src/tests.rs:2520:55:
+called `Result::unwrap_err()` on an `Ok` value: Accepted { seq: 0, input: None, lineage: None, title_edit: None }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::nonblank_input_requires_the_same_receipt_on_every_transport
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 250 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p ev-client --lib`

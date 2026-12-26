@@ -1,0 +1,36 @@
+   Compiling ev-session v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/h1-head/crates/ev-session)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.30s
+     Running unittests src/lib.rs (/home/cirocosta/.cache/dot-ev2334.lSyMMY/target/debug/deps/ev_session-84bce3d1136693d2)
+
+running 28 tests
+test remote_children::tests::a_failed_dispatch_claim_sends_no_request ... ok
+test remote_children::tests::a_held_resolver_cannot_use_a_newer_observation_base ... ok
+test remote_children::tests::a_new_route_replays_without_the_old_route_turn_or_cursor ... ok
+test remote_children::tests::a_replayed_stop_requires_the_original_parent_and_input ... ok
+test remote_children::tests::a_report_is_read_whole_from_the_remote_journal ... ok
+test remote_children::tests::a_stop_does_not_acknowledge_a_child_created_before_input_was_sent ... ok
+test remote_children::tests::a_stop_leaves_a_later_turn_alone_once_the_task_ended ... ok
+test remote_children::tests::a_stop_request_is_steering_input_bound_to_the_turn_that_runs ... ok
+test remote_children::tests::a_stop_sends_only_the_interrupt_even_with_a_request_queued ... ok
+test remote_children::tests::a_stop_that_finds_the_task_ended_meanwhile_stops_nothing ... ok
+test remote_children::tests::cancelled_operation_never_resolves_a_machine ... ok
+test remote_children::tests::coordination_transport_deadline_bounds_a_stalled_response ... ok
+test remote_children::tests::coordination_uses_the_validated_route_and_preserves_refusal_codes ... ok
+test remote_children::tests::discarded_remote_task_is_terminal_and_delivered_once_to_parent ... ok
+test remote_children::tests::discarded_task_reports_interruption_instead_of_waiting_forever ... ok
+test remote_children::tests::displaced_observation_drops_after_both_fences_release ... ok
+test remote_children::tests::first_observer_binding_retires_after_both_fences_release ... ok
+test remote_children::tests::held_child_observation_does_not_block_another_child ... ok
+test remote_children::tests::human_control_withdraws_remote_task_approval_without_claiming_it ... ok
+test remote_children::tests::large_replay_advances_cursor_without_exposing_partial_approvals ... ok
+test remote_children::tests::lost_launch_responses_are_confirmed_from_remote_durable_events ... ok
+test remote_children::tests::outbound_child_supervision_resumes_cursor_and_forwards_approval ... ok
+test remote_children::tests::peer_operations_keep_refusal_codes ... ok
+test remote_children::tests::remote_errors_narrow_known_codes_and_preserve_unknown_fallback ... ok
+test remote_children::tests::repeat_and_conflicting_bindings_keep_the_cursor ... ok
+test remote_children::tests::stale_terminal_route_cannot_acknowledge_foreground_stop ... ok
+test remote_children::tests::stop_after_create_declines_submission_even_if_the_create_reply_was_lost ... ok
+test remote_children::tests::task_result_survives_later_human_turns_and_approvals ... ok
+
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 1164 filtered out; finished in 0.21s
+

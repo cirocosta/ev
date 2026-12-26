@@ -1,0 +1,19 @@
+Final PR head df5d5ef495dd842569847308341b50073bf9110d
+Tree e5211cee3d558a38e085c851a624f5aa9ca8d026
+Base 1c2d6722578cf6443fd4c40ef8d5334f24e64f12
+Production/client tested source commit 3c765d7ba100b900aff3274fa90c858b263dca28
+ crates/ev-session/src/remote_children.rs | 20 ++++++++++++++++----
+ docs/http-api-routes.md                  |  2 +-
+ 2 files changed, 17 insertions(+), 5 deletions(-)
+crates/ev-client unchanged source subtree
+93f3038904412e66ced864134c640b14a1d017ab
+93f3038904412e66ced864134c640b14a1d017ab
+apps/ios/EvKit unchanged source subtree
+d9676eb4c541e333430cc8be1629c7bca41d1237
+d9676eb4c541e333430cc8be1629c7bca41d1237
+Format/diff checks
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+swift-driver version: 1.168.6 Apple Swift version 6.4.4 (swiftlang-6.4.4.3.6 clang-2100.5.3.3)
+Target: arm64-apple-macosx27.2.0
