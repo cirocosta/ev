@@ -5,7 +5,7 @@ use crate::journal::AppendClass;
 use crate::{
     Arc, AuthoritativeState, Duration, Inner, Journal, Manager, MutexGuard, Ordering, Path,
     PathBuf, ResourceCleanup, Result, Session, SessionError, Settings, Value, check_controller, fs,
-    json, lock, now, text, valid_id, validate_id,
+    json, lock, text, valid_id, validate_id,
 };
 use ev_protocol::ArchiveRequest;
 use ev_store::project::{Provisioner, RemovalPolicy, WorkspaceIntent};
@@ -14,9 +14,12 @@ use sha2::{Digest as _, Sha256};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use tokio_util::sync::CancellationToken;
 
+mod archive;
 mod branch_stage;
 mod fork;
 mod fork_history;
+
+use archive::{check_workspace_choice, normalize_review};
 
 #[cfg(test)]
 use branch_stage::{
@@ -1303,189 +1306,6 @@ impl Session {
         })
     }
 
-    fn check_archive_incarnation(owner: &Inner, expected: &str) -> Result<()> {
-        if expected.is_empty() {
-            return Err(SessionError::invalid(
-                "expected_incarnation must be nonempty",
-            ));
-        }
-        if expected != text(&owner.state.session, "incarnation") {
-            return Err(SessionError::new(
-                ErrorCode::ArchiveIncarnationMismatch,
-                "the session incarnation does not match; refresh the session before retrying",
-            ));
-        }
-        Ok(())
-    }
-
-    fn repair_archive(
-        &self,
-        owner: &mut Inner,
-        client: &str,
-        archive: &mut ArchiveRequest,
-    ) -> Result<()> {
-        let refreshed = owner.state.turn.is_none()
-            && archive.expected_turn.as_deref() == Some("")
-            && archive.expected_incarnation.is_some();
-        // Normalize before replay: replaying a pending completion can make the
-        // archive complete before this same request reaches final admission.
-        if refreshed
-            && owner.state.closed
-            && !owner.state.archive_complete()
-            && owner.refreshed_archive_client.as_deref() == Some(client)
-            && let Some(close) = &owner.state.archive_close
-        {
-            archive.expected_turn = Some(text(close, "expected_turn").to_owned());
-        }
-        if owner.broken.is_none() {
-            return Ok(());
-        }
-        let close = {
-            let mut records = owner.journal.pending_records();
-            let Some(first) = records.next() else {
-                return crate::check_loaded(owner);
-            };
-            match text(&first, "type") {
-                "close" if owner.closing && !owner.state.closed && records.next().is_none() => {
-                    Some(first["close"]["archive"].clone())
-                }
-                "archive" if owner.state.closed && records.next().is_none() => {
-                    if first["archive"]["keep_workspace"].as_bool() != Some(archive.keep_workspace)
-                    {
-                        return Err(SessionError::invalid(
-                            "pending archive has a different workspace choice",
-                        ));
-                    }
-                    None
-                }
-                "archive.review" if records.next().is_none() => {
-                    let pending = &first["review"];
-                    if text(pending, "client") != client
-                        || !archive
-                            .review
-                            .as_ref()
-                            .is_some_and(|review| same_review_content(review, pending))
-                    {
-                        return Err(SessionError::invalid(
-                            "pending archive review requires the original client and approved record",
-                        ));
-                    }
-                    None
-                }
-                // neither an input/opening nor an operation-specific receipt
-                // (such as an async question reply) is archive-repairable.
-                _ if owner.journal.pending_class()
-                    == Some(AppendClass::ArchiveReplayableFinalization)
-                    || (passive_archive_record(&first)
-                        && records.all(|event| passive_archive_record(&event))) =>
-                {
-                    None
-                }
-                _ => return crate::check_loaded(owner),
-            }
-        };
-        // A refresh can see the durable turn end before the pending close.
-        let refreshed_close = close
-            .as_ref()
-            .map(|close| text(close, "expected_turn"))
-            .filter(|turn| refreshed && !turn.is_empty());
-        if let Some(turn) = refreshed_close {
-            archive.expected_turn = Some(turn.to_owned());
-        }
-        Self::check_archive_request(owner, client, archive, close.as_ref())?;
-        if archive.keep_workspace && owner.state.has_pod() {
-            return Err(SessionError::invalid(
-                "a pod session always keeps its volume; use --discard-workspace to skip copying the pod's files back",
-            ));
-        }
-        self.replay_storage(owner, true)?;
-        Self::admit_archive(owner, client, archive)?;
-        if refreshed_close.is_some() {
-            owner.refreshed_archive_client = Some(client.to_owned());
-        }
-        Ok(())
-    }
-
-    fn admit_archive(owner: &Inner, client: &str, archive: &ArchiveRequest) -> Result<()> {
-        crate::check_loaded(owner)?;
-        Self::check_archive_request(owner, client, archive, None)
-    }
-
-    fn check_archive_request(
-        owner: &Inner,
-        client: &str,
-        archive: &ArchiveRequest,
-        pending_close: Option<&Value>,
-    ) -> Result<()> {
-        check_controller(owner, client)?;
-        if client.is_empty() {
-            return Err(SessionError::invalid("a client identity is required"));
-        }
-        if let Some(expected) = archive.expected_incarnation.as_deref() {
-            Self::check_archive_incarnation(owner, expected)?;
-        }
-        // closing can end the live turn before writing close. Its receipt
-        // carries the original turn fence, even while the write is pending.
-        let close = pending_close.or(owner.state.archive_close.as_ref());
-        let turn = if owner.state.closed || pending_close.is_some() {
-            close.map_or("", |close| text(close, "expected_turn"))
-        } else {
-            owner.state.turn.as_deref().unwrap_or_default()
-        };
-        if !owner.cascading
-            && let Some(expected) = archive.expected_turn.as_deref()
-            && expected != turn
-        {
-            return Err(SessionError::new(
-                ErrorCode::ArchiveTurnMismatch,
-                "the active turn changed before archive; refresh the session before retrying",
-            ));
-        }
-        if archive.keep_workspace && owner.state.review.is_some() {
-            return Err(SessionError::invalid(
-                "reviewed archives cannot keep the workspace",
-            ));
-        }
-        if let Some(close) = pending_close.filter(|close| !close.is_null())
-            && close["keep_workspace"].as_bool() != Some(archive.keep_workspace)
-        {
-            return Err(SessionError::invalid(
-                "pending close has a different workspace choice",
-            ));
-        }
-        check_workspace_choice(&owner.state, archive.keep_workspace)?;
-        if let (Some(review), Some(previous)) = (&archive.review, &owner.state.review)
-            && !same_review_content(previous, review)
-        {
-            return Err(SessionError::invalid(
-                "archive review is immutable; retry with the approved record",
-            ));
-        }
-        Ok(())
-    }
-
-    fn append_archive_review(
-        &self,
-        owner: &mut Inner,
-        client: &str,
-        review: Option<Value>,
-    ) -> Result<()> {
-        if let Some(mut review) = review
-            && owner.state.review.is_none()
-        {
-            review["client"] = json!(client);
-            review["time"] = json!(now());
-            self.append(
-                owner,
-                "archive.review",
-                "review",
-                review,
-                AppendClass::Finalization,
-            )?;
-        }
-        Ok(())
-    }
-
     pub fn verify_workspace(&self) -> Result<()> {
         self.verify_named_project()?;
         self.verify_workspace_path().map(|_| ())
@@ -1509,35 +1329,6 @@ impl Session {
         self.manager()?
             .verify_lifecycle_binding(&description, workspace.as_ref())
     }
-}
-
-// these records report prior activity; they do not admit a new input or turn.
-fn passive_archive_record(event: &Value) -> bool {
-    match text(event, "type") {
-        "meta" | "turn.end" | "thinking" | "codemode.result" => true,
-        "message" => matches!(text(&event["message"], "role"), "assistant" | "tool"),
-        _ => false,
-    }
-}
-
-/// A completed archive already chose what happens to its workspace.
-fn check_workspace_choice(state: &AuthoritativeState, keep: bool) -> Result<()> {
-    if let Some(close) = &state.archive_close
-        && close["keep_workspace"].as_bool() != Some(keep)
-    {
-        return Err(SessionError::invalid(
-            "archive close already committed with a different workspace choice",
-        ));
-    }
-    if let Some(archive) = &state.archive
-        && state.archive_complete()
-        && archive["keep_workspace"].as_bool().unwrap_or(false) != keep
-    {
-        return Err(SessionError::invalid(
-            "archive cleanup already completed with a different workspace choice",
-        ));
-    }
-    Ok(())
 }
 
 #[derive(Serialize, serde::Deserialize, Default)]
@@ -1600,50 +1391,6 @@ pub(crate) fn private_directory(parent: &Path, name: &str) -> Result<PathBuf> {
     fs::File::open(parent)?.sync_all()?;
     Ok(path)
 }
-#[derive(serde::Deserialize)]
-struct ArchiveContent {
-    summary: String,
-    #[serde(default)]
-    draft: String,
-    #[serde(default)]
-    labels: Vec<String>,
-}
-fn normalize_review(review: Value) -> Result<Value> {
-    let review: ArchiveContent = serde_json::from_value(review)?;
-    if review.summary.len() > 16 << 10 {
-        return Err(SessionError::invalid(
-            "archive summary must not exceed 16 KiB",
-        ));
-    }
-    if review.draft.len() > 16 << 10 {
-        return Err(SessionError::invalid(
-            "archive draft must not exceed 16 KiB",
-        ));
-    }
-    if review.labels.len() > 12 {
-        return Err(SessionError::invalid("archive permits at most 12 labels"));
-    }
-    let mut labels = Vec::new();
-    for label in review.labels {
-        let label = label.trim().to_lowercase();
-        if label.is_empty() || label.chars().count() > 40 {
-            return Err(SessionError::invalid(
-                "archive labels must contain 1 to 40 runes",
-            ));
-        }
-        if !labels.contains(&label) {
-            labels.push(label);
-        }
-    }
-    Ok(json!({"summary":review.summary,"draft":review.draft,"labels":labels}))
-}
-
-// compare only the approved content, not journal metadata such as client and time.
-fn same_review_content(left: &Value, right: &Value) -> bool {
-    text(left, "summary") == text(right, "summary")
-        && text(left, "draft") == text(right, "draft")
-        && left["labels"] == right["labels"]
-}
 
 pub(crate) fn run_project<T>(
     future: impl std::future::Future<Output = ev_store::Result<T>>,
@@ -1669,7 +1416,7 @@ thread_local! {
 mod tests {
     use super::fork_history::{branch_event, fork_events};
     use super::*;
-    use crate::{AtomicBool, BTreeMap, Config, Parent, new_id};
+    use crate::{AtomicBool, BTreeMap, Config, Parent, new_id, now};
 
     pub(super) struct Fixture {
         pub(super) root: PathBuf,
