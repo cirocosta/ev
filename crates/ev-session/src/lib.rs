@@ -869,60 +869,6 @@ impl Session {
             "session_incarnation_mismatch",
         )
     }
-    pub fn planning(&self, client: &str, enabled: bool) -> Result<()> {
-        self.planning_receipt(client, enabled, None).map(drop)
-    }
-
-    pub fn planning_receipt(
-        &self,
-        client: &str,
-        enabled: bool,
-        expected: Option<&str>,
-    ) -> Result<(u64, String)> {
-        if let Some(expected) = expected {
-            self.check_incarnation(expected)?;
-        }
-        // the mode only shapes the first turn, which waits for the sources.
-        let preparing =
-            |owner: &Inner| owner.state.prepares_sources() && owner.state.workspace_pending();
-        if !preparing(&lock(&self.inner)) {
-            self.verify_workspace()?;
-        }
-        let mut owner = lock(&self.inner);
-        input::check_incarnation(&owner, expected, "session_incarnation_mismatch")?;
-        self.action(&owner, client)?;
-        check_loaded(&owner)?;
-        if let Some(why) = owner.state.view.planning_selection_blocker() {
-            return Err(SessionError::conflict(why));
-        }
-        // An accepted implementation must open before a mode change can affect it.
-        if owner
-            .state
-            .queue()
-            .iter()
-            .any(|input| input.implementation.is_some())
-        {
-            return Err(SessionError::conflict(
-                "wait for the accepted implementation to start",
-            ));
-        }
-        if owner.saving && !preparing(&owner) {
-            return Err(SessionError::conflict(
-                "wait for the file save before changing Plan mode",
-            ));
-        }
-        if owner.state.view.planning_selected() == enabled {
-            return Ok((owner.state.last_seq, owner.journal.lineage.clone()));
-        }
-        self.append(
-            &mut owner,
-            "planning",
-            "planning",
-            json!({"enabled":enabled,"client":client}),
-            AppendClass::Normal,
-        )?;
-        Ok((owner.state.last_seq, owner.journal.lineage.clone()))
-    }
 }
 
 /// What the open turn's records say it spent: a lower bound, since a call
