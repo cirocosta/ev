@@ -1,9 +1,26 @@
-//! Verify recorded session bindings against their workspace or volume owner.
+//! Verify workspace bindings and bridge synchronous managed-store operations.
 
 use ev_store::project::{Provisioner, WorkspaceIntent};
 
 use crate::error::dirty_as_conflict;
-use crate::{Manager, Path, PathBuf, Result, Session, SessionError, Value, fs, json, lock, text};
+use crate::{
+    Duration, Manager, Path, PathBuf, Result, Session, SessionError, Value, fs, json, lock, text,
+};
+
+/// Run a managed-store future from a synchronous caller outside a Tokio runtime.
+pub(crate) fn run_project<T>(
+    future: impl std::future::Future<Output = ev_store::Result<T>>,
+) -> Result<T> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(600), future)
+            .await
+            .map_err(|_| SessionError::unavailable("managed workspace operation timed out"))?
+            .map_err(dirty_as_conflict)
+    })
+}
 
 impl Manager {
     pub(crate) fn verify_lifecycle_binding(

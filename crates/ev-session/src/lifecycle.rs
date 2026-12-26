@@ -1,6 +1,5 @@
 //! Journal-driven creation, independent history branches and resource retirement.
-use crate::error::dirty_as_conflict;
-use crate::{AuthoritativeState, Duration, Result, SessionError, Value};
+use crate::{AuthoritativeState, Result, Value};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
@@ -14,6 +13,8 @@ mod fork;
 mod fork_history;
 mod reads;
 mod workspace;
+
+pub(crate) use workspace::run_project;
 
 #[cfg(test)]
 use branch_stage::{
@@ -33,19 +34,6 @@ pub(crate) fn validate_history(events: &[Value]) -> Result<AuthoritativeState> {
     Ok(state)
 }
 
-pub(crate) fn run_project<T>(
-    future: impl std::future::Future<Output = ev_store::Result<T>>,
-) -> Result<T> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(600), future)
-            .await
-            .map_err(|_| SessionError::unavailable("managed workspace operation timed out"))?
-            .map_err(dirty_as_conflict)
-    })
-}
 #[cfg(test)]
 thread_local! {
     static FORK_CAPTURES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -62,10 +50,11 @@ mod tests {
     use super::archive::normalize_review;
     use super::fork_history::{branch_event, fork_events};
     use super::*;
+    use crate::error::dirty_as_conflict;
     use crate::journal::AppendClass;
     use crate::{
-        Arc, AtomicBool, BTreeMap, Config, ErrorCode, Manager, Ordering, Parent, PathBuf,
-        ResourceCleanup, Session, Settings, fs, json, lock, new_id, now, text,
+        Arc, AtomicBool, BTreeMap, Config, Duration, ErrorCode, Manager, Ordering, Parent, PathBuf,
+        ResourceCleanup, Session, SessionError, Settings, fs, json, lock, new_id, now, text,
     };
 
     pub(super) struct Fixture {
