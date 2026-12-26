@@ -92,6 +92,8 @@ pub enum Icon {
     Pencil,
     /// The composer's Send.
     ArrowUp,
+    /// The turn's progress checklist.
+    ListChecks,
     /// A plan step not started.
     Circle,
     /// A scheduled run.
@@ -152,7 +154,11 @@ pub enum Icon {
     Waveform,
 }
 
-const SOURCES: [(Icon, &str); 65] = [
+const SOURCES: [(Icon, &str); 66] = [
+    (
+        Icon::ListChecks,
+        include_str!("../assets/icons/list-checks.svg"),
+    ),
     (Icon::Archive, include_str!("../assets/icons/archive.svg")),
     (Icon::Settings, include_str!("../assets/icons/settings.svg")),
     (Icon::Mic, include_str!("../assets/icons/mic.svg")),

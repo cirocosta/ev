@@ -3253,10 +3253,6 @@ pub(crate) fn show(
             }
             let slash_on = !edit_requested && composer.slash.items.is_some();
             let mut style = field_style;
-            let goal_inset = style.padding.right;
-            if active_goal && !composer.field.is_empty() {
-                style.padding.right += 6.0 * ui.theme().caption.size;
-            }
             style.wants_tabs = slash_on;
             style.submit = if slash_on || edit_requested {
                 Submit::Never
@@ -3418,18 +3414,6 @@ pub(crate) fn show(
             // takes precedence over this restoration.
             if answer_focus == Some(true) {
                 ui.restore_control(field_id, None);
-            }
-            if active_goal && !composer.field.is_empty() {
-                let anchor = ev_ui::Anchor::Inside {
-                    id,
-                    x: Align::End,
-                    y: Align::Center,
-                    offset: ev_draw::geom::Point::new(-goal_inset, 0.0),
-                };
-                let caption = ui.theme().caption;
-                ui.floating_decoration(Id::new("active-goal"), anchor, &Style::row(), |ui| {
-                    ui.label(Id::new("goal"), "Goal active", &caption, false);
-                });
             }
             // Room controls reserve text space but do not move or resize the field.
             if let Some(voice) = view.voice {

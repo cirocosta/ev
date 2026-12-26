@@ -135,6 +135,159 @@ fn commentary_has_space_on_both_sides_without_spreading_out_tool_rows() {
 }
 
 #[test]
+fn returning_to_peer_activity_uses_the_same_gap_after_a_plan_and_a_call() {
+    use ev_desk::feed::paint::gap_above;
+
+    let mut j = turn();
+    j.push(
+        1,
+        "message",
+        json!({"role":"assistant","phase":"commentary","text":"Plan the change."}),
+    );
+    let plan = json!({"title":"The rollout checklist","goal":"Review","steps":[{"text":"Inspect","status":"pending"}]});
+    j.call(
+        2,
+        "plan",
+        "plan",
+        plan.clone(),
+        json!({"text":"ok","facts":{"plan":plan}}),
+    );
+    j.push(
+        3,
+        "message",
+        json!({"role":"assistant","phase":"commentary","text":"Ask for a review."}),
+    );
+    call(&mut j, "read-first", json!({"text":"ok"}));
+    call(&mut j, "read-second", json!({"text":"ok"}));
+    j.push(
+        4,
+        "thinking",
+        json!({"op":"delta","turn":"t","segment":"s","delta":"Consider the feedback"}),
+    );
+    j.push(5, "thinking", json!({"op":"end","turn":"t","segment":"s","duration_ms":2200,"truncated":false,"interrupted":false}));
+    j.push(6, "turn.end", json!({"id":"t","status":"done"}));
+    let mut rig = Rig::with_journal(&j.text());
+    let heads = rows_where(&mut rig, |b| matches!(b, RowBody::Group(_)));
+    for (_, id) in heads {
+        if rig.desk().feed().unwrap().view().surface().is_folded(id) {
+            click_on(&mut rig, id, Hit::Fold);
+        }
+    }
+    let plan = rows_where(&mut rig, |b| matches!(b, RowBody::Plan(_)))[0].1;
+    if !rig.desk().feed().unwrap().view().surface().is_folded(plan) {
+        click_on(&mut rig, plan, Hit::Fold);
+    }
+    let gap = |rig: &mut Rig, label: &str| {
+        let rows = screen::shown(rig);
+        let row = rows.iter().find(|r| r.has(label)).expect(label);
+        let surface = rig.desk().feed().unwrap().view().surface();
+        gap_above(&surface.row_at(row.index).unwrap())
+    };
+    assert_eq!(
+        [
+            gap(&mut rig, "Ask for a review."),
+            gap(&mut rig, "read-second"),
+            gap(&mut rig, "Thought for 2s")
+        ],
+        [16.0, 4.0, 16.0],
+    );
+    let text_top = |rig: &mut Rig, label: &str| {
+        let rows = screen::shown(rig);
+        let row = rows.iter().find(|r| r.has(label)).expect(label);
+        row.text(label).unwrap().y - row.rect.y
+    };
+    for (heading, next) in [
+        ("Plan the change.", "Ask for a review."),
+        ("Ask for a review.", "Thought for 2s"),
+    ] {
+        let id = screen::shown(&mut rig)
+            .iter()
+            .find(|row| row.has(heading))
+            .unwrap()
+            .id;
+        let open = text_top(&mut rig, next);
+        click_on(&mut rig, id, Hit::Fold);
+        assert!(
+            (text_top(&mut rig, next) - open).abs() < 0.01,
+            "spacing after folding {heading}"
+        );
+        click_on(&mut rig, id, Hit::Fold);
+        assert!(
+            (text_top(&mut rig, next) - open).abs() < 0.01,
+            "spacing after reopening {heading}"
+        );
+    }
+}
+
+#[test]
+fn a_thought_keeps_its_gap_after_foldable_tool_results() {
+    for (kind, label) in [
+        ("output", "./boundary"),
+        ("image", "Inspect the picture."),
+        ("observations", "fixture-command"),
+    ] {
+        let mut j = turn();
+        call(&mut j, "earlier", json!({"text":"earlier result"}));
+        if kind == "image" {
+            j.push(
+                2,
+                "message",
+                json!({"role":"assistant","phase":"commentary","text":"Inspect the picture."}),
+            );
+        }
+        if kind == "observations" {
+            j.call(2, "run", "shell", json!({"action":"run","command":"fixture-command"}),
+                json!({"text":"initial","facts":{"shell":{"id":"sh-fixture","background":true,"output_lines":1}}}));
+            j.call(3, "poll", "shell", json!({"action":"poll","id":"sh-fixture"}),
+                json!({"text":"done","facts":{"shell":{"id":"sh-fixture","exit_code":0,"output_lines":1}}}));
+        } else {
+            let mut result = json!({"text":"review result"});
+            if kind == "image" {
+                result["attachments"] = json!([{"ref":"ab".repeat(32),"name":"fixture.png",
+                    "mime":"image/png","size":128,"width":64,"height":32}]);
+            }
+            call(&mut j, "boundary", result);
+        }
+        j.push(
+            4,
+            "thinking",
+            json!({"op":"delta","turn":"t","segment":"s","delta":"Consider the feedback"}),
+        );
+        j.push(5, "thinking", json!({"op":"end","turn":"t","segment":"s","duration_ms":2200,"truncated":false,"interrupted":false}));
+        let mut rig = Rig::with_journal(&j.text());
+        let result = rows_where(&mut rig, |body| match body {
+            RowBody::Attachments(_) => kind == "image",
+            RowBody::Originals(_) => kind == "observations",
+            RowBody::Output(_) => kind == "output",
+            _ => false,
+        })
+        .last()
+        .expect("tool result")
+        .1;
+        screen::reveal(&mut rig, result);
+        let heading = screen::shown(&mut rig)
+            .iter()
+            .find(|row| row.has(label))
+            .unwrap()
+            .id;
+        let thought = rows_where(&mut rig, |body| matches!(body, RowBody::Thinking(_)))[0].1;
+        let offset = |rig: &mut Rig| {
+            let row = painted(rig, thought);
+            row.texts[0].y - row.rect.y
+        };
+        assert!(screen::row(&mut rig, result).is_some());
+        let open = offset(&mut rig);
+        click_on(&mut rig, heading, Hit::Fold);
+        assert!(screen::row(&mut rig, result).is_none());
+        let closed = offset(&mut rig);
+        assert!(
+            (open - 16.0).abs() < 0.01 && (closed - 16.0).abs() < 0.01,
+            "{kind}: open {open}, closed {closed}"
+        );
+    }
+}
+
+#[test]
 fn a_program_and_its_edits_share_the_commentary_column() {
     let mut j = turn();
     j.push(

@@ -192,7 +192,7 @@ fn check_grid(window: &mut Window, narrow: bool) -> (u64, u64) {
     let (plan, title) = text("Use the existing archive worker");
     let (_, count) = text("1/3");
     let (_, path) = text("settings.rs");
-    let (thinking, thought) = text("Thought for 1s");
+    let (thinking, thought) = text("Thought for 2s");
     let (note, commentary) = text("I’ll check whether");
     let (read, verb) = text("Read");
     let (search, _) = text("Searched");
@@ -291,7 +291,7 @@ fn activity_journal() -> String {
     let mut log = Journal::new(json!({"title":"Local archive startup"}));
     log.push(1, "turn.start", json!({"id":"t1"}))
         .push(2, "message", json!({"role":"user","text":"Can `archive-worker` start from the existing config without any command-line flags?"}));
-    for (at, segment, duration) in [(3, "first", 1500), (10, "second", 8)] {
+    for (at, segment, duration) in [(3, "first", 2500), (10, "second", 1500)] {
         log.push(at, "thinking", json!({"op":"delta","turn":"t1","segment":segment,"delta":"Compare the options."}))
             .push(at, "thinking", json!({"op":"end","turn":"t1","segment":segment,"duration_ms":duration,"truncated":false,"interrupted":false}));
         if segment == "first" {

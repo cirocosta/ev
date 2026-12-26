@@ -137,6 +137,7 @@ impl FeedTab {
             &mut self.view,
             cx,
             (layout_width, prepared),
+            self.quiet_thinking.map(|id| id.0),
             &self.prepare.pictures,
             &self.waker,
             retirement,

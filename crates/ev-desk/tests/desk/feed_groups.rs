@@ -453,9 +453,19 @@ fn a_thought_previews_only_its_recorded_summary_in_the_available_width() {
             .all(|row| !row.has("A separate detail"))
     );
     click_on(&mut rig, summarized, Hit::Fold);
-    assert_eq!(painted(&mut rig, summarized).line(), "Thought");
+    let expanded = painted(&mut rig, summarized);
+    assert_eq!(
+        expanded.line(),
+        wide.line(),
+        "the preview stays in the header"
+    );
+    assert_eq!(expanded.rect.h, wide.rect.h);
     let shown = screen::shown(&mut rig);
-    assert_eq!(shown.iter().filter(|row| row.has(title)).count(), 1);
+    assert!(
+        shown
+            .iter()
+            .any(|row| row.id != summarized && row.has(title))
+    );
     assert!(shown.iter().any(|row| row.has("A separate detail")));
     click_on(&mut rig, summarized, Hit::Fold);
     assert_eq!(painted(&mut rig, summarized).line(), wide.line());

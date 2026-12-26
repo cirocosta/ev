@@ -1698,7 +1698,10 @@ impl Rig {
 
     /// Like `with_bus`, over a clock that stands at `now_ms`.
     pub fn with_bus_at(journal: &str, now_ms: i64) -> (Rig, Bus) {
-        let clock: ev_desk::app::Clock = Arc::new(move || now_ms);
+        Self::with_bus_clock(journal, Arc::new(move || now_ms))
+    }
+
+    pub fn with_bus_clock(journal: &str, clock: ev_desk::app::Clock) -> (Rig, Bus) {
         Self::build(
             journal,
             "",
