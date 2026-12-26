@@ -5249,7 +5249,7 @@ async fn matches_recorded_session_http_contract() {
         std::collections::BTreeMap::new(),
     ));
     let cases: Vec<Value> =
-        serde_json::from_str(include_str!("../../tests/fixtures/http-v9.json")).unwrap();
+        serde_json::from_str(include_str!("../../tests/fixtures/http-v10.json")).unwrap();
     for case in cases {
         let body = if case["body"].is_null() {
             String::new()
