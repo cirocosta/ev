@@ -67,6 +67,8 @@ mod pods;
 mod prompts;
 mod questions;
 mod read_budget;
+mod replay;
+use replay::{durable_state, open_journal};
 mod runtime;
 mod save_attachment;
 pub mod schedules;
@@ -2290,16 +2292,6 @@ fn frame(kind: &str, key: &str, value: Value) -> Value {
     frame
 }
 
-/// The authority `journal`'s durable records fold into, as a load builds
-/// it: a failed group write leaves state ahead of them.
-fn durable_state(journal: &Journal) -> Result<AuthoritativeState> {
-    let mut state = AuthoritativeState::default();
-    for line in journal.lines() {
-        state.apply_line(&journal::decode(line), line)?;
-    }
-    Ok(state)
-}
-
 /// Refuse a client other than the one controlling the session, if one does.
 fn check_controller(owner: &Inner, client: &str) -> Result<()> {
     if !owner.controller.is_empty() && owner.controller != client {
@@ -2347,23 +2339,6 @@ fn claimable(owner: &Inner) -> bool {
         && owner.state.has_pod()
         && !owner.state.archive_complete();
     !owner.unloaded && (unfinished || !(owner.stopping || owner.state.closed))
-}
-
-/// Open the journal at `path` and fold its records into a new authority,
-/// which keeps message records as the journal's lines. Each record folds
-/// from its line's text, which most records need not decode as a value.
-fn open_journal(path: &Path, on_trim: impl FnOnce()) -> Result<(Journal, AuthoritativeState)> {
-    let mut state = AuthoritativeState::default();
-    let journal = Journal::open_with_lines(
-        path,
-        |text, line| {
-            state.apply_text(text, line)?;
-            // Runs under the writer lock, before tail repair or sync.
-            refuse_disabled_reclaim(&state)
-        },
-        on_trim,
-    )?;
-    Ok((journal, state))
 }
 
 fn refuse_disabled_reclaim(state: &AuthoritativeState) -> Result<()> {
