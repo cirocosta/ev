@@ -2638,18 +2638,7 @@ impl Session {
     // archive admission is rechecked after replay. Until then, do not end a
     // live turn, discard inputs, refill launches, or start a worker.
     fn replay_storage(&self, owner: &mut Inner, archive_only: bool) -> Result<()> {
-        if owner.unloaded {
-            return Err(SessionError::closed());
-        }
-        if owner.cancel.is_some() || owner.saving || (archive_only && owner.forwarding) {
-            return Err(SessionError::conflict(
-                "the session is stopping after a storage failure; retry once it settles",
-            ));
-        }
-        // retry can settle uncertain bytes, but cannot replace an untrusted fold.
-        if owner.refold_failed {
-            return check_loaded(owner);
-        }
+        check_storage_replay(owner, archive_only)?;
         let cause = owner.broken.clone();
         let interrupted_turn = owner.state.turn.is_some();
         // a group repairs as a unit: all of its records, then each applied
@@ -2974,6 +2963,22 @@ fn check_controller(owner: &Inner, client: &str) -> Result<()> {
             ErrorCode::NotController,
             "another client controls this session",
         ));
+    }
+    Ok(())
+}
+
+fn check_storage_replay(owner: &Inner, archive_only: bool) -> Result<()> {
+    if owner.unloaded {
+        return Err(SessionError::closed());
+    }
+    if owner.cancel.is_some() || owner.saving || (archive_only && owner.forwarding) {
+        return Err(SessionError::conflict(
+            "the session is stopping after a storage failure; retry once it settles",
+        ));
+    }
+    // retry can settle uncertain bytes, but cannot replace an untrusted fold.
+    if owner.refold_failed {
+        return check_loaded(owner);
     }
     Ok(())
 }
