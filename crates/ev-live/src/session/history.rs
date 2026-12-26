@@ -126,7 +126,7 @@ impl History {
                 let body = match &*row.body {
                     RowBody::Text(text) if matches!(text.role, Role::User | Role::Answer) => {
                         let mut block = text.clone();
-                        block.answer_seq = None;
+                        block.journal_seq = None;
                         block.live = false;
                         if matches!(block.kind, BlockKind::Image { .. }) {
                             block.kind = BlockKind::Paragraph;
@@ -162,6 +162,8 @@ impl History {
                     }
                     RowBody::Attachments(images) if images.source.is_none() => {
                         RowBody::Attachments(crate::row::AttachmentsRow {
+                            opens: false,
+                            journal_seq: None,
                             items: Arc::clone(&images.items),
                             source: Some(key.clone()),
                         })

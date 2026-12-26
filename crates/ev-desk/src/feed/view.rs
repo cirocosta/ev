@@ -241,6 +241,7 @@ pub struct FeedTab {
     holds_end: Option<u64>,
     /// The message under the pointer, which shows its controls.
     hovered: Option<Hovered>,
+    action_stops: Vec<ActionStop>,
     /// The "Search this chat" field and what it found, while it shows.
     search: Option<super::search::Search>,
     /// A worker that builds the rows of a snapshot that changed many.
@@ -287,13 +288,23 @@ pub(crate) const TICK: std::time::Duration = std::time::Duration::from_millis(25
 /// The line follows the first message: no further down than its rows.
 const SETUP_WITHIN: usize = 64;
 
+#[derive(Clone, Copy, PartialEq)]
+struct ActionStop {
+    index: usize,
+    id: Id,
+    rect: ev_draw::geom::Rect,
+    label: &'static str,
+}
+
 /// A message the pointer is on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hovered {
     /// The message's first row.
     pub head: u64,
-    /// Whose message it is.
-    pub role: Role,
+    range: std::ops::Range<usize>,
+    generation: u64,
+    epoch: u64,
+    voice_end: Option<u64>,
 }
 
 impl FeedTab {
@@ -426,6 +437,7 @@ impl FeedTab {
             window_height: 0.0,
             holds_end: None,
             hovered: None,
+            action_stops: Vec::new(),
             search: None,
             catch: None,
             inline_once: false,
@@ -604,6 +616,16 @@ impl FeedTab {
     #[cfg(feature = "probe")]
     pub fn presented_snapshot(&self) -> Option<&Arc<SessionSnap>> {
         self.presented.as_ref()
+    }
+
+    /// Hits describe the last painted chunks, not a newly adopted replay.
+    pub(crate) fn painted_source_matches(&self) -> bool {
+        self.presented.as_ref().is_some_and(|shown| {
+            shown.same_source(&self.snap)
+                && shown.rows_epoch == self.snap.rows_epoch
+                && shown.rows_epoch == shown.reset_epoch
+                && shown.rows.ptr_eq(&self.snap.rows)
+        })
     }
 
     /// Whether the slot holds something newer than what is shown.
@@ -970,7 +992,8 @@ impl FeedTab {
         // answers that were laid out may be taller than their preview
         let headers_changed = self.code_headers.track(self.view.surface(), view);
         let pan_changed = self.track_diagram_headers(scale);
-        let actions_changed = self.setup_actions.track(self.view.surface());
+        let actions_changed =
+            self.setup_actions.track(self.view.surface()) | self.track_action_stops();
         let layout_width = self.view.surface().shown_viewport().w;
         self.judge_answers(if layout_width > 0.0 {
             layout_width
@@ -1215,11 +1238,26 @@ impl FeedTab {
     /// (`hot`), which keeps the message hovered. Returns the message
     /// whose controls show.
     pub fn track_hover(&mut self, over: Option<usize>, hot: bool) -> Option<&Hovered> {
-        // a long answer is many rows, and each frame asks: walk them once
+        if self.hovered.as_ref().is_some_and(|h| {
+            h.generation == self.snap.generation
+                && h.epoch == self.snap.rows_epoch
+                && over.map_or(hot, |i| h.range.contains(&i))
+        }) {
+            return self.hovered.as_ref();
+        }
         let message = over.and_then(|at| self.message(at));
-        let found = message.as_ref().and_then(|(range, role)| {
+        let found = message.as_ref().and_then(|(range, _)| {
             let head = self.list.rows().get(range.start)?.id.0;
-            Some(Hovered { head, role: *role })
+            let last = self.list.rows().get(range.end - 1)?;
+            let voice_end = matches!(&*last.body, RowBody::Text(block) if block.from_voice)
+                .then_some(last.id.0);
+            Some(Hovered {
+                head,
+                range: range.clone(),
+                generation: self.snap.generation,
+                epoch: self.snap.rows_epoch,
+                voice_end,
+            })
         });
         if found.is_some() {
             self.hovered = found;
@@ -1274,22 +1312,74 @@ impl FeedTab {
         self.hovered.as_ref().map(|hovered| hovered.head)
     }
 
-    /// The exact recorded answer behind the chip, if it belongs to this journal.
-    pub(crate) fn answer_transcript(&self, head: u64) -> Option<(Id, &str, u64)> {
-        if self.snap.rows_epoch != self.snap.reset_epoch {
-            return None;
+    /// Only prepared heads on screen become action stops. Opening the menu,
+    /// not declaring a stop, resolves the rest of the message.
+    fn track_action_stops(&mut self) -> bool {
+        let mut count = 0;
+        let mut changed = false;
+        let surface = self.view.surface();
+        for shown in surface.shown_rows() {
+            if shown.chunk.is_none() {
+                continue;
+            }
+            let Some(row) = self
+                .list
+                .rows()
+                .get(shown.index)
+                .filter(|r| r.id.0 == shown.id)
+            else {
+                continue;
+            };
+            let label = match &*row.body {
+                RowBody::Text(b) if b.opens && b.role == Role::User => "Message actions",
+                RowBody::Text(b) if b.opens && b.role == Role::Answer => "Answer actions",
+                RowBody::Text(b) if b.journal_seq.is_some() => "Commentary actions",
+                RowBody::Attachments(a) if a.opens && a.journal_seq.is_some() => {
+                    "Attachment actions"
+                }
+                _ => continue,
+            };
+            let id = Id::new("message-trigger")
+                .with(shown.id)
+                .with(self.snap.rows_epoch);
+            let stop = ActionStop {
+                index: shown.index,
+                id,
+                rect: shown.rect,
+                label,
+            };
+            if let Some(old) = self.action_stops.get_mut(count) {
+                changed |= *old != stop;
+                *old = stop;
+            } else {
+                self.action_stops.push(stop);
+                changed = true;
+            }
+            count += 1;
         }
-        let row = self.list.rows().get(self.view.surface().row_index(head)?)?;
-        let RowBody::Text(block) = &*row.body else {
-            return None;
-        };
-        let (incarnation, _) = self.snap.transcript_owner()?;
-        let seq = block.answer_seq?.get();
-        let id = Id::within(Id::new("answer-transcript"), Id::new(incarnation))
-            .with(head)
-            .with(seq)
-            .with(self.snap.rows_epoch);
-        Some((id, incarnation, seq))
+        changed |= count != self.action_stops.len();
+        self.action_stops.truncate(count);
+        changed
+    }
+
+    pub(crate) fn message_trigger(
+        &self,
+        ui: &mut ev_ui::Ui,
+        styles: &Styles,
+    ) -> Option<(usize, ev_draw::geom::Point, Id)> {
+        let mut pressed = None;
+        for stop in &self.action_stops {
+            if let Some(back) =
+                crate::chrome::message::trigger(ui, styles, stop.rect, stop.id, stop.label)
+            {
+                pressed = Some((
+                    stop.index,
+                    ev_draw::geom::Point::new(stop.rect.x + stop.rect.w - 18.0, stop.rect.y + 16.0),
+                    back,
+                ));
+            }
+        }
+        pressed
     }
 
     /// Where the text goes on a feed this wide: its left edge and width.
@@ -1306,13 +1396,7 @@ impl FeedTab {
     /// The window y where the message `hovered` names ends, when Live Voice
     /// handed it to the main thread.
     pub(crate) fn delegated_bottom(&self, hovered: &Hovered) -> Option<f32> {
-        let surface = self.view.surface();
-        let (range, _) = self.message(surface.row_index(hovered.head)?)?;
-        let last = self.list.rows().get(range.end - 1)?;
-        let RowBody::Text(block) = &*last.body else {
-            return None;
-        };
-        let rect = surface.row_rect(last.id.0).filter(|_| block.from_voice)?;
+        let rect = self.view.surface().row_rect(hovered.voice_end?)?;
         Some(rect.y + rect.h)
     }
 

@@ -339,8 +339,9 @@ the main workbench.
 
 ## Inspect the transcript and context
 
-Hover a recorded answer and choose **Show answer in Transcript** next to Copy and Fork to select
-its line in **Journal**. **Context** on your message shows the turn's first model request instead.
+Right-click a message, or Tab to its actions button and press Return, to copy the message or fork
+from it. **Show in Transcript** selects the recorded message in **Journal**. **Show Turn Context**
+shows the turn's first model request instead.
 **Inspect transcript and context** in Details or **Show Transcript** opens the journal.
 
 - **Context** lists one request: instructions, tools, and conversation with their sizes and shares,

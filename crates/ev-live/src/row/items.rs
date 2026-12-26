@@ -334,6 +334,17 @@ pub fn build(
                 detail::attachments(attachments, 1, out);
             } else {
                 message(text, attachments, out);
+                let source = std::num::NonZeroU64::new(*seq);
+                for (i, piece) in out[start..].iter_mut().enumerate() {
+                    match &mut piece.body {
+                        RowBody::Text(block) if block.opens => block.journal_seq = source,
+                        RowBody::Attachments(row) => {
+                            row.journal_seq = source;
+                            row.opens = i == 0;
+                        }
+                        _ => {}
+                    }
+                }
             }
             if cx.transcript.voice.contains_key(input) {
                 for piece in &mut out[start..] {
@@ -387,9 +398,7 @@ pub fn build(
                 && let RowBody::Text(block) = &mut piece.body
             {
                 block.opens = true;
-                if !attached {
-                    block.answer_seq = std::num::NonZeroU64::new(*seq);
-                }
+                block.journal_seq = std::num::NonZeroU64::new(*seq);
             }
             let class = if attached { Class::Run } else { Class::Barrier };
             let mut built = Built::new(id, class, out, start);

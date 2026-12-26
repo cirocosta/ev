@@ -706,7 +706,7 @@ fn expect_continuous_assistant(rig: &mut Rig) {
                         && snap.status == ev_live::Status::Live
                         && snap.rows.iter().any(|row| {
                             matches!(&*row.body, ev_live::RowBody::Text(block)
-                        if &*block.text == "the answer" && block.answer_seq.is_none())
+                        if &*block.text == "the answer" && block.journal_seq.is_none())
                         })
                 })
         },

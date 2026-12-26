@@ -1,69 +1,91 @@
-//! The Copy and Fork chip never covers a message's text: it sits outside
-//! the column's right edge when the window has room, else in the gap
-//! above the message's first line.
+//! The message action stop is reachable without hovering any message.
+use crate::common::{Rig, journal};
+use ev_host::{Key, Modifiers, code};
 
-use crate::common;
-
-use common::{Rig, journal};
-use ev_live::RowBody;
-use ev_live::row::model::Role;
-
-fn user_row(rig: &mut Rig) -> u64 {
-    rig.desk()
-        .feed()
-        .expect("feed")
-        .snapshot()
-        .rows
-        .iter()
-        .find(|r| matches!(&*r.body, RowBody::Text(t) if t.role == Role::User))
-        .expect("a prompt")
-        .id
-        .0
+#[test]
+fn tab_opens_message_actions_and_escape_returns_to_the_trigger() {
+    let mut rig = Rig::with_journal(&journal(&[("the prompt", "an answer")]));
+    let trigger = focus_trigger(&mut rig, "Message actions");
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    assert!(rig.center_of("Copy Message").is_some());
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(rig.center_of("Copy Message").is_none());
+    assert_eq!(rig.script.handler().focused_node_id(), Some(trigger));
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("the prompt"));
 }
 
-/// Hovers the prompt in a window `width` wide and returns the chip's
-/// rectangle and the prompt's text region.
-fn chip_and_text(width: f32) -> (ev_draw::geom::Rect, ev_draw::geom::Rect) {
-    let mut rig = Rig::with_journal(&journal(&[("a prompt that is here", "an answer")]));
-    rig.send(ev_host::Event::Resized {
-        size: (width, 900.0),
-        scale: 2.0,
-    });
-    rig.pump();
-    let id = user_row(&mut rig);
-    let row = rig
-        .desk()
-        .feed()
-        .expect("feed")
-        .view()
-        .surface()
-        .row_rect(id)
-        .expect("a rect");
-    rig.send(ev_host::Event::Pointer(ev_host::Pointer::new(
-        ev_host::PointerKind::Moved,
-        (row.x + 100.0, row.y + row.h - 6.0),
-    )));
-    rig.pump();
-    let (left, w) = ev_desk::feed::paint::column(row.w);
-    let (x, y, _, ch) = rig.rect_of("Copy message").expect("the chip");
-    let (fx, _, fw, _) = rig
-        .rect_of("Fork from this turn")
-        .expect("the fork control");
-    let chip = ev_draw::geom::Rect::new(x - 4.0, y, (fx + fw) - x + 8.0, ch);
-    // the text is below the gap above the row's first line (16)
-    let text = ev_draw::geom::Rect::new(row.x + left, row.y + 16.0, w, row.h - 16.0);
-    (chip, text)
+pub(super) fn focus_trigger(rig: &mut Rig, label: &str) -> ev_ui::Id {
+    super::transcript::await_label(rig, label);
+    let geometry = rig.script.handler().geometry();
+    let trigger = (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .find(|n| n.label() == label)
+        .unwrap()
+        .id();
+    for _ in 0..100 {
+        if rig.script.handler().focused_node_id() == Some(trigger) {
+            break;
+        }
+        rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+    }
+    assert_eq!(rig.script.handler().focused_node_id(), Some(trigger));
+    trigger
 }
 
 #[test]
-fn the_chip_is_beside_the_column_when_the_window_has_room_and_above_it_when_not() {
-    for width in [1500.0, 1000.0] {
-        let (chip, text) = chip_and_text(width);
-        assert!(
-            chip.x >= text.x + text.w - 0.5 || chip.y + chip.h <= text.y + 0.5,
-            "{width}: the chip {chip:?} covers the text {text:?}"
-        );
-        // and it stays level with the message or above, never inside
-        assert!(chip.y <= text.y + 0.5, "{width}: {chip:?} {text:?}");
+fn resetting_a_journal_invalidates_its_open_message_menu() {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("old prompt", "answer")]));
+    super::transcript::await_label(&mut rig, "Message actions");
+    let id = rig
+        .desk()
+        .feed()
+        .unwrap()
+        .snapshot()
+        .latest_user_row
+        .unwrap()
+        .0;
+    rig.message_menu(id);
+    assert!(rig.center_of("Show in Transcript").is_some());
+    bus.later.lock().unwrap().push(ev_live::Signal::Reset);
+    bus.append(&journal(&[("new prompt", "replacement")]));
+    rig.settle("new replay", |d| {
+        d.feed().is_some_and(|f| f.snapshot().rows_epoch > 0)
+    });
+    rig.nudge();
+    assert!(rig.center_of("Copy Message").is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn control_clicking_an_answer_link_opens_actions_without_following_it() {
+    let mut rig = Rig::with_journal(&journal(&[("go", "[here](https://example.com)")]));
+    super::transcript::await_label(&mut rig, "Answer actions");
+    let feed = rig.desk().feed().unwrap();
+    let id = feed
+        .snapshot()
+        .rows
+        .iter()
+        .find(|r| matches!(&*r.body, ev_live::RowBody::Text(b) if b.text.as_ref()=="here"))
+        .unwrap()
+        .id
+        .0;
+    let row = feed
+        .view()
+        .surface()
+        .shown_rows()
+        .find(|r| r.id == id)
+        .unwrap();
+    let pt = crate::common::text_point(&row, 1);
+    for kind in [ev_host::PointerKind::Down, ev_host::PointerKind::Up] {
+        let mut p = ev_host::Pointer::new(kind, (pt.x, pt.y));
+        p.button = Some(ev_host::Button::Left);
+        p.modifiers = Modifiers::CTRL;
+        rig.send(ev_host::Event::Pointer(p));
+        rig.pump();
     }
+    assert!(rig.center_of("Copy Link Address").is_some());
+    assert!(rig.center_of("Copy Answer").is_some());
+    assert_eq!(rig.opened(), [] as [String; 0]);
 }

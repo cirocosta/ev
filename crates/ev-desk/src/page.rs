@@ -646,8 +646,6 @@ impl Desk {
         let mut keys = FeedKeys::default();
         let mut turn_act = None;
         let mut setup_act = None;
-        let mut fork_at = None;
-        let mut transcript_at = None;
         let command = self
             .tabs
             .get(index)
@@ -677,10 +675,11 @@ impl Desk {
                 });
                 let view = tab.data.shown_view();
                 let response = crate::panel::declare_feed(ui, view, serial, room, target.map(|id| (id, &mut copy_candidates)));
-                if response.response.secondary_clicked()
-                    && let Some((at, action)) = crate::feed_ops::action_at_secondary(ui, response.response.id(), &mut tab.data, self.wiring.hub())
-                {
-                    self.link_menu = Some(crate::feed_ops::LinkMenu { serial: tab.serial, at, action });
+                if response.response.secondary_clicked() {
+                    self.link_menu = crate::feed_ops::action_at_secondary(ui, response.response.id(), &mut tab.data, self.wiring.hub(), serial);
+                }
+                if let Some((index, at, back)) = tab.data.message_trigger(ui, &self.styles) {
+                    self.link_menu = crate::feed_ops::message_menu(&tab.data, serial, index, at, back, Vec::new());
                 }
                 setup_act = tab.data.setup_actions(ui, &self.styles);
                 if let Some((order, text)) = response.selection_copy {
@@ -741,39 +740,15 @@ impl Desk {
                         fold_ring(ui, area, rect, column, label);
                     }
                 }
-                // a click belongs to the message that owned the control
-                // on screen, even if later input moved the pointer away
                 if let Some(head) = tab.data.hovered_message()
-                    && let Some(order) = message::copy_order(ui, head)
+                    && message::sent_clicked(ui, head)
                     && let Some(at) = tab.data.view().surface().row_index(head)
-                    && let Some((range, role)) = tab.data.message(at)
-                    && range.start == at
-                {
-                    clipboard.offer(order, FeedCopy::Text(tab.data.message_source(range, role)));
-                }
-                if let Some(head) = tab.data.hovered_message()
-                    && message::fork_clicked(ui, head)
-                {
-                    fork_at = Some(head);
-                }
-                if let Some(head) = tab.data.hovered_message()
-                    && let Some((id, incarnation, seq)) = tab.data.answer_transcript(head)
-                    && message::transcript_clicked(ui, id)
-                {
-                    transcript_at = Some((incarnation.to_owned(), seq));
-                }
-                // a prompt's turn actions act on the turn that holds it: the
-                // row above a turn's first prompt, further up for one sent
-                // while the turn ran. walked only on a click
-                if let Some(head) = tab.data.hovered_message()
-                    && let Some(act) = message::turn_act(ui, head)
-                    && let Some(at) = tab.data.view().surface().row_index(head)
-                    && let Some((turn, id)) = (0..at).rev().find_map(|i| {
+                    && let Some(id) = (0..at).rev().find_map(|i| {
                         let row = tab.data.row(i)?;
-                        matches!(&*row.body, ev_live::RowBody::Turn(_)).then_some((i, row.id.0))
+                        matches!(&*row.body, ev_live::RowBody::Turn(_)).then_some(row.id.0)
                     })
                 {
-                    turn_act = Some((act, turn, id));
+                    turn_act = Some(id);
                 }
                 // the message under the pointer shows its controls
                 let over = response
@@ -781,29 +756,13 @@ impl Desk {
                     .as_ref()
                     .filter(|h| h.present)
                     .map(|h| h.index);
-                let copy_focused = tab.data.hovered_message().is_some_and(|head| message::copy_focused(ui, head));
-                let hot = message::pointer_on(ui) || copy_focused;
-                let over = if copy_focused { None } else { over };
-                let hovered = tab.data.track_hover(over, hot).cloned();
+                let hovered = tab.data.track_hover(over, message::pointer_on(ui)).cloned();
                 if let Some(hovered) = hovered
+                    && let Some(bottom) = tab.data.delegated_bottom(&hovered)
                     && let Some(rect) = tab.data.head_rect(&hovered)
                 {
                     let (left, width) = tab.data.column(rect.w);
-                    let at = (rect.x + left + width, rect.y);
-                    let history = tab.data.view().surface().row_index(hovered.head)
-                        .is_some_and(|at| at < tab.data.snapshot().history_len);
-                    message::controls(
-                        ui,
-                        &mut self.float_marks,
-                        Id::new("feed"),
-                        at,
-                        (hovered.head, history),
-                        hovered.role == ev_live::row::model::Role::Answer,
-                        tab.data.answer_transcript(hovered.head).map(|(id, _, _)| id),
-                    );
-                    if let Some(bottom) = tab.data.delegated_bottom(&hovered) {
-                        message::delegated(ui, &self.styles, Id::new("feed"), (at.0, bottom), hovered.head);
-                    }
+                    message::delegated(ui, &self.styles, Id::new("feed"), (rect.x + left + width, bottom), hovered.head);
                 }
                 if let Some(order) = keys.copy
                     && let Some(hover) = &response.hover
@@ -873,24 +832,10 @@ impl Desk {
             }
             None => {}
         }
-        if let Some(head) = fork_at {
-            self.fork_message(index, head);
-        }
-        if let Some((incarnation, seq)) = transcript_at
+        if let Some(turn) = turn_act
             && let Some(key) = self.tabs.get(index).map(|tab| tab.key.clone())
         {
-            self.open_answer_transcript(&key, seq, incarnation);
-        }
-        match turn_act {
-            Some((message::TurnAct::Context, _, turn)) => {
-                if let Some(key) = self.tabs.get(index).map(|tab| tab.key.clone()) {
-                    self.open_context(&key, turn);
-                }
-            }
-            Some((message::TurnAct::Collapse, at, _)) => {
-                self.toggle_fold_at(index, at);
-            }
-            None => {}
+            self.open_context(&key, turn);
         }
         // opening a linked session can evict an earlier registry entry.
         let Some(index) = self.tabs.find_serial(serial) else {

@@ -253,6 +253,29 @@ fn a_streamed_chunk_shows_in_the_frame_after_it_is_taken_and_the_answer_replaces
 }
 
 #[test]
+fn a_live_answer_menu_keeps_keyboard_focus_across_a_delta() {
+    use ev_host::{Key, Modifiers, code};
+    let (mut rig, bus) = Rig::with_bus(&running());
+    bus.append(&text_frame(0, "Hello"));
+    let trigger = super::message_chip::focus_trigger(&mut rig, "Answer actions");
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    assert!(rig.center_of("Copy Answer").is_some());
+    assert!(rig.center_of("Show in Transcript").is_none());
+    let focused = rig.script.handler().focused_node_id();
+    bus.append(&text_frame(5, ", world"));
+    rig.settle("the answer grew", |d| {
+        d.feed()
+            .is_some_and(|f| live_text(f.snapshot()) == "Hello, world")
+    });
+    rig.nudge();
+    assert!(rig.center_of("Copy Answer").is_some());
+    assert_eq!(rig.script.handler().focused_node_id(), focused);
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("Hello, world"));
+    assert_eq!(rig.script.handler().focused_node_id(), Some(trigger));
+}
+
+#[test]
 fn a_long_live_paragraph_streams_in_bounded_rows() {
     let (mut rig, bus) = Rig::with_bus(&running());
     let mut sent = 0;

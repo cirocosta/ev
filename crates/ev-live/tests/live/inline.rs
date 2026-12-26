@@ -162,11 +162,11 @@ fn a_child_opens_under_its_row_updates_and_closes() {
         assert_eq!(shown.depth, own.depth + depth + 1);
         assert_eq!(shown.rev, own.rev, "revisions are the child's");
         if let RowBody::Text(own) = &*own.body
-            && own.answer_seq.is_some()
+            && own.journal_seq.is_some()
         {
             // a place in the child's journal means nothing in the parent's.
             let mut expected = own.clone();
-            expected.answer_seq = None;
+            expected.journal_seq = None;
             assert_eq!(*shown.body, RowBody::Text(expected));
         } else {
             assert!(Arc::ptr_eq(&shown.body, &own.body), "bodies are shared");

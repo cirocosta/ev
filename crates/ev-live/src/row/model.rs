@@ -376,8 +376,8 @@ pub struct TextBlock {
     pub from_voice: bool,
     /// The first block of a message: two messages in a row stay two.
     pub opens: bool,
-    /// The recorded sequence on the first block of an answer in this feed.
-    pub answer_seq: Option<std::num::NonZeroU64>,
+    /// The main-journal message sequence on its first presented text block.
+    pub journal_seq: Option<std::num::NonZeroU64>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -868,6 +868,10 @@ pub struct AttachmentRef {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct AttachmentsRow {
+    /// This row starts an attachment-only user message.
+    pub opens: bool,
+    /// The main-journal user message that supplied these attachments.
+    pub journal_seq: Option<std::num::NonZeroU64>,
     /// The session that owns the blobs when the row is inlined.
     pub source: Option<SessionKey>,
     pub items: Arc<[AttachmentRef]>,

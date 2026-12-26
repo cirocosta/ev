@@ -353,22 +353,6 @@ fn an_answer_that_was_the_latest_stays_open_when_a_newer_one_arrives() {
     assert!(!folded(&mut rig, cut.1), "it stays as the reader had it");
 }
 
-fn hover_row(rig: &mut Rig, id: u64) {
-    let rect = rig
-        .desk()
-        .feed()
-        .expect("feed")
-        .view()
-        .surface()
-        .row_rect(id)
-        .expect("a rect");
-    rig.send(ev_host::Event::Pointer(ev_host::Pointer::new(
-        ev_host::PointerKind::Moved,
-        (rect.x + 200.0, rect.y + rect.h / 2.0),
-    )));
-    rig.pump();
-}
-
 const MARKDOWN: &str = "# Title\n\nSome **bold**, *slanted*, `code` and a [link](https://example.com/x).\n\n- one\n- two\n  - nested\n\n> quoted\n\n```rust\nfn main() {}\n```\n\n| a | b |\n| --- | --- |\n| 1 | 2 |";
 
 #[test]
@@ -599,24 +583,24 @@ fn selecting_across_a_code_chunk_keeps_its_blank_lines() {
 }
 
 #[test]
-fn hovering_a_message_shows_copy_and_fork_and_copy_puts_its_source_on_the_clipboard() {
+fn a_secondary_click_shows_copy_and_fork_and_copy_puts_its_source_on_the_clipboard() {
     let mut rig = Rig::with_journal(&journal(&[("  the prompt  ", MARKDOWN)]));
     // nothing hovered: no controls
-    assert!(rig.center_of("Copy message").is_none());
+    assert!(rig.center_of("Copy Message").is_none());
     let user = text_rows(&mut rig, Role::User)[0].1;
-    hover_row(&mut rig, user);
+    rig.message_menu(user);
     assert!(
-        rig.center_of("Fork from this turn").is_some(),
+        rig.center_of("Fork from This Turn").is_some(),
         "the fork control is there"
     );
-    let copy = rig.center_of("Copy message").expect("the copy control");
+    let copy = rig.center_of("Copy Message").expect("the copy control");
     rig.click(copy.x, copy.y);
     // the prompt, without surrounding space
     assert_eq!(rig.script.host().clipboard.as_deref(), Some("the prompt"));
     // an answer copies as the Markdown source its blocks make
     let answers = text_rows(&mut rig, Role::Answer);
-    hover_row(&mut rig, answers[0].1);
-    let copy = rig.center_of("Copy answer").expect("the copy control");
+    rig.message_menu(answers[0].1);
+    let copy = rig.center_of("Copy Answer").expect("the copy control");
     rig.click(copy.x, copy.y);
     assert_eq!(rig.script.host().clipboard.as_deref(), Some(MARKDOWN));
 }
@@ -628,8 +612,8 @@ fn copying_a_prompt_preserves_repeated_blank_lines_and_row_boundaries() {
     let mut rig = Rig::with_journal(&journal(&[(&prompt, "done")]));
     to_top(&mut rig);
     let first = text_rows(&mut rig, Role::User)[0].1;
-    hover_row(&mut rig, first);
-    let copy = rig.center_of("Copy message").expect("the copy control");
+    rig.message_menu(first);
+    let copy = rig.center_of("Copy Message").expect("the copy control");
     rig.click(copy.x, copy.y);
     assert_eq!(rig.script.host().clipboard.as_deref(), Some(prompt.trim()));
 }
@@ -641,8 +625,8 @@ fn copying_a_prompt_normalizes_whitespace_only_lines_and_crlf() {
     let mut rig = Rig::with_journal(&journal(&[(&prompt, "done")]));
     to_top(&mut rig);
     let first = text_rows(&mut rig, Role::User)[0].1;
-    hover_row(&mut rig, first);
-    let copy = rig.center_of("Copy message").expect("the copy control");
+    rig.message_menu(first);
+    let copy = rig.center_of("Copy Message").expect("the copy control");
     rig.click(copy.x, copy.y);
     assert_eq!(
         rig.script.host().clipboard.as_deref(),
@@ -656,8 +640,8 @@ fn copying_a_prompt_trims_unicode_whitespace_at_both_edges() {
     let mut rig = Rig::with_journal(&journal(&[(prompt, "done")]));
     to_top(&mut rig);
     let first = text_rows(&mut rig, Role::User)[0].1;
-    hover_row(&mut rig, first);
-    let copy = rig.center_of("Copy message").expect("the copy control");
+    rig.message_menu(first);
+    let copy = rig.center_of("Copy Message").expect("the copy control");
     rig.click(copy.x, copy.y);
     assert_eq!(rig.script.host().clipboard.as_deref(), Some("hello"));
 }
@@ -676,8 +660,8 @@ fn a_copied_answer_keeps_its_code_links_and_tables() {
     let mut rig = Rig::with_journal(&journal(&[("go", &answer)]));
     to_top(&mut rig);
     let first = text_rows(&mut rig, Role::Answer)[0].1;
-    hover_row(&mut rig, first);
-    let copy = rig.center_of("Copy answer").expect("the copy control");
+    rig.message_menu(first);
+    let copy = rig.center_of("Copy Answer").expect("the copy control");
     rig.click(copy.x, copy.y);
     assert_eq!(
         rig.script.host().clipboard.as_deref(),
@@ -692,8 +676,8 @@ fn an_item_after_a_quote_or_a_table_in_a_list_copies_as_an_item() {
         let answer = format!("- one\n  - two\n\n    {inner}\n\n    - three");
         let mut rig = Rig::with_journal(&journal(&[("go", &answer)]));
         let first = text_rows(&mut rig, Role::Answer)[0].1;
-        hover_row(&mut rig, first);
-        let copy = rig.center_of("Copy answer").expect("the copy control");
+        rig.message_menu(first);
+        let copy = rig.center_of("Copy Answer").expect("the copy control");
         rig.click(copy.x, copy.y);
         let copied = rig.script.host().clipboard.clone().expect("copied");
         let blocks = ev_live::row::internals::parse(&copied, Role::Answer).blocks;
@@ -835,16 +819,18 @@ fn code_copy_follows_input_order_across_split_feeds() {
 fn message_and_code_copy_follow_input_order() {
     use ev_host::{Event, Pointer, PointerKind};
 
-    let answer = "An example:\n\n```text\nfirst\n```";
+    let answer = "```text\nfirst\n```\n\nAn example.";
     let mut rig = Rig::with_journal(&journal(&[("copy this", answer)]));
-    let user = text_rows(&mut rig, Role::User)[0].1;
-    let intro = text_rows(&mut rig, Role::Answer)[0].1;
+    let intro = text_rows(&mut rig, Role::Answer).last().unwrap().1;
     for whole_last in [false, true] {
-        // Reset the hover to present this message's controls before queuing clicks.
-        hover_row(&mut rig, user);
-        hover_row(&mut rig, intro);
-        let whole = rig.center_of("Copy answer").expect("answer copy control");
+        rig.message_menu(intro);
+        let whole = rig.center_of("Copy Answer").expect("answer copy control");
         let code = rig.center_of("Copy code").expect("code copy control");
+        assert_eq!(
+            rig.script.handler().geometry().hit(code).unwrap().label(),
+            "Copy code",
+            "the menu must not cover the code button: {whole:?}, {code:?}"
+        );
         let (buttons, expected) = if whole_last {
             ([code, whole], answer)
         } else {
@@ -897,18 +883,19 @@ fn composer_and_code_copy_follow_input_order() {
 }
 
 #[test]
-fn the_controls_go_when_the_pointer_leaves_the_message() {
+fn motion_after_opening_does_not_retarget_the_message_menu() {
     let mut rig = Rig::with_journal(&journal(&[("prompt", "answer")]));
     let user = text_rows(&mut rig, Role::User)[0].1;
-    hover_row(&mut rig, user);
-    assert!(rig.center_of("Copy message").is_some());
+    rig.message_menu(user);
+    assert!(rig.center_of("Copy Message").is_some());
     // over the sidebar: not over the feed, not on the controls
     rig.send(ev_host::Event::Pointer(ev_host::Pointer::new(
         ev_host::PointerKind::Moved,
         (20.0, 300.0),
     )));
     rig.pump();
-    assert!(rig.center_of("Copy message").is_none());
+    rig.click_label("Copy Message");
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("prompt"));
 }
 
 fn select_beta(rig: &mut Rig) {

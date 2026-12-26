@@ -127,8 +127,9 @@ impl StreamState {
         }
         let mut next = self.frozen;
         let mut changed = None;
-        let mut build = |block: TextBlock, next: &mut usize| {
+        let mut build = |mut block: TextBlock, next: &mut usize| {
             let index = *next;
+            block.opens = index == 0;
             *next += 1;
             let body = RowBody::Text(block);
             let slot = match self.rows.get_mut(index) {
@@ -487,6 +488,9 @@ mod tests {
                 rev
             });
             let mut expected = markdown::parse(&text[..end], Role::Answer).blocks;
+            if let Some(head) = expected.first_mut() {
+                head.opens = true;
+            }
             if let Some(last) = expected.last_mut() {
                 last.live = true;
             }
