@@ -3,10 +3,11 @@ import Foundation
 import Testing
 
 @Test(arguments: [
-    (9, "session-inputs-v3", true),
-    (9, "session-inputs-v2", false),
-    (8, "session-inputs-v3", false),
-    (9, "", false),
+    (evAPIVersion, "session-inputs-v3", true),
+    (evAPIVersion, "session-inputs-v2", false),
+    (evAPIVersion - 1, "session-inputs-v3", false),
+    (evAPIVersion + 1, "session-inputs-v3", false),
+    (evAPIVersion, "", false),
 ])
 func guardedCapabilityRequiresBothVersionAndExactName(api: Int, capability: String, supported: Bool) throws {
     let data = Data("{\"api\":\(api),\"capabilities\":[\"\(capability)\"]}".utf8)

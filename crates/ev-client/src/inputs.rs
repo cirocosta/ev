@@ -5,7 +5,7 @@ use std::time::Duration;
 
 impl crate::Info {
     /// Check the selected owner's API before sending guarded setup or input.
-    /// Readers can still use older API-10 servers that lack this capability.
+    /// Same-version servers without this capability remain readable.
     pub fn require_session_inputs(&self) -> Result<(), Error> {
         if self.api != ev_protocol::API {
             let update = if self.api < ev_protocol::API {
