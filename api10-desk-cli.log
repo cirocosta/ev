@@ -1,0 +1,45 @@
+   Compiling serde_core v1.0.229
+    Checking ev-protocol v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api-v10/crates/ev-protocol)
+    Checking ev-visuals v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api-v10/crates/ev-visuals)
+    Checking ev-mermaid v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api-v10/crates/ev-mermaid)
+   Compiling tree-sitter-bash v0.25.1
+   Compiling tree-sitter-json v0.24.8
+   Compiling tree-sitter-yaml v0.7.2
+   Compiling tree-sitter-md v0.5.3
+   Compiling tree-sitter-javascript v0.25.0
+   Compiling serde v1.0.229
+   Compiling serde_json v1.0.154
+   Compiling tree-sitter-typescript v0.23.2
+   Compiling tree-sitter-go v0.25.0
+   Compiling tree-sitter-rust v0.24.2
+   Compiling tree-sitter-python v0.25.0
+   Compiling zvariant_utils v4.2.0
+   Compiling enumflags2 v0.7.12
+   Compiling zcheapstr v1.2.0
+   Compiling tree-sitter v0.26.13
+   Compiling zvariant_derive v5.15.1
+   Compiling zvariant v5.15.1
+   Compiling zbus_names v4.3.5
+   Compiling zbus_macros v5.19.0
+    Checking ev-browser v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api-v10/crates/ev-browser)
+    Checking zbus v5.19.0
+    Checking ev-raster v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api-v10/crates/ev-raster)
+    Checking ev-draw v0.1.0 (https://github.com/cirocosta/ev-ui.git?rev=a061cc55eaa3be05413783af47654284af37727c#a061cc55)
+    Checking ev-mcp v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api-v10/crates/ev-mcp)
+   Compiling ev-remote v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api-v10/crates/ev-remote)
+    Checking ev-ui v0.1.0 (https://github.com/cirocosta/ev-ui.git?rev=a061cc55eaa3be05413783af47654284af37727c#a061cc55)
+    Checking ev-client v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api-v10/crates/ev-client)
+    Checking ev-voice v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api-v10/crates/ev-voice)
+    Checking ev-provider v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api-v10/crates/ev-provider)
+    Checking ev-store v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api-v10/crates/ev-store)
+    Checking ev-computer v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api-v10/crates/ev-computer)
+    Checking ev-validate v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api-v10/crates/ev-validate)
+    Checking ev-edit v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api-v10/crates/ev-edit)
+    Checking ev-live v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api-v10/crates/ev-live)
+    Checking ev-tools v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api-v10/crates/ev-tools)
+    Checking ev-gauge v0.1.0 (https://github.com/cirocosta/ev-ui.git?rev=a061cc55eaa3be05413783af47654284af37727c#a061cc55)
+   Compiling ev-cli v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api-v10/crates/ev-cli)
+    Checking ev-session v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api-v10/crates/ev-session)
+    Checking ev-desk v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api-v10/crates/ev-desk)
+    Checking ev-server v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api-v10/crates/ev-server)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 20.51s
