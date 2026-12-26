@@ -1,0 +1,2 @@
+mode=old kind=warm keys=256 rounds=500000 ns=2436044084 allocations=128000000 requested_bytes=7168000000
+ev-profiler: 2422 samples on all tracks in /tmp/dot-ev2332-review.czASft/key-profile-old (the capture is /tmp/dot-ev2332-review.czASft/key-profile-old/recording.trace)

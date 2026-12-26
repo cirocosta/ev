@@ -1,0 +1,24 @@
+diff --git a/crates/ev-desk/src/chrome/transcript.rs b/crates/ev-desk/src/chrome/transcript.rs
+index 2d4a4799d..104f5702d 100644
+--- a/crates/ev-desk/src/chrome/transcript.rs
++++ b/crates/ev-desk/src/chrome/transcript.rs
+@@ -397,6 +397,10 @@ impl Page {
+         if self.request_edit.take().is_some() {
+             return true;
+         }
++        self.escape_find()
++    }
++
++    fn escape_find(&mut self) -> bool {
+         let Some(find) = &mut self.find else {
+             return false;
+         };
+@@ -1415,7 +1419,7 @@ fn find(ui: &mut Ui, styles: &Styles, floats: &mut FloatMarks, page: &mut Page,
+         ui.request_frame();
+     }
+     if out.escaped {
+-        page.escape();
++        page.escape_find();
+         ui.request_frame();
+     } else if out.close {
+         page.drop_find();

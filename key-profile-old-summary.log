@@ -1,0 +1,32 @@
+/tmp/dot-ev2332-review.czASft/key-profile-old: instruments, 2.44 s recorded, 1 track, 114 functions
+
+     #  kind    unit  samples  weight  name
+  >  1  points  time     2422  2.42 s  Main Thread (0xb7e66d) (key-probe, pid: 64269)
+
+Selection: track 1, all of it: 2422 samples, 2.42 s
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 40)
+        own    own%      total  total%  function
+  423.00 ms  17.46%  423.00 ms  17.46%  _xzm_free_main  libsystem_malloc.dylib
+  329.00 ms  13.58%  329.00 ms  13.58%  _xzm_xzone_malloc_tiny  libsystem_malloc.dylib
+  276.00 ms  11.40%  276.00 ms  11.40%  _platform_memmove  libsystem_platform.dylib
+  170.00 ms   7.02%  170.00 ms   7.02%  <deduplicated_symbol>  libsystem_malloc.dylib
+  163.00 ms   6.73%  938.00 ms  38.73%  <hashbrown::map::HashMap<alloc::sync::Arc<str>, core::option::Option<i64>, rustc_hash::FxBuildHasher>>::insert  key-probe map.rs
+  132.00 ms   5.45%  132.00 ms   5.45%  _platform_memcmp  libsystem_platform.dylib
+   81.00 ms   3.34%   81.00 ms   3.34%  core::ptr::read::<core::ptr::Unaligned<core::core_arch::arm_shared::neon::uint8x8_t>>  key-probe mod.rs
+   78.00 ms   3.22%   78.00 ms   3.22%  core::sync::atomic::atomic_add::<u64, u64>  key-probe atomic.rs
+   76.00 ms   3.14%  362.00 ms  14.95%  <alloc::sync::Arc<[u8]>>::copy_from_slice  key-probe sync.rs
+   74.00 ms   3.06%   74.00 ms   3.06%  _malloc_zone_malloc  libsystem_malloc.dylib
+   66.00 ms   2.73%   66.00 ms   2.73%  _free  libsystem_malloc.dylib
+   60.00 ms   2.48%   60.00 ms   2.48%  <alloc::sync::Weak<str, &alloc::alloc::Global> as core::ops::drop::Drop>::drop  key-probe sync.rs
+   58.00 ms   2.39%   58.00 ms   2.39%  <core::mem::alignment::Alignment>::max  key-probe alignment.rs
+   46.00 ms   1.90%   59.00 ms   2.44%  <hashbrown::raw::RawTable<(alloc::sync::Arc<str>, core::option::Option<i64>)>>::find_or_find_insert_index::<hashbrown::map::equivalent_key<alloc::sync::Arc<str>, alloc::sync::Arc<str>, core::option::Option<i64>>::{closure#0}, hashbrown::map::make_hasher<alloc::sync::Arc<str>, core::option::Option<i64>, rustc_hash::FxBuildHasher>::{closure#0}>::{closure#0}  key-probe raw.rs
+   34.00 ms   1.40%   34.00 ms   1.40%  <hashbrown::raw::RawTable<(alloc::sync::Arc<str>, core::option::Option<i64>)>>::reserve::<hashbrown::map::make_hasher<alloc::sync::Arc<str>, core::option::Option<i64>, rustc_hash::FxBuildHasher>::{closure#0}>  key-probe raw.rs
+   34.00 ms   1.40%   34.00 ms   1.40%  DYLD-STUB$$malloc  key-probe
+   34.00 ms   1.40%   34.00 ms   1.40%  DYLD-STUB$$free  key-probe
+   33.00 ms   1.36%   64.00 ms   2.64%  rustc_hash::multiply_mix  key-probe lib.rs
+   31.00 ms   1.28%  503.00 ms  20.77%  <alloc::sync::Arc<str> as core::ops::drop::Drop>::drop  key-probe sync.rs
+   31.00 ms   1.28%   31.00 ms   1.28%  <u128>::wrapping_mul  key-probe uint_macros.rs
+
+Note: Time Profiler assigns a statistical weight to each point sample.

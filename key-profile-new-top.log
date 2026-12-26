@@ -1,0 +1,40 @@
+/tmp/dot-ev2332-review.czASft/key-profile-new: instruments, 619.00 ms recorded, 1 track, 69 functions
+
+     #  kind    unit  samples     weight  name
+  >  1  points  time      620  620.00 ms  Main Thread (0xb7e924) (key-probe, pid: 64280)
+
+Selection: track 1, all of it: 620 samples, 620.00 ms
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (30 of 69)
+        own    own%      total   total%  function
+       0 ns   0.00%  620.00 ms  100.00%  start  dyld
+       0 ns   0.00%  619.00 ms   99.84%  <fn() as core::ops::function::FnOnce<()>>::call_once  key-probe function.rs
+       0 ns   0.00%  619.00 ms   99.84%  std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>  key-probe backtrace.rs
+       0 ns   0.00%  619.00 ms   99.84%  std::rt::lang_start::<()>::{closure#0}  key-probe rt.rs
+       0 ns   0.00%  619.00 ms   99.84%  <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once  key-probe function.rs
+       0 ns   0.00%  619.00 ms   99.84%  std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>  key-probe panicking.rs
+       0 ns   0.00%  619.00 ms   99.84%  std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>  key-probe panicking.rs
+       0 ns   0.00%  619.00 ms   99.84%  std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>  key-probe panic.rs
+       0 ns   0.00%  619.00 ms   99.84%  std::rt::lang_start_internal::{closure#0}  key-probe rt.rs
+       0 ns   0.00%  619.00 ms   99.84%  std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>  key-probe panicking.rs
+       0 ns   0.00%  619.00 ms   99.84%  std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>  key-probe panicking.rs
+       0 ns   0.00%  619.00 ms   99.84%  std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>  key-probe panic.rs
+       0 ns   0.00%  619.00 ms   99.84%  std::rt::lang_start_internal  key-probe rt.rs
+       0 ns   0.00%  619.00 ms   99.84%  main  key-probe
+   49.00 ms   7.90%  576.00 ms   92.90%  key_probe::new  key-probe key-probe.rs
+   23.00 ms   3.71%  571.00 ms   92.10%  key_probe::main  key-probe key-probe.rs
+       0 ns   0.00%  527.00 ms   85.00%  <std::collections::hash::map::HashMap<alloc::sync::Arc<str>, core::option::Option<i64>, rustc_hash::FxBuildHasher>>::get_mut::<str>  key-probe map.rs
+   64.00 ms  10.32%  407.00 ms   65.65%  <hashbrown::map::HashMap<alloc::sync::Arc<str>, core::option::Option<i64>, rustc_hash::FxBuildHasher>>::get_mut::<str>  key-probe map.rs
+   21.00 ms   3.39%  177.00 ms   28.55%  <hashbrown::raw::RawTable<(alloc::sync::Arc<str>, core::option::Option<i64>)>>::get_mut::<hashbrown::map::equivalent_key<str, alloc::sync::Arc<str>, core::option::Option<i64>>::{closure#0}>  key-probe raw.rs
+       0 ns   0.00%  156.00 ms   25.16%  <hashbrown::raw::RawTableInner>::find_inner  key-probe raw.rs
+       0 ns   0.00%  156.00 ms   25.16%  <hashbrown::raw::RawTable<(alloc::sync::Arc<str>, core::option::Option<i64>)>>::find::<hashbrown::map::equivalent_key<str, alloc::sync::Arc<str>, core::option::Option<i64>>::{closure#0}>  key-probe raw.rs
+  140.00 ms  22.58%  140.00 ms   22.58%  _platform_memcmp  libsystem_platform.dylib
+       0 ns   0.00%  133.00 ms   21.45%  <rustc_hash::FxHasher as core::hash::Hasher>::write_str  key-probe mod.rs
+       0 ns   0.00%  133.00 ms   21.45%  <str as core::hash::Hash>::hash::<rustc_hash::FxHasher>  key-probe mod.rs
+       0 ns   0.00%  133.00 ms   21.45%  <&str as core::hash::Hash>::hash::<rustc_hash::FxHasher>  key-probe mod.rs
+       0 ns   0.00%  133.00 ms   21.45%  <rustc_hash::FxBuildHasher as core::hash::BuildHasher>::hash_one::<&str>  key-probe mod.rs
+       0 ns   0.00%  133.00 ms   21.45%  hashbrown::map::make_hash::<str, rustc_hash::FxBuildHasher>  key-probe map.rs
+    3.00 ms   0.48%  130.00 ms   20.97%  rustc_hash::hash_bytes  key-probe lib.rs
+       0 ns   0.00%  130.00 ms   20.97%  <rustc_hash::FxHasher as core::hash::Hasher>::write  key-probe lib.rs
+  116.00 ms  18.71%  116.00 ms   18.71%  rustc_hash::multiply_mix  key-probe lib.rs

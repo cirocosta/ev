@@ -1,0 +1,2 @@
+mode=new kind=warm keys=256 rounds=500000 ns=618582125 allocations=0 requested_bytes=0
+ev-profiler: 620 samples on all tracks in /tmp/dot-ev2332-review.czASft/key-profile-new (the capture is /tmp/dot-ev2332-review.czASft/key-profile-new/recording.trace)

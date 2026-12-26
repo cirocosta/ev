@@ -1,0 +1,45 @@
+   Compiling ev-protocol v0.1.0 (/private/tmp/dot-ev2332-review.czASft/repo/crates/ev-protocol)
+   Compiling ev-fonts v0.1.0 (https://github.com/cirocosta/ev-ui.git?rev=a061cc55eaa3be05413783af47654284af37727c#a061cc55)
+   Compiling ev-mermaid v0.1.0 (/private/tmp/dot-ev2332-review.czASft/repo/crates/ev-mermaid)
+   Compiling ev-host v0.1.0 (https://github.com/cirocosta/ev-ui.git?rev=a061cc55eaa3be05413783af47654284af37727c#a061cc55)
+   Compiling ev-draw v0.1.0 (https://github.com/cirocosta/ev-ui.git?rev=a061cc55eaa3be05413783af47654284af37727c#a061cc55)
+   Compiling ev-remote v0.1.0 (/private/tmp/dot-ev2332-review.czASft/repo/crates/ev-remote)
+   Compiling ev-browser v0.1.0 (/private/tmp/dot-ev2332-review.czASft/repo/crates/ev-browser)
+   Compiling ev-computer v0.1.0 (/private/tmp/dot-ev2332-review.czASft/repo/crates/ev-computer)
+   Compiling ev-mcp v0.1.0 (/private/tmp/dot-ev2332-review.czASft/repo/crates/ev-mcp)
+   Compiling ev-gauge v0.1.0 (https://github.com/cirocosta/ev-ui.git?rev=a061cc55eaa3be05413783af47654284af37727c#a061cc55)
+   Compiling ev-visuals v0.1.0 (/private/tmp/dot-ev2332-review.czASft/repo/crates/ev-visuals)
+   Compiling ev-ui v0.1.0 (https://github.com/cirocosta/ev-ui.git?rev=a061cc55eaa3be05413783af47654284af37727c#a061cc55)
+   Compiling ev-raster v0.1.0 (/private/tmp/dot-ev2332-review.czASft/repo/crates/ev-raster)
+   Compiling ev-validate v0.1.0 (/private/tmp/dot-ev2332-review.czASft/repo/crates/ev-validate)
+   Compiling ev-edit v0.1.0 (/private/tmp/dot-ev2332-review.czASft/repo/crates/ev-edit)
+   Compiling ev-client v0.1.0 (/private/tmp/dot-ev2332-review.czASft/repo/crates/ev-client)
+   Compiling ev-provider v0.1.0 (/private/tmp/dot-ev2332-review.czASft/repo/crates/ev-provider)
+   Compiling ev-voice v0.1.0 (/private/tmp/dot-ev2332-review.czASft/repo/crates/ev-voice)
+   Compiling ev-tools v0.1.0 (/private/tmp/dot-ev2332-review.czASft/repo/crates/ev-tools)
+   Compiling ev-store v0.1.0 (/private/tmp/dot-ev2332-review.czASft/repo/crates/ev-store)
+   Compiling ev-dictation v0.1.0 (/private/tmp/dot-ev2332-review.czASft/repo/crates/ev-dictation)
+   Compiling ev-live v0.1.0 (/private/tmp/dot-ev2332-review.czASft/repo/crates/ev-live)
+   Compiling ev-session v0.1.0 (/private/tmp/dot-ev2332-review.czASft/repo/crates/ev-session)
+   Compiling ev-desk v0.1.0 (/private/tmp/dot-ev2332-review.czASft/repo/crates/ev-desk)
+   Compiling ev-server v0.1.0 (/private/tmp/dot-ev2332-review.czASft/repo/crates/ev-server)
+    Finished `release` profile [optimized] target(s) in 1m 27s
+     Running tests/desk/main.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/desk-12aadbaf8f24efbc)
+
+running 1 test
+
+thread 'transcript::dot_escape_in_focused_search_with_request_editor_open' (12049262) panicked at crates/ev-desk/tests/desk/transcript.rs:863:5:
+assertion `left == right` failed: Escape in focused search must clear search, not dismiss an unrelated editor
+  left: Some("WC -L")
+ right: Some("")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test transcript::dot_escape_in_focused_search_with_request_editor_open ... FAILED
+
+failures:
+
+failures:
+    transcript::dot_escape_in_focused_search_with_request_editor_open
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1943 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `-p ev-desk --test desk`

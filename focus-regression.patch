@@ -1,0 +1,30 @@
+diff --git a/crates/ev-desk/tests/desk/transcript.rs b/crates/ev-desk/tests/desk/transcript.rs
+index 8eed66544..caa14a369 100644
+--- a/crates/ev-desk/tests/desk/transcript.rs
++++ b/crates/ev-desk/tests/desk/transcript.rs
+@@ -844,6 +844,25 @@ fn find_filters_the_journal_and_escape_clears_then_closes() {
+     assert!(rig.desk().views().shown.is_none(), "then back to the feed");
+ }
+ 
++#[test]
++fn dot_escape_in_focused_search_with_request_editor_open() {
++    use ev_host::code;
++    let mut rig = transcript(&two_requests(), None);
++    rig.cmd('f', code::F);
++    rig.nudge();
++    rig.type_text("WC -L");
++    rig.nudge();
++    assert_eq!(page(&mut rig).searched(), Some("WC -L"));
++    rig.click_label("Request 2 of 2");
++    rig.nudge();
++    assert!(!shows(&rig, "Request 2 of 2"), "request editor stayed closed");
++    rig.click_label("Search the journal");
++    rig.nudge();
++    assert_eq!(page(&mut rig).searched(), Some("WC -L"));
++    escape(&mut rig);
++    assert_eq!(page(&mut rig).searched(), Some(""), "Escape in focused search must clear search, not dismiss an unrelated editor");
++}
++
+ #[test]
+ fn enter_in_find_steps_through_the_matches_around_the_ends() {
+     use ev_host::{Key, Modifiers, code};

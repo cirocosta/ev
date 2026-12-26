@@ -1,0 +1,30 @@
+/tmp/dot-ev2332-review.czASft/key-profile-new: instruments, 619.00 ms recorded, 1 track, 69 functions
+
+     #  kind    unit  samples     weight  name
+  >  1  points  time      620  620.00 ms  Main Thread (0xb7e924) (key-probe, pid: 64280)
+
+Selection: track 1, all of it: 620 samples, 620.00 ms
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (18 of 18)
+        own    own%      total  total%  function
+  140.00 ms  22.58%  140.00 ms  22.58%  _platform_memcmp  libsystem_platform.dylib
+  116.00 ms  18.71%  116.00 ms  18.71%  rustc_hash::multiply_mix  key-probe lib.rs
+   64.00 ms  10.32%  407.00 ms  65.65%  <hashbrown::map::HashMap<alloc::sync::Arc<str>, core::option::Option<i64>, rustc_hash::FxBuildHasher>>::get_mut::<str>  key-probe map.rs
+   49.00 ms   7.90%  576.00 ms  92.90%  key_probe::new  key-probe key-probe.rs
+   41.00 ms   6.61%   41.00 ms   6.61%  core::ptr::read::<core::ptr::Unaligned<core::core_arch::arm_shared::neon::uint8x8_t>>  key-probe mod.rs
+   33.00 ms   5.32%   61.00 ms   9.84%  <hashbrown::raw::RawTable<(alloc::sync::Arc<str>, core::option::Option<i64>)>>::find::<hashbrown::map::equivalent_key<str, alloc::sync::Arc<str>, core::option::Option<i64>>::{closure#0}>::{closure#0}  key-probe raw.rs
+   33.00 ms   5.32%   33.00 ms   5.32%  <hashbrown::raw::RawTable<(alloc::sync::Arc<str>, core::option::Option<i64>)>>::len  key-probe raw.rs
+   28.00 ms   4.52%   28.00 ms   4.52%  DYLD-STUB$$memcmp  key-probe
+   26.00 ms   4.19%   26.00 ms   4.19%  <hashbrown::raw::RawTableInner>::probe_seq  key-probe raw.rs
+   24.00 ms   3.87%   24.00 ms   3.87%  <hashbrown::control::bitmask::BitMask>::any_bit_set  key-probe bitmask.rs
+   23.00 ms   3.71%  571.00 ms  92.10%  key_probe::main  key-probe key-probe.rs
+   21.00 ms   3.39%  177.00 ms  28.55%  <hashbrown::raw::RawTable<(alloc::sync::Arc<str>, core::option::Option<i64>)>>::get_mut::<hashbrown::map::equivalent_key<str, alloc::sync::Arc<str>, core::option::Option<i64>>::{closure#0}>  key-probe raw.rs
+   11.00 ms   1.77%   11.00 ms   1.77%  <core::result::Result<&[u8; 8], core::array::TryFromSliceError>>::copied  key-probe result.rs
+    3.00 ms   0.48%  130.00 ms  20.97%  rustc_hash::hash_bytes  key-probe lib.rs
+    3.00 ms   0.48%    3.00 ms   0.48%  <usize>::wrapping_mul  key-probe uint_macros.rs
+    2.00 ms   0.32%    2.00 ms   0.32%  <core::num::nonzero::NonZero<u64>>::trailing_zeros  key-probe nonzero.rs
+    2.00 ms   0.32%    2.00 ms   0.32%  core::intrinsics::likely  key-probe mod.rs
+    1.00 ms   0.16%    1.00 ms   0.16%  dyld4::Loader::hasExportedSymbol(Diagnostics&, dyld4::RuntimeState&, char const*, dyld4::Loader::ExportedSymbolMode, dyld4::Loader::ResolverMode, dyld4::Loader::ResolvedSymbol*, bool, dyld3::Array<dyld4::Loader const*>*) const  dyld
+
+Note: Time Profiler assigns a statistical weight to each point sample.
