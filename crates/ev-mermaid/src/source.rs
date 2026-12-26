@@ -25,7 +25,7 @@ pub struct Line {
 impl Line {
     /// Whether the line says nothing, unless a label goes on over it.
     pub fn is_blank(&self) -> bool {
-        self.text.is_empty() || self.text.starts_with("%%")
+        is_blank(&self.text)
     }
 
     fn opens_flowchart(&self) -> bool {
@@ -35,6 +35,10 @@ impl Line {
             Some("flowchart" | "graph" | "swimlane" | "swimlane-beta")
         )
     }
+}
+
+fn is_blank(text: &str) -> bool {
+    text.is_empty() || text.starts_with("%%")
 }
 
 pub fn prepare(source: &str) -> Result<Vec<Line>, Error> {
@@ -57,11 +61,7 @@ pub fn prepare(source: &str) -> Result<Vec<Line>, Error> {
         if front_matter {
             continue;
         }
-        let line = Line {
-            text: text.to_string(),
-            num: i + 1,
-        };
-        if line.is_blank() && !lines.first().is_some_and(Line::opens_flowchart) {
+        if is_blank(text) && !lines.first().is_some_and(Line::opens_flowchart) {
             continue;
         }
         // event modeling reads its own descriptions, and only a flowchart's
@@ -73,7 +73,10 @@ pub fn prepare(source: &str) -> Result<Vec<Line>, Error> {
         {
             continue;
         }
-        lines.push(line);
+        lines.push(Line {
+            text: text.to_owned(),
+            num: i + 1,
+        });
     }
     if lines.is_empty() {
         return Err(Error::syntax(1, "expected a diagram header"));
@@ -202,6 +205,16 @@ mod tests {
             read("flowchart LR\n  %% note\n\n  A --> B\n"),
             expected(&[(6, "flowchart LR"), (7, "%% note"), (8, ""), (9, "A --> B")])
         );
+    }
+
+    #[test]
+    fn normalizes_bom_and_crlf_without_changing_line_numbers() {
+        let lines = prepare("\u{feff}erDiagram\r\n  %% note\r\n  A ||--o{ B : has\r\n").unwrap();
+        let lines: Vec<_> = lines
+            .iter()
+            .map(|line| (line.num, line.text.as_str()))
+            .collect();
+        assert_eq!(lines, [(1, "erDiagram"), (3, "A ||--o{ B : has")]);
     }
 
     #[test]

@@ -108,15 +108,17 @@ fn wrap_line(line: &str, font: Font, measure: &dyn Measure, wrap: f64, out: &mut
     }
     let mut current = String::new();
     for word in line.split_whitespace() {
-        let candidate = if current.is_empty() {
-            word.to_string()
-        } else {
-            format!("{current} {word}")
-        };
-        if current.is_empty() || fits(&candidate) {
-            current = candidate;
-        } else {
-            out.push(std::mem::replace(&mut current, word.to_string()));
+        if current.is_empty() {
+            current.push_str(word);
+            continue;
+        }
+        let prev_len = current.len();
+        current.push(' ');
+        current.push_str(word);
+        if !fits(&current) {
+            out.push(current[..prev_len].to_owned());
+            current.clear();
+            current.push_str(word);
         }
     }
     if !current.is_empty() {
