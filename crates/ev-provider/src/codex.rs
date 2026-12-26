@@ -481,7 +481,7 @@ impl Provider for Codex {
                             Some("compaction" | "compaction_summary")
                         )
                     })
-                    .map(|i| i.to_string().len())
+                    .map(crate::replay_item_size)
                     .sum()
             })
     }

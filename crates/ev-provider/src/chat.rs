@@ -288,7 +288,7 @@ impl Provider for Chat {
                     && r.provider == self.config.name
                     && r.model == self.config.model
             })
-            .map_or(0, |r| r.items.iter().map(|i| i.to_string().len()).sum())
+            .map_or(0, |r| r.items.iter().map(crate::replay_item_size).sum())
     }
 }
 /// Endpoints that refused a request for its cache breakpoints; later
