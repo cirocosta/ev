@@ -1396,7 +1396,7 @@ fn reopen_with_large_history(fixture: &Fixture, session: Arc<Session>) -> Arc<Se
     let filler = json!({"padding":"x".repeat(4096)});
     let batch = (0..256)
         .map(|_| ("test.future", "fixture", filler.clone()))
-        .collect();
+        .collect::<Vec<_>>();
     session
         .append_group(&mut lock(&session.inner), batch, AppendClass::Normal)
         .unwrap();

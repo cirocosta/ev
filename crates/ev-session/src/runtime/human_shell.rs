@@ -74,7 +74,7 @@ impl Session {
         };
         // Receipt first: an uncertain group repaired later never qualifies for
         // the ordinary model-turn restart. Only this successful append starts work.
-        let opened = self.append_group(&mut owner, vec![
+        let opened = self.append_group(&mut owner, [
             ("input","input",json!({
                 "id":id,"text":shell.command,"mode":"queue","from":ev_protocol::INPUT_FROM_HUMAN_SHELL
             })),
@@ -249,7 +249,7 @@ impl Session {
             if output || !more || stopped || result.failed {
                 let recorded = self.append_group(
                     &mut lock(&self.inner),
-                    vec![
+                    [
                         ("message", "message", human_call(&observe)),
                         ("message", "message", human_result(&observe, result)),
                     ],

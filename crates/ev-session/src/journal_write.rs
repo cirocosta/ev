@@ -95,10 +95,10 @@ impl Session {
     /// the group: the ones before it are still written, and its error is
     /// returned. If the write is uncertain, the session holds the admitted
     /// records for repair and restores state to the durable records.
-    pub(crate) fn append_group(
+    pub(crate) fn append_group<'a>(
         &self,
         owner: &mut Inner,
-        records: Vec<(&str, &str, Value)>,
+        records: impl IntoIterator<Item = (&'a str, &'a str, Value), IntoIter: ExactSizeIterator>,
         class: AppendClass,
     ) -> Result<()> {
         self.append_group_with_policy(owner, records, class, GroupRefusal::KeepAdmittedPrefix)
@@ -107,22 +107,23 @@ impl Session {
     /// Require admission of the whole group before starting its write.
     /// An admission refusal retains none of the group. An uncertain write
     /// still requires journal repair; this is not a crash-atomic transaction.
-    pub(super) fn append_group_all(
+    pub(super) fn append_group_all<'a>(
         &self,
         owner: &mut Inner,
-        records: Vec<(&str, &str, Value)>,
+        records: impl IntoIterator<Item = (&'a str, &'a str, Value), IntoIter: ExactSizeIterator>,
         class: AppendClass,
     ) -> Result<()> {
         self.append_group_with_policy(owner, records, class, GroupRefusal::RejectGroup)
     }
 
-    fn append_group_with_policy(
+    fn append_group_with_policy<'a>(
         &self,
         owner: &mut Inner,
-        records: Vec<(&str, &str, Value)>,
+        records: impl IntoIterator<Item = (&'a str, &'a str, Value), IntoIter: ExactSizeIterator>,
         class: AppendClass,
         on_refusal: GroupRefusal,
     ) -> Result<()> {
+        let records = records.into_iter();
         if records.len() < 2 {
             for (kind, payload, value) in records {
                 self.append(owner, kind, payload, value, class)?;
