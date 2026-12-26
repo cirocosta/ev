@@ -48,7 +48,7 @@ struct Composer: View {
     @State private var sent = 0
     @State private var stops = 0
     /// Small previews of uploaded images, by blob ref, for the draft.
-    @State private var previews: [String: UIImage] = [:]
+    @State var previews: [String: UIImage] = [:]
     /// The images of the message sent last, which a refusal gives back.
     @State private var restorable: Set<String> = []
     /// During a turn: reach the model at its next step, or wait for the
@@ -478,14 +478,7 @@ extension Composer {
                     .transition(.opacity)
             }
         } speaking: {
-            // one microphone at a time: while the room holds it, it stands
-            // where dictation's was, alive, and nothing else is added.
-            if voice {
-                VoiceRoom(live: live)
-                    .transition(.opacity)
-            } else {
-                DictationButton(text: $draft, color: glow ?? Theme.inkDim) { model.error = ErrorText(summary: $0) }
-            }
+            microphone
         } action: {
             if aim == nil, state.isRunning, draft.isEmpty, attachments.isEmpty {
                 let stop = state.stopCommand
@@ -521,6 +514,16 @@ extension Composer {
             guard let incarnation = captureIncarnation() else { return }
             add(images.map { image in { image } }, to: incarnation)
         })
+    }
+
+    @ViewBuilder private var microphone: some View {
+        // one microphone at a time: the room takes the dictation button's place.
+        if voice {
+            VoiceRoom(live: live)
+                .transition(.opacity)
+        } else {
+            DictationButton(text: $draft, color: glow ?? Theme.inkDim) { model.error = ErrorText(summary: $0) }
+        }
     }
 
     private func placeholder(running: Bool) -> String {
@@ -576,59 +579,5 @@ extension Composer {
         // a refused send hands these back to the draft, pictures and all.
         restorable = Set(images.map(\.ref))
         sent += 1
-    }
-
-    /// How many more images the draft can take: the server takes eight
-    /// per message, counting those still on their way.
-    private var room: Int {
-        Self.room(attached: attachments.count, pending: pending)
-    }
-
-    /// Pin the destination at the tap, before a task or picker can outlive the session.
-    private func captureIncarnation() -> String? {
-        do {
-            return try model.setupIncarnation()
-        } catch {
-            model.error = ErrorText(error)
-            return nil
-        }
-    }
-
-    /// Picked and pasted images, one queue: their places are held before
-    /// anything is awaited, so a paste while a pick uploads, or two quick
-    /// pastes, never take more than eight between them.
-    private func add(_ loads: [() async -> Data?], to incarnation: String) {
-        let taken = min(loads.count, room)
-        if taken < loads.count {
-            model.error = "A message can have up to 8 images."
-        }
-        guard taken > 0 else { return }
-        pending += taken
-        Task { await upload(loads.prefix(taken), incarnation: incarnation) }
-    }
-
-    private func upload(_ loads: ArraySlice<() async -> Data?>, incarnation: String) async {
-        for (i, load) in loads.enumerated() {
-            defer { pending -= 1 }
-            guard let data = await load() else {
-                model.error = "This image could not be read."
-                continue
-            }
-            let photo: Photo
-            do {
-                photo = try await Self.prepare(data)
-            } catch {
-                // one the server would refuse: nothing was uploaded for
-                // it and no preview made. the rest still go.
-                model.error = ErrorText(error)
-                continue
-            }
-            if let attachment = await model.upload(
-                photo.bytes, mime: photo.mime, name: "photo-\(i + 1)", expectedIncarnation: incarnation
-            ), model.inputAvailable(incarnation) {
-                previews[attachment.ref] = photo.preview
-                attachments.append(attachment)
-            }
-        }
     }
 }
