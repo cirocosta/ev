@@ -5,6 +5,8 @@
 //! skipped rather than refused: models write them often, and they change
 //! only styling.
 
+use std::borrow::Cow;
+
 use crate::Error;
 
 pub const MAX_SOURCE_BYTES: usize = 50_000;
@@ -169,23 +171,39 @@ pub fn unquote(s: &str) -> &str {
 /// A statement without the `:::class` suffixes of its nodes, which only
 /// style them.
 pub fn without_classes(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+    strip_classes(text).into_owned()
+}
+
+pub(crate) fn strip_classes(text: &str) -> Cow<'_, str> {
+    let mut out = None;
     let mut rest = text;
     while let Some(at) = rest.find(":::") {
-        out.push_str(&rest[..at]);
+        out.get_or_insert_with(|| String::with_capacity(text.len()))
+            .push_str(&rest[..at]);
         let after = &rest[at + 3..];
         let end = after
             .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
             .unwrap_or(after.len());
         rest = &after[end..];
     }
-    out.push_str(rest);
-    out
+    out.map_or(Cow::Borrowed(text), |mut out| {
+        out.push_str(rest);
+        Cow::Owned(out)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn borrows_statements_without_class_suffixes() {
+        let plain = "Café --> Tea";
+        assert!(matches!(strip_classes(plain), Cow::Borrowed(s) if s == plain));
+        let styled = "Café:::déjà-vu --> Tea:::style_2";
+        assert!(matches!(strip_classes(styled), Cow::Owned(s) if s == plain));
+        assert_eq!(without_classes(styled), plain);
+    }
 
     #[test]
     fn skips_front_matter_comments_and_directives() {
