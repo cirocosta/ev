@@ -298,20 +298,29 @@ The server does not resume the model call or rerun a tool. A tool may
 have changed files before the crash, and the journal cannot know. The
 recorded result says so, and the next turn starts from that evidence.
 
-A failed write while the server runs takes a similar path. The session
-keeps the exact bytes of the uncertain write, refuses further appends
-with `session journal needs recovery before another write`, and cancels
-the turn. The next mutation normally calls `repair_storage`: truncate
-to the last known length, write the same bytes again, and end the turn.
-If the uncertain write opened a turn that never ran, repair runs it.
-If the first uncertain record is a nonblocking question operation,
-only an exact retry of that operation can settle its receipt; other
-mutations cannot repair it.
+If a running server cannot confirm a journal write, it keeps the exact
+bytes of the pending record or group, fences further appends until repair,
+and cancels any active turn worker.
+[Journal recovery](../crates/ev-session/src/journal_write.rs)
+truncates to the last known length, writes and syncs the same bytes,
+then applies and publishes the repaired records in order.
 
-A takeover request for a pending blocking answer or approval decision
-can [repair storage](../crates/ev-session/src/journal_write.rs) only if it
-matches the first uncertain record and the other kind of blocking prompt
-is not pending. Repair settles the reply without transferring control.
+Ordinary recovery can end an interrupted turn and discard interrupted
+work. If the repaired write opened a turn that had not run, recovery can
+start it instead. Journal-only replay publishes pending records without
+starting workers, ending turns, or discarding inputs on its own. It can
+still publish a turn end that was already part of the pending write.
+
+- **Archive** uses journal-only replay for eligible pending records and
+  rechecks archive admission against the replayed state before proceeding.
+- **Labels** use journal-only replay only for a retry matching the first
+  pending label edit. A nonmatching retry leaves the write pending.
+- **Nonblocking questions** require a retry matching the first pending
+  operation's question, operation ID, action, and origin before ordinary
+  recovery can settle that receipt.
+- **Blocking answers and approval decisions with takeover** can repair a
+  matching first pending record only if the other kind of blocking prompt
+  is not pending. Repair does not transfer control.
 
 ## Execution boundaries
 
