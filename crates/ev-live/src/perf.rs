@@ -169,6 +169,18 @@ pub const CASES: &[Case] = &[
         streaming::growth(run, streaming::Growth::List, 128 << 10);
     })
     .report_only(),
+    Case::new("live.stream.growth.formatted_list_8k", 1, |run| {
+        streaming::growth(run, streaming::Growth::FormattedList, 8 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.growth.formatted_list_32k", 1, |run| {
+        streaming::growth(run, streaming::Growth::FormattedList, 32 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.growth.formatted_list_128k", 1, |run| {
+        streaming::growth(run, streaming::Growth::FormattedList, 128 << 10);
+    })
+    .report_only(),
     Case::new("live.stream.growth.nested_list_8k", 1, |run| {
         streaming::growth(run, streaming::Growth::NestedList, 8 << 10);
     })

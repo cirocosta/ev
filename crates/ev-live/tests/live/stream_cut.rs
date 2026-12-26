@@ -255,6 +255,15 @@ fn check_markdown_prefixes(text: &str, prefixes: impl IntoIterator<Item = usize>
 fn flat_list_streams_each_prefix_with_the_full_parsers_rows() {
     for text in [
         "- alpha\n- bravo café\n- charlie\n- de",
+        "- **Status**: ready\n- `cargo test` passed\n- a *short* answer",
+        "- **2 files**\n- **`src/lib.rs`**: code\n- `--flag` option",
+        "Intro.\n\n- **café**\n- a `code_span`\n- * nested\n  - another",
+        "- **done**\n- **open\n- `unclosed\n- still a sibling",
+        "- **one**\n- **two**\n- [link](https://example.org)",
+        "- **one**\n- **two**\n- [x] done\n- **three**",
+        "- **one**\n- **two**\n- * nested\n  - `child`",
+        "- a `code` span\n- **title**\n- ***\n- ---\n",
+        "- **one**\n- **two**\n- ```rust\n  let x = 1;\n  ```",
         "Preamble.\n\n- alpha\n- bravo café\n- charlie\n- de",
         "- alpha\n- bravo\n- charlie\n  - nested\n    continuation\n- delta",
         "- alpha\n- bravo\n- charlie\n\n- delta\n\n   separate",
@@ -278,20 +287,29 @@ fn flat_list_streams_each_prefix_with_the_full_parsers_rows() {
 
 #[test]
 fn flat_list_falls_back_across_a_top_level_boundary_in_one_delta() {
-    let chunks = [
-        "- alpha\n- bravo\n",
-        "- charlie\nlazy continuation\n\nNew paragraph.\n\n- delta\n- echo\n",
-        "- foxtrot",
-    ];
-    let text = chunks.concat();
-    let mut end = 0;
-    check_markdown_prefixes(
-        &text,
-        chunks.map(|chunk| {
-            end += chunk.len();
-            end
-        }),
-    );
+    for chunks in [
+        [
+            "- alpha\n- bravo\n",
+            "- charlie\nlazy continuation\n\nNew paragraph.\n\n- delta\n- echo\n",
+            "- foxtrot",
+        ],
+        ["- **one**\n- **two**\n", "- *", " nested\n- `three`"],
+        [
+            "- **one**\n- **two**\n",
+            "- [link][id]",
+            "\n\n[id]: https://example.org",
+        ],
+    ] {
+        let text = chunks.concat();
+        let mut end = 0;
+        check_markdown_prefixes(
+            &text,
+            chunks.map(|chunk| {
+                end += chunk.len();
+                end
+            }),
+        );
+    }
 }
 
 #[test]
