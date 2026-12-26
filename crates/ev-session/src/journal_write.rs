@@ -85,9 +85,7 @@ impl Session {
         self.summary_changed();
         self.publish(owner, event, line);
         self.keep_summary(owner);
-        self.changed.notify_all();
-        self.touch_follower();
-        self.notify_changed(owner, kind);
+        self.notify_published(owner, [kind]);
         Ok(())
     }
     /// Append the records one step admits back to back, with one write and
@@ -213,11 +211,7 @@ impl Session {
         for ((_, event), line) in admitted.iter().zip(lines) {
             self.publish(owner, Arc::clone(event), line);
         }
-        self.changed.notify_all();
-        self.touch_follower();
-        for (kind, _) in &admitted {
-            self.notify_changed(owner, kind);
-        }
+        self.notify_published(owner, admitted.iter().map(|(kind, _)| *kind));
         let refused = refused.map_or(Ok(()), Err);
         if damaged && let Err(error) = &refused {
             Self::restore_durable(owner, error);
@@ -419,13 +413,10 @@ impl Session {
         }
         if changed {
             self.summary_changed();
-            self.changed.notify_all();
-            self.touch_follower();
-            if let Some(callbacks) = callbacks {
-                for event in callbacks {
-                    self.notify_changed(owner, text(&event, "type"));
-                }
-            }
+            self.notify_published(
+                owner,
+                callbacks.iter().flatten().map(|event| text(event, "type")),
+            );
         }
         owner.broken = None;
         Ok(ReplayedRecords {
@@ -435,11 +426,16 @@ impl Session {
         })
     }
 
-    fn notify_changed(&self, owner: &Inner, kind: &str) {
+    /// Notify only after the entire durable batch has been published.
+    fn notify_published<'a>(&self, owner: &Inner, kinds: impl IntoIterator<Item = &'a str>) {
+        self.changed.notify_all();
+        self.touch_follower();
         if let Some(callback) = &self.config.changed {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                callback(text(&owner.state.session, "id"), kind);
-            }));
+            for kind in kinds {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    callback(text(&owner.state.session, "id"), kind);
+                }));
+            }
         }
     }
 }
