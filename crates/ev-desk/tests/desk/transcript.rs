@@ -814,6 +814,25 @@ fn a_request_number_remains_single_line() {
 }
 
 #[test]
+fn request_paste_rejects_multiple_values_and_recovers_from_overflow() {
+    let mut rig = transcript(&journal(), None);
+    rig.click_label("Request 4 of 4");
+    rig.nudge();
+    for invalid in ["1\r\n2", "999,999,999,999,999,999,999"] {
+        rig.script.host_mut().clipboard = Some(invalid.into());
+        rig.cmd('v', ev_host::code::V);
+        rig.enter(false);
+        rig.nudge();
+        assert_eq!(page(&mut rig).request(), Some(3));
+        assert!(shows(&rig, "Enter a request from 1 to 4"));
+    }
+    rig.script.host_mut().clipboard = Some("2\r\n".into());
+    rig.cmd('v', ev_host::code::V);
+    rig.enter(false);
+    assert_eq!(page(&mut rig).request(), Some(1));
+}
+
+#[test]
 fn a_row_the_reader_chose_stays_through_a_step() {
     let mut rig = transcript(&two_requests(), Some(1));
     rig.click_label("You");
