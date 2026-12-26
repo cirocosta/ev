@@ -26,6 +26,11 @@ after a syntax error, simplify rather than repeat the same shape. A program for
 several JSON totals, descending:
 `(let rows (json (get (call "read_file" {"path":"ledger.json"}) "data" "content")) groups (group-by row rows (get row "region")) totals (map key (keys groups) [key (sum row (get groups key) (get row "cents"))]) (sort-by pair totals (- (get pair 1))))`.
 
+For a small CSV with known headers, select columns by name instead of parsing
+raw text. `csv_header` returns `data.rows`; each `value` contains string cells.
+For example, to total a known numeric column:
+`(let rows (get (call "read_file" {"path":"ledger.csv","format":"csv_header"}) "data" "rows") {"total":(sum row rows (num (get row "value" "amount")))})`.
+
 Before a program, inspect an unfamiliar file's shape with an ordinary read_file of
 a few lines, and an unfamiliar reply with the smallest request; a catalog's shape
 does not establish its referenced files' shape. A local failure after calls started
