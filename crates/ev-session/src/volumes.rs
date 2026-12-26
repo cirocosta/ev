@@ -1,5 +1,5 @@
 //! Sessions with an owned volume, composed from inputs before execution
-//! and kept after the session closes.
+//! and reclaimed when the session is explicitly archived.
 //!
 //! Creation pulls every resource version first, then records the session with
 //! the resolved spec, then composes the volume and records readiness. A retry
@@ -1264,7 +1264,12 @@ impl Manager {
                     && (!owner.state.closed
                         || (other.tools.get().is_some()
                             && owner.resource_cleanup != crate::ResourceCleanup::Complete)
-                        || other.lifecycle.try_lock().is_err())
+                        || other.lifecycle.try_lock().is_err()
+                        || self
+                            .config
+                            .archive_terminal_idle
+                            .as_ref()
+                            .is_some_and(|idle| !idle(other)))
             } else if let Some(active) = self.with_links(other, uses) {
                 active
             } else {

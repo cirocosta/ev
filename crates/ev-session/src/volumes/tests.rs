@@ -1356,6 +1356,59 @@ fn archive_cleanup_confirm_replays_the_interrupted_final_receipt() {
     assert!(fixture.manager.read_transcript(&id, &incarnation).is_ok());
 }
 
+#[test]
+fn archive_reclamation_resumes_durable_retirement_after_restart() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let session = fixture.create(&id, &json!([])).unwrap();
+    let path = cwd(&session);
+    let handle = header(&session).handle;
+    let incarnation = text(&session.info(), "incarnation").to_owned();
+    fs::write(path.join("root.txt"), "scratch").unwrap();
+    let store = fixture.manager.volume_store().unwrap();
+    let reader = store.reader(&handle).unwrap();
+    assert!(
+        fixture
+            .manager
+            .archive_session(
+                &session,
+                "client",
+                ev_protocol::ArchiveRequest {
+                    discard_owned_volume: true,
+                    expected_incarnation: Some(incarnation.clone()),
+                    ..Default::default()
+                },
+                |_| {}
+            )
+            .is_err()
+    );
+    drop(reader);
+    let binding = Manager::archive_creation_binding(&lock(&session.inner).state).unwrap();
+    let retirement = store.retire_created_now(&binding).unwrap().unwrap();
+    session
+        .append(
+            &mut lock(&session.inner),
+            "archive",
+            "archive",
+            json!({"keep_workspace":false,"complete":false,"volume_cleanup":"retired"}),
+            AppendClass::Finalization,
+        )
+        .unwrap();
+    drop(retirement);
+    drop(session);
+    fixture.manager.shutdown().unwrap();
+    let mut config = (*fixture.manager.config).clone();
+    config.bugs = None;
+    let restarted = Manager::open(config).unwrap();
+    assert!(restarted.read_transcript(&id, &incarnation).is_ok());
+    restarted.confirm_archive_cleanup(&id).unwrap();
+    let closed = restarted.get(&id).unwrap();
+    assert_eq!(closed.info()["archive"]["volume_cleanup"], "reclaimed");
+    assert!(!path.exists());
+    assert!(restarted.read_transcript(&id, &incarnation).is_ok());
+    restarted.shutdown().unwrap();
+}
+
 // A held volume reader is not an excuse to block all session admission.
 #[test]
 fn busy_session_volume_fork_does_not_stall_unrelated_loads() {
@@ -1872,5 +1925,110 @@ fn a_recorded_pull_request_input_finishes_without_github() {
     assert_eq!(
         fs::read_to_string(checkout.join("README")).unwrap(),
         "edited\n"
+    );
+}
+
+/// Compare ordinary archive closure with reclamation on the same scratch
+/// fixture. Admission timing includes the unrelated create's journal sync.
+#[cfg(feature = "perf")]
+#[test]
+#[ignore = "manual archive latency and admission measurement"]
+fn bench_owned_volume_archive() {
+    use std::time::Instant;
+    let fixture = Fixture::new();
+    let count = 20;
+    let files = 1024;
+    let mode = std::env::var("EV_ARCHIVE_BENCH").unwrap_or_else(|_| "reclaim".into());
+    assert!(matches!(mode.as_str(), "reclaim" | "retain"));
+    for _ in 0..128 {
+        fixture
+            .manager
+            .create(
+                &new_id(),
+                fixture.source.to_str().unwrap(),
+                Vec::new(),
+                crate::Settings {
+                    provider: "codex".into(),
+                    model: "test-model".into(),
+                    permissions: "ask".into(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+    }
+    let mut archive_times = Vec::with_capacity(count);
+    let mut admission_times = Vec::with_capacity(count);
+    for _ in 0..count {
+        let id = new_id();
+        let session = fixture.create(&id, &json!([])).unwrap();
+        let path = cwd(&session);
+        let incarnation = text(&session.info(), "incarnation").to_owned();
+        for i in 0..files {
+            fs::write(path.join(format!("{i:04}")), [b'x'; 1024]).unwrap();
+        }
+        let (ready, start) = std::sync::mpsc::sync_channel(0);
+        let (archive_time, admission_time) = std::thread::scope(|scope| {
+            let manager = &fixture.manager;
+            let source = &fixture.source;
+            let create = scope.spawn(move || {
+                start.recv().unwrap();
+                let start = Instant::now();
+                manager
+                    .create(
+                        &new_id(),
+                        source.to_str().unwrap(),
+                        Vec::new(),
+                        crate::Settings {
+                            provider: "codex".into(),
+                            model: "test-model".into(),
+                            permissions: "ask".into(),
+                            ..Default::default()
+                        },
+                        None,
+                    )
+                    .unwrap();
+                start.elapsed()
+            });
+            ready.send(()).unwrap();
+            let start = Instant::now();
+            if mode == "reclaim" {
+                fixture
+                    .manager
+                    .archive_session(
+                        &session,
+                        "client",
+                        ev_protocol::ArchiveRequest {
+                            discard_owned_volume: true,
+                            expected_incarnation: Some(incarnation),
+                            ..Default::default()
+                        },
+                        |_| {},
+                    )
+                    .unwrap();
+            } else {
+                fixture.manager.archive(&id, "client", false).unwrap();
+            }
+            let elapsed = start.elapsed();
+            (elapsed, create.join().unwrap())
+        });
+        assert_eq!(path.exists(), mode == "retain");
+        archive_times.push(archive_time.as_micros());
+        admission_times.push(admission_time.as_micros());
+        if mode == "retain" {
+            fixture.manager.delete(&id).unwrap();
+        }
+    }
+    archive_times.sort_unstable();
+    admission_times.sort_unstable();
+    let p = |xs: &[u128], percent| xs[(xs.len() - 1) * percent / 100];
+    println!(
+        "mode={mode} rounds={count} files={files} archive_p50_us={} archive_p95_us={} admission_p50_us={} admission_p95_us={} archive_max_us={} admission_max_us={}",
+        p(&archive_times, 50),
+        p(&archive_times, 95),
+        p(&admission_times, 50),
+        p(&admission_times, 95),
+        archive_times[count - 1],
+        admission_times[count - 1]
     );
 }
