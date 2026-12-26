@@ -12,7 +12,9 @@ private final class PhotoReads: Sendable {
         return try Data(contentsOf: url)
     }
 
-    var files: [URL] { paths.withLock { $0 } }
+    var files: [URL] {
+        paths.withLock { $0 }
+    }
 }
 
 /// An inbox with one share of two photos, and a start of the first,
@@ -87,8 +89,8 @@ struct PendingStartTests {
         let firsts = FirstInputs(directory: firstsDirectory)
         let starts = PendingStarts(directory: directory)
         try await starts.save(#require(PendingStart(attempt)))
-        let written = try #require(await StartPairing.keep(
-            attempt.prompt!.message, photos: attempt.photos.map(\.staged), for: ref,
+        let written = try #require(try await StartPairing.keep(
+            #require(attempt.prompt?.message), photos: attempt.photos.map(\.staged), for: ref,
             after: attempt, in: firsts, current: { pairing }
         ))
         let other = Endpoint(baseURL: server, token: "other", pairing: "other")

@@ -285,8 +285,12 @@ private func keptLog(in dir: URL, _ lineage: String?, _ lines: [String]) throws 
     var seen: [UInt64] = []
     var failure: EvError?
     for await element in client.follow("s") {
-        if case let .event(event) = element, event.seq > 0 { seen.append(event.seq) }
-        if case let .failed(error) = element { failure = error }
+        if case let .event(event) = element, event.seq > 0 {
+            seen.append(event.seq)
+        }
+        if case let .failed(error) = element {
+            failure = error
+        }
     }
     #expect(seen == [1])
     #expect(failure?.code == "sequence")
@@ -317,7 +321,9 @@ private func keptLog(in dir: URL, _ lineage: String?, _ lines: [String]) throws 
         guard case let .event(event) = element else { continue }
         if case .live = event.payload {
             lives += 1
-            if lives == 2 { break following }
+            if lives == 2 {
+                break following
+            }
         } else if event.seq > 0 {
             seen.append(event.seq)
         }

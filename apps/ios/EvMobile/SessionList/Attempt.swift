@@ -181,10 +181,14 @@ struct Attempt: Equatable {
         guard self.place == place, self.project == project, self.live == live, chosen == nil || chosen == machine
         else { return .different }
         let selected = Set(labels.map(\.id))
-        if chosenLabelIDs == selected { return .same }
+        if chosenLabelIDs == selected {
+            return .same
+        }
         let sent = self.labels ?? []
         let sentIDs = Set(sent.map(\.id))
-        if sentIDs == selected { return .same }
+        if sentIDs == selected {
+            return .same
+        }
         guard Set(sent.map(\.name)) == Set(labels.map(\.name)) else { return .different }
         // Losing the owner is not evidence that the changed representative
         // identifies another label, or that the first create did not land.
@@ -422,7 +426,11 @@ extension Attempt {
     func requireGuardedServer(on client: EvClient, in model: SessionsModel) async throws -> ServerInfo {
         guard self.client(in: model) != nil else { throw StartRefusal(StartPairing.replaced) }
         let known = model.machines.first { $0.client.cacheScope == client.cacheScope }?.info
-        let server: ServerInfo = if let known { known } else { try await client.info() }
+        let server: ServerInfo = if let known {
+            known
+        } else {
+            try await client.info()
+        }
         guard self.client(in: model) != nil else { throw StartRefusal(StartPairing.replaced) }
         guard server.supportsSessionInputs else { throw StartRefusal(SessionModel.upgradeMessage) }
         return server

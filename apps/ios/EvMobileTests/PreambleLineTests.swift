@@ -27,7 +27,7 @@ struct PreambleLineTests {
         mutating func result(_ id: String, failed: Bool = false, exitCode: Int = 0) throws {
             try apply("message", [
                 "role": "tool", "tool_call_id": id, "text": "ok", "failed": failed,
-                "facts": ["shell": ["exit_code": exitCode]]
+                "facts": ["shell": ["exit_code": exitCode]],
             ])
         }
 

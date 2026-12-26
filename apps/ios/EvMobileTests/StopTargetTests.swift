@@ -63,8 +63,14 @@ private final class HeldStopStub: URLProtocol, @unchecked Sendable {
         )
     }
 
-    static var count: Int { lock.withLock { requests } }
-    static func reset() { lock.withLock { requests = 0; held = nil } }
+    static var count: Int {
+        lock.withLock { requests }
+    }
+
+    static func reset() {
+        lock.withLock { requests = 0; held = nil }
+    }
+
     static func refuse() {
         let pending = lock.withLock { let value = held; held = nil; return value }
         guard let pending else { return }
@@ -74,12 +80,20 @@ private final class HeldStopStub: URLProtocol, @unchecked Sendable {
         pending.client?.urlProtocolDidFinishLoading(pending)
     }
 
-    override static func canInit(with _: URLRequest) -> Bool { true }
-    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override static func canInit(with _: URLRequest) -> Bool {
+        true
+    }
+
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
     override func startLoading() {
         let first = Self.lock.withLock {
             Self.requests += 1
-            if Self.requests == 1 { Self.held = self }
+            if Self.requests == 1 {
+                Self.held = self
+            }
             return Self.requests == 1
         }
         guard !first else { return }

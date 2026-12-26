@@ -44,7 +44,9 @@ extension SessionModel {
         else { return }
         let id = kept.input.id
         let recorded = transcript.items.lazy.compactMap { item -> UserItem? in
-            if case let .user(user) = item.kind, user.input.id == id { return user }
+            if case let .user(user) = item.kind, user.input.id == id {
+                return user
+            }
             return nil
         }.first
         let sameLife = kept.input.expectedIncarnation.map { $0 == transcript.incarnation && !$0.isEmpty } ?? false
@@ -91,7 +93,7 @@ extension SessionModel {
         }
         guard !input.photos.isEmpty else {
             if !input.attachments.isEmpty, input.expectedIncarnation != life {
-                self.error = ErrorText(summary: "The saved photos are only available in the original session.")
+                error = ErrorText(summary: "The saved photos are only available in the original session.")
                 return nil
             }
             rememberDraftAttachments(input.attachments, incarnation: life)
@@ -172,9 +174,15 @@ extension SessionModel {
     func settleFirst(_ id: String, incarnation: String? = nil) async {
         guard id == tracked || id == recovered?.id else { return }
         await firsts.settle(id, at: ref, expectedIncarnation: incarnation)
-        if let incarnation, !transcript.incarnation.isEmpty, transcript.incarnation != incarnation { return }
-        if tracked == id { tracked = nil }
-        if recovered?.id == id { recovered = nil }
+        if let incarnation, !transcript.incarnation.isEmpty, transcript.incarnation != incarnation {
+            return
+        }
+        if tracked == id {
+            tracked = nil
+        }
+        if recovered?.id == id {
+            recovered = nil
+        }
     }
 
     /// A test's stop for the first message, `send` before it goes or
@@ -194,7 +202,9 @@ extension SessionModel.Outgoing {
             uncertain = kept.attempted
             planningReceipt = kept.planningReceipt
             expectedPlanning = kept.planningReceipt == nil ? nil : true
-            if kept.requiresPlanning, kept.planningReceipt == nil { expectedIncarnation = nil }
+            if kept.requiresPlanning, kept.planningReceipt == nil {
+                expectedIncarnation = nil
+            }
         } else if kept.expectedIncarnation != nil {
             uncertain = true
         } else if created {

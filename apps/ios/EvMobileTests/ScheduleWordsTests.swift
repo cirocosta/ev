@@ -46,11 +46,11 @@ func aScheduleSaysWhatCameOfItsLastRun(observation: String, words: String) throw
 }
 
 @Test func whatStillRunsIsListedFirst() throws {
-    let rows = [
-        try schedule(#""kind":"timer","state":"done","expires":5"#),
-        try schedule(#""kind":"timer","state":"active","next_run":20"#),
-        try schedule(#""kind":"timer","state":"cancelled","expires":9"#),
-        try schedule(#""state":"active","next_run":10"#),
+    let rows = try [
+        schedule(#""kind":"timer","state":"done","expires":5"#),
+        schedule(#""kind":"timer","state":"active","next_run":20"#),
+        schedule(#""kind":"timer","state":"cancelled","expires":9"#),
+        schedule(#""state":"active","next_run":10"#),
     ]
     #expect(rows.nextFirst.map { $0.nextRun ?? $0.expires } == [10, 20, 9, 5])
 }
@@ -58,6 +58,8 @@ func aScheduleSaysWhatCameOfItsLastRun(observation: String, words: String) throw
 /// A timer has one run: there is nothing to pause.
 @MainActor @Test func aTimerCanOnlyBeCancelled() throws {
     let interval = #""interval":{"interval":0,"revision":1,"paused":false}"#
-    #expect(try SessionSchedules.Action.available(for: schedule(#""kind":"timer","state":"active","# + interval)) == [.cancel])
-    #expect(try SessionSchedules.Action.available(for: schedule(#""kind":"timer","state":"done","# + interval)) == [.delete])
+    #expect(try SessionSchedules.Action
+        .available(for: schedule(#""kind":"timer","state":"active","# + interval)) == [.cancel])
+    #expect(try SessionSchedules.Action
+        .available(for: schedule(#""kind":"timer","state":"done","# + interval)) == [.delete])
 }

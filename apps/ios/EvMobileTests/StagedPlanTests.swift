@@ -46,8 +46,13 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         throw URLError(.cannotConnectToHost)
     }
 
-    func sent() -> [[String: Any]] { lock.withLock { commands } }
-    func stop() { lock.withLock { feed?.cancel(); feed = nil }; listener.cancel() }
+    func sent() -> [[String: Any]] {
+        lock.withLock { commands }
+    }
+
+    func stop() {
+        lock.withLock { feed?.cancel(); feed = nil }; listener.cancel()
+    }
 
     func release() {
         let connection = lock.withLock { feed }
@@ -71,9 +76,15 @@ private final class HeldPlanningFeed: @unchecked Sendable {
     private func read(_ connection: NWConnection, _ request: Request) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, error in
             guard let self else { connection.cancel(); return }
-            if let data { request.data.append(data) }
+            if let data {
+                request.data.append(data)
+            }
             guard let split = request.data.range(of: Data("\r\n\r\n".utf8)) else {
-                if done || error != nil { connection.cancel() } else { read(connection, request) }
+                if done || error != nil {
+                    connection.cancel()
+                } else {
+                    read(connection, request)
+                }
                 return
             }
             guard let headers = String(bytes: request.data[..<split.lowerBound], encoding: .utf8) else {
@@ -160,7 +171,11 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         model.receive(.named("two"))
         model.receive(liveFrame())
         let id = model.send("photo", mode: .queue, attachments: [image])
-        defer { if let id { receipts.deliver(id) } }
+        defer {
+            if let id {
+                receipts.deliver(id)
+            }
+        }
         try #require(id == nil, "a stale photo produced a send")
         #expect(receipts.posted.isEmpty)
         #expect(model.error?.summary.localizedCaseInsensitiveContains("photo") == true)
@@ -391,7 +406,9 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         await receipts.settle(posts: 2)
         #expect(receipts.posted == [id, id])
         #expect(model.outgoing.first?.planningReceipt == proof)
-        if receipts.posted.count == 2 { receipts.deliver(id) }
+        if receipts.posted.count == 2 {
+            receipts.deliver(id)
+        }
     }
 }
 
@@ -420,7 +437,9 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         receipts.fail(id, with: EvError(status: 409, code: "not_controller", message: "still controlled"))
         try #require(await waitForDelivery { model.failed(id) || receipts.posted.count > 3 }, "retry did not settle")
         #expect(model.failed(id) && receipts.takeControls == [false, true, false])
-        if receipts.posted.count > 3 { receipts.deliver(id) }
+        if receipts.posted.count > 3 {
+            receipts.deliver(id)
+        }
     }
 
     @Test func steerTakesControlWithItsPinnedTurn() async throws {

@@ -14,7 +14,7 @@ struct ThreadResolutionTests {
     @Test func olderAndMalformedTargetsPreserveReplyIdentity() throws {
         for fields in ["", ",\"resolution_target\":42", ",\"resolution_target\":{\"thread_id\":\"node\"}"] {
             let row = try thread(fields)
-            #expect(row.id == 3123456789)
+            #expect(row.id == 3_123_456_789)
             #expect(row.resolutionTarget == nil)
         }
     }
@@ -34,9 +34,12 @@ struct ThreadResolutionTests {
     @Test func invalidNodeIDsFailClosed() throws {
         for id in ["", "  \u{00a0}\u{2003}", "node\u{0000}", "node\u{0085}", String(repeating: "é", count: 513)] {
             let json = try JSONEncoder().encode(id)
-            let row = try thread(",\"resolution_target\":{\"thread_id\":\(String(decoding: json, as: UTF8.self)),\"viewer_can_resolve\":true,\"viewer_can_unresolve\":true}")
+            let row =
+                try thread(
+                    ",\"resolution_target\":{\"thread_id\":\(String(decoding: json, as: UTF8.self)),\"viewer_can_resolve\":true,\"viewer_can_unresolve\":true}"
+                )
             #expect(row.resolutionTarget == nil)
-            #expect(row.id == 3123456789)
+            #expect(row.id == 3_123_456_789)
         }
     }
 

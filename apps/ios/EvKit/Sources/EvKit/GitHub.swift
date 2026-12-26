@@ -679,8 +679,12 @@ public extension EvClient {
         _ repository: GitHub.Repository, job: Int, offset: Int? = nil, before: Int? = nil
     ) async throws -> GitHub.Log {
         var query: [URLQueryItem] = []
-        if let offset { query.append(URLQueryItem(name: "offset", value: String(offset))) }
-        if let before { query.append(URLQueryItem(name: "before", value: String(before))) }
+        if let offset {
+            query.append(URLQueryItem(name: "offset", value: String(offset)))
+        }
+        if let before {
+            query.append(URLQueryItem(name: "before", value: String(before)))
+        }
         return try await github(
             Self.repo(repository) + "/jobs/\(job)/log",
             query: query,

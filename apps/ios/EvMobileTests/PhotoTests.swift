@@ -61,7 +61,9 @@ func aPhotoTheServerWouldRefuseIsNotUploadedAsItIs() async throws {
 
     let empty = start.payload(resuming: nil, draft: goal, photos: photos)
     #expect(empty.canSend && !empty.goalPhotoConflict && empty.photos.isEmpty)
-    photos.add([{ for await data in stream { return data }; return nil }]) { Issue.record("\($0)") }
+    photos.add([{ for await data in stream {
+        return data
+    }; return nil }]) { Issue.record("\($0)") }
     #expect(photos.preparing == 1 && photos.items.isEmpty)
     let pending = start.payload(resuming: nil, draft: goal, photos: photos)
     #expect(pending.draft == goal && pending.photos.isEmpty)
@@ -71,7 +73,9 @@ func aPhotoTheServerWouldRefuseIsNotUploadedAsItIs() async throws {
     loader.finish()
     let clock = ContinuousClock()
     let deadline = clock.now.advanced(by: .seconds(3))
-    while photos.preparing > 0, clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    while photos.preparing > 0, clock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
     let photo = try #require(photos.items.first)
     #expect(photos.preparing == 0 && photos.items.count == 1)
     let ready = start.payload(resuming: nil, draft: goal, photos: photos)
@@ -100,7 +104,9 @@ func aPhotoTheServerWouldRefuseIsNotUploadedAsItIs() async throws {
     saved.prompt = savedDraft
     saved.photos = [savedPhoto]
     let (stream, loader) = AsyncStream<Data>.makeStream()
-    photos.add([{ for await data in stream { return data }; return nil }]) { _ in }
+    photos.add([{ for await data in stream {
+        return data
+    }; return nil }]) { _ in }
     defer { loader.finish() }
     #expect(photos.preparing == 1)
 

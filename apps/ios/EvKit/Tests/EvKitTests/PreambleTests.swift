@@ -42,7 +42,7 @@ struct PreambleTests {
         mutating func result(_ id: String, failed: Bool = false) throws {
             try apply("message", [
                 "role": "tool", "tool_call_id": id, "text": "ok", "failed": failed,
-                "facts": ["shell": ["exit_code": failed ? 1 : 0]]
+                "facts": ["shell": ["exit_code": failed ? 1 : 0]],
             ])
         }
 
@@ -326,16 +326,36 @@ struct PreambleTests {
             try transcript.apply(JSONDecoder().decode(Event.self, from: Data(line.utf8)))
         }
         let runs = transcript.blocks.compactMap { block -> WorkRun? in
-            if case let .work(_, run) = block { return run }
+            if case let .work(_, run) = block {
+                return run
+            }
             return nil
         }
         let run = try #require(runs.first)
         #expect(runs.count == 1)
         #expect(run.tools.map(\.call.id) == ["start", "poll", "plan", "read"])
-        #expect(run.tools.map(\.intent) == ["I’ll start the build.", "I’ll check the result.", "I’ll mark the check complete.", "I’ll inspect the build log."])
-        #expect(run.items.map(\.id) == ["msg-5", "call-start", "msg-7", "call-poll", "msg-10", "call-plan", "msg-12", "call-read"])
+        #expect(run.tools.map(\.intent) == [
+            "I’ll start the build.",
+            "I’ll check the result.",
+            "I’ll mark the check complete.",
+            "I’ll inspect the build log.",
+        ])
+        #expect(run.items.map(\.id) == [
+            "msg-5",
+            "call-start",
+            "msg-7",
+            "call-poll",
+            "msg-10",
+            "call-plan",
+            "msg-12",
+            "call-read",
+        ])
         #expect(transcript.blocks.contains { block in
-            if case let .item(item) = block, case let .assistant(text) = item.kind { return text == "The build passed." }
+            if case let .item(item) = block,
+               case let .assistant(text) = item.kind
+            {
+                return text == "The build passed."
+            }
             return false
         })
     }

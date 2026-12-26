@@ -173,7 +173,9 @@ struct UserBubble: View {
     }
 
     /// Said in a live room, which handed it to the main thread.
-    private var spoken: Bool { item.input.from == "voice" }
+    private var spoken: Bool {
+        item.input.from == "voice"
+    }
 
     private var bubble: some View {
         HStack {

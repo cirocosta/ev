@@ -189,10 +189,22 @@ func aRepositoryRefusalChecksTheOriginalSession(lookup: String) async throws {
 private final class PlanSetupStub: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     private nonisolated(unsafe) static var bodies: [Data] = []
-    static func reset() { lock.withLock { bodies = [] } }
-    static func sent() -> [Data] { lock.withLock { bodies } }
-    override static func canInit(with _: URLRequest) -> Bool { true }
-    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    static func reset() {
+        lock.withLock { bodies = [] }
+    }
+
+    static func sent() -> [Data] {
+        lock.withLock { bodies }
+    }
+
+    override static func canInit(with _: URLRequest) -> Bool {
+        true
+    }
+
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
     override func startLoading() {
         let data = startRequestBody(request)
         Self.lock.withLock { Self.bodies.append(data) }

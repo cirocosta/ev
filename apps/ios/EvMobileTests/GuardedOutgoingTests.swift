@@ -96,10 +96,22 @@ final class InputLookupStub: URLProtocol, @unchecked Sendable {
         )
     }
 
-    static func count(_ client: EvClient) -> Int { lock.withLock { counts[client.clientName, default: 0] } }
-    static func postCount(_ client: EvClient) -> Int { lock.withLock { posts[client.clientName, default: 0] } }
-    override static func canInit(with _: URLRequest) -> Bool { true }
-    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    static func count(_ client: EvClient) -> Int {
+        lock.withLock { counts[client.clientName, default: 0] }
+    }
+
+    static func postCount(_ client: EvClient) -> Int {
+        lock.withLock { posts[client.clientName, default: 0] }
+    }
+
+    override static func canInit(with _: URLRequest) -> Bool {
+        true
+    }
+
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
     override func startLoading() {
         let name = request.value(forHTTPHeaderField: "X-Ev-Client") ?? ""
         if request.httpMethod == "POST" {
@@ -119,7 +131,9 @@ final class InputLookupStub: URLProtocol, @unchecked Sendable {
             return
         }
         let (status, life) = Self.lock.withLock { () -> (Int, String) in
-            if request.url?.path != "/v1/info" { Self.counts[name, default: 0] += 1 }
+            if request.url?.path != "/v1/info" {
+                Self.counts[name, default: 0] += 1
+            }
             return Self.replies[name] ?? (500, "")
         }
         let id = request.url!.lastPathComponent

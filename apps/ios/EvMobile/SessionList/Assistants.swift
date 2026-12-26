@@ -13,10 +13,16 @@ extension SessionsModel {
         let offline: Bool
 
         var preview: String {
-            if offline { return "Unreachable" }
+            if offline {
+                return "Unreachable"
+            }
             guard let session else { return "One conversation that never ends" }
-            if let detail = session.detail { return detail }
-            if session.isAtWork { return "Working" }
+            if let detail = session.detail {
+                return detail
+            }
+            if session.isAtWork {
+                return "Working"
+            }
             return session.said.map { String(inlineMarkdown($0).characters) } ?? "Ready"
         }
 
@@ -133,7 +139,6 @@ struct AssistantRow: View {
         let title = assistant.session?.displayTitle ?? "Assistant"
         return title == "Assistant" ? title : "\(title), assistant"
     }
-
 }
 
 /// The assistant's mark, as the desktop app draws it: a face of two eyes.
@@ -175,7 +180,9 @@ struct AssistantPage<Page: View>: View {
     @State private var failure: ErrorText?
     @State private var attempt = 0
 
-    private var opened: SessionInfo? { visiting?.initial(on: client.endpoint) }
+    private var opened: SessionInfo? {
+        visiting?.initial(on: client.endpoint)
+    }
 
     var body: some View {
         Group {
@@ -207,7 +214,9 @@ struct AssistantPage<Page: View>: View {
             // pin the first page before awaiting the server: a catalogue
             // update during lookup must not replace its composer.
             guard !checked, opened == nil else { return }
-            if visiting == nil, session == nil { session = known }
+            if visiting == nil, session == nil {
+                session = known
+            }
             do {
                 let answer = if let visiting {
                     try await visiting.resolve(on: client)
@@ -217,7 +226,9 @@ struct AssistantPage<Page: View>: View {
                 try Task.checkCancellation()
                 checked = true
                 if let session {
-                    if answer.id != session.id { openingSuccessor = answer }
+                    if answer.id != session.id {
+                        openingSuccessor = answer
+                    }
                 } else {
                     session = answer
                 }
@@ -286,22 +297,30 @@ struct ChapterVisit: Hashable {
     /// Like a session's other saved inputs, this snapshot belongs to one pairing.
     let pairing: String
 
-    var to: SessionRef { SessionRef(server: from.server, id: next.id) }
+    var to: SessionRef {
+        SessionRef(server: from.server, id: next.id)
+    }
 
     private func matches(_ endpoint: Endpoint) -> Bool {
         from.server == endpoint.baseURL && pairing == endpoint.pairing
     }
 
-    func initial(on endpoint: Endpoint) -> SessionInfo? { matches(endpoint) ? next : nil }
+    func initial(on endpoint: Endpoint) -> SessionInfo? {
+        matches(endpoint) ? next : nil
+    }
 
     /// Only the original pairing can still have the covered page underneath.
-    func covered(on endpoint: Endpoint) -> SessionRef? { matches(endpoint) ? from : nil }
+    func covered(on endpoint: Endpoint) -> SessionRef? {
+        matches(endpoint) ? from : nil
+    }
 
     func resolve(on client: EvClient) async throws -> SessionInfo {
         guard client.endpoint.baseURL == from.server else {
             throw EvError(status: 502, code: "invalid_result", message: "The chapter belongs to another machine")
         }
-        if let known = initial(on: client.endpoint) { return known }
+        if let known = initial(on: client.endpoint) {
+            return known
+        }
         // A new pairing must resolve the named chapter, not its current assistant.
         let session = try await client.session(to.id)
         guard session.assistant != nil else {

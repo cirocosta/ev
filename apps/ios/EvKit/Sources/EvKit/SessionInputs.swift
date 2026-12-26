@@ -52,10 +52,18 @@ public extension EvClient {
             throw EvError(status: 400, code: "invalid_limit", message: "The page limit must be between 1 and 100")
         }
         var query: [URLQueryItem] = []
-        if let limit { query.append(.init(name: "limit", value: String(limit))) }
-        if let status { query.append(.init(name: "status", value: status.joined(separator: ","))) }
-        if let topLevel { query.append(.init(name: "top_level", value: String(topLevel))) }
-        if let cursor { query.append(.init(name: "cursor", value: cursor)) }
+        if let limit {
+            query.append(.init(name: "limit", value: String(limit)))
+        }
+        if let status {
+            query.append(.init(name: "status", value: status.joined(separator: ",")))
+        }
+        if let topLevel {
+            query.append(.init(name: "top_level", value: String(topLevel)))
+        }
+        if let cursor {
+            query.append(.init(name: "cursor", value: cursor))
+        }
         let page = try await send(request("/v1/session-page", query: query), as: SessionPage.self)
         guard page.sessions.count <= (limit ?? 50),
               page.nextCursor

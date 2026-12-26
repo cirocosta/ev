@@ -5,7 +5,9 @@ public extension GitHub {
     enum MergeMethod: String, CaseIterable, Identifiable, Sendable {
         case squash, merge, rebase
 
-        public var id: Self { self }
+        public var id: Self {
+            self
+        }
 
         public var title: String {
             switch self {
@@ -49,7 +51,10 @@ public extension GitHub {
     /// A merge of the commit that was read into the branch that was read:
     /// a later push, or another base, makes the server refuse it.
     struct MergeOffer: Hashable, Identifiable, Sendable {
-        public var id: Self { self }
+        public var id: Self {
+            self
+        }
+
         public let number: Int
         public let head: String
         public let base: String
@@ -57,7 +62,11 @@ public extension GitHub {
         public let standing: MergeStanding
 
         public var possible: Bool {
-            if case .held = standing { false } else { true }
+            if case .held = standing {
+                false
+            } else {
+                true
+            }
         }
 
         public func operation(id: String, method: MergeMethod) -> Operation {

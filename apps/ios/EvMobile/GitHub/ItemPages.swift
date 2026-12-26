@@ -15,7 +15,10 @@ struct ItemPage: View {
     /// A gallery read through the same reconciliation as a pull gesture.
     var refreshRequest: Int?
     var discussion: PullDiscussion?
-    var displayed: GitHub.Retained<GitHub.Detail> { discussion?.shown ?? shown }
+    var displayed: GitHub.Retained<GitHub.Detail> {
+        discussion?.shown ?? shown
+    }
+
     /// The last good read and how current it is; a late answer of an
     /// earlier read is fenced off. Given only by a fixture.
     @State var shown = GitHub.Retained<GitHub.Detail>()
@@ -74,7 +77,12 @@ struct ItemPage: View {
                         .workItemInsets(top: Space.block, bottom: Space.block)
                         .listRowSeparator(.hidden)
                     if kind == .issue {
-                        gitHub.photos(detail.item.body ?? "", source: .init(.description), revision: detail.item.previewRevision, expanded: GitHubDescription.expandedSources(projection.rows)) {
+                        gitHub.photos(
+                            detail.item.body ?? "",
+                            source: .init(.description),
+                            revision: detail.item.previewRevision,
+                            expanded: GitHubDescription.expandedSources(projection.rows)
+                        ) {
                             descriptionRows(projection.rows, owner: owner, gitHub: gitHub)
                         }
                     }
@@ -83,11 +91,16 @@ struct ItemPage: View {
                 if kind == .pull {
                     pullSection(detail)
                     Section {
-                        gitHub.photos(detail.item.body ?? "", source: .init(.description), revision: detail.item.previewRevision, expanded: GitHubDescription.expandedSources(projection.rows)) {
+                        gitHub.photos(
+                            detail.item.body ?? "",
+                            source: .init(.description),
+                            revision: detail.item.previewRevision,
+                            expanded: GitHubDescription.expandedSources(projection.rows)
+                        ) {
                             descriptionRows(projection.rows, owner: owner, gitHub: gitHub)
                         }
                     }
-                        .listRowBackground(Color.clear)
+                    .listRowBackground(Color.clear)
                 }
                 if let reviews = detail.reviews, !reviews.isEmpty {
                     Section {
@@ -159,8 +172,11 @@ struct ItemPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
         .task(id: refreshRequest) {
-            if let discussion { await discussion.open() }
-            else { await load() }
+            if let discussion {
+                await discussion.open()
+            } else {
+                await load()
+            }
         }
         .onChange(of: discussion?.receipt) {
             description.reconcileRoot(descriptionRoot, owner: descriptionOwner)

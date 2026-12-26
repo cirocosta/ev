@@ -1,7 +1,9 @@
 import Foundation
 
 extension URLSession.AsyncBytes {
-    var ndjsonRecords: NDJSONRecords { NDJSONRecords(bytes: self) }
+    var ndjsonRecords: NDJSONRecords {
+        NDJSONRecords(bytes: self)
+    }
 }
 
 /// Frame the wire bytes on LF. Unicode line separators inside JSON strings

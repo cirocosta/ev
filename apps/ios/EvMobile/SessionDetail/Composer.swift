@@ -97,7 +97,11 @@ struct Composer: View {
         }
         .onChange(of: focused) { _, now in typing = now }
         .onChange(of: model.state.planningPending) { _, _ in mode = .queue }
-        .onChange(of: model.state.runningTurn) { _, turn in if turn == nil { mode = .queue } }
+        .onChange(of: model.state.runningTurn) {
+            _, turn in if turn == nil {
+                mode = .queue
+            }
+        }
         .animation(Motion.toggle(reduceMotion), value: aim)
         .animation(Motion.toggle(reduceMotion), value: model.state.planning)
         .animation(Motion.toggle(reduceMotion), value: model.state.goal?.status)
@@ -118,12 +122,16 @@ struct Composer: View {
 
 extension Composer {
     private var proof: SessionModel.PlanningReceipt? {
-        if case let .receipt(receipt, _) = planDraft { return receipt }
+        if case let .receipt(receipt, _) = planDraft {
+            return receipt
+        }
         return nil
     }
 
     private var intendedPlanning: Bool {
-        if case let .receipt(_, enabled) = planDraft { return enabled }
+        if case let .receipt(_, enabled) = planDraft {
+            return enabled
+        }
         return planDraft != nil || model.state.planningSelected
     }
 
@@ -136,14 +144,26 @@ extension Composer {
                 ) } == true))
     }
 
-    private var goalHasPhotos: Bool { !attachments.isEmpty || uploading || picking || !photos.isEmpty }
+    private var goalHasPhotos: Bool {
+        !attachments.isEmpty || uploading || picking || !photos.isEmpty
+    }
 
     private var status: String? {
-        if aim != nil, goalHasPhotos { return Draft.goalPhotoConflict }
-        if menuSuperseded { return "Plan change superseded" }
-        if menuUnknown != nil { return "Plan change unconfirmed" }
-        if planRequest != nil { return "Confirming Plan change…" }
-        if let menuFailure { return menuFailure }
+        if aim != nil, goalHasPhotos {
+            return Draft.goalPhotoConflict
+        }
+        if menuSuperseded {
+            return "Plan change superseded"
+        }
+        if menuUnknown != nil {
+            return "Plan change unconfirmed"
+        }
+        if planRequest != nil {
+            return "Confirming Plan change…"
+        }
+        if let menuFailure {
+            return menuFailure
+        }
         return switch planDraft {
         case .pending: "Confirming Plan…"
         case .receipt: canSend ? (intendedPlanning ? "Plan draft" : "Go draft") : "Mode not confirmed"
@@ -220,7 +240,9 @@ extension Composer {
     }
 
     private var cancelPlanTitle: String {
-        if case .unknown = planDraft { return "Keep Draft and Use Current Mode" }
+        if case .unknown = planDraft {
+            return "Keep Draft and Use Current Mode"
+        }
         return intendedPlanning ? "Cancel Plan Draft" : "Cancel Go Draft"
     }
 
@@ -248,7 +270,9 @@ extension Composer {
             planRequest = nil
             guard planDraft == .pending else { return }
             planDraft = Self.planDraft(after: outcome, generation: model.planningFeedGeneration)
-            if case .unknown = outcome { model.reconcilePlanning() }
+            if case .unknown = outcome {
+                model.reconcilePlanning()
+            }
         }
     }
 
@@ -262,7 +286,9 @@ extension Composer {
     /// A command counts once whitespace follows it: a bare `/plan` sends
     /// nothing, so `/planner` typed a key at a time stays text.
     private func rewrite(_ raw: String, caret: Int) -> (String, Int)? {
-        if case let .unknown(generation) = planDraft, !model.planningFeedReplayed(after: generation) { return nil }
+        if case let .unknown(generation) = planDraft, !model.planningFeedReplayed(after: generation) {
+            return nil
+        }
         guard planRequest == nil, !settingGoal, let parsed = Draft.Mode.typed(raw) else { return nil }
         switch parsed.mode {
         case .plan: requestPlan()
@@ -358,7 +384,11 @@ extension Composer {
             } else if planDraft != nil {
                 if canRetryPlan {
                     Button(intendedPlanning ? "Retry Plan" : "Retry Go", systemImage: "arrow.clockwise") {
-                        if intendedPlanning { requestPlan() } else { changeMenuPlan(false) }
+                        if intendedPlanning {
+                            requestPlan()
+                        } else {
+                            changeMenuPlan(false)
+                        }
                     }
                 }
                 Button(cancelPlanTitle, systemImage: "xmark") {
@@ -476,7 +506,11 @@ extension Composer {
                         title: aim != nil ? "Set Goal" : "Send", symbol: aim != nil ? "flag.fill" : "arrow.up",
                         look: empty || uploading || (aim != nil && goalHasPhotos) ? .idle : .ready, accent: glow
                     ) {
-                        if aim != nil { setGoal(goalTarget) } else { submit(intent) }
+                        if aim != nil {
+                            setGoal(goalTarget)
+                        } else {
+                            submit(intent)
+                        }
                     }
                     .disabled(aim != nil && (settingGoal || empty || !goalAvailable || goalHasPhotos))
                 }
@@ -504,7 +538,9 @@ extension Composer {
 
     /// The words become the session's goal. They stay in the field if the
     /// server refuses, with its reason shown.
-    private var goalAvailable: Bool { model.state.goal.map { $0.status == .done } ?? true }
+    private var goalAvailable: Bool {
+        model.state.goal.map { $0.status == .done } ?? true
+    }
 }
 
 extension Composer {

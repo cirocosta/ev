@@ -81,7 +81,9 @@ final class SessionOutbox {
 
     func observeHandoff(_ id: String, status: SessionInput.Status, incarnation: String) {
         guard handoff?.id == id else { return }
-        if let life = handoff?.expectedIncarnation, life.isEmpty || life != incarnation { return }
+        if let life = handoff?.expectedIncarnation, life.isEmpty || life != incarnation {
+            return
+        }
         handoff?.observed(id, status: status)
     }
 }
@@ -107,8 +109,12 @@ extension SessionOutbox {
         do {
             try await submit(item, incarnation: incarnation, in: session, takeControlOnRefusal: takeControlOnRefusal)
         } catch {
-            if (error as? EvError)?.isRefusal != true, await reconcile(item, in: session) { return }
-            if let i = index(id) { items[i].failed(error) }
+            if (error as? EvError)?.isRefusal != true, await reconcile(item, in: session) {
+                return
+            }
+            if let i = index(id) {
+                items[i].failed(error)
+            }
         }
     }
 
@@ -133,7 +139,9 @@ extension SessionOutbox {
             do {
                 try await session.pinFirst(item.id, incarnation: life)
             } catch {
-                if let i = index(item.id) { items[i].failure = "Could not keep the first message's session identity." }
+                if let i = index(item.id) {
+                    items[i].failure = "Could not keep the first message's session identity."
+                }
                 return nil
             }
         }

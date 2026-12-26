@@ -11,7 +11,11 @@ enum Scope: Hashable {
     case machine(URL)
 
     var label: SessionLabel? {
-        if case let .label(label) = self { label } else { nil }
+        if case let .label(label) = self {
+            label
+        } else {
+            nil
+        }
     }
 }
 
@@ -274,7 +278,12 @@ struct Board: View {
     }
 
     private func assistant(_ client: EvClient, known: SessionInfo?, visiting: ChapterVisit? = nil) -> some View {
-        AssistantPage(client: client, known: known, visiting: visiting, visit: { path.append($0) }) { id, initial, draft in
+        AssistantPage(
+            client: client,
+            known: known,
+            visiting: visiting,
+            visit: { path.append($0) }
+        ) { id, initial, draft in
             page(
                 SessionRef(server: client.endpoint.baseURL, id: id), client: client, initial: initial,
                 draft: draft

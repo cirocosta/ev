@@ -96,7 +96,8 @@ final class ChapterOutboxTests: XCTestCase {
         app.buttons["session-menu"].tap()
         XCTAssertTrue(app.buttons["Copy Session ID"].firstMatch.waitForExistence(timeout: 5))
         let details = app.descendants(matching: .any)
-        XCTAssertFalse(details.matching(NSPredicate(format: "label CONTAINS %@", "assistant-workspace")).firstMatch.exists)
+        XCTAssertFalse(details.matching(NSPredicate(format: "label CONTAINS %@", "assistant-workspace")).firstMatch
+            .exists)
         XCTAssertFalse(details.matching(NSPredicate(format: "label ==[c] %@", "Full-access")).firstMatch.exists)
     }
 
@@ -128,9 +129,12 @@ final class ChapterOutboxTests: XCTestCase {
         app.buttons["session-menu"].tap()
         app.buttons["Schedules"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Check the build"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Every 10 minutes")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Every 10 minutes"))
+            .firstMatch.exists)
         let actions = app.buttons["Actions"].firstMatch
-        if !actions.isHittable { app.swipeUp() }
+        if !actions.isHittable {
+            app.swipeUp()
+        }
         actions.tap()
         app.buttons["Cancel schedule"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Cancel this schedule?"].waitForExistence(timeout: 5))
@@ -138,7 +142,9 @@ final class ChapterOutboxTests: XCTestCase {
         actions.tap()
         app.buttons["Pause"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["This schedule changed."].waitForExistence(timeout: 10))
-        if !actions.isHittable { app.swipeUp() }
+        if !actions.isHittable {
+            app.swipeUp()
+        }
         actions.tap()
         XCTAssertTrue(app.buttons["Resume"].firstMatch.waitForExistence(timeout: 5))
     }
@@ -179,7 +185,8 @@ final class ChapterOutboxTests: XCTestCase {
         keep("schedules-retry-error", of: app)
         retry.tap()
         XCTAssertTrue(app.staticTexts["Check the build"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Every 10 minutes")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Every 10 minutes"))
+            .firstMatch.exists)
         let (data, _) = try await URLSession.shared.data(from: readsURL)
         XCTAssertGreaterThanOrEqual(try JSONDecoder().decode(Int.self, from: data), 3)
         let sent = try await posts(address)
@@ -309,12 +316,16 @@ final class ChapterOutboxTests: XCTestCase {
         for _ in 0 ..< 100 {
             let (data, _) = try await URLSession.shared.data(from: url)
             lookups = try JSONDecoder().decode(Int.self, from: data)
-            if lookups >= 2 { break }
+            if lookups >= 2 {
+                break
+            }
             try await Task.sleep(for: .milliseconds(100))
         }
         XCTAssertGreaterThanOrEqual(lookups, 2, "B requested C while its replay was held")
-        XCTAssertTrue(app.buttons["Continue conversation"].firstMatch.waitForExistence(timeout: 10),
-            "B must apply C's response before its own replay is released")
+        XCTAssertTrue(
+            app.buttons["Continue conversation"].firstMatch.waitForExistence(timeout: 10),
+            "B must apply C's response before its own replay is released"
+        )
         XCTAssertTrue(b.exists, "do not skip B just because its history has not arrived")
         XCTAssertFalse(app.navigationBars["Chapter C"].exists)
         try await control("release-successor", at: address)
@@ -466,7 +477,7 @@ final class ChapterOutboxTests: XCTestCase {
     }
 
     private func control(_ action: String, at address: String) async throws {
-        var request = URLRequest(url: try XCTUnwrap(URL(string: address + "/fixture/" + action)))
+        var request = try URLRequest(url: XCTUnwrap(URL(string: address + "/fixture/" + action)))
         request.httpMethod = "POST"
         let (_, response) = try await URLSession.shared.data(for: request)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)

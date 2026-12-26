@@ -50,8 +50,8 @@ struct FormalReviewSheet: View {
                             get: { self.draft?.body ?? "" },
                             set: { text in edit(target) { $0.body = text } }
                         ), axis: .vertical)
-                        .lineLimit(4...10)
-                        .accessibilityIdentifier("review-summary")
+                            .lineLimit(4 ... 10)
+                            .accessibilityIdentifier("review-summary")
                     } footer: {
                         if summaryTooLong {
                             Text("Use 60,000 characters or fewer.").foregroundStyle(Theme.failed)
@@ -95,8 +95,12 @@ struct FormalReviewSheet: View {
                         .disabled(busy)
                     }
                 }
-                if let notice { Text(notice).accessibilityAddTraits(.updatesFrequently) }
-                if busy { ProgressView() }
+                if let notice {
+                    Text(notice).accessibilityAddTraits(.updatesFrequently)
+                }
+                if busy {
+                    ProgressView()
+                }
             }
             .scrollContentBackground(.hidden)
             .background { Theme.background.ignoresSafeArea() }
@@ -138,8 +142,14 @@ struct FormalReviewSheet: View {
         }.sorted { ($0.target.account ?? "") < ($1.target.account ?? "") }
     }
 
-    private var draft: GitHub.Draft? { target.map { drafts.draft($0, base: nil) } }
-    private var frozen: Bool { draft?.isUnknown == true || draft?.submission?.outcome == .pending }
+    private var draft: GitHub.Draft? {
+        target.map { drafts.draft($0, base: nil) }
+    }
+
+    private var frozen: Bool {
+        draft?.isUnknown == true || draft?.submission?.outcome == .pending
+    }
+
     private var canSubmit: Bool {
         guard let draft, !busy, !needsFreshChanges, draft.reviewHead == head else { return false }
         return draft.reviewEvent == "APPROVE" || !draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -149,9 +159,17 @@ struct FormalReviewSheet: View {
         do {
             let connection = try await client.githubConnection()
             guard isOwner(), !Task.isCancelled else { return }
-            let target = GitHub.DraftTarget(server: server, repository: repository, purpose: "review", kind: .pull,
-                                            number: number, account: connection.login.lowercased())
-            if drafts.draft(target, base: nil).reviewHead == nil { edit(target) { $0.reviewHead = head } }
+            let target = GitHub.DraftTarget(
+                server: server,
+                repository: repository,
+                purpose: "review",
+                kind: .pull,
+                number: number,
+                account: connection.login.lowercased()
+            )
+            if drafts.draft(target, base: nil).reviewHead == nil {
+                edit(target) { $0.reviewHead = head }
+            }
             if case let .conflict(current) = drafts.all[target]?.submission?.outcome {
                 reportedHead = current.headSha
                 needsFreshChanges = drafts.all[target]?.reviewHead == head && current.headSha != head
@@ -169,7 +187,9 @@ struct FormalReviewSheet: View {
         let bodyChanged = !draft.body.utf8.elementsEqual(previous.body.utf8)
         // UIKit can publish the same text again as the editor loses focus.
         guard bodyChanged || draft != previous else { return }
-        if bodyChanged { summaryTooLong = false }
+        if bodyChanged {
+            summaryTooLong = false
+        }
         draft.revision += 1
         drafts.type(draft)
     }
@@ -178,7 +198,7 @@ struct FormalReviewSheet: View {
         guard target == self.target, canSubmit, !frozen, isOwner(),
               let draft = drafts.all[target], let pinned = draft.reviewHead else { return }
         // The owner's wire limit counts Unicode scalars, including combining marks.
-        summaryTooLong = draft.body.unicodeScalars.prefix(60_001).count > 60_000
+        summaryTooLong = draft.body.unicodeScalars.prefix(60001).count > 60000
         guard !summaryTooLong else { return }
         busy = true
         defer { busy = false }
@@ -194,11 +214,14 @@ struct FormalReviewSheet: View {
             }, deliver: { operation in
                 guard isOwner() else {
                     let failure = GitHub.Failure(code: "owner_changed", message: "The owner changed. Nothing was sent.")
-                    _ = drafts.settle(target, GitHub.OperationStatus(id: operation.id, phase: "rejected", error: failure))
+                    _ = drafts.settle(
+                        target,
+                        GitHub.OperationStatus(id: operation.id, phase: "rejected", error: failure)
+                    )
                     notice = failure.message
                     return
                 }
-                do { settle(target, try await client.githubSubmit(repository, operation)) }
+                do { try await settle(target, client.githubSubmit(repository, operation)) }
                 catch { uncertain(target, operation.id, error) }
             })
         } catch {
@@ -210,14 +233,14 @@ struct FormalReviewSheet: View {
         guard !busy, isOwner() else { return }
         busy = true
         defer { busy = false }
-        do { settle(target, try await client.githubOperation(id)) }
+        do { try await settle(target, client.githubOperation(id)) }
         catch let error as EvError where error.status == 404 && error.code == "not_found" {
             // the owner keeps every admitted write, so it never admitted this
             // one. The same id is the safe retry: the owner admits it once and
             // checks the account and head again before its one POST.
             guard let operation = drafts.all[target]?.submission?.operation,
                   operation.id.caseInsensitiveCompare(id) == .orderedSame, isOwner() else { return }
-            do { settle(target, try await client.githubSubmit(repository, operation)) }
+            do { try await settle(target, client.githubSubmit(repository, operation)) }
             catch { uncertain(target, id, error) }
         } catch { uncertain(target, id, error) }
     }
@@ -227,13 +250,17 @@ struct FormalReviewSheet: View {
               operation.id.caseInsensitiveCompare(status.id) == .orderedSame else { return }
         let sha = operation.commitId ?? head
         if drafts.settle(target, status) {
-            if self.target == target { postedHead = sha }
+            if self.target == target {
+                postedHead = sha
+            }
             notice = "Review submitted for \(sha.prefix(12))."
             // conversation may be slow even after the owner confirmed the write.
             Task {
                 guard isOwner() else { return }
                 let current = await refreshDiscussion()
-                if self.target == target, postedHead == sha, isOwner() { currentHeadAfterPost = current }
+                if self.target == target, postedHead == sha, isOwner() {
+                    currentHeadAfterPost = current
+                }
             }
         } else {
             if self.target == target, let sha = status.current?.headSha, !sha.isEmpty {

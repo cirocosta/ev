@@ -34,18 +34,23 @@ struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
     var body: some View {
         ComposerLayout(compact: compact, singleRow: singleRow) {
             if let native {
-                ShortcutField(text: $text, focused: native.focus, placeholder: placeholder,
-                              lines: compact ? 1 : shownLines.upperBound, rewrite: native.rewrite)
-                    .overlay(alignment: .topLeading) {
-                        if text.isEmpty {
-                            Text(placeholder)
-                                .font(.body)
-                                .foregroundStyle(Color(uiColor: .placeholderText))
-                                .lineLimit(1)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        }
+                ShortcutField(
+                    text: $text,
+                    focused: native.focus,
+                    placeholder: placeholder,
+                    lines: compact ? 1 : shownLines.upperBound,
+                    rewrite: native.rewrite
+                )
+                .overlay(alignment: .topLeading) {
+                    if text.isEmpty {
+                        Text(placeholder)
+                            .font(.body)
+                            .foregroundStyle(Color(uiColor: .placeholderText))
+                            .lineLimit(1)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                     }
+                }
             } else if let focused {
                 TextField(placeholder, text: $text, axis: .vertical)
                     .lineLimit(compact ? 1 ... 1 : shownLines)
@@ -61,8 +66,11 @@ struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
         // a tap anywhere on the card is a tap on the field.
         .contentShape(.rect)
         .onTapGesture {
-            if let native { native.focus.wrappedValue = true }
-            else { focused?.wrappedValue = true }
+            if let native {
+                native.focus.wrappedValue = true
+            } else {
+                focused?.wrappedValue = true
+            }
         }
         .glassEffect(.regular, in: shape)
         .overlay {
@@ -111,7 +119,9 @@ private struct ShortcutField: UIViewRepresentable {
     let lines: Int
     let rewrite: (String, Int) -> (String, Int)?
 
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
 
     func makeUIView(context: Context) -> UITextView {
         let view = ShortcutTextView()
@@ -132,9 +142,15 @@ private struct ShortcutField: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.field = self
         let font = UIFont.preferredFont(forTextStyle: .body)
-        if view.font != font { view.font = font }
-        if view.accessibilityLabel != placeholder { view.accessibilityLabel = placeholder }
-        if view.markedTextRange == nil, view.text != text { view.text = text }
+        if view.font != font {
+            view.font = font
+        }
+        if view.accessibilityLabel != placeholder {
+            view.accessibilityLabel = placeholder
+        }
+        if view.markedTextRange == nil, view.text != text {
+            view.text = text
+        }
         if focused != view.isFirstResponder {
             // changing UIKit's responder calls its delegate synchronously.
             // let the SwiftUI update finish before that callback mutates state.
@@ -142,12 +158,16 @@ private struct ShortcutField: UIViewRepresentable {
                 guard let view, view.window != nil, let coordinator else { return }
                 let wanted = coordinator.field.focused
                 guard wanted != view.isFirstResponder else { return }
-                if wanted { view.becomeFirstResponder() } else { view.resignFirstResponder() }
+                if wanted {
+                    view.becomeFirstResponder()
+                } else {
+                    view.resignFirstResponder()
+                }
             }
         }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context _: Context) -> CGSize? {
         guard let width = proposal.width else { return nil }
         let line = UIFont.preferredFont(forTextStyle: .body).lineHeight.rounded(.up)
         let measured = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
@@ -168,20 +188,33 @@ private struct ShortcutField: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var field: ShortcutField
-        init(_ field: ShortcutField) { self.field = field }
-        func textViewDidBeginEditing(_ textView: UITextView) {
-            if !field.focused { field.focused = true }
+        init(_ field: ShortcutField) {
+            self.field = field
         }
 
-        func textViewDidEndEditing(_ textView: UITextView) {
-            if field.focused { field.focused = false }
+        func textViewDidBeginEditing(_: UITextView) {
+            if !field.focused {
+                field.focused = true
+            }
+        }
+
+        func textViewDidEndEditing(_: UITextView) {
+            if field.focused {
+                field.focused = false
+            }
         }
 
         func textViewDidChange(_ textView: UITextView) {
-            if field.text != textView.text { field.text = textView.text }
+            if field.text != textView.text {
+                field.text = textView.text
+            }
         }
 
-        func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText replacement: String) -> Bool {
+        func textView(
+            _ view: UITextView,
+            shouldChangeTextIn range: NSRange,
+            replacementText replacement: String
+        ) -> Bool {
             !replaceShortcut(in: view, range: range, with: replacement)
         }
 

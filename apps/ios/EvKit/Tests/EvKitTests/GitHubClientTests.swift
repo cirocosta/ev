@@ -41,7 +41,11 @@ private func logJSON(attempt: Int, job: Int, text: String) -> Data {
 
     @Test func formalReviewOwnerReportsThreeDispositionsAndRecoversUnknown() async throws {
         let sha = String(repeating: "1", count: 40)
-        for (event, state) in [("COMMENT", "COMMENTED"), ("APPROVE", "APPROVED"), ("REQUEST_CHANGES", "CHANGES_REQUESTED")] {
+        for (event, state) in [
+            ("COMMENT", "COMMENTED"),
+            ("APPROVE", "APPROVED"),
+            ("REQUEST_CHANGES", "CHANGES_REQUESTED"),
+        ] {
             var operation = GitHub.Operation(kind: "review.create")
             operation.event = event
             operation.commitId = sha
@@ -67,8 +71,14 @@ private func logJSON(attempt: Int, job: Int, text: String) -> Data {
                 """.utf8))
             }
             let client = stubClient()
-            let target = GitHub.DraftTarget(server: server, repository: repo, purpose: "review", kind: .pull,
-                                            number: 3, account: "reviewer")
+            let target = GitHub.DraftTarget(
+                server: server,
+                repository: repo,
+                purpose: "review",
+                kind: .pull,
+                number: 3,
+                account: "reviewer"
+            )
             let alternate = GitHub.DraftTarget(
                 server: server, repository: .init(owner: "O", name: "R"), purpose: "review",
                 kind: .pull, number: 3, account: "reviewer"
@@ -90,6 +100,7 @@ private func logJSON(attempt: Int, job: Int, text: String) -> Data {
             }
         }
     }
+
     @Test func aHeldOldLogArrivesAfterTheRerunWasSelectedAndIsDropped() async throws {
         let gate = Gate()
         StubProtocol.answer = { request in

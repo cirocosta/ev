@@ -124,12 +124,16 @@ import Testing
     #expect(model.confirmsPlanning(proof))
     let id = try #require(model.send("plan this", mode: .queue, planningReceipt: proof))
     try model.receive(planningFrame(false, seq: 2))
-    for _ in 0 ..< 100 where model.outgoing.first?.failure == nil { await Task.yield() }
+    for _ in 0 ..< 100 where model.outgoing.first?.failure == nil {
+        await Task.yield()
+    }
     let blocked = try #require(model.outgoing.first)
     #expect(blocked.rejected)
     #expect(receipts.posted.isEmpty)
     model.retry(blocked)
-    for _ in 0 ..< 100 where model.outgoing.first?.failure == nil { await Task.yield() }
+    for _ in 0 ..< 100 where model.outgoing.first?.failure == nil {
+        await Task.yield()
+    }
     #expect(receipts.posted.isEmpty)
     let restored = try #require(model.takeBack(blocked))
     #expect(restored.id == id)
@@ -149,11 +153,15 @@ import Testing
     await receipts.settle(posts: 1)
     try model.receive(planningFrame(false, seq: 2))
     receipts.fail(id, with: EvError(status: 409, code: "not_controller", message: "Take control"))
-    for _ in 0 ..< 100 where model.outgoing.first?.failure == nil { await Task.yield() }
+    for _ in 0 ..< 100 where model.outgoing.first?.failure == nil {
+        await Task.yield()
+    }
     let refused = try #require(model.outgoing.first)
     #expect(refused.rejected)
     model.retry(refused)
-    for _ in 0 ..< 100 where model.outgoing.first?.failure == nil { await Task.yield() }
+    for _ in 0 ..< 100 where model.outgoing.first?.failure == nil {
+        await Task.yield()
+    }
     #expect(receipts.posted == [id])
     #expect(model.outgoing.first?.failure == "Plan is not confirmed. No message sent on this attempt.")
     #expect(model.outgoing.first?.text == "keep this")

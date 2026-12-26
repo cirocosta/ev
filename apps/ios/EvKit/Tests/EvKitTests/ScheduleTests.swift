@@ -6,7 +6,7 @@ private let scheduleID = String(repeating: "a", count: 32)
 private let sessionID = String(repeating: "c", count: 32)
 private let unreadableID = String(repeating: "b", count: 32)
 
-// The shape emitted by status_row and interval_history; IDs and times are fixtures.
+/// The shape emitted by status_row and interval_history; IDs and times are fixtures.
 private let statusFields = #"""
 "id":"\#(scheduleID)","state":"active","instruction":"check the build",
 "session":"cccccccccccccccccccccccccccccccc","expires":1900000000,

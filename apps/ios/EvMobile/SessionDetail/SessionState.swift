@@ -33,7 +33,10 @@ extension SessionModel {
         var failure: String?
         /// The last authoritative input disposition, when observed.
         var disposition: SessionInput.Status?
-        var discarded: Bool { disposition == .discarded }
+        var discarded: Bool {
+            disposition == .discarded
+        }
+
         /// The server answered and refused it: nothing was recorded, so it
         /// can be edited and sent again as something new. A failure without
         /// this, a lost connection or a timeout, leaves delivery unknown:
@@ -96,7 +99,10 @@ extension SessionModel {
         /// Plan mode is on.
         var planning = false
         var planningPending: Bool?
-        var planningSelected: Bool { planningPending ?? planning }
+        var planningSelected: Bool {
+            planningPending ?? planning
+        }
+
         /// The revision of the plan presented for review, while it stands.
         var proposal: String?
         /// The turn that failed, when the session stopped at it: nothing

@@ -47,7 +47,9 @@ extension FirstInputTests {
         #expect(receipts.posted == [id])
         #expect(receipts.selectedModes == [true] && receipts.planLineages == [proof.lineage])
         #expect(receipts.incarnations == ["fixture"] && receipts.texts == ["plan work"])
-        if !receipts.posted.isEmpty { receipts.deliver(id) }
+        if !receipts.posted.isEmpty {
+            receipts.deliver(id)
+        }
     }
 
     @Test func lostPlanSetupOffersSavedDraftWithoutSendingInGo() async throws {
@@ -192,7 +194,9 @@ extension FirstInputTests {
         #expect(opened.outgoing.first?.rejected == true)
         #expect(await firsts.pending(ref)?.input.text == input.text)
         #expect(await firsts.pending(ref)?.input.photos == [photo])
-        if let rejected = opened.outgoing.first { _ = opened.takeBack(rejected) }
+        if let rejected = opened.outgoing.first {
+            _ = opened.takeBack(rejected)
+        }
         #expect(
             await firsts.pending(ref)?.input.photos == [photo],
             "editing a volatile draft keeps the durable original"

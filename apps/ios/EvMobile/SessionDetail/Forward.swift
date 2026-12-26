@@ -69,7 +69,9 @@ final class Forwards {
 
     struct Unavailable: LocalizedError {
         let message: String
-        var errorDescription: String? { message }
+        var errorDescription: String? {
+            message
+        }
     }
 
     struct Attempt: Identifiable, Equatable {

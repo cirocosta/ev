@@ -194,11 +194,11 @@ func aResumedStartKeepsTheModelItWasSentWith() {
 
 @Test func recentCheckoutsCoalesceTrailingSlashAliases() {
     let original = RecentRepositories("""
-        https://github.com/o/r/#main
-        https://github.com/o/r#main
-        https://github.com/o/r/#next
-        https://git.example/o/r/#main
-        """)
+    https://github.com/o/r/#main
+    https://github.com/o/r#main
+    https://github.com/o/r/#next
+    https://git.example/o/r/#main
+    """)
     let remembered = EvClient.Repository(url: "https://github.com/o/r/", branch: "main")
     let next = EvClient.Repository(url: remembered.url, branch: "next")
     let other = EvClient.Repository(url: "https://git.example/o/r/", branch: "main")

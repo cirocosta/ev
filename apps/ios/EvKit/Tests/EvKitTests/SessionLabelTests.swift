@@ -144,7 +144,9 @@ private func labelled(_ labels: [SessionLabel], revision: Int, life: String = "l
         _ = try await folder.createSession(id: "s", place: .ownFolder, labels: labels)
         let checkout = ServerStub.client { _, request in
             #expect(sent(request) == wire)
-            return .lines([#"{"type":"result","result":{"id":"s","volume":{"inputs":[]},"provisioning":{"ready":true}}}"#])
+            return .lines(
+                [#"{"type":"result","result":{"id":"s","volume":{"inputs":[]},"provisioning":{"ready":true}}}"#]
+            )
         }
         let repository = EvClient.Repository(url: "https://github.com/a/b", branch: "")
         for try await _ in checkout.createSession(id: "s", from: [repository], labels: labels) {}

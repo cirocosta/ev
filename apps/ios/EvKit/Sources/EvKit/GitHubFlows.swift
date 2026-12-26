@@ -374,7 +374,7 @@ public extension GitHub {
         public var key: JobKey
         public var generation: Int
         public var offset: Int?
-        public var before: Int? = nil
+        public var before: Int?
         /// Only a selection and its retries also fetch job annotations.
         public fileprivate(set) var loadsAnnotations = false
         fileprivate var position: Int?
@@ -477,7 +477,11 @@ public extension GitHub {
             let prior = position
             position = ticket.position ?? 0
             visitedAttempt = attempt
-            visited[position] = Visit(offset: ticket.offset, before: ticket.before, edges: segment.offset ..< segment.end)
+            visited[position] = Visit(
+                offset: ticket.offset,
+                before: ticket.before,
+                edges: segment.offset ..< segment.end
+            )
             if visited.count > Self.maxVisitedWindows {
                 // only extending one end can grow the chain; drop the other.
                 let distance = position > prior ? -Self.maxVisitedWindows : Self.maxVisitedWindows

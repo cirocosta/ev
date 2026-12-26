@@ -121,7 +121,10 @@ actor PendingStarts {
 
     private let files: StagedPhotoFiles
     private var swept = false
-    private var directory: URL { files.directory }
+    private var directory: URL {
+        files.directory
+    }
+
     private let removeRecord: @Sendable (URL) throws -> Void
     /// Where the starts' shared photos are.
     nonisolated let inbox: ShareInbox?
@@ -354,7 +357,9 @@ actor PendingStarts {
         let sources: [String?]
         let at: Date
         var fingerprint = ""
-        var ref: SessionRef { SessionRef(server: server, id: session) }
+        var ref: SessionRef {
+            SessionRef(server: server, id: session)
+        }
 
         enum CodingKeys: String, CodingKey { case server, session, firstInput, pairing, sources, at }
 
@@ -375,7 +380,9 @@ actor PendingStarts {
     private func readIfPresent(_ url: URL) throws -> Data? {
         do { return try Data(contentsOf: url) } catch {
             let error = error as NSError
-            if error.domain == NSCocoaErrorDomain, error.code == NSFileReadNoSuchFileError { return nil }
+            if error.domain == NSCocoaErrorDomain, error.code == NSFileReadNoSuchFileError {
+                return nil
+            }
             throw error
         }
     }
@@ -453,7 +460,9 @@ extension PendingStarts {
             }
             await ShareIntake.retire(names.map(inbox.file(named:))) { files in
                 guard await commit() else { return files }
-                if let cleanup { return await cleanup(files) }
+                if let cleanup {
+                    return await cleanup(files)
+                }
                 return await Task.detached { inbox.acknowledge(files) }.value
             }.value
         }

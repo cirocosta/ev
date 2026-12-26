@@ -112,7 +112,9 @@ func guardedCapabilityRequiresBothVersionAndExactName(api: Int, capability: Stri
     let client = ServerStub.client { n, request in
         #expect(request.url?.path == "/v1/session-page")
         let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems ?? []
-        if n == 0 { #expect(query.isEmpty) } else {
+        if n == 0 {
+            #expect(query.isEmpty)
+        } else {
             #expect(query == [
                 .init(name: "limit", value: "50"),
                 .init(name: "status", value: "idle,running"),
@@ -293,7 +295,11 @@ func guardedInputsNeverAutomaticallyClaim(takeControl: Bool) async {
 
 @Test func guardedTakeoverPreservesInputAndPlanFields() throws {
     func absent(_ command: Command?) -> Bool {
-        if case nil = command { true } else { false }
+        if case nil = command {
+            true
+        } else {
+            false
+        }
     }
     let photo = Attachment(ref: "blob", name: "photo", mime: "image/png")
     let queue = Command.submitGuarded(
@@ -335,7 +341,9 @@ func guardedInputsNeverAutomaticallyClaim(takeControl: Bool) async {
 
 @Test func guardedSetupClaimsOnlyTheSameIncarnation() async throws {
     let client = ServerStub.client { n, _ in
-        if n == 0 { return .init(status: 409, body: Data(#"{"code":"not_controller"}"#.utf8)) }
+        if n == 0 {
+            return .init(status: 409, body: Data(#"{"code":"not_controller"}"#.utf8))
+        }
         return .init(body: Data(#"{"seq":1}"#.utf8))
     }
     _ = try await client.commandReceiptClaiming("s", .setPlanning(true, expectedIncarnation: "life"))

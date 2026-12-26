@@ -418,8 +418,8 @@ struct JobPage: View {
 @Observable
 final class JobAnnotations {
     private(set) var value: [GitHub.Annotation] = []
-    // a new selection or an annotation-bearing retry supersedes this read;
-    // paging the same attempt does not.
+    /// a new selection or an annotation-bearing retry supersedes this read;
+    /// paging the same attempt does not.
     @ObservationIgnored private var request = 0
 
     func clear() {

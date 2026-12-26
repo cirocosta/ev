@@ -83,11 +83,15 @@ struct FirstInputTests {
         let following = Task { await opened.follow() }
         await until { opened.follower > 0 }
         #expect(receipts.posted.isEmpty)
-        if capabilityFirst { opened.supportsSessionInputs = true }
+        if capabilityFirst {
+            opened.supportsSessionInputs = true
+        }
         let event = #"{"type":"session","session":{"id":"s","incarnation":"fixture"}}"#
         try opened.receive(.event(JSONDecoder().decode(Event.self, from: Data(event.utf8))))
         opened.receive(liveFrame())
-        if !capabilityFirst { opened.supportsSessionInputs = true }
+        if !capabilityFirst {
+            opened.supportsSessionInputs = true
+        }
         await until { !receipts.posted.isEmpty }
         #expect(receipts.posted == [id])
         receipts.deliver(id)
@@ -122,7 +126,9 @@ struct FirstInputTests {
         #expect(receipts.posted == (replaced ? [] : [id]))
         #expect(receipts.incarnations == (replaced ? [] : ["original"]))
         #expect(await firsts.pending(ref)?.input.expectedIncarnation == "original")
-        if !replaced { receipts.deliver(id) }
+        if !replaced {
+            receipts.deliver(id)
+        }
         following.cancel()
     }
 
@@ -173,7 +179,9 @@ struct FirstInputTests {
         #expect(receipts.posted == (matches ? [id] : []))
         #expect(sentPlanLineage == (matches ? proof.lineage : nil))
         #expect(await firsts.pending(ref)?.input.planningReceipt == proof)
-        if matches { receipts.deliver(id) }
+        if matches {
+            receipts.deliver(id)
+        }
         following.cancel()
     }
 }

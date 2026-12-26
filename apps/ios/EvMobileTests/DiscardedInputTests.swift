@@ -4,8 +4,14 @@ import Foundation
 import Testing
 
 private final class DiscardedInputStub: URLProtocol, @unchecked Sendable {
-    override static func canInit(with _: URLRequest) -> Bool { true }
-    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override static func canInit(with _: URLRequest) -> Bool {
+        true
+    }
+
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
     override func startLoading() {
         let id = request.url!.lastPathComponent
         let body = #"{"id":"\#(id)","seq":2,"lineage":"l","incarnation":"shown","status":"discarded","resolved_seq":3}"#
@@ -43,7 +49,9 @@ func discardedLookupOffersEditNeverSameIDRetry(planPrompt: Bool) async throws {
     let id = try #require(model.send("do this", mode: .queue, planningReceipt: proof))
     await receipts.settle(posts: 1)
     receipts.lose(id)
-    for _ in 0 ..< 1000 where !model.failed(id) { try await Task.sleep(for: .milliseconds(1)) }
+    for _ in 0 ..< 1000 where !model.failed(id) {
+        try await Task.sleep(for: .milliseconds(1))
+    }
     let discarded = try #require(model.outgoing.first)
     #expect(discarded.discarded && discarded.rejected && !discarded.acknowledged)
     model.retry(discarded)
@@ -64,7 +72,9 @@ func discardedLookupOffersEditNeverSameIDRetry(planPrompt: Bool) async throws {
     var sent: [Data] = []
     let model = SessionModel(client: client, id: id, info: info, submit: { command in
         try sent.append(JSONEncoder().encode(command))
-        if sent.count == 1 { throw URLError(.timedOut) }
+        if sent.count == 1 {
+            throw URLError(.timedOut)
+        }
     })
     model.supportsSessionInputs = true
     let file = try JSONDecoder().decode(
@@ -106,10 +116,22 @@ private final class HeldDiscardLookup: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     private static let gate = DispatchSemaphore(value: 0)
     private nonisolated(unsafe) static var waiting = false
-    static var isWaiting: Bool { lock.withLock { waiting } }
-    static func release() { gate.signal() }
-    override static func canInit(with _: URLRequest) -> Bool { true }
-    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    static var isWaiting: Bool {
+        lock.withLock { waiting }
+    }
+
+    static func release() {
+        gate.signal()
+    }
+
+    override static func canInit(with _: URLRequest) -> Bool {
+        true
+    }
+
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
     override func startLoading() {
         guard request.url!.path.contains("/inputs/") else {
             let response = HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!
@@ -169,13 +191,17 @@ private final class HeldDiscardLookup: URLProtocol, @unchecked Sendable {
     try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(session.utf8))))
     model.receive(liveFrame())
     receipts.lose(id)
-    for _ in 0 ..< 1000 where !HeldDiscardLookup.isWaiting { try await Task.sleep(for: .milliseconds(1)) }
+    for _ in 0 ..< 1000 where !HeldDiscardLookup.isWaiting {
+        try await Task.sleep(for: .milliseconds(1))
+    }
     #expect(HeldDiscardLookup.isWaiting)
     try model.receive(recordedInput(id, seq: 2))
     #expect(model.outgoing.isEmpty)
     #expect(await firsts.pending(ref)?.input.id == id)
     HeldDiscardLookup.release()
-    for _ in 0 ..< 1000 where model.outgoing.first?.discarded != true { try await Task.sleep(for: .milliseconds(1)) }
+    for _ in 0 ..< 1000 where model.outgoing.first?.discarded != true {
+        try await Task.sleep(for: .milliseconds(1))
+    }
     let item = try #require(model.outgoing.first)
     #expect(item.discarded && item.id == id && item.text == "recover this")
     #expect(await firsts.pending(ref)?.input.id == id)
