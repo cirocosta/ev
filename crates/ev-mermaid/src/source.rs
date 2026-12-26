@@ -208,6 +208,16 @@ mod tests {
     }
 
     #[test]
+    fn normalizes_bom_and_crlf_without_changing_line_numbers() {
+        let lines = prepare("\u{feff}erDiagram\r\n  %% note\r\n  A ||--o{ B : has\r\n").unwrap();
+        let lines: Vec<_> = lines
+            .iter()
+            .map(|line| (line.num, line.text.as_str()))
+            .collect();
+        assert_eq!(lines, [(1, "erDiagram"), (3, "A ||--o{ B : has")]);
+    }
+
+    #[test]
     fn skips_a_description_over_lines() {
         for block in [
             "accDescr {\n  Two --> lines\n  of text\n}",
