@@ -6,7 +6,7 @@ set -eu
 check_crate() {
     # capture first so Cargo failures cannot be hidden by the awk pipeline.
     local tree
-    tree=$(cargo tree -p "$1" --edges normal,build,dev --prefix none --all-features)
+    tree=$(cargo tree --locked -p "$1" --edges normal,build,dev --prefix none --all-features)
     printf '%s\n' "$tree" | awk -v label="$2" -v allowed="^($3)\$" '
         $1 ~ /^ev-/ && $1 !~ allowed { print label " depends on " $1 > "/dev/stderr"; bad = 1 }
         END { exit bad }'
