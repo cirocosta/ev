@@ -576,6 +576,26 @@ fn reads_are_passive_while_a_writer_holds_the_lock() {
 }
 
 #[test]
+fn a_change_does_not_wait_for_the_catalog_state_lock() {
+    let w = world();
+    let id = w.session(1, "1");
+    assert_eq!(w.titles(), ["t1"]);
+    w.append(id, "title 2 changed\n");
+    let state = lock(&w.catalog.state);
+    let (sent, received) = channel();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            w.catalog.changed(id);
+            let _ = sent.send(());
+        });
+        let completed = received.recv_timeout(Duration::from_secs(1));
+        drop(state);
+        completed.expect("change notification waited for the catalog state lock");
+    });
+    assert_eq!(w.titles(), ["changed"]);
+}
+
+#[test]
 fn a_change_replaces_one_allocation_and_costs_one_fold() {
     let w = world();
     let ids = [1, 2, 3].map(|n| w.session(n, &n.to_string()));

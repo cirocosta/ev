@@ -19,8 +19,9 @@
 //!   began. if the two overlap, neither is known to be newer: the row stays, but
 //!   is not trusted until a later look settles whether its journal exists.
 //!
-//! no port is called while a catalog lock is held. hooks take one short lock
-//! and do no I/O, so they may run under session locks. the read operations may
+//! no port is called while a catalog lock is held. change notifications do
+//! not wait for state readers; retirement still installs its row under the
+//! state lock. hooks do no I/O. the read operations may
 //! block on I/O, on another reader's flight and on the loaded source, so they
 //! must not run under session locks. [`Catalog::kept`] and
 //! [`Catalog::listing_generation`] are exempt: they never wait for a port.
@@ -735,6 +736,8 @@ pub struct Catalog<S: Sessions> {
     cache: Option<(cache::Store, u32)>,
     cache_loaded: OnceLock<()>,
     state: Mutex<State<S::Entry>>,
+    /// coalesces change notices without waiting for a state reader.
+    changes: Mutex<HashSet<SessionId>>,
     /// signalled when a flight ends.
     landed: Condvar,
     generation: Arc<AtomicU64>,
@@ -776,6 +779,7 @@ impl<S: Sessions> Catalog<S> {
                 version: 0,
                 saved_version: 0,
             }),
+            changes: Mutex::default(),
             landed: Condvar::new(),
             generation: Arc::default(),
             folding: Mutex::new(0),
@@ -790,8 +794,20 @@ impl<S: Sessions> Catalog<S> {
     /// a session was created, forked, loaded, unloaded, deleted or appended to
     /// while unloaded. call after the change is visible through the ports.
     pub fn changed(&self, id: SessionId) {
-        lock(&self.state).note_change(id);
+        lock(&self.changes).insert(id);
         self.touched();
+    }
+
+    /// apply notices before observing state or validating work begun outside
+    /// the lock. producers never take state, and applying the detached batch
+    /// does not hold the inbox mutex.
+    fn state_with_changes(&self) -> MutexGuard<'_, State<S::Entry>> {
+        let mut state = lock(&self.state);
+        let changes = std::mem::take(&mut *lock(&self.changes));
+        for id in changes {
+            state.note_change(id);
+        }
+        state
     }
 
     /// something every listing already asks the ports about moved: a loaded
@@ -809,7 +825,7 @@ impl<S: Sessions> Catalog<S> {
             Content::Row(Shown::new(entry))
         });
         {
-            let mut state = lock(&self.state);
+            let mut state = self.state_with_changes();
             let record = state.note_change(id);
             let slot = Slot {
                 observed: record.revision,
@@ -877,7 +893,7 @@ impl<S: Sessions> Catalog<S> {
 
         let mut changed = Vec::new();
         if !looked.is_empty() {
-            let mut state = lock(&self.state);
+            let mut state = self.state_with_changes();
             for (at, slot) in looked {
                 let until = slot.deadline();
                 match state.commit(view.tick, &view.records[at], slot) {
@@ -982,7 +998,7 @@ impl<S: Sessions> Catalog<S> {
     pub(super) fn id_snapshot(&self) -> Result<Arc<[SessionId]>, CatalogError> {
         self.refresh_index(self.clock.monotonic())?;
         let (began, membership, mut ids, doubted) = {
-            let state = lock(&self.state);
+            let state = self.state_with_changes();
             if let Some(ids) = &state.ids {
                 return Ok(Arc::clone(ids));
             }
@@ -1001,7 +1017,7 @@ impl<S: Sessions> Catalog<S> {
                 continue;
             };
             let present = observed.is_some();
-            let mut state = lock(&self.state);
+            let mut state = self.state_with_changes();
             if present {
                 state.find(id, began);
             } else {
@@ -1014,7 +1030,7 @@ impl<S: Sessions> Catalog<S> {
         }
         let ids = Arc::from(ids);
         if !uncertain && missing.is_empty() {
-            let mut state = lock(&self.state);
+            let mut state = self.state_with_changes();
             // a lookup can race a hook or scan; only remember a snapshot
             // if it still covers the index it started from.
             if state.membership == membership {
@@ -1027,7 +1043,7 @@ impl<S: Sessions> Catalog<S> {
     /// the kept row of an undamaged journal, only if it was read from exactly
     /// this file version. no I/O and no waiting; `watchers` may be out of date.
     pub fn kept(&self, id: SessionId, key: FileKey) -> Option<Arc<S::Entry>> {
-        let state = lock(&self.state);
+        let state = self.state_with_changes();
         let slot = state.records.get(&id)?.slot.as_ref()?;
         match &slot.content {
             Content::Row(shown) if slot.file_key() == Some(key) => {
@@ -1051,7 +1067,7 @@ impl<S: Sessions> Catalog<S> {
             return Ok(());
         };
         {
-            let state = lock(&self.state);
+            let state = self.state_with_changes();
             if state.saved_version >= state.version {
                 return Ok(());
             }
@@ -1079,7 +1095,7 @@ impl<S: Sessions> Catalog<S> {
                 *written = view.version;
             }
         }
-        let mut state = lock(&self.state);
+        let mut state = self.state_with_changes();
         state.saved_version = state.saved_version.max(view.version);
         Ok(())
     }
@@ -1095,7 +1111,7 @@ impl<S: Sessions> Catalog<S> {
             if cached.is_empty() {
                 return;
             }
-            let mut state = lock(&self.state);
+            let mut state = self.state_with_changes();
             for (id, record) in cached {
                 // hooks may already have observed this id, including while
                 // the cache was being read. their information takes priority.
@@ -1131,7 +1147,7 @@ impl<S: Sessions> Catalog<S> {
             .stamp()
             .map_err(|error| unavailable(&error))?;
         let began = {
-            let mut state = lock(&self.state);
+            let mut state = self.state_with_changes();
             if let Some(scan) = state
                 .scan
                 .as_ref()
@@ -1149,14 +1165,14 @@ impl<S: Sessions> Catalog<S> {
             settled: age >= DIRECTORY_SETTLE,
             at: now,
         };
-        lock(&self.state).apply_scan(scan, &present);
+        self.state_with_changes().apply_scan(scan, &present);
         Ok(now + RECHECK)
     }
 
     /// every record as of now, and the last listing published.
     #[allow(clippy::type_complexity)]
     fn view(&self) -> (Arc<View<S::Entry>>, Option<Arc<Published<S::Entry>>>) {
-        let mut state = lock(&self.state);
+        let mut state = self.state_with_changes();
         let last = state.published.clone();
         if let Some(view) = state.view.as_ref().filter(|v| v.tick == state.tick) {
             return (Arc::clone(view), last);
@@ -1199,7 +1215,7 @@ impl<S: Sessions> Catalog<S> {
         self.load_cache();
         loop {
             let (began, peek) = {
-                let state = lock(&self.state);
+                let state = self.state_with_changes();
                 (state.tick, state.peek(id))
             };
             let content = match self.look(now, began, &peek, mode) {
@@ -1208,13 +1224,13 @@ impl<S: Sessions> Catalog<S> {
                     .map(|slot| (slot.content.clone(), slot.deadline())),
                 Look::Changed(slot) => {
                     let deadline = slot.deadline();
-                    lock(&self.state)
+                    self.state_with_changes()
                         .commit(began, &peek, slot)
                         .map(|content| (content, deadline))
                 }
                 Look::ConfirmLoaded => {
                     let exists = self.stat(id)?.is_some();
-                    let mut state = lock(&self.state);
+                    let mut state = self.state_with_changes();
                     if !exists {
                         state.miss(id, began);
                         return Ok((Content::Hidden, Some(now + RECHECK)));
@@ -1308,7 +1324,7 @@ impl<S: Sessions> Catalog<S> {
     ) -> Option<Result<Observation<S::Entry>, CatalogError>> {
         let id = peek.id;
         {
-            let mut state = lock(&self.state);
+            let mut state = self.state_with_changes();
             if state.flights.contains(&id) {
                 let landed = self
                     .landed
@@ -1328,7 +1344,7 @@ impl<S: Sessions> Catalog<S> {
         let read = match self.read(id, prior.filter(|_| peek.clean)) {
             Ok(Some(read)) => read,
             Ok(None) => {
-                lock(&self.state).miss(id, began);
+                self.state_with_changes().miss(id, began);
                 return Some(Ok((Content::Hidden, Some(now + RECHECK))));
             }
             Err(error) => return Some(Err(error)),
@@ -1348,7 +1364,7 @@ impl<S: Sessions> Catalog<S> {
         };
         let deadline = slot.deadline();
         let content = {
-            let mut state = lock(&self.state);
+            let mut state = self.state_with_changes();
             let content = state.commit(began, peek, slot)?;
             state.version += u64::from(read.folded);
             content
@@ -1508,7 +1524,7 @@ impl<S: Sessions> Catalog<S> {
             order,
             listing: Arc::clone(&listing),
         });
-        let mut state = lock(&self.state);
+        let mut state = self.state_with_changes();
         match &state.published {
             // a concurrent reader has published these very rows.
             Some(kept) if kept.tick == view.tick => Arc::clone(&kept.listing),
