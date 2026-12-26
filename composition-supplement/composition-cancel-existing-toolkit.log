@@ -1,0 +1,21 @@
+   Compiling ev-desk v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-details2144-final.AqMhAN/repo/crates/ev-desk)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.38s
+     Running tests/desk/main.rs (/home/cirocosta/workspace/dot-scratch/ev-details-guard.QSsOT2/target/debug/deps/desk-6905155b63441a73)
+
+running 1 test
+
+thread 'details::quit_details_composition_only_must_refuse' (2672505) panicked at crates/ev-desk/tests/desk/details.rs:2197:5:
+assertion `left == right` failed
+  left: ("", None)
+ right: ("Ship the viewer", None)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test details::quit_details_composition_only_must_refuse ... FAILED
+
+failures:
+
+failures:
+    details::quit_details_composition_only_must_refuse
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1954 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `-p ev-desk --test desk`

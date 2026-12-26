@@ -1,0 +1,20 @@
+   Compiling ev-desk v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-details2144-final.AqMhAN/repo/crates/ev-desk)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.74s
+     Running tests/desk/main.rs (/home/cirocosta/workspace/dot-scratch/ev-details-guard.QSsOT2/target/debug/deps/desk-6905155b63441a73)
+
+running 12 tests
+test details::quit_details_clean_editor_does_not_block ... ok
+test details::quit_details_hidden_title ... ok
+test details::quit_details_hidden_labels ... ok
+test details::quit_details_hidden_folded_description ... ok
+test details::quit_details_composition_only_must_refuse ... ok
+test details::quit_details_disconnected_owner_can_cancel ... ok
+test details::quit_details_replaced_goal_keeps_draft ... ok
+test details::quit_details_closed_owner_tab ... ok
+test details::quit_details_saving_then_failed_edit_can_cancel ... ok
+test details::quit_details_hidden_folded_goal ... ok
+test details::quit_details_replaced_follow_owner_keeps_draft ... ok
+test details::quit_details_owner_archived_or_missing ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 1943 filtered out; finished in 0.09s
+

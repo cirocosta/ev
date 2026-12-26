@@ -1,0 +1,8 @@
+af96edfd35927b58880a938697739f5eaacfee52398143f9e9162b27baa48fc1  ./README.md
+14c6632eb09d91b0791725c1b99d0dd339e45323301ac54305c96a0bdb898ac6  ./composition-cancel-existing-toolkit.log
+9a30907757ab39fb980448b46dbac7c8649df67d5b2a1ed2b26573eee5dd1612  ./composition-cancel-fixture-original.rs
+160ae959e0bd412625addbc441525f38992925d52c5f0901270da458a5b63884  ./composition-final-clippy.log
+a9fd506af16bf24b80e200809bb5a68ce2fd66209ab106bafd750ab9c80677c2  ./composition-final-details.log
+e8b68d1dfe9c638a34382507b1e76d551965bda89c16e46e983ac4e5469e5763  ./composition-final-green.log
+07384868e9ba4cb1d6cee4f9206dabf561d365048234a04ae98aa28f00dcbfb2  ./composition-only-final.patch
+4d14890c1da1d78c6594112feac3593a589a44d5992eea78050a2e911242c9ef  ./composition-red.log
