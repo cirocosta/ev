@@ -195,7 +195,11 @@ pub(super) fn query_excludes(summary: &Summary, words: &[String]) -> bool {
 /// is compared in place; other text is lowercased, as the old viewer
 /// matched.
 fn contains(hay: &str, word: &str) -> bool {
-    if hay.is_ascii() && word.is_ascii() {
+    if hay.is_ascii() {
+        // lowercasing an ASCII string cannot produce a non-ASCII match.
+        if !word.is_ascii() {
+            return false;
+        }
         let (hay, word) = (hay.as_bytes(), word.as_bytes());
         return word.is_empty()
             || hay

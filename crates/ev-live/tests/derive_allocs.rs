@@ -10,11 +10,13 @@
 //! installs a global allocator that counts allocations, which no other
 //! test may share.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use ev_gauge::alloc::{Counting, installed};
 use ev_gauge::measure;
-use ev_live::{Firehose, Folder, Params, RowBody, Signal, Source};
+use ev_live::directory::{Directory, Filter, SessionStatus, Summary};
+use ev_live::{Firehose, Folder, Params, RowBody, SessionKey, Signal, Source};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -94,6 +96,48 @@ fn a_batch_of_events_allocates_a_few_times_per_event() {
         per_event < 5.5,
         "{per_event:.2} allocations per event over {events} events"
     );
+}
+
+#[test]
+fn a_unicode_query_does_not_copy_ascii_titles_or_machine_names() {
+    assert!(installed());
+    let machine: Arc<str> = "alpha".into();
+    let mut directory = Directory::new();
+    let listing: Vec<_> = (0..1000)
+        .map(|n| Summary {
+            key: SessionKey::new(&machine, &n.to_string()),
+            title: if n == 0 {
+                "CAFÉ workspace"
+            } else {
+                "ASCII workspace"
+            }
+            .into(),
+            status: SessionStatus::Idle,
+            updated_ms: n,
+            parent: None,
+            depth: 0,
+            cwd: "".into(),
+            activity: "".into(),
+            last_turn: None,
+            extra: None,
+        })
+        .collect();
+    directory.relist(&machine, &listing);
+    drop(directory.snapshot());
+    let (snap, sample) = measure(|| {
+        directory.set_filter(Filter {
+            query: "É".into(),
+            ..Filter::default()
+        });
+        directory.snapshot()
+    });
+    assert_eq!(snap.shown.len(), 1);
+    assert_eq!(&*snap.shown.get(0).unwrap().summary.title, "CAFÉ workspace");
+    eprintln!(
+        "filtering 1,000 titles for É: {} allocations",
+        sample.allocs
+    );
+    assert!(sample.allocs < 100, "{} allocations", sample.allocs);
 }
 
 #[test]
