@@ -272,6 +272,7 @@ impl Deriver<'_> {
             machine: self.machine,
         };
         self.replay_pending_note(st, &mut range, &cx);
+        let mut pending = GroupPath::default();
         for i in range {
             if Self::plan_changes(turn, i) {
                 return true;
@@ -339,9 +340,18 @@ impl Deriver<'_> {
             self.replace(entry, at..at, rows);
             st.rows += len;
             st.items[i].len = len;
-            for g in path.iter().filter(|g| !formed.iter().any(|new| new == *g)) {
-                self.refresh_head(entry, st, turn, g);
+            // Forming a group moves rows immediately. Its totals only need
+            // refreshing when we leave it or publish the batch. Hidden
+            // items contribute nothing and can sit inside a run.
+            if class != Class::Hidden {
+                for g in pending.without(path).iter() {
+                    self.refresh_head(entry, st, turn, g);
+                }
+                pending = path.without(formed);
             }
+        }
+        for g in pending.iter() {
+            self.refresh_head(entry, st, turn, g);
         }
         if !st.prompted && turn.prompt().is_some() {
             st.prompted = true;

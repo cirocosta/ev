@@ -16,7 +16,7 @@ use std::time::Duration;
 use ev_gauge::alloc::{Counting, installed};
 use ev_gauge::measure;
 use ev_live::directory::{Directory, Filter, SessionStatus, Summary};
-use ev_live::{Firehose, Folder, Params, RowBody, SessionKey, Signal, Source};
+use ev_live::{Firehose, Folder, Params, RowBody, SessionKey, SessionSnap, Signal, Source};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -99,6 +99,50 @@ fn a_batch_of_events_allocates_a_few_times_per_event() {
     );
 }
 
+fn events() -> impl FnMut(&str, Value) -> Signal {
+    let mut seq = 0;
+    move |kind, payload| {
+        seq += 1;
+        let mut value = json!({"seq":seq,"time":"2026-11-01T12:00:00Z","type":kind});
+        value[kind.replace('.', "_")] = payload;
+        Signal::Event(Box::new(serde_json::from_value(value).unwrap()))
+    }
+}
+
+#[test]
+fn publishing_a_batch_of_calls_shares_the_group_heading() {
+    assert!(installed());
+    let mut folder = Folder::new("s".into());
+    let mut event = events();
+    folder.apply([
+        event("session", json!({"id":"s","cwd":"/work"})),
+        event("turn.start", json!({"id":"t"})),
+    ]);
+    let mut call = |i: usize| {
+        event(
+            "message",
+            json!({"role":"assistant","tool_calls":[
+                {"id":format!("c{i}"),"name":"shell","arguments":{"command":"true"}}
+            ]}),
+        )
+    };
+    folder.apply([call(0), call(1)]);
+    let before = folder.snapshot(Duration::ZERO);
+    folder.apply((2..BATCH + 2).map(call));
+    let (after, sample) = measure(|| folder.snapshot(Duration::ZERO));
+    let calls = |snap: &SessionSnap| {
+        snap.rows.iter().find_map(|row| match &*row.body {
+            RowBody::Group(head) => Some(head.calls),
+            _ => None,
+        })
+    };
+    assert_eq!(calls(&before), Some(2));
+    assert_eq!(calls(&after), Some(u32::try_from(BATCH + 2).unwrap()));
+    // Refreshing the heading after each call took 2,130 allocations.
+    // One refresh for the batch takes 1,365.
+    assert!(sample.allocs < 1600, "{} allocations", sample.allocs);
+}
+
 #[test]
 fn a_unicode_query_does_not_copy_ascii_titles_or_machine_names() {
     assert!(installed());
@@ -147,13 +191,7 @@ fn a_quiet_poll_does_not_allocate_with_the_process_history() {
     assert!(installed());
     let mut medians = Vec::new();
     for history in [64, 512, 4096] {
-        let mut seq = 0u64;
-        let mut event = |kind: &str, payload: Value| {
-            seq += 1;
-            let mut value = json!({"seq":seq,"time":"2026-11-01T12:00:00Z","type":kind});
-            value[kind.replace('.', "_")] = payload;
-            Signal::Event(Box::new(serde_json::from_value(value).unwrap()))
-        };
+        let mut event = events();
         let mut folder = Folder::new("s".into());
         let call = |id: &str, arguments: Value| json!({"role":"assistant","tool_calls":[{"id":id,"name":"shell","arguments":arguments}]});
         let output = |id: &str| {
