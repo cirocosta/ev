@@ -32,6 +32,7 @@ mod pinned;
 pub(crate) mod pull;
 pub(crate) mod pulls;
 pub(crate) mod recorded;
+pub(crate) mod recovery;
 mod repository_picker;
 #[cfg(feature = "perf")]
 pub(crate) mod stack_perf;
@@ -343,6 +344,7 @@ impl From<Operation> for ReviewRequest {
 /// The comment and the unanswered write of a pull request whose tab was
 /// closed. It lasts as long as the window.
 pub(crate) struct PullDraft {
+    serial: u64,
     machine: Arc<str>,
     root: String,
     target: PullTarget,
@@ -651,9 +653,10 @@ impl Review {
     }
 
     /// What closing this pull request's tab would lose.
-    pub(crate) fn into_pull_draft(self) -> Option<PullDraft> {
+    pub(crate) fn into_pull_draft(self, serial: u64) -> Option<PullDraft> {
         let pull = self.pull?;
         Some(PullDraft {
+            serial,
             machine: self.machine,
             root: self.root,
             target: pull.target(),
@@ -1759,6 +1762,11 @@ impl Desk {
                 clipboard,
             );
         });
+        // Recovery is a local-only overlay. Repainting the underlying
+        // reader must not start a read, write, or a queued pull session.
+        if self.pull_recovery.is_some() {
+            return;
+        }
         if ui.presentation_visible() {
             let dispatch_pull = |machine, ticket, request| {
                 let inbox = Arc::clone(&self.inbox);

@@ -97,7 +97,7 @@ pub(super) struct Pull {
     target_confirmed: bool,
     start: bool,
     /// The comment being written, and the write on its way.
-    act: Act,
+    pub(super) act: Act,
     /// A write changed the pull request while a read was out, whose answer
     /// may be from before it.
     reread: bool,
