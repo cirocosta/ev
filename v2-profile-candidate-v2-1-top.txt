@@ -1,0 +1,232 @@
+/tmp/dot-ev-quit2144-final.sLrPTJ/v2-profile-candidate-v2-1: instruments, 595.00 ms recorded, 2 tracks, 269 functions
+
+     #  kind    unit  samples     weight  name
+     1  points  time        5    5.00 ms  Main Thread (0xb2d298) (candidate-v2-no-alloc, pid: 48886)
+  >  2  points  time      591  591.00 ms  dot_quit_details_warm_profile (0xb2d469) (candidate-v2-no-alloc, pid: 48886)
+
+Selection: track 2, all of it: 591 samples, 591.00 ms
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (220 of 220)
+        own    own%      total   total%  function
+       0 ns   0.00%  591.00 ms  100.00%  <desk_no_alloc::dot_quit_details_warm_profile::{closure#0} as core::ops::function::FnOnce<()>>::call_once  candidate-v2-no-alloc
+       0 ns   0.00%  591.00 ms  100.00%  test::__rust_begin_short_backtrace::<core::result::Result<(), alloc::string::String>, fn() -> core::result::Result<(), alloc::string::String>>  candidate-v2-no-alloc
+       0 ns   0.00%  591.00 ms  100.00%  test::run_test::{closure#0}  candidate-v2-no-alloc
+       0 ns   0.00%  591.00 ms  100.00%  std::sys::backtrace::__rust_begin_short_backtrace::<test::run_test::{closure#1}, ()>  candidate-v2-no-alloc
+       0 ns   0.00%  591.00 ms  100.00%  <std::thread::lifecycle::spawn_unchecked<test::run_test::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}  candidate-v2-no-alloc
+       0 ns   0.00%  591.00 ms  100.00%  <std::sys::thread::unix::Thread>::new::thread_start  candidate-v2-no-alloc
+       0 ns   0.00%  591.00 ms  100.00%  _pthread_start  libsystem_pthread.dylib
+       0 ns   0.00%  591.00 ms  100.00%  thread_start  libsystem_pthread.dylib
+       0 ns   0.00%  590.00 ms   99.83%  <ev_ui::driver::Driver<ev_desk::app::Desk, ev_ui::present::NullPresenter> as ev_host::Handler>::event  candidate-v2-no-alloc
+       0 ns   0.00%  589.00 ms   99.66%  <ev_host::script::Script<ev_ui::driver::Driver<ev_desk::app::Desk, ev_ui::present::NullPresenter>>>::deliver_frame  candidate-v2-no-alloc
+    4.00 ms   0.68%  588.00 ms   99.49%  <ev_ui::driver::Driver<ev_desk::app::Desk, ev_ui::present::NullPresenter>>::run_frame  candidate-v2-no-alloc
+    2.00 ms   0.34%  414.00 ms   70.05%  <ev_desk::app::Desk>::build_underlay  candidate-v2-no-alloc
+       0 ns   0.00%  414.00 ms   70.05%  <ev_desk::app::Desk as ev_ui::driver::App>::build  candidate-v2-no-alloc
+    3.00 ms   0.51%  394.00 ms   66.67%  <ev_ui::ui::Ui>::group::<<ev_desk::app::Desk>::declare::{closure#1}>  candidate-v2-no-alloc
+    1.00 ms   0.17%  302.00 ms   51.10%  <ev_desk::app::Desk>::main_column  candidate-v2-no-alloc
+       0 ns   0.00%  297.00 ms   50.25%  <ev_ui::ui::Ui>::group::<<ev_desk::app::Desk>::main_column::{closure#0}>  candidate-v2-no-alloc
+    3.00 ms   0.51%  288.00 ms   48.73%  <ev_ui::ui::Ui>::absolute_scope::<<ev_desk::app::Desk>::declare_panes::{closure#0}>  candidate-v2-no-alloc
+       0 ns   0.00%  288.00 ms   48.73%  <ev_desk::app::Desk>::declare_panes  candidate-v2-no-alloc
+    3.00 ms   0.51%  281.00 ms   47.55%  <ev_desk::app::Desk>::declare_cell  candidate-v2-no-alloc
+       0 ns   0.00%  279.00 ms   47.21%  <ev_ui::ui::Ui>::group::<<ev_desk::app::Desk>::declare_cell::{closure#0}>  candidate-v2-no-alloc
+       0 ns   0.00%  276.00 ms   46.70%  <ev_ui::ui::Ui>::absolute_scope::<<ev_desk::app::Desk>::declare_cell::{closure#2}>  candidate-v2-no-alloc
+  151.00 ms  25.55%  255.00 ms   43.15%  <ev_ui::core::Core>::open  candidate-v2-no-alloc
+    1.00 ms   0.17%  211.00 ms   35.70%  <ev_ui::ui::Ui>::absolute_scope::<<ev_desk::app::Desk>::resource_page::{closure#0}>  candidate-v2-no-alloc
+    3.00 ms   0.51%  145.00 ms   24.53%  <ev_desk::app::Desk>::view_page  candidate-v2-no-alloc
+    2.00 ms   0.34%  137.00 ms   23.18%  ev_desk::chrome::details::show  candidate-v2-no-alloc
+       0 ns   0.00%  137.00 ms   23.18%  <ev_ui::ui::Ui>::scope::<<ev_desk::app::Desk>::details_page::{closure#6}>  candidate-v2-no-alloc
+       0 ns   0.00%  133.00 ms   22.50%  <ev_ui::ui::Ui>::scroll::<ev_desk::chrome::details::show::{closure#1}>  candidate-v2-no-alloc
+   94.00 ms  15.91%   94.00 ms   15.91%  <ev_ui::style::Style as core::cmp::PartialEq>::eq  candidate-v2-no-alloc
+    1.00 ms   0.17%   85.00 ms   14.38%  <ev_desk::app::Desk>::sidebar_column  candidate-v2-no-alloc
+   13.00 ms   2.20%   77.00 ms   13.03%  <ev_ui::ui::Ui>::text_with  candidate-v2-no-alloc
+       0 ns   0.00%   77.00 ms   13.03%  <ev_ui::ui::Ui>::group::<<ev_desk::app::Desk>::sidebar_column::{closure#0}>  candidate-v2-no-alloc
+       0 ns   0.00%   67.00 ms   11.34%  <ev_ui::ui::Ui>::group::<ev_desk::chrome::details::overview::{closure#0}>  candidate-v2-no-alloc
+    5.00 ms   0.85%   63.00 ms   10.66%  <ev_desk::app::Desk as ev_ui::driver::App>::paint  candidate-v2-no-alloc
+    1.00 ms   0.17%   58.00 ms    9.81%  ev_desk::chrome::sections::show  candidate-v2-no-alloc
+    2.00 ms   0.34%   57.00 ms    9.64%  <ev_desk::app::Desk>::pane_strip  candidate-v2-no-alloc
+    5.00 ms   0.85%   56.00 ms    9.48%  <ev_desk::app::Desk>::feed_page  candidate-v2-no-alloc
+    3.00 ms   0.51%   54.00 ms    9.14%  ev_desk::chrome::titlebar::strip  candidate-v2-no-alloc
+    2.00 ms   0.34%   48.00 ms    8.12%  ev_ui::layout::layout  candidate-v2-no-alloc
+    2.00 ms   0.34%   44.00 ms    7.45%  <ev_ui::node::Table>::same_tree  candidate-v2-no-alloc
+    2.00 ms   0.34%   40.00 ms    6.77%  <ev_ui::ui::Ui>::scope::<<ev_desk::app::Desk>::composer_page::{closure#9}>  candidate-v2-no-alloc
+   39.00 ms   6.60%   39.00 ms    6.60%  <ev_ui::style::Style>::sanitized  candidate-v2-no-alloc
+    1.00 ms   0.17%   38.00 ms    6.43%  <ev_ui::ui::Ui>::label  candidate-v2-no-alloc
+    1.00 ms   0.17%   35.00 ms    5.92%  ev_desk::chrome::composer::show  candidate-v2-no-alloc
+    2.00 ms   0.34%   34.00 ms    5.75%  <ev_ui::ui::Ui>::group::<ev_desk::chrome::composer::show::{closure#4}>  candidate-v2-no-alloc
+    1.00 ms   0.17%   34.00 ms    5.75%  ev_desk::chrome::side::header  candidate-v2-no-alloc
+       0 ns   0.00%   32.00 ms    5.41%  <ev_ui::ui::Ui>::clickable::<ev_desk::chrome::controls::icon_button::{closure#1}>  candidate-v2-no-alloc
+    1.00 ms   0.17%   31.00 ms    5.25%  ev_desk::chrome::composer::show::{closure#4}::{closure#0}  candidate-v2-no-alloc
+    6.00 ms   1.02%   28.00 ms    4.74%  ev_desk::icons::declare  candidate-v2-no-alloc
+    3.00 ms   0.51%   27.00 ms    4.57%  <ev_desk::icons::Icons>::paint_mark  candidate-v2-no-alloc
+    1.00 ms   0.17%   26.00 ms    4.40%  clock_gettime  libsystem_c.dylib
+       0 ns   0.00%   26.00 ms    4.40%  <std::sys::pal::unix::time::Timespec>::now  candidate-v2-no-alloc
+   25.00 ms   4.23%   25.00 ms    4.23%  mach_absolute_time  libsystem_kernel.dylib
+       0 ns   0.00%   24.00 ms    4.06%  <ev_ui::ui::Ui>::group::<ev_desk::chrome::sections::section_with<ev_desk::chrome::sections::later::{closure#1}>::{closure#0}>  candidate-v2-no-alloc
+       0 ns   0.00%   24.00 ms    4.06%  clock_gettime_nsec_np  libsystem_c.dylib
+    3.00 ms   0.51%   22.00 ms    3.72%  ev_desk::chrome::side::row  candidate-v2-no-alloc
+    1.00 ms   0.17%   21.00 ms    3.55%  <ev_ui::ui::Ui>::spacer  candidate-v2-no-alloc
+    5.00 ms   0.85%   20.00 ms    3.38%  <ev_ui::ui::Ui>::text_field  candidate-v2-no-alloc
+    1.00 ms   0.17%   20.00 ms    3.38%  <ev_ui::ui::Ui>::group::<ev_desk::chrome::sections::section_with<ev_desk::chrome::sections::show::{closure#7}>::{closure#0}>  candidate-v2-no-alloc
+       0 ns   0.00%   20.00 ms    3.38%  <ev_ui::ui::Ui>::label_truncated  candidate-v2-no-alloc
+       0 ns   0.00%   19.00 ms    3.21%  ev_desk::chrome::side::footer  candidate-v2-no-alloc
+    1.00 ms   0.17%   18.00 ms    3.05%  ev_desk::chrome::details::title  candidate-v2-no-alloc
+   16.00 ms   2.71%   17.00 ms    2.88%  ev_desk::icons::slot_of  candidate-v2-no-alloc
+   11.00 ms   1.86%   17.00 ms    2.88%  <ev_ui::text_cache::TextCache>::label_cut  candidate-v2-no-alloc
+    1.00 ms   0.17%   17.00 ms    2.88%  <std::time::Instant>::elapsed  candidate-v2-no-alloc
+    1.00 ms   0.17%   16.00 ms    2.71%  ev_desk::chrome::details::notes  candidate-v2-no-alloc
+    2.00 ms   0.34%   15.00 ms    2.54%  <ev_ui::ui::Ui>::group::<ev_desk::chrome::toolbar::sidebar_bar::{closure#0}>  candidate-v2-no-alloc
+       0 ns   0.00%   15.00 ms    2.54%  ev_desk::chrome::toolbar::sidebar_bar  candidate-v2-no-alloc
+    2.00 ms   0.34%   14.00 ms    2.37%  <ev_ui::ui::Ui>::group::<ev_desk::chrome::details::fact::{closure#0}>  candidate-v2-no-alloc
+       0 ns   0.00%   14.00 ms    2.37%  <ev_ui::ui::Ui>::label_truncating  candidate-v2-no-alloc
+   13.00 ms   2.20%   13.00 ms    2.20%  _platform_memmove  libsystem_platform.dylib
+    2.00 ms   0.34%   13.00 ms    2.20%  <ev_ui::ui::Ui>::declare  candidate-v2-no-alloc
+    1.00 ms   0.17%   12.00 ms    2.03%  <ev_desk::feed::view::FeedTab>::paint_panned  candidate-v2-no-alloc
+       0 ns   0.00%   12.00 ms    2.03%  <ev_ui::ui::Ui>::group::<ev_desk::chrome::sections::empty_line<ev_desk::chrome::sections::show::{closure#1}>::{closure#0}>  candidate-v2-no-alloc
+    3.00 ms   0.51%   11.00 ms    1.86%  <ev_ui::paint::Painter>::draw  candidate-v2-no-alloc
+    2.00 ms   0.34%   11.00 ms    1.86%  <ev_desk::diagram::pose::Poses>::paint::<ev_desk::feed::model::FeedList, ev_desk::feed::paint::FeedPrepare>  candidate-v2-no-alloc
+    6.00 ms   1.02%   10.00 ms    1.69%  <ev_ui::core::Core>::response  candidate-v2-no-alloc
+    1.00 ms   0.17%   10.00 ms    1.69%  <ev_ui::ui::Ui>::group::<ev_desk::chrome::details::notes::{closure#1}>  candidate-v2-no-alloc
+    2.00 ms   0.34%    9.00 ms    1.52%  <ev_ui::view::SurfaceView<ev_desk::feed::model::FeedList, ev_desk::feed::paint::FeedPrepare>>::paint_with_layout_width::<<ev_desk::diagram::pose::Poses>::paint<ev_desk::feed::model::FeedList, ev_desk::feed::paint::FeedPrepare>::{closure#0}>  candidate-v2-no-alloc
+       0 ns   0.00%    9.00 ms    1.52%  <ev_ui::ui::Ui>::group::<ev_desk::chrome::details::workspace::{closure#0}>  candidate-v2-no-alloc
+       0 ns   0.00%    9.00 ms    1.52%  ev_ui::driver::nanos  candidate-v2-no-alloc
+       0 ns   0.00%    9.00 ms    1.52%  <ev_ui::ui::Ui>::group::<ev_desk::chrome::details::title::{closure#4}>  candidate-v2-no-alloc
+    8.00 ms   1.35%    8.00 ms    1.35%  <ev_ui::node::Table>::rect_of  candidate-v2-no-alloc
+    5.00 ms   0.85%    8.00 ms    1.35%  <ev_desk::app::Desk>::sync  candidate-v2-no-alloc
+    2.00 ms   0.34%    8.00 ms    1.35%  <ev_draw::render::NullRenderer as ev_draw::render::Renderer>::render  candidate-v2-no-alloc
+       0 ns   0.00%    8.00 ms    1.35%  <ev_ui::ui::Ui>::group::<ev_desk::chrome::toolbar::navigation::{closure#0}>  candidate-v2-no-alloc
+    2.00 ms   0.34%    7.00 ms    1.18%  <ev_ui::ui::Ui>::group::<ev_desk::chrome::details::title::{closure#3}>  candidate-v2-no-alloc
+    1.00 ms   0.17%    7.00 ms    1.18%  <ev_ui::ui::Ui>::scope::<<ev_desk::app::Desk>::feed_page::{closure#2}>  candidate-v2-no-alloc
+    1.00 ms   0.17%    7.00 ms    1.18%  <ev_desk::feed::view::FeedTab>::sync_rasters  candidate-v2-no-alloc
+    1.00 ms   0.17%    7.00 ms    1.18%  <ev_ui::ui::Ui>::group::<ev_desk::chrome::controls::icon_button::{closure#2}>  candidate-v2-no-alloc
+       0 ns   0.00%    7.00 ms    1.18%  <ev_ui::ui::Ui>::group::<ev_desk::chrome::details::origin::{closure#0}>  candidate-v2-no-alloc
+    6.00 ms   1.02%    6.00 ms    1.02%  _platform_memcmp  libsystem_platform.dylib
+    3.00 ms   0.51%    6.00 ms    1.02%  <ev_desk::feed::rasters::Rasters>::sync::<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::map::Map<core::slice::iter::Iter<ev_ui::surface::state::Shown>, <ev_ui::surface::state::Surface<ev_desk::feed::model::FeedList, ev_desk::feed::paint::FeedPrepare>>::shown_rows::{closure#0}>, <ev_desk::feed::view::FeedTab>::sync_rasters::{closure#0}>>  candidate-v2-no-alloc
+       0 ns   0.00%    6.00 ms    1.02%  <ev_ui::paint::PaintCx>::remaining  candidate-v2-no-alloc
+       0 ns   0.00%    6.00 ms    1.02%  <ev_ui::ui::Ui>::reserve_labeled  candidate-v2-no-alloc
+       0 ns   0.00%    6.00 ms    1.02%  <ev_ui::ui::Ui>::floating::<<ev_desk::app::Desk>::sidebar_column::{closure#4}>  candidate-v2-no-alloc
+    4.00 ms   0.68%    5.00 ms    0.85%  <ev_draw::frame::Frame>::draw_spans  candidate-v2-no-alloc
+    3.00 ms   0.51%    5.00 ms    0.85%  <ev_desk::feed::view::FeedTab>::after_paint  candidate-v2-no-alloc
+       0 ns   0.00%    5.00 ms    0.85%  <ev_ui::ui::Ui>::group::<ev_desk::chrome::details::notes::{closure#0}::{closure#0}>  candidate-v2-no-alloc
+       0 ns   0.00%    5.00 ms    0.85%  <ev_ui::view::SurfaceView<ev_desk::sidebar::model::SidebarList, ev_desk::sidebar::paint::SidebarPrepare>>::paint_with_layout_width::<<ev_ui::view::SurfaceView<ev_desk::sidebar::model::SidebarList, ev_desk::sidebar::paint::SidebarPrepare>>::paint::{closure#0}>  candidate-v2-no-alloc
+       0 ns   0.00%    5.00 ms    0.85%  <ev_ui::view::SurfaceView<ev_desk::feed::model::FeedList, ev_desk::feed::paint::FeedPrepare>>::declare_with_label  candidate-v2-no-alloc
+       0 ns   0.00%    5.00 ms    0.85%  ev_desk::panel::declare_feed  candidate-v2-no-alloc
+       0 ns   0.00%    5.00 ms    0.85%  <ev_ui::ui::Ui>::absolute_scope::<<ev_desk::app::Desk>::declare_workbench_chrome::{closure#0}>  candidate-v2-no-alloc
+    4.00 ms   0.68%    4.00 ms    0.68%  <ev_ui::paint::Painter>::transients  candidate-v2-no-alloc
+    4.00 ms   0.68%    4.00 ms    0.68%  <ev_ui::paint::Painter>::assign  candidate-v2-no-alloc
+    4.00 ms   0.68%    4.00 ms    0.68%  <ev_draw::frame::Frame>::slot  candidate-v2-no-alloc
+    4.00 ms   0.68%    4.00 ms    0.68%  <ev_ui::interact::Interaction>::response  candidate-v2-no-alloc
+    4.00 ms   0.68%    4.00 ms    0.68%  <ev_ui::state::StateStore>::get::<ev_ui::state::ScrollState>  candidate-v2-no-alloc
+    1.00 ms   0.17%    4.00 ms    0.68%  ev_desk::zone::now  candidate-v2-no-alloc
+       0 ns   0.00%    4.00 ms    0.68%  <ev_ui::ui::Ui>::group::<ev_desk::chrome::details::state::{closure#0}>  candidate-v2-no-alloc
+       0 ns   0.00%    4.00 ms    0.68%  <ev_ui::core::Core>::begin  candidate-v2-no-alloc
+       0 ns   0.00%    4.00 ms    0.68%  <ev_ui::ui::Ui>::control::<ev_desk::chrome::controls::button_styled::{closure#1}>  candidate-v2-no-alloc
+       0 ns   0.00%    4.00 ms    0.68%  ev_desk::chrome::controls::button_styled  candidate-v2-no-alloc
+       0 ns   0.00%    4.00 ms    0.68%  <ev_ui::ui::Ui>::group::<ev_desk::page::side_notices::{closure#1}>  candidate-v2-no-alloc
+       0 ns   0.00%    4.00 ms    0.68%  ev_desk::page::side_notices  candidate-v2-no-alloc
+       0 ns   0.00%    4.00 ms    0.68%  <ev_draw::atlas::Atlas>::take_updates  candidate-v2-no-alloc
+    3.00 ms   0.51%    3.00 ms    0.51%  <ev_ui::paint::PaintCx>::clip  candidate-v2-no-alloc
+    3.00 ms   0.51%    3.00 ms    0.51%  <ev_desk::app::Desk as ev_ui::driver::App>::paint_float  candidate-v2-no-alloc
+    3.00 ms   0.51%    3.00 ms    0.51%  <ev_ui::state::StateStore>::retain  candidate-v2-no-alloc
+    3.00 ms   0.51%    3.00 ms    0.51%  <&mut <ev_desk::feed::view::FeedTab>::sync_rasters::{closure#0} as core::ops::function::FnMut<(ev_ui::surface::ShownRow,)>>::call_mut  candidate-v2-no-alloc
+    2.00 ms   0.34%    3.00 ms    0.51%  <chrono::offset::local::Local as chrono::offset::TimeZone>::offset_from_utc_datetime  candidate-v2-no-alloc
+    2.00 ms   0.34%    3.00 ms    0.51%  <ev_ui::paint::Painter>::build_units  candidate-v2-no-alloc
+    1.00 ms   0.17%    3.00 ms    0.51%  ev_desk::chrome::titlebar::paint_fades  candidate-v2-no-alloc
+    1.00 ms   0.17%    3.00 ms    0.51%  ev_desk::chrome::controls::button_styled::{closure#0}  candidate-v2-no-alloc
+       0 ns   0.00%    3.00 ms    0.51%  <ev_ui::surface::state::Surface<ev_desk::feed::model::FeedList, ev_desk::feed::paint::FeedPrepare>>::layout  candidate-v2-no-alloc
+       0 ns   0.00%    3.00 ms    0.51%  <ev_ui::paint::Painter>::build  candidate-v2-no-alloc
+       0 ns   0.00%    3.00 ms    0.51%  <ev_ui::ui::Ui>::scope::<ev_desk::chrome::details::labels::{closure#0}>  candidate-v2-no-alloc
+       0 ns   0.00%    3.00 ms    0.51%  <ev_draw::atlas::Atlas>::take_batches  candidate-v2-no-alloc
+    2.00 ms   0.34%    2.00 ms    0.34%  <ev_ui::core::Core>::push_scope  candidate-v2-no-alloc
+    2.00 ms   0.34%    2.00 ms    0.34%  <ev_draw::frame::Frame>::images  candidate-v2-no-alloc
+    2.00 ms   0.34%    2.00 ms    0.34%  <core::str::iter::Lines as core::iter::traits::iterator::Iterator>::next  candidate-v2-no-alloc
+    2.00 ms   0.34%    2.00 ms    0.34%  <ev_ui::node::Float as core::slice::cmp::SlicePartialEq<ev_ui::node::Float>>::equal_same_length  candidate-v2-no-alloc
+    2.00 ms   0.34%    2.00 ms    0.34%  <ev_ui::text_cache::TextCache>::slot  candidate-v2-no-alloc
+    2.00 ms   0.34%    2.00 ms    0.34%  <arc_swap::strategy::hybrid::HybridStrategy<arc_swap::strategy::hybrid::DefaultConfig> as arc_swap::strategy::sealed::InnerStrategy<alloc::sync::Arc<ev_live::directory::DirectorySnap>>>::load::{closure#0}  candidate-v2-no-alloc
+    2.00 ms   0.34%    2.00 ms    0.34%  <ev_desk::app::Desk>::sync_watches  candidate-v2-no-alloc
+    2.00 ms   0.34%    2.00 ms    0.34%  <ev_desk::diagram::pose::Poses>::track_headers::<ev_desk::feed::model::FeedList, ev_desk::feed::paint::FeedPrepare>  candidate-v2-no-alloc
+    2.00 ms   0.34%    2.00 ms    0.34%  <ev_ui::state::StateStore>::get::<((core::option::Option<ev_desk::panes::Resource>, usize, u32, u32), bool)>  candidate-v2-no-alloc
+    2.00 ms   0.34%    2.00 ms    0.34%  DYLD-STUB$$memcpy  candidate-v2-no-alloc
+    1.00 ms   0.17%    2.00 ms    0.34%  ev_desk::chrome::toolbar::bell  candidate-v2-no-alloc
+    1.00 ms   0.17%    2.00 ms    0.34%  <ev_desk::wiring::Inbox>::pop  candidate-v2-no-alloc
+    1.00 ms   0.17%    2.00 ms    0.34%  <ev_ui::core::Core>::commit  candidate-v2-no-alloc
+    1.00 ms   0.17%    2.00 ms    0.34%  <ev_ui::surface::state::Surface<ev_desk::feed::model::FeedList, ev_desk::feed::paint::FeedPrepare>>::sync_layout_inputs  candidate-v2-no-alloc
+       0 ns   0.00%    2.00 ms    0.34%  <desk_no_alloc::common::Rig>::with_setup_backend  candidate-v2-no-alloc
+       0 ns   0.00%    2.00 ms    0.34%  <desk_no_alloc::common::Rig>::build  candidate-v2-no-alloc
+       0 ns   0.00%    2.00 ms    0.34%  <desk_no_alloc::common::Rig>::with_journal_at  candidate-v2-no-alloc
+       0 ns   0.00%    2.00 ms    0.34%  desk_no_alloc::details_open  candidate-v2-no-alloc
+       0 ns   0.00%    2.00 ms    0.34%  <ev_desk::chrome::composer::Composer>::set_settings  candidate-v2-no-alloc
+       0 ns   0.00%    2.00 ms    0.34%  <ev_live::session::SessionSnap>::resolved_title  candidate-v2-no-alloc
+       0 ns   0.00%    2.00 ms    0.34%  <ev_live::session::SessionSnap>::display_title  candidate-v2-no-alloc
+       0 ns   0.00%    2.00 ms    0.34%  <ev_desk::app::Desk>::handle_mail  candidate-v2-no-alloc
+       0 ns   0.00%    2.00 ms    0.34%  <ev_live::slot::Slot<ev_live::directory::DirectorySnap>>::load  candidate-v2-no-alloc
+       0 ns   0.00%    2.00 ms    0.34%  <ev_ui::ui::Ui>::scroll::<ev_desk::chrome::composer::feedback::{closure#0}>  candidate-v2-no-alloc
+       0 ns   0.00%    2.00 ms    0.34%  ev_desk::chrome::composer::feedback  candidate-v2-no-alloc
+       0 ns   0.00%    2.00 ms    0.34%  <ev_ui::core::Core>::scroll_offset  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  ev_desk::theme::palette  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  core::slice::sort::shared::smallsort::insertion_sort_shift_left::<tiny_skia::edge::Edge, <[tiny_skia::edge::Edge]>::sort_by<tiny_skia::scan::path::fill_path_impl::{closure#0}>::{closure#0}>  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <ev_ui::node::Table>::take_layout  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <ev_desk::app::Desk>::sync_menus  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <ev_ui::paint::Painter>::sweep  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <ev_draw::frame::Layers as core::iter::traits::iterator::Iterator>::next  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  core::ptr::drop_glue::<ev_host::event::Event>  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <ev_desk::meter::Meter>::line  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <ev_ui::geometry::Geometry>::get  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  DYLD-STUB$$pthread_mutex_lock  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <ev_ui::text_field::TextFieldState>::bind_replacements  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <ev_draw::chunk::Chunk>::is_stale  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <ev_ui::text_field::view::Layout>::ensure_current  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <ev_desk::app::Desk>::send_held_at  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  DYLD-STUB$$memcmp  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <ev_ui::node::Table>::scroll_of_mut  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <ev_draw::chunk::Chunk>::back_ranges  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  core::ptr::drop_glue::<[ev_live::directory::SessionKey]>  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <ev_desk::views::Views>::sync_terms  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  ev_ui::layout::column_width::<core::iter::adapters::map::Map<core::slice::iter::Iter<ev_ui::core::Open>, <ev_ui::core::Core>::column_width::{closure#0}>>  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <alloc::collections::btree::map::Iter<alloc::sync::Arc<str>, ev_desk::named_assistants::Machine> as core::iter::traits::iterator::Iterator>::next  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  ev_desk::plan_ops::line  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <str>::trim_matches::<<char>::is_whitespace>  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <ev_ui::text_cache::PaintFields as core::cmp::PartialEq>::eq  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <alloc::vec::drain::Drain<ev_ui::surface::schedule::Done> as core::ops::drop::Drop>::drop  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <ev_ui::signpost::Interval as core::ops::drop::Drop>::drop  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <ev_ui::ui::Ui>::events  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  core::ptr::drop_glue::<core::option::Option<ev_live::hub::CallsWatch>>  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  core::ptr::drop_glue::<ev_desk::chrome::composer::Outcome>  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  ev_ui::layout::place_units  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <ev_desk::app::Desk>::leave_closed_terminal  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <alloc::vec::into_iter::IntoIter<ev_desk::named_assistants::OpenAnswer> as core::ops::drop::Drop>::drop  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <alloc::vec::Vec<ev_host::types::ClipboardImage>>::extend_desugared::<core::iter::adapters::map::Map<alloc::vec::extract_if::ExtractIf<ev_ui::core::ImagePaste, <ev_ui::ui::Ui>::drain_pasted_images_for::{closure#0}>, <ev_ui::ui::Ui>::drain_pasted_images_for::{closure#1}>>  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <ev_ui::interact::Interaction>::refresh  candidate-v2-no-alloc
+    1.00 ms   0.17%    1.00 ms    0.17%  <ev_draw::atlas::Inner>::recycle::<alloc::vec::drain::Drain<ev_draw::atlas::UploadBatch>>  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  <ev_desk::app::Desk>::new  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  <ev_host::script::Script<ev_ui::driver::Driver<ev_desk::app::Desk, ev_ui::present::NullPresenter>>>::with_waker::<<desk_no_alloc::common::Rig>::with_setup_backend::{closure#0}>  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  tiny_skia::scan::path::fill_path_impl  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  tiny_skia::scan::path_aa::fill_path_impl  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  tiny_skia::scan::path_aa::fill_path  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  <tiny_skia::pixmap::PixmapMut>::fill_path  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  <tiny_skia::pixmap::PixmapMut>::stroke_path  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  resvg::path::stroke_path  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  resvg::render::render_nodes  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  resvg::render  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  <ev_raster::svg::Svg>::render  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  ev_desk::icons::slot_of::{closure#0}  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  <ev_draw::atlas::Atlas>::claim_glyph  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  <ev_draw::atlas::Atlas>::wait_or_produce  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  ev_desk::icons::put  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  ev_desk::feed::paint::tool::tool  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  <ev_desk::feed::paint::FeedPrepare>::prepare_with_syntax  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  <ev_ui::surface::PrepareCx>::run::<ev_desk::feed::paint::FeedPrepare>  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  <ev_host::script::Script<ev_ui::driver::Driver<ev_desk::app::Desk, ev_ui::present::NullPresenter>>>::send  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  <ev_desk::app::Desk>::pane_in  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  <std::sys::pal::unix::sync::mutex::Mutex>::lock  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  <ev_ui::view::SurfaceView<ev_desk::sidebar::model::SidebarList, ev_desk::sidebar::paint::SidebarPrepare>>::declare_with_label  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  <ev_desk::sidebar::Sidebar>::declare  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  <ev_draw::image::pass::FrameImages>::resolve  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  <ev_ui::ui::Ui>::set_scroll_offset  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  <ev_ui::ui::Ui>::absolute_scope::<<ev_desk::app::Desk>::prepare_workbench::{closure#4}>  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  <ev_ui::text_field::TextFieldState>::ensure_view  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  <alloc::vec::Vec<alloc::sync::Arc<str>> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<alloc::sync::Arc<str>, core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<alloc::collections::btree::map::Iter<alloc::sync::Arc<str>, ev_desk::named_assistants::Machine>, <ev_desk::app::Desk>::sync_named_assistants::{closure#4}>, <ev_desk::app::Desk>::sync_named_assistants::{closure#5}>>>::from_iter  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  __commpage_gettimeofday_internal  libsystem_kernel.dylib
+       0 ns   0.00%    1.00 ms    0.17%  gettimeofday  libsystem_c.dylib
+       0 ns   0.00%    1.00 ms    0.17%  <chrono::offset::local::inner::Cache>::offset  candidate-v2-no-alloc
+       0 ns   0.00%    1.00 ms    0.17%  <std::thread::local::LocalKey<core::cell::RefCell<core::option::Option<chrono::offset::local::inner::Cache>>>>::with::<chrono::offset::local::inner::offset::{closure#0}, chrono::offset::LocalResult<chrono::offset::fixed::FixedOffset>>  candidate-v2-no-alloc

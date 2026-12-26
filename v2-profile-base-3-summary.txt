@@ -1,0 +1,38 @@
+/tmp/dot-ev-quit2144-final.sLrPTJ/v2-profile-base-3: instruments, 590.00 ms recorded, 5 tracks, 266 functions
+
+     #  kind    unit  samples     weight  name
+     1  points  time        5    5.00 ms  Main Thread (0xb2d81e) (base-no-alloc, pid: 48962)
+  >  2  points  time      580  580.00 ms  dot_quit_details_warm_profile (0xb2d827) (base-no-alloc, pid: 48962)
+     3  points  time        1    1.00 ms  ev-live (0xb2d82b) (base-no-alloc, pid: 48962)
+     4  points  time        1    1.00 ms  ev-live (0xb2d82c) (base-no-alloc, pid: 48962)
+     5  points  time        1    1.00 ms  ev-live (0xb2d82a) (base-no-alloc, pid: 48962)
+
+Selection: track 2, all of it: 580 samples, 580.00 ms
+4 more tracks measure the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 132)
+        own    own%      total  total%  function
+  141.00 ms  24.31%  228.00 ms  39.31%  <ev_ui::core::Core>::open  base-no-alloc
+   82.00 ms  14.14%   82.00 ms  14.14%  <ev_ui::style::Style as core::cmp::PartialEq>::eq  base-no-alloc
+   37.00 ms   6.38%   37.00 ms   6.38%  <ev_ui::style::Style>::sanitized  base-no-alloc
+   26.00 ms   4.48%   26.00 ms   4.48%  mach_absolute_time  libsystem_kernel.dylib
+   14.00 ms   2.41%   25.00 ms   4.31%  <ev_ui::text_cache::TextCache>::label_cut  base-no-alloc
+   14.00 ms   2.41%   14.00 ms   2.41%  _platform_memmove  libsystem_platform.dylib
+   11.00 ms   1.90%   70.00 ms  12.07%  <ev_ui::ui::Ui>::text_with  base-no-alloc
+   11.00 ms   1.90%   13.00 ms   2.24%  <ev_draw::frame::Frame>::draw_spans  base-no-alloc
+   11.00 ms   1.90%   11.00 ms   1.90%  ev_desk::icons::slot_of  base-no-alloc
+   10.00 ms   1.72%   14.00 ms   2.41%  <ev_ui::core::Core>::response  base-no-alloc
+    7.00 ms   1.21%   15.00 ms   2.59%  <ev_ui::paint::Painter>::draw  base-no-alloc
+    6.00 ms   1.03%   16.00 ms   2.76%  <ev_draw::render::NullRenderer as ev_draw::render::Renderer>::render  base-no-alloc
+    6.00 ms   1.03%    6.00 ms   1.03%  _platform_memcmp  libsystem_platform.dylib
+    6.00 ms   1.03%    6.00 ms   1.03%  <ev_ui::text_cache::TextCache>::slot  base-no-alloc
+    5.00 ms   0.86%    6.00 ms   1.03%  <ev_ui::paint::Painter>::build_units  base-no-alloc
+    5.00 ms   0.86%    5.00 ms   0.86%  <ev_ui::text_cache::PaintFields as core::cmp::PartialEq>::eq  base-no-alloc
+    5.00 ms   0.86%    5.00 ms   0.86%  <ev_draw::frame::Layers as core::iter::traits::iterator::Iterator>::next  base-no-alloc
+    4.00 ms   0.69%   80.00 ms  13.79%  <ev_ui::ui::Ui>::group::<<ev_desk::app::Desk>::sidebar_column::{closure#0}>  base-no-alloc
+    4.00 ms   0.69%   46.00 ms   7.93%  ev_desk::chrome::titlebar::strip  base-no-alloc
+    4.00 ms   0.69%    4.00 ms   0.69%  <ev_ui::state::StateStore>::get::<ev_ui::state::ScrollState>  base-no-alloc
+
+Note: Time Profiler assigns a statistical weight to each point sample.
+Note: Samples without a backtrace appear as [no stack] (3).

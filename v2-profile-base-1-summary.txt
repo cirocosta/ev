@@ -1,0 +1,34 @@
+/tmp/dot-ev-quit2144-final.sLrPTJ/v2-profile-base-1: instruments, 584.00 ms recorded, 2 tracks, 245 functions
+
+     #  kind    unit  samples     weight  name
+     1  points  time        5    5.00 ms  Main Thread (0xb2d013) (base-no-alloc, pid: 48870)
+  >  2  points  time      580  580.00 ms  dot_quit_details_warm_profile (0xb2d208) (base-no-alloc, pid: 48870)
+
+Selection: track 2, all of it: 580 samples, 580.00 ms
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 121)
+        own    own%      total  total%  function
+  150.00 ms  25.86%  228.00 ms  39.31%  <ev_ui::core::Core>::open  base-no-alloc
+  102.00 ms  17.59%  103.00 ms  17.76%  <ev_ui::style::Style as core::cmp::PartialEq>::eq  base-no-alloc
+   37.00 ms   6.38%   37.00 ms   6.38%  <ev_ui::style::Style>::sanitized  base-no-alloc
+   24.00 ms   4.14%   24.00 ms   4.14%  mach_absolute_time  libsystem_kernel.dylib
+   18.00 ms   3.10%   18.00 ms   3.10%  _platform_memmove  libsystem_platform.dylib
+   11.00 ms   1.90%   11.00 ms   1.90%  ev_desk::icons::slot_of  base-no-alloc
+   11.00 ms   1.90%   11.00 ms   1.90%  <ev_ui::node::Table>::rect_of  base-no-alloc
+    9.00 ms   1.55%   16.00 ms   2.76%  <ev_ui::paint::Painter>::draw  base-no-alloc
+    7.00 ms   1.21%   13.00 ms   2.24%  <ev_ui::core::Core>::response  base-no-alloc
+    7.00 ms   1.21%    8.00 ms   1.38%  <ev_draw::frame::Frame>::draw_spans  base-no-alloc
+    7.00 ms   1.21%    7.00 ms   1.21%  <ev_ui::interact::Interaction>::response  base-no-alloc
+    6.00 ms   1.03%   14.00 ms   2.41%  <ev_ui::text_cache::TextCache>::label_cut  base-no-alloc
+    6.00 ms   1.03%    6.00 ms   1.03%  _platform_memcmp  libsystem_platform.dylib
+    5.00 ms   0.86%   75.00 ms  12.93%  <ev_ui::ui::Ui>::text_with  base-no-alloc
+    5.00 ms   0.86%   47.00 ms   8.10%  <ev_desk::app::Desk as ev_ui::driver::App>::paint  base-no-alloc
+    5.00 ms   0.86%    7.00 ms   1.21%  <ev_desk::app::Desk>::sync  base-no-alloc
+    5.00 ms   0.86%    6.00 ms   1.03%  <ev_ui::paint::Painter>::build_units  base-no-alloc
+    4.00 ms   0.69%  135.00 ms  23.28%  ev_desk::chrome::details::show  base-no-alloc
+    4.00 ms   0.69%   67.00 ms  11.55%  <ev_ui::node::Table>::same_tree  base-no-alloc
+    4.00 ms   0.69%   42.00 ms   7.24%  ev_desk::chrome::titlebar::strip  base-no-alloc
+
+Note: Time Profiler assigns a statistical weight to each point sample.

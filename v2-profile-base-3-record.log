@@ -1,0 +1,8 @@
+
+running 1 test
+frames=100000 ns=570263625 allocations=0 requested_bytes=0
+test dot_quit_details_warm_profile ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 80 filtered out; finished in 0.58s
+
+ev-profiler: 588 samples on all tracks in /tmp/dot-ev-quit2144-final.sLrPTJ/v2-profile-base-3 (the capture is /tmp/dot-ev-quit2144-final.sLrPTJ/v2-profile-base-3/recording.trace)

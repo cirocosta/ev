@@ -1,0 +1,35 @@
+/tmp/dot-ev-quit2144-final.sLrPTJ/v2-profile-candidate-v2-3: instruments, 597.00 ms recorded, 2 tracks, 250 functions
+
+     #  kind    unit  samples     weight  name
+     1  points  time        5    5.00 ms  Main Thread (0xb2d8d3) (candidate-v2-no-alloc, pid: 48996)
+  >  2  points  time      587  587.00 ms  dot_quit_details_warm_profile (0xb2daa9) (candidate-v2-no-alloc, pid: 48996)
+
+Selection: track 2, all of it: 587 samples, 587.00 ms
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 131)
+        own    own%      total  total%  function
+  152.00 ms  25.89%  249.00 ms  42.42%  <ev_ui::core::Core>::open  candidate-v2-no-alloc
+   97.00 ms  16.52%   97.00 ms  16.52%  <ev_ui::style::Style as core::cmp::PartialEq>::eq  candidate-v2-no-alloc
+   39.00 ms   6.64%   39.00 ms   6.64%  <ev_ui::style::Style>::sanitized  candidate-v2-no-alloc
+   23.00 ms   3.92%   23.00 ms   3.92%  mach_absolute_time  libsystem_kernel.dylib
+   14.00 ms   2.39%   14.00 ms   2.39%  _platform_memmove  libsystem_platform.dylib
+   10.00 ms   1.70%   10.00 ms   1.70%  ev_desk::icons::slot_of  candidate-v2-no-alloc
+    9.00 ms   1.53%   31.00 ms   5.28%  ev_desk::icons::declare  candidate-v2-no-alloc
+    9.00 ms   1.53%   13.00 ms   2.21%  <ev_ui::core::Core>::response  candidate-v2-no-alloc
+    9.00 ms   1.53%    9.00 ms   1.53%  <ev_ui::node::Table>::rect_of  candidate-v2-no-alloc
+    8.00 ms   1.36%   68.00 ms  11.58%  <ev_ui::ui::Ui>::text_with  candidate-v2-no-alloc
+    7.00 ms   1.19%   45.00 ms   7.67%  <ev_ui::node::Table>::same_tree  candidate-v2-no-alloc
+    7.00 ms   1.19%   10.00 ms   1.70%  <ev_ui::text_cache::TextCache>::label_cut  candidate-v2-no-alloc
+    6.00 ms   1.02%   60.00 ms  10.22%  <ev_desk::app::Desk as ev_ui::driver::App>::paint  candidate-v2-no-alloc
+    6.00 ms   1.02%    6.00 ms   1.02%  <ev_draw::frame::Frame>::slot  candidate-v2-no-alloc
+    6.00 ms   1.02%    6.00 ms   1.02%  _platform_memcmp  libsystem_platform.dylib
+    5.00 ms   0.85%   26.00 ms   4.43%  <ev_desk::icons::Icons>::paint_mark  candidate-v2-no-alloc
+    5.00 ms   0.85%    6.00 ms   1.02%  <ev_draw::frame::Frame>::draw_spans  candidate-v2-no-alloc
+    4.00 ms   0.68%  141.00 ms  24.02%  ev_desk::chrome::details::show  candidate-v2-no-alloc
+    4.00 ms   0.68%   29.00 ms   4.94%  ev_desk::chrome::side::row  candidate-v2-no-alloc
+    4.00 ms   0.68%   13.00 ms   2.21%  <ev_desk::app::Desk>::sync  candidate-v2-no-alloc
+
+Note: Time Profiler assigns a statistical weight to each point sample.
+Note: Samples without a backtrace appear as [no stack] (1).

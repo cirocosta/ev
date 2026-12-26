@@ -1,0 +1,69 @@
+   Compiling ev-desk v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-details2144-final.AqMhAN/repo/crates/ev-desk)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.27s
+     Running tests/desk/main.rs (/home/cirocosta/workspace/dot-scratch/ev-details-guard.QSsOT2/target/debug/deps/desk-6905155b63441a73)
+
+running 61 tests
+test details::a_migrated_label_shows_and_saves_the_project_name ... ok
+test details::a_folded_goal_editor_is_reopened_on_a_rejected_switch ... ok
+test details::a_closed_session_can_be_labelled ... ok
+test details::a_session_without_an_incarnation_can_be_labelled ... ok
+test details::an_old_save_that_fails_puts_no_error_on_the_newer_edit ... ok
+test details::a_goal_set_meanwhile_leaves_the_description_editor_in_reach ... ok
+test details::a_newer_title_before_the_receipt_cannot_rebase_the_draft ... ok
+test details::a_section_header_folds_and_opens_its_body ... ok
+test details::a_long_word_in_the_state_line_wraps_inside_the_column ... ok
+test details::an_old_save_that_is_accepted_does_not_close_the_newer_edit ... ok
+test details::a_rename_reply_keeps_typing_queued_for_its_pane ... ok
+test details::a_save_that_settles_unread_leaves_the_draft_and_says_the_result_is_unknown ... ok
+test details::editing_the_title_sends_it_and_escape_cancels ... ok
+test details::quit_details_closed_owner_tab ... ok
+test details::goal_edit_keeps_its_original_target_and_draft_after_replacement ... ok
+test details::queued_clear_does_not_target_a_replacement_before_repaint ... ok
+test details::quit_details_clean_editor_does_not_block ... ok
+test details::a_batched_rename_never_submits_as_chat ... ok
+test details::quit_details_disconnected_owner_can_cancel ... ok
+test details::initial_title_click_accepts_replacement_at_each_release_boundary ... ok
+test details::quit_details_hidden_folded_goal ... ok
+test details::composer_pastes_read_their_host_samples_across_panes ... ok
+test details::keyboard_title_activation_opens_without_submitting ... ok
+test details::a_second_slash_rename_reaches_the_open_editor_or_stays_in_the_box ... ok
+test details::clicking_the_title_keeps_a_dirty_or_saving_goal_editor ... ok
+test details::quit_details_replaced_follow_owner_keeps_draft ... ok
+test details::quit_details_replaced_goal_keeps_draft ... ok
+test details::quit_details_hidden_title ... ok
+test details::reopening_files_coalesces_a_held_listing_and_hides_its_failure ... ok
+test details::quit_details_hidden_labels ... ok
+test details::session_clipboard::a_new_open_supersedes_an_older_transcript_reply ... ok
+test details::session_clipboard::client_source_opens_transcript_with_distinct_route_stamps ... ok
+test details::session_clipboard::open_transcript_does_not_open_a_replacement_session ... ok
+test details::session_clipboard::primary_click_copies_the_full_id ... ok
+test details::session_clipboard::transcript_click_does_not_rebind_before_repaint ... ok
+test details::quit_details_hidden_folded_description ... ok
+test details::session_clipboard::successful_transcript_reply_does_not_open_for_a_replacement ... ok
+test details::session_clipboard::right_click_offers_only_immediate_copy_and_guarded_open ... ok
+test details::session_clipboard::menus_close_on_escape_and_follow_the_right_clicked_pane ... ok
+test details::quit_details_saving_then_failed_edit_can_cancel ... ok
+test details::session_clipboard::transcript_reply_does_not_open_after_its_route_retires ... ok
+test details::slash_rename_opens_the_title_editor_and_returns_to_the_composer ... ok
+test details::set_a_goal_opens_the_description_editor ... ok
+test details::session_clipboard::the_session_menu_opens_the_transcript ... ok
+test details::session_clipboard::transcript_reply_does_not_open_after_details_is_replaced ... ok
+test details::settled_title_replacement_and_cancel_reopen_keep_the_published_title ... ok
+test details::quit_details_owner_archived_or_missing ... ok
+test details::session_clipboard::transcript_reply_does_not_take_command_focus_from_another_pane ... ok
+test details::the_inline_editor_keeps_its_focus_edge_when_the_caret_blinks_off ... ok
+test views_details::a_hidden_details_view_declares_nothing ... ok
+test details::the_facts_say_where_the_session_stands ... ok
+test views_details::closing_the_shown_view_shows_its_conversation ... ok
+test details::session_clipboard::transcript_open_keeps_a_home_draft_in_another_pane ... ok
+test views_details::closing_the_conversation_closes_its_details ... ok
+test views_details::the_sections_start_their_text_where_the_feeds_text_starts ... ok
+test details::the_focused_inline_editor_keeps_its_edge_width_when_a_save_fails ... ok
+test details::text_typed_while_a_save_is_out_survives_its_acceptance ... ok
+test details::a_goal_action_whose_outcome_was_dropped_says_so_and_works_again ... ok
+test details::goal_action_keeps_the_displayed_target_when_the_owner_changes_it ... ok
+test details::an_accepted_goal_action_leaves_the_goal_to_the_journal ... ok
+test details::a_goal_action_is_one_pending_request_then_an_error_the_reader_can_act_on ... ok
+
+test result: ok. 61 passed; 0 failed; 0 ignored; 0 measured; 1893 filtered out; finished in 1.58s
+

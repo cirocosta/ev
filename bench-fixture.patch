@@ -1,0 +1,29 @@
+diff --git a/crates/ev-desk/tests/desk_no_alloc.rs b/crates/ev-desk/tests/desk_no_alloc.rs
+index 4ab770552..05092fa90 100644
+--- a/crates/ev-desk/tests/desk_no_alloc.rs
++++ b/crates/ev-desk/tests/desk_no_alloc.rs
+@@ -1875,3 +1875,24 @@ fn a_steady_pull_summary_frame_allocates_nothing() {
+     assert!(rig.center_of("Cancel").is_some());
+     assert_eq!(steady(&mut rig, "a merge to confirm"), 0);
+ }
++
++// Task-owned matched benchmark only; not part of the proposed patch.
++#[test]
++#[ignore]
++fn dot_quit_details_warm_profile() {
++    let mut rig = details_open();
++    let window = rig.window;
++    for _ in 0..1000 {
++        rig.script.send(window, Event::Visibility(true));
++        assert!(rig.script.frame(window));
++    }
++    let before = thread_counts();
++    let started = std::time::Instant::now();
++    for _ in 0..100_000 {
++        rig.script.send(window, Event::Visibility(true));
++        assert!(rig.script.frame(window));
++    }
++    let elapsed = started.elapsed();
++    let after = thread_counts();
++    eprintln!("frames=100000 ns={} allocations={} requested_bytes={}", elapsed.as_nanos(), after.0-before.0, after.1-before.1);
++}

@@ -1,0 +1,7 @@
+
+running 1 test
+steady-frame allocations: the_details_tab_with_sections_open_allocates_nothing: 0
+test the_details_tab_with_sections_open_allocates_nothing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 80 filtered out; finished in 0.02s
+

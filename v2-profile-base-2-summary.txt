@@ -1,0 +1,37 @@
+/tmp/dot-ev-quit2144-final.sLrPTJ/v2-profile-base-2: instruments, 585.00 ms recorded, 4 tracks, 286 functions
+
+     #  kind    unit  samples     weight  name
+     1  points  time        6    6.00 ms  Main Thread (0xb2d76a) (base-no-alloc, pid: 48936)
+     2  points  time        1    1.00 ms  ev-live (0xb2d778) (base-no-alloc, pid: 48936)
+     3  points  time        1    1.00 ms  ev-live (0xb2d779) (base-no-alloc, pid: 48936)
+  >  4  points  time      578  578.00 ms  dot_quit_details_warm_profile (0xb2d776) (base-no-alloc, pid: 48936)
+
+Selection: track 4, all of it: 578 samples, 578.00 ms
+3 more tracks measure the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 117)
+        own    own%      total  total%  function
+  154.00 ms  26.64%  240.00 ms  41.52%  <ev_ui::core::Core>::open  base-no-alloc
+   83.00 ms  14.36%   84.00 ms  14.53%  <ev_ui::style::Style as core::cmp::PartialEq>::eq  base-no-alloc
+   31.00 ms   5.36%   31.00 ms   5.36%  <ev_ui::style::Style>::sanitized  base-no-alloc
+   21.00 ms   3.63%   21.00 ms   3.63%  mach_absolute_time  libsystem_kernel.dylib
+   14.00 ms   2.42%   14.00 ms   2.42%  ev_desk::icons::slot_of  base-no-alloc
+   13.00 ms   2.25%   13.00 ms   2.25%  _platform_memmove  libsystem_platform.dylib
+   11.00 ms   1.90%   73.00 ms  12.63%  <ev_ui::ui::Ui>::text_with  base-no-alloc
+   11.00 ms   1.90%   14.00 ms   2.42%  <ev_draw::frame::Frame>::draw_spans  base-no-alloc
+   10.00 ms   1.73%   14.00 ms   2.42%  <ev_ui::text_cache::TextCache>::label_cut  base-no-alloc
+   10.00 ms   1.73%   10.00 ms   1.73%  <ev_ui::interact::Interaction>::response  base-no-alloc
+    9.00 ms   1.56%    9.00 ms   1.56%  <ev_ui::node::Table>::rect_of  base-no-alloc
+    8.00 ms   1.38%   22.00 ms   3.81%  <ev_ui::paint::Painter>::draw  base-no-alloc
+    6.00 ms   1.04%   20.00 ms   3.46%  <ev_ui::ui::Ui>::spacer  base-no-alloc
+    6.00 ms   1.04%    6.00 ms   1.04%  _platform_memcmp  libsystem_platform.dylib
+    5.00 ms   0.87%  137.00 ms  23.70%  <ev_ui::ui::Ui>::scope::<<ev_desk::app::Desk>::details_page::{closure#6}>  base-no-alloc
+    5.00 ms   0.87%   54.00 ms   9.34%  ev_desk::chrome::titlebar::strip  base-no-alloc
+    5.00 ms   0.87%   46.00 ms   7.96%  ev_desk::icons::declare  base-no-alloc
+    5.00 ms   0.87%   25.00 ms   4.33%  <ev_desk::icons::Icons>::paint_mark  base-no-alloc
+    5.00 ms   0.87%    9.00 ms   1.56%  <ev_draw::render::NullRenderer as ev_draw::render::Renderer>::render  base-no-alloc
+    4.00 ms   0.69%  577.00 ms  99.83%  <ev_ui::driver::Driver<ev_desk::app::Desk, ev_ui::present::NullPresenter>>::run_frame  base-no-alloc
+
+Note: Time Profiler assigns a statistical weight to each point sample.
+Note: Samples without a backtrace appear as [no stack] (1).

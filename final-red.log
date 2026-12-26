@@ -1,0 +1,65 @@
+   Compiling ev-desk v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-details2144-final.AqMhAN/repo/crates/ev-desk)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 18.84s
+     Running tests/desk/main.rs (/home/cirocosta/workspace/dot-scratch/ev-details-guard.QSsOT2/target/debug/deps/desk-6905155b63441a73)
+
+running 11 tests
+
+thread 'details::quit_details_hidden_labels' (2619299) panicked at crates/ev-desk/tests/desk/details.rs:1892:5:
+Quit lost a Details draft
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test details::quit_details_hidden_labels ... FAILED
+
+thread 'details::quit_details_disconnected_owner_can_cancel' (2619296) panicked at crates/ev-desk/tests/desk/details.rs:1892:5:
+Quit lost a Details draft
+test details::quit_details_disconnected_owner_can_cancel ... FAILED
+
+thread 'details::quit_details_hidden_folded_description' (2619297) panicked at crates/ev-desk/tests/desk/details.rs:1892:5:
+Quit lost a Details draft
+test details::quit_details_hidden_folded_description ... FAILED
+
+thread 'details::quit_details_hidden_folded_goal' (2619298) panicked at crates/ev-desk/tests/desk/details.rs:1892:5:
+Quit lost a Details draft
+test details::quit_details_hidden_folded_goal ... FAILED
+
+thread 'details::quit_details_hidden_title' (2619300) panicked at crates/ev-desk/tests/desk/details.rs:1892:5:
+Quit lost a Details draft
+test details::quit_details_hidden_title ... FAILED
+
+thread 'details::quit_details_replaced_goal_keeps_draft' (2619303) panicked at crates/ev-desk/tests/desk/details.rs:1892:5:
+Quit lost a Details draft
+test details::quit_details_replaced_goal_keeps_draft ... FAILED
+test details::quit_details_clean_editor_does_not_block ... ok
+
+thread 'details::quit_details_owner_archived_or_missing' (2619301) panicked at crates/ev-desk/tests/desk/details.rs:1892:5:
+Quit lost a Details draft
+test details::quit_details_owner_archived_or_missing ... FAILED
+
+thread 'details::quit_details_saving_then_failed_edit_can_cancel' (2619304) panicked at crates/ev-desk/tests/desk/details.rs:1892:5:
+Quit lost a Details draft
+
+thread 'details::quit_details_closed_owner_tab' (2619295) panicked at crates/ev-desk/tests/desk/details.rs:1892:5:
+Quit lost a Details draft
+test details::quit_details_saving_then_failed_edit_can_cancel ... FAILED
+test details::quit_details_closed_owner_tab ... FAILED
+
+thread 'details::quit_details_replaced_follow_owner_keeps_draft' (2619302) panicked at crates/ev-desk/tests/desk/details.rs:1892:5:
+Quit lost a Details draft
+test details::quit_details_replaced_follow_owner_keeps_draft ... FAILED
+
+failures:
+
+failures:
+    details::quit_details_closed_owner_tab
+    details::quit_details_disconnected_owner_can_cancel
+    details::quit_details_hidden_folded_description
+    details::quit_details_hidden_folded_goal
+    details::quit_details_hidden_labels
+    details::quit_details_hidden_title
+    details::quit_details_owner_archived_or_missing
+    details::quit_details_replaced_follow_owner_keeps_draft
+    details::quit_details_replaced_goal_keeps_draft
+    details::quit_details_saving_then_failed_edit_can_cancel
+
+test result: FAILED. 1 passed; 10 failed; 0 ignored; 0 measured; 1943 filtered out; finished in 0.13s
+
+error: test failed, to rerun pass `-p ev-desk --test desk`
