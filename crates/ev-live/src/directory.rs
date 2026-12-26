@@ -256,6 +256,8 @@ pub struct PlanLine {
 /// question that wait, the label and the plan line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Summary {
+    /// Identity of the displayed life, pinned by destructive actions.
+    pub incarnation: Option<Arc<str>>,
     pub key: SessionKey,
     pub title: Arc<str>,
     pub status: SessionStatus,
@@ -339,7 +341,11 @@ impl ArchiveLine {
         Some(Arc::new(Self {
             reviewed: review.is_some(),
             // An incomplete reviewed archive can retry resource teardown.
-            cleanup_pending: !complete && review.is_some(),
+            cleanup_pending: !complete
+                && (review.is_some()
+                    || info.archive.as_ref().is_some_and(|a| {
+                        matches!(a.volume_cleanup.as_deref(), Some("pending" | "retired"))
+                    })),
             retained: complete && kept,
             summary: review.map_or("", |r| r.summary.as_str()).into(),
             labels: review
@@ -377,6 +383,7 @@ impl Summary {
             .filter(|setup| !setup.ready && info.status == "provisioning");
         let setup_error = setup.and_then(|setup| setup.error.as_ref());
         Self {
+            incarnation: info.incarnation.as_deref().map(|id| strings.intern(id)),
             key: SessionKey {
                 machine: Arc::clone(machine),
                 id: strings.intern(&info.id),

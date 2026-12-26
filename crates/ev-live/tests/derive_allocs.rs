@@ -105,6 +105,7 @@ fn a_unicode_query_does_not_copy_ascii_titles_or_machine_names() {
     let mut directory = Directory::new();
     let listing: Vec<_> = (0..1000)
         .map(|n| Summary {
+            incarnation: None,
             key: SessionKey::new(&machine, &n.to_string()),
             title: if n == 0 {
                 "CAFÉ workspace"

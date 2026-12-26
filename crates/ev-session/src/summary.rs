@@ -152,6 +152,11 @@ pub(super) fn summarize(
     }
     if let Some(archive) = &state.archive {
         object.insert("archive".into(), archive.clone());
+    } else if state.archive_volume_cleanup() == Some("pending") {
+        object.insert(
+            "archive".into(),
+            json!({"keep_workspace":false,"complete":false,"volume_cleanup":"pending"}),
+        );
     }
     if let Some(goal) = &state.view.goal {
         object.insert("goal".into(), json!(goal));

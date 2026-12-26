@@ -949,42 +949,19 @@ impl App {
             return Err(Error::Usage("close requires one session ID".into()));
         }
         let app = Self::find()?;
-        let (client, session, machine) = app.locate(&args, &args.words[0])?;
-        client.claim(&session.id)?;
-        client.close(&session.id, &ev_client::Close::default())?;
-        // last and a prefix do not say which session this was.
+        let (client, session, _) = app.locate(&args, &args.words[0])?;
+        claim(&client, &session.id, session_incarnation(&session)?)?;
+        client.close(
+            &session.id,
+            &ev_client::Close {
+                expected_incarnation: Some(session_incarnation(&session)?.to_owned()),
+                discard_owned_volume: session.volume.is_some(),
+                ..Default::default()
+            },
+        )?;
         say!("ev: closed {}", session.id);
-        if let Some(volume) = &session.volume
-            && !machine.is_empty()
-            && !app.local_client(&client)
-        {
-            // a path on another machine means nothing here.
-            say!(
-                "ev: the session's files are in volume {} on {machine}; to bring them here: ev volumes pull {machine} {}",
-                volume.handle,
-                volume.handle
-            );
-        } else if let Some(volume) = &session.volume {
-            // the volume outlives the session; say where its work is.
-            say!(
-                "ev: the session's files are in volume {} at {}",
-                volume.handle,
-                session.cwd
-            );
-            // a copied checkout's commits go back the way Git moves commits.
-            for input in &volume.inputs {
-                let mut copy = PathBuf::from(&session.cwd);
-                if input.name != "." {
-                    copy.push(&input.name);
-                }
-                if !input.directory.is_empty() && copy.join(".git").is_dir() {
-                    say!(
-                        "ev: to take its commits: git -C {} fetch {} HEAD",
-                        ev_remote::ssh::shell_quote(&input.directory),
-                        ev_remote::ssh::shell_quote(&copy.display().to_string())
-                    );
-                }
-            }
+        if session.volume.is_some() {
+            say!("ev: archive retains conversation history, not the owned workspace");
         }
         Ok(())
     }
@@ -1436,7 +1413,7 @@ fn run_turn(
     result
 }
 
-/// API 10 remains readable. Writing input also needs guarded setup and receipts.
+/// API 11 remains readable. Writing input also needs guarded setup and receipts.
 pub(crate) fn require_session_inputs(client: &Client) -> Result<()> {
     client.info()?.require_session_inputs()?;
     Ok(())

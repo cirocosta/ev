@@ -28,6 +28,7 @@ fn summary(id: &str, parent: Option<&str>, status: SessionStatus) -> Summary {
 /// listing: the directory keeps the newest.
 fn changed(id: &str, parent: Option<&str>, status: SessionStatus, later: i64) -> Summary {
     Summary {
+        incarnation: None,
         key: SessionKey::new("alpha", id),
         title: format!("title of {id}").into(),
         status,

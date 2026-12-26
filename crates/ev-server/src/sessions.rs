@@ -446,7 +446,7 @@ pub(crate) fn archive(call: &Call) -> Reply {
     };
     call.app
         .sessions
-        .archive_retaining_files(&session, &call.client, request, |session| {
+        .archive_session(&session, &call.client, request, |session| {
             call.app.terminals.close_session(session);
         })?;
     Ok(done())

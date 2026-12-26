@@ -1,7 +1,7 @@
 import Foundation
 
 /// The API version this client speaks; see crates/ev-protocol/src/lib.rs.
-public let evAPIVersion = 10
+public let evAPIVersion = 11
 
 /// Where a server listens and how to prove who we are.
 public struct Endpoint: Codable, Hashable, Sendable {
@@ -414,10 +414,12 @@ public final class EvClient: Sendable {
             var expectedTurn: String?
             var expectedIncarnation: String?
             var stopChildren: StopChildren?
+            var discardOwnedVolume = true
             enum CodingKeys: String, CodingKey {
                 case expectedTurn = "expected_turn"
                 case expectedIncarnation = "expected_incarnation"
                 case stopChildren = "stop_children"
+                case discardOwnedVolume = "discard_owned_volume"
             }
         }
         let body = try JSONEncoder().encode(

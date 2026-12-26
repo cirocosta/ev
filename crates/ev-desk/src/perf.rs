@@ -1722,6 +1722,7 @@ impl ev_live::Source for Archived {
                 .map(|i| {
                     let reviewed = i % 2 == 0;
                     ev_live::Summary {
+                        incarnation: None,
                         key: ev_live::SessionKey::new("local", &format!("archived-{i:06}")),
                         title: format!(
                             "Investigate retry ordering and preserve request cancellation {i}"

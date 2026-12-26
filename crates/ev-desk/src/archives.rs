@@ -679,6 +679,7 @@ mod tests {
     fn record(id: &str) -> ArchiveRecord {
         ArchiveRecord {
             summary: Arc::new(Summary {
+                incarnation: None,
                 key: SessionKey::new("alpha", id),
                 title: id.into(),
                 status: SessionStatus::Closed,

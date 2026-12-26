@@ -150,6 +150,7 @@ fn rig(filler: usize, directory: Vec<DirectoryUpdate>) -> Rig {
 
 fn child_summary(title: &str) -> Summary {
     Summary {
+        incarnation: None,
         key: SessionKey::new("alpha", &child_id("fixture", "sub")),
         title: title.into(),
         status: SessionStatus::Idle,

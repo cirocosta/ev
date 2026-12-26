@@ -108,7 +108,7 @@ post() {
 
 info="$(call "$base/info")"
 printf '%s\n' "$info" |
-  jq -e '.api == 10 and (.capabilities | index("session-inputs-v3") != null)' >/dev/null
+  jq -e '.api == 11 and (.capabilities | index("session-inputs-v3") != null)' >/dev/null
 
 id="$(openssl rand -hex 16)"
 input="$(openssl rand -hex 16)"
@@ -193,7 +193,7 @@ while displaying its parent, and treat missing or stale observations as unknown.
 | `labels`, `label_revision` | Effective organizational labels and their guarded edit revision. See [session labels](http-api-routes.md#session-labels). |
 | `watchers`, `shells` | The number of open event streams and of running shells. |
 
-Other fields appear only when relevant, including `goal`, `plan`, `parent`, `fork`, `archive`, `repo`, and `assistant` (see [the assistant](http-api-routes.md#assistant)). The [server fixture](../crates/ev-server/tests/fixtures/http-v10.json) checks creation and invalid inputs.
+Other fields appear only when relevant, including `goal`, `plan`, `parent`, `fork`, `archive`, `repo`, and `assistant` (see [the assistant](http-api-routes.md#assistant)). The [server fixture](../crates/ev-server/tests/fixtures/http-v11.json) checks creation and invalid inputs.
 
 ## Session control
 
@@ -371,8 +371,11 @@ A transport failure or `503` does not prove a write never ran. The official clie
 ## Conditional archive
 
 Send the entry's `expected_incarnation` and the turn you actually confirmed
-as `expected_turn` (`""` for idle). Both checks apply even with `force`.
-Include the same guards when retrying cleanup. See
+as `expected_turn` (`""` for idle). For an EV-owned workspace also send
+`discard_owned_volume:true`. Publish or copy work before archiving.
+For a cleanup retry after the selected life is confirmed closed, send its
+`expected_incarnation` and original discard intent; omit a new turn guard.
+See
 [Archiving a session](http-api-routes.md#archiving-a-session).
 
 ## Warm GitHub pull requests

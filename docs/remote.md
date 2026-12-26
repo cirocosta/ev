@@ -15,8 +15,8 @@ contain your changes before upgrading. Keep a backup of the original
 state and workspace files.
 
 Upgrade the CLI, Desk, iOS client, and every connected server together.
-The removed routes and request fields are a breaking change to HTTP API 10;
-API 9 peers must not be treated as compatible.
+API 11 adds explicit archive intent for owned workspace reclamation.
+API 10 and earlier peers must not be treated as compatible.
 
 The new server supports sessions in ordinary directories and ev-owned
 volumes, including on full remote servers connected over SSH. It does not
@@ -195,7 +195,7 @@ skills are not at the volume root and are not loaded automatically.
 
 ```sh
 ev --remote buildbox --input app=git:https://github.com/cirocosta/ev.git#main "run the tests"
-ev --input app=volume:HANDLE/app "continue from this closed session's copy"
+ev --input app=volume:HANDLE/app "compose a retained or imported source volume"
 ```
 
 Sources are `git:URL#BRANCH[#COMMIT]`, `volume:HANDLE[/PATH]`,
@@ -204,8 +204,11 @@ A PR provides a checkout under `NAME/checkout`; an issue provides
 `NAME/issue.json`. Use a Git input too if an issue task needs a checkout.
 Local path and `file://` Git inputs, and all `dir:` inputs, require
 the local socket. Directory inputs respect Git ignores. A `volume:`
-source must have no open session owning or using it. A new volume becomes
-visible only after all inputs finish.
+source must have no open session owning or using it. A newly archived
+session-owned workspace is reclaimed, so publish commits or copy useful
+files before closing it. Retained historical or independently imported
+volumes remain valid sources. A new volume becomes visible only after all
+inputs finish.
 
 The CLI prints the session ID before preparation. Disconnecting does
 not cancel accepted work. Retry with `--id ID` and the same effective

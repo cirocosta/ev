@@ -1473,6 +1473,20 @@ impl Ui<'_> {
         })
     }
 
+    fn archive_current_session(&mut self) -> Result<()> {
+        let report = self.reporter();
+        let close = ev_client::Close {
+            expected_incarnation: Some(self.input_guard(None)?),
+            discard_owned_volume: self.session.volume.is_some(),
+            ..Default::default()
+        };
+        self.navigate(move |client, id| {
+            client.close(&id, &close)?;
+            report(Update::Closed);
+            Ok(None)
+        })
+    }
+
     fn command(&mut self, text: &str) -> Result<()> {
         let words = text.split_whitespace().collect::<Vec<_>>();
         match words.as_slice() {
@@ -1507,14 +1521,7 @@ impl Ui<'_> {
                 }
             }
             ["/quit" | "/exit"] => self.done = true,
-            ["/close"] => {
-                let report = self.reporter();
-                self.navigate(move |client, id| {
-                    client.close(&id, &ev_client::Close::default())?;
-                    report(Update::Closed);
-                    Ok(None)
-                })?;
-            }
+            ["/close"] => self.archive_current_session()?,
             ["/new"] => {
                 self.new_session()?;
                 if !self.transition {

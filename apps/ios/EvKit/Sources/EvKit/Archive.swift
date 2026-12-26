@@ -22,8 +22,8 @@ public enum Archived: Equatable, Sendable {
     /// asked about it, as no stop of its turn was ever the person's to give.
     case replaced
     /// The session is archived, but the server reported a problem after
-    /// closing it, such as shell or tool resources it could not release. Not a refusal:
-    /// asking again would not archive it any more than it is.
+    /// closing it, such as incomplete workspace reclamation. Not a refusal:
+    /// retry cleanup on the same closed session, not a new archive.
     case doneWith(problem: String)
 }
 
@@ -36,7 +36,7 @@ public extension EvClient {
     /// The turn seen goes with the archive (none, for a session seen
     /// idle), so one that starts or takes the agreed one's place meanwhile
     /// is not stopped: the server refuses, and the answer is `turnMoved`.
-    /// Nothing is forced past a conflict. Workspace files are retained.
+    /// Nothing is forced past a conflict. Owned workspace files are discarded; existing directories and history are retained.
     ///
     /// Throws when the server refused for another reason and the session
     /// is still open.
@@ -62,13 +62,13 @@ public extension EvClient {
         if let early = read.outcome {
             return early
         }
-        let (pinned, expected) = (read.pinned, read.idle ? "" : agreed)
+        let (pinned, expected) = (read.pinned, read.closed ? nil : (read.idle ? "" : agreed))
         do {
             // the life read before the archive goes with it when none was
             // selected, so a replacement made since is refused too.
             let life = pinned.flatMap { $0.isEmpty ? nil : $0 }
             try await archive(
-                session, expectedTurn: expected ?? "", expectedIncarnation: life, stopChildren: children
+                session, expectedTurn: read.closed ? nil : (expected ?? ""), expectedIncarnation: life, stopChildren: children
             )
             return .done
         } catch let error as EvError where error.code == "archive_incarnation_mismatch" {
@@ -108,6 +108,7 @@ extension EvClient {
         var outcome: Archived?
         var pinned: String?
         var idle = false
+        var closed = false
     }
 
     /// Reads the session before it is archived. Asked unprompted, a turn
@@ -124,7 +125,7 @@ extension EvClient {
             if now.hasActiveTurn {
                 return Preflight(outcome: .wouldStopTurn(turn: now.turn))
             }
-            return Preflight(pinned: pinned ?? now.incarnation, idle: true)
+            return Preflight(pinned: pinned ?? now.incarnation, idle: true, closed: now.status == "closed")
         }
         guard let pinned else {
             return await Preflight(pinned: try? self.session(session).incarnation)

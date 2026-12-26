@@ -88,8 +88,8 @@ final class CapabilityAndPhotoStub: URLProtocol, @unchecked Sendable {
                 state.posts += 1
             }
             state.infoCount += 1
-            let body = state.supported ? #"{"api":10,"capabilities":["session-inputs-v3"]}"#
-                : #"{"api":10,"capabilities":["session-inputs-v2"]}"#
+            let body = state.supported ? #"{"api":11,"capabilities":["session-inputs-v3"]}"#
+                : #"{"api":11,"capabilities":["session-inputs-v2"]}"#
             guard state.holdNext else { return body }
             state.holdNext = false
             state.held = (self, body)

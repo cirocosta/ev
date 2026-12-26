@@ -300,8 +300,8 @@ struct SessionsView: View {
                         SessionPeek(session: s)
                     }
                     .swipeActions(edge: .trailing) {
-                        // archiving destroys nothing, so it is not red: Mail's
-                        // archive color instead.
+                        // Archive preserves conversation history, but discards
+                        // EV-owned workspace files.
                         Button("Archive", systemImage: "archivebox") { archive(s) }
                             .tint(.indigo)
                     }

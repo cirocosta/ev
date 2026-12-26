@@ -1,5 +1,5 @@
 //! Sessions with an owned volume, composed from inputs before execution
-//! and kept after the session closes.
+//! and reclaimed when the session is explicitly archived.
 //!
 //! Creation pulls every resource version first, then records the session with
 //! the resolved spec, then composes the volume and records readiness. A retry
@@ -14,8 +14,8 @@ use crate::github;
 use crate::journal::AppendClass;
 use crate::lifecycle::{run_project, validate_history};
 use crate::{
-    Arc, Duration, ErrorCode, Manager, Path, PathBuf, Result, Session, SessionError, Settings,
-    Value, fs, json, lock, now, text, valid_id, validate_id,
+    Arc, AuthoritativeState, Duration, ErrorCode, Manager, Path, PathBuf, Result, Session,
+    SessionError, Settings, Value, fs, json, lock, now, text, valid_id, validate_id,
 };
 use ev_protocol::{SessionVolume, VolumeInput, valid_input_name};
 use ev_store::project::{Definition, cached_version, normalize_repository, switch_branch};
@@ -1230,6 +1230,96 @@ impl Manager {
         Ok(volume)
     }
 
+    /// Under the manager admission fence, prove no active session can still
+    /// use the owned workspace. A damaged journal may only rule out a known
+    /// disjoint binding, never prove an occupied workspace settled.
+    pub(crate) fn check_reclaim_users(&self, id: &str, path: &Path) -> Result<()> {
+        let may_use = |cwd: &str| {
+            let cwd = Path::new(cwd);
+            if !cwd.is_absolute() || cwd.starts_with(path) {
+                return true;
+            }
+            cwd.canonicalize()
+                .map_or(true, |canonical| canonical.starts_with(path))
+        };
+        for entry in fs::read_dir(&self.config.directory)? {
+            let name = entry?.file_name();
+            let Some(other) = name.to_str().and_then(|name| name.strip_suffix(".jsonl")) else {
+                continue;
+            };
+            if !valid_id(other) || other == id {
+                continue;
+            }
+            let uses = |closed: bool, links: &Value| !closed && may_use(text(links, "cwd"));
+            let loaded = self.loaded(other);
+            let active = if let Some(other) = loaded.as_ref() {
+                let owner = lock(&other.inner);
+                if owner.broken.is_some() || other.inner.is_poisoned() {
+                    // Retain on a failed live fold; the caller can retry.
+                    return Err(SessionError::conflict(
+                        "another session's workspace use is uncertain",
+                    ));
+                }
+                may_use(text(&owner.state.session, "cwd"))
+                    && (!owner.state.closed
+                        || (other.tools.get().is_some()
+                            && owner.resource_cleanup != crate::ResourceCleanup::Complete)
+                        || other.lifecycle.try_lock().is_err()
+                        || self
+                            .config
+                            .archive_terminal_idle
+                            .as_ref()
+                            .is_some_and(|idle| !idle(other)))
+            } else if let Some(active) = self.with_links(other, uses) {
+                active
+            } else {
+                match self.capture_lifecycle_state(other) {
+                    Ok(state) => uses(state.closed, &state.session),
+                    Err(error)
+                        if error.code == ErrorCode::Invalid
+                            && self.retired_dependency_header(other).is_some_and(|header| {
+                                !crate::lifecycle::retired_header_may_use(&header, path)
+                                    && !Path::new(text(&header, "cwd"))
+                                        .canonicalize()
+                                        .is_ok_and(|p| p.starts_with(path))
+                            }) =>
+                    {
+                        false
+                    }
+                    Err(error) => return Err(error),
+                }
+            };
+            if active {
+                return Err(SessionError::conflict(format!(
+                    "close session {other}, which may work in this volume, before retrying archive cleanup"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn archive_creation_binding(
+        state: &AuthoritativeState,
+    ) -> Result<ev_store::volume::CreationOwnership> {
+        let proof = state.creation_ownership().ok_or_else(|| {
+            SessionError::conflict(
+                "session volume has no creation ownership evidence; workspace retained",
+            )
+        })?;
+        let binding: ev_store::volume::CreationOwnership = serde_json::from_value(proof.clone())?;
+        let info = &state.session;
+        if binding.session_id != text(info, "id")
+            || binding.incarnation != text(info, "incarnation")
+            || binding.handle != text(&info["volume"], "handle")
+            || binding.path.as_os_str() != text(info, "cwd")
+        {
+            return Err(SessionError::conflict(
+                "session volume creation ownership does not match; workspace retained",
+            ));
+        }
+        Ok(binding)
+    }
+
     /// Take a deleted session's volume out of use. Its data is removed by
     /// the caller once it holds no manager lock; a retried delete may find
     /// the volume already gone.
@@ -1284,6 +1374,7 @@ mod tests;
 
 #[cfg(test)]
 thread_local! {
+    pub(crate) static BEFORE_OWNED_REMOVAL: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEFORE_FENCED_VOLUME_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEFORE_WORKING_REPLAY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }

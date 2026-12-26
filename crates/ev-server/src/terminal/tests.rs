@@ -327,6 +327,15 @@ async fn held_owner_archive<T>(
 ) -> (StatusCode, T) {
     // keep an admitted starter in the registry until its teardown is released.
     let session = app.sessions.get(&request.session).unwrap();
+    let info = session.info();
+    let body = if info["volume"].is_object() {
+        Body::from(
+            json!({"discard_owned_volume":true,"expected_incarnation":info["incarnation"]})
+                .to_string(),
+        )
+    } else {
+        Body::empty()
+    };
     {
         let mut registry = app.terminals.registry.lock().unwrap();
         registry.owners.insert(request.id.clone(), session);
@@ -338,7 +347,7 @@ async fn held_owner_archive<T>(
         .method("PUT")
         .uri(format!("/v1/sessions/{}/archive", request.session))
         .header("X-Ev-Client", "test")
-        .body(Body::empty())
+        .body(body)
         .unwrap();
     let mut reply = tokio::spawn(crate::router(app.clone()).oneshot(archive));
     let observation = tokio::time::timeout(Duration::from_secs(5), async {
@@ -379,7 +388,7 @@ async fn held_owner_archive<T>(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn archive_drains_terminal_and_preserves_the_session_volume() {
+async fn archive_drains_terminal_before_reclaiming_the_session_volume() {
     let (_root, app) = fixture();
     let request = Create {
         session: "b".repeat(32),
@@ -413,7 +422,9 @@ async fn archive_drains_terminal_and_preserves_the_session_volume() {
     assert_eq!(before_join, (true, "retained".to_owned()));
     assert_eq!(status, StatusCode::OK);
     assert_eq!(session.info()["archive"]["complete"], true);
-    assert_eq!(std::fs::read_to_string(marker).unwrap(), "retained");
+    assert!(!marker.exists());
+    assert!(!cwd.exists());
+    assert_eq!(session.info()["archive"]["volume_cleanup"], "reclaimed");
     app.sessions.shutdown().unwrap();
 }
 

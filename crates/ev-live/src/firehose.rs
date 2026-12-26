@@ -179,6 +179,7 @@ impl Firehose {
                 let parent =
                     (at > 0 && rng.below(10) < 3).then(|| self.keys[rng.below(at)].clone());
                 Summary {
+                    incarnation: None,
                     key: key.clone(),
                     title: format!("session {at}: {}", &key.id[..8]).into(),
                     status: status(&mut rng),

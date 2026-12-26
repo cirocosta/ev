@@ -19,6 +19,7 @@ use ev_live::{
 
 fn summary(machine: &str, id: &str) -> Summary {
     Summary {
+        incarnation: None,
         key: SessionKey::new(machine, id),
         title: id.into(),
         status: SessionStatus::Idle,

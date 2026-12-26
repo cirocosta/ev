@@ -305,7 +305,7 @@ sending; read the prompt, then press Enter again to send. Goal changes
 use a separate confirmation: control transfers only on fresh accepted
 work tied to the Goal you saw.
 
-Guarded sending needs API 10, the `session-inputs-v3` capability, and the
+Guarded sending needs API 11, the `session-inputs-v3` capability, and the
 creation's nonempty incarnation. An old journal without an incarnation
 can still be read or observed. Start a new session to send, rather than
 dropping the guard. See [input recovery](http-api-routes.md#recover-input).
@@ -374,7 +374,7 @@ for the wire contract. Claude Code cannot start or resume a Goal.
 | Detach | The session, running turn, and shells remain active. |
 | Interrupt | Stops the selected turn, not the session. Children normally keep running. |
 | Fork with `/fork [PROMPT]` | A new session based on the last recorded message. It does not copy the Goal. Review the new session's workspace before editing; a fork is not a checkout isolation mechanism. |
-| Close with `/close` or `ev close ID` | Stops the turn and shells; no more input is accepted. The closed session remains readable. |
+| Close with `/close` or `ev close ID` | Stops the turn and shells; no more input is accepted. The closed session remains readable. EV-owned workspace files are discarded; publish work first. Existing directories remain. |
 | Delete with `ev sessions delete ID` | Permanently removes the closed session's journal and volume. Back up anything you need first. |
 
 If a fork reply is lost, retry the same command or inspect the target with

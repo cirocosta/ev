@@ -1095,6 +1095,377 @@ fn a_session_volume_lives_and_dies_with_its_session() {
     assert!(cwd(&version).join("api/README").is_file());
 }
 
+#[test]
+fn archive_reclaims_owned_workspace_but_preserves_history_and_sources() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let session = fixture
+        .create(
+            &id,
+            &json!([
+                {"name":"api","repository":fixture.source,"branch":"main"},
+                {"name":"ui","repository":fixture.source,"branch":"main"},
+            ]),
+        )
+        .unwrap();
+    let path = cwd(&session);
+    let handle = header(&session).handle;
+    let incarnation = text(&session.info(), "incarnation").to_owned();
+    fs::write(path.join("root.txt"), "scratch").unwrap();
+    fs::write(path.join("api/README"), "modified").unwrap();
+    let error = fixture
+        .manager
+        .archive_session(
+            &session,
+            "client",
+            ev_protocol::ArchiveRequest::default(),
+            |_| {},
+        )
+        .unwrap_err();
+    assert_eq!(error.code, crate::ErrorCode::Invalid);
+    assert!(!session.is_closed());
+    assert!(path.join("root.txt").is_file());
+    let request = || ev_protocol::ArchiveRequest {
+        discard_owned_volume: true,
+        expected_incarnation: Some(incarnation.clone()),
+        ..Default::default()
+    };
+    fixture
+        .manager
+        .archive_session(&session, "client", request(), |_| {})
+        .unwrap();
+    assert!(session.is_closed());
+    assert!(!path.exists());
+    assert!(fixture.manager.get_volume(&handle).is_err());
+    assert_eq!(
+        fs::read_to_string(fixture.source.join("README")).unwrap(),
+        "one\n"
+    );
+    assert_eq!(fixture.manager.list_volumes().unwrap().len(), 1);
+    assert!(fixture.manager.read_transcript(&id, &incarnation).is_ok());
+    assert!(session.verify_workspace().is_err());
+    fixture
+        .manager
+        .archive_session(&session, "client", request(), |_| {})
+        .unwrap();
+    assert!(fixture.manager.read_transcript(&id, &incarnation).is_ok());
+}
+
+#[test]
+fn archive_cleanup_is_retryable_after_volume_reader_finishes() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let session = fixture.create(&id, &json!([])).unwrap();
+    let path = cwd(&session);
+    let handle = header(&session).handle;
+    let incarnation = text(&session.info(), "incarnation").to_owned();
+    fs::write(path.join("root.txt"), "keep until safe").unwrap();
+    let store = fixture.manager.volume_store().unwrap();
+    let reader = store.reader(&handle).unwrap();
+    let error = fixture
+        .manager
+        .archive_session(
+            &session,
+            "client",
+            ev_protocol::ArchiveRequest {
+                discard_owned_volume: true,
+                expected_incarnation: Some(incarnation.clone()),
+                ..Default::default()
+            },
+            |_| {},
+        )
+        .unwrap_err();
+    assert_eq!(error.reason, Some("archive_closed"));
+    assert!(session.is_closed());
+    assert_eq!(
+        lock(&session.inner).state.archive_volume_cleanup(),
+        Some("pending")
+    );
+    assert!(path.join("root.txt").is_file());
+    assert!(fixture.manager.delete(&id).is_err());
+    assert!(fixture.manager.read_transcript(&id, &incarnation).is_ok());
+    drop(reader);
+    fixture
+        .manager
+        .confirm_archive_cleanup_loaded(&session)
+        .unwrap();
+    assert_eq!(
+        lock(&session.inner).state.archive_volume_cleanup(),
+        Some("reclaimed")
+    );
+    assert!(!path.exists());
+    assert!(fixture.manager.read_transcript(&id, &incarnation).is_ok());
+    drop(session);
+    fixture.manager.unload_idle(Duration::ZERO);
+    assert!(fixture.manager.read_transcript(&id, &incarnation).is_ok());
+    fixture.manager.delete(&id).unwrap();
+}
+
+#[test]
+fn archive_cleanup_confirm_replays_the_interrupted_retirement_receipt() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let session = fixture.create(&id, &json!([])).unwrap();
+    let path = cwd(&session);
+    let incarnation = text(&session.info(), "incarnation").to_owned();
+    fs::write(path.join("root.txt"), "scratch").unwrap();
+    lock(&session.inner).journal.fail_sync_for("archive");
+    let error = fixture
+        .manager
+        .archive_session(
+            &session,
+            "client",
+            ev_protocol::ArchiveRequest {
+                discard_owned_volume: true,
+                expected_incarnation: Some(incarnation.clone()),
+                ..Default::default()
+            },
+            |_| {},
+        )
+        .unwrap_err();
+    assert_eq!(error.reason, Some("archive_closed"));
+    assert!(session.is_closed());
+    assert!(!path.exists());
+    assert_eq!(
+        lock(&session.inner).state.archive_volume_cleanup(),
+        Some("pending")
+    );
+    fixture
+        .manager
+        .confirm_archive_cleanup_loaded(&session)
+        .unwrap();
+    assert_eq!(
+        lock(&session.inner).state.archive_volume_cleanup(),
+        Some("reclaimed")
+    );
+    assert!(fixture.manager.read_transcript(&id, &incarnation).is_ok());
+}
+
+#[test]
+fn archive_reclamation_waits_for_other_session_using_the_workspace() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let session = fixture.create(&id, &json!([])).unwrap();
+    let path = cwd(&session);
+    let incarnation = text(&session.info(), "incarnation").to_owned();
+    let dependent_id = new_id();
+    let dependent = fixture
+        .manager
+        .create(
+            &dependent_id,
+            path.to_str().unwrap(),
+            Vec::new(),
+            crate::Settings {
+                provider: "codex".into(),
+                model: "test-model".into(),
+                permissions: "ask".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    fs::write(path.join("root.txt"), "shared until dependent closes").unwrap();
+    let error = fixture
+        .manager
+        .archive_session(
+            &session,
+            "client",
+            ev_protocol::ArchiveRequest {
+                discard_owned_volume: true,
+                expected_incarnation: Some(incarnation),
+                ..Default::default()
+            },
+            |_| {},
+        )
+        .unwrap_err();
+    assert_eq!(error.reason, Some("archive_closed"));
+    assert!(path.join("root.txt").is_file());
+    assert!(!dependent.is_closed());
+    fixture
+        .manager
+        .archive(&dependent_id, "client", false)
+        .unwrap();
+    fixture
+        .manager
+        .confirm_archive_cleanup_loaded(&session)
+        .unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
+fn archive_cleanup_confirm_replays_the_interrupted_final_receipt() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let session = fixture.create(&id, &json!([])).unwrap();
+    let path = cwd(&session);
+    let handle = header(&session).handle;
+    let incarnation = text(&session.info(), "incarnation").to_owned();
+    fs::write(path.join("root.txt"), "scratch").unwrap();
+    let store = fixture.manager.volume_store().unwrap();
+    let reader = store.reader(&handle).unwrap();
+    let error = fixture
+        .manager
+        .archive_session(
+            &session,
+            "client",
+            ev_protocol::ArchiveRequest {
+                discard_owned_volume: true,
+                expected_incarnation: Some(incarnation.clone()),
+                ..Default::default()
+            },
+            |_| {},
+        )
+        .unwrap_err();
+    assert_eq!(error.reason, Some("archive_closed"));
+    drop(reader);
+
+    // Model the durable boundary after retirement, before deleting the
+    // tombstone. Only this disposable fixture's volume is involved.
+    let binding = Manager::archive_creation_binding(&lock(&session.inner).state).unwrap();
+    let retired = store.retire_created_now(&binding).unwrap().unwrap();
+    session
+        .append(
+            &mut lock(&session.inner),
+            "archive",
+            "archive",
+            json!({"keep_workspace":false,"complete":false,"volume_cleanup":"retired"}),
+            AppendClass::Finalization,
+        )
+        .unwrap();
+    drop(retired);
+    lock(&session.inner).journal.fail_sync_for("archive");
+    assert!(
+        fixture
+            .manager
+            .confirm_archive_cleanup_loaded(&session)
+            .is_err()
+    );
+    assert!(!path.exists());
+    assert_eq!(
+        lock(&session.inner).state.archive_volume_cleanup(),
+        Some("retired")
+    );
+    fixture
+        .manager
+        .confirm_archive_cleanup_loaded(&session)
+        .unwrap();
+    assert_eq!(
+        lock(&session.inner).state.archive_volume_cleanup(),
+        Some("reclaimed")
+    );
+    assert!(fixture.manager.read_transcript(&id, &incarnation).is_ok());
+}
+
+#[test]
+fn archive_reclamation_resumes_durable_retirement_after_restart() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let session = fixture.create(&id, &json!([])).unwrap();
+    let path = cwd(&session);
+    let handle = header(&session).handle;
+    let incarnation = text(&session.info(), "incarnation").to_owned();
+    fs::write(path.join("root.txt"), "scratch").unwrap();
+    let store = fixture.manager.volume_store().unwrap();
+    let reader = store.reader(&handle).unwrap();
+    assert!(
+        fixture
+            .manager
+            .archive_session(
+                &session,
+                "client",
+                ev_protocol::ArchiveRequest {
+                    discard_owned_volume: true,
+                    expected_incarnation: Some(incarnation.clone()),
+                    ..Default::default()
+                },
+                |_| {}
+            )
+            .is_err()
+    );
+    drop(reader);
+    let binding = Manager::archive_creation_binding(&lock(&session.inner).state).unwrap();
+    let retirement = store.retire_created_now(&binding).unwrap().unwrap();
+    session
+        .append(
+            &mut lock(&session.inner),
+            "archive",
+            "archive",
+            json!({"keep_workspace":false,"complete":false,"volume_cleanup":"retired"}),
+            AppendClass::Finalization,
+        )
+        .unwrap();
+    drop(retirement);
+    drop(session);
+    fixture.manager.shutdown().unwrap();
+    let mut config = (*fixture.manager.config).clone();
+    config.bugs = None;
+    let restarted = Manager::open(config).unwrap();
+    assert!(restarted.read_transcript(&id, &incarnation).is_ok());
+    restarted.confirm_archive_cleanup(&id).unwrap();
+    let closed = restarted.get(&id).unwrap();
+    assert_eq!(closed.info()["archive"]["volume_cleanup"], "reclaimed");
+    assert!(!path.exists());
+    assert!(restarted.read_transcript(&id, &incarnation).is_ok());
+    restarted.shutdown().unwrap();
+}
+
+#[test]
+fn archive_physical_removal_does_not_hold_session_admission_fence() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let session = fixture.create(&id, &json!([])).unwrap();
+    let incarnation = text(&session.info(), "incarnation").to_owned();
+    let (at_remove, reached) = std::sync::mpsc::sync_channel(0);
+    let (release, continue_removal) = std::sync::mpsc::sync_channel(1);
+    let manager = fixture.manager.clone();
+    let archive = std::thread::spawn(move || {
+        BEFORE_OWNED_REMOVAL.set(Some(Box::new(move || {
+            at_remove.send(()).unwrap();
+            continue_removal
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+        })));
+        manager
+            .archive_session(
+                &session,
+                "client",
+                ev_protocol::ArchiveRequest {
+                    discard_owned_volume: true,
+                    expected_incarnation: Some(incarnation),
+                    ..Default::default()
+                },
+                |_| {},
+            )
+            .unwrap();
+    });
+    reached.recv_timeout(Duration::from_secs(5)).unwrap();
+    let manager = fixture.manager.clone();
+    let source = fixture.source.clone();
+    let (done, admitted) = std::sync::mpsc::sync_channel(1);
+    let unrelated = std::thread::spawn(move || {
+        let result = manager.create(
+            &new_id(),
+            source.to_str().unwrap(),
+            Vec::new(),
+            crate::Settings {
+                provider: "codex".into(),
+                model: "test-model".into(),
+                permissions: "ask".into(),
+                ..Default::default()
+            },
+            None,
+        );
+        done.send(result.map(drop)).unwrap();
+    });
+    let result = admitted.recv_timeout(Duration::from_secs(2));
+    release.send(()).unwrap();
+    archive.join().unwrap();
+    unrelated.join().unwrap();
+    result
+        .expect("unrelated admission waited for physical removal")
+        .unwrap();
+}
+
 // A held volume reader is not an excuse to block all session admission.
 #[test]
 fn busy_session_volume_fork_does_not_stall_unrelated_loads() {
@@ -1611,5 +1982,110 @@ fn a_recorded_pull_request_input_finishes_without_github() {
     assert_eq!(
         fs::read_to_string(checkout.join("README")).unwrap(),
         "edited\n"
+    );
+}
+
+/// Compare ordinary archive closure with reclamation on the same scratch
+/// fixture. Admission timing includes the unrelated create's journal sync.
+#[cfg(feature = "perf")]
+#[test]
+#[ignore = "manual archive latency and admission measurement"]
+fn bench_owned_volume_archive() {
+    use std::time::Instant;
+    let fixture = Fixture::new();
+    let count = 20;
+    let files = 1024;
+    let mode = std::env::var("EV_ARCHIVE_BENCH").unwrap_or_else(|_| "reclaim".into());
+    assert!(matches!(mode.as_str(), "reclaim" | "retain"));
+    for _ in 0..128 {
+        fixture
+            .manager
+            .create(
+                &new_id(),
+                fixture.source.to_str().unwrap(),
+                Vec::new(),
+                crate::Settings {
+                    provider: "codex".into(),
+                    model: "test-model".into(),
+                    permissions: "ask".into(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+    }
+    let mut archive_times = Vec::with_capacity(count);
+    let mut admission_times = Vec::with_capacity(count);
+    for _ in 0..count {
+        let id = new_id();
+        let session = fixture.create(&id, &json!([])).unwrap();
+        let path = cwd(&session);
+        let incarnation = text(&session.info(), "incarnation").to_owned();
+        for i in 0..files {
+            fs::write(path.join(format!("{i:04}")), [b'x'; 1024]).unwrap();
+        }
+        let (ready, start) = std::sync::mpsc::sync_channel(0);
+        let (archive_time, admission_time) = std::thread::scope(|scope| {
+            let manager = &fixture.manager;
+            let source = &fixture.source;
+            let create = scope.spawn(move || {
+                start.recv().unwrap();
+                let start = Instant::now();
+                manager
+                    .create(
+                        &new_id(),
+                        source.to_str().unwrap(),
+                        Vec::new(),
+                        crate::Settings {
+                            provider: "codex".into(),
+                            model: "test-model".into(),
+                            permissions: "ask".into(),
+                            ..Default::default()
+                        },
+                        None,
+                    )
+                    .unwrap();
+                start.elapsed()
+            });
+            ready.send(()).unwrap();
+            let start = Instant::now();
+            if mode == "reclaim" {
+                fixture
+                    .manager
+                    .archive_session(
+                        &session,
+                        "client",
+                        ev_protocol::ArchiveRequest {
+                            discard_owned_volume: true,
+                            expected_incarnation: Some(incarnation),
+                            ..Default::default()
+                        },
+                        |_| {},
+                    )
+                    .unwrap();
+            } else {
+                fixture.manager.archive(&id, "client", false).unwrap();
+            }
+            let elapsed = start.elapsed();
+            (elapsed, create.join().unwrap())
+        });
+        assert_eq!(path.exists(), mode == "retain");
+        archive_times.push(archive_time.as_micros());
+        admission_times.push(admission_time.as_micros());
+        // Remove the scratch owner journal in both modes outside the
+        // measured interval. Keep the same history count between rounds.
+        fixture.manager.delete(&id).unwrap();
+    }
+    archive_times.sort_unstable();
+    admission_times.sort_unstable();
+    let p = |xs: &[u128], percent| xs[(xs.len() - 1) * percent / 100];
+    println!(
+        "mode={mode} rounds={count} files={files} archive_p50_us={} archive_p95_us={} admission_p50_us={} admission_p95_us={} archive_max_us={} admission_max_us={}",
+        p(&archive_times, 50),
+        p(&archive_times, 95),
+        p(&admission_times, 50),
+        p(&admission_times, 95),
+        archive_times[count - 1],
+        admission_times[count - 1]
     );
 }
