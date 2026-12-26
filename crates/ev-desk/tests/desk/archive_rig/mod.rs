@@ -18,7 +18,7 @@ use super::common::{Fixture, Rig, calm, journal};
 #[derive(Default)]
 pub struct Wire {
     pub listing: Vec<Summary>,
-    /// `archive ID claim=.. force=.. owner=..` and `delete ID`, in order.
+    /// `archive ID claim=.. owner=..` and `delete ID`, in order.
     pub calls: Vec<String>,
     pub archive_answers: HashMap<String, VecDeque<Result<(), ArchiveError>>>,
     pub delete_answers: HashMap<String, Result<(), DeleteError>>,

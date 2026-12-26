@@ -49,7 +49,7 @@ impl Fixture {
 
     fn close(&self, session: &Session) {
         let id = text(&session.info(), "id").to_owned();
-        self.manager.archive(&id, "client", false, false).unwrap();
+        self.manager.archive(&id, "client", false).unwrap();
     }
 }
 

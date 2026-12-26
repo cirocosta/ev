@@ -1002,7 +1002,7 @@ fn subscribing_to_a_closed_session_does_not_claim_it() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let id = text(&session.info(), "id").to_owned();
     session.claim("owner").unwrap();
-    manager.archive(&id, "owner", true, false).unwrap();
+    manager.archive(&id, "owner", true).unwrap();
     let session = manager.get(&id).unwrap();
     assert_eq!(session.claim("other").unwrap_err().code, ErrorCode::Closed);
     let subscription = session.subscribe(0).unwrap();

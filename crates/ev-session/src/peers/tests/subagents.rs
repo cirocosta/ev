@@ -157,10 +157,7 @@ fn parent_cascade_archive_conflict_names_every_child() {
     let fixture = Fixture::new();
     let (parent, fast, slow) = waiting_parent(&fixture, |_, _| json!({}));
     let id = id_of(&parent);
-    let conflict = fixture
-        .manager
-        .archive(&id, "client", true, false)
-        .unwrap_err();
+    let conflict = fixture.manager.archive(&id, "client", true).unwrap_err();
     assert_eq!(conflict.code, ErrorCode::ChildBlockers);
     let ids: Vec<_> = conflict
         .children
@@ -178,7 +175,7 @@ fn stale_archive_refuses_a_replacement_before_child_preflight() {
     let id = new_id();
     let original = fixture.session("parent", &id, None);
     let incarnation = original.info()["incarnation"].clone();
-    fixture.manager.archive(&id, "client", true, false).unwrap();
+    fixture.manager.archive(&id, "client", true).unwrap();
     fixture.manager.delete(&id).unwrap();
 
     let parent = fixture.session("parent", &id, None);
@@ -276,7 +273,7 @@ fn parent_cascade_interrupt_accepts_a_distinct_opt_in() {
     }
     fixture
         .manager
-        .archive(&id_of(&parent), "client", true, false)
+        .archive(&id_of(&parent), "client", true)
         .unwrap();
 }
 
@@ -366,10 +363,7 @@ fn parent_cascade_explains_manual_stop_for_a_legacy_journal() {
     parent.submit("client", input("delegate")).unwrap();
     idle_after_turns(&parent, 1);
     wait(|| fixture.script("worker").requests().len() == 1);
-    let error = fixture
-        .manager
-        .archive(&id, "client", true, false)
-        .unwrap_err();
+    let error = fixture.manager.archive(&id, "client", true).unwrap_err();
     assert_eq!(error.children.unwrap()[0].id, child);
     assert!(parent.info().get("incarnation").is_none());
     let pinned = ev_protocol::ArchiveRequest {

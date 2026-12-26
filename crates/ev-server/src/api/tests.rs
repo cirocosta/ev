@@ -1937,7 +1937,7 @@ async fn archive_cleanup_only_preserves_the_existing_archive_decision() {
     let session = app.sessions.get(&id).unwrap();
     session.claim("original-controller").unwrap();
     app.sessions
-        .archive(&id, "original-controller", true, false)
+        .archive(&id, "original-controller", true)
         .unwrap();
     let original = session.events();
     assert_eq!(

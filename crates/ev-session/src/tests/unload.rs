@@ -62,7 +62,7 @@ fn closed_and_archived_sessions_unload_without_replaying_finalization() {
         let (root, manager, session) = fixture(&Script::new(vec![]));
         let id = session.id();
         if archive {
-            manager.archive(&id, "client", false, false).unwrap();
+            manager.archive(&id, "client", false).unwrap();
         } else {
             session.close("client").unwrap();
         }
@@ -574,7 +574,7 @@ fn sweeps_alongside_lifecycle_work_and_shutdown() {
         for count in 1..=10 {
             let fork = new_id();
             drop(manager.fork(&id, &fork, message).unwrap());
-            manager.archive(&fork, "client", false, false).unwrap();
+            manager.archive(&fork, "client", false).unwrap();
             manager.delete(&fork).unwrap();
             assert_eq!(
                 manager.describe(&fork).unwrap_err().code,
