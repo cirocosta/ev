@@ -2,8 +2,10 @@
 //! between them. Logs from newer servers time each step; for older ones
 //! the steps are inferred from when messages were recorded.
 
+use rustc_hash::FxHashMap;
+
 use crate::event::{ModelCall, Time};
-use crate::transcript::{Item, Note, Turn};
+use crate::transcript::{Item, Note, ToolCallItem, Turn};
 
 /// What a step of a turn spent its time on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -47,12 +49,29 @@ impl Turn {
     /// once, such as parallel subagents, overlap.
     pub fn steps(&self, now: Time) -> Vec<Step> {
         let end = self.end_time(now);
+        let mut approvals = FxHashMap::default();
+        for (index, item) in self.items.iter().enumerate() {
+            if let Item::Approval {
+                time,
+                approval,
+                decided,
+                ..
+            } = item
+            {
+                approvals.entry(approval.call_id.as_str()).or_insert((
+                    index,
+                    *time,
+                    decided.unwrap_or(end).min(end),
+                ));
+            }
+        }
         let mut steps = Vec::new();
         for (index, item) in self.items.iter().enumerate() {
             match item {
                 Item::Tool(tool) => {
                     let after = previous_call(self, index, end).filter(|_| tool.child.is_none());
-                    tool_steps(self, index, end, after, &mut steps);
+                    let approval = approvals.get(tool.call.id.as_str()).copied();
+                    tool_steps(tool, index, end, after, approval, &mut steps);
                 }
                 Item::Note(Note::Compact {
                     call: Some(call), ..
@@ -77,27 +96,6 @@ impl Turn {
     }
 }
 
-/// The approval of the call at `index`, with its start and end.
-fn approval_of(turn: &Turn, index: usize, end: Time) -> Option<(usize, Time, Time)> {
-    let Some(Item::Tool(tool)) = turn.items.get(index) else {
-        return None;
-    };
-    turn.items
-        .iter()
-        .enumerate()
-        .find_map(|(at, item)| match item {
-            Item::Approval {
-                time,
-                approval,
-                decided,
-                ..
-            } if approval.call_id == tool.call.id => {
-                Some((at, *time, decided.unwrap_or(end).min(end)))
-            }
-            _ => None,
-        })
-}
-
 /// When the call before the one at `index`, from the same message, ended:
 /// calls run one after another, but older logs only say when each was
 /// asked for and when its result arrived.
@@ -110,11 +108,14 @@ fn previous_call(turn: &Turn, index: usize, end: Time) -> Option<Time> {
     (before.time == tool.time).then(|| before.result.as_ref().map_or(end, |r| r.time))
 }
 
-fn tool_steps(turn: &Turn, index: usize, end: Time, after: Option<Time>, out: &mut Vec<Step>) {
-    let Some(Item::Tool(tool)) = turn.items.get(index) else {
-        return;
-    };
-    let approval = approval_of(turn, index, end);
+fn tool_steps(
+    tool: &ToolCallItem,
+    index: usize,
+    end: Time,
+    after: Option<Time>,
+    approval: Option<(usize, Time, Time)>,
+    out: &mut Vec<Step>,
+) {
     if let Some((at, from, to)) = approval {
         out.push(Step {
             kind: StepKind::Approval,
@@ -207,6 +208,49 @@ mod tests {
         chrono::DateTime::from_timestamp_millis(ms)
             .unwrap()
             .fixed_offset()
+    }
+
+    #[test]
+    fn tool_steps_use_the_first_approval_and_clip_it_to_the_turn() {
+        let approval = |start, decided| Item::Approval {
+            time: time(start),
+            approval: crate::Approval {
+                call_id: "tool".into(),
+                ..Default::default()
+            },
+            decision: None,
+            decided: Some(time(decided)),
+        };
+        let turn = Turn {
+            id: String::new(),
+            human_shell: false,
+            start: time(0),
+            end: None,
+            items: vec![
+                Item::Tool(ToolCallItem {
+                    message_seq: 0,
+                    time: time(0),
+                    call: crate::ToolCall {
+                        id: "tool".into(),
+                        ..Default::default()
+                    },
+                    result: None,
+                    human_shell: false,
+                    child: None,
+                }),
+                approval(2000, 12_000),
+                approval(1000, 3000),
+            ],
+            calls: vec![],
+            prompts: 0..0,
+        };
+        let steps = turn.steps(time(10_000));
+        let approvals: Vec<_> = steps
+            .iter()
+            .filter(|step| step.kind == StepKind::Approval)
+            .map(|step| (step.item, step.start, step.end))
+            .collect();
+        assert_eq!(approvals, [(Some(1), time(2000), time(10_000))]);
     }
 
     #[test]
