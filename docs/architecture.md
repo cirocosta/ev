@@ -68,8 +68,10 @@ before the journal is unlinked. A damaged journal can appear as a placeholder,
 but strict reads still report the damage. A missing or damaged listing row
 is not evidence that a lifecycle operation has no dependents.
 [Lifecycle reads](../crates/ev-session/src/lifecycle/reads.rs) use cached links
-only for the exact journal version, and otherwise read history to check for
-dependents without opening a writer.
+only for the exact journal version, and otherwise read history without
+opening a writer. Dependency checks and workspace owner checks fold to state
+without collecting decoded records. Forks capture records to copy and
+revalidate the exact journal prefix.
 
 When an idle owner [unloads](../crates/ev-session/src/unload.rs), the catalog
 can reuse its final durable row for the exact journal version. Background

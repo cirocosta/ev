@@ -5,8 +5,6 @@ use ev_store::project::{Provisioner, WorkspaceIntent};
 use crate::error::dirty_as_conflict;
 use crate::{Manager, Path, PathBuf, Result, Session, SessionError, Value, fs, json, lock, text};
 
-use super::validate_history;
-
 impl Manager {
     pub(crate) fn verify_lifecycle_binding(
         &self,
@@ -33,7 +31,7 @@ impl Manager {
         }
         if description["discovery"].is_object() {
             let discovery = &description["discovery"];
-            let owner = validate_history(&self.capture_lifecycle(text(discovery, "owner"))?)?;
+            let owner = self.capture_lifecycle_state(text(discovery, "owner"))?;
             let intent: WorkspaceIntent =
                 serde_json::from_value(owner.session["workspace"].clone())?;
             let root = text(discovery, "root");

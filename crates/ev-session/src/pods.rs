@@ -6,7 +6,6 @@
 //! means having a kubeconfig or Docker context, or an SSH host.
 use crate::error::dirty_as_conflict;
 use crate::journal::AppendClass;
-use crate::lifecycle::validate_history;
 use crate::{ErrorCode, Manager, PathBuf, Result, Session, SessionError, Value, json, lock, text};
 use ev_remote::compute::{self, Limits, Pod, Provider, Providers, SSH, Started, Worker};
 use ev_tools::worker::Link;
@@ -1140,8 +1139,8 @@ impl Manager {
 
     /// Whether a pod session's workspace came back: its archive completed.
     pub(crate) fn pod_settled(&self, owner: &str) -> Result<bool> {
-        let state = match self.capture_lifecycle(owner) {
-            Ok(events) => validate_history(&events)?,
+        let state = match self.capture_lifecycle_state(owner) {
+            Ok(state) => state,
             Err(error) if error.code == ErrorCode::NotFound => return Ok(true),
             Err(error) => return Err(error),
         };
