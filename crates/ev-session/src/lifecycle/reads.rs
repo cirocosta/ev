@@ -5,21 +5,14 @@ use crate::{
     text, valid_id,
 };
 
-use super::validate_history;
-
 impl Manager {
-    fn capture_loaded_lifecycle(&self, id: &str) -> Option<Result<Vec<Value>>> {
+    fn capture_loaded_lines(&self, id: &str) -> Option<Result<Vec<bytes::Bytes>>> {
         let session = self.loaded(id)?;
         let owner = lock(&session.inner);
         if let Some(error) = &owner.broken {
             return Some(Err(error.clone()));
         }
-        let lines = owner.journal.lines().to_vec();
-        drop(owner);
-        Some(Ok(lines
-            .iter()
-            .map(|line| crate::journal::decode(line))
-            .collect()))
+        Some(Ok(owner.journal.lines().to_vec()))
     }
 
     fn fold_unloaded_lifecycle(
@@ -40,8 +33,11 @@ impl Manager {
     }
 
     pub(crate) fn capture_lifecycle(&self, id: &str) -> Result<Vec<Value>> {
-        if let Some(records) = self.capture_loaded_lifecycle(id) {
-            return records;
+        if let Some(lines) = self.capture_loaded_lines(id) {
+            return Ok(lines?
+                .iter()
+                .map(|line| crate::journal::decode(line))
+                .collect());
         }
         let mut records = Vec::new();
         self.fold_unloaded_lifecycle(id, |text, _| {
@@ -51,14 +47,17 @@ impl Manager {
         Ok(records)
     }
 
-    /// Replay an unloaded journal without retaining every decoded record.
+    /// Replay a journal without retaining every decoded record.
     /// Keep checking the physical records after an authoritative transition
     /// fails: capture previously reported read/JSON errors before fold errors.
     pub(super) fn capture_lifecycle_state(&self, id: &str) -> Result<AuthoritativeState> {
-        if let Some(records) = self.capture_loaded_lifecycle(id) {
-            return records.and_then(|events| validate_history(&events));
-        }
         let mut state = AuthoritativeState::default();
+        if let Some(lines) = self.capture_loaded_lines(id) {
+            for line in lines? {
+                state.apply(&crate::journal::decode(&line))?;
+            }
+            return Ok(state);
+        }
         let mut transition_error = None;
         self.fold_unloaded_lifecycle(id, |text, line| {
             if transition_error.is_none() {
