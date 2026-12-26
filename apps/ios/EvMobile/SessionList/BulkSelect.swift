@@ -77,5 +77,6 @@ struct BulkSelect: ViewModifier {
 
     /// What archiving does, said before it is done.
     static let explanation = "Each session closes and leaves these lists; its conversation is kept. "
-        + "EV-owned workspace files, including uncommitted changes, are discarded. Existing directories and conversation history remain."
+        + "EV-owned workspace files, including uncommitted changes, are discarded. "
+        + "Existing directories and conversation history remain."
 }

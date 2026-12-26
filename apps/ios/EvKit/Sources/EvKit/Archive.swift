@@ -36,7 +36,8 @@ public extension EvClient {
     /// The turn seen goes with the archive (none, for a session seen
     /// idle), so one that starts or takes the agreed one's place meanwhile
     /// is not stopped: the server refuses, and the answer is `turnMoved`.
-    /// Nothing is forced past a conflict. Owned workspace files are discarded; existing directories and history are retained.
+    /// Nothing is forced past a conflict. Owned workspace files are discarded;
+    /// existing directories and history are retained.
     ///
     /// Throws when the server refused for another reason and the session
     /// is still open.
@@ -68,7 +69,10 @@ public extension EvClient {
             // selected, so a replacement made since is refused too.
             let life = pinned.flatMap { $0.isEmpty ? nil : $0 }
             try await archive(
-                session, expectedTurn: read.closed ? nil : (expected ?? ""), expectedIncarnation: life, stopChildren: children
+                session,
+                expectedTurn: read.closed ? nil : (expected ?? ""),
+                expectedIncarnation: life,
+                stopChildren: children
             )
             return .done
         } catch let error as EvError where error.code == "archive_incarnation_mismatch" {
