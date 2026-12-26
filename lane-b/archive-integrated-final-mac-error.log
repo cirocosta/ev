@@ -1,0 +1,11 @@
+   Compiling ev-protocol v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-integrated/crates/ev-protocol)
+   Compiling ev-client v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-integrated/crates/ev-client)
+   Compiling ev-live v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-integrated/crates/ev-live)
+    Finished `release` profile [optimized] target(s) in 38.89s
+     Running unittests src/lib.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/ev_live-e522c046e95e47fe)
+
+running 1 test
+test archive_ops::tests::an_error_that_can_only_arise_after_the_server_acted_is_uncertain ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 309 filtered out; finished in 0.00s
+

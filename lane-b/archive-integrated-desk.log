@@ -1,0 +1,10 @@
+    Checking ev-protocol v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/archive-integrated/crates/ev-protocol)
+    Checking ev-visuals v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/archive-integrated/crates/ev-visuals)
+    Checking ev-mermaid v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/archive-integrated/crates/ev-mermaid)
+    Checking ev-edit v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/archive-integrated/crates/ev-edit)
+    Checking ev-raster v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/archive-integrated/crates/ev-raster)
+    Checking ev-client v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/archive-integrated/crates/ev-client)
+    Checking ev-voice v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/archive-integrated/crates/ev-voice)
+    Checking ev-live v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/archive-integrated/crates/ev-live)
+    Checking ev-desk v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/archive-integrated/crates/ev-desk)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 18.74s
