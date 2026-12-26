@@ -317,7 +317,7 @@ def main():
             )
     combined = {"base": {}, "head": {}}
     for side in ("base", "head"):
-        if not combine(runs[side]):
+        if not any(runs[side]):
             # a case new on one side lists its rows as only on that side.
             print(f"{side} printed no EV_BENCH rows for CASE={case}")
             continue
