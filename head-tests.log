@@ -1,0 +1,60 @@
+
+running 55 tests
+test buffer::tests::a_block_that_cancels_out_is_dropped_and_keeps_redo ... ok
+test buffer::tests::a_keystroke_in_fifty_mebibytes_is_cheap ... ok
+test buffer::tests::bounded_find_keeps_the_first_matches_without_scanning_the_rest ... ok
+test buffer::tests::crlf_and_a_missing_final_newline_survive ... ok
+test buffer::tests::dirty_follows_the_saved_state_through_history ... ok
+test buffer::tests::find_all_is_literal_and_stays_inside_lines ... ok
+test buffer::tests::grapheme_boundaries_keep_clusters_whole ... ok
+test buffer::tests::line_index_after_random_edits_matches_a_scan ... ok
+test buffer::tests::lines_index_and_terminators ... ok
+test buffer::tests::randomized_against_a_string ... ok
+test buffer::tests::snapshots_do_not_see_later_edits ... ok
+test buffer::tests::the_ascii_fast_path_agrees_with_the_cluster_rules ... ok
+test buffer::tests::the_log_tells_views_what_changed ... ok
+test buffer::tests::typing_in_a_block_is_one_step_of_one_edit ... ok
+test buffer::tests::undo_and_redo_restore_text_and_cursor ... ok
+test changes::tests::a_change_at_the_end_leaves_the_line_before_it ... ok
+test changes::tests::added_modified_and_deleted_lines ... ok
+test changes::tests::markers_shift_through_edits_until_the_answer_arrives ... ok
+test changes::tests::scattered_edits_in_a_big_file_are_found_with_anchors ... ok
+test changes::tests::the_head_loses_only_its_final_newline_as_a_document_does ... ok
+test changes::tests::the_worker_marks_edits_without_counting_the_heads_final_newline ... ok
+test editor::tests::an_answer_for_lines_out_of_view_does_not_ask_for_a_frame ... ok
+test editor::tests::the_editor_uses_plex_mono_only_when_it_is_registered ... ok
+test grid::tests::a_line_map_finds_columns_and_bytes_both_ways ... ok
+test grid::tests::a_mebibyte_line_maps_fast_and_looks_up_by_checkpoint ... ok
+test grid::tests::rows_follow_the_wrap_width ... ok
+test grid::tests::widths_follow_tabs_marks_and_wide_characters ... ok
+test highlight::tests::a_mebibyte_parses_off_the_ui_thread ... ok
+test highlight::tests::an_edit_respans_only_the_affected_lines ... ok
+test highlight::tests::closed_cold_worker_cannot_publish ... ok
+test highlight::tests::editor_accepts_input_while_syntax_initializes ... ok
+test highlight::tests::every_bundled_language_colors_a_sample ... ok
+test highlight::tests::fence_names_and_paths_pick_the_language ... ok
+test highlight::tests::highlight_block_is_usable_from_other_threads ... ok
+test highlight::tests::open_frame_timing ... ignored, manual headless timing, run one case per process
+test highlight::tests::retirement_cannot_miss_an_idle_worker ... ok
+test highlight::tests::text_over_the_cap_is_plain ... ok
+test highlight::tests::the_store_shifts_through_edits_it_has_not_seen_computed ... ok
+test highlight::tests::the_worker_publishes_spans_and_wakes ... ok
+test palette::tests::every_role_has_a_color_in_both_themes ... ok
+test palette::tests::roles_are_told_apart_by_color ... ok
+test preview::tests::the_messages_are_the_products ... ok
+test session::tests::a_connection_change_makes_the_outcome_unknown ... ok
+test session::tests::a_failed_save_keeps_the_draft_and_names_what_to_do ... ok
+test session::tests::a_save_sends_the_version_and_succeeds ... ok
+test session::tests::an_operation_in_flight_holds_back_close_and_reload ... ok
+test session::tests::closing_with_edits_asks_and_the_words_are_the_products ... ok
+test session::tests::composing_text_blocks_a_save ... ok
+test session::tests::quit_commands ... ok
+test session::tests::save_and_close_waits_for_newer_edits ... ok
+test session::tests::the_draft_editor_never_says_file ... ok
+test session::tests::the_draft_editor_offers_only_to_copy_after_a_failed_save ... ok
+test session::tests::the_draft_editor_uses_its_own_words ... ok
+test view::tests::a_reveal_under_a_floating_bar_shows_the_line_below_it ... ok
+test view::tests::half_page_crosses_the_end_of_a_long_wrapped_line_at_fractional_scale ... ok
+
+test result: ok. 54 passed; 0 failed; 1 ignored; 0 measured; 1 filtered out; finished in 0.46s
+

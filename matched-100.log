@@ -1,0 +1,192 @@
+side=base
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=dense bytes=2000000 rounds=100 p50_ns=2908166 p95_ns=3619291 p99_ns=4365000 allocations=297 requested_bytes=39605336 result_capacity=1048576 cancellation_polls=31
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 54 filtered out; finished in 0.32s
+
+side=head
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=dense bytes=2000000 rounds=100 p50_ns=188958 p95_ns=198250 p99_ns=210125 allocations=52 requested_bytes=4995424 result_capacity=131072 cancellation_polls=4
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 55 filtered out; finished in 0.02s
+
+side=head
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=dense bytes=2000000 rounds=100 p50_ns=191458 p95_ns=198000 p99_ns=207125 allocations=52 requested_bytes=4995424 result_capacity=131072 cancellation_polls=4
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 55 filtered out; finished in 0.02s
+
+side=base
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=dense bytes=2000000 rounds=100 p50_ns=3074250 p95_ns=3318792 p99_ns=3428959 allocations=297 requested_bytes=39605336 result_capacity=1048576 cancellation_polls=31
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 54 filtered out; finished in 0.32s
+
+side=base
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=dense bytes=2000000 rounds=100 p50_ns=2945625 p95_ns=3211959 p99_ns=3396500 allocations=297 requested_bytes=39605336 result_capacity=1048576 cancellation_polls=31
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 54 filtered out; finished in 0.31s
+
+side=head
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=dense bytes=2000000 rounds=100 p50_ns=189500 p95_ns=202167 p99_ns=210459 allocations=52 requested_bytes=4995424 result_capacity=131072 cancellation_polls=4
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 55 filtered out; finished in 0.02s
+
+side=head
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=dense bytes=2000000 rounds=100 p50_ns=189459 p95_ns=201625 p99_ns=212458 allocations=52 requested_bytes=4995424 result_capacity=131072 cancellation_polls=4
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 55 filtered out; finished in 0.03s
+
+side=base
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=dense bytes=2000000 rounds=100 p50_ns=2814625 p95_ns=3143500 p99_ns=3236667 allocations=297 requested_bytes=39605336 result_capacity=1048576 cancellation_polls=31
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 54 filtered out; finished in 0.30s
+
+side=base
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=dense bytes=2000000 rounds=100 p50_ns=2934000 p95_ns=3120333 p99_ns=3202875 allocations=297 requested_bytes=39605336 result_capacity=1048576 cancellation_polls=31
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 54 filtered out; finished in 0.30s
+
+side=head
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=dense bytes=2000000 rounds=100 p50_ns=189167 p95_ns=200166 p99_ns=209208 allocations=52 requested_bytes=4995424 result_capacity=131072 cancellation_polls=4
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 55 filtered out; finished in 0.02s
+
+side=head
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=dense bytes=2000000 rounds=100 p50_ns=190000 p95_ns=197541 p99_ns=212625 allocations=52 requested_bytes=4995424 result_capacity=131072 cancellation_polls=4
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 55 filtered out; finished in 0.02s
+
+side=base
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=dense bytes=2000000 rounds=100 p50_ns=2932417 p95_ns=3183000 p99_ns=3312208 allocations=297 requested_bytes=39605336 result_capacity=1048576 cancellation_polls=31
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 54 filtered out; finished in 0.31s
+
+side=base
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=sparse bytes=2000000 rounds=100 p50_ns=329917 p95_ns=336208 p99_ns=347709 allocations=288 requested_bytes=6116440 result_capacity=2048 cancellation_polls=31
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 54 filtered out; finished in 0.03s
+
+side=head
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=sparse bytes=2000000 rounds=100 p50_ns=328750 p95_ns=337709 p99_ns=348375 allocations=288 requested_bytes=6116440 result_capacity=2048 cancellation_polls=31
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 55 filtered out; finished in 0.03s
+
+side=head
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=sparse bytes=2000000 rounds=100 p50_ns=327833 p95_ns=332667 p99_ns=346833 allocations=288 requested_bytes=6116440 result_capacity=2048 cancellation_polls=31
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 55 filtered out; finished in 0.03s
+
+side=base
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=sparse bytes=2000000 rounds=100 p50_ns=328750 p95_ns=336833 p99_ns=340833 allocations=288 requested_bytes=6116440 result_capacity=2048 cancellation_polls=31
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 54 filtered out; finished in 0.03s
+
+side=base
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=sparse bytes=2000000 rounds=100 p50_ns=327458 p95_ns=338458 p99_ns=348625 allocations=288 requested_bytes=6116440 result_capacity=2048 cancellation_polls=31
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 54 filtered out; finished in 0.03s
+
+side=head
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=sparse bytes=2000000 rounds=100 p50_ns=327583 p95_ns=334125 p99_ns=350334 allocations=288 requested_bytes=6116440 result_capacity=2048 cancellation_polls=31
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 55 filtered out; finished in 0.03s
+
+side=head
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=sparse bytes=2000000 rounds=100 p50_ns=327625 p95_ns=334500 p99_ns=344166 allocations=288 requested_bytes=6116440 result_capacity=2048 cancellation_polls=31
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 55 filtered out; finished in 0.03s
+
+side=base
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=sparse bytes=2000000 rounds=100 p50_ns=333208 p95_ns=338917 p99_ns=351458 allocations=288 requested_bytes=6116440 result_capacity=2048 cancellation_polls=31
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 54 filtered out; finished in 0.03s
+
+side=base
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=sparse bytes=2000000 rounds=100 p50_ns=328875 p95_ns=338292 p99_ns=345625 allocations=288 requested_bytes=6116440 result_capacity=2048 cancellation_polls=31
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 54 filtered out; finished in 0.03s
+
+side=head
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=sparse bytes=2000000 rounds=100 p50_ns=326500 p95_ns=331625 p99_ns=341750 allocations=288 requested_bytes=6116440 result_capacity=2048 cancellation_polls=31
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 55 filtered out; finished in 0.03s
+
+side=head
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=sparse bytes=2000000 rounds=100 p50_ns=329291 p95_ns=339084 p99_ns=344375 allocations=288 requested_bytes=6116440 result_capacity=2048 cancellation_polls=31
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 55 filtered out; finished in 0.03s
+
+side=base
+
+running 1 test
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=sparse bytes=2000000 rounds=100 p50_ns=327834 p95_ns=334458 p99_ns=344792 allocations=288 requested_bytes=6116440 result_capacity=2048 cancellation_polls=31
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 54 filtered out; finished in 0.03s
+

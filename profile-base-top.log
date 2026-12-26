@@ -1,0 +1,52 @@
+/tmp/dot-find-cap.JbXiVi/profile-base: instruments, 9.28 s recorded, 2 tracks, 128 functions
+
+     #  kind    unit  samples    weight  name
+     1  points  time       11  11.00 ms  Main Thread (0xb87699) (base-bin, pid: 68908)
+  >  2  points  time     9263    9.26 s  buffer::dot_find_probe::dot_find_cap_probe (0xb87895) (base-bin, pid: 68908)
+
+Selection: track 2, all of it: 9263 samples, 9.26 s
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (40 of 69)
+        own    own%      total  total%  function
+  120.00 ms   1.30%     9.26 s  99.99%  ev_edit::buffer::dot_find_probe::dot_find_cap_probe  base-bin
+       0 ns   0.00%     9.26 s  99.99%  <ev_edit::buffer::dot_find_probe::dot_find_cap_probe::{closure#0} as core::ops::function::FnOnce<()>>::call_once  base-bin
+       0 ns   0.00%     9.26 s  99.99%  test::__rust_begin_short_backtrace::<core::result::Result<(), alloc::string::String>, fn() -> core::result::Result<(), alloc::string::String>>  base-bin
+       0 ns   0.00%     9.26 s  99.99%  test::run_test::{closure#0}  base-bin
+       0 ns   0.00%     9.26 s  99.99%  std::sys::backtrace::__rust_begin_short_backtrace::<test::run_test::{closure#1}, ()>  base-bin
+       0 ns   0.00%     9.26 s  99.99%  <std::thread::lifecycle::spawn_unchecked<test::run_test::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}  base-bin
+       0 ns   0.00%     9.26 s  99.99%  <std::sys::thread::unix::Thread>::new::thread_start  base-bin
+       0 ns   0.00%     9.26 s  99.99%  _pthread_start  libsystem_pthread.dylib
+       0 ns   0.00%     9.26 s  99.99%  thread_start  libsystem_pthread.dylib
+     8.28 s  89.38%     8.83 s  95.31%  <ev_edit::buffer::Snapshot>::find_all  base-bin
+  440.00 ms   4.75%  440.00 ms   4.75%  _platform_memmove  libsystem_platform.dylib
+    1.00 ms   0.01%  392.00 ms   4.23%  <alloc::raw_vec::RawVecInner>::finish_grow  base-bin
+    2.00 ms   0.02%  388.00 ms   4.19%  _realloc  libsystem_malloc.dylib
+       0 ns   0.00%  383.00 ms   4.13%  _malloc_zone_realloc  libsystem_malloc.dylib
+       0 ns   0.00%  322.00 ms   3.48%  xzm_segment_group_free_chunk  libsystem_malloc.dylib
+       0 ns   0.00%  317.00 ms   3.42%  <alloc::raw_vec::RawVec<alloc::sync::Weak<dyn core::ops::function::Fn<(), Output = ()> + core::marker::Send + core::marker::Sync>>>::grow_one  base-bin
+  309.00 ms   3.34%  309.00 ms   3.34%  _kernelrpc_mach_vm_deallocate_trap  libsystem_kernel.dylib
+       0 ns   0.00%  309.00 ms   3.34%  mvm_deallocate_plat  libsystem_malloc.dylib
+       0 ns   0.00%  309.00 ms   3.34%  _xzm_segment_group_segment_deallocate  libsystem_malloc.dylib
+    1.00 ms   0.01%  218.00 ms   2.35%  <ev_edit::buffer::Snapshot>::slice  base-bin
+   10.00 ms   0.11%  185.00 ms   2.00%  core::fmt::write  base-bin
+   13.00 ms   0.14%   88.00 ms   0.95%  <alloc::string::String as core::fmt::Write>::write_str  base-bin
+       0 ns   0.00%   75.00 ms   0.81%  <alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>  base-bin
+    5.00 ms   0.05%   26.00 ms   0.28%  xzm_malloc_zone_malloc_type_realloc  libsystem_malloc.dylib
+   23.00 ms   0.25%   23.00 ms   0.25%  mach_absolute_time  libsystem_kernel.dylib
+   17.00 ms   0.18%   17.00 ms   0.18%  <ropey::iter::Chunks>::next_impl  base-bin
+       0 ns   0.00%   11.00 ms   0.12%  <ropey::slice::RopeSlice>::new_with_byte_range  base-bin
+       0 ns   0.00%   11.00 ms   0.12%  <ropey::rope::Rope>::byte_slice::<core::ops::range::Range<usize>>  base-bin
+       0 ns   0.00%    9.00 ms   0.10%  _xzm_reclaim_mark_used_locked  libsystem_malloc.dylib
+       0 ns   0.00%    7.00 ms   0.08%  _xzm_reclaim_mark_used  libsystem_malloc.dylib
+       0 ns   0.00%    6.00 ms   0.06%  xzm_segment_group_alloc_chunk  libsystem_malloc.dylib
+       0 ns   0.00%    6.00 ms   0.06%  _xzm_malloc_large_huge  libsystem_malloc.dylib
+       0 ns   0.00%    6.00 ms   0.06%  _xzm_segment_group_span_mark_used  libsystem_malloc.dylib
+       0 ns   0.00%    6.00 ms   0.06%  _xzm_segment_group_segment_span_free_coalesce  libsystem_malloc.dylib
+       0 ns   0.00%    5.00 ms   0.05%  xzm_reclaim_mark_free_locked  libsystem_malloc.dylib
+    4.00 ms   0.04%    4.00 ms   0.04%  <core::fmt::Formatter>::pad  base-bin
+    4.00 ms   0.04%    4.00 ms   0.04%  _xzm_free  libsystem_malloc.dylib
+       0 ns   0.00%    4.00 ms   0.04%  _xzm_segment_group_span_mark_smaller  libsystem_malloc.dylib
+       0 ns   0.00%    4.00 ms   0.04%  _xzm_segment_group_alloc_segment  libsystem_malloc.dylib
+    3.00 ms   0.03%    3.00 ms   0.03%  _xzm_segment_group_init_segment  libsystem_malloc.dylib

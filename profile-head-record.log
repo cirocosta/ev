@@ -1,0 +1,9 @@
+
+running 1 test
+
+test buffer::dot_find_probe::dot_find_cap_probe ... mode=dense bytes=2000000 rounds=3000 p50_ns=196125 p95_ns=211792 p99_ns=281834 allocations=52 requested_bytes=4995424 result_capacity=131072 cancellation_polls=4
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 55 filtered out; finished in 0.70s
+
+ev-profiler: 705 samples on all tracks in /tmp/dot-find-cap.JbXiVi/profile-head (the capture is /tmp/dot-find-cap.JbXiVi/profile-head/recording.trace)

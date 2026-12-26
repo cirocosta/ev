@@ -1,0 +1,35 @@
+/tmp/dot-find-cap.JbXiVi/profile-base: instruments, 9.28 s recorded, 2 tracks, 128 functions
+
+     #  kind    unit  samples    weight  name
+     1  points  time       11  11.00 ms  Main Thread (0xb87699) (base-bin, pid: 68908)
+  >  2  points  time     9263    9.26 s  buffer::dot_find_probe::dot_find_cap_probe (0xb87895) (base-bin, pid: 68908)
+
+Selection: track 2, all of it: 9263 samples, 9.26 s
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 33)
+        own    own%      total  total%  function
+     8.28 s  89.38%     8.83 s  95.31%  <ev_edit::buffer::Snapshot>::find_all  base-bin
+  440.00 ms   4.75%  440.00 ms   4.75%  _platform_memmove  libsystem_platform.dylib
+  309.00 ms   3.34%  309.00 ms   3.34%  _kernelrpc_mach_vm_deallocate_trap  libsystem_kernel.dylib
+  120.00 ms   1.30%     9.26 s  99.99%  ev_edit::buffer::dot_find_probe::dot_find_cap_probe  base-bin
+   23.00 ms   0.25%   23.00 ms   0.25%  mach_absolute_time  libsystem_kernel.dylib
+   17.00 ms   0.18%   17.00 ms   0.18%  <ropey::iter::Chunks>::next_impl  base-bin
+   13.00 ms   0.14%   88.00 ms   0.95%  <alloc::string::String as core::fmt::Write>::write_str  base-bin
+   10.00 ms   0.11%  185.00 ms   2.00%  core::fmt::write  base-bin
+    5.00 ms   0.05%   26.00 ms   0.28%  xzm_malloc_zone_malloc_type_realloc  libsystem_malloc.dylib
+    4.00 ms   0.04%    4.00 ms   0.04%  <core::fmt::Formatter>::pad  base-bin
+    4.00 ms   0.04%    4.00 ms   0.04%  _xzm_free  libsystem_malloc.dylib
+    3.00 ms   0.03%    3.00 ms   0.03%  _xzm_segment_group_init_segment  libsystem_malloc.dylib
+    3.00 ms   0.03%    3.00 ms   0.03%  <ropey::tree::node::Node>::get_chunk_at_byte  base-bin
+    3.00 ms   0.03%    3.00 ms   0.03%  mach_msg2_trap  libsystem_kernel.dylib
+    3.00 ms   0.03%    3.00 ms   0.03%  madvise  libsystem_kernel.dylib
+    3.00 ms   0.03%    3.00 ms   0.03%  str_indices::chars::from_byte_idx  base-bin
+    2.00 ms   0.02%  388.00 ms   4.19%  _realloc  libsystem_malloc.dylib
+    2.00 ms   0.02%    2.00 ms   0.02%  xzm_malloc_zone_size  libsystem_malloc.dylib
+    2.00 ms   0.02%    2.00 ms   0.02%  ropey::str_utils::byte_to_utf16_surrogate_idx  base-bin
+    2.00 ms   0.02%    2.00 ms   0.02%  str_indices::lines_lf::from_byte_idx  base-bin
+
+Note: Time Profiler assigns a statistical weight to each point sample.
+Note: Samples without a backtrace appear as [no stack] (8).

@@ -1,0 +1,24 @@
+/tmp/dot-find-cap.JbXiVi/profile-head: instruments, 710.00 ms recorded, 2 tracks, 80 functions
+
+     #  kind    unit  samples     weight  name
+     1  points  time        5    5.00 ms  Main Thread (0xb87c61) (head-bin, pid: 68989)
+  >  2  points  time      700  700.00 ms  buffer::dot_find_probe::dot_find_cap_probe (0xb87c6c) (head-bin, pid: 68989)
+
+Selection: track 2, all of it: 700 samples, 700.00 ms
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (9 of 9)
+        own    own%      total   total%  function
+  542.00 ms  77.43%  604.00 ms   86.29%  <ev_edit::buffer::Snapshot>::find_up_to  head-bin
+   96.00 ms  13.71%  700.00 ms  100.00%  ev_edit::buffer::dot_find_probe::dot_find_cap_probe  head-bin
+   50.00 ms   7.14%   50.00 ms    7.14%  _platform_memmove  libsystem_platform.dylib
+    5.00 ms   0.71%    5.00 ms    0.71%  <ropey::iter::Chunks>::next_impl  head-bin
+    2.00 ms   0.29%    2.00 ms    0.29%  <core::fmt::Formatter>::pad  head-bin
+    2.00 ms   0.29%    2.00 ms    0.29%  mach_absolute_time  libsystem_kernel.dylib
+    1.00 ms   0.14%   25.00 ms    3.57%  core::fmt::write  head-bin
+    1.00 ms   0.14%    6.00 ms    0.86%  <alloc::string::String as core::fmt::Write>::write_str  head-bin
+    1.00 ms   0.14%    1.00 ms    0.14%  str_indices::lines_lf::from_byte_idx  head-bin
+
+Note: Time Profiler assigns a statistical weight to each point sample.
+Note: Samples without a backtrace appear as [no stack] (1).
