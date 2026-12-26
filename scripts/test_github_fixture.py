@@ -13,7 +13,10 @@ class GitHubFixtureTests(unittest.TestCase):
         fixture = runpy.run_path(str(Path(__file__).with_name("github-fixture.py")))
         repo = fixture["REPO"]
         with ThreadingHTTPServer(("127.0.0.1", 0), fixture["Handler"]) as server:
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            # avoid waiting for the default half-second shutdown poll.
+            thread = threading.Thread(
+                target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+            )
             thread.start()
             try:
 
