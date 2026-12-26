@@ -49,9 +49,9 @@ struct ShareInboxTests {
         let inbox = ShareInbox(root: root)
         var share = try inbox.stage(fileLimit: 10, shareLimit: 25)
         var omitted: [ShareInbox.Staging.Omission] = []
-        let files = try [
+        let files: [URL?] = try [
             source("a", size: 8), source("big", size: 11), source("b", size: 8), source("c", size: 8),
-            source("d", size: 8), sources.appending(path: "missing"),
+            source("d", size: 8), sources.appending(path: "missing"), nil, nil,
         ]
         for file in files {
             do throws(ShareInbox.Staging.Omission) {
@@ -60,9 +60,14 @@ struct ShareInboxTests {
                 omitted.append(error)
             }
         }
-        #expect(omitted == [.tooLarge, .overShare, .unreadable])
+        #expect(omitted == [.tooLarge, .overShare, .unreadable, .fileUnavailable, .fileUnavailable])
         #expect(share.count == 3 && share.bytes == 24)
-        try share.publish()
+        #expect(inbox.waiting().isEmpty)
+        let feedback = share.finish(omissions: omitted)
+        #expect(feedback.message == "Saved 3 pictures to ev. Open ev to review and start a session.\n\n"
+            + "5 pictures were left out: no picture file provided (try sharing from Photos); "
+            + "could not read or copy the file (try sharing a new copy); "
+            + "picture size limit reached (share a smaller copy); share size limit reached (share in smaller batches).")
         #expect(inbox.waiting().count == 3)
     }
 
@@ -137,6 +142,57 @@ struct ShareInboxTests {
         #expect(try share.publish() == nil)
         #expect(!FileManager.default.fileExists(atPath: share.folder.path(percentEncoded: false)))
         #expect(inbox.waiting().isEmpty)
+    }
+
+    @Test func setupFailuresHaveDistinctGuidance() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data().write(to: root.appending(path: ".staging"))
+        #expect(throws: (any Error).self) { try ShareInbox(root: root).stage() }
+        #expect(ShareFeedback.stagingFailed.message
+            == "ev could not prepare space for this share. Check available storage and try again.")
+        #expect(ShareFeedback.inboxUnavailable.message
+            == "ev’s shared inbox is unavailable. Keep the pictures and try again later.")
+    }
+
+    @Test func publicationFailureDiscardsStagingWithoutReportingSuccess() throws {
+        let inbox = ShareInbox(root: root)
+        var share = try inbox.stage()
+        try share.add(fileAt: source("a"))
+        // Block the atomic move, not the copy.
+        try Data().write(to: root.appending(path: share.folder.lastPathComponent))
+        #expect(share.finish(omissions: []).message
+            == "ev could not finish saving this share to the inbox. Try sharing again.")
+        #expect(!FileManager.default.fileExists(atPath: share.folder.path()))
+        #expect(inbox.waiting().isEmpty)
+    }
+
+    @Test(arguments: [1, 2]) func successfulShareKeepsItsConfirmation(count: Int) throws {
+        let inbox = ShareInbox(root: root)
+        var share = try inbox.stage()
+        for _ in 0 ..< count {
+            try share.add(fileAt: source("a"))
+        }
+        let pictures = count == 1 ? "the picture" : "2 pictures"
+        #expect(share.finish(omissions: []).message
+            == "Saved \(pictures) to ev. Open ev to review and start a session.")
+        #expect(inbox.waiting().count == count)
+    }
+
+    @Test func zeroSavedExplainsEachReason() throws {
+        let inbox = ShareInbox(root: root)
+        let cases: [([ShareInbox.Staging.Omission], String)] = [
+            ([], "ev found no supported pictures. Select a picture and share again."),
+            ([.fileUnavailable], "1 picture was left out: no picture file provided (try sharing from Photos)."),
+            ([.unreadable], "1 picture was left out: could not read or copy the file (try sharing a new copy)."),
+            ([.tooLarge], "1 picture was left out: picture size limit reached (share a smaller copy)."),
+            ([.overShare], "1 picture was left out: share size limit reached (share in smaller batches)."),
+        ]
+        for (omissions, message) in cases {
+            let share = try inbox.stage()
+            #expect(share.finish(omissions: omissions).message == message)
+            #expect(!FileManager.default.fileExists(atPath: share.folder.path()))
+            #expect(inbox.waiting().isEmpty)
+        }
     }
 
     @Test func anAbandonedStagingIsClearedLater() throws {

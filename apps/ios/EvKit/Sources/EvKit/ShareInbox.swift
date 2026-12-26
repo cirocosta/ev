@@ -149,7 +149,8 @@ public struct ShareInbox: Sendable {
         public private(set) var bytes = 0
 
         /// Why a picture was left out of the share.
-        public enum Omission: Error, Equatable {
+        public enum Omission: Error, Equatable, CaseIterable {
+            case fileUnavailable
             case unreadable
             case tooLarge
             case overShare
@@ -157,7 +158,8 @@ public struct ShareInbox: Sendable {
 
         /// Copies the file at `source`, which may be valid only for this
         /// call, into the share; it throws when the picture is left out.
-        public mutating func add(fileAt source: URL) throws(Omission) {
+        public mutating func add(fileAt source: URL?) throws(Omission) {
+            guard let source else { throw .fileUnavailable }
             guard let size = try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw .unreadable }
             guard size <= fileLimit else { throw .tooLarge }
             guard bytes + size <= shareLimit else { throw .overShare }
