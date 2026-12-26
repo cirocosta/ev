@@ -50,29 +50,7 @@ impl Manager {
             lock(&session.inner).state = state;
             session
         };
-        let description = {
-            let owner = lock(&session.inner);
-            crate::refuse_disabled_reclaim(&owner.state)?;
-            crate::assistant::refuse_delete(&owner.state.session)?;
-            if !owner.state.closed {
-                return Err(SessionError::conflict(
-                    "archive the session before deleting it",
-                ));
-            }
-            let mut description = owner.state.session.clone();
-            match owner.state.archive_volume_cleanup() {
-                Some("pending" | "retired") => {
-                    return Err(SessionError::conflict(
-                        "complete archived workspace cleanup before deleting the session",
-                    ));
-                }
-                Some("reclaimed" | "absent") => {
-                    description["volume"] = serde_json::Value::Null;
-                }
-                _ => {}
-            }
-            description
-        };
+        let description = deletion_description(&lock(&session.inner).state)?;
         // closed sessions use a fresh bounded coordination flag: their
         // observer flag was cancelled by close. Do this before the exclusive
         // manager fence, since reconciliation can load the root or a parent.
@@ -163,6 +141,27 @@ impl Manager {
         lock(&session.inner).broken = Some(SessionError::closed());
         Ok(())
     }
+}
+
+fn deletion_description(state: &crate::AuthoritativeState) -> Result<serde_json::Value> {
+    crate::refuse_disabled_reclaim(state)?;
+    crate::assistant::refuse_delete(&state.session)?;
+    if !state.closed {
+        return Err(SessionError::conflict(
+            "archive the session before deleting it",
+        ));
+    }
+    let mut description = state.session.clone();
+    match state.archive_volume_cleanup() {
+        Some("pending" | "retired") => {
+            return Err(SessionError::conflict(
+                "complete archived workspace cleanup before deleting the session",
+            ));
+        }
+        Some("reclaimed" | "absent") => description["volume"] = serde_json::Value::Null,
+        _ => {}
+    }
+    Ok(description)
 }
 
 impl Session {
