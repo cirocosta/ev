@@ -87,6 +87,22 @@ pub(super) fn plain_prose(text: &str) -> bool {
         && text.bytes().all(|b| PROSE[b as usize])
 }
 
+/// A single bullet's emphasis and code spans cannot reach a sibling.
+/// Keep block openers, links and reference definitions on the full parser.
+pub(super) fn list_prose(text: &str) -> bool {
+    let starts_inline = match text.as_bytes() {
+        // Exclude nested bullets, thematic breaks and fenced code.
+        [b'*', b'*', next, ..] | [b'*', next, ..] => !matches!(next, b' ' | b'*'),
+        [b'`', next, ..] => *next != b'`',
+        [first, ..] => first.is_ascii_alphabetic(),
+        [] => false,
+    };
+    starts_inline
+        && text
+            .bytes()
+            .all(|b| PROSE[b as usize] || matches!(b, b'*' | b'`' | b'_'))
+}
+
 /// The rows of Markdown `src`.
 pub fn parse(src: &str, role: Role) -> Parsed {
     #[cfg(feature = "perf")]

@@ -1,6 +1,6 @@
-//! A plain list or blockquote keeps its last row provisional.
+//! A flat list or plain blockquote keeps its last row provisional.
 //!
-//! The cursor advances only after the next plain sibling is recognized.
+//! The cursor advances only after the next sibling is recognized.
 //! Unsupported syntax rewinds through the original top-level boundary,
 //! since it can change rows before the cursor.
 
@@ -14,18 +14,19 @@ pub(super) enum Shape {
 
 impl Shape {
     fn accepts(self, block: &TextBlock) -> bool {
-        block.spans.is_empty()
-            && match self {
-                Self::List => matches!(
-                    block.kind,
-                    BlockKind::ListItem {
-                        ordered: None,
-                        task: None,
-                        level: 0
-                    }
-                ),
-                Self::Quote => matches!(block.kind, BlockKind::Quote { level: 1 }),
+        match self {
+            Self::List => matches!(
+                block.kind,
+                BlockKind::ListItem {
+                    ordered: None,
+                    task: None,
+                    level: 0
+                }
+            ),
+            Self::Quote => {
+                block.spans.is_empty() && matches!(block.kind, BlockKind::Quote { level: 1 })
             }
+        }
     }
 
     fn cut(self, src: &str) -> Option<(usize, usize)> {
@@ -36,11 +37,14 @@ impl Shape {
     }
 
     fn matches_rows(self, blocks: &[TextBlock], settled: usize) -> bool {
-        let expected = match self {
-            Self::List => settled < blocks.len(),
-            Self::Quote => settled + 1 == blocks.len(),
-        };
-        expected && blocks.iter().all(|block| self.accepts(block))
+        match self {
+            // A trailing "- *" can temporarily emit a nested marker. Only
+            // settled items are reused, the rest will be parsed again.
+            Self::List => {
+                settled < blocks.len() && blocks[..settled].iter().all(|b| self.accepts(b))
+            }
+            Self::Quote => settled + 1 == blocks.len() && blocks.iter().all(|b| self.accepts(b)),
+        }
     }
 }
 
@@ -70,8 +74,7 @@ impl PlainTail {
         else {
             return;
         };
-        // the first empty list item can still become a plain item.
-        if matches!(shape, Shape::List) && matches!(src, "-" | "- ") {
+        if matches!(shape, Shape::List) && partial_bullet(src) {
             return;
         }
         *self = match shape.cut(src) {
@@ -105,6 +108,10 @@ impl PlainTail {
     }
 }
 
+fn partial_bullet(line: &str) -> bool {
+    matches!(line, "-" | "- " | "- *" | "- **" | "- `")
+}
+
 /// Where the last recognized item starts, and how many earlier items can
 /// be reused. A trailing partial bullet never settles its predecessor.
 fn flat_cut(src: &str) -> Option<(usize, usize)> {
@@ -113,11 +120,11 @@ fn flat_cut(src: &str) -> Option<(usize, usize)> {
     let mut items = 0usize;
     for piece in src.split_inclusive('\n') {
         let line = piece.strip_suffix('\n').unwrap_or(piece);
-        if piece == line && matches!(line, "-" | "- ") {
+        if piece == line && partial_bullet(line) {
             return (items > 0).then_some((last, items.saturating_sub(1)));
         }
         let body = line.strip_prefix("- ")?;
-        if body.len() > CUT || !markdown::plain_prose(body) {
+        if body.len() > CUT || !markdown::list_prose(body) {
             return None;
         }
         last = from;

@@ -23,7 +23,7 @@
 //! numbered by `first_line`), so a painter sees nothing new. The cut
 //! belongs to the live rows only: inline marks do not span it, and the
 //! recorded message, which parses whole, replaces the rows when it comes.
-//! A plain flat unordered list or a quote of plain single-line paragraphs
+//! A flat list with inline emphasis or code, or a quote of plain paragraphs,
 //! reuses rows before its provisional last row. Complex syntax resumes at the
 //! original top-level boundary before publishing the new rows.
 
@@ -592,7 +592,7 @@ mod perf_tests {
     }
 
     #[test]
-    fn settled_plain_rows_are_outside_the_next_parse() {
+    fn settled_rows_are_outside_the_next_parse() {
         for (item, append, prefixes) in [
             (
                 "> A settled quote paragraph.\n>\n",
@@ -603,6 +603,16 @@ mod perf_tests {
                 "- A settled list item.\n",
                 "- A new item.",
                 &["-", "- "][..],
+            ),
+            (
+                "- **Status**: passed `cargo test`.\n",
+                "- **Next**: repeat.",
+                &["-", "- ", "- *", "- **"][..],
+            ),
+            (
+                "- `cargo test` passed.\n",
+                "- `cargo check` passed.",
+                &["-", "- ", "- `"][..],
             ),
         ] {
             for history in [64, 4096] {
