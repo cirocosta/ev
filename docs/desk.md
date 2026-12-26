@@ -415,8 +415,9 @@ comes back with its tab; quitting drops it.
 
 Desk keeps tab layout, reading positions, and drafts in private workbench files under `$EV_STATE`,
 beside but separate from the server's journal. Terminals, files, and Changes restore by their original
-identities. If saving a draft fails, Desk keeps the window open on Quit so you can copy or retry. Use
-separate state directories when running an older viewer.
+identities. If saving a draft fails, Desk keeps the window open on Quit so you can copy or retry. An unsaved
+Details edit also stops Quit: Desk reveals its editor, even for a closed tab, so you can finish the
+edit or press Esc to discard it. Use separate state directories when running an older viewer.
 
 For finished work, use `/archive` or **Archive** from the session menu. Archiving stops work, closes the
 session and its unarchived children, and may remove clean managed workspaces. It keeps history and
