@@ -324,14 +324,15 @@ impl Session {
         }
         let close = {
             let mut records = owner.journal.pending_records();
+            let singleton = records.len() == 1;
             let Some(first) = records.next() else {
                 return crate::check_loaded(owner);
             };
             match text(&first, "type") {
-                "close" if owner.closing && !owner.state.closed && records.next().is_none() => {
+                "close" if owner.closing && !owner.state.closed && singleton => {
                     Some(first["close"]["archive"].clone())
                 }
-                "archive" if owner.state.closed && records.next().is_none() => {
+                "archive" if owner.state.closed && singleton => {
                     if first["archive"]["keep_workspace"].as_bool() != Some(archive.keep_workspace)
                     {
                         return Err(SessionError::invalid(
@@ -340,7 +341,7 @@ impl Session {
                     }
                     None
                 }
-                "archive.review" if records.next().is_none() => {
+                "archive.review" if singleton => {
                     let pending = &first["review"];
                     if text(pending, "client") != client
                         || !archive
