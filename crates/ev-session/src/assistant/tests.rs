@@ -682,6 +682,15 @@ fn a_short_follow_up_has_the_previous_exchange_even_after_restart() {
         "message",
         json!({"input":input,"role":"user","text":"which color?"}),
     );
+    for message in [
+        json!({"role":"assistant","phase":"commentary","text":"checking"}),
+        json!({"role":"assistant","text":"running","tool_calls":[
+            {"id":"c1","name":"shell","arguments":{"command":"cat colors.txt"}}
+        ]}),
+        json!({"role":"tool","tool_call_id":"c1","text":"output"}),
+    ] {
+        record(&first, "message", "message", message);
+    }
     record(
         &first,
         "message",
@@ -695,6 +704,15 @@ fn a_short_follow_up_has_the_previous_exchange_even_after_restart() {
         json!({"id":"t1","status":"done"}),
     );
     let second = get(&fixture.manager, 1);
+    let candidates = |manager: &Manager| {
+        let (_, lines) = manager.closed_assistant_chat(&first.id()).unwrap().unwrap();
+        let texts = lines
+            .iter()
+            .map(|line| crate::journal::decode(line)["message"]["text"].take())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, ["which color?", "checking", "blue"]);
+    };
+    candidates(&fixture.manager);
     let check = |session: &Arc<Session>| {
         let (request, count) = session.request_without_tools(ReplayTarget::Text);
         assert_eq!(count, 0);
@@ -715,6 +733,7 @@ fn a_short_follow_up_has_the_previous_exchange_even_after_restart() {
     fixture.manager.shutdown().unwrap();
     let restarted = open(&fixture.root);
     let session = get(&restarted, CHAPTER_BYTES);
+    candidates(&restarted);
     check(&session);
     record(
         &session,

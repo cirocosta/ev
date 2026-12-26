@@ -3151,6 +3151,7 @@ fn passive_folds_keep_a_bounded_number_of_bytes() {
             inspection: Value::Null,
             incarnation: None,
             lines: Vec::new(),
+            assistant_chat: Vec::new(),
             bytes,
         })
     };
@@ -3188,6 +3189,10 @@ fn passive_folds_keep_a_bounded_number_of_bytes() {
     assert!(passive.get("large", key).is_none());
     assert!(passive.get("large", changed).is_some());
     assert_eq!(passive.kept(), (1, 1));
+    let mut chat = folded(1);
+    std::sync::Arc::get_mut(&mut chat).unwrap().assistant_chat = Vec::with_capacity(4);
+    passive.insert("chat", key, chat);
+    assert_eq!(passive.kept(), (2, 2 + 4 * size_of::<u64>()));
 }
 
 #[test]
