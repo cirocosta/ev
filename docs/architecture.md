@@ -133,6 +133,14 @@ write and sync. Code-mode nested calls have a record before execution and
 a result after. A record on its own does not prove that a separate input
 or external operation ran.
 
+The session owner admits records in order against provisional state under
+its lock and publishes them only after sync. Ordinary groups can commit an
+admitted prefix when a later record is refused. Goal changes with a paired
+input and responses with advisory reasoning require admission of the whole
+group before any write. Neither policy is a crash-atomic transaction: an
+uncertain write fences the session until repair, and crash recovery can
+find a prefix of whole records.
+
 The normal limit is 64 MiB; finalization records have 1.25 MiB of headroom,
 so a full session can settle open work. The
 [assistant](sessions.md#the-assistant) outlives the limit as a chain of

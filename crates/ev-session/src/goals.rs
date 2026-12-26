@@ -122,7 +122,7 @@ impl Session {
                 .map(|input| ("discard", "discard", goal_discard(&input.id)))
                 .collect();
             records.extend([("goal", "goal", change), ("input", "input", input)]);
-            self.append_group_with_policy(&mut owner, records, AppendClass::Normal, false)?;
+            self.append_group_all(&mut owner, records, AppendClass::Normal)?;
             if transfer {
                 self.claim_locked(&mut owner, client);
             }
@@ -225,8 +225,8 @@ impl Session {
                 return Err(conflict());
             }
             if change["notification"]["continuation"] == true {
-                // the append group can leave an admitted prefix after an
-                // error or a torn tail. Only the adjacent input proves success.
+                // a crash can leave only the first record of the group.
+                // only the adjacent input proves the continuation was recorded.
                 let seq = event["seq"].as_u64().expect("journal sequence");
                 let index = usize::try_from(seq).map_err(|_| conflict())?;
                 let input = owner
@@ -281,7 +281,7 @@ impl Session {
         if let Some(input) = input {
             records.push(("input", "input", input));
         }
-        self.append_group_with_policy(&mut owner, records, AppendClass::Normal, false)?;
+        self.append_group_all(&mut owner, records, AppendClass::Normal)?;
         if claim {
             self.claim_locked(&mut owner, client);
         }
@@ -993,7 +993,7 @@ mod tests {
                 json!({"kind":"matching","id":original.id,"objective":original.objective});
             let input = new_id();
             session
-                .append_group_with_policy(
+                .append_group_all(
                     &mut owner,
                     vec![
                         (
@@ -1015,7 +1015,6 @@ mod tests {
                         ),
                     ],
                     AppendClass::Normal,
-                    false,
                 )
                 .unwrap();
             session

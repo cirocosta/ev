@@ -1105,11 +1105,10 @@ impl Session {
         let class = AppendClass::Normal;
         let result = if let Some(message) = &message {
             // do not commit the advisory prefix unless the response fits too.
-            self.append_group_with_policy(
+            self.append_group_all(
                 &mut owner,
                 vec![advisory, ("message", "message", message.clone())],
                 class,
-                false,
             )
         } else {
             self.append(&mut owner, advisory.0, advisory.1, advisory.2, class)
