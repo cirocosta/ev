@@ -245,7 +245,10 @@ final class GitHubTests: XCTestCase {
             keep("composer-\(command.dropFirst())")
         }
     }
+}
 
+/// live-server tests remain opt-in.
+extension GitHubTests {
     /// Reads the real repository: issues, the evidence issue, pull requests
     /// and one pull request's detail, then starts the new session page with
     /// it chosen, without starting a session.
@@ -337,7 +340,9 @@ final class GitHubTests: XCTestCase {
         XCTAssertTrue(posted.waitForExistence(timeout: 30), "the comment is shown")
         keep("live-7-commented", of: app)
     }
+}
 
+extension GitHubTests {
     func launch(_ key: String, name: String, size: String? = nil) throws -> XCUIApplication {
         guard let spec = ProcessInfo.processInfo.environment[key] else {
             throw XCTSkip("set TEST_RUNNER_\(key) to url,token")
