@@ -779,9 +779,11 @@ impl Builder {
     }
 }
 
-/// The display columns of `text`: a cell's lines do not exist, so a
-/// control character counts 0.
+/// The display columns of `text`.
 pub(super) fn display_width(text: &str) -> u32 {
+    if text.bytes().all(|byte| (b' '..=b'~').contains(&byte)) {
+        return text.len() as u32;
+    }
     unicode_width::UnicodeWidthStr::width(text) as u32
 }
 
@@ -793,5 +795,27 @@ fn heading(level: HeadingLevel) -> u8 {
         HeadingLevel::H4 => 4,
         HeadingLevel::H5 => 5,
         HeadingLevel::H6 => 6,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::display_width;
+    use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn display_width_matches_unicode_width() {
+        for text in [
+            "",
+            " !~",
+            "a\r\nb",
+            "a\tb",
+            "\0\u{7f}",
+            "你好",
+            "e\u{301}",
+            "👩‍💻",
+        ] {
+            assert_eq!(display_width(text), text.width() as u32, "{text:?}");
+        }
     }
 }
