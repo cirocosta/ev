@@ -44,11 +44,11 @@ pub fn role_of(body: &RowBody) -> Option<Role> {
 
 /// The rows of the message that holds the row at `at`, and its role.
 pub fn message_at(rows: &Tree<LiveRow>, at: usize) -> Option<(Range<usize>, Role)> {
-    let role = role_of(&rows.get(at)?.body)?;
+    let first = rows.get(at)?;
+    let role = role_of(&first.body)?;
     let same = |index: usize| {
-        rows.get(index).is_some_and(|r| {
-            role_of(&r.body) == Some(role) && r.depth == rows.get(at).map_or(0, |a| a.depth)
-        })
+        rows.get(index)
+            .is_some_and(|r| role_of(&r.body) == Some(role) && r.depth == first.depth)
     };
     let opens = |index: usize| {
         rows.get(index)
@@ -702,6 +702,42 @@ fn ends_an_entity(after: &str) -> bool {
 mod tests {
     use super::Table::{Body, Header, No};
     use super::*;
+
+    #[test]
+    fn message_ranges_stop_at_role_depth_and_opening_changes() {
+        let rows: Tree<LiveRow> = [
+            (Role::User, 0, true),
+            (Role::Answer, 0, true),
+            (Role::Answer, 0, false),
+            (Role::Answer, 0, false),
+            (Role::Answer, 0, true),
+            (Role::Answer, 1, false),
+            (Role::Answer, 1, false),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(id, (role, depth, opens))| {
+            let mut block = ev_live::row::internals::parse("text", role)
+                .blocks
+                .remove(0);
+            block.opens = opens;
+            LiveRow {
+                id: ev_live::RowId(id as u64),
+                rev: 0,
+                depth,
+                fold: ev_live::row::model::Fold::None,
+                body: std::sync::Arc::new(RowBody::Text(block)),
+            }
+        })
+        .collect();
+        assert_eq!(message_at(&rows, 0), Some((0..1, Role::User)));
+        for at in 1..4 {
+            assert_eq!(message_at(&rows, at), Some((1..4, Role::Answer)));
+        }
+        assert_eq!(message_at(&rows, 4), Some((4..5, Role::Answer)));
+        assert_eq!(message_at(&rows, 6), Some((5..7, Role::Answer)));
+        assert_eq!(message_at(&rows, rows.len()), None);
+    }
 
     /// The blocks of an answer, and what copying it gives.
     fn copied(answer: &str) -> (Vec<TextBlock>, String) {
