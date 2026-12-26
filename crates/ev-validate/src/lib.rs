@@ -222,23 +222,20 @@ mod tests {
             .is_err()
         );
     }
-}
 
-#[cfg(test)]
-mod diagnostic_bounds_tests {
     #[test]
     fn unicode_diagnostics_fit_the_go_protocol_byte_limit() {
         let source = format!(
             "<svg xmlns='http://www.w3.org/2000/svg'><{}/></svg>",
             "界".repeat(2000)
         );
-        let response = super::check(&super::Request {
-            version: super::VERSION,
+        let response = check(&Request {
+            version: VERSION,
             markdown: format!("```svg\n{source}\n```"),
         })
         .unwrap();
         let wire = serde_json::to_vec(&response).unwrap();
-        let decoded: super::Response = serde_json::from_slice(&wire).unwrap();
+        let decoded: Response = serde_json::from_slice(&wire).unwrap();
         assert_eq!(decoded.blocks.len(), 1);
         let diagnostic = &decoded.blocks[0].error;
         assert_ne!(diagnostic, "");
