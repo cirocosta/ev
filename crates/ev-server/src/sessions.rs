@@ -191,6 +191,39 @@ pub(crate) fn show(call: Call) -> Pending {
     })
 }
 
+/// A bounded, uncached sample of local child workers, with no journal I/O.
+pub(crate) fn linked_status(call: &Call) -> Reply {
+    #[derive(serde::Serialize)]
+    struct Observation<'a> {
+        parent: &'a str,
+        incarnation: &'a str,
+        lineage: &'a str,
+        children: Vec<ev_session::LinkedObservation<'a>>,
+    }
+    let parent = call.param(0);
+    let incarnation = call.param(1);
+    let lineage = call.query("lineage");
+    let children = call.query("children");
+    if call.query.len() != 2 || children.len() > 33 * ev_session::MAX_LINKED_OBSERVATIONS - 1 {
+        return Err(ServerError::invalid(
+            "expected lineage and 1–20 child session ids",
+        ));
+    }
+    let ids: Vec<_> = children.split(',').collect();
+    let children = call
+        .app
+        .sessions
+        .observe_linked(parent, incarnation, lineage, &ids)?;
+    let body = serde_json::to_vec(&Observation {
+        parent,
+        incarnation,
+        lineage,
+        children,
+    })
+    .expect("linked observation is JSON");
+    Ok(bytes_response(body, "application/json", "no-store"))
+}
+
 pub(crate) fn set_labels(call: &Call) -> Reply {
     let edit: ev_protocol::session_labels::SetLabels = call.json()?;
     Ok(json_response(

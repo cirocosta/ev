@@ -4,6 +4,7 @@ use crate::sessions::expand_home;
 
 mod github_discussion;
 mod github_files;
+mod linked_status;
 mod named_assistants;
 mod schedules;
 mod session_labels;

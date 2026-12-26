@@ -166,6 +166,10 @@ you do not need replay. Treat `incarnation` as the identity of this
 creation, not a property you can infer from a session ID. Retain the entry's
 current turn or proposal when presenting actions on those objects.
 
+A recorded open turn can survive a restart without a live worker. For a current
+local child's activity, use [linked session status](http-api-routes.md#linked-session-status)
+while displaying its parent, and treat missing or stale observations as unknown.
+
 | Field | Meaning |
 | --- | --- |
 | `id`, `cwd` | The session id and its working directory. |
