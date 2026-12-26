@@ -1,15 +1,9 @@
 # Remote and server operations
 
-Choose what moves before deploying anything:
-
-| Use | Session, provider calls, journal | Shell and file tools |
-| --- | --- | --- |
-| `ev --remote buildbox` | On the server named `buildbox` | On that server |
-| `ev --pod desktop-linux` | On the selected server | In that server's Docker, Kubernetes, SSH, or named MicroVM pool |
-
-Combine `--remote buildbox --pod POOL` to use a pool on another server.
-The session inherits the selected server's files, settings, environment,
-and credentials. The client does not forward its shell environment.
+Choose a server with `ev --remote NAME`, for example `ev --remote buildbox`.
+The session, provider calls, journal, and tools all run on that server. The
+session uses the server's files, settings, environment, and credentials. The
+client does not forward its shell environment.
 
 ## Run and connect to a server
 
@@ -71,7 +65,7 @@ for pairing and [HTTP API](http-api.md) for transport details.
   instead use `--tailscale-announce=false` and restart.
 
 For a full remote server reachable only by SSH, add this to the local
-server's settings. This is different from an SSH *pool*:
+server's settings:
 
 ```json
 {
@@ -93,9 +87,8 @@ The Unix socket grants local access to the server account. Explicit TCP
 and Tailscale grant network access. Network sessions can still run
 commands and read or modify server state with the server account's
 authority. Direct environment injection at launch, server-local
-directory/Git inputs, unlisted pools, shutdown, compute inventory,
-volume pulls, full provider configuration or credentials, and MCP
-administration require local access. Network clients can change
+directory/Git inputs, shutdown, volume pulls, full provider configuration
+or credentials, and MCP administration require local access. Network clients can change
 provider **role defaults**. The server refuses browser headers
 (`Origin` or `Sec-Fetch-Site`) on network listeners. See the
 [route access table](http-api-routes.md) rather than treating this
@@ -166,10 +159,10 @@ pools in `settings.json`. See [provider routes](http-api-routes.md) and
 the [provider catalog](../crates/ev-provider/src/catalog.rs) for current
 schema and model defaults.
 
-## Managed workspaces and volumes
+## Session volumes
 
-Use `--cwd` to work in an existing directory. Use `--input` for a managed
-copy the server owns, including when you want to protect your checkout.
+Use `--cwd` to work in an existing directory. Use `--input` to copy sources
+into an ev-owned volume instead of working on the originals.
 Inputs and `--cwd` are mutually exclusive. Each `NAME=SOURCE` is copied
 into its own subdirectory; this means the repository's `AGENTS.md` and
 skills are not at the volume root and are not loaded automatically.
@@ -185,14 +178,8 @@ A PR provides a checkout under `NAME/checkout`; an issue provides
 `NAME/issue.json`. Use a Git input too if an issue task needs a checkout.
 Local path and `file://` Git inputs, and all `dir:` inputs, require
 the local socket. Directory inputs respect Git ignores. A `volume:`
-source must have no open session owning or using it and no pending
-failed pod export. Close the owning session again if its export failed.
-A new volume becomes visible only after all inputs finish.
-
-Without an explicit input, `--pod` copies the current directory to
-`checkout`. With a remote server the CLI uploads it first (respecting
-Git ignores) and removes the temporary volume once the session has its
-copy. Use a project directory, not your home or its ancestor.
+source must have no open session owning or using it. A new volume becomes
+visible only after all inputs finish.
 
 The CLI prints the session ID before preparation. Disconnecting does
 not cancel accepted work. Retry with `--id ID` and the same effective
@@ -218,84 +205,10 @@ keeps the volume, deleting the session removes it. Use
 `ev volumes remove HANDLE` only for an unowned volume with no active
 users or readers. See [Sessions](sessions.md) for session lifecycle.
 
-## Pods and compute pools
-
-The server keeps the journal, model calls, and approvals. Only
-`shell`, `experiment`, and the ordinary file tools execute in the
-pod; other tools stay on the server. The static worker communicates
-over provider exec or, for MicroVMs, vsock. Regular pools do not
-inherit the server's environment, SSH keys, or provider credentials.
-They get pool `env` and the server account's Git author name and email.
-
-Put pools in the server's `settings.json`:
-
-```json
-{
-  "compute": {
-    "desktop-linux": {"provider": "docker"},
-    "gpu": {
-      "context": "prod-cluster",
-      "image": "ghcr.io/example/train:1",
-      "cpu": "8", "memory": "32Gi", "disk": "100Gi",
-      "idle": "30m",
-      "labels": {"gpu": "l4", "arch": "amd64"},
-      "spec": {"nodeSelector": {"pool": "gpu"}}
-    }
-  }
-}
-```
-
-On the server, run `ev compute --refresh` to check pool configuration
-and provider reachability. It does not reserve capacity. Then try:
-
-```sh
-ev --pod desktop-linux "run the tests"
-ev --on gpu=l4,arch=amd64 "run the training job"
-ev --pod gpu --image rust:1.90 "build the crate"
-```
-
-Labels select the first matching pool by name with no fallback on
-failure; `explicit: true` excludes label selection. Without
-`--input`, a supported devcontainer image hint can set the image for
-container pools unless you pass `--image`. Unknown pool fields fail.
-Ordinary pool changes reload without a restart. See
-[pools.rs](../crates/ev-session/src/pods/pools.rs) for all fields.
-
-| Provider | Needs on the server | Isolation and failure cues |
-| --- | --- | --- |
-| Docker | Docker CLI and reachable context | No host worktree mount, no extra swap or `NET_RAW`; CPU/memory limits, no enforced disk limit. Check `docker version` and image pull. |
-| Kubernetes | kubectl context, pod create/read/exec/delete; namespace create if missing | Default namespace `ev`, no service-account token, default seccomp, no escalation or `NET_RAW`, CPU/memory/disk limits. Check context, namespace permissions, and image-pull errors. |
-| SSH | Linux host with `setsid`, `nohup`, `tr`, `flock`, and `grep`; verified host key, batch login, quiet shell | A directory in the remote account; no process, filesystem, CPU, or memory isolation. Inspect login and required utilities. |
-
-Containers and cluster pods are not a boundary against a hostile image
-or cluster. By default EV does not restrict container/pod networking,
-and tools run as the image user, often root. Mounts grant whatever
-access the configured volume or claim provides.
-
-### Checkpoints, idle removal, and close
-
-EV considers checkpointing after a turn that may have modified the
-workspace or left a command running; read-only turns usually skip it.
-If the instance disappears, the next tool starts one from the most
-recent successful server copy. Work after that checkpoint can be lost.
-An idle pool may remove an instance only when no turn, queued input,
-or shell command is active. It checkpoints pending changes first. A
-daemon restart does not rearm existing idle timers; a later turn can.
-
-`ev close ID` saves the final workspace before removing the pod. If
-the copy fails, EV keeps the pod and another close retries. Only use
-`ev close --discard-workspace ID` when you intend to lose changes
-not in the server volume. For regular pools `ev pod ID` opens a
-login shell using the local provider CLI. A remote Kubernetes pod
-needs its context on that client; Docker and SSH pods require the
-server's machine. Do not infer that a running pod has a current copy:
-verify expected files in the committed volume before deleting it.
-
 ## Worker bundles
 
-Pods need the static worker. A plain `make install` does not include it,
-and a pod session then fails with `pods need the static workers: run make
-install INSTALL_WORKERS=1, or set EV_POD_WORKER for the server`.
+SSH bootstrap needs a verified worker bundle for the target platform. If you
+run a compatible server on the SSH host yourself, the tunnel needs no bundle.
 
 | Command | Effect |
 | --- | --- |
@@ -303,93 +216,5 @@ install INSTALL_WORKERS=1, or set EV_POD_WORKER for the server`.
 | `make install INSTALL_WORKERS=1` | Runs that build, then installs the workers in `ev-workers/<bundle-id>/` beside the installed `ev`. |
 | `make install WORKER_ARTIFACTS=DIR` | Installs a bundle from a directory that `make workers` printed. |
 
-Compiling workers needs a running Docker. Installing complete
-prebuilt artifacts does not. For development, set `EV_POD_WORKER`
-in the server's environment to use one static Linux `ev` instead of
-the installed bundle.
-
-## MicroVMs
-
-### Named MicroVM pool pilot
-
-A named pool moves only tools; a Mac can connect to the Linux server
-over the normal authenticated API. It is explicit-only, with no label
-or default admission, arbitrary OCI image, guest networking, or
-`ev pod ID` login. Use matching pilot builds. The Linux x86-64
-host needs hardware virtualization, writable `/dev/kvm` for its
-service account, systemd user services with cgroup v2, and bubblewrap.
-Use separate `EV_HOME`, short `EV_STATE`, and test credentials:
-the Firecracker vsock path must fit under 108 bytes.
-
-Use trusted offline Firecracker, kernel, and ext4 assets pinned by
-SHA-256. The init
-script must mount procfs (the supervisor reads the host-injected
-generation from `/proc/cmdline`), provide writable `/data` without
-a preexisting `/data/ev-microvm`, mount unified cgroup v2 with
-writable child `cgroup.kill`, then run the matching
-`ev worker microvm-supervisor` as root. Use a kernel with virtio-vsock
-and an executable `ev` (mode 0755); tools run as UID 1000.
-Set `init=` to your init script unless it is `/sbin/init`.
-
-Example `settings.json` (substitute actual paths and SHA-256 sums).
-Restart to accept the pins; ordinary settings reload does not enroll
-a new MicroVM pool:
-
-```json
-{
-  "compute": {
-    "pilot": {
-      "provider": "microvm",
-      "explicit": true,
-      "idle": "10s",
-      "microvm": {
-        "version": 1,
-        "worker_version": 2,
-        "slots": 1,
-        "disk_bytes": 1073741824,
-        "vm": {
-          "cpus": 1,
-          "memory_mib": 256,
-          "boot_args": "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw init=/init",
-          "firecracker": {"path": "/opt/pilot/firecracker", "sha256": "<sha256>"},
-          "kernel": {"path": "/opt/pilot/vmlinux", "sha256": "<sha256>"},
-          "rootfs": {"path": "/opt/pilot/supervisor.ext4", "sha256": "<sha256>"}
-        }
-      }
-    }
-  }
-}
-```
-
-**Acceptance gate.** On the isolated server run `ev compute --refresh`.
-From a Mac, run `ev --remote NAME --pod pilot` against the authenticated
-listener and a fixture provider. Verify the following through real
-tool calls, not only a ready probe:
-
-1. Write a known sentinel in the guest and read it back. Hold a fixture
-   tool open and wait for it to signal it has started. With one slot,
-   a second ID must fail with `provisioning.error.code=pool_capacity`
-   without executing in either guest or host. Release the held tool.
-   Explicit `--image` must fail; a devcontainer hint must not replace
-   the pinned image.
-2. Observe idle removal, then resume the first session and read the
-   same bytes in a fresh generation. Close it and verify the bytes
-   in its committed server volume. Record boot-to-ready, import, first
-   tool, and export separately.
-3. Separately, write a second sentinel in a fresh guest. Prevent idle
-   removal, stop EV without stopping its systemd user manager, remove
-   or change the pool pins, and restart with the same account and state.
-   New admission under the removed or changed definition must fail.
-   Close the original session and verify the bytes and slot release.
-
-Capacity is kept in provisioning status; after a slot frees up, retry
-the same ID. To change assets or slot geometry, enroll a new named pool.
-Do not delete the private state while it owns guests. Removing a pool
-stops new admissions, not recovery or final export of owned workloads.
-If its recorded ledger is unavailable, even close with discard fails
-rather than abandoning the guest. The ignored Linux fixture with
-`EV_MICROVM_WORKER_CONFIG` and
-`cargo test -p ev-session --lib pods::tests::microvm -- --ignored --nocapture --test-threads=1`
-supplements, but does not replace, the authenticated remote journey.
-See [startup ownership](../crates/ev-session/src/pods/microvm_startup.rs)
-and [worker adapter](../crates/ev-session/src/pods/microvm.rs).
+Compiling workers needs a running Docker engine. Installing complete prebuilt
+artifacts does not. The bundle contains full `ev` executables.

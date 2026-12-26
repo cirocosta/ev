@@ -19,7 +19,7 @@ the workspace [manifest](../Cargo.toml) identifies the revision.
 | HTTP and daemon | [ev-server](../crates/ev-server/src/lib.rs); routes, authentication, transport and lifecycle |
 | Session authority | [ev-session](../crates/ev-session/src/lib.rs); journals, turns, recovery and subscriptions |
 | Execution | [ev-tools](../crates/ev-tools/src/lib.rs) and browser, desktop and MCP extensions; provider calls and credentials in [ev-provider](../crates/ev-provider/src/lib.rs) |
-| Host state and remote workers | [ev-store](../crates/ev-store/src/lib.rs) owns projects, volumes, schedules and notifications, not session history; [ev-remote](../crates/ev-remote/src/lib.rs) handles worker transports and bundles; [ev-vm](../crates/ev-vm/src/lib.rs) handles Firecracker processes and private disks |
+| Host state and remote workers | [ev-store](../crates/ev-store/src/lib.rs) owns projects, volumes, schedules and notifications, not session history; [ev-remote](../crates/ev-remote/src/lib.rs) handles SSH transports and worker bundles |
 | Desktop | `ev-desk` owns presentation and policy; `ev-live` is its drawing-independent data plane; `ev-edit` is the document editor and preview |
 | Native phone | [EvKit](../apps/ios/EvKit/Package.swift) owns wire and following; `EvMobile` owns UI, drafts, selection and audio |
 | Visuals | `ev-mermaid` produces a scene, `ev-visuals` prepares a bounded SVG subset, `ev-validate` checks closed Markdown fences, and `ev-raster` performs CPU raster work |

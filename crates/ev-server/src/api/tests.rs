@@ -1504,7 +1504,7 @@ async fn archive_checks_the_turn_the_client_observed() {
 async fn archive_repairs_prior_metadata_failure_on_the_same_loaded_session() {
     let (_root, app) = fixture(true);
     let id = "a".repeat(32);
-    let (_, intent) = seed_archive_workspace(&app, &id);
+    let workspace = seed_archive_directory(&app, &id);
     let session = app.sessions.get(&id).unwrap();
     session.claim("test").unwrap();
     let seq = session.last_seq();
@@ -1523,14 +1523,13 @@ async fn archive_repairs_prior_metadata_failure_on_the_same_loaded_session() {
     let retry = request(app.clone(), "PUT", &archive, body).await;
     assert_eq!(retry.status(), StatusCode::OK, "{}", value(retry).await);
     assert!(Arc::ptr_eq(&session, &app.sessions.get(&id).unwrap()));
-    assert!(!std::path::Path::new(&intent.path).exists());
+    assert!(workspace.is_dir());
     let events = journal_events(&app, &id);
     let suffix = &events[usize::try_from(seq).unwrap()..];
     assert_eq!(suffix[0]["meta"]["title"], "prior activity");
     assert_eq!(suffix[1]["type"], "close");
-    assert_eq!(suffix[2]["archive"]["complete"], false);
-    assert_eq!(suffix[3]["archive"]["complete"], true);
-    assert_eq!(suffix.len(), 4);
+    assert_eq!(suffix[2]["archive"]["complete"], true);
+    assert_eq!(suffix.len(), 3);
     app.sessions.shutdown().unwrap();
 }
 
@@ -1538,8 +1537,7 @@ async fn archive_repairs_prior_metadata_failure_on_the_same_loaded_session() {
 async fn archive_retries_a_failed_close_on_the_same_loaded_session() {
     let (_root, app) = fixture(true);
     let id = "a".repeat(32);
-    let (_, intent) = seed_archive_workspace(&app, &id);
-    let workspace = std::path::Path::new(&intent.path);
+    let workspace = seed_archive_directory(&app, &id);
     let session = app.sessions.get(&id).unwrap();
     session.claim("test").unwrap();
     let path = format!("/v1/sessions/{id}");
@@ -1602,16 +1600,15 @@ async fn archive_retries_a_failed_close_on_the_same_loaded_session() {
         assert_eq!(retry.status(), StatusCode::OK, "{}", value(retry).await);
     }
     assert!(Arc::ptr_eq(&session, &app.sessions.get(&id).unwrap()));
-    assert!(!workspace.exists());
+    assert!(workspace.is_dir());
     let events = journal_events(&app, &id);
     let finalization: Vec<_> = events
         .iter()
         .filter(|event| matches!(event["type"].as_str(), Some("close" | "archive")))
         .collect();
-    assert_eq!(finalization.len(), 3);
+    assert_eq!(finalization.len(), 2);
     assert_eq!(finalization[0]["type"], "close");
-    assert_eq!(finalization[1]["archive"]["complete"], false);
-    assert_eq!(finalization[2]["archive"]["complete"], true);
+    assert_eq!(finalization[1]["archive"]["complete"], true);
     app.sessions.shutdown().unwrap();
 }
 
@@ -1738,8 +1735,7 @@ async fn archive_retries_close_after_refresh_observes_durable_turn_end() {
         ("e", true, true, true),
     ] {
         let id = digit.repeat(32);
-        let (_, intent) = seed_archive_workspace(&app, &id);
-        let workspace = std::path::Path::new(&intent.path);
+        let workspace = seed_archive_directory(&app, &id);
         let session = app.sessions.get(&id).unwrap();
         session.claim("test").unwrap();
         let path = format!("/v1/sessions/{id}");
@@ -1759,7 +1755,6 @@ async fn archive_retries_close_after_refresh_observes_durable_turn_end() {
         let mut body = json!({"expected_incarnation":running["incarnation"],
             "expected_turn":running["turn"], "force":true});
         if fail_completion {
-            // Keeping the workspace makes the first archive record the completion.
             body["keep_workspace"] = json!(true);
         }
         if cascade {
@@ -1791,7 +1786,7 @@ async fn archive_retries_close_after_refresh_observes_durable_turn_end() {
         let mut refreshed = body.clone();
         refreshed["expected_turn"] = after["turn"].clone();
         refreshed["expected_incarnation"] = after["incarnation"].clone();
-        check_archive_fences(&app, &archive, &refreshed, &session, workspace, digit).await;
+        check_archive_fences(&app, &archive, &refreshed, &session, &workspace, digit).await;
         let mut unfenced = refreshed.clone();
         unfenced
             .as_object_mut()
@@ -1832,7 +1827,7 @@ async fn archive_retries_close_after_refresh_observes_durable_turn_end() {
             let refused = crate::router(app.clone()).oneshot(other).await.unwrap();
             assert_eq!(value(refused).await["code"], "not_controller");
             assert_eq!(session.last_seq(), seq + 1);
-            check_archive_fences(&app, &archive, &refreshed, &session, workspace, digit).await;
+            check_archive_fences(&app, &archive, &refreshed, &session, &workspace, digit).await;
             let refused = request(app.clone(), "PUT", &archive, &unfenced.to_string()).await;
             assert_eq!(value(refused).await["code"], "archive_turn_mismatch");
             assert_eq!(session.last_seq(), seq + 1);
@@ -1844,7 +1839,7 @@ async fn archive_retries_close_after_refresh_observes_durable_turn_end() {
             "case {digit}: {}",
             value(archived).await
         );
-        assert_eq!(workspace.exists(), fail_completion);
+        assert!(workspace.is_dir());
         let events = journal_events(&app, &id);
         let closes: Vec<_> = events
             .iter()
@@ -1870,233 +1865,18 @@ async fn archive_retries_close_after_refresh_observes_durable_turn_end() {
     app.sessions.shutdown().unwrap();
 }
 
-fn seed_archive_workspace(
-    app: &App,
-    id: &str,
-) -> (
-    ev_store::project::Provisioner,
-    ev_store::project::WorkspaceIntent,
-) {
-    use ev_store::project::{Definition, Provisioner, recipe_key};
-    use std::{fs, path::Path};
-
-    let managed = Provisioner::new(app.config.state_dir.join("managed")).unwrap();
-    let definition = Definition {
-        repository: "https://example.invalid/repo".into(),
-        base_branch: "main".into(),
-    };
-    let intent = managed
-        .intent(id, "test", &definition, &"f".repeat(64), None)
-        .unwrap();
-    let commit = "b".repeat(40);
-    let recipe = recipe_key(&intent, &commit);
-    let git = Path::new(&intent.path).join(".git");
-    fs::create_dir_all(git.join("objects")).unwrap();
-    fs::create_dir_all(git.join("refs")).unwrap();
-    private_file(
-        &git.join("ev-owner.json"),
-        &json!({"kind":"workspace", "id":id, "request":intent.request_hash, "endpoint":intent.endpoint, "commit":commit, "recipe":recipe}),
-    );
+fn seed_archive_directory(app: &App, id: &str) -> std::path::PathBuf {
+    let cwd = app.config.state_dir.join(format!("archive-{id}"));
+    std::fs::create_dir(&cwd).unwrap();
     seed_preview_journal(
         app,
         id,
-        [
-            json!({"type":"session","session":{"id":id,"incarnation":"workspace-test","cwd":intent.path,"workspace":intent,"settings":{"permissions":"full-access"}}}),
-            json!({"type":"workspace_base","workspace_base":{"commit":commit,"recipe_key":recipe}}),
-            json!({"type":"workspace_ready","workspace_ready":{"id":id,"path":intent.path,"branch":intent.branch,"commit":commit}}),
-        ],
+        [json!({
+            "type":"session", "session":{"id":id, "incarnation":"workspace-test",
+                "cwd":cwd, "settings":{"permissions":"full-access"}}
+        })],
     );
-    (managed, intent)
-}
-
-#[tokio::test]
-async fn archive_retries_failed_completion_after_workspace_removal() {
-    let (_root, app) = fixture(true);
-    let id = "a".repeat(32);
-    let (managed, intent) = seed_archive_workspace(&app, &id);
-    let workspace = std::path::Path::new(&intent.path);
-    let session = app.sessions.get(&id).unwrap();
-    let archive = format!("/v1/sessions/{id}/archive");
-    let body = r#"{"expected_turn":"","force":true}"#;
-
-    // pause after durable close and removal intent, before removing files.
-    let obstruction = managed.root().join("staging").join(format!("remove-{id}"));
-    std::fs::write(&obstruction, "unowned").unwrap();
-    let blocked = request(app.clone(), "PUT", &archive, body).await;
-    assert_eq!(value(blocked).await["reason"], "archive_closed");
-    assert!(session.is_closed());
-    assert!(workspace.exists());
-    std::fs::remove_file(&obstruction).unwrap();
-
-    let seq = session.last_seq();
-    session.fail_next_journal_sync();
-    let failed = request(app.clone(), "PUT", &archive, body).await;
-    assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(value(failed).await["reason"], "archive_closed");
-    assert!(!workspace.exists());
-    assert_eq!(session.last_seq(), seq);
-    let stale = request(app.clone(), "PUT", &archive, r#"{"expected_turn":"wrong"}"#).await;
-    assert_eq!(value(stale).await["code"], "archive_turn_mismatch");
-    assert_eq!(session.last_seq(), seq);
-
-    // repair the completion before deciding whether cleanup needs to run again.
-    for _ in 0..2 {
-        let retry = request(app.clone(), "PUT", &archive, body).await;
-        assert_eq!(retry.status(), StatusCode::OK, "{}", value(retry).await);
-        assert_eq!(session.last_seq(), seq + 1);
-    }
-    let events = journal_events(&app, &id);
-    assert_eq!(events.last().unwrap()["archive"]["complete"], true);
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| event["type"] == "close")
-            .count(),
-        1
-    );
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| event["archive"]["complete"] == true)
-            .count(),
-        1
-    );
-    app.sessions.shutdown().unwrap();
-}
-
-#[tokio::test]
-async fn idle_sweep_preserves_a_refreshed_archive_retry_until_workspace_cleanup() {
-    use std::fs;
-    let (_root, app) = fixture(true);
-    let id = "a".repeat(32);
-    let (managed, intent) = seed_archive_workspace(&app, &id);
-    let workspace = std::path::Path::new(&intent.path);
-    let path = format!("/v1/sessions/{id}");
-    let archive = format!("{path}/archive");
-    let started = request(
-        app.clone(),
-        "POST",
-        &format!("{path}/commands"),
-        &json!({"type":"shell.run", "id":"d".repeat(32), "command":"exec /bin/sleep 60"})
-            .to_string(),
-    )
-    .await;
-    assert_eq!(started.status(), StatusCode::OK, "{}", value(started).await);
-    let running = value(request(app.clone(), "GET", &path, "").await).await;
-    let mut body = json!({"expected_incarnation":running["incarnation"],
-        "expected_turn":running["turn"], "force":true});
-    let session = app.sessions.get(&id).unwrap();
-    session.fail_journal_sync_for("close");
-    let interrupted = request(app.clone(), "PUT", &archive, &body.to_string()).await;
-    assert_eq!(interrupted.status(), StatusCode::SERVICE_UNAVAILABLE);
-
-    let refreshed = value(request(app.clone(), "GET", &path, "").await).await;
-    assert_eq!(refreshed["turn"], "");
-    body["expected_turn"] = refreshed["turn"].clone();
-    let body = body.to_string();
-    let obstruction = managed.root().join("staging").join(format!("remove-{id}"));
-    fs::write(&obstruction, "unowned").unwrap();
-    let blocked = request(app.clone(), "PUT", &archive, &body).await;
-    assert_eq!(value(blocked).await["reason"], "archive_closed");
-    assert!(session.is_closed());
-    assert!(workspace.exists());
-
-    // Prove a worker reference cannot accidentally keep this object loaded.
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while Arc::strong_count(&session) != 2 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    drop(session);
-    let during_cleanup = app.sessions.unload_idle(std::time::Duration::ZERO);
-    fs::remove_file(obstruction).unwrap();
-    let retry = request(app.clone(), "PUT", &archive, &body).await;
-    assert_eq!(
-        retry.status(),
-        StatusCode::OK,
-        "idle sweep unloaded {during_cleanup:?}: {}",
-        value(retry).await
-    );
-    assert_eq!(during_cleanup, Vec::<String>::new());
-    assert!(!workspace.exists());
-    assert_eq!(app.sessions.unload_idle(std::time::Duration::ZERO), [id]);
-    app.sessions.shutdown().unwrap();
-}
-
-#[tokio::test]
-async fn confirmed_archive_retries_pending_workspace_cleanup_after_restart() {
-    use std::{fs, path::Path};
-    let (_root, app) = fixture(true);
-    let id = "a".repeat(32);
-    let (managed, intent) = seed_archive_workspace(&app, &id);
-    let git = Path::new(&intent.path).join(".git");
-    let path = format!("/v1/sessions/{id}");
-    let archive = format!("{path}/archive");
-    let started = request(
-        app.clone(),
-        "POST",
-        &format!("{path}/commands"),
-        &json!({"type":"shell.run", "id":"d".repeat(32), "command":"exec /bin/sleep 60"})
-            .to_string(),
-    )
-    .await;
-    assert_eq!(started.status(), StatusCode::OK, "{}", value(started).await);
-    let running = value(request(app.clone(), "GET", &path, "").await).await;
-    assert_eq!(running["status"], "running");
-    let body = json!({"expected_turn":running["turn"], "force":true}).to_string();
-
-    // collide with the removal destination after the close has committed.
-    let blocker = managed.root().join("staging").join(format!("remove-{id}"));
-    fs::write(&blocker, "unowned").unwrap();
-    let refused = request(app.clone(), "PUT", &archive, &body).await;
-    let refused_status = refused.status();
-    let cleanup = value(refused).await;
-    assert_eq!(refused_status, StatusCode::BAD_REQUEST, "{cleanup}");
-    assert_eq!(cleanup["code"], "invalid");
-    assert_eq!(cleanup["reason"], "archive_closed");
-    assert_eq!(
-        cleanup["error"],
-        "unowned workspace removal path; inspect manually"
-    );
-    let closed = value(request(app.clone(), "GET", &path, "").await).await;
-    assert_eq!(closed["status"], "closed");
-    assert_eq!(closed["archive"]["complete"], false);
-    assert!(git.exists());
-    // A close that never admitted a refreshed fence cannot use one for cleanup.
-    let refreshed =
-        json!({"expected_turn":"", "expected_incarnation":closed["incarnation"], "force":true});
-    let refused = request(app.clone(), "PUT", &archive, &refreshed.to_string()).await;
-    assert_eq!(value(refused).await["code"], "archive_turn_mismatch");
-    fs::remove_file(blocker).unwrap();
-
-    let mut app = reopen(app);
-    app.trusted = true;
-    let stale = request(
-        app.clone(),
-        "PUT",
-        &archive,
-        r#"{"expected_turn":"other-turn","force":true}"#,
-    )
-    .await;
-    assert_eq!(stale.status(), StatusCode::CONFLICT);
-    assert_eq!(value(stale).await["code"], "archive_turn_mismatch");
-    for _ in 0..2 {
-        let retry = request(app.clone(), "PUT", &archive, &body).await;
-        assert_eq!(retry.status(), StatusCode::OK, "{}", value(retry).await);
-    }
-    let after = value(request(app.clone(), "GET", &path, "").await).await;
-    assert_eq!(after["archive"]["complete"], true);
-    assert!(!Path::new(&intent.path).exists());
-    assert_eq!(
-        journal_events(&app, &id)
-            .iter()
-            .filter(|event| event["type"] == "close")
-            .count(),
-        1
-    );
-    app.sessions.shutdown().unwrap();
+    cwd
 }
 
 #[tokio::test]
@@ -5795,91 +5575,46 @@ async fn native_editor_search_only_directories_allow_file_access() {
     assert_eq!(std::fs::read_to_string(target).unwrap(), "after");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn pod_file_http_reads_only_confined_snapshots() {
+#[tokio::test]
+async fn retired_session_cannot_read_host_files_or_run_commands() {
     let (root, app) = fixture(true);
-    let outside = tempfile::tempdir().unwrap();
-    std::fs::write(outside.path().join("host"), "host fixture").unwrap();
-    let id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let body = json!({"id":id,"inputs":[],"settings":{"provider":"codex","model":"m","permissions":"ask"}}).to_string();
-    let response = request(app.clone(), "POST", "/v1/volume-sessions", &body).await;
-    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-    let result: Value =
-        serde_json::from_slice(bytes.split(|b| *b == b'\n').rev().nth(1).unwrap()).unwrap();
-    assert_eq!(result["type"], "result", "{result}");
-    let cwd = std::path::PathBuf::from(result["result"]["cwd"].as_str().unwrap());
-    std::fs::write(cwd.join("note"), "snapshot").unwrap();
-    claim(&app, id).await;
-    assert_eq!(
-        request(
+    let id = "a".repeat(32);
+    let cwd = root.path();
+    std::fs::write(cwd.join("note"), "keep").unwrap();
+    seed_preview_journal(
+        &app,
+        &id,
+        [json!({
+            "type":"session", "session":{"id":id, "cwd":cwd,
+                "pod":{"provider":"docker"}, "settings":{"permissions":"full-access"}}
+        })],
+    );
+    let path = app.config.state_dir.join(format!("sessions/{id}.jsonl"));
+    let original = std::fs::read(&path).unwrap();
+    let command =
+        json!({"type":"shell.run", "id":"d".repeat(32), "command":"touch must-not-exist"})
+            .to_string();
+    for (method, suffix, body) in [
+        ("GET", "file?path=note", ""),
+        ("POST", "commands", command.as_str()),
+    ] {
+        let response = request(
             app.clone(),
-            "PUT",
-            &format!("/v1/sessions/{id}/archive"),
-            "{}"
+            method,
+            &format!("/v1/sessions/{id}/{suffix}"),
+            body,
         )
-        .await
-        .status(),
-        StatusCode::OK
-    );
-    app.sessions.shutdown().unwrap();
-    drop(app);
-    // a closed local snapshot with pod metadata needs no container runtime.
-    let path = root.path().join(format!("state/sessions/{id}.jsonl"));
-    let text = std::fs::read_to_string(&path).unwrap();
-    let mut events: Vec<Value> = text
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    events[0]["session"]["pod"] = json!({"provider":"docker","context":"default","pool":"default","name":format!("ev-{id}"), "image":"fixture", "cpu":"1", "memory":"1Gi", "disk":"1Gi"});
-    std::fs::write(
-        &path,
-        events
-            .iter()
-            .map(Value::to_string)
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n",
-    )
-    .unwrap();
-    let config = crate::Config::new(
-        root.path().join("state"),
-        root.path().join("home"),
-        root.path().into(),
-    );
-    let (shutdown, _) = tokio::sync::watch::channel(false);
-    let mut app = crate::make_app(
-        config,
-        "secret".into(),
-        shutdown,
-        crate::identity::synthetic(),
-    )
-    .unwrap();
-    app.trusted = true;
-    let response = request(
-        app.clone(),
-        "GET",
-        &format!("/v1/sessions/{id}/file?path=note"),
-        "",
-    )
-    .await;
-    assert_eq!(
-        response.status(),
-        StatusCode::OK,
-        "{}",
-        value(response).await
-    );
-    assert_eq!(value(response).await["content"], "snapshot");
-    let response = request(
-        app.clone(),
-        "GET",
-        &format!(
-            "/v1/sessions/{id}/file?path={}",
-            outside.path().join("host").display()
-        ),
-        "",
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            value(response).await["error"]
+                .as_str()
+                .unwrap()
+                .contains("retired session ownership field: pod")
+        );
+    }
+    assert_eq!(std::fs::read(path).unwrap(), original);
+    assert!(!cwd.join("must-not-exist").exists());
     app.sessions.shutdown().unwrap();
 }
 

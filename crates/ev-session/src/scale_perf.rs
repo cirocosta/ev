@@ -232,9 +232,9 @@ fn bench_server_scale_dependents() {
         "-- {JOURNALS} journals of Real {EVENTS} records, {} in all",
         perf::size(total)
     );
-    // none works in the workspace being removed.
+    // none works in the volume being removed.
     let owner = perf::id(0);
-    let description = json!({"workspace": {"path": root.join("owned-workspace")}});
+    let description = json!({"volume": {"handle": "fixture"}, "cwd": root.join("owned-volume")});
     let manager = Manager::open(config(&root)).unwrap();
     let budget = Duration::from_secs(2);
     let measure = |case: &str, fast: bool, read: u64| {
@@ -242,9 +242,7 @@ fn bench_server_scale_dependents() {
         assert_eq!(manager.with_links(&probe, |_, _| ()).is_some(), fast);
         let samples = perf::repeat(1, 5, budget, || {
             let timer = perf::Timer::start();
-            manager
-                .check_dependents(&owner, &description, true)
-                .unwrap();
+            manager.check_dependents(&owner, &description).unwrap();
             timer.stop()
         });
         perf::report(
@@ -255,7 +253,7 @@ fn bench_server_scale_dependents() {
             &samples,
         );
     };
-    perf::header("check_dependents: one archive's check of every other journal");
+    perf::header("check_dependents: one volume deletion's check of every other journal");
     measure("cold", false, total);
     manager.list().unwrap();
     // every journal answers from its summary, so the row mixes no paths
@@ -265,17 +263,14 @@ fn bench_server_scale_dependents() {
     manager.shutdown().unwrap();
     drop(manager);
 
-    // Each sample includes the same cache preload as the first archive or
-    // delete, but excludes manager startup and does not warm any listing.
+    // Include the first delete's cache preload without warming any listing.
     let samples: Vec<_> = (0..5)
         .map(|_| {
             let restarted = Manager::open(config(&root)).unwrap();
             assert!(restarted.with_links(&perf::id(1), |_, _| ()).is_none());
             let timer = perf::Timer::start();
             restarted.catalog.load_cache();
-            restarted
-                .check_dependents(&owner, &description, true)
-                .unwrap();
+            restarted.check_dependents(&owner, &description).unwrap();
             let elapsed = timer.stop();
             assert!(
                 (1..=JOURNALS).all(|n| restarted.with_links(&perf::id(n), |_, _| ()).is_some())

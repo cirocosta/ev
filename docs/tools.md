@@ -17,11 +17,8 @@ the tool.
 | Use configured integrations | `mcp_search` and `mcp_select_tool` discover and enable external tools. Decisions tools are offered only with that role configured. |
 | Compose tools | `codemode` runs a bounded expression. Each inner call keeps its own permission check. |
 
-Host sessions use the server account's access. A managed
-[pod or MicroVM](remote.md#pods-and-compute-pools) runs shell and file tools in its own
-workspace. It does not get host desktop, browser, MCP, attachment-saving,
-or delegation tools. The `claude` adapter runs Claude Code's own tool
-loop rather than this one, and does not run in a pod.
+Tools use the server account's access in both directory and volume sessions.
+The `claude` adapter runs Claude Code's own tool loop rather than ev's.
 
 ## Permission checks and approvals
 
