@@ -31,6 +31,8 @@ fn decode<T: serde::de::DeserializeOwned>(value: &Value) -> Result<(), String> {
 struct ArchiveClose {
     expected_turn: String,
     keep_workspace: ArchiveChoice,
+    #[serde(default)]
+    discard_owned_volume: bool,
 }
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -62,6 +64,7 @@ struct Binding {
 struct Archive {
     keep_workspace: bool,
     complete: bool,
+    volume_cleanup: Option<String>,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]

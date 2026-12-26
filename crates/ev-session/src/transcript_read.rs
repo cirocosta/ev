@@ -62,17 +62,21 @@ impl Manager {
             ));
         }
         let bytes = if let Some(session) = self.loaded(id) {
-            let bytes = capture_loaded(&session, id, expected)?;
-            session.verify_workspace()?;
+            let (bytes, archived) = capture_loaded(&session, id, expected)?;
+            if !archived {
+                session.verify_workspace()?;
+            }
             bytes
         } else {
             let reservation = self.operations.reserve(self.admit(id), id);
             let running = reservation.run();
             if let Some(session) = self.loaded(id) {
-                let bytes = capture_loaded(&session, id, expected)?;
+                let (bytes, archived) = capture_loaded(&session, id, expected)?;
                 drop(running);
                 drop(reservation);
-                session.verify_workspace()?;
+                if !archived {
+                    session.verify_workspace()?;
+                }
                 bytes
             } else {
                 // This is the only pathname open; do not load, repair, or
@@ -101,7 +105,9 @@ impl Manager {
                 check_owner(&state, id, expected)?;
                 drop(running);
                 drop(reservation);
-                self.verify_lifecycle_binding(&state.session, state.workspace.as_ref())?;
+                if state.archive_volume_cleanup().is_none() {
+                    self.verify_lifecycle_binding(&state.session, state.workspace.as_ref())?;
+                }
                 // release the retained line slices before taking back the buffer.
                 drop(state);
                 return Ok(Vec::from(bytes));
@@ -140,7 +146,7 @@ fn page(lines: &[bytes::Bytes], after: usize) -> &[bytes::Bytes] {
     &lines[..fit.count()]
 }
 
-fn capture_loaded(session: &crate::Session, id: &str, expected: &str) -> Result<Vec<u8>> {
+fn capture_loaded(session: &crate::Session, id: &str, expected: &str) -> Result<(Vec<u8>, bool)> {
     let owner = lock(&session.inner);
     check_owner(&owner.state, id, expected)?;
     // The final record end advances only when its bytes are committed.
@@ -153,7 +159,7 @@ fn capture_loaded(session: &crate::Session, id: &str, expected: &str) -> Result<
     for line in owner.journal.lines() {
         bytes.extend_from_slice(line);
     }
-    Ok(bytes)
+    Ok((bytes, owner.state.archive_volume_cleanup().is_some()))
 }
 
 fn check_owner(state: &AuthoritativeState, id: &str, expected: &str) -> Result<()> {

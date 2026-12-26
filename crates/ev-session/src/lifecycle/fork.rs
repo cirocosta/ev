@@ -207,7 +207,7 @@ impl Manager {
     }
 
     fn verify_fork_source(&self, header: &Value, state: &AuthoritativeState) -> Result<()> {
-        if state.delete.is_some() {
+        if state.delete.is_some() || state.archive_volume_cleanup().is_some() {
             return Err(SessionError::closed());
         }
         if !Path::new(text(header, "cwd")).is_dir() {

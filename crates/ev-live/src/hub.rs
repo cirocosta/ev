@@ -676,16 +676,15 @@ impl Hub {
     ) {
         let inner = Arc::clone(&self.inner);
         let key = key.clone();
+        let directory = inner.directory.load();
         self.inner.handle.spawn(async move {
             let mut report = crate::ArchiveReport {
                 archived: Vec::new(),
                 stopped: None,
                 subagents: 0,
             };
-            let Some(tree) = crate::archive_ops::archive_tree(
-                &crate::archive_ops::View::of(&inner.directory.load()),
-                &key,
-            ) else {
+            let view = crate::archive_ops::View::of(&directory);
+            let Some(tree) = crate::archive_ops::archive_tree(&view, &key) else {
                 report.stopped = Some((
                     key,
                     crate::ArchiveError::Failed(RequestError::new("Session is no longer listed")),
@@ -697,6 +696,7 @@ impl Hub {
             let owner = tree.last().cloned();
             for step_key in tree {
                 let step = crate::ArchiveStep {
+                    incarnation: view.session(&step_key).and_then(|s| s.incarnation.clone()),
                     claim,
                     owner: owner.as_ref() == Some(&step_key),
                 };

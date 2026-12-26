@@ -713,6 +713,7 @@ mod tests {
         directory.relist(
             &"alpha".into(),
             &[Summary {
+                incarnation: None,
                 key: key.clone(),
                 title: "approval".into(),
                 status: SessionStatus::Approval,

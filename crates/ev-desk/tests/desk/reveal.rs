@@ -17,6 +17,7 @@ const NOW: i64 = 1_800_000_000_000;
 
 fn summary(id: &str, parent: Option<&str>) -> Summary {
     Summary {
+        incarnation: None,
         key: SessionKey::new("alpha", id),
         title: format!("title of {id}").into(),
         status: SessionStatus::Idle,

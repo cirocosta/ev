@@ -71,8 +71,8 @@ Settings writes compare `revision` (`409` if stale); malformed bodies return `40
 | `GET /v1/sessions/{id}/questions` | client | List [async question cards](#read-the-card) in posting order. |
 | `GET /v1/sessions/{id}/questions/{question}` | client | Read one [async question card](#read-the-card). |
 | `POST /v1/sessions/{id}/questions/{question}/{action}` | client | [Reply, resume, or close](#mutate-once) a card; body at most 128 KiB. |
-| `PUT /v1/sessions/{id}/archive` | client | Archives (closes) the session: its turn stops and it takes no more input. Keeps directory and volume files. Optional body: `review`, [`expected_turn`, `expected_incarnation`, and `stop_children`](#archiving-a-session). A retry keeps the original archive receipt. |
-| `DELETE /v1/sessions/{id}/archive/workspace` | client | Retries shell and tool resource teardown after archive completes. Despite the path name, it does not delete workspace files or change the archive receipt. |
+| `PUT /v1/sessions/{id}/archive` | client | Archives (closes) the session: its turn stops and it takes no more input. Keeps existing directories and history; reclaims the session-owned volume with explicit intent. Optional body: `review`, [`expected_turn`, `expected_incarnation`, `discard_owned_volume`, and `stop_children`](#archiving-a-session). A retry keeps the original archive receipt. |
+| `DELETE /v1/sessions/{id}/archive/workspace` | client | Retries resource teardown and pending owned-volume reclamation after closure. Never creates a new discard intent. |
 | `POST /v1/sessions/{id}/forks` | client | Forks this session at `seq` (at least 1) into `id`. Set `expected_incarnation` to guard the [source session](#fork-a-session). |
 | `POST /v1/sessions/{id}/label` | client | Regenerates the generated title and summary with a model call. Can take minutes. |
 | `PUT /v1/sessions/{id}/labels` | client | Replaces [organizational labels](#session-labels) without waking the session. |
@@ -82,6 +82,10 @@ Settings writes compare `revision` (`409` if stale); malformed bodies return `40
 | `POST /v1/sessions/{id}/coordination` | client | Subagent coordination between a parent session and its children; used by servers, not meant for scripts. Body at most 64 KiB. |
 
 ### Archiving a session
+A current client archives a volume-backed session with `{"discard_owned_volume":true,"expected_incarnation":"<selected incarnation>"}`. The server stops work and preserves the transcript and metadata, then reclaims the exact session-owned volume (including uncommitted changes, every composed repository, and root files). Existing directories and cached source volumes are not removed. Publish or copy any work you want to keep before archiving. Missing explicit discard intent or incarnation is refused before closing a volume session. An older completed archive is not retroactively reclaimed.
+
+The durable archive reports `volume_cleanup` as `pending`, `retired`, `reclaimed`, or `absent`; `complete:true` means cleanup finished. A failure after closure leaves a retryable archive rather than permitting new input.
+
 `expected_turn: ""` requires idle; a turn ID includes approval/question waits. Omit it to allow stopping whichever turn is active. Mismatch: `409 archive_turn_mismatch`. Bind `expected_incarnation` to the displayed session: empty is `400`; mismatch or a journal without one is `409 archive_incarnation_mismatch` before any child work. Neither guard allows `null`.
 
 `409 child_blockers` lists direct children as `{id,machine,status,unverified}` (empty machine is local; `unverified` means state/outcome is unconfirmed). Send `expected_turn` and `stop_children: {incarnation,children}` with confirmed IDs to stop them and archive. The server validates before stopping, fences new parent work until close, skips finished children, and does not recurse. If outcomes are uncertain, the parent stays open but stops sent may still take effect. Without incarnation, stop children individually.
@@ -295,7 +299,7 @@ Budget `0` removes the cap; omission starts unlimited or keeps existing cap on e
 
 ### Recover input
 
-Check API 10 and `session-inputs-v3` on the selected owner. Freeze exact request, attachment refs, owner, route, session ID, input ID, incarnation and known lineage. Use the nonempty session `incarnation` as `expected_incarnation` for claim, settings, planning, shell, targeted interrupt, goal and input; the guard is nested for `input.submit_plan`. Incarnation survives restart; journal lineage can change on repair/restart. Empty/null is invalid; omitted wire guard is unfenced. Missing/mismatched incarnation answers `409 input_incarnation_mismatch` for input or `409 session_incarnation_mismatch` for the other guarded operations. If capability is absent, keep the draft and upgrade; an old journal without an incarnation stays readable/exportable, but start a new session to send. Upgrade the client before writing to a newer API.
+Check API 11 and `session-inputs-v3` on the selected owner. Freeze exact request, attachment refs, owner, route, session ID, input ID, incarnation and known lineage. Use the nonempty session `incarnation` as `expected_incarnation` for claim, settings, planning, shell, targeted interrupt, goal and input; the guard is nested for `input.submit_plan`. Incarnation survives restart; journal lineage can change on repair/restart. Empty/null is invalid; omitted wire guard is unfenced. Missing/mismatched incarnation answers `409 input_incarnation_mismatch` for input or `409 session_incarnation_mismatch` for the other guarded operations. If capability is absent, keep the draft and upgrade; an old journal without an incarnation stays readable/exportable, but start a new session to send. Upgrade the client before writing to a newer API.
 
 Upload images to `POST /v1/sessions/{id}/incarnations/{incarnation}/blobs` (raw PNG/JPEG/GIF; 16 MiB, 8192 pixels on either side; 128 MiB session cap). Keep returned `ref`, `mime`, `size`, `width`, `height`; submit the `ref`. A stale incarnation conflicts; an upload without an incarnation has no matching route. Do not retry against a replacement session.
 

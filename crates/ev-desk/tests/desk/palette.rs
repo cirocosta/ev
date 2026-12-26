@@ -864,6 +864,7 @@ impl ev_live::Source for Roster {
 
 fn named(id: &str, title: &str) -> ev_live::Summary {
     ev_live::Summary {
+        incarnation: None,
         key: ev_live::SessionKey::new("alpha", id),
         title: title.into(),
         status: ev_live::SessionStatus::Idle,

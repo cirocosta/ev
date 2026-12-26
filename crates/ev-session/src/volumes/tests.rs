@@ -1095,6 +1095,112 @@ fn a_session_volume_lives_and_dies_with_its_session() {
     assert!(cwd(&version).join("api/README").is_file());
 }
 
+#[test]
+fn archive_reclaims_owned_workspace_but_preserves_history_and_sources() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let session = fixture
+        .create(
+            &id,
+            &json!([
+                {"name":"api","repository":fixture.source,"branch":"main"},
+                {"name":"ui","repository":fixture.source,"branch":"main"},
+            ]),
+        )
+        .unwrap();
+    let path = cwd(&session);
+    let handle = header(&session).handle;
+    let incarnation = text(&session.info(), "incarnation").to_owned();
+    fs::write(path.join("root.txt"), "scratch").unwrap();
+    fs::write(path.join("api/README"), "modified").unwrap();
+    let error = fixture
+        .manager
+        .archive_session(
+            &session,
+            "client",
+            ev_protocol::ArchiveRequest::default(),
+            |_| {},
+        )
+        .unwrap_err();
+    assert_eq!(error.code, crate::ErrorCode::Invalid);
+    assert!(!session.is_closed());
+    assert!(path.join("root.txt").is_file());
+    let request = || ev_protocol::ArchiveRequest {
+        discard_owned_volume: true,
+        expected_incarnation: Some(incarnation.clone()),
+        ..Default::default()
+    };
+    fixture
+        .manager
+        .archive_session(&session, "client", request(), |_| {})
+        .unwrap();
+    assert!(session.is_closed());
+    assert!(!path.exists());
+    assert!(fixture.manager.get_volume(&handle).is_err());
+    assert_eq!(
+        fs::read_to_string(fixture.source.join("README")).unwrap(),
+        "one\n"
+    );
+    assert_eq!(fixture.manager.list_volumes().unwrap().len(), 1);
+    assert!(fixture.manager.read_transcript(&id, &incarnation).is_ok());
+    assert!(session.verify_workspace().is_err());
+    fixture
+        .manager
+        .archive_session(&session, "client", request(), |_| {})
+        .unwrap();
+    assert!(fixture.manager.read_transcript(&id, &incarnation).is_ok());
+}
+
+#[test]
+fn archive_cleanup_is_retryable_after_volume_reader_finishes() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let session = fixture.create(&id, &json!([])).unwrap();
+    let path = cwd(&session);
+    let handle = header(&session).handle;
+    let incarnation = text(&session.info(), "incarnation").to_owned();
+    fs::write(path.join("root.txt"), "keep until safe").unwrap();
+    let store = fixture.manager.volume_store().unwrap();
+    let reader = store.reader(&handle).unwrap();
+    let error = fixture
+        .manager
+        .archive_session(
+            &session,
+            "client",
+            ev_protocol::ArchiveRequest {
+                discard_owned_volume: true,
+                expected_incarnation: Some(incarnation.clone()),
+                ..Default::default()
+            },
+            |_| {},
+        )
+        .unwrap_err();
+    assert_eq!(error.reason, Some("archive_closed"));
+    assert!(session.is_closed());
+    assert_eq!(
+        lock(&session.inner).state.archive_volume_cleanup(),
+        Some("pending")
+    );
+    assert!(path.join("root.txt").is_file());
+    assert!(fixture.manager.delete(&id).is_err());
+    assert!(fixture.manager.read_transcript(&id, &incarnation).is_ok());
+    drop(reader);
+    fixture
+        .manager
+        .confirm_archive_cleanup_loaded(&session)
+        .unwrap();
+    assert_eq!(
+        lock(&session.inner).state.archive_volume_cleanup(),
+        Some("reclaimed")
+    );
+    assert!(!path.exists());
+    assert!(fixture.manager.read_transcript(&id, &incarnation).is_ok());
+    drop(session);
+    fixture.manager.unload_idle(Duration::ZERO);
+    assert!(fixture.manager.read_transcript(&id, &incarnation).is_ok());
+    fixture.manager.delete(&id).unwrap();
+}
+
 // A held volume reader is not an excuse to block all session admission.
 #[test]
 fn busy_session_volume_fork_does_not_stall_unrelated_loads() {

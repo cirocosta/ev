@@ -1142,17 +1142,30 @@ pub(super) async fn archive(
     let transport = transport_of(&inner, &session.machine)
         .await
         .map_err(ArchiveError::Failed)?;
+    let info = transport
+        .session(&session.id)
+        .await
+        .map_err(|error| ArchiveError::Failed(RequestError::new(&client_error_text(&error))))?;
+    let expected = step.incarnation.as_deref();
+    if expected.is_some_and(|id| info.incarnation.as_deref() != Some(id))
+        || (info.volume.is_some() && expected.is_none())
+    {
+        return Err(ArchiveError::Failed(RequestError::new(
+            "Session identity changed or is unavailable; refresh before archiving",
+        )));
+    }
     if step.claim {
         transport
-            .claim(&session.id)
+            .command(
+                &session.id,
+                &Wire::Claim(command::Claim {
+                    expected_incarnation: expected.map(str::to_owned),
+                }),
+            )
             .await
             .map_err(|error| claim_error(&error))?;
     }
     let review = if step.owner {
-        let info = transport
-            .session(&session.id)
-            .await
-            .map_err(|error| ArchiveError::Failed(RequestError::new(&client_error_text(&error))))?;
         // a closed session is archived already: its retry only cleans up,
         // and a review sent now would be written for good, over a summary
         // nobody approved
@@ -1171,7 +1184,11 @@ pub(super) async fn archive(
     } else {
         None
     };
-    let close = ev_client::Close { review };
+    let close = ev_client::Close {
+        review,
+        expected_incarnation: expected.map(str::to_owned),
+        discard_owned_volume: info.volume.is_some(),
+    };
     let closed = transport.close(&session.id, &close).await;
     inner.wake_listings();
     closed.map_err(|error| archive_error(&error))

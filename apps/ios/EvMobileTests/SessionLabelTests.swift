@@ -151,7 +151,7 @@ private final class LabelStub: URLProtocol, @unchecked Sendable {
     let lists = Lists()
     let model = SessionsModel(clients: [EvClient(endpoint: Endpoint(baseURL: url, token: ""))], fetch: lists.fetch)
     let info = { (capabilities: String) in
-        try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":10,"capabilities":[\#(capabilities)]}"#.utf8))
+        try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":11,"capabilities":[\#(capabilities)]}"#.utf8))
     }
     let row = try session([release, backend], revision: 2)
     func poll(_ fetched: SessionsModel.Fetched) async {

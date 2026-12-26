@@ -29,15 +29,23 @@ impl Manager {
         }
         let owner = lock(&session.inner);
         crate::refuse_disabled_reclaim(&owner.state)?;
-        if owner.unloaded || !owner.state.closed || !owner.state.archive_complete() {
+        let reclaim = matches!(
+            owner.state.archive_volume_cleanup(),
+            Some("pending" | "retired")
+        );
+        if owner.unloaded || !owner.state.closed || (!owner.state.archive_complete() && !reclaim) {
             return Err(SessionError::conflict(
-                "resource cleanup confirmation requires a completed archive",
+                "resource cleanup confirmation requires an archived session",
             ));
         }
         // teardown can need manager activity; only the per-session lifecycle
         // guard stays held, so deletion cannot retire this object mid-cleanup.
         drop(operation);
-        session.close_resources(owner)
+        session.close_resources(owner)?;
+        if reclaim {
+            self.reclaim_archived_volume(session)?;
+        }
+        Ok(())
     }
 
     /// Archive with an explicit historical receipt choice.
@@ -78,8 +86,9 @@ impl Manager {
         self.archive_loaded_with_choice(session, client, archive, false, drain)
     }
 
-    /// Public archive keeps files and does not ask for a workspace disposition.
-    pub fn archive_retaining_files(
+    /// Public archive discards an explicitly acknowledged owned volume,
+    /// never an in-place directory or an older completed archive.
+    pub fn archive_session(
         &self,
         session: &Arc<Session>,
         client: &str,
@@ -104,7 +113,7 @@ impl Manager {
         }
         let id = session.id();
         let _lifecycle = lock(&session.lifecycle);
-        {
+        let reclaim = {
             let owner = lock(&session.inner);
             crate::refuse_disabled_reclaim(&owner.state)?;
             if inherit_receipt {
@@ -114,7 +123,25 @@ impl Manager {
             if !owner.state.closed {
                 crate::assistant::refuse_close(&owner.state.session)?;
             }
-        }
+            let reclaim = inherit_receipt
+                && owner.state.session["volume"].is_object()
+                && !owner.state.archive_complete()
+                && !archive.keep_workspace
+                && (!owner.state.closed || owner.state.archive_volume_cleanup().is_some());
+            if reclaim
+                && (!archive.discard_owned_volume
+                    || archive
+                        .expected_incarnation
+                        .as_deref()
+                        .is_none_or(str::is_empty))
+            {
+                return Err(SessionError::invalid(
+                    "archiving an owned volume requires explicit workspace discard and the selected session incarnation",
+                ));
+            }
+            reclaim
+        };
+        archive.discard_owned_volume = reclaim;
         if let Some(expected) = archive.expected_incarnation.as_deref() {
             Session::check_archive_incarnation(&lock(&session.inner), expected)?;
         }
@@ -145,7 +172,117 @@ impl Manager {
             return Err(SessionError::not_found());
         }
         drop(operation);
-        session.close_archived(client, Some(archive), drain)
+        if !reclaim {
+            return session.close_archived(client, Some(archive), drain);
+        }
+        let owner = session.settle_close(lock(&session.inner), client, Some(archive))?;
+        let complete = owner.state.archive_complete();
+        let released = session.release_closed(owner);
+        drain();
+        released.map_err(archive_cleanup_incomplete)?;
+        if complete {
+            return Ok(());
+        }
+        self.reclaim_archived_volume(session)
+            .map_err(archive_cleanup_incomplete)
+    }
+
+    /// Caller holds the session lifecycle lock and has drained its resources.
+    fn reclaim_archived_volume(&self, session: &Arc<Session>) -> Result<()> {
+        let id = session.id();
+        self.catalog.load_cache();
+        let operation = self.operation();
+        if !self
+            .loaded(&id)
+            .is_some_and(|current| Arc::ptr_eq(&current, session))
+        {
+            return Err(SessionError::not_found());
+        }
+        let (phase, handle, cwd, binding, ready) = {
+            let owner = lock(&session.inner);
+            crate::check_loaded(&owner)?;
+            if !owner.state.closed || owner.state.archive_complete() {
+                return Err(SessionError::conflict(
+                    "session volume cleanup requires a pending closed archive",
+                ));
+            }
+            let phase = owner
+                .state
+                .archive_volume_cleanup()
+                .ok_or_else(|| SessionError::conflict("archive has no volume cleanup intent"))?
+                .to_owned();
+            let binding = owner
+                .state
+                .creation_ownership()
+                .map(|_| Self::archive_creation_binding(&owner.state))
+                .transpose()?;
+            (
+                phase,
+                text(&owner.state.session["volume"], "handle").to_owned(),
+                text(&owner.state.session, "cwd").to_owned(),
+                binding,
+                owner.state.workspace_ready(),
+            )
+        };
+        let volumes = self.volume_store()?;
+        let retired = if phase == "retired" {
+            Some(
+                volumes
+                    .resume_created_retirement(binding.as_ref().ok_or_else(|| {
+                        SessionError::conflict("retired volume has no creation evidence")
+                    })?)
+                    .map_err(crate::error::dirty_as_conflict)?,
+            )
+        } else {
+            self.check_reclaim_users(&id, std::path::Path::new(&cwd))?;
+            if let Some(binding) = &binding {
+                volumes
+                    .retire_created_now(binding)
+                    .map_err(crate::error::dirty_as_conflict)?
+            } else if !ready
+                && !volumes
+                    .has_workspace_entry(&handle)
+                    .map_err(crate::error::dirty_as_conflict)?
+            {
+                None
+            } else {
+                return Err(SessionError::conflict(
+                    "session volume creation ownership cannot be verified; workspace retained",
+                ));
+            }
+        };
+        drop(operation);
+        let phase = if let Some(retired) = retired {
+            if phase != "retired" {
+                session.append(
+                    &mut lock(&session.inner),
+                    "archive",
+                    "archive",
+                    json!({"keep_workspace":false,"complete":false,"volume_cleanup":"retired"}),
+                    AppendClass::Finalization,
+                )?;
+            }
+            retired.remove().map_err(crate::error::dirty_as_conflict)?;
+            "reclaimed"
+        } else {
+            "absent"
+        };
+        session.append(
+            &mut lock(&session.inner),
+            "archive",
+            "archive",
+            json!({"keep_workspace":false,"complete":true,"volume_cleanup":phase}),
+            AppendClass::Finalization,
+        )
+    }
+}
+
+fn archive_cleanup_incomplete(error: SessionError) -> SessionError {
+    SessionError {
+        reason: Some("archive_closed"),
+        ..SessionError::unavailable(format!(
+            "Session closed; archive cleanup incomplete: {error}"
+        ))
     }
 }
 
@@ -325,7 +462,9 @@ impl Session {
             ));
         }
         if let Some(close) = pending_close.filter(|close| !close.is_null())
-            && close["keep_workspace"].as_bool() != Some(archive.keep_workspace)
+            && (close["keep_workspace"].as_bool() != Some(archive.keep_workspace)
+                || close["discard_owned_volume"].as_bool().unwrap_or(false)
+                    != archive.discard_owned_volume)
         {
             return Err(SessionError::invalid(
                 "pending close has a different workspace choice",

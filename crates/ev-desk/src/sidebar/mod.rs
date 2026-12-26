@@ -555,6 +555,7 @@ mod tests {
 
         assert!(installed());
         let summary = |id: &str, parent: Option<&str>, status| Summary {
+            incarnation: None,
             key: SessionKey::new("beta", id),
             title: format!("title {id}").into(),
             status,

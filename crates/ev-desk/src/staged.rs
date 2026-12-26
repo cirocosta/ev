@@ -672,6 +672,7 @@ pub(crate) fn summary(
     updated_ms: i64,
 ) -> Summary {
     Summary {
+        incarnation: None,
         key: SessionKey::new(machine, id),
         title: title.into(),
         status,

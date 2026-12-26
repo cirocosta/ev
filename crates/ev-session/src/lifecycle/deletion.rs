@@ -59,7 +59,19 @@ impl Manager {
                     "archive the session before deleting it",
                 ));
             }
-            owner.state.session.clone()
+            let mut description = owner.state.session.clone();
+            match owner.state.archive_volume_cleanup() {
+                Some("pending" | "retired") => {
+                    return Err(SessionError::conflict(
+                        "complete archived workspace cleanup before deleting the session",
+                    ));
+                }
+                Some("reclaimed" | "absent") => {
+                    description["volume"] = serde_json::Value::Null;
+                }
+                _ => {}
+            }
+            description
         };
         // closed sessions use a fresh bounded coordination flag: their
         // observer flag was cancelled by close. Do this before the exclusive

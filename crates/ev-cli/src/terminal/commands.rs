@@ -1509,8 +1509,13 @@ impl Ui<'_> {
             ["/quit" | "/exit"] => self.done = true,
             ["/close"] => {
                 let report = self.reporter();
+                let close = ev_client::Close {
+                    expected_incarnation: Some(self.input_guard(None)?),
+                    discard_owned_volume: self.session.volume.is_some(),
+                    ..Default::default()
+                };
                 self.navigate(move |client, id| {
-                    client.close(&id, &ev_client::Close::default())?;
+                    client.close(&id, &close)?;
                     report(Update::Closed);
                     Ok(None)
                 })?;

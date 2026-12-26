@@ -61,6 +61,11 @@ impl Session {
     pub(crate) fn verify_workspace_path(&self) -> Result<Option<PathBuf>> {
         let (description, workspace) = {
             let owner = lock(&self.inner);
+            if owner.state.archive_volume_cleanup().is_some() {
+                return Err(SessionError::conflict(
+                    "archived workspace is no longer available",
+                ));
+            }
             (
                 json!({"volume":owner.state.session["volume"],"cwd":owner.state.session["cwd"]}),
                 owner.state.workspace.clone(),

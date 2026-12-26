@@ -108,7 +108,9 @@ private let archive = "PUT /v1/sessions/s1/archive"
 /// promise.
 private func sentFields(_ client: EvClient) -> [[String: String]] {
     ArchiveStub.archives(client).map {
-        (try? JSONDecoder().decode([String: String].self, from: Data($0.utf8))) ?? [:]
+        let object = (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] ?? [:]
+        #expect(object["discard_owned_volume"] as? Bool == true)
+        return object.compactMapValues { $0 as? String }
     }
 }
 
@@ -274,8 +276,9 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
     let same = ArchiveStub.client(.init(statuses: ["idle"]))
     #expect(try await same.archive("s1", stoppingTurn: false, incarnation: "inc1") == .done)
     let body = try #require(ArchiveStub.archives(same).first)
-    let sent = try JSONDecoder().decode([String: String].self, from: Data(body.utf8))
-    #expect(sent == ["expected_turn": "", "expected_incarnation": "inc1"])
+    let sent = try #require(JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
+    #expect(sent["discard_owned_volume"] as? Bool == true)
+    #expect(sent.compactMapValues { $0 as? String } == ["expected_turn": "", "expected_incarnation": "inc1"])
 
     let replaced = ArchiveStub.client(.init(
         statuses: ["idle"],
@@ -361,8 +364,9 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
     #expect(children.map(\.id) == ["child"])
     #expect(incarnation == "inc1" && turn.isEmpty)
     let body = try #require(ArchiveStub.archives(client).first)
-    let sent = try JSONDecoder().decode([String: String].self, from: Data(body.utf8))
-    #expect(sent == ["expected_turn": "", "expected_incarnation": "inc1"])
+    let sent = try #require(JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
+    #expect(sent["discard_owned_volume"] as? Bool == true)
+    #expect(sent.compactMapValues { $0 as? String } == ["expected_turn": "", "expected_incarnation": "inc1"])
 }
 
 /// Workspace cleanup can fail after the close committed. The server keeps

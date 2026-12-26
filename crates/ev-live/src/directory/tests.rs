@@ -4,6 +4,7 @@ use super::*;
 
 fn summary(id: &str, parent: Option<&str>, status: SessionStatus, updated_ms: i64) -> Summary {
     Summary {
+        incarnation: None,
         key: SessionKey::new("m", id),
         title: id.into(),
         status,

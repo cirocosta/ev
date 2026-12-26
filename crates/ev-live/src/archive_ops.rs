@@ -36,6 +36,8 @@ use crate::request::{RequestError, client_error_text};
 /// What one step of an archive asks of a session's server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArchiveStep {
+    /// The selected listing incarnation, not a later lookup.
+    pub incarnation: Option<Arc<str>>,
     /// Take control of the session first: the user confirmed it.
     pub claim: bool,
     /// The step's session is the one the user archived: it keeps the

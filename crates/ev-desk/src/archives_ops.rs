@@ -440,7 +440,7 @@ impl Desk {
         if out.review
             && let Some(record) = record
         {
-            if record.reviewed() {
+            if record.reviewed() || record.line().is_some_and(|l| l.cleanup_pending) {
                 // "Finish archive cleanup": the archive again, with the
                 // summary it has
                 self.archive(&record.summary.key);

@@ -22,6 +22,7 @@ const NOW: i64 = 1_800_000_000_000;
 
 fn summary(machine: &str, id: &str, status: SessionStatus, updated_ms: i64) -> Summary {
     Summary {
+        incarnation: None,
         key: SessionKey::new(machine, id),
         title: format!("title of {id}").into(),
         status,

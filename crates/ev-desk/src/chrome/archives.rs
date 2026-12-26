@@ -599,7 +599,7 @@ fn notices(ui: &mut Ui, styles: &Styles, record: &ev_live::ArchiveRecord) {
     if pending {
         note(
             ui,
-            "Shell and tool cleanup is incomplete. Workspace files are retained.",
+            "Archive cleanup is incomplete. Retry to finish cleanup of this session.",
         );
     }
     if retained {
@@ -680,11 +680,10 @@ fn summary(ui: &mut Ui, styles: &Styles, record: &ev_live::ArchiveRecord, out: &
             }
             // "Finish archive cleanup" retries the cleanup of a session that
             // is closed: the row menu's rule, never for a live session
-            let finish = approved
-                && crate::chrome::rowmenu::archive_label(&record.summary)
+            let finish = crate::chrome::rowmenu::archive_label(&record.summary)
                     == Some("Retry archive cleanup");
             if finish || (!approved && record.reviewable()) {
-                let label = if approved {
+                let label = if finish {
                     "Finish archive cleanup"
                 } else {
                     "Review this archive"

@@ -5513,7 +5513,7 @@ fn a_reconnected_peer_must_advertise_guarded_input_before_writes_resume() {
     ui.update(Update::InputCapabilities(0, Ok(()))).unwrap();
     assert!(!ui.input_capability_ready);
     let mut request = crate::test_http::accept(&listener, "GET /v1/info");
-    let response = r#"{"api":10}"#;
+    let response = r#"{"api":11}"#;
     respond(&mut request, "200 OK", response);
     drop(request);
     let failed = updates.recv_timeout(Duration::from_secs(5)).unwrap();
