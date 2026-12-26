@@ -608,7 +608,7 @@ fn notices(ui: &mut Ui, styles: &Styles, record: &ev_live::ArchiveRecord) {
     if pending {
         note(
             ui,
-            "Workspace cleanup is incomplete. Finish cleanup before removing its workspace.",
+            "Shell and tool cleanup is incomplete. Workspace files are retained.",
         );
     }
     if retained {
