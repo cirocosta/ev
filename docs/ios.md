@@ -146,7 +146,8 @@ start a new session to send. See [Recover input](http-api-routes.md#recover-inpu
   [live observations](http-api-routes.md#linked-session-status); their
   unverified workers show **Status unknown**.
 - **Share photos:** choose ev in the iOS share sheet. New Session offers
-  the pictures in an unsent draft the next time ev opens.
+  the saved pictures in an unsent draft the next time ev opens. If a
+  share fails or leaves pictures out, the share sheet says why.
 - **GitHub:** with [server GitHub access](http-api-routes.md#github)
   configured, browse issues and PRs, write comments or review replies,
   and follow a failed check to its job attempt and log. Logs open near
