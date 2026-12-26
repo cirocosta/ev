@@ -38,6 +38,11 @@ class GitHubFixtureTests(unittest.TestCase):
                     return {row["number"] for row in request("GET", path, 200)}
 
                 self.assertIn(42, numbers("/pulls?state=open"))
+                with self.subTest(merge="stale head"):
+                    request("PUT", "/pulls/42/merge", 409, {"sha": "0" * 40})
+                    self.assertIn(42, numbers("/pulls?state=open"))
+                    self.assertNotIn(42, numbers("/pulls?state=closed"))
+
                 merge = request("PUT", "/pulls/42/merge", 200, {"sha": fixture["HEAD"]})
                 self.assertTrue(merge["merged"])
                 self.assertNotIn(42, numbers("/pulls?state=open"))
