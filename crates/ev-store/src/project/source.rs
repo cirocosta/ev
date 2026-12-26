@@ -11,15 +11,6 @@ pub struct Definition {
 }
 
 impl Definition {
-    pub fn validate(&self, alias: &str) -> Result<()> {
-        if !valid_alias(alias) {
-            return Err(invalid(
-                "project alias must be 1-64 ASCII letters, digits, dots, underscores or dashes, starting with a letter or digit",
-            ));
-        }
-        self.validate_source()
-    }
-
     /// Validate an explicit Git acquisition target without a catalog alias.
     pub fn validate_source(&self) -> Result<()> {
         Self::validate_repository(&self.repository)?;
@@ -53,15 +44,6 @@ impl Definition {
     pub fn endpoint_hash(&self) -> String {
         hex(&Sha256::digest(self.repository.as_bytes()))
     }
-}
-
-fn valid_alias(alias: &str) -> bool {
-    !alias.is_empty()
-        && alias.len() <= 64
-        && alias.as_bytes()[0].is_ascii_alphanumeric()
-        && alias
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 
 #[allow(clippy::case_sensitive_file_extension_comparisons)] // git ref rules are case-sensitive.
