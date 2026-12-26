@@ -299,7 +299,7 @@ Check API 10 and `session-inputs-v3` on the selected owner. Freeze exact request
 
 Upload images to `POST /v1/sessions/{id}/incarnations/{incarnation}/blobs` (raw PNG/JPEG/GIF; 16 MiB, 8192 pixels on either side; 128 MiB session cap). Keep returned `ref`, `mime`, `size`, `width`, `height`; submit the `ref`. Stale or missing incarnation conflicts; never retry via an unguarded upload.
 
-Successful admission returns `{seq,input:{id,seq},lineage}`, except a valid blank no-op. `input.seq` is the unchanged accepting record on exact replay; top-level `seq` may be later. Neither advances the stream cursor. Check a lost reply at `GET /v1/sessions/{id}/inputs/{input}` on the same owner. Response: `id`, accepting `seq`, `lineage`, `incarnation` (legacy `null`), `status`, optional `resolved_seq` and `turn`, no text.
+Successful admission returns `{seq,input:{id,seq},lineage}`; a valid blank no-op returns only `{seq}`. An empty or sequence-only success response for a nonblank submission is not admission evidence. Treat it as uncertain and reconcile the original input ID. `input.seq` is the unchanged accepting record on exact replay; top-level `seq` may be later. Neither advances the stream cursor. Check a lost reply at `GET /v1/sessions/{id}/inputs/{input}` on the same owner. Response: `id`, accepting `seq`, `lineage`, `incarnation` (legacy `null`), `status`, optional `resolved_seq` and `turn`, no text.
 
 | Status | Meaning |
 | --- | --- |
