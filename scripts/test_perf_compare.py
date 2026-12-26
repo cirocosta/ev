@@ -184,6 +184,16 @@ class PerfCompare(unittest.TestCase):
         jitter = row(100, allocs_per_event=31.604)
         self.assertEqual(flags(row(100, allocs_per_event=31.6), jitter), [])
 
+    def test_allocation_bytes_use_a_relative_threshold(self):
+        more = row(100, alloc_bytes_per_event=10000)
+        at_threshold = row(100, alloc_bytes_per_event=9900)
+        above_threshold = row(100, alloc_bytes_per_event=9899)
+        self.assertEqual(flags(at_threshold, more), [])
+        self.assertEqual(flags(more, at_threshold), [])
+        self.assertEqual(
+            flags(above_threshold, more), ["alloc_bytes_per_event 9899 -> 10000"]
+        )
+
     def test_switches_alone_do_not_mark_a_row(self):
         base = combine([[row(100)]], [row(1, switches_per_event=1.0)])
         head = combine([[row(100)]], [row(1, switches_per_event=3.0)])
