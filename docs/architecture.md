@@ -112,7 +112,8 @@ owns the same loaded session or tombstoned journal before removing anything.
 [Workspace binding](../crates/ev-session/src/lifecycle/workspace.rs) checks
 recorded volume, managed workspace, and discovery links before use. For
 managed projects it verifies the existing store without creating or syncing
-the managed root.
+the managed root. Synchronous archive and volume code use this module's
+bounded runtime bridge for async store operations, not for verification.
 
 [Session creation](../crates/ev-session/src/lifecycle/creation.rs) allocates
 private general directories for ordinary sessions and assistants without a
