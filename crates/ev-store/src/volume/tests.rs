@@ -26,6 +26,56 @@ fn staged(volumes: &Volumes) -> Staged {
     staged
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn created_retirement_keeps_source_and_retries_only_its_generation() {
+    let (_dir, volumes) = store();
+    let input = volumes.create(&spec()).unwrap();
+    stdfs::write(input.path.join("source"), "keep").unwrap();
+    let mut workspace = staged(&volumes);
+    copy(&mut workspace, &volumes, &input.handle, "", "repo").unwrap();
+    stdfs::write(workspace.data().join("root.txt"), "discard").unwrap();
+    symlink(&input.path, workspace.data().join("link")).unwrap();
+    let binding = workspace
+        .publish_session(&"a".repeat(32), &"b".repeat(32))
+        .unwrap()
+        .unwrap();
+    let reader = volumes.reader(&binding.handle).unwrap();
+    assert!(volumes.retire_created_now(&binding).is_err());
+    drop(reader);
+    assert!(volumes.get(&binding.handle).unwrap().is_some());
+    let retired = volumes.retire_created_now(&binding).unwrap().unwrap();
+    assert!(volumes.get(&binding.handle).unwrap().is_none());
+    // Retirement was durable but the caller had not recorded its receipt.
+    drop(retired);
+    let retired = volumes.retire_created_now(&binding).unwrap().unwrap();
+    retired.remove().unwrap();
+    assert_eq!(
+        stdfs::read_to_string(input.path.join("source")).unwrap(),
+        "keep"
+    );
+    assert!(volumes.retire_created_now(&binding).unwrap().is_none());
+    // A completed retirement may be retried even after a separate creation
+    // uses the handle. The retry never retires that live volume.
+    let replacement = volumes
+        .create(&Spec {
+            handle: binding.handle.clone(),
+            labels: BTreeMap::new(),
+        })
+        .unwrap();
+    stdfs::write(replacement.path.join("replacement"), "keep").unwrap();
+    volumes
+        .resume_created_retirement(&binding)
+        .unwrap()
+        .remove()
+        .unwrap();
+    assert!(volumes.retire_created_now(&binding).is_err());
+    assert_eq!(
+        stdfs::read_to_string(replacement.path.join("replacement")).unwrap(),
+        "keep"
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn creation_ownership_does_not_follow_transfers_or_replacements() {
