@@ -1,0 +1,39 @@
+/tmp/dot-rollover-perf.NArlCo/profile-120: instruments, 3.95 s recorded, 4 tracks, 283 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        5  5.00 ms  Main Thread (0xb98d8b) (profile-bin, pid: 76482)
+  >  2  points  time     3911   3.91 s  assistant::tests::dot_previous_exchange_cost (0xb98f72) (profile-bin, pid: 76482)
+     3  points  time        1  1.00 ms  profile-bin (0xb98f80) (profile-bin, pid: 76482)
+     4  points  time        1  1.00 ms  profile-bin (0xb98f8d) (profile-bin, pid: 76482)
+
+Selection: track 2, all of it: 3911 samples, 3.91 s
+3 more tracks measure the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (25 of 238)
+        own    own%      total  total%  function
+       0 ns   0.00%     3.44 s  87.91%  ev_session::assistant::tests::dot_previous_exchange_cost  profile-bin
+       0 ns   0.00%     3.44 s  87.91%  <ev_session::assistant::tests::dot_previous_exchange_cost::{closure#0} as core::ops::function::FnOnce<()>>::call_once  profile-bin
+       0 ns   0.00%     3.44 s  87.91%  test::__rust_begin_short_backtrace::<core::result::Result<(), alloc::string::String>, fn() -> core::result::Result<(), alloc::string::String>>  profile-bin
+       0 ns   0.00%     3.44 s  87.91%  test::run_test::{closure#0}  profile-bin
+       0 ns   0.00%     3.44 s  87.91%  std::sys::backtrace::__rust_begin_short_backtrace::<test::run_test::{closure#1}, ()>  profile-bin
+       0 ns   0.00%     3.44 s  87.91%  <std::thread::lifecycle::spawn_unchecked<test::run_test::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}  profile-bin
+       0 ns   0.00%     3.44 s  87.91%  <std::sys::thread::unix::Thread>::new::thread_start  profile-bin
+       0 ns   0.00%     3.44 s  87.91%  _pthread_start  libsystem_pthread.dylib
+       0 ns   0.00%     3.44 s  87.91%  thread_start  libsystem_pthread.dylib
+    1.00 ms   0.03%     3.38 s  86.45%  <ev_session::Session>::request_snapshot  profile-bin
+       0 ns   0.00%     3.05 s  77.91%  <std::sys::sync::once::queue::Once>::call  profile-bin
+    1.00 ms   0.03%     3.04 s  77.83%  <ev_session::Session>::previous_exchange  profile-bin
+       0 ns   0.00%     3.04 s  77.83%  <std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<alloc::vec::Vec<alloc::sync::Arc<ev_protocol::model::Message>>>>::initialize<<std::sync::once_lock::OnceLock<alloc::vec::Vec<alloc::sync::Arc<ev_protocol::model::Message>>>>::get_or_init<<ev_session::Session>::request_snapshot::{closure#2}>::{closure#0}, !>::{closure#0}>::{closure#0}  profile-bin
+       0 ns   0.00%     3.04 s  77.83%  <std::sync::once_lock::OnceLock<alloc::vec::Vec<alloc::sync::Arc<ev_protocol::model::Message>>>>::initialize::<<std::sync::once_lock::OnceLock<alloc::vec::Vec<alloc::sync::Arc<ev_protocol::model::Message>>>>::get_or_init<<ev_session::Session>::request_snapshot::{closure#2}>::{closure#0}, !>  profile-bin
+       0 ns   0.00%     2.15 s  54.90%  <ev_session::Manager>::folded  profile-bin
+  151.00 ms   3.86%     2.14 s  54.79%  <ev_session::journal::Journal>::fold::<<ev_session::Manager>::folded::{closure#1}>  profile-bin
+     1.69 s  43.13%     1.69 s  43.13%  <serde_json::read::SliceRead>::skip_to_escape  profile-bin
+       0 ns   0.00%     1.13 s  28.97%  <ev_protocol::authority::AuthoritativeState>::apply_text  profile-bin
+       0 ns   0.00%     1.13 s  28.97%  <ev_session::Manager>::folded::{closure#1}  profile-bin
+    2.00 ms   0.05%     1.12 s  28.53%  ev_protocol::authority::text::decode  profile-bin
+    2.00 ms   0.05%  888.00 ms  22.71%  <serde_json::value::Value as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::SliceRead>>  profile-bin
+       0 ns   0.00%  888.00 ms  22.71%  serde_json::de::from_trait::<serde_json::read::SliceRead, serde_json::value::Value>  profile-bin
+    1.00 ms   0.03%  887.00 ms  22.68%  <<serde_json::value::Value as serde_core::de::Deserialize>::deserialize::ValueVisitor as serde_core::de::Visitor>::visit_map::<serde_json::de::MapAccess<serde_json::read::SliceRead>>  profile-bin
+       0 ns   0.00%  887.00 ms  22.68%  ev_session::journal::decode  profile-bin
+       0 ns   0.00%  733.00 ms  18.74%  <serde_json::read::SliceRead as serde_json::read::Read>::parse_str  profile-bin

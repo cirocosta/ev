@@ -1,0 +1,37 @@
+/tmp/dot-rollover-perf.NArlCo/profile-120: instruments, 3.95 s recorded, 4 tracks, 283 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        5  5.00 ms  Main Thread (0xb98d8b) (profile-bin, pid: 76482)
+  >  2  points  time     3911   3.91 s  assistant::tests::dot_previous_exchange_cost (0xb98f72) (profile-bin, pid: 76482)
+     3  points  time        1  1.00 ms  profile-bin (0xb98f80) (profile-bin, pid: 76482)
+     4  points  time        1  1.00 ms  profile-bin (0xb98f8d) (profile-bin, pid: 76482)
+
+Selection: track 2, all of it: 3911 samples, 3.91 s
+3 more tracks measure the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 85)
+        own    own%      total  total%  function
+     1.69 s  43.13%     1.69 s  43.13%  <serde_json::read::SliceRead>::skip_to_escape  profile-bin
+  575.00 ms  14.70%  575.00 ms  14.70%  <&str as core::str::pattern::Pattern>::is_contained_in  profile-bin
+  473.00 ms  12.09%  473.00 ms  12.09%  [no stack]
+  332.00 ms   8.49%  332.00 ms   8.49%  core::str::converts::from_utf8  profile-bin
+  191.00 ms   4.88%  191.00 ms   4.88%  _platform_memmove  libsystem_platform.dylib
+  151.00 ms   3.86%     2.14 s  54.79%  <ev_session::journal::Journal>::fold::<<ev_session::Manager>::folded::{closure#1}>  profile-bin
+  100.00 ms   2.56%  100.00 ms   2.56%  read  libsystem_kernel.dylib
+   99.00 ms   2.53%   99.00 ms   2.53%  stat  libsystem_kernel.dylib
+   75.00 ms   1.92%   75.00 ms   1.92%  <core::str::pattern::StrSearcher as core::str::pattern::Searcher>::next_match  profile-bin
+   33.00 ms   0.84%   35.00 ms   0.89%  <core::str::pattern::StrSearcher>::new  profile-bin
+   13.00 ms   0.33%   15.00 ms   0.38%  _xzm_free_main  libsystem_malloc.dylib
+   12.00 ms   0.31%   12.00 ms   0.31%  _xzm_xzone_malloc_tiny  libsystem_malloc.dylib
+   10.00 ms   0.26%   10.00 ms   0.26%  mach_absolute_time  libsystem_kernel.dylib
+   10.00 ms   0.26%   10.00 ms   0.26%  _platform_memcmp  libsystem_platform.dylib
+    6.00 ms   0.15%   31.00 ms   0.79%  <alloc::collections::btree::map::BTreeMap<_, _, _> as core::clone::Clone>::clone::clone_subtree::<alloc::string::String, serde_json::value::Value, alloc::alloc::Global>  profile-bin
+    6.00 ms   0.15%   28.00 ms   0.72%  core::ptr::drop_glue::<serde_json::value::Value>  profile-bin
+    6.00 ms   0.15%   10.00 ms   0.26%  <alloc::collections::btree::map::IntoIter<alloc::string::String, serde_json::value::Value>>::dying_next  profile-bin
+    6.00 ms   0.15%    6.00 ms   0.15%  __openat  libsystem_kernel.dylib
+    6.00 ms   0.15%    6.00 ms   0.15%  __open  libsystem_kernel.dylib
+    6.00 ms   0.15%    6.00 ms   0.15%  _malloc_zone_malloc  libsystem_malloc.dylib
+
+Note: Time Profiler assigns a statistical weight to each point sample.
+Note: Samples without a backtrace appear as [no stack] (474).

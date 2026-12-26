@@ -1,0 +1,312 @@
+pair=1 size=48
+
+running 1 test
+test assistant::tests::dot_previous_exchange_cost ... actual_bytes=50357820 cold_us=24939.500 new_folds=1 warm_p50_ns=3750 warm_p95_ns=3833 warm_p99_ns=5042
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.03s
+
+        0.03 real         0.02 user         0.01 sys
+            64012288  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                4187  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                  14  involuntary context switches
+           596783375  instructions retired
+           117915323  cycles elapsed
+            54477328  peak memory footprint
+pair=1 size=120
+
+running 1 test
+test assistant::tests::dot_previous_exchange_cost ... actual_bytes=125893021 cold_us=36718.292 new_folds=1 warm_p50_ns=3083 warm_p95_ns=3166 warm_p99_ns=4292
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.04s
+
+        0.04 real         0.03 user         0.01 sys
+           139771904  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                8811  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                  13  involuntary context switches
+          1279640058  instructions retired
+           204319076  cycles elapsed
+           130187840  peak memory footprint
+pair=2 size=120
+
+running 1 test
+test assistant::tests::dot_previous_exchange_cost ... actual_bytes=125893021 cold_us=36477.042 new_folds=1 warm_p50_ns=3125 warm_p95_ns=3167 warm_p99_ns=3666
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.04s
+
+        0.04 real         0.03 user         0.00 sys
+           139722752  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                8808  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                  19  involuntary context switches
+          1278519639  instructions retired
+           204401693  cycles elapsed
+           130122280  peak memory footprint
+pair=2 size=48
+
+running 1 test
+test assistant::tests::dot_previous_exchange_cost ... actual_bytes=50357820 cold_us=14648.583 new_folds=1 warm_p50_ns=3167 warm_p95_ns=3209 warm_p99_ns=4459
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.02s
+
+        0.02 real         0.01 user         0.00 sys
+            63995904  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                4185  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                  14  involuntary context switches
+           592774489  instructions retired
+           101253184  cycles elapsed
+            54444536  peak memory footprint
+pair=3 size=48
+
+running 1 test
+test assistant::tests::dot_previous_exchange_cost ... actual_bytes=50357820 cold_us=14711.791 new_folds=1 warm_p50_ns=3167 warm_p95_ns=3333 warm_p99_ns=4208
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.02s
+
+        0.02 real         0.01 user         0.00 sys
+            63963136  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                4184  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                  15  involuntary context switches
+           592417219  instructions retired
+           100346063  cycles elapsed
+            54428176  peak memory footprint
+pair=3 size=120
+
+running 1 test
+test assistant::tests::dot_previous_exchange_cost ... actual_bytes=125893021 cold_us=36570.958 new_folds=1 warm_p50_ns=3125 warm_p95_ns=3208 warm_p99_ns=4167
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.04s
+
+        0.04 real         0.03 user         0.01 sys
+           139706368  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                8807  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                  17  involuntary context switches
+          1278154930  instructions retired
+           204506132  cycles elapsed
+           130105896  peak memory footprint
+pair=4 size=120
+
+running 1 test
+test assistant::tests::dot_previous_exchange_cost ... actual_bytes=125893021 cold_us=36782.416 new_folds=1 warm_p50_ns=3167 warm_p95_ns=3250 warm_p99_ns=4416
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.04s
+
+        0.04 real         0.03 user         0.00 sys
+           139771904  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                8811  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                  16  involuntary context switches
+          1278191171  instructions retired
+           204072639  cycles elapsed
+           130171432  peak memory footprint
+pair=4 size=48
+
+running 1 test
+test assistant::tests::dot_previous_exchange_cost ... actual_bytes=50357820 cold_us=14698.000 new_folds=1 warm_p50_ns=3208 warm_p95_ns=3375 warm_p99_ns=4750
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.02s
+
+        0.02 real         0.01 user         0.00 sys
+            63995904  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                4185  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                  15  involuntary context switches
+           592762734  instructions retired
+           100819757  cycles elapsed
+            54444536  peak memory footprint
+pair=5 size=48
+
+running 1 test
+test assistant::tests::dot_previous_exchange_cost ... actual_bytes=50357820 cold_us=14698.791 new_folds=1 warm_p50_ns=3166 warm_p95_ns=3250 warm_p99_ns=3917
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.02s
+
+        0.02 real         0.01 user         0.00 sys
+            63995904  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                4185  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                   9  involuntary context switches
+           592567594  instructions retired
+           100404976  cycles elapsed
+            54444536  peak memory footprint
+pair=5 size=120
+
+running 1 test
+test assistant::tests::dot_previous_exchange_cost ... actual_bytes=125893021 cold_us=36661.542 new_folds=1 warm_p50_ns=3167 warm_p95_ns=3250 warm_p99_ns=4250
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.04s
+
+        0.04 real         0.03 user         0.00 sys
+           139706368  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                8807  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                  17  involuntary context switches
+          1278302716  instructions retired
+           204073271  cycles elapsed
+           130122304  peak memory footprint
+pair=6 size=120
+
+running 1 test
+test assistant::tests::dot_previous_exchange_cost ... actual_bytes=125893021 cold_us=36888.875 new_folds=1 warm_p50_ns=3167 warm_p95_ns=3416 warm_p99_ns=4750
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.04s
+
+        0.04 real         0.03 user         0.00 sys
+           139706368  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                8807  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                  28  involuntary context switches
+          1278374968  instructions retired
+           204873604  cycles elapsed
+           130122304  peak memory footprint
+pair=6 size=48
+
+running 1 test
+test assistant::tests::dot_previous_exchange_cost ... actual_bytes=50357820 cold_us=15035.333 new_folds=1 warm_p50_ns=3167 warm_p95_ns=3209 warm_p99_ns=4250
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.02s
+
+        0.02 real         0.01 user         0.00 sys
+            64012288  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                4186  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                  44  involuntary context switches
+           593189836  instructions retired
+           101879539  cycles elapsed
+            54460920  peak memory footprint

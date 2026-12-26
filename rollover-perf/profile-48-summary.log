@@ -1,0 +1,37 @@
+/tmp/dot-rollover-perf.NArlCo/profile-48: instruments, 1.81 s recorded, 4 tracks, 275 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        4  4.00 ms  Main Thread (0xb98a83) (profile-bin, pid: 76469)
+  >  2  points  time     1779   1.78 s  assistant::tests::dot_previous_exchange_cost (0xb98c7b) (profile-bin, pid: 76469)
+     3  points  time        1  1.00 ms  profile-bin (0xb98c7c) (profile-bin, pid: 76469)
+     4  points  time        1  1.00 ms  profile-bin (0xb98ccc) (profile-bin, pid: 76469)
+
+Selection: track 2, all of it: 1779 samples, 1.78 s
+3 more tracks measure the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 77)
+        own    own%      total  total%  function
+  672.00 ms  37.77%  672.00 ms  37.77%  <serde_json::read::SliceRead>::skip_to_escape  profile-bin
+  238.00 ms  13.38%  238.00 ms  13.38%  <&str as core::str::pattern::Pattern>::is_contained_in  profile-bin
+  131.00 ms   7.36%  131.00 ms   7.36%  core::str::converts::from_utf8  profile-bin
+  112.00 ms   6.30%  112.00 ms   6.30%  stat  libsystem_kernel.dylib
+  108.00 ms   6.07%  108.00 ms   6.07%  [no stack]
+  108.00 ms   6.07%  108.00 ms   6.07%  _platform_memmove  libsystem_platform.dylib
+  100.00 ms   5.62%  100.00 ms   5.62%  read  libsystem_kernel.dylib
+   58.00 ms   3.26%  926.00 ms  52.05%  <ev_session::journal::Journal>::fold::<<ev_session::Manager>::folded::{closure#1}>  profile-bin
+   54.00 ms   3.04%   54.00 ms   3.04%  <core::str::pattern::StrSearcher as core::str::pattern::Searcher>::next_match  profile-bin
+   30.00 ms   1.69%   31.00 ms   1.74%  <core::str::pattern::StrSearcher>::new  profile-bin
+   12.00 ms   0.67%   12.00 ms   0.67%  _xzm_free_main  libsystem_malloc.dylib
+   10.00 ms   0.56%   10.00 ms   0.56%  _platform_memcmp  libsystem_platform.dylib
+    9.00 ms   0.51%    9.00 ms   0.51%  mach_absolute_time  libsystem_kernel.dylib
+    9.00 ms   0.51%    9.00 ms   0.51%  __open  libsystem_kernel.dylib
+    9.00 ms   0.51%    9.00 ms   0.51%  _xzm_xzone_malloc_tiny  libsystem_malloc.dylib
+    7.00 ms   0.39%    7.00 ms   0.39%  __getattrlist  libsystem_kernel.dylib
+    6.00 ms   0.34%    6.00 ms   0.34%  write  libsystem_kernel.dylib
+    6.00 ms   0.34%    6.00 ms   0.34%  __rename  libsystem_kernel.dylib
+    5.00 ms   0.28%    5.00 ms   0.28%  <deduplicated_symbol>  libsystem_malloc.dylib
+    4.00 ms   0.22%   20.00 ms   1.12%  <alloc::string::String as core::clone::Clone>::clone  profile-bin
+
+Note: Time Profiler assigns a statistical weight to each point sample.
+Note: Samples without a backtrace appear as [no stack] (109).
