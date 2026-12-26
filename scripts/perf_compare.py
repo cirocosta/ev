@@ -253,9 +253,10 @@ def bench(side, exes, scratch, case, cpus, load, wait, counts=False):
     """
     scratch.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, EV_PERF_DIR=str(scratch))
-    env.pop("EV_PERF_COUNTS", None)
     if counts:
         env["EV_PERF_COUNTS"] = "1"
+    else:
+        env.pop("EV_PERF_COUNTS", None)
     pin = ["taskset", "-c", cpus] if cpus and shutil.which("taskset") else []
     rows = []
     for exe in exes:

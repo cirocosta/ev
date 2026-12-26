@@ -48,6 +48,21 @@ class PerfCompare(unittest.TestCase):
         self.assertTrue(log.getvalue().startswith("+ "))
         self.assertEqual(shlex.split(log.getvalue()[2:]), cmd)
 
+    def test_bench_sets_the_counts_flag_only_for_counting_rounds(self):
+        finished = CompletedProcess(["bench-bin"], 0, "", "")
+        args = ("head", ["bench-bin"], Mock(), "case", "", 2, 0)
+        with (
+            patch.dict("perf_compare.os.environ", {"EV_PERF_COUNTS": "inherited"}),
+            patch("perf_compare.run", return_value=finished) as execute,
+            patch("perf_compare.wait_quiet") as quiet,
+        ):
+            bench(*args)
+            bench(*args, counts=True)
+        timed, counted = execute.call_args_list
+        self.assertNotIn("EV_PERF_COUNTS", timed.kwargs["env"])
+        self.assertEqual(counted.kwargs["env"]["EV_PERF_COUNTS"], "1")
+        quiet.assert_called_once_with(2, 0)
+
     def test_bench_failure_reports_the_last_twenty_lines_of_each_stream(self):
         stdout = [f"out {i}" for i in range(22)]
         stderr = [f"err {i}" for i in range(22)]
