@@ -140,12 +140,7 @@ impl<'a> Budget<'a> {
                 None
             };
             if let Some(Ok(data)) = data {
-                let url = format!("data:{};base64,{}", attachment.mime, STANDARD.encode(data));
-                parts.push(if chat {
-                    json!({"type":"image_url","image_url":{"url":url}})
-                } else {
-                    json!({"type":"input_image","image_url":url})
-                });
+                parts.push(image_part(&attachment.mime, &data, chat));
             } else {
                 let note = note.unwrap_or_else(|| {
                     format!("[image {:?} is no longer available]", attachment.name)
@@ -154,6 +149,24 @@ impl<'a> Budget<'a> {
             }
         }
         parts
+    }
+}
+
+fn image_part(mime: &str, data: &[u8], chat: bool) -> Value {
+    let encoded = base64::encoded_len(data.len(), true).expect("image fits in a string");
+    let mut url = String::with_capacity("data:;base64,".len() + mime.len() + encoded);
+    url.push_str("data:");
+    url.push_str(mime);
+    url.push_str(";base64,");
+    STANDARD.encode_string(data, &mut url);
+    if chat {
+        let mut part = json!({"type":"image_url"});
+        part["image_url"]["url"] = Value::String(url);
+        part
+    } else {
+        let mut part = json!({"type":"input_image"});
+        part["image_url"] = Value::String(url);
+        part
     }
 }
 
@@ -323,6 +336,32 @@ mod tests {
         // a model without image input gets a note for each image, whatever
         // its age: a new image rewrites none of the history.
         assert_eq!(images_left_out(&request(&[1; 13]), Some(false)), 0);
+    }
+    #[test]
+    fn image_parts_preserve_the_data_url_in_both_formats() {
+        for size in [1, 2, 3, 4097] {
+            let data: Vec<_> = (0..=255u8).cycle().take(size).collect();
+            let expected = format!("data:image/png;base64,{}", STANDARD.encode(&data));
+            let request = Request {
+                messages: vec![Arc::new(Message {
+                    role: "user".into(),
+                    attachments: vec![image(0)],
+                    ..Message::default()
+                })],
+                blobs: Some(Arc::new(move |_: &str| Ok(data.clone()))),
+                ..Request::default()
+            };
+            let parts =
+                |chat| Budget::new(&request).parts(&request.messages[0], chat, None, "model");
+            assert_eq!(
+                parts(false),
+                [json!({"type":"input_image","image_url":expected})]
+            );
+            assert_eq!(
+                parts(true),
+                [json!({"type":"image_url","image_url":{"url":expected}})]
+            );
+        }
     }
     #[test]
     fn latest_images_are_loaded_and_missing_blobs_become_notes() {
