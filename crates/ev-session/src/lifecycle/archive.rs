@@ -74,7 +74,11 @@ impl Manager {
         Ok(())
     }
 
+    // explicit-choice entry points only build historical receipt fixtures;
+    // production archives through `archive_session`, which inherits the
+    // recorded choice.
     /// Archive with an explicit historical receipt choice.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn archive(&self, id: &str, client: &str, keep: bool) -> Result<()> {
         self.archive_with(
             id,
@@ -86,6 +90,7 @@ impl Manager {
         )
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn archive_reviewed(&self, id: &str, client: &str, review: Value) -> Result<()> {
         self.archive_with(
             id,
@@ -97,11 +102,13 @@ impl Manager {
         )
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn archive_with(&self, id: &str, client: &str, archive: ArchiveRequest) -> Result<()> {
         self.archive_loaded(&self.get(id)?, client, archive, |_| {})
     }
 
     /// Archive exactly the loaded session, even if its ID is reused.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn archive_loaded(
         &self,
         session: &Arc<Session>,
