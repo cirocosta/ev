@@ -138,8 +138,8 @@ impl Session {
         let native_planning = self.native_planning(&session);
         let input = messages
             .iter()
-            .filter(|message| !text(message, "input").is_empty())
-            .map(|message| text(message, "text"))
+            .filter(|message| !text(&message.value, "input").is_empty())
+            .map(|message| text(&message.value, "text"))
             .collect::<Vec<_>>()
             .join("\n");
         let selected = mentioned(&catalog, &input)?;
@@ -148,8 +148,8 @@ impl Session {
         let mut total = 0usize;
         for skill in selected {
             check_cancel(cancel)?;
-            let body = if let Some(&body) = delivered.get(skill.path.as_str()) {
-                Cow::Borrowed(body)
+            let body = if let Some(captured) = delivered.get(skill.path.as_str()) {
+                Cow::Borrowed(text(&captured.value, "text"))
             } else {
                 let instructions =
                     ev_tools::skills::read(&catalog, &skill.path, "").map_err(|error| {
@@ -181,11 +181,12 @@ impl Session {
         // compare with the current retained body before any of these
         // appends can change the latest delivery, even for shared paths.
         bodies.retain(|(path, body)| {
-            !delivered.contains_key(path)
-                || owner
-                    .state
-                    .last_skill(path, start)
-                    .is_none_or(|record| text(&record.value(), "text") != body.as_ref())
+            let Some(captured) = delivered.get(path) else {
+                return true;
+            };
+            owner.state.last_skill(path, start).is_none_or(|record| {
+                !captured.is_record(record) && text(&record.value(), "text") != body.as_ref()
+            })
         });
         for (path, body) in bodies {
             check_cancel(cancel)?;
@@ -235,8 +236,26 @@ pub(crate) struct TurnRequests {
     scanned: usize,
     started: bool,
     // share captured bodies with preparation after releasing the session lock.
-    messages: Vec<Arc<Value>>,
+    messages: Vec<Arc<CapturedMessage>>,
 }
+
+#[derive(Debug)]
+struct CapturedMessage {
+    value: Value,
+    skill_line: Option<bytes::Bytes>,
+}
+
+impl CapturedMessage {
+    fn is_record(&self, record: &MessageRecord) -> bool {
+        // both handles keep the same immutable bytes alive. a rewritten
+        // record drops its line identity and must compare decoded text.
+        self.skill_line
+            .as_ref()
+            .zip(record.line())
+            .is_some_and(|(a, b)| a.as_ptr() == b.as_ptr() && a.len() == b.len())
+    }
+}
+
 impl TurnRequests {
     fn update(&mut self, turn: &str, lines: &[bytes::Bytes]) {
         if self.turn != turn || self.scanned > lines.len() {
@@ -248,7 +267,7 @@ impl TurnRequests {
             if let Some(start) = lines.iter().rposition(|line| starts(&decode(line), turn)) {
                 self.started = true;
                 for line in &lines[start..] {
-                    self.collect(decode(line));
+                    self.collect(line, decode(line));
                 }
             }
             self.scanned = lines.len();
@@ -261,15 +280,19 @@ impl TurnRequests {
                 self.messages.clear();
             }
             if self.started {
-                self.collect(event);
+                self.collect(line, event);
             }
         }
         self.scanned = lines.len();
     }
-    fn collect(&mut self, mut event: Value) {
+    fn collect(&mut self, line: &bytes::Bytes, mut event: Value) {
         let message = event["message"].take();
-        if !text(&message, "input").is_empty() || !text(&message, "skill").is_empty() {
-            self.messages.push(Arc::new(message));
+        let skill = !text(&message, "skill").is_empty();
+        if skill || !text(&message, "input").is_empty() {
+            self.messages.push(Arc::new(CapturedMessage {
+                value: message,
+                skill_line: skill.then(|| line.clone()),
+            }));
         }
     }
 }
@@ -284,12 +307,12 @@ fn check_cancel(cancel: &AtomicBool) -> Result<()> {
         Ok(())
     }
 }
-fn skill_bodies(messages: &[Arc<Value>]) -> BTreeMap<&str, &str> {
+fn skill_bodies(messages: &[Arc<CapturedMessage>]) -> BTreeMap<&str, &CapturedMessage> {
     messages
         .iter()
         .filter_map(|message| {
-            let path = text(message, "skill");
-            (!path.is_empty()).then(|| (path, text(message, "text")))
+            let path = text(&message.value, "skill");
+            (!path.is_empty()).then_some((path, message.as_ref()))
         })
         .collect()
 }
@@ -398,7 +421,7 @@ mod tests {
             requests
                 .messages
                 .iter()
-                .map(|message| text(message, "text").to_owned())
+                .map(|message| text(&message.value, "text").to_owned())
                 .collect()
         };
         let mut records = vec![start("a"), input("first")];
@@ -483,7 +506,13 @@ mod tests {
         );
         assert!(text(&captured, "text").contains("Preserve the user's existing draft."));
         fixture.session.prepare_context(&cancel).unwrap();
-        assert_eq!(lock(&fixture.session.inner).state.message_records.len(), 2);
+        {
+            let owner = lock(&fixture.session.inner);
+            assert_eq!(owner.state.message_records.len(), 2);
+            let retained = owner.state.message_records.last().unwrap();
+            let delivered = skill_bodies(&owner.requests.messages);
+            assert!(delivered[text(&captured, "skill")].is_record(retained));
+        }
         fs::remove_file(fixture.root.join("SKILL.md")).unwrap();
         fixture.record(
             "message",
