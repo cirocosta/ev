@@ -468,6 +468,40 @@ fn codex_cli_login_is_read_only_and_full_output_replays() {
 }
 
 #[test]
+fn provider_request_bytes_keep_the_same_key_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let codex = codex::Codex::new(codex_config(&temp, "m", "")).unwrap();
+    let chat = chat("https://example.com".into());
+    let request = Request {
+        session: "s".into(),
+        instructions: "ok".into(),
+        messages: vec![Arc::new(Message {
+            role: "user".into(),
+            text: "hi\n".into(),
+            ..Message::default()
+        })],
+        ..Request::default()
+    };
+    // independent of the JSON map used by both the fresh and cached paths.
+    let expected = concat!(
+        r#"{"include":["reasoning.encrypted_content"],"input":["#,
+        r#"{"content":[{"text":"hi\n","type":"input_text"}],"role":"user","type":"message"}],"#,
+        r#""instructions":"ok","model":"m","parallel_tool_calls":true,"prompt_cache_key":"s","#,
+        r#""store":false,"stream":true,"tools":[]}"#,
+    );
+    for _ in 0..2 {
+        assert_eq!(codex.encode(&request, false).unwrap(), expected.as_bytes());
+    }
+    assert_eq!(
+        serde_json::to_string(&chat.body(&request).unwrap()).unwrap(),
+        concat!(
+            r#"{"messages":[{"content":"ok","role":"system"},{"content":"hi\n","role":"user"}],"#,
+            r#""model":"m","stream":true,"stream_options":{"include_usage":true},"tools":[]}"#,
+        )
+    );
+}
+
+#[test]
 fn replay_estimates_count_the_encoded_bytes_of_matching_items() {
     let temp = tempfile::tempdir().unwrap();
     let codex = codex::Codex::new(codex_config(&temp, "m", "low")).unwrap();
