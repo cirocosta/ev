@@ -146,43 +146,61 @@ impl Session {
         if !notice.is_empty() {
             start["notice"] = json!(notice);
         }
-        let mut opening = vec![("turn.start", "turn_start", start)];
+        let start = ("turn.start", "turn_start", start);
         // a compaction request is retired, never delivered: its turn sends
         // the model nothing, so voice context and delegation results wait
         // for the next turn.
         if let Some(input) = owner.state.queue().first().filter(|input| input.compact) {
-            opening.push((
+            let discard = (
                 "discard",
                 "discard",
                 json!({"input":input.id,"reason":ev_protocol::COMPACT_REQUESTED}),
-            ));
+            );
             owner.compact_turn = true;
-            return self.open_turn(owner, id, opening);
+            return self.open_turn(owner, id, [start, discard]);
         }
         let voice_context = owner.state.voice_context();
-        if !voice_context.is_empty() {
-            opening.push((
+        let voice = (!voice_context.is_empty()).then(|| {
+            (
                 "message",
                 "message",
                 json!({"role":"user","voice":true,"text":voice_context}),
-            ));
+            )
+        });
+        let queued = owner
+            .state
+            .queue()
+            .first()
+            .map(|input| ("message", "message", queued_message(input, &owner.state)));
+        let delegations = Self::delegation_messages(owner);
+        match (voice, queued) {
+            (None, Some(input)) if delegations.is_empty() => {
+                self.open_turn(owner, id, [start, input]);
+            }
+            (voice, queued) => {
+                let mut opening = Vec::with_capacity(
+                    1 + usize::from(voice.is_some())
+                        + usize::from(queued.is_some())
+                        + delegations.len(),
+                );
+                opening.push(start);
+                opening.extend(voice);
+                opening.extend(queued);
+                opening.extend(
+                    delegations
+                        .into_iter()
+                        .map(|message| ("message", "message", message)),
+                );
+                self.open_turn(owner, id, opening);
+            }
         }
-        if let Some(input) = owner.state.queue().first() {
-            opening.push(("message", "message", queued_message(input, &owner.state)));
-        }
-        opening.extend(
-            Self::delegation_messages(owner)
-                .into_iter()
-                .map(|message| ("message", "message", message)),
-        );
-        self.open_turn(owner, id, opening);
     }
     /// Append the opening records of turn `id` and run it.
-    fn open_turn(
+    fn open_turn<'a>(
         self: &Arc<Self>,
         owner: &mut Inner,
         id: String,
-        opening: Vec<(&str, &str, Value)>,
+        opening: impl IntoIterator<Item = (&'a str, &'a str, Value), IntoIter: ExactSizeIterator>,
     ) {
         if let Err(error) = self.append_group(owner, opening, AppendClass::Normal) {
             if owner.state.turn.as_deref() == Some(id.as_str()) {
