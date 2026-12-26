@@ -399,7 +399,20 @@ fn held_plain_home_blocks_true_quit_until_explicit_discard() {
     assert!(!rig.desk().quit_requested());
     ledger.hold.store(false, Ordering::SeqCst);
     rig.until_shown("Session created. Continue to finish setup.");
-    rig.click_label("Discard setup");
+    // Tab through the presented controls, without assuming a sidebar tab order.
+    let nodes = rig.script.handler().geometry().iter().count();
+    assert!(
+        (0..nodes).any(|_| {
+            rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+            let handler = rig.script.handler();
+            handler
+                .focused_node_id()
+                .and_then(|id| handler.geometry().get(id))
+                .is_some_and(|node| node.label() == "Discard setup")
+        }),
+        "Tab reaches Discard setup"
+    );
+    rig.enter(false);
     assert_eq!(rig.desk().start_message(), Some("original draft"));
     assert_eq!(page(&mut rig), Some("home"));
     rig.script.command(ev_host::Command::QuitRequested);
