@@ -151,6 +151,35 @@ fn a_refused_record_ends_the_group_after_writing_the_ones_before_it() {
 }
 
 #[test]
+fn retry_cannot_clear_a_failed_durable_refold() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let (repaired, still_fenced) = {
+        let mut owner = lock(&session.inner);
+        // inject a broken durable prefix in this fixture, with no pending write.
+        let seq = owner.state.last_seq + 2;
+        owner
+            .journal
+            .append(
+                &json!({"seq":seq,"time":"2026-01-01T00:00:00Z","type":"status","status":{}}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        let cause = SessionError::invalid("the group could not be restored");
+        Session::restore_durable(&mut owner, &cause);
+        assert!(owner.broken.is_some() && !owner.journal.pending());
+        let repaired = session.repair_storage(&mut owner);
+        (repaired, owner.broken.is_some())
+    };
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(
+        repaired.unwrap_err().message,
+        "the group could not be restored"
+    );
+    assert!(still_fenced);
+}
+
+#[test]
 fn a_failed_group_sync_holds_the_group_until_repair_writes_it_as_a_unit() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let id = text(&session.info(), "id").to_owned();
