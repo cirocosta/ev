@@ -62,6 +62,14 @@ pub enum OutputEnd {
     Aborted,
 }
 
+/// Whether decoding the observed chunk preserved the original bytes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum OutputEncoding {
+    #[default]
+    Utf8,
+    Lossy,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Observation {
     pub id: String,
@@ -74,7 +82,7 @@ pub struct Observation {
     /// The chunk required lossy UTF-8 conversion. Machine consumers reject
     /// it instead of accepting silently changed data.
     #[serde(skip)]
-    pub invalid_utf8: bool,
+    pub output_encoding: OutputEncoding,
     #[serde(skip_serializing_if = "is_false")]
     pub truncated: bool,
     #[serde(skip)]
@@ -878,7 +886,7 @@ impl Process {
             exit_code: state.exit_code,
             output: String::new(),
             output_end: state.output_end,
-            invalid_utf8: false,
+            output_encoding: OutputEncoding::Utf8,
             failure_like_output: state.failure_output.seen,
             output_bytes,
             output_lines,
@@ -907,7 +915,7 @@ impl Process {
             lock(&self.state.0).carry = bytes.split_off(at);
         }
         observation.output = String::from_utf8(bytes).unwrap_or_else(|error| {
-            observation.invalid_utf8 = true;
+            observation.output_encoding = OutputEncoding::Lossy;
             String::from_utf8_lossy(error.as_bytes()).into_owned()
         });
         observation
@@ -1819,7 +1827,12 @@ mod construction_tests {
         assert!(!first.running);
         assert_eq!(first.exit_code, Some(0));
         assert_eq!(first.output_end, OutputEnd::Pending);
-        assert_eq!(first.invalid_utf8, !complete_output);
+        let encoding = if complete_output {
+            OutputEncoding::Utf8
+        } else {
+            OutputEncoding::Lossy
+        };
+        assert_eq!(first.output_encoding, encoding);
         assert_eq!(lock(&process.state.0).output_end, OutputEnd::Pending);
         std::fs::write(root.path().join("release"), b"").unwrap();
         let state = drained(&process.state);
@@ -1827,7 +1840,7 @@ mod construction_tests {
         drop(state);
         let second = process.observe(Duration::ZERO, &cancel, complete_output);
         assert_eq!(second.output_end, OutputEnd::Eof);
-        assert_eq!(second.invalid_utf8, !complete_output);
+        assert_eq!(second.output_encoding, encoding);
         let output = first.output + &second.output;
         eprintln!("exited before EOF, exact combined output={output:?}");
         process.stop(true);
@@ -1861,7 +1874,7 @@ mod construction_tests {
         assert_eq!(output, "valid");
         let mut ordinary = second.clone();
         ordinary.output_end = OutputEnd::Pending;
-        ordinary.invalid_utf8 = true;
+        ordinary.output_encoding = OutputEncoding::Lossy;
         assert_eq!(
             serde_json::to_value(ordinary).unwrap(),
             serde_json::to_value(&second).unwrap()
@@ -1873,7 +1886,7 @@ mod construction_tests {
         assert_eq!(final_observation.exit_code, Some(0));
         assert!(!final_observation.running);
         assert_eq!(final_observation.output_end, OutputEnd::Eof);
-        assert!(!final_observation.invalid_utf8);
+        assert_eq!(final_observation.output_encoding, OutputEncoding::Utf8);
         assert!(manager.settled());
     }
 }

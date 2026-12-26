@@ -1,6 +1,6 @@
 use super::{Candidate, PublicReport, check_cancel, validate_url};
 use crate::{Result, SessionError, clip};
-use ev_tools::shell::OutputEnd;
+use ev_tools::shell::{OutputEncoding, OutputEnd};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -247,7 +247,7 @@ impl GitHub {
             if observation.truncated || output.len() + observation.output.len() > 8 << 20 {
                 return Ok(ApiOutput::TooLarge);
             }
-            if observation.invalid_utf8 {
+            if observation.output_encoding == OutputEncoding::Lossy {
                 return Err(SessionError::invalid("GitHub returned non-UTF-8 output"));
             }
             output.push_str(&observation.output);
@@ -559,11 +559,21 @@ mod tests {
         )
         .with_command(command);
         let result = github.api(&[], None, &AtomicBool::new(false));
+        // A literal, correctly encoded replacement character is legitimate
+        // text. Reject decoding loss, not the appearance of that character.
+        fixture_command(
+            &root,
+            r#"#!/bin/sh
+        printf '{"text":"caf\357\277\275"}'
+        "#,
+        );
+        let valid = github.api(&[], None, &AtomicBool::new(false));
         std::fs::remove_dir_all(root).unwrap();
         assert_eq!(
             result.unwrap_err().message,
             "GitHub returned non-UTF-8 output"
         );
+        assert_eq!(valid.unwrap(), json!({"text":"caf�"}));
     }
 
     #[test]
