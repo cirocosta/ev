@@ -699,8 +699,18 @@ impl Manager {
                 if let Some(hook) = BEFORE_WORKING_REPLAY.take() {
                     hook();
                 }
-                let state = self.readable_state(id)?;
-                within(state.closed, &state.session)
+                match self.readable_state(id) {
+                    Ok(state) => within(state.closed, &state.session),
+                    Err(error)
+                        if error.code == ErrorCode::Invalid
+                            && self.retired_dependency_header(id).is_some_and(|header| {
+                                !crate::lifecycle::retired_header_may_use(&header, path)
+                            }) =>
+                    {
+                        false
+                    }
+                    Err(error) => return Err(error),
+                }
             };
             if working {
                 return Ok(Some(id.to_owned()));

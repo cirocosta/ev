@@ -5,6 +5,18 @@ use crate::{
     text, valid_id,
 };
 
+/// A retired journal cannot prove a volume settled. Only a known, disjoint
+/// binding rules it out as a possible user of the volume.
+pub(crate) fn retired_header_may_use(header: &Value, volume: &Path) -> bool {
+    let may_overlap = |name: &str| {
+        let path = Path::new(name);
+        !path.is_absolute() || path.starts_with(volume)
+    };
+    may_overlap(text(header, "cwd"))
+        || !header["workspace"].is_null() && may_overlap(text(&header["workspace"], "path"))
+        || !header["discovery"].is_null() && may_overlap(text(&header["discovery"], "root"))
+}
+
 /// Replay already decoded records in order, returning the first transition error.
 pub(crate) fn validate_history(events: &[Value]) -> Result<AuthoritativeState> {
     let mut state = AuthoritativeState::default();
@@ -106,6 +118,19 @@ impl Manager {
                     // A damaged journal must not let us delete a volume it may use.
                     // Deleting a plain session does not remove its directory.
                     Err(error) if error.code == ErrorCode::Invalid => {
+                        if let Some(header) = self.retired_dependency_header(other) {
+                            if text(&header["parent"], "session") == id
+                                || text(&header["discovery"], "owner") == id
+                                || path.is_some_and(|path| {
+                                    retired_header_may_use(&header, Path::new(path))
+                                })
+                            {
+                                return Err(SessionError::invalid(format!(
+                                    "retired session {other} may depend on {id}: {error}"
+                                )));
+                            }
+                            continue;
+                        }
                         if let Some(path) = path
                             && self.readable_state(other).map_or(true, |state| {
                                 Path::new(text(&state.session, "cwd")).starts_with(path)
@@ -158,6 +183,17 @@ impl Manager {
             return None;
         }
         Some(read(text(&summary, "status") == "closed", &summary))
+    }
+
+    /// Negative dependency evidence only; a retired session is never loaded.
+    pub(crate) fn retired_dependency_header(&self, id: &str) -> Option<Value> {
+        let (event, _) = crate::volumes::passive_volume_header(&self.path(id))?;
+        let header = event.get("session")?;
+        (text(header, "id") == id
+            && ["pod", "workspace", "discovery"]
+                .iter()
+                .any(|field| header.get(field).is_some_and(|value| !value.is_null())))
+        .then(|| header.clone())
     }
 
     /// The state of session `id`, or of its records before any damage: the

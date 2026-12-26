@@ -60,6 +60,11 @@ fn retired_command(command: &str) -> Result<()> {
 pub fn run(input: &[String]) -> Result<()> {
     if let Some(command) = input.first() {
         retired_command(command)?;
+        if matches!(command.as_str(), "help" | "--help" | "-h" | "-help")
+            && let Some(topic) = input.get(1)
+        {
+            retired_command(topic)?;
+        }
     }
     // more words make a prompt, as in ev help me fix this: answering that
     // with exit 0 on stdout would pass for the agent's reply.
@@ -360,6 +365,9 @@ impl App {
         } else {
             remote
         };
+        if name.starts_with("vm:") {
+            return Err(Error::Usage("vm: remotes are no longer supported".into()));
+        }
         if name.is_empty() {
             return Err(Error::Message("no default remote is configured".into()));
         }
@@ -2513,7 +2521,9 @@ fn check_implicit_prompt(args: &Args, terminal: bool) -> Result<()> {
     } else {
         args.literal_from() == Some(0)
     };
-    if !escaped && let Some(command) = args.words.first() {
+    if args.literal_from() != Some(0)
+        && let Some(command) = args.words.first()
+    {
         retired_command(command)?;
     }
     if !escaped && let Some(refusal) = misspelled(&args.words) {

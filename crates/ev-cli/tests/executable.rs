@@ -462,6 +462,11 @@ fn retired_launch_options_do_not_start_a_server_or_send_a_prompt() {
         (&["vm", "--help"][..], "ev vm is no longer supported"),
         (&["pod", "abc"], "ev pod is no longer supported"),
         (&["worker", "serve"], "ev worker is no longer supported"),
+        (&["help", "pod", "abc"], "ev pod is no longer supported"),
+        (
+            &["--remote", "local", "pod", "--", "abc"],
+            "ev pod is no longer supported",
+        ),
         (
             &["compute", "--refresh"],
             "ev compute is no longer supported",
@@ -489,6 +494,30 @@ fn retired_launch_options_do_not_start_a_server_or_send_a_prompt() {
     }
     assert!(!dir.path().join("state").exists());
     assert!(!dir.path().join("home").exists());
+}
+
+#[test]
+fn a_saved_vm_default_does_not_start_a_local_server() {
+    for remotes in [
+        json!({}),
+        json!({"vm:/old":{"url":"http://127.0.0.1:1","token":"fixture"}}),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        fs::create_dir(&state).unwrap();
+        private_json(
+            &state.join("remotes.json"),
+            &json!({"default":"vm:/old","remotes":remotes}),
+        );
+        let output = run(dir.path(), &["ask", "--remote", "default", "check"]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(
+            stderr.contains("vm: remotes are no longer supported"),
+            "{stderr}"
+        );
+        assert!(!state.join("ev.sock").exists());
+    }
 }
 
 #[test]

@@ -393,20 +393,4 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert!(requests[0].0.starts_with("GET /v1/info "));
     }
-
-    #[test]
-    fn pools_are_listed_fresh_on_request() {
-        let (client, task) = crate::tests::server(vec![
-            r#"{"pools":[{"name":"gpu","status":"ok","sessions":2}]}"#.into(),
-        ]);
-        let pools = client.compute(true).unwrap();
-        assert_eq!((pools[0].name.as_str(), pools[0].sessions), ("gpu", 2));
-        let requests = task.join().unwrap();
-        assert_eq!(requests.len(), 1);
-        assert!(
-            requests[0]
-                .0
-                .starts_with("GET /v1/compute-pools?refresh=true ")
-        );
-    }
 }

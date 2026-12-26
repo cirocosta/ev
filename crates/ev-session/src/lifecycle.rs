@@ -11,7 +11,7 @@ mod fork_history;
 mod reads;
 mod workspace;
 
-pub(crate) use reads::validate_history;
+pub(crate) use reads::{retired_header_may_use, validate_history};
 pub(crate) use workspace::run_project;
 
 #[cfg(test)]

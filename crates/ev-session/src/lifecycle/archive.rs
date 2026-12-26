@@ -84,6 +84,7 @@ impl Manager {
     ) -> Result<()> {
         let drain = || drain(session);
         if let Some(review) = archive.review.take() {
+            archive.keep_workspace = false;
             archive.review = Some(normalize_review(review)?);
         }
         let id = session.id();
