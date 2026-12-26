@@ -950,18 +950,41 @@ impl App {
         }
         let app = Self::find()?;
         let (client, session, _) = app.locate(&args, &args.words[0])?;
-        claim(&client, &session.id, session_incarnation(&session)?)?;
+        let expected = session_incarnation(&session)?;
+        claim(&client, &session.id, expected)?;
         client.close(
             &session.id,
             &ev_client::Close {
-                expected_incarnation: Some(session_incarnation(&session)?.to_owned()),
+                expected_incarnation: Some(expected.to_owned()),
                 discard_owned_volume: session.volume.is_some(),
                 ..Default::default()
             },
         )?;
         say!("ev: closed {}", session.id);
         if session.volume.is_some() {
-            say!("ev: archive retains conversation history, not the owned workspace");
+            // replaying a completed archive preserves its original disposition.
+            let archive = client
+                .session(&session.id)
+                .ok()
+                .filter(|row| {
+                    row.incarnation.as_deref() == Some(expected)
+                        && row.status == ev_client::SESSION_CLOSED
+                })
+                .and_then(|row| row.archive);
+            let message = match archive
+                .as_ref()
+                .map(|a| (a.complete, a.keep_workspace, a.volume_cleanup.as_deref()))
+            {
+                Some((true, false, Some("reclaimed" | "absent"))) => {
+                    "archive retains conversation history, not the owned workspace"
+                }
+                Some((true, _, None)) => "archive does not record removal of the owned workspace",
+                Some((false, false, Some("pending" | "retired"))) => {
+                    "owned workspace cleanup is incomplete"
+                }
+                _ => "owned workspace cleanup could not be verified",
+            };
+            say!("ev: {message}");
         }
         Ok(())
     }
