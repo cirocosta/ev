@@ -4,6 +4,20 @@
 //! journals. A loaded [`Session`] serializes admission and publication under
 //! its owner lock. Journal writes establish the committed history; the session
 //! catalog projects that history for discovery, not for admission.
+//!
+//! Choose a `Manager` method by whether the caller needs an owner:
+//!
+//! - Use [`Manager::list`] or [`Manager::listed`] for discovery. A listing
+//!   row can describe a damaged journal; it is not proof that a command
+//!   can run. Use [`Manager::describe`] when damage must be reported as an error.
+//! - Use [`Manager::read_records`] for incarnation-bound pages of committed
+//!   records, or [`Manager::read_transcript`] for a bounded text export.
+//!   Neither loads or repairs a dormant session.
+//! - Use [`Manager::attach`] to follow history from a cursor. It can follow
+//!   a settled dormant journal without loading it, but may load a session
+//!   that needs recovery.
+//! - Use [`Manager::get`] when the caller needs the session owner. Loading
+//!   can recover interrupted work; do not use it as a read-only lookup.
 mod assistant;
 pub use assistant::{
     CatalogEntry as AssistantCatalogEntry, legacy_visible as legacy_session_discoverable,
@@ -814,6 +828,9 @@ impl Manager {
         let id = catalog::SessionId::parse(id).expect("published session id");
         self.catalog.changed(id);
     }
+    /// Describe one session without loading or repairing it.
+    ///
+    /// Unlike [`Self::listed`], this reports a damaged journal as an error.
     pub fn describe(&self, id: &str) -> Result<Value> {
         validate_id(id)?;
         Ok(Arc::unwrap_or_clone(self.catalog.describe(id)?))
@@ -834,6 +851,10 @@ impl Manager {
         }
         Journal::snapshot(&self.path(id))
     }
+    /// List session summaries without loading or repairing dormant sessions.
+    ///
+    /// A row is for discovery, not authority to run a command against the
+    /// session. A damaged journal can appear as a placeholder row.
     pub fn list(&self) -> Result<Vec<Value>> {
         Ok(self.catalog.list()?)
     }
