@@ -7,14 +7,7 @@ use crate::{
 
 /// Whether a client may claim the session.
 fn claimable(owner: &Inner) -> bool {
-    // a closed pod session whose workspace has not come back is claimed
-    // to close it again; nothing else runs in it. closing left it
-    // stopping, so that alone does not refuse.
-    let unfinished = owner.state.closed
-        && owner.state.delete.is_none()
-        && owner.state.has_pod()
-        && !owner.state.archive_complete();
-    !owner.unloaded && (unfinished || !(owner.stopping || owner.state.closed))
+    !(owner.unloaded || owner.stopping || owner.state.closed)
 }
 
 /// Refuse a client other than the one controlling the session, if one does.

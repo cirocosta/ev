@@ -1,33 +1,5 @@
 use super::*;
 
-#[test]
-fn microvm_history_requires_exact_pins_and_v1_worker() {
-    let sha = "a".repeat(64);
-    let mut session = json!({"id":"abc","volume":{},"pod":{
-        "provider":"microvm","pool":"proof","context":"proof","namespace":"","name":"ev-abc",
-        "image":format!("sha256:{sha}"),"cpu":"1","memory":"512Mi","disk":"1024",
-        "workspace":crate::MICROVM_WORKSPACE,"spec":{
-            "version":1,"worker_version":1,"firecracker_sha256":sha,"kernel_sha256":sha,
-            "rootfs_sha256":sha,"boot_args":"quiet","cpus":1,"memory_mib":512,"disk_bytes":1024
-        }
-    }});
-    check_pod(&session).unwrap();
-    for (key, value) in [
-        ("workspace", json!("/host")),
-        ("image", json!("latest")),
-        ("cpu", json!("2")),
-        ("env", json!({"SECRET":"value"})),
-    ] {
-        let mut other = session.clone();
-        other["pod"][key] = value;
-        assert!(check_pod(&other).is_err(), "accepted {key}");
-    }
-    session["pod"]["spec"]["worker_version"] = json!(2);
-    check_pod(&session).unwrap();
-    session["pod"]["spec"]["worker_version"] = json!(3);
-    assert!(check_pod(&session).is_err());
-}
-
 fn event(state: &AuthoritativeState, kind: &str, payload_key: &str, payload: Value) -> Value {
     let mut raw = json!({"seq":state.last_seq+1,"time":"2026-10-23T12:00:00Z","type":kind});
     raw[payload_key] = payload;
@@ -46,6 +18,65 @@ fn state() -> AuthoritativeState {
     );
     s
 }
+#[test]
+fn retired_workspace_records_are_refused_by_both_authority_paths() {
+    let id = "a".repeat(32);
+    let handle = "b".repeat(32);
+    let cwd = format!("/state/volumes/live/{handle}/data");
+    let volume_header = json!({"id":id,"cwd":cwd,"volume":{
+        "handle":handle,"request_hash":"c".repeat(64),"inputs":[]
+    }});
+    let empty = AuthoritativeState::default();
+    let refuse = |before: &AuthoritativeState, raw: Value, expected: &str| {
+        let line = Bytes::from(serde_json::to_vec(&raw).unwrap());
+        let mut values = before.clone();
+        let mut lines = before.clone();
+        let error = values.apply(&raw).unwrap_err();
+        let from_text = lines
+            .apply_text(std::str::from_utf8(&line).unwrap(), &line)
+            .unwrap_err();
+        assert_eq!(error.to_string(), from_text.to_string());
+        assert!(error.to_string().contains(expected), "{error}");
+        assert_eq!(values.last_seq, before.last_seq);
+        assert_eq!(lines.last_seq, before.last_seq);
+    };
+    for (field, old) in [
+        ("pod", json!({"provider":"docker"})),
+        ("workspace", json!({"materialization":"git-copy-v1"})),
+        ("discovery", json!({"owner":id})),
+    ] {
+        let mut header = volume_header.clone();
+        header[field] = old;
+        refuse(&empty, event(&empty, "session", "session", header), field);
+    }
+    let mut pending = empty;
+    let mut header = volume_header;
+    header["discovery"] = Value::Null;
+    apply(&mut pending, "session", "session", header);
+    for (kind, key, data) in [
+        (
+            "workspace_base",
+            "workspace_base",
+            json!({"commit":"d".repeat(40)}),
+        ),
+        ("pod.restart", "pod_restart", json!({"uid":"u1"})),
+        (
+            "workspace_ready",
+            "workspace_ready",
+            json!({"id":id,"path":cwd,"pod_uid":"u1"}),
+        ),
+    ] {
+        refuse(&pending, event(&pending, kind, key, data), "retired");
+    }
+    apply(
+        &mut pending,
+        "workspace_ready",
+        "workspace_ready",
+        json!({"id":id,"path":cwd}),
+    );
+    assert!(pending.workspace_ready());
+}
+
 fn start(s: &mut AuthoritativeState) {
     apply(s, "turn.start", "turn_start", json!({"id":"turn"}));
 }
@@ -1255,312 +1286,6 @@ fn native_checkpoint_falls_back_to_original_history_after_model_switch() {
 }
 
 #[test]
-fn pod_mounts_and_variables_are_checked() {
-    let id = "a".repeat(32);
-    let volume = "b".repeat(32);
-    let header = |extra: Value| {
-        let mut pod = json!({"provider":"kubernetes","pool":"kind-ev","context":"kind-ev","namespace":"ev","name":format!("ev-{id}"),
-            "image":"rust:1","cpu":"2","memory":"4Gi","disk":"20Gi"});
-        for (key, value) in extra.as_object().unwrap() {
-            pod[key] = value.clone();
-        }
-        json!({"id":id,"cwd":format!("/state/volumes/live/{volume}/data"),
-            "volume":{"handle":volume,"request_hash":"c".repeat(64),"inputs":[]},
-            "pod":pod})
-    };
-    let mut s = AuthoritativeState::default();
-    apply(
-        &mut s,
-        "session",
-        "session",
-        header(
-            json!({"mounts":{"/usr/local/cargo/registry":"cargo-registry"},
-            "env":{"CARGO_TARGET_DIR":"/cache/target"},
-            "spec":{"runtimeClassName":"gvisor"}}),
-        ),
-    );
-    // a restart needs a ready pod; afterwards it records the new UID.
-    let restart =
-        |s: &AuthoritativeState| event(s, "pod.restart", "pod_restart", json!({"uid":"u2"}));
-    assert!(s.clone().apply(&restart(&s)).is_err());
-    let path = format!("/state/volumes/live/{volume}/data");
-    apply(
-        &mut s,
-        "workspace_ready",
-        "workspace_ready",
-        json!({"id":id,"path":path,"pod_uid":"u1"}),
-    );
-    apply(&mut s, "pod.restart", "pod_restart", json!({"uid":"u2"}));
-    assert!(
-        s.clone()
-            .apply(&event(&s, "pod.restart", "pod_restart", json!({"uid":""})))
-            .is_err()
-    );
-    apply(&mut s, "close", "close", json!({}));
-    assert!(s.clone().apply(&restart(&s)).is_err());
-    for bad in [
-        json!({"mounts":{"relative":"cache"}}),
-        json!({"mounts":{"/cache/../etc":"cache"}}),
-        json!({"mounts":{"/cache":"Not_A_Label"}}),
-        json!({"mounts":{"/ev":"cache"}}),
-        json!({"mounts":{"/state":"cache"}}),
-        json!({"mounts":["/cache"]}),
-        json!({"env":{"1BAD":"x"}}),
-        json!({"env":{"GOOD":"line\nbreak"}}),
-        json!({"env":{"GOOD":7}}),
-        json!({"spec":{"hostNetwork":true}}),
-        json!({"spec":["runtimeClassName"]}),
-        // a Kubernetes pod needs its namespace; a container has none.
-        json!({"namespace":""}),
-        json!({"provider":"docker"}),
-        json!({"provider":"docker","namespace":"","spec":{"runtimeClassName":"gvisor"}}),
-        // every pod names its provider.
-        json!({"provider":""}),
-        json!({"provider":"podman","namespace":""}),
-    ] {
-        let mut s = AuthoritativeState::default();
-        assert!(
-            s.apply(&event(&s, "session", "session", header(bad.clone())))
-                .is_err(),
-            "{bad}"
-        );
-    }
-}
-
-#[test]
-fn only_an_ssh_pod_keeps_its_workspace_under_a_home_of_its_own() {
-    let id = "a".repeat(32);
-    let volume = "b".repeat(32);
-    let cwd = format!("/state/volumes/live/{volume}/data");
-    let header = |extra: Value| {
-        let mut pod = json!({"provider":"kubernetes","pool":"kind-ev","context":"kind-ev","namespace":"ev","name":format!("ev-{id}"),
-            "image":"rust:1","cpu":"2","memory":"4Gi","disk":"20Gi"});
-        for (key, value) in extra.as_object().unwrap() {
-            pod[key] = value.clone();
-        }
-        json!({"id":id,"cwd":cwd,
-            "volume":{"handle":volume,"request_hash":"c".repeat(64),"inputs":[]},
-            "pod":pod})
-    };
-    let ssh = |extra: Value| {
-        let mut pod = json!({"provider":"ssh","namespace":"",
-            "workspace":"/home/dev/.ev/s1/work"});
-        for (key, value) in extra.as_object().unwrap() {
-            pod[key] = value.clone();
-        }
-        header(pod)
-    };
-    // a pod without one records no workspace, byte for byte.
-    let plain = header(json!({}));
-    let pod: crate::event::SessionPod = serde_json::from_value(plain["pod"].clone()).unwrap();
-    assert_eq!(pod.workspace(&cwd), cwd);
-    assert_eq!(
-        serde_json::to_string(&pod).unwrap(),
-        format!(
-            r#"{{"provider":"kubernetes","pool":"kind-ev","context":"kind-ev","namespace":"ev","name":"ev-{id}","image":"rust:1","cpu":"2","memory":"4Gi","disk":"20Gi"}}"#
-        )
-    );
-
-    let own = ssh(json!({"env":{"A":"b"}}));
-    let mut s = AuthoritativeState::default();
-    apply(&mut s, "session", "session", own.clone());
-    let pod: crate::event::SessionPod = serde_json::from_value(own["pod"].clone()).unwrap();
-    assert_eq!(pod.workspace(&cwd), "/home/dev/.ev/s1/work");
-    assert_eq!(serde_json::to_value(&pod).unwrap(), own["pod"]);
-    // readiness still names the session's volume.
-    apply(
-        &mut s,
-        "workspace_ready",
-        "workspace_ready",
-        json!({"id":id,"path":cwd,"pod_uid":"u1"}),
-    );
-    // a typed pod refuses null for a string, so the authority does.
-    let error = check_pod(&header(json!({"workspace":null}))).unwrap_err();
-    assert!(
-        error.contains("only an SSH pod keeps a workspace"),
-        "{error}"
-    );
-    let long = format!("/{}/work", "a".repeat(1020));
-    for bad in [
-        // kubectl and docker keep the workspace at the volume's path.
-        header(json!({"workspace":"/home/dev/.ev/s1/work"})),
-        header(json!({"provider":"docker","namespace":"",
-            "workspace":"/home/dev/.ev/s1/work"})),
-        header(json!({"workspace":7})),
-        // an SSH pod needs one, and has no namespace, spec, or mounts.
-        ssh(json!({"workspace":""})),
-        ssh(json!({"workspace":null})),
-        ssh(json!({"namespace":"ev"})),
-        ssh(json!({"spec":{"runtimeClassName":"gvisor"}})),
-        ssh(json!({"mounts":{"/cache":"cargo"}})),
-        ssh(json!({"workspace":"relative/work"})),
-        ssh(json!({"workspace":"/"})),
-        ssh(json!({"workspace":"/work"})),
-        ssh(json!({"workspace":"/home/dev"})),
-        ssh(json!({"workspace":"/home/dev/"})),
-        ssh(json!({"workspace":"/home/dev/work/"})),
-        ssh(json!({"workspace":"/home/../etc/work"})),
-        ssh(json!({"workspace":"/home/./dev/work"})),
-        ssh(json!({"workspace":"/home//dev/work"})),
-        ssh(json!({"workspace":"/home/a b/work"})),
-        ssh(json!({"workspace":"/home/$(id)/work"})),
-        ssh(json!({"workspace":long})),
-        ssh(json!({"workspace":7})),
-    ] {
-        let mut s = AuthoritativeState::default();
-        assert!(
-            s.apply(&event(&s, "session", "session", bad.clone()))
-                .is_err(),
-            "{bad}"
-        );
-    }
-}
-
-#[test]
-fn a_pods_maps_are_objects_when_present_as_typed_pods_read_them() {
-    let id = "a".repeat(32);
-    let volume = "b".repeat(32);
-    let header = |key: &str, value: Value| {
-        let mut pod = json!({"provider":"kubernetes","pool":"kind-ev","context":"kind-ev","namespace":"ev","name":format!("ev-{id}"),
-            "image":"rust:1","cpu":"2","memory":"4Gi","disk":"20Gi"});
-        pod[key] = value;
-        json!({"id":id,"cwd":format!("/state/volumes/live/{volume}/data"),
-            "volume":{"handle":volume,"request_hash":"c".repeat(64),"inputs":[]},
-            "pod":pod})
-    };
-    for (key, expected) in [
-        ("mounts", "a pod mounts claims"),
-        ("env", "a pod's environment maps"),
-        ("spec", "a pod's spec may only set"),
-    ] {
-        assert!(check_pod(&header(key, json!({}))).is_ok(), "{key}");
-        for bad in [json!(null), json!([]), json!("x")] {
-            let error = check_pod(&header(key, bad.clone())).unwrap_err();
-            assert!(error.contains(expected), "{key}={bad}: {error}");
-            let typed = serde_json::from_value::<crate::event::SessionPod>(
-                header(key, bad.clone())["pod"].clone(),
-            );
-            assert!(typed.is_err(), "{key}={bad}");
-        }
-    }
-}
-
-#[test]
-fn a_pod_records_its_pool() {
-    let id = "a".repeat(32);
-    let volume = "b".repeat(32);
-    let header = |extra: Value| {
-        let mut pod = json!({"provider":"kubernetes","pool":"kind-ev","context":"kind-ev","namespace":"ev","name":format!("ev-{id}"),
-            "image":"rust:1","cpu":"2","memory":"4Gi","disk":"20Gi"});
-        for (key, value) in extra.as_object().unwrap() {
-            pod[key] = value.clone();
-        }
-        json!({"id":id,"cwd":format!("/state/volumes/live/{volume}/data"),
-            "volume":{"handle":volume,"request_hash":"c".repeat(64),"inputs":[]},
-            "pod":pod})
-    };
-    let plain = header(json!({}));
-    let pod: crate::event::SessionPod = serde_json::from_value(plain["pod"].clone()).unwrap();
-    assert_eq!(pod.pool, "kind-ev");
-    assert_eq!(
-        serde_json::to_string(&pod).unwrap(),
-        format!(
-            r#"{{"provider":"kubernetes","pool":"kind-ev","context":"kind-ev","namespace":"ev","name":"ev-{id}","image":"rust:1","cpu":"2","memory":"4Gi","disk":"20Gi"}}"#
-        )
-    );
-    let pooled = header(json!({"pool":"gpu"}));
-    let mut s = AuthoritativeState::default();
-    apply(&mut s, "session", "session", pooled.clone());
-    let pod: crate::event::SessionPod = serde_json::from_value(pooled["pod"].clone()).unwrap();
-    assert_eq!(pod.pool, "gpu");
-    assert_eq!(serde_json::to_value(&pod).unwrap(), pooled["pod"]);
-    let long = "p".repeat(254);
-    for bad in [
-        json!({"pool":""}),
-        json!({"pool":"two words"}),
-        json!({"pool":"line\nbreak"}),
-        json!({"pool":"os=linux"}),
-        json!({"pool":"a,b"}),
-        json!({"pool":long}),
-    ] {
-        let mut s = AuthoritativeState::default();
-        let error = s
-            .apply(&event(&s, "session", "session", header(bad.clone())))
-            .unwrap_err();
-        assert!(
-            error.to_string().contains("pool is plain text"),
-            "{bad}: {error}"
-        );
-    }
-    // a typed pod refuses null for a string, so the authority's own
-    // check does too, wherever a header reaches it.
-    let error = check_pod(&header(json!({"pool":null}))).unwrap_err();
-    assert!(error.contains("pool is plain text"), "{error}");
-    // every pod records one.
-    let mut missing = header(json!({}));
-    missing["pod"].as_object_mut().unwrap().remove("pool");
-    let error = check_pod(&missing).unwrap_err();
-    assert!(error.contains("pool is plain text"), "{error}");
-    for bad in [json!({"pool":7}), json!({"pool":["gpu"]})] {
-        let mut s = AuthoritativeState::default();
-        assert!(
-            s.apply(&event(&s, "session", "session", header(bad.clone())))
-                .is_err(),
-            "{bad}"
-        );
-    }
-    let mut s = AuthoritativeState::default();
-    apply(
-        &mut s,
-        "session",
-        "session",
-        header(json!({"pool":"p".repeat(253)})),
-    );
-}
-
-#[test]
-fn docker_pods_have_no_namespace_or_spec() {
-    let id = "a".repeat(32);
-    let volume = "b".repeat(32);
-    let mut s = AuthoritativeState::default();
-    apply(
-        &mut s,
-        "session",
-        "session",
-        json!({"id":id,"cwd":format!("/state/volumes/live/{volume}/data"),
-            "volume":{"handle":volume,"request_hash":"c".repeat(64),"inputs":[]},
-            "pod":{"provider":"docker","pool":"colima","context":"colima","namespace":"",
-                "name":format!("ev-{id}"),"image":"rust:1","cpu":"2","memory":"4Gi",
-                "disk":"20Gi","mounts":{"/cache":"cargo"}}}),
-    );
-    assert_eq!(text(&s.session["pod"], "provider"), "docker");
-    // a container's ID is its UID: 64 hexadecimal characters.
-    let id = "f".repeat(64);
-    apply(
-        &mut s,
-        "workspace_ready",
-        "workspace_ready",
-        json!({"id":"a".repeat(32),"path":format!("/state/volumes/live/{volume}/data"),"pod_uid":id}),
-    );
-    apply(
-        &mut s,
-        "pod.restart",
-        "pod_restart",
-        json!({"uid":"e".repeat(64)}),
-    );
-    // docker reads mounts as comma-separated keys.
-    let mut header = s.session.clone();
-    header["pod"]["mounts"] = json!({"/x,type=bind,source=/":"cargo"});
-    let fresh = AuthoritativeState::default();
-    assert!(
-        fresh
-            .clone()
-            .apply(&event(&fresh, "session", "session", header))
-            .is_err()
-    );
-}
-
-#[test]
 fn volume_sessions_require_current_input_fields() {
     let id = "a".repeat(32);
     let volume = "b".repeat(32);
@@ -1660,53 +1385,6 @@ fn volume_sessions_are_fenced_until_their_volume_is_ready() {
     replay.apply(&raw).unwrap();
     assert!(replay.runnable());
     assert_eq!(replay.session, s.session);
-}
-
-#[test]
-fn workspace_is_fenced_until_pinned_binding_is_ready() {
-    let mut s = AuthoritativeState::default();
-    let id = "a".repeat(32);
-    apply(
-        &mut s,
-        "session",
-        "session",
-        json!({"id":id,"cwd":"/work","workspace":{
-        "id":id,"path":"/work","branch":format!("ev/task/{id}"),"alias":"p","endpoint":"e","repository":"r",
-        "endpoint_hash":"b".repeat(64),"request_hash":"c".repeat(64),"base_ref":"refs/heads/main"}}),
-    );
-    assert!(!s.runnable());
-    let input = event(
-        &s,
-        "input",
-        "input",
-        json!({"id":"in","mode":"queue","text":"run"}),
-    );
-    assert!(s.apply(&input).is_err());
-    let ready = json!({"id":id,"path":"/work","branch":format!("ev/task/{id}"),"commit":"d".repeat(40),"instructions":"frozen"});
-    assert!(
-        s.apply(&event(
-            &s,
-            "workspace_ready",
-            "workspace_ready",
-            ready.clone()
-        ))
-        .is_err()
-    );
-    apply(
-        &mut s,
-        "workspace_base",
-        "workspace_base",
-        json!({"commit":"d".repeat(40)}),
-    );
-    let mut wrong = ready.clone();
-    wrong["path"] = json!("/other");
-    assert!(
-        s.apply(&event(&s, "workspace_ready", "workspace_ready", wrong))
-            .is_err()
-    );
-    apply(&mut s, "workspace_ready", "workspace_ready", ready);
-    assert!(s.runnable());
-    assert_eq!(s.session["instructions"], "frozen");
 }
 
 #[test]

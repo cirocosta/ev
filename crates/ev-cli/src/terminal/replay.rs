@@ -374,10 +374,10 @@ mod tests {
             replay.push("item".into());
         }
         let mut args = Args::promptless(&["--observe".into()], &[], &["observe"]).unwrap();
-        args.set_remote("vm:/some path".into());
+        args.set_remote("server name".into());
         assert_eq!(
             replay.take("abc", &args)[0].text,
-            "  [1 earlier item omitted]\n  ev show --transcript --remote 'vm:/some path' abc"
+            "  [1 earlier item omitted]\n  ev show --transcript --remote 'server name' abc"
         );
     }
     #[test]

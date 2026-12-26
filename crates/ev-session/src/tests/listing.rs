@@ -441,10 +441,7 @@ fn a_damaged_journal_blocks_no_delete_or_archive_of_another_session() {
     fs::write(&path, "not a record\n").unwrap();
 
     let reopened = Manager::open(private_config(directory)).unwrap();
-    // the check that removing a workspace goes through.
-    reopened
-        .check_dependents(&healthy, &json!({}), true)
-        .unwrap();
+    reopened.check_dependents(&healthy, &json!({})).unwrap();
     reopened.archive(&healthy, "client", true, false).unwrap();
     reopened.delete(&healthy).unwrap();
     assert_eq!(
@@ -473,27 +470,22 @@ fn a_damaged_journal_still_holds_the_workspace_it_works_in() {
 
     let reopened = Manager::open(private_config(directory)).unwrap();
     let volume = |path: &Path| json!({"volume":{"handle":"v"},"cwd":path});
-    let workspace = |path: &Path| json!({"workspace":{"path":path}});
     let other = root.join("other");
     let refused = reopened
-        .check_dependents(&owner, &volume(&root), false)
+        .check_dependents(&owner, &volume(&root))
         .unwrap_err();
     assert!(refused.message.contains(&damaged), "{refused:?}");
     // its records before the damage say it works elsewhere.
-    reopened
-        .check_dependents(&owner, &volume(&other), false)
-        .unwrap();
+    reopened.check_dependents(&owner, &volume(&other)).unwrap();
     // with nothing readable, it could work anywhere.
     fs::write(&path, "not a record\n").unwrap();
-    for (description, archive) in [(volume(&other), false), (workspace(&other), true)] {
-        let refused = reopened
-            .check_dependents(&owner, &description, archive)
-            .unwrap_err();
-        assert!(refused.message.contains(&damaged), "{refused:?}");
-    }
-    // deleting a session leaves a workspace in place, so nothing is at risk.
+    let refused = reopened
+        .check_dependents(&owner, &volume(&other))
+        .unwrap_err();
+    assert!(refused.message.contains(&damaged), "{refused:?}");
+    // Deleting a plain session leaves its directory in place.
     reopened
-        .check_dependents(&owner, &workspace(&other), false)
+        .check_dependents(&owner, &json!({"cwd":other}))
         .unwrap();
     reopened.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
@@ -538,7 +530,7 @@ fn refusal(error: &SessionError, message: &str) {
 }
 
 #[test]
-fn a_workspace_removal_is_held_by_sessions_in_it_in_every_state() {
+fn a_volume_deletion_is_held_by_sessions_in_it_in_every_state() {
     for closed in [false, true] {
         let (root, manager, session) = fixture(&Script::new(vec![]));
         let owner = text(&session.info(), "id").to_owned();
@@ -550,22 +542,12 @@ fn a_workspace_removal_is_held_by_sessions_in_it_in_every_state() {
         let elsewhere = root.join("elsewhere");
         fs::create_dir_all(&elsewhere).unwrap();
         made(&manager, json!({"cwd":elsewhere}), false);
-        let description = json!({"workspace":{"path":workspace}});
+        let description = json!({"volume":{"handle":"v"},"cwd":workspace});
 
         in_each_state(&root, &manager, &other, |manager| {
-            // an archive skips a closed session; a delete never does.
-            let archive = manager.check_dependents(&owner, &description, true);
-            if closed {
-                archive.unwrap();
-            } else {
-                let message = format!(
-                    "archive active dependent session {other} before removing its workspace"
-                );
-                refusal(&archive.unwrap_err(), &message);
-            }
-            let delete = manager.check_dependents(&owner, &description, false);
+            let delete = manager.check_dependents(&owner, &description);
             let message = format!(
-                "delete dependent session {other} before deleting its parent or workspace owner"
+                "delete dependent session {other} before deleting its parent or volume owner"
             );
             refusal(&delete.unwrap_err(), &message);
         });
@@ -607,7 +589,7 @@ fn a_first_delete_after_restart_preloads_kept_dependency_rows() {
     let error = restarted.delete(&owner).unwrap_err();
     refusal(
         &error,
-        &format!("delete dependent session {child} before deleting its parent or workspace owner"),
+        &format!("delete dependent session {child} before deleting its parent or volume owner"),
     );
     assert!(restarted.loaded(&child).is_none());
     assert_eq!(
@@ -630,7 +612,7 @@ fn deleting_a_parent_is_held_by_its_children_in_every_state() {
 
         in_each_state(&root, &manager, &child, |manager| {
             let message = format!(
-                "delete dependent session {child} before deleting its parent or workspace owner"
+                "delete dependent session {child} before deleting its parent or volume owner"
             );
             refusal(&manager.delete(&owner).unwrap_err(), &message);
             assert!(manager.path(&owner).exists());
@@ -661,12 +643,10 @@ fn a_replaced_journal_cannot_reuse_its_cached_links() {
     fs::rename(&replacement, &path).unwrap();
     assert!(reopened.with_links(&other, |_, _| ()).is_none());
     let description = json!({"volume": {"handle": "v"}, "cwd": moved});
-    let error = reopened
-        .check_dependents(&owner, &description, false)
-        .unwrap_err();
+    let error = reopened.check_dependents(&owner, &description).unwrap_err();
     refusal(
         &error,
-        &format!("delete dependent session {other} before deleting its parent or workspace owner"),
+        &format!("delete dependent session {other} before deleting its parent or volume owner"),
     );
     assert!(path.exists());
 
@@ -688,12 +668,8 @@ fn a_journal_that_cannot_be_opened_is_not_skipped_as_a_dependent() {
     ] {
         let link = root.join("sessions").join(format!("{}.jsonl", new_id()));
         std::os::unix::fs::symlink(target, &link).unwrap();
-        for archive in [true, false] {
-            let error = manager
-                .check_dependents(&owner, &json!({}), archive)
-                .unwrap_err();
-            assert_eq!(error.code, code, "{error:?}");
-        }
+        let error = manager.check_dependents(&owner, &json!({})).unwrap_err();
+        assert_eq!(error.code, code, "{error:?}");
         fs::remove_file(link).unwrap();
     }
     manager.shutdown().unwrap();

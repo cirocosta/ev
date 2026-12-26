@@ -80,17 +80,10 @@ impl Manager {
         Ok(state)
     }
 
-    pub(crate) fn check_dependents(
-        &self,
-        id: &str,
-        description: &Value,
-        active_only: bool,
-    ) -> Result<()> {
-        let path = if description["volume"].is_object() {
-            text(description, "cwd")
-        } else {
-            text(&description["workspace"], "path")
-        };
+    pub(crate) fn check_dependents(&self, id: &str, description: &Value) -> Result<()> {
+        let path = description["volume"]
+            .is_object()
+            .then(|| text(description, "cwd"));
         for entry in fs::read_dir(&self.config.directory)? {
             let entry = entry?;
             let name = entry.file_name();
@@ -100,11 +93,9 @@ impl Manager {
             if !valid_id(other) || other == id {
                 continue;
             }
-            let dependent_in = |closed: bool, links: &Value| {
-                !(active_only && closed)
-                    && (text(&links["parent"], "session") == id
-                        || text(&links["discovery"], "owner") == id
-                        || (!path.is_empty() && Path::new(text(links, "cwd")).starts_with(path)))
+            let dependent_in = |_: bool, links: &Value| {
+                text(&links["parent"], "session") == id
+                    || path.is_some_and(|path| Path::new(text(links, "cwd")).starts_with(path))
             };
             let dependent = if let Some(dependent) = self.with_links(other, dependent_in) {
                 dependent
@@ -112,18 +103,14 @@ impl Manager {
                 let folded = self.capture_lifecycle_state(other);
                 match folded {
                     Ok(state) => dependent_in(state.closed, &state.session),
-                    // a damaged session cannot be deleted, so it holds a removal
-                    // only if that may destroy its work: deleting a volume, or
-                    // archiving a workspace. Other deletes leave the directory.
+                    // A damaged journal must not let us delete a volume it may use.
+                    // Deleting a plain session does not remove its directory.
                     Err(error) if error.code == ErrorCode::Invalid => {
-                        let removes =
-                            !path.is_empty() && (active_only || description["volume"].is_object());
-                        let holds = removes
+                        if let Some(path) = path
                             && self.readable_state(other).map_or(true, |state| {
-                                !(active_only && state.closed)
-                                    && Path::new(text(&state.session, "cwd")).starts_with(path)
-                            });
-                        if holds {
+                                Path::new(text(&state.session, "cwd")).starts_with(path)
+                            })
+                        {
                             return Err(SessionError::invalid(format!(
                                 "session {other} may work in {path}, but its journal is damaged; repair or move {}: {error}",
                                 self.path(other).display()
@@ -136,23 +123,16 @@ impl Manager {
                 }
             };
             if dependent {
-                return Err(SessionError::invalid(if active_only {
-                    format!(
-                        "archive active dependent session {other} before removing its workspace"
-                    )
-                } else {
-                    format!(
-                        "delete dependent session {other} before deleting its parent or workspace owner"
-                    )
-                }));
+                return Err(SessionError::invalid(format!(
+                    "delete dependent session {other} before deleting its parent or volume owner"
+                )));
             }
         }
         Ok(())
     }
 
-    /// Run `read` on whether session `other` is closed and on the value that
-    /// carries its `cwd`, `parent` and `discovery`, when both are known without
-    /// reading its journal. `None` leaves the caller to read the journal.
+    /// Run `read` on whether `other` is closed and on its links, when both
+    /// are known without reading its journal. `None` requires replay.
     pub(crate) fn with_links<R>(
         &self,
         other: &str,

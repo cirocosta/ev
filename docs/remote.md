@@ -6,7 +6,6 @@ Choose what moves before deploying anything:
 | --- | --- | --- |
 | `ev --remote buildbox` | On the server named `buildbox` | On that server |
 | `ev --pod desktop-linux` | On the selected server | In that server's Docker, Kubernetes, SSH, or named MicroVM pool |
-| `ev --remote vm:DIR` | In a locally supervised Linux guest | In the guest |
 
 Combine `--remote buildbox --pod POOL` to use a pool on another server.
 The session inherits the selected server's files, settings, environment,
@@ -44,7 +43,7 @@ is reported as an error. A profile URL is an HTTP(S) origin without a
 path. Without `--cwd` or an input, the remote session works in the
 directory where its server started. To inspect or remove profiles use
 `ev remote list` and `ev remote remove NAME`. `--remote` resolves
-`vm:DIR`, `local`, and `default` first, then profiles, then names
+`local` and `default` first, then profiles, then names
 from `ev machines`.
 
 **The explicit TCP listener is plain HTTP.** Use a private network or a
@@ -311,28 +310,6 @@ the installed bundle.
 
 ## MicroVMs
 
-### Whole session in a local guest
-
-On a Linux KVM host, use `ev vm doctor` to check prerequisites;
-automatic guest preparation requires x86-64. `ev vm up` supervises
-a full guest server in the foreground. In another terminal, wait
-for `ev vm: guest ready`:
-
-```sh
-ev vm up --state "$HOME/vm/one"
-# In the other terminal:
-ev --remote "vm:$HOME/vm/one" "run the tests"
-ev vm shutdown --state "$HOME/vm/one"
-```
-
-By default that guest only brings up loopback. Prefer `shutdown`:
-`ev vm stop` and Ctrl-C kill the VMM without syncing the guest.
-`ev vm status` shows the state; use `ev vm recover` for an
-interrupted launch only after the recorded VMM is no longer alive.
-`ev vm run` uses custom assets and does not expose the guest EV
-client socket. See `ev vm --help` and
-[vm.rs](../crates/ev-cli/src/vm.rs).
-
 ### Named MicroVM pool pilot
 
 A named pool moves only tools; a Mac can connect to the Linux server
@@ -345,7 +322,7 @@ Use separate `EV_HOME`, short `EV_STATE`, and test credentials:
 the Firecracker vsock path must fit under 108 bytes.
 
 Use trusted offline Firecracker, kernel, and ext4 assets pinned by
-SHA-256. A supervisor guest is not an `ev vm up` image. The init
+SHA-256. The init
 script must mount procfs (the supervisor reads the host-injected
 generation from `/proc/cmdline`), provide writable `/data` without
 a preexisting `/data/ev-microvm`, mount unified cgroup v2 with

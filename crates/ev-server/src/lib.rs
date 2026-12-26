@@ -474,8 +474,6 @@ fn make_app(
     session_config
         .config_directory
         .clone_from(&config.config_dir);
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    session_config.configure_microvm_pools(&config.state_dir, setting(&config, "compute").as_ref());
     session_config.user_home = home;
     session_config.build.clone_from(&config.build);
     session_config.changed = Some(Arc::new(move |id, kind| {

@@ -380,7 +380,7 @@ fn recorded_mixed_inputs_survive_restart_offline_and_keep_capture_live() {
     let settings = fixture.manager.project_settings(&request.settings).unwrap();
     let volume = SessionVolume {
         handle,
-        request_hash: request.identity_hash(false).unwrap(),
+        request_hash: request.identity_hash().unwrap(),
         requested: Vec::new(),
         inputs: resolved,
     };
@@ -451,7 +451,6 @@ fn a_session_recorded_before_its_capture_retains_it() {
         .create_volumes_early(
             request,
             Vec::new(),
-            false,
             &CancellationToken::new(),
             &|_| {},
             &|_| {},
@@ -487,7 +486,7 @@ fn a_session_whose_sources_failed_holds_no_other_capture() {
     let failed =
         fixture
             .manager
-            .create_volumes_early(request, Vec::new(), false, &cancel, &|_| {}, &|_| {});
+            .create_volumes_early(request, Vec::new(), &cancel, &|_| {}, &|_| {});
     assert!(failed.is_err());
     fixture.manager.destroy_volume(&unused).unwrap();
 }

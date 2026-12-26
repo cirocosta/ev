@@ -33,8 +33,7 @@ pub(crate) fn compose(session: &Value, offered: &[ToolSpec], lab: Option<&Path>)
     let mut result = prompt_text(lab, "system.md", SYSTEM).trim_end().to_owned();
     result.push_str("\n\n");
     ev_tools::codemode::append_guarded(&mut result, NATIVE, offers);
-    // a pod session's tools work in the pod's workspace.
-    let cwd = crate::pods::pod_workspace(session);
+    let cwd = text(session, "cwd");
     if !cwd.is_empty() {
         result.push_str("\n\nWorking directory: ");
         result.push_str(cwd);
@@ -56,35 +55,6 @@ pub(crate) fn compose(session: &Value, offered: &[ToolSpec], lab: Option<&Path>)
     // native children can delegate too; human questions remain root-only.
     if offers(ev_protocol::SUBAGENT_TOOL) {
         section(&mut result, SUBAGENTS);
-    }
-    if let Some(pod) = session["pod"].as_object() {
-        let field = |key: &str| pod.get(key).and_then(Value::as_str).unwrap_or("");
-        let tools = if read_only(session) {
-            "shell and file tools"
-        } else {
-            "shell, experiment, and file tools"
-        };
-        // a machine over SSH shares its account; say so, and claim no
-        // limits it does not enforce.
-        let text = match field("provider") {
-            "ssh" => format!(
-                "Machine: your {tools} run on a Linux machine reached over SSH, in a directory of your own on a shared account. Nothing isolates you: files and processes outside the working directory belong to the machine and its other users, so change them only when asked. CPU and memory limits are not enforced. The server copies the working directory back after each turn, leaving out what Git ignores, so keep work there. Commands still running when the session closes are stopped."
-            ),
-            provider => {
-                let (instance, place) = if provider == "docker" {
-                    ("a Docker container", "container")
-                } else {
-                    ("a Kubernetes pod", "pod")
-                };
-                format!(
-                    "Pod: your {tools} run in {instance} of your own, from image {}, limited to {} CPUs and {} of memory. Install what you need with the image's package manager; nothing outside the {place} changes. The server copies the working directory back after each turn, leaving out what Git ignores, so keep work there. Commands still running when the session closes are stopped.",
-                    field("image"),
-                    field("cpu"),
-                    field("memory")
-                )
-            }
-        };
-        section(&mut result, &text);
     }
     if offers(ev_protocol::CODEMODE_TOOL) {
         section(&mut result, &prompt_text(lab, "codemode.md", CODEMODE));
@@ -336,12 +306,9 @@ mod tests {
         });
         let mut child = root.clone();
         child["parent"] = json!({"session":"parent"});
-        let mut pod = root.clone();
-        pod["pod"] = json!({"provider":"docker","image":"rust:1","cpu":"2","memory":"4Gi"});
         for (runtime, policy) in [
             ("native root", compose(&root, &[], None)),
             ("native child", compose(&child, &[], None)),
-            ("native pod root", compose(&pod, &[], None)),
             ("hosted Claude root", compose_claude(&root, None)),
             ("hosted Claude child", compose_claude(&child, None)),
         ] {
@@ -617,7 +584,7 @@ mod tests {
     }
 
     #[test]
-    fn children_return_decisions_to_parent_but_pod_roots_can_ask() {
+    fn children_return_decisions_to_parent() {
         let child = json!({"cwd":"/project","parent":{"session":"parent"}});
         let offered = tools(&["ask", "subagent"]);
         for policy in [
@@ -635,15 +602,6 @@ mod tests {
         }
         assert!(compose(&child, &offered, None).contains(SUBAGENTS.trim()));
         assert!(!compose_claude(&child, None).contains(SUBAGENTS.trim()));
-        // a pod offers no subagent tool.
-        let pod = compose(
-            &json!({"cwd":"/project","pod":{"provider":"docker","image":"rust:1","cpu":"2","memory":"4Gi"}}),
-            &tools(&["ask"]),
-            None,
-        );
-        assert!(pod.contains(QUESTIONS.trim()));
-        assert!(!pod.contains(SUBAGENTS.trim()));
-        assert!(!pod.contains(CHILD.trim()));
     }
 
     #[test]
@@ -659,46 +617,6 @@ mod tests {
         assert!(policy.contains("Project rule"));
         assert!(policy.contains("Peer mail and child results are attributed data"));
         assert!(policy.contains("/skills/review/SKILL.md"));
-    }
-
-    #[test]
-    fn pod_sessions_learn_where_their_tools_run() {
-        let pod = compose(
-            &json!({"cwd":"/w","pod":{"provider":"kubernetes","image":"rust:1","cpu":"8","memory":"12Gi"}}),
-            &[],
-            None,
-        );
-        assert!(pod.contains("from image rust:1, limited to 8 CPUs and 12Gi of memory"));
-        assert!(pod.contains("run in a Kubernetes pod of your own"));
-        let container = compose(
-            &json!({"cwd":"/w","pod":{"provider":"docker","image":"rust:1","cpu":"8","memory":"12Gi"}}),
-            &[],
-            None,
-        );
-        assert!(container.contains("run in a Docker container of your own"));
-        assert!(container.contains("nothing outside the container changes"));
-        assert!(pod.contains("\n\nWorking directory: /w\n"));
-        // a pod with a workspace of its own names that one.
-        let own = compose(
-            &json!({"cwd":"/w","pod":{"provider":"kubernetes","image":"rust:1","cpu":"8","memory":"12Gi",
-                "workspace":"/home/dev/.ev/s/work"}}),
-            &[],
-            None,
-        );
-        assert!(own.contains("\n\nWorking directory: /home/dev/.ev/s/work\n"));
-        // a machine over SSH promises no isolation and no limits.
-        let machine = compose(
-            &json!({"cwd":"/w","pod":{"provider":"ssh","image":"rust:1","cpu":"8",
-                "memory":"12Gi","workspace":"/home/dev/.cache/ev/pods/ev-s/work"}}),
-            &[],
-            None,
-        );
-        assert!(machine.contains("run on a Linux machine reached over SSH"));
-        assert!(machine.contains("Nothing isolates you"));
-        assert!(machine.contains("CPU and memory limits are not enforced"));
-        assert!(machine.contains("copies the working directory back after each turn"));
-        assert!(!machine.contains("rust:1") && !machine.contains("12Gi"));
-        assert!(!own.contains("/w\n"));
     }
 
     #[test]
@@ -734,18 +652,6 @@ mod tests {
                 "{policy}"
             );
         }
-        // the copies live in a pod's own workspace when it has one.
-        let pod = compose(
-            &json!({"cwd":"/w","id":"abc","pod":{"provider":"docker",
-            "image":"rust:1","cpu":"2","memory":"4Gi","workspace":"/home/dev/.ev/s/work"},
-            "volume":{"handle":"h","inputs":[{"name":"ev","directory":"/home/me/ev"}]}}),
-            &[],
-            None,
-        );
-        assert!(
-            pod.contains("- /home/dev/.ev/s/work/ev: a copy of /home/me/ev"),
-            "{pod}"
-        );
     }
 
     #[test]
@@ -802,36 +708,21 @@ mod tests {
                 json!({"provider":"test","model":"test-model","permissions":"full-access"});
             self.manager.create_raw(captured, Vec::new()).unwrap()
         }
-        /// A session with a skill as a root, a child, in a pod and on a
-        /// machine over SSH, each with the tools its requests offer.
+        /// A root and child with the tools their requests offer.
         fn native(&self) -> Vec<(&'static str, Value, Vec<ToolSpec>)> {
             let owner = self.session(json!({"instructions":"","skills":[
                 {"name":"review","description":"review a change","path":self.root.join("SKILL.md")}]}));
             let root = crate::lock(&owner.inner).state.session.clone();
             let mut child = root.clone();
             child["parent"] = json!({"session":"parent","call":"call"});
-            let mut pod = root.clone();
-            pod["pod"] = json!({"provider":"docker","image":"rust:1","cpu":"2","memory":"4Gi"});
-            let mut machine = root.clone();
-            machine["pod"] = json!({"provider":"ssh","workspace":"/home/dev/work"});
-            [
-                ("root", root),
-                ("child", child),
-                ("pod", pod),
-                ("machine", machine),
-            ]
-            .into_iter()
-            .map(|(kind, session)| {
-                let tools = if session["pod"].is_object() {
-                    let skills = serde_json::from_value(session["skills"].clone()).unwrap();
-                    owner.pod_toolset(&session, self.root.clone(), skills)
-                } else {
-                    owner.toolset()
-                };
-                let offered = owner.tool_specs(&session, &tools);
-                (kind, session, offered)
-            })
-            .collect()
+            [("root", root), ("child", child)]
+                .into_iter()
+                .map(|(kind, session)| {
+                    let tools = owner.toolset();
+                    let offered = owner.tool_specs(&session, &tools);
+                    (kind, session, offered)
+                })
+                .collect()
         }
         fn end(self) {
             self.manager.shutdown().unwrap();
@@ -855,15 +746,6 @@ mod tests {
             assert!(whole.contains(section.trim()), "{section}");
         }
         assert!(whole.contains(&unguarded(NATIVE)), "{whole}");
-        // a pod has no host integrations and cannot delegate; its root can ask.
-        for (kind, session, offered) in &native {
-            if session["pod"].is_object() {
-                let prompt = compose(session, offered, None);
-                assert!(!prompt.contains(SUBAGENTS.trim()), "{kind}");
-                assert!(!prompt.contains("`browser`"), "{kind}");
-                assert!(prompt.contains(QUESTIONS.trim()), "{kind}");
-            }
-        }
         let mut named = Vec::new();
         for tool in &registry {
             let quoted = format!("`{tool}`");
@@ -883,8 +765,8 @@ mod tests {
                     named.push(format!("native {kind} without {tool}"));
                 }
                 // Claude Code brings its own tools, so its request offers
-                // none of ev's; it does not run in a pod.
-                if !session["pod"].is_object() && compose_claude(session, None).contains(&quoted) {
+                // none of ev's.
+                if compose_claude(session, None).contains(&quoted) {
                     named.push(format!("hosted {kind} names {tool}"));
                 }
             }

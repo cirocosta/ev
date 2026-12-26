@@ -53,7 +53,7 @@ impl Manager {
     ///
     /// Returns an error for an incarnation mismatch, an unreadable or
     /// incomplete transcript, a transcript over 2.5 MiB, or a workspace
-    /// that cannot be verified. Pod sessions do not support this export.
+    /// that cannot be verified.
     pub fn read_transcript(&self, id: &str, expected: &str) -> Result<Vec<u8>> {
         validate_id(id)?;
         if expected.trim().is_empty() {
@@ -157,13 +157,7 @@ fn capture_loaded(session: &crate::Session, id: &str, expected: &str) -> Result<
 }
 
 fn check_owner(state: &AuthoritativeState, id: &str, expected: &str) -> Result<()> {
-    check_identity(state, id, expected)?;
-    if state.has_pod() {
-        return Err(SessionError::invalid(
-            "Open Transcript requires native file access",
-        ));
-    }
-    Ok(())
+    check_identity(state, id, expected)
 }
 
 fn check_identity(state: &AuthoritativeState, id: &str, expected: &str) -> Result<()> {

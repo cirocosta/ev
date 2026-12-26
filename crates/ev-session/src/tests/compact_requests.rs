@@ -220,7 +220,6 @@ fn inherited_volume(manager: &Manager, id: &str) -> Arc<Session> {
         .create_volumes(
             json!({"id":id,"settings":{"provider":"codex","permissions":"full-access"}}),
             Vec::new(),
-            false,
             &tokio_util::sync::CancellationToken::new(),
             &|_| {},
         )

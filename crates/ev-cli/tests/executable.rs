@@ -456,6 +456,42 @@ fn missing_terminal_is_a_plain_error() {
 }
 
 #[test]
+fn retired_launch_options_do_not_start_a_server_or_send_a_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    for (args, expected) in [
+        (&["vm", "--help"][..], "ev vm is no longer supported"),
+        (&["pod", "abc"], "ev pod is no longer supported"),
+        (&["worker", "serve"], "ev worker is no longer supported"),
+        (
+            &["compute", "--refresh"],
+            "ev compute is no longer supported",
+        ),
+        (
+            &["--remote", "other", "pod", "abc"],
+            "ev pod is no longer supported",
+        ),
+        (&["ask", "--pod", "pool", "check"], "unknown option --pod"),
+        (&["ask", "--on=pool", "check"], "unknown option --on=pool"),
+        (
+            &["ask", "--image=guest", "check"],
+            "unknown option --image=guest",
+        ),
+        (
+            &["ask", "--remote", "vm:/absent", "check this"],
+            "vm: remotes are no longer supported",
+        ),
+    ] {
+        let output = command(dir.path()).args(args).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+    }
+    assert!(!dir.path().join("state").exists());
+    assert!(!dir.path().join("home").exists());
+}
+
+#[test]
 #[allow(clippy::too_many_lines)] // one table of mistakes
 fn argument_mistakes_are_usage_errors_before_any_server() {
     let dir = tempfile::tempdir().unwrap();
@@ -947,28 +983,6 @@ fn failures_name_the_path_and_no_http_status() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
         assert!(stderr.contains(&expected), "{args:?}: {stderr}");
-    }
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        // private, as a VM's state must be, and holding no state.json.
-        fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
-        let empty = root.to_str().unwrap();
-        for (args, path) in [
-            (&["vm", "status", "--state", missing][..], missing),
-            (&["vm", "status", "--state", empty], "state.json"),
-            (
-                &["vm", "run", "--state", missing, "--config", "no-config"],
-                "no-config",
-            ),
-            (&["sessions", "--remote", &format!("vm:{missing}")], missing),
-        ] {
-            let output = command(root).args(args).output().unwrap();
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
-            assert!(stderr.contains(path), "{args:?}: {stderr}");
-        }
-        assert!(!Path::new(missing).exists());
     }
     // a state directory that cannot exist, through the file in its way.
     let inside = format!("{file}/state");

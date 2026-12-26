@@ -25,7 +25,6 @@ object of at most 2 MiB with no unknown fields; a route without a body ignores o
 | `GET /v1/server/timing` | client | Duration histograms of journal syncs, contended lock waits and requests by route, each turn thread's time by regime, and subscriber counts (`fanout`), per loaded session with each of its subscribers and in total, since the server started. [Timing metrics](http-api.md#inspect-server-timings) lists them. |
 | `GET /v1/machines` | local | Servers found on the tailnet and over SSH. `?refresh=true` skips the cache. |
 | `GET /v1/directories` | local | Names of the immediate folders at `?path=`, an absolute path or one under `~/`: `names` (at most 2,000, no symbolic links) and `truncated`. Two reads run at once; the next gets `503` with code `directory_busy` and may be sent again. |
-| `GET /v1/compute-pools` | local | Configured compute pools, as `{"pools": [...]}`. `?refresh=true` skips the cache. |
 | `GET /v1/activity` | client | Per-session activity since a time. `?since=` takes an RFC 3339 time or a duration such as `90m` (units `ms`, `s`, `m`, `h`); the default is one hour. |
 
 ## Jira
@@ -415,10 +414,10 @@ A volume is a server-owned session directory. Its handle is 32 or 64 lowercase h
 | `DELETE /v1/volumes/{handle}` | client | Removes the volume. |
 | `GET /v1/volumes/{handle}/archive` | client | The volume as a tar stream (`application/x-tar`). A failure after the first byte aborts the response. |
 | `POST /v1/volumes/pull` | local | Copies a volume from another machine's server. Body: `machine`, `volume`. Streams progress; the limit is one hour. |
-| `POST /v1/volume-sessions` | client | Creates a session whose directory is composed from inputs. Body: `id`, `inputs`, `settings`, `env`, `pod`; at most 64 KiB. An explicit `pod.image` takes precedence over the best-effort checkout image in `pod.image_hint`. Streams progress; the limit is 20 minutes. |
+| `POST /v1/volume-sessions` | client | Creates a session whose directory is composed from inputs. Body: `id`, `inputs`, `settings`, `env`, `labels`; at most 64 KiB. Streams progress; the limit is 20 minutes. |
 | `POST /v1/sessions/{id}/workspace` | client | Prepares the sources of a session again after one failed. Returns once the attempt is recorded; the session's events report it. An attempt in progress is left alone. |
 
-With `?early=true`, a session with sources from the network is recorded before they are resolved. One `progress` frame then also carries `session`, the recorded session. It queues input at once and runs its first turn when the sources are ready. If a source fails, the session and its queue stay. A pod session is always recorded last.
+With `?early=true`, a session with sources from the network is recorded before they are resolved. One `progress` frame then also carries `session`, the recorded session. It queues input at once and runs its first turn when the sources are ready. If a source fails, the session and its queue stay.
 
 Omit `branch` to use the remote default. Preparation records the resolved branch and commit. An input that supplies `commit` must name a branch.
 

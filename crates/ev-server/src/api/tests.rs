@@ -4020,40 +4020,6 @@ async fn remote_request(app: App, method: &str, path: &str) -> Response {
 async fn value(response: Response) -> Value {
     serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap()
 }
-#[tokio::test(flavor = "multi_thread")]
-async fn only_the_servers_own_machine_lists_its_pools() {
-    // a pool whose settings fail runs no check, so nothing reaches a
-    // real cluster.
-    let settings =
-        json!({"compute": {"old": {"provider": "podman", "context": "kind-ev"}}}).to_string();
-    let (root, local) = fixture(true);
-    std::fs::create_dir_all(root.path().join("home")).unwrap();
-    std::fs::write(root.path().join("home/settings.json"), &settings).unwrap();
-    let response = request(local.clone(), "GET", "/v1/compute-pools?refresh=1", "").await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let listed = value(response).await;
-    assert_eq!(listed["pools"][0]["name"], "old");
-    assert_eq!(listed["pools"][0]["context"], "kind-ev");
-    assert_eq!(
-        listed["pools"][0]["status"],
-        "settings compute.old.provider must be kubernetes, docker, or ssh"
-    );
-    local.sessions.shutdown().unwrap();
-
-    let (_root, remote) = fixture(false);
-    let listing = Request::builder()
-        .uri("/v1/compute-pools")
-        .header("X-Ev-Client", "test")
-        .header("Authorization", "Bearer secret")
-        .body(Body::empty())
-        .unwrap();
-    let response = crate::router(remote.clone())
-        .oneshot(listing)
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    remote.sessions.shutdown().unwrap();
-}
 
 /// A network caller copies no server files into a volume, neither
 /// as a directory nor as a Git repository at a local path.
@@ -4083,88 +4049,35 @@ async fn network_callers_may_not_copy_server_repositories() {
     remote.sessions.shutdown().unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn network_callers_may_name_or_choose_only_listed_pools() {
-    let (root, app) = fixture(false);
-    let home = root.path().join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    // limits the session refuses, so a placed pod stops before it
-    // reaches a cluster.
-    std::fs::write(
-        home.join("settings.json"),
-        json!({"compute": {"kind-ev": {"cpu": "two cpus"},
-            "gpu": {"context": "kind-ev", "cpu": "two cpus",
-                "labels": {"accelerator": "l4"}}}})
-        .to_string(),
-    )
-    .unwrap();
-    let create = |pod: Value| {
-        let body = json!({"id":"0123456789abcdef0123456789abcdef","inputs":[],
-            "pod":pod,
-            "settings":{"provider":"codex","model":"m","permissions":"ask"}});
-        Request::builder()
-            .method("POST")
-            .uri("/v1/volume-sessions")
-            .header("X-Ev-Client", "test")
-            .header("Authorization", "Bearer secret")
-            .body(Body::from(body.to_string()))
-            .unwrap()
-    };
-    let outcome = |pod: Value| {
-        let app = app.clone();
-        let request = create(pod);
-        async move {
-            let response = crate::router(app).oneshot(request).await.unwrap();
-            assert_eq!(response.status(), StatusCode::OK);
-            let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-            let last: Value = serde_json::from_slice(
-                bytes
-                    .split(|b| *b == b'\n')
-                    .rfind(|line| !line.is_empty())
-                    .unwrap(),
-            )
-            .unwrap();
-            assert_eq!(last["type"], "error", "{last}");
-            last
-        }
-    };
-    // a listed pool is placed from its own settings.
-    for (listed, key) in [("kind-ev", "compute.kind-ev"), ("gpu", "compute.gpu")] {
-        let placed = outcome(json!({"context":listed})).await;
-        assert_eq!(
-            placed["message"],
-            format!("settings {key}.cpu must be a Kubernetes quantity such as 2 or 4Gi"),
-            "{placed}"
+#[tokio::test]
+async fn retired_volume_placement_is_refused_before_preparation() {
+    let (root, app) = fixture(true);
+    let id = "0123456789abcdef0123456789abcdef";
+    for pod in [Value::Null, json!({"context": "removed"})] {
+        let body = json!({"id": id, "inputs": [], "pod": pod});
+        let response = request(
+            app.clone(),
+            "POST",
+            "/v1/volume-sessions?early=true",
+            &body.to_string(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            value(response)
+                .await
+                .to_string()
+                .contains("unknown request field")
         );
     }
-    // a context only a pool names is not itself a pool.
-    let refused = outcome(json!({"context":"kind-other"})).await;
-    assert_eq!(refused["code"], "forbidden", "{refused}");
-    assert_eq!(
-        refused["message"],
-        "list kind-other under compute in the server's settings to run pods there"
+    assert!(
+        !root
+            .path()
+            .join(format!("state/sessions/{id}.jsonl"))
+            .exists()
     );
-    assert_eq!(outcome(json!({"context":""})).await["code"], "invalid");
-    // labels choose among listed pools only, the first by name.
-    for (on, name, key) in [
-        (json!({"accelerator":"l4"}), "gpu", "compute.gpu"),
-        (json!({"provider":"kubernetes"}), "gpu", "compute.gpu"),
-        (json!({"pool":"kind-ev"}), "kind-ev", "compute.kind-ev"),
-    ] {
-        let chosen = outcome(json!({"on":on})).await;
-        assert_eq!(
-            chosen["message"],
-            format!(
-                "--on chose pool {name}: settings {key}.cpu must be a Kubernetes quantity such as 2 or 4Gi"
-            ),
-            "{on}"
-        );
-    }
-    let unmatched = outcome(json!({"on":{"accelerator":"t4"}})).await;
-    assert_eq!(
-        unmatched["message"],
-        "no pool matches --on accelerator=t4:\n  gpu: accelerator is l4, not t4\n  kind-ev: accelerator is not set"
-    );
+    let listed = value(request(app.clone(), "GET", "/v1/volumes", "").await).await;
+    assert_eq!(listed["volumes"], json!([]));
     app.sessions.shutdown().unwrap();
 }
 
@@ -5308,7 +5221,7 @@ async fn setup_failure_and_retry_change_session_etags() {
     let attempt = setup.clone();
     let first = tokio::task::spawn_blocking(move || {
         let gate = std::sync::Mutex::new(Some((copying, released)));
-        manager.create_volumes(attempt, Vec::new(), false, &cancel, &|step| {
+        manager.create_volumes(attempt, Vec::new(), &cancel, &|step| {
             if step == "Creating workspace"
                 && let Some((copying, released)) = gate.lock().unwrap().take()
             {
@@ -8206,12 +8119,7 @@ async fn a_damaged_journal_fails_no_listing() {
     assert!(alone["damaged"].is_string(), "{alone}");
     let listed = value(request(app.clone(), "GET", "/v1/sessions", "").await).await;
     assert_eq!(listed[0], alone);
-    for path in [
-        "/v1/sessions",
-        "/v1/activity",
-        "/v1/server/machine",
-        "/v1/compute-pools",
-    ] {
+    for path in ["/v1/sessions", "/v1/activity", "/v1/server/machine"] {
         let response = request(app.clone(), "GET", path, "").await;
         assert_eq!(response.status(), StatusCode::OK, "{path}");
         if path == "/v1/sessions" {

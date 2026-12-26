@@ -132,9 +132,6 @@ impl Session {
             )),
         };
         host.attachments.notices(&mut result.text);
-        if host.restarted {
-            result.text.insert_str(0, crate::pods::RESTARTED);
-        }
         result.attachments = host.attachments.items;
         Ok(result)
     }
@@ -220,8 +217,6 @@ struct Host<'a> {
     /// Whether a call was refused, by a person or by the permission mode,
     /// which stops the program.
     declined: bool,
-    /// Whether a call's result said the session's pod started again.
-    restarted: bool,
     /// One line per recorded nested result, in completion order.
     ledger: Vec<String>,
     /// A journal failure; the turn cannot continue.
@@ -370,7 +365,6 @@ impl<'a> Host<'a> {
             completed: 0,
             effects: false,
             declined: false,
-            restarted: false,
             ledger: Vec::new(),
             fatal: None,
             attachments: Attachments::default(),
@@ -407,7 +401,7 @@ impl<'a> Host<'a> {
         let start = chrono::Utc::now();
         let clock = Instant::now();
         let mut publication = None;
-        let (mut result, data) = match self.tools.effect(&call) {
+        let (result, data) = match self.tools.effect(&call) {
             Err(error) => (ToolResult::failure(error), Data::FromText),
             Ok(effect) => {
                 let permitted = self.session.permit_tool(
@@ -438,12 +432,6 @@ impl<'a> Host<'a> {
                 }
             }
         };
-        // a nested result reaches the model only through the program, so the
-        // outer result carries the note.
-        if result.text.starts_with(crate::pods::RESTARTED) {
-            result.text.drain(..crate::pods::RESTARTED.len());
-            self.restarted = true;
-        }
         let line = ledger_line(&call, &result);
         let ToolResult {
             text,

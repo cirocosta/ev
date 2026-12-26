@@ -40,7 +40,6 @@ fn start(
     fixture.manager.create_volumes_early(
         json!({"id":id,"inputs":inputs,"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
         Vec::new(),
-        false,
         cancel,
         progress,
         recorded,

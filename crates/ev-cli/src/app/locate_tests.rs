@@ -320,10 +320,6 @@ fn ambiguous_prefix_shows_distinct_matches_in_machine_and_id_order() {
         rows.reverse();
     }
 
-    let vm = locate(vec![list(&json!(rows))], "vm:/private/state", "aa").unwrap_err();
-    assert!(vm.to_string().contains("selected VM"));
-    assert!(!vm.to_string().contains("/private/state"));
-    assert!(!vm.to_string().contains("ev show --remote"));
     let unsafe_name = locate(vec![list(&json!(rows))], "alpha.one; whoami", "aa").unwrap_err();
     assert!(!unsafe_name.to_string().contains("ev show --remote"));
 

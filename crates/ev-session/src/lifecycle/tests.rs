@@ -71,6 +71,39 @@ impl Drop for Fixture {
         let _ = fs::remove_dir_all(&self.root);
     }
 }
+#[test]
+fn retired_workspace_ownership_cannot_load_archive_or_delete() {
+    let fixture = Fixture::new();
+    let cwd = fixture.root.join("work");
+    fs::create_dir(&cwd).unwrap();
+    let marker = cwd.join("keep.txt");
+    fs::write(&marker, "keep this file").unwrap();
+    for field in ["pod", "workspace", "discovery"] {
+        let id = new_id();
+        let mut header = json!({"seq":1,"type":"session","time":now(),"session":{
+            "id":id,"cwd":cwd,"settings":settings()
+        }});
+        header["session"][field] = json!({});
+        let bytes = format!("{header}\n{{\"seq\":2");
+        let path = fixture.manager.path(&id);
+        fs::write(&path, &bytes).unwrap();
+        for error in [
+            fixture.manager.get(&id).err().unwrap(),
+            fixture
+                .manager
+                .archive(&id, "client", false, false)
+                .unwrap_err(),
+            fixture.manager.delete(&id).unwrap_err(),
+        ] {
+            assert_eq!(error.code, ErrorCode::Invalid);
+            assert!(error.message.contains(field), "{field}: {error}");
+        }
+        assert!(fixture.manager.loaded(&id).is_none());
+        assert_eq!(fs::read_to_string(path).unwrap(), bytes);
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "keep this file");
+    }
+}
+
 fn settings() -> Settings {
     Settings {
         provider: "codex".into(),
@@ -922,7 +955,7 @@ fn fork_staging_rechecks_volume_reader_before_publication() {
     let id = new_id();
     let source = manager.create_volumes(
         json!({"id":id,"inputs":[],"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
-        Vec::new(), false, &CancellationToken::new(), &|_| {},
+        Vec::new(), &CancellationToken::new(), &|_| {},
     ).unwrap();
     let (boundary, reference) = record_attachment(&source);
     record(

@@ -14,7 +14,7 @@ const USAGE: &str = "volumes accepts no arguments, show HANDLE, remove HANDLE, e
 /// same command with `--id` resumes it instead of creating another.
 pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> {
     let cwd = std::env::current_dir()?;
-    let mut inputs = args
+    let inputs = args
         .inputs
         .iter()
         .map(|spec| {
@@ -33,7 +33,7 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
                 && !std::path::Path::new(path).is_absolute()
             {
                 return Err(Error::Usage(format!(
-                    "--input {spec} is relative; a server takes dir: only as an absolute path over its own socket (vm:, ssh:); otherwise use git: or volume:"
+                    "--input {spec} is relative; a server takes dir: only as an absolute path over its own socket (for example, ssh:); otherwise use git: or volume:"
                 )));
             }
         }
@@ -45,42 +45,7 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
         }
         args.get("id").clone_into(&mut request.id);
     }
-    let mut pod = args.pod().then(|| args.pod_request()).transpose()?;
-    if let Some(pod) = pod.as_mut() {
-        args.get("image").clone_into(&mut pod.image);
-    }
-    if let Some(pod) = pod.as_mut()
-        && inputs.is_empty()
-    {
-        // preserve the name of an already-recorded implicit input on retry,
-        // including historical root layouts, without admitting new root inputs.
-        let existing = if args.has("id") {
-            match client.session(&request.id) {
-                Ok(session) => session.volume,
-                Err(error) if error.code() == Some("not_found") => None,
-                Err(error) => return Err(error.into()),
-            }
-        } else {
-            None
-        };
-        let name = implicit_input_name(existing.as_ref()).to_owned();
-        say!("ev: copying this directory into the pod; --input chooses other inputs");
-        let directory = cwd.canonicalize()?;
-        hint_image(pod, &directory);
-        inputs.push(if local {
-            VolumeInput {
-                name: name.clone(),
-                directory: crate::utf8_path(&directory)?,
-                ..VolumeInput::default()
-            }
-        } else {
-            send(client, &directory, &request.id, &name)?
-        });
-    }
     request.inputs = inputs;
-    // a failed create keeps an upload: a retry with --id sends nothing
-    // again, and a success removes it below.
-    request.pod = pod;
     session_settings(client, args, &mut request.settings)?;
     say!(
         "ev: session {}; if this fails, rerun with --id {}",
@@ -88,146 +53,10 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
         request.id
     );
     let session = client.create_volume_session(&request, report)?;
-    // the session holds its own copy of a sent directory; drop the upload.
-    if let Some(sent) = request
-        .inputs
-        .iter()
-        .find(|input| input.volume == request.id)
-        && client
-            .volume(&sent.volume)
-            .is_ok_and(|volume| uploaded(&volume))
-    {
-        let _ = client.remove_volume(&sent.volume);
-    }
     if let Some(volume) = &session.volume {
         say!("ev: volume {} at {}", volume.handle, session.cwd);
     }
-    if let Some(pod) = &session.pod {
-        say!("ev: tools run in {}", pod.describe());
-    }
     Ok(session)
-}
-
-fn hint_image(pod: &mut ev_protocol::PodRequest, directory: &std::path::Path) {
-    if pod.image.is_empty()
-        && let Some((file, named)) = crate::devcontainer::image(directory)
-    {
-        say!("ev: offering image hint {named} from {file}");
-        pod.image_hint = named;
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn devcontainer_image_is_a_hint_unless_an_image_is_explicit() {
-    let checkout = tempfile::tempdir().unwrap();
-    std::fs::write(
-        checkout.path().join(".devcontainer.json"),
-        r#"{"image":"rust:1.90"}"#,
-    )
-    .unwrap();
-    let mut pod = ev_protocol::PodRequest::default();
-    hint_image(&mut pod, checkout.path());
-    let request = serde_json::to_value(&pod).unwrap();
-    assert_eq!(request["image_hint"], "rust:1.90");
-    assert!(request.get("image").is_none());
-
-    let mut pod = ev_protocol::PodRequest {
-        image: "debian:stable".into(),
-        ..Default::default()
-    };
-    hint_image(&mut pod, checkout.path());
-    let request = serde_json::to_value(&pod).unwrap();
-    assert_eq!(request["image"], "debian:stable");
-    assert!(request.get("image_hint").is_none());
-}
-
-fn implicit_input_name(volume: Option<&ev_protocol::SessionVolume>) -> &str {
-    match volume.map(|volume| volume.inputs.as_slice()) {
-        Some([input]) => &input.name,
-        _ => "checkout",
-    }
-}
-
-/// Whether `volume` came from a client's upload, not from a session or a
-/// pull: only those are reused for a retry and removed after creation.
-fn uploaded(volume: &VolumeInfo) -> bool {
-    volume.labels.get("origin").map(String::as_str) == Some("upload")
-}
-
-/// Upload `directory`, without what Git ignores, as a volume of a server
-/// that cannot see it. The volume is named after the session, so rerunning
-/// with `--id` finds the volume sent before instead of sending another.
-fn send(
-    client: &Client,
-    directory: &std::path::Path,
-    session: &str,
-    name: &str,
-) -> Result<VolumeInput> {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    if directory == std::path::Path::new("/")
-        || home.is_some_and(|home| home.starts_with(directory))
-    {
-        return Err(Error::Usage(format!(
-            "sending {} would send your whole home directory; run from a project directory or name inputs with --input",
-            directory.display()
-        )));
-    }
-    // a retry with --id finds what the first attempt sent, and only that.
-    if let Ok(volume) = client.volume(session)
-        && uploaded(&volume)
-    {
-        return Ok(VolumeInput {
-            name: name.into(),
-            volume: volume.handle,
-            ..VolumeInput::default()
-        });
-    }
-    let ignored = ev_store::volume::git_ignored(directory);
-    // the archive goes through an unlinked file, not memory: a checkout's
-    // history can be gigabytes.
-    let mut archive = scratch_file()?;
-    ev_store::volume::export_dir(directory, &ignored, &mut archive)
-        .map_err(|error| Error::Message(error.to_string()))?;
-    let length = std::io::Seek::stream_position(&mut archive)?;
-    std::io::Seek::rewind(&mut archive)?;
-    say!("ev: sending {} MB to the server", length.div_ceil(1 << 20));
-    let total = usize::try_from(length).unwrap_or(usize::MAX).max(1);
-    let mut reported = 0;
-    let volume = client.upload_volume(session, &archive, length, &mut |sent| {
-        // a line per tenth keeps a slow link visible without noise.
-        let tenth = sent * 10 / total;
-        if tenth > reported && tenth < 10 {
-            reported = tenth;
-            say!("ev: sent {}%", tenth * 10);
-        }
-    })?;
-    Ok(VolumeInput {
-        name: name.into(),
-        volume: volume.handle,
-        ..VolumeInput::default()
-    })
-}
-
-/// A private file that is gone from the file system once it is closed.
-fn scratch_file() -> Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let path = std::env::temp_dir().join(format!(
-        ".ev-upload-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    ));
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)?;
-    std::fs::remove_file(&path)?;
-    Ok(file)
 }
 
 impl App {
@@ -323,21 +152,6 @@ fn line(volume: &VolumeInfo) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn implicit_pod_inputs_preserve_recorded_names_only_on_retry() {
-        assert_eq!(implicit_input_name(None), "checkout");
-        for name in [".", "checkout", "old-name"] {
-            let volume = ev_protocol::SessionVolume {
-                inputs: vec![VolumeInput {
-                    name: name.into(),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            };
-            assert_eq!(implicit_input_name(Some(&volume)), name);
-        }
-    }
 
     #[test]
     fn listing_lines_survive_odd_labels() {

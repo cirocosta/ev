@@ -4,7 +4,7 @@ use std::io::BufRead;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
-use ev_protocol::{ComputePool, VolumeInfo, VolumeInput};
+use ev_protocol::{VolumeInfo, VolumeInput};
 use serde::{Deserialize, Serialize};
 
 use crate::prepared::read_stream;
@@ -21,19 +21,11 @@ pub struct VolumeSessionCreate {
     pub id: String,
     pub inputs: Vec<VolumeInput>,
     pub settings: ev_protocol::Settings,
-    /// Run the session's tools in a pod of this kubeconfig context.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pod: Option<PodRequest>,
 }
-
-pub use ev_protocol::PodRequest;
 
 const VOLUME_SESSIONS: &str = "/v1/volume-sessions";
 const PULL: &str = "/v1/volumes/pull";
-/// How long a pool listing may take: well past the server's deadline.
-const LISTING: Duration = Duration::from_mins(1);
-/// How long pulling inputs and composing a volume may take; a pod's first
-/// image pull counts too. The server allows the same.
+/// How long pulling inputs and composing a volume may take.
 const ATTEMPT: Duration = Duration::from_mins(20);
 /// How long a server may take to copy a volume from another.
 const COPY: Duration = Duration::from_hours(1);
@@ -135,24 +127,6 @@ impl Client {
         )
     }
 
-    /// The pools the server can run pods in, sorted by name, with whether
-    /// each can start one now; `refresh` checks again rather than take a
-    /// listing a few seconds old. Only the server's own machine may ask.
-    pub fn compute(&self, refresh: bool) -> Result<Vec<ComputePool>, Error> {
-        #[derive(Deserialize)]
-        struct Listed {
-            pools: Vec<ComputePool>,
-        }
-        let path = if refresh {
-            "/v1/compute-pools?refresh=true"
-        } else {
-            "/v1/compute-pools"
-        };
-        // the server answers within its listing's deadline, 12 seconds.
-        let listed: Listed = self.get_json_with_timeout(path, LISTING)?;
-        Ok(listed.pools)
-    }
-
     /// The request for a session with `inputs` and the server's defaults.
     pub fn volume_session_request(
         &self,
@@ -164,7 +138,6 @@ impl Client {
             id: crate::new_input_id(),
             inputs,
             settings: info.defaults,
-            pod: None,
         })
     }
 
@@ -328,7 +301,7 @@ mod tests {
 
     #[test]
     fn older_servers_give_an_actionable_jira_input_refusal() {
-        let mut request = chosen_by_labels();
+        let mut request = volume_request();
         request.inputs.push(
             VolumeInput::parse("ticket=jira:https://acme.atlassian.net/browse/PAY-1").unwrap(),
         );
@@ -348,7 +321,7 @@ mod tests {
 
     #[test]
     fn github_issue_inputs_keep_their_type_on_an_older_server() {
-        let mut request = chosen_by_labels();
+        let mut request = volume_request();
         let url = "https://github.com/owner/repo/issues/42";
         request
             .inputs
@@ -367,41 +340,18 @@ mod tests {
         );
     }
 
-    fn chosen_by_labels() -> VolumeSessionCreate {
+    fn volume_request() -> VolumeSessionCreate {
         VolumeSessionCreate {
             labels: None,
             id: "a".repeat(32),
             inputs: Vec::new(),
             settings: ev_protocol::Settings::default(),
-            pod: Some(PodRequest {
-                on: [("gpu".to_owned(), "l4".to_owned())].into(),
-                ..PodRequest::default()
-            }),
         }
     }
 
     #[test]
-    fn labels_go_with_the_pod_request() {
-        let id = "a".repeat(32);
-        let result = format!(
-            "{{\"type\":\"result\",\"result\":{{\"id\":\"{id}\",\"cwd\":\"/v\",\"status\":\"idle\",\"updated\":\"2026-10-24T00:00:00Z\",\"volume\":{{\"handle\":\"h\"}},\"provisioning\":{{\"ready\":true}}}}}}\n"
-        );
-        let (client, task) = crate::tests::server(vec![result]);
-        client
-            .create_volume_session(&chosen_by_labels(), |_| ControlFlow::Continue(()))
-            .unwrap();
-        let requests = task.join().unwrap();
-        assert_eq!(requests.len(), 1);
-        assert!(requests[0].0.starts_with("POST /v1/volume-sessions "));
-        assert_eq!(
-            requests[0].1["pod"],
-            serde_json::json!({"context":"","on":{"gpu":"l4"}})
-        );
-    }
-
-    #[test]
     fn organizational_labels_go_on_volume_create() {
-        let mut request = chosen_by_labels();
+        let mut request = volume_request();
         // The new field is absent on unlabeled requests to older servers.
         assert!(
             serde_json::to_value(&request)
