@@ -32,6 +32,7 @@ const GAP: f32 = 12.0;
 fn icon_of(name: &str) -> Icon {
     match name {
         "shell" | "experiment" => Icon::Terminal,
+        "codemode" => Icon::Braces,
         "read_file" => Icon::FileText,
         "write_file" | "edit_file" => Icon::FilePen,
         "glob_files" => Icon::Folder,
