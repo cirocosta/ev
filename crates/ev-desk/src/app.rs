@@ -911,6 +911,7 @@ impl Desk {
             used: Vec::new(),
             focused: crate::palette_ops::Focused::default(),
         };
+        desk.restore_home_draft();
         desk.load_forks();
         desk.load_questions();
         desk.apply_seen();
@@ -2036,6 +2037,11 @@ impl Desk {
         if let Some((_, deadline)) = self.system_quit {
             if std::time::Instant::now() >= deadline || self.quit_blocked() {
                 return self.cancel_quit(host);
+            }
+            if let Err(error) = self.capture_home_for_quit() {
+                self.refuse_quit(host);
+                self.notify(format!("Home draft not saved: {error}"));
+                return true;
             }
             if !self.remember_for_quit() {
                 let wake = host.quit_waker();

@@ -83,6 +83,7 @@ pub struct Restored {
     pub seen: Seen,
     /// What Home last picked.
     pub home: Option<workbench::HomePicks>,
+    pub(crate) home_draft: Option<Result<crate::start::durable::Payload<'static>, String>>,
     sessions: FxHashMap<SessionKey, Remembered>,
     saved_sessions: workbench::Sessions,
     saved_drafts: Option<(Records, BTreeMap<String, Draft>)>,
@@ -112,6 +113,7 @@ impl Restored {
             compact: Compact::default(),
             seen: Seen::new(chrono::Utc::now().fixed_offset()),
             home: None,
+            home_draft: None,
             sessions: FxHashMap::default(),
             saved_sessions: workbench::Sessions::default(),
             saved_drafts: None,
@@ -294,6 +296,7 @@ struct Model {
     /// seconds, which must not write the workbench.
     seen_dirty: bool,
     file: WorkbenchFile,
+    home_draft: Option<Arc<String>>,
     placement: Option<workbench::Workbench>,
     placement_changed: bool,
     claimed: Vec<Tab>,
@@ -483,6 +486,7 @@ impl Persist {
             seen,
             seen_dirty: false,
             file,
+            home_draft: None,
             placement: None,
             placement_changed: false,
             claimed: Vec::new(),
@@ -671,6 +675,19 @@ impl Persist {
         for (key, folds) in tabs {
             save_folds(&mut model, key, folds);
         }
+        self.touch(model);
+    }
+
+    /// Stage a bounded replacement, or explicitly clear the old reference.
+    pub(crate) fn home_draft(&self, encoded: Option<String>) {
+        let mut model = lock(&self.shared.model);
+        if model.home_draft.as_deref() == encoded.as_ref()
+            && (encoded.is_some() || !model.file.content.extra.contains_key(HOME_DRAFT))
+        {
+            return;
+        }
+        model.home_draft = encoded.map(Arc::new);
+        model.file.content.extra.remove(HOME_DRAFT);
         self.touch(model);
     }
 
@@ -954,17 +971,14 @@ fn write_now(
                 .iter()
                 .filter_map(|(key, entry)| Some((record_key(key), entry.folds.as_ref()?.clone())))
                 .collect();
-            let updates = model
-                .sessions
-                .iter()
-                .filter_map(|(key, entry)| {
-                    entry
-                        .draft
-                        .as_ref()
-                        .map(|text| (record_key(key).name(), Arc::clone(text)))
-                })
-                .collect();
-            (model.generation, layout, merged(&model), updates, folds)
+            (
+                model.generation,
+                layout,
+                merged(&model),
+                draft_updates(&model),
+                folds,
+                model.home_draft.clone(),
+            )
         });
         #[cfg(all(target_os = "macos", feature = "perf"))]
         if let Some(timing) = &mut timing {
@@ -977,7 +991,7 @@ fn write_now(
     if let Some(bytes) = seen {
         let _ = recorder.put(&records.seen(), bytes);
     }
-    let Some((generation, layout, mut file, updates, folds)) = workbench else {
+    let Some((generation, layout, mut file, updates, folds, home_draft)) = workbench else {
         return;
     };
     let path = records.workbench();
@@ -995,6 +1009,9 @@ fn write_now(
     let outcome = recorder.transact(&path, move || {
         #[cfg(test)]
         let started = probe.as_ref().map(|_| std::time::Instant::now());
+        if let Some(text) = home_draft {
+            save_home(&destination, &mut file.content, &text)?;
+        }
         for (key, saved) in folds {
             saved.apply(file.content.state.sessions.entry(&key));
         }
@@ -1032,6 +1049,19 @@ fn write_now(
             .send(())
             .expect("recorder gate must be active through enqueue");
     }
+}
+
+fn draft_updates(model: &Model) -> Vec<(String, Arc<str>)> {
+    model
+        .sessions
+        .iter()
+        .filter_map(|(key, entry)| {
+            entry
+                .draft
+                .as_ref()
+                .map(|text| (record_key(key).name(), Arc::clone(text)))
+        })
+        .collect()
 }
 
 /// Only the recorder updates the committed draft index, in manifest write order.
@@ -1439,6 +1469,45 @@ fn restore_folds(state: Option<&SessionState>) -> Restore {
     })
 }
 
+// Keep the extension opaque to the envelope reader: unknown references survive
+// unrelated commits, even when this viewer cannot open Home.
+const HOME_DRAFT: &str = "home_draft";
+
+fn save_home(
+    destination: &Records,
+    content: &mut workbench::Content,
+    text: &str,
+) -> io::Result<()> {
+    let Draft::Payload(digest) = draft_payload::save(destination, text)? else {
+        unreachable!("immutable payload")
+    };
+    content.extra.insert(
+        HOME_DRAFT.into(),
+        serde_json::json!({"version":1,"digest":digest}),
+    );
+    Ok(())
+}
+
+fn load_home(
+    records: &Records,
+    value: &serde_json::Value,
+) -> Result<crate::start::durable::Payload<'static>, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Reference {
+        version: u32,
+        digest: String,
+    }
+    let reference =
+        <Reference as serde::Deserialize>::deserialize(value).map_err(|e| e.to_string())?;
+    if reference.version != 1 {
+        return Err("unsupported Home draft version".into());
+    }
+    let body = draft_payload::load(records, &Draft::Payload(reference.digest))
+        .map_err(|e| e.to_string())?;
+    serde_json::from_str(&body).map_err(|e| e.to_string())
+}
+
 /// What the records say, as the window wants it.
 fn restored(records: &Records, layout: &Layout, file: &WorkbenchFile) -> Restored {
     let state = &file.content.state;
@@ -1512,6 +1581,11 @@ fn restored(records: &Records, layout: &Layout, file: &WorkbenchFile) -> Restore
         compact: state.activity_groups.unwrap_or_default(),
         seen: Seen::new(chrono::Utc::now().fixed_offset()),
         home: state.home.clone(),
+        home_draft: file
+            .content
+            .extra
+            .get(HOME_DRAFT)
+            .map(|value| load_home(records, value)),
         sessions,
         saved_sessions: state.sessions.clone(),
         // Off-layout payloads are read only when Desk opens that key.
@@ -1812,6 +1886,23 @@ mod tests {
         );
         let (_persist, restored) = Persist::open(records).expect("reopen");
         assert_eq!(restored.session(&key(1)).draft, "newer");
+    }
+
+    #[test]
+    fn home_quit_waits_for_the_latest_payload() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = Records::new(dir.path()).isolated();
+        quit_while_the_writer_holds_an_older_snapshot(
+            &records,
+            |p| p.home_draft(Some("older".into())),
+            |p| p.home_draft(Some("latest".into())),
+        );
+        let file = published(&records);
+        let digest = file.content.extra[HOME_DRAFT]["digest"].as_str().unwrap();
+        assert_eq!(
+            draft_payload::load(&records, &Draft::Payload(digest.into())).unwrap(),
+            "latest"
+        );
     }
 
     #[test]

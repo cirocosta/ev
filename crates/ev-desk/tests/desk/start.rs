@@ -386,6 +386,243 @@ fn held_plain_home_directory_does_not_replace_the_request() {
     assert_eq!(created(&ledger).len(), 1);
 }
 
+fn quit_host(mut rig: Rig) {
+    rig.script.command(ev_host::Command::QuitRequested);
+    rig.settle("quit accepted", |desk| desk.quit_requested());
+    assert!(rig.script.host().quit_called);
+}
+
+#[test]
+fn durable_source_only_restores_typed_input_and_does_not_resurrect_after_start() {
+    let scratch = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(scratch.path());
+    let (mut rig, ledger) = rig_with_records(Some(records.clone()));
+    let hash = "0123456789abcdef0123456789abcdef01234567";
+    rig.desk().stage_home(
+        vec![Mention::Machine("beta".into())],
+        &format!("@code=git:https://github.com/acme/app.git#topic#{hash} "),
+    );
+    rig.nudge();
+    let words = rig.desk().start_message().unwrap().to_owned();
+    rig.click_label(LABELS);
+    rig.type_text("release");
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records.clone()));
+    rig.desk().open_home();
+    rig.nudge();
+    assert_eq!(rig.desk().start_message(), Some(words.as_str()));
+    assert!(ledger.volumes.lock().unwrap().is_empty());
+    rig.click_label("Start");
+    rig.settle("explicit volume handoff", |desk| {
+        desk.active_key().is_some()
+    });
+    {
+        let volumes = ledger.volumes.lock().unwrap();
+        let [(machine, request)] = volumes.as_slice() else {
+            panic!("expected one create")
+        };
+        assert_eq!(machine, "beta");
+        assert_eq!(label_names(request.labels.as_ref()), ["release"]);
+        let input = &request.inputs[0];
+        assert_eq!(
+            (
+                &*input.name,
+                &*input.branch,
+                &*input.commit,
+                &*input.repository
+            ),
+            ("code", "topic", hash, "https://github.com/acme/app.git")
+        );
+    }
+    quit_host(rig);
+    let (mut rig, _) = rig_over(ledger, Some(records));
+    rig.desk().open_home();
+    assert_eq!(rig.desk().start_message(), Some(""));
+}
+
+#[test]
+fn durable_label_only_survives_relaunch() {
+    let scratch = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(scratch.path());
+    let (mut rig, ledger) = rig_with_records(Some(records.clone()));
+    rig.click_label(LABELS);
+    rig.type_text("release");
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records));
+    rig.desk().open_home();
+    rig.nudge();
+    assert_eq!(created(&ledger), [] as [(String, Create); 0]);
+    rig.type_text("now start");
+    rig.click_label("Start");
+    rig.settle("user started", |_| !created(&ledger).is_empty());
+    assert_eq!(
+        label_names(created(&ledger)[0].1.labels.as_ref()),
+        ["release"]
+    );
+}
+
+#[test]
+fn durable_mode_and_unavailable_machine_never_retarget() {
+    let scratch = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(scratch.path());
+    let (mut rig, ledger) = rig_with_records(Some(records.clone()));
+    rig.desk()
+        .stage_home(vec![Mention::Machine("retired".into())], "");
+    rig.nudge();
+    rig.type_text("/plan ");
+    rig.type_text("work here");
+    assert_eq!(rig.desk().start_aim(), Some(Aim::Plan));
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records));
+    rig.desk().open_home();
+    rig.nudge();
+    assert_eq!(rig.desk().start_aim(), Some(Aim::Plan));
+    assert_eq!(rig.desk().start_line().unwrap()[0], "Runs on retired");
+    rig.enter(false);
+    assert_eq!(created(&ledger), [] as [(String, Create); 0]);
+    assert_eq!(sent(&ledger), []);
+}
+
+#[test]
+fn durable_image_only_needs_explicit_removal() {
+    let scratch = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(scratch.path());
+    let (mut rig, ledger) = rig_with_records(Some(records.clone()));
+    rig.script.host_mut().clipboard_image = Some(common::png(50, 50));
+    rig.cmd('v', code::V);
+    rig.settle("local selection", |d| !d.home_chips().is_empty());
+    let name = rig.desk().home_chips()[0].name.clone();
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records.clone()));
+    rig.desk().open_home();
+    rig.nudge();
+    assert_eq!(rig.desk().home_chips()[0].name, name);
+    assert!(matches!(
+        rig.desk().home_chips()[0].state,
+        ev_desk::chrome::attach::State::Failed(_)
+    ));
+    rig.enter(false);
+    rig.click_label("Start");
+    assert_eq!(created(&ledger), [] as [(String, Create); 0]);
+    assert_eq!(sent(&ledger), []);
+    rig.click_label("Remove");
+    assert!(rig.desk().home_chips().is_empty());
+    quit_host(rig);
+    let (mut rig, _) = rig_over(ledger, Some(records));
+    assert!(rig.desk().home_chips().is_empty());
+}
+
+#[test]
+fn durable_unavailable_ref_survives_unrelated_commit_until_discard() {
+    for reference in [
+        serde_json::json!({"version":7,"opaque":true}),
+        serde_json::json!({"version":1,"digest":"0".repeat(64)}),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let records = ev_desk::record::Records::new(scratch.path());
+        let path = records.workbench();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = ev_desk::record::workbench::WorkbenchFile::default();
+        file.content
+            .extra
+            .insert("home_draft".into(), reference.clone());
+        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        let (mut rig, ledger) = rig_with_records(Some(records.clone()));
+        rig.desk().set_sidebar_width(333.0);
+        quit_host(rig);
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(file["content"]["home_draft"], reference);
+        let (mut rig, ledger) = rig_over(ledger, Some(records.clone()));
+        rig.desk().open_home();
+        rig.nudge();
+        rig.click_label("Discard unavailable Home draft");
+        quit_host(rig);
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(file["content"].get("home_draft").is_none());
+        let (mut rig, _) = rig_over(ledger, Some(records));
+        assert_eq!(rig.desk().start_message(), Some(""));
+    }
+}
+
+#[test]
+fn durable_failed_payload_keeps_previous_reference_and_retries_latest() {
+    let scratch = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(scratch.path());
+    let (mut rig, ledger) = rig_with_records(Some(records.clone()));
+    rig.type_text("old");
+    quit_host(rig);
+    let manifest = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(records.workbench()).unwrap()).unwrap()
+    };
+    let old = manifest()["content"]["home_draft"].clone();
+    let (mut rig, ledger) = rig_over(ledger, Some(records.clone()));
+    let payloads = records.workbench_directory().join("draft-payloads");
+    let moved = scratch.path().join("prior");
+    std::fs::rename(&payloads, &moved).unwrap();
+    std::fs::write(&payloads, "blocked").unwrap();
+    rig.desk().stage_home(Vec::new(), "new");
+    rig.nudge();
+    rig.script.command(ev_host::Command::QuitRequested);
+    rig.settle("failed Quit", |d| {
+        d.notice()
+            .is_some_and(|n| n.contains("Could not save workspace state"))
+    });
+    assert!(!rig.script.host().quit_called);
+    assert_eq!(rig.desk().start_message(), Some("new"));
+    assert_eq!(manifest()["content"]["home_draft"], old);
+    std::fs::remove_file(&payloads).unwrap();
+    std::fs::rename(moved, payloads).unwrap();
+    rig.type_text("est");
+    quit_host(rig);
+    let (mut rig, _) = rig_over(ledger, Some(records));
+    assert_eq!(rig.desk().start_message(), Some("newest"));
+}
+
+fn quit_relaunch_home(park: bool) {
+    let scratch = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(scratch.path());
+    let words = "café 🦀 @acme/app";
+    let (mut rig, ledger) = rig_with_records(Some(records.clone()));
+    rig.desk().open_home();
+    rig.nudge();
+    rig.type_text(words);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert_eq!(rig.desk().start_message(), Some(words));
+    if park {
+        rig.desk().open_directory_page();
+        rig.nudge();
+        assert_eq!(page(&mut rig), Some("directory"));
+    }
+    rig.script.command(ev_host::Command::QuitRequested);
+    rig.settle("quit accepted", |desk| desk.quit_requested());
+    assert!(rig.script.host().quit_called);
+    drop(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records));
+    rig.desk().open_home();
+    rig.nudge();
+    assert_eq!(rig.desk().start_message(), Some(words));
+    assert_eq!(created(&ledger), [] as [(String, Create); 0]);
+    assert!(ledger.volumes.lock().unwrap().is_empty());
+    assert_eq!(sent(&ledger), []);
+    rig.click_label("Start");
+    rig.settle("explicit plain create, not a source", |_| {
+        !created(&ledger).is_empty()
+    });
+    assert!(ledger.volumes.lock().unwrap().is_empty());
+}
+
+#[test]
+fn visible_home_quit_relaunch() {
+    quit_relaunch_home(false);
+}
+
+#[test]
+fn parked_home_quit_relaunch() {
+    quit_relaunch_home(true);
+}
+
 #[test]
 fn held_plain_home_blocks_true_quit_until_explicit_discard() {
     let (mut rig, ledger, _) = held_plain_home();

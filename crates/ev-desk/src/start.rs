@@ -14,6 +14,8 @@
 //! mentions and, for a machine no mention names, the sidebar's filter
 //! ([`Desk::context`]); see `crate::mention` for the picker and its rules.
 
+pub(crate) mod durable;
+
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -207,6 +209,7 @@ pub(crate) struct Start {
     /// The sources typed into the box with @, as pills in its text.
     pub(crate) refs: crate::chrome::refs::Refs,
     pull: Option<(ev_live::github_pulls::Scope, String)>,
+    reselect_pull: Option<String>,
     pub path: TextFieldState,
     /// The machine chosen on the directory page, by name.
     pub machine: Option<String>,
@@ -316,6 +319,7 @@ pub(crate) struct HomeDraft {
     mentions: Vec<Mention>,
     pinned: Option<String>,
     pull: Option<(ev_live::github_pulls::Scope, String)>,
+    reselect_pull: Option<String>,
     aim: Option<Aim>,
 }
 
@@ -441,6 +445,7 @@ impl Start {
             mentions: self.mentions,
             pinned: self.pinned,
             pull: self.pull,
+            reselect_pull: self.reselect_pull,
             aim: self.aim,
         }
     }
@@ -455,6 +460,7 @@ impl Start {
         self.mentions = draft.mentions;
         self.pinned = draft.pinned;
         self.pull = draft.pull;
+        self.reselect_pull = draft.reselect_pull;
         self.aim = draft.aim;
     }
 
@@ -494,6 +500,7 @@ impl Start {
             labels: TextFieldState::new(),
             refs: crate::chrome::refs::Refs::default(),
             pull: None,
+            reselect_pull: None,
             path: TextFieldState::new(),
             machine: None,
             error: None,
@@ -880,6 +887,12 @@ impl Desk {
         }
         self.open_home();
         if let Some(start) = &mut self.start {
+            if start.reselect_pull.as_ref().is_some_and(|old| {
+                old != &url && start.refs.pills.iter().any(|p| &p.source.url == old)
+            }) {
+                self.notify("Confirm or remove the restored pull request first.".into());
+                return;
+            }
             start.mentions.clear();
             start.rev += 1;
             start.pinned = None;
@@ -890,6 +903,9 @@ impl Desk {
                 if let Some(region) = start.refs.follow_edits(&start.message) {
                     start.refs.lift(&mut start.message, region);
                 }
+            }
+            if start.reselect_pull.as_ref() == Some(&url) {
+                start.reselect_pull = None;
             }
             start.pull = Some((scope, url));
         }
@@ -1262,14 +1278,45 @@ impl Desk {
         context
     }
 
+    fn refuse_unavailable_home(&mut self) -> bool {
+        let Some(start) = &self.start else {
+            return false;
+        };
+        if self
+            .restored
+            .home_draft
+            .as_ref()
+            .is_some_and(Result::is_err)
+        {
+            self.notify("Recover or discard the unavailable Home draft first.".into());
+            return true;
+        }
+        if start
+            .reselect_pull
+            .as_ref()
+            .is_some_and(|url| start.refs.pills.iter().any(|p| &p.source.url == url))
+        {
+            self.notify("Reopen this pull request in Changes to confirm its current route.".into());
+            return true;
+        }
+        if self.home_images.has_lost_selection() {
+            self.notify(
+                "Remove unavailable Home images and attach them again before starting.".into(),
+            );
+            return true;
+        }
+        false
+    }
+
     /// Asks for a session from Home where its context says, with its
     /// settings; the box's words go out when it opens. After a failure,
     /// asking for the same session again keeps its id: a lost answer
     /// cannot start a second one.
     fn begin_home(&mut self) {
-        let Some(start) = &self.start else {
+        if self.refuse_unavailable_home() {
             return;
-        };
+        }
+        let Some(start) = &self.start else { return };
         if start.aim == Some(Aim::Goal) && !self.home_images.is_empty() {
             self.home_image_notice = Some(crate::chrome::composer::GOAL_ATTACHMENTS.into());
             self.again = true;
@@ -1302,6 +1349,12 @@ impl Desk {
             self.notify(NO_SERVER.to_owned());
             return;
         };
+        if !self.side_machines.iter().any(|(name, _)| name == &machine) {
+            self.notify(format!(
+                "Machine {machine} is unavailable. Choose a machine on Home."
+            ));
+            return;
+        }
         let status = match &context.directory {
             Some(path) => format!(
                 "Starting a session in {} on {machine}\u{2026}",
@@ -1982,6 +2035,13 @@ impl Desk {
     fn open_pending_start(&mut self) {
         use crate::{pages::Page, panes::Resource};
         let draft = self.start.take().expect("volume start has a draft");
+        // Pending owns this Home now. A different Home can be opened while
+        // the request runs, so the later reply must not clear that draft.
+        if draft.kind == Kind::Home
+            && let Some(persist) = &self.persist
+        {
+            persist.home_draft(None);
+        }
         let prep = draft.prep.as_ref().expect("create request");
         let route = self.wiring.hub().start_route(&prep.machine);
         // A rendering key only. The pending view never follows it or fetches pictures.
@@ -2453,7 +2513,13 @@ impl Desk {
     /// Whether a put-away draft keeps Home from the sources of a session,
     /// which would take its place; says so.
     fn home_draft_waits(&mut self) -> bool {
-        let waits = !self.home_kept.is_empty() || !self.home_images.is_empty();
+        let waits = !self.home_kept.is_empty()
+            || !self.home_images.is_empty()
+            || self
+                .restored
+                .home_draft
+                .as_ref()
+                .is_some_and(Result::is_err);
         if waits {
             self.notify("Send or clear the New session draft before editing these sources.".into());
         }
@@ -2602,6 +2668,9 @@ impl Desk {
                     self.restored.pin_start_route(&key, route);
                 }
                 let started = self.start.take().expect("matching start");
+                if home && let Some(persist) = &self.persist {
+                    persist.home_draft(None);
+                }
                 let page = self
                     .pages
                     .close(crate::pages::Page::Home)
@@ -2945,6 +3014,24 @@ impl Desk {
             start.message.insert(&out.after);
             self.again = true;
         }
+        // Clear a previously published Home when the reader removes its last
+        // item. An idle frame neither snapshots the box nor touches Persist.
+        if home
+            && (out.changed
+                || out.labels_changed
+                || out.leave_aim
+                || out.images.remove.is_some()
+                || out.remove.is_some()
+                || edits != (start.rev, start.message.revision(), start.refs.revision()))
+            && start.message.text().is_empty()
+            && start.labels.text().is_empty()
+            && start.aim.is_none()
+            && start.mentions.is_empty()
+            && self.home_images.is_empty()
+            && let Some(persist) = &self.persist
+        {
+            persist.home_draft(None);
+        }
         did
     }
 
@@ -3217,12 +3304,42 @@ impl Desk {
         self.again |= finish || discard;
     }
 
+    fn show_unavailable_home(&mut self, ui: &mut Ui) -> bool {
+        if let Some(Err(error)) = &self.restored.home_draft {
+            ui.label(
+                Id::new("unavailable-home"),
+                error,
+                &self.styles.small,
+                false,
+            );
+            if start::button(
+                ui,
+                &self.styles,
+                Id::new("discard-unavailable-home"),
+                "Discard unavailable Home draft",
+                false,
+            ) {
+                self.restored.home_draft = None;
+                if let Some(persist) = &self.persist {
+                    persist.home_draft(None);
+                }
+                self.again = true;
+            }
+            return true;
+        }
+        false
+    }
+
     /// Declares the page that starts a session, and applies what the
     /// reader did on it.
     pub(crate) fn declare_start(&mut self, ui: &mut Ui) {
         let Some(mut start) = self.start.take() else {
             return;
         };
+        if start.kind == Kind::Home && self.show_unavailable_home(ui) {
+            self.start = Some(start);
+            return;
+        }
         if start.reviewing_setup() {
             self.declare_setup_review(ui, start);
             return;

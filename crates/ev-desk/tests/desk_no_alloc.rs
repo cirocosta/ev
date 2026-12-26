@@ -1124,6 +1124,42 @@ fn closed_session() -> Rig {
     rig
 }
 
+#[test]
+#[ignore = "Release baseline/candidate measurement, not a native frame test"]
+fn measure_home_quit() {
+    for _ in 0..7 {
+        let dir = tempfile::tempdir().unwrap();
+        let (persist, restored) =
+            ev_desk::persist::Persist::open(ev_desk::record::Records::new(dir.path())).unwrap();
+        let (mut setup, firehose) = ev_desk::showcase::setup(calm(), 0);
+        firehose.pause_live();
+        setup.persist = Some(persist);
+        setup.restored = restored;
+        let mut rig = Rig::with_setup(setup, firehose);
+        rig.ready();
+        rig.desk().stage_home(Vec::new(), &"x".repeat(8192));
+        rig.nudge();
+        rig.pump();
+        let idle = thread_counts();
+        for _ in 0..100 {
+            rig.pump();
+        }
+        let after_idle = thread_counts();
+        let start = std::time::Instant::now();
+        rig.script.command(ev_host::Command::QuitRequested);
+        rig.settle("Quit", |desk| desk.quit_requested());
+        let elapsed = start.elapsed();
+        let after = thread_counts();
+        println!(
+            "idle allocs/bytes={}/{}; scripted Quit allocs/bytes={}/{} elapsed={elapsed:?}",
+            after_idle.0 - idle.0,
+            after_idle.1 - idle.1,
+            after.0 - after_idle.0,
+            after.1 - after_idle.1
+        );
+    }
+}
+
 fn home() -> Rig {
     let mut rig = Rig::new_paused(calm(), 0);
     rig.ready();

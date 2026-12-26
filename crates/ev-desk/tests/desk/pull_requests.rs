@@ -1778,6 +1778,10 @@ fn a_pull_tab_moves_beside_the_inbox() {
 
 /// The inbox and one pull tab on ssh:beta, beside a local alpha.
 fn pull_on_beta() -> (FakeServer, FakeServer, Rig) {
+    pull_on_beta_with(None)
+}
+
+fn pull_on_beta_with(records: Option<ev_desk::record::Records>) -> (FakeServer, FakeServer, Rig) {
     let local = FakeServer::start("alpha");
     let beta = FakeServer::start("ssh:beta");
     local.set_machines(vec![
@@ -1790,6 +1794,11 @@ fn pull_on_beta() -> (FakeServer, FakeServer, Rig) {
     let mut config = ClientConfig::new("pull-start-fixture");
     config.local = Endpoint::Socket(local.path().to_path_buf());
     let mut setup = Setup::new(Arc::new(ClientSource::new(config)));
+    if let Some(records) = records {
+        let (persist, restored) = ev_desk::persist::Persist::open(records).unwrap();
+        setup.persist = Some(persist);
+        setup.restored = restored;
+    }
     setup.open = vec![key.clone()];
     let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(calm())));
     rig.resize(1280.0, 720.0);
@@ -1838,6 +1847,37 @@ fn held_plain_home_cannot_be_replaced_by_start_session_on_a_pull() {
     });
     assert_eq!(first[0].body, local.seen_where("POST", path)[1].body);
     assert!(beta.seen_where("POST", path).is_empty());
+    assert!(local.seen_where("POST", CREATE).is_empty());
+    assert!(beta.seen_where("POST", CREATE).is_empty());
+}
+
+#[test]
+fn durable_pull_requires_current_route_confirmation_after_relaunch() {
+    let scratch = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(scratch.path());
+    let (local, beta, mut rig) = pull_on_beta_with(Some(records.clone()));
+    rig.click_label("Start session");
+    let words = rig.desk().start_message().unwrap().to_owned();
+    rig.script.command(ev_host::Command::QuitRequested);
+    rig.settle("Quit", |desk| desk.quit_requested());
+    assert!(rig.script.host().quit_called);
+    drop(rig);
+    let mut config = ClientConfig::new("pull-relaunch-fixture");
+    config.local = Endpoint::Socket(local.path().to_path_buf());
+    let mut setup = Setup::new(Arc::new(ClientSource::new(config)));
+    let (persist, restored) = ev_desk::persist::Persist::open(records).unwrap();
+    setup.persist = Some(persist);
+    setup.restored = restored;
+    let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(calm())));
+    rig.cmd('n', code::N);
+    assert_eq!(rig.desk().start_message(), Some(words.as_str()));
+    assert_eq!(rig.desk().start_line().unwrap()[0], "Runs on ssh:beta");
+    rig.click_label("Start");
+    assert!(
+        rig.desk()
+            .notice()
+            .is_some_and(|n| n.contains("confirm its current route"))
+    );
     assert!(local.seen_where("POST", CREATE).is_empty());
     assert!(beta.seen_where("POST", CREATE).is_empty());
 }
