@@ -538,10 +538,12 @@ impl Journal {
             .first()
             .map(|line| decode(line))
     }
-    pub(crate) fn pending_records(&self) -> impl Iterator<Item = Value> + '_ {
+    /// Inspect the batch length without decoding its records.
+    pub(crate) fn pending_records(&self) -> impl ExactSizeIterator<Item = Value> + '_ {
         self.pending
+            .as_ref()
+            .map_or(&[][..], |pending| pending.records.as_slice())
             .iter()
-            .flat_map(|pending| &pending.records)
             .map(|line| decode(line))
     }
     pub(crate) fn pending_class(&self) -> Option<AppendClass> {
