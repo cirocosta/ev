@@ -23,9 +23,9 @@
 //! numbered by `first_line`), so a painter sees nothing new. The cut
 //! belongs to the live rows only: inline marks do not span it, and the
 //! recorded message, which parses whole, replaces the rows when it comes.
-//! A flat list with inline emphasis or code, or a quote of plain paragraphs,
-//! reuses rows before its provisional last row. Complex syntax resumes at the
-//! original top-level boundary before publishing the new rows.
+//! Lists with single-line bullets and up to one level of children reuse
+//! rows before the last parent group. Plain quotes keep the last paragraph
+//! provisional. Complex syntax resumes at the original top-level boundary.
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -588,6 +588,29 @@ mod perf_tests {
                     .zip(&old_rows)
                     .all(|(new, old)| new.same(old))
             );
+        }
+    }
+
+    #[test]
+    fn streaming_a_child_reparses_only_its_parent_group() {
+        let group = "- **Parent**\n  - first\n  - second\n";
+        for history in [64, 4096] {
+            let mut text = group.repeat(history);
+            let mut stream = StreamState::default();
+            stream.update(RowId(10), 1, &text, &mut || 1);
+            let settled = text.len() - group.len();
+            for chunk in [" ", " ", "-", " ", "`", "third`\n", "- ", "next"] {
+                text.push_str(chunk);
+                markdown::work::start();
+                stream.update(RowId(10), 1, &text, &mut || 2);
+                let (read, _) = markdown::work::finish();
+                assert_eq!(read, text.len() - settled, "{chunk:?}, {history} groups");
+            }
+            assert_eq!(stream.rows().len(), 3 * history + 2);
+            text.push_str(" parent");
+            markdown::work::start();
+            stream.update(RowId(10), 1, &text, &mut || 3);
+            assert_eq!(markdown::work::finish().0, "- next parent".len());
         }
     }
 

@@ -252,7 +252,7 @@ fn check_markdown_prefixes(text: &str, prefixes: impl IntoIterator<Item = usize>
 }
 
 #[test]
-fn flat_list_streams_each_prefix_with_the_full_parsers_rows() {
+fn list_streams_each_prefix_with_the_full_parsers_rows() {
     for text in [
         "- alpha\n- bravo café\n- charlie\n- de",
         "- **Status**: ready\n- `cargo test` passed\n- a *short* answer",
@@ -266,6 +266,16 @@ fn flat_list_streams_each_prefix_with_the_full_parsers_rows() {
         "- **one**\n- **two**\n- ```rust\n  let x = 1;\n  ```",
         "Preamble.\n\n- alpha\n- bravo café\n- charlie\n- de",
         "- alpha\n- bravo\n- charlie\n  - nested\n    continuation\n- delta",
+        "- **one**\n  - café\n  - `two`\n- three\n  - **four**\n- five",
+        "- one\n  - child\n- two\n  - child\n    - deeper\n- three",
+        "- one\n  - child\n- two\n  - [ ] task\n- three",
+        "- one\n  - child\n- two\n  - child\n\n- three\n  - child",
+        "- one\n  - child\n- two\n  ---\n- three",
+        "- one\n  - child\n- two\n  -\n- three",
+        "- one\n  - child\n- two\n  - child\n-x",
+        "- one\n  - child\n- two\n\t- tab",
+        "- one\n  - child\n- two\n  - child\n   - other\n- three",
+        "Intro.\n\n- one\n  - child\n- two\n  - * nested\n\n# Done",
         "- alpha\n- bravo\n- charlie\n\n- delta\n\n   separate",
         "- alpha\n- bravo\n- charlie\nplain continuation\n- delta",
         "- alpha\n- bravo\n- charlie\n+ mixed\n- final",
@@ -294,6 +304,11 @@ fn flat_list_falls_back_across_a_top_level_boundary_in_one_delta() {
             "- foxtrot",
         ],
         ["- **one**\n- **two**\n", "- *", " nested\n- `three`"],
+        [
+            "- one\n  - child\n",
+            "- two\n- three\n  - a\n  - b\n- four\n  -",
+            " child\n- five",
+        ],
         [
             "- **one**\n- **two**\n",
             "- [link][id]",

@@ -1,4 +1,4 @@
-//! A flat list or plain blockquote keeps its last row provisional.
+//! A list or plain blockquote keeps its last top-level item provisional.
 //!
 //! The cursor advances only after the next sibling is recognized.
 //! Unsupported syntax rewinds through the original top-level boundary,
@@ -20,7 +20,7 @@ impl Shape {
                 BlockKind::ListItem {
                     ordered: None,
                     task: None,
-                    level: 0
+                    level: 0 | 1
                 }
             ),
             Self::Quote => {
@@ -31,15 +31,15 @@ impl Shape {
 
     fn cut(self, src: &str) -> Option<(usize, usize)> {
         match self {
-            Self::List => flat_cut(src),
+            Self::List => list_cut(src),
             Self::Quote => quote_cut(src),
         }
     }
 
     fn matches_rows(self, blocks: &[TextBlock], settled: usize) -> bool {
         match self {
-            // A trailing "- *" can temporarily emit a nested marker. Only
-            // settled items are reused, the rest will be parsed again.
+            // A partial child marker can temporarily turn its parent into
+            // a heading. Only check groups before the provisional parent.
             Self::List => {
                 settled < blocks.len() && blocks[..settled].iter().all(|b| self.accepts(b))
             }
@@ -112,26 +112,30 @@ fn partial_bullet(line: &str) -> bool {
     matches!(line, "-" | "- " | "- *" | "- **" | "- `")
 }
 
-/// Where the last recognized item starts, and how many earlier items can
-/// be reused. A trailing partial bullet never settles its predecessor.
-fn flat_cut(src: &str) -> Option<(usize, usize)> {
+/// Restart at the last parent, never at a child that needs its parent's
+/// indentation. A partial marker at either level keeps the whole group.
+fn list_cut(src: &str) -> Option<(usize, usize)> {
     let mut from = 0;
-    let mut last = 0;
-    let mut items = 0usize;
-    for piece in src.split_inclusive('\n') {
+    let mut last = None;
+    for (row, piece) in src.split_inclusive('\n').enumerate() {
         let line = piece.strip_suffix('\n').unwrap_or(piece);
-        if piece == line && partial_bullet(line) {
-            return (items > 0).then_some((last, items.saturating_sub(1)));
+        let child = line.strip_prefix("  ");
+        let bullet = child.unwrap_or(line);
+        if piece == line && (matches!(line, " " | "  ") || partial_bullet(bullet)) {
+            return last;
         }
-        let body = line.strip_prefix("- ")?;
+        let body = bullet.strip_prefix("- ")?;
         if body.len() > CUT || !markdown::list_prose(body) {
             return None;
         }
-        last = from;
+        if child.is_none() {
+            last = Some((from, row));
+        } else if last.is_none() {
+            return None;
+        }
         from += piece.len();
-        items += 1;
     }
-    (items > 0).then_some((last, items.saturating_sub(1)))
+    last
 }
 
 /// Keep the last quote paragraph provisional through explicit blank markers.
