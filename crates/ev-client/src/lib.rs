@@ -1174,13 +1174,15 @@ fn incarnation_path(session: &str, incarnation: &str, resource: &str) -> Result<
 /// Percent-encodes a path segment or a query value, such as a file path
 /// or a project key, leaving only unreserved characters as they are.
 fn escape(value: &str) -> String {
-    use std::fmt::Write as _;
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(value.len());
     for b in value.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
             out.push(char::from(b));
         } else {
-            let _ = write!(out, "%{b:02X}");
+            out.push('%');
+            out.push(char::from(HEX[usize::from(b >> 4)]));
+            out.push(char::from(HEX[usize::from(b & 0x0F)]));
         }
     }
     out

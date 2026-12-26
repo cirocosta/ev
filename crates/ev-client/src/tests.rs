@@ -5,6 +5,12 @@ use std::ops::ControlFlow;
 use std::path::PathBuf;
 
 #[test]
+fn url_escape_preserves_unreserved_ascii_and_encodes_utf8_bytes() {
+    assert_eq!(escape("AZaz09-._~"), "AZaz09-._~");
+    assert_eq!(escape("\0 /%+?é案"), "%00%20%2F%25%2B%3F%C3%A9%E6%A1%88");
+}
+
+#[test]
 fn info_tells_another_api_apart_from_an_unreadable_answer() {
     let api = ev_protocol::API;
     let other = api + 1;
