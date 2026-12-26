@@ -6,7 +6,7 @@ use super::*;
 fn fresh(session: &Session) -> Value {
     let shells = session.shells().iter().filter(|s| s.running).count();
     let owner = lock(&session.inner);
-    let mut info = summarize(
+    let mut info = crate::summary::summarize(
         &owner.state,
         &owner.controller,
         lock(&session.subscribers).senders.len(),
@@ -98,7 +98,7 @@ fn summaries_name_the_default_provider_for_legacy_sessions() {
         if let Some(provider) = provider {
             state.session["settings"]["provider"] = json!(provider);
         }
-        let summary = summarize_durable(&state);
+        let summary = crate::summary::summarize_durable(&state);
         assert_eq!(summary["provider"], expected);
     }
 }

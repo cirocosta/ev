@@ -177,7 +177,7 @@ fn bench_server_session_load() {
                 state.apply_text(text, &line).map_err(SessionError::from)
             })
             .unwrap();
-            black_box(summarize(&state, "", 0, ""));
+            black_box(crate::summary::summarize(&state, "", 0, ""));
             timer.stop()
         });
         perf::report(

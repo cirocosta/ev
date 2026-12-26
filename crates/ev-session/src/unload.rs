@@ -110,7 +110,7 @@ impl Manager {
             let row = metadata
                 .as_ref()
                 .filter(|_| !poisoned)
-                .and_then(|metadata| crate::durable_catalog_row(&owner, metadata));
+                .and_then(|metadata| crate::summary::durable_catalog_row(&owner, metadata));
             if let Some(metadata) = &metadata {
                 self.dormancy
                     .park(id, &owner.controller, &owner.journal, metadata);
