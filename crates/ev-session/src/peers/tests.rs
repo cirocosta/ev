@@ -3114,6 +3114,21 @@ fn passive_folds_keep_a_bounded_number_of_bytes() {
     assert!(passive.get("c", changed).is_none());
     passive.insert("huge", key, folded(PASSIVE_BYTES + 1));
     assert!(passive.get("huge", key).is_none());
+
+    // A large entry is still cacheable, but its line index leaves no room
+    // for another fold. Account for the vector even when it has spare slots.
+    passive.insert("small", key, folded(1));
+    let mut indexed = folded(PASSIVE_BYTES - size_of::<Bytes>());
+    std::sync::Arc::get_mut(&mut indexed).unwrap().lines = Vec::with_capacity(2);
+    passive.insert("large", key, indexed);
+    assert!(passive.get("large", key).is_some());
+    assert!(passive.get("small", key).is_none());
+    assert_eq!(passive.kept(), (1, PASSIVE_BYTES));
+
+    passive.insert("large", changed, folded(1));
+    assert!(passive.get("large", key).is_none());
+    assert!(passive.get("large", changed).is_some());
+    assert_eq!(passive.kept(), (1, 1));
 }
 
 #[test]

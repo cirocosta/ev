@@ -95,10 +95,17 @@ pub(crate) struct Folded {
     pub(crate) lines: Vec<Bytes>,
     bytes: usize,
 }
-/// The journal bytes passive reads keep; older folds go first.
-///
-/// The largest journal fits: one page of it is 8 MiB, and each would fold
-/// all of it again.
+impl Folded {
+    fn cache_charge(&self) -> usize {
+        let index_bytes = self.lines.capacity().saturating_mul(size_of::<Bytes>());
+        // a near-limit journal can still be kept alone for paging.
+        self.bytes.saturating_add(index_bytes).min(PASSIVE_BYTES)
+    }
+}
+
+/// The estimated retention budget for passive reads; older folds go first.
+/// A fold whose original byte estimate fits remains eligible even if its
+/// line index makes it too large to share the cache.
 const PASSIVE_BYTES: usize = 66 << 20;
 const _: () =
     assert!(PASSIVE_BYTES as u64 > crate::journal::MAX_LOG_BYTES + crate::journal::ENDING_HEADROOM);
@@ -114,18 +121,19 @@ impl Passive {
         if folded.bytes > PASSIVE_BYTES {
             return;
         }
+        let charge = folded.cache_charge();
         if let Some((_, old)) = folds.by_id.remove(id) {
-            folds.bytes -= old.bytes;
+            folds.bytes -= old.cache_charge();
             folds.order.retain(|kept| kept != id);
         }
-        while folds.bytes + folded.bytes > PASSIVE_BYTES
+        while folds.bytes + charge > PASSIVE_BYTES
             && let Some(oldest) = folds.order.pop_front()
         {
             if let Some((_, old)) = folds.by_id.remove(&oldest) {
-                folds.bytes -= old.bytes;
+                folds.bytes -= old.cache_charge();
             }
         }
-        folds.bytes += folded.bytes;
+        folds.bytes += charge;
         folds.order.push_back(id.to_owned());
         folds.by_id.insert(id.to_owned(), (stamp, folded));
     }
