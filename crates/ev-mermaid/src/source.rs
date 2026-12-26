@@ -27,14 +27,6 @@ impl Line {
     pub fn is_blank(&self) -> bool {
         is_blank(&self.text)
     }
-
-    fn opens_flowchart(&self) -> bool {
-        let keyword = self.text.split_whitespace().next();
-        matches!(
-            keyword,
-            Some("flowchart" | "graph" | "swimlane" | "swimlane-beta")
-        )
-    }
 }
 
 fn is_blank(text: &str) -> bool {
@@ -50,6 +42,8 @@ pub fn prepare(source: &str) -> Result<Vec<Line>, Error> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut lines = Vec::new();
     let mut front_matter = false;
+    let mut keep_blank = false;
+    let mut keep_descriptions = false;
     let mut raw_lines = source.lines().enumerate();
     let mut closes = true;
     while let Some((i, raw)) = raw_lines.next() {
@@ -61,17 +55,22 @@ pub fn prepare(source: &str) -> Result<Vec<Line>, Error> {
         if front_matter {
             continue;
         }
-        if is_blank(text) && !lines.first().is_some_and(Line::opens_flowchart) {
+        if is_blank(text) && !keep_blank {
             continue;
         }
-        // event modeling reads its own descriptions, and only a flowchart's
-        // parser knows whether a quoted label is open.
-        let keeps =
-            |header: &Line| header.text.starts_with("eventmodeling") || header.opens_flowchart();
-        if !lines.first().is_some_and(keeps)
+        if !keep_descriptions
             && skips_description(text, &mut raw_lines, |(_, raw)| raw, &mut closes)
         {
             continue;
+        }
+        if lines.is_empty() {
+            // event modeling reads its own descriptions, and only a flowchart's
+            // parser knows whether a quoted label is open.
+            keep_blank = matches!(
+                text.split_whitespace().next(),
+                Some("flowchart" | "graph" | "swimlane" | "swimlane-beta")
+            );
+            keep_descriptions = keep_blank || text.starts_with("eventmodeling");
         }
         lines.push(Line {
             text: text.to_owned(),
@@ -125,7 +124,11 @@ pub(crate) fn skips_description<'a, I: Iterator + Clone>(
 /// A `true` or `false` setting named `key` in the front matter or an
 /// `%%{init}%%` directive of `source`, wherever it nests: the few
 /// settings that change a layout are read; the rest only style.
+/// Returns `None` for an empty key.
 pub fn setting(source: &str, key: &str) -> Option<bool> {
+    if key.is_empty() {
+        return None;
+    }
     let mut front_matter = false;
     let mut found = None;
     for (i, raw) in source.lines().enumerate() {
@@ -138,9 +141,8 @@ pub fn setting(source: &str, key: &str) -> Option<bool> {
         if !front_matter && !directive {
             continue;
         }
-        let mut rest = text;
-        while let Some(at) = rest.find(key) {
-            let after = rest[at + key.len()..].trim_start_matches(['"', '\'']);
+        for (at, matched) in text.match_indices(key) {
+            let after = text[at + matched.len()..].trim_start_matches(['"', '\'']);
             let after = after.trim_start();
             if let Some(value) = after.strip_prefix(':') {
                 let value = value.trim_start();
@@ -150,7 +152,6 @@ pub fn setting(source: &str, key: &str) -> Option<bool> {
                     found = Some(false);
                 }
             }
-            rest = &rest[at + key.len()..];
         }
     }
     found
@@ -253,9 +254,26 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_last_boolean_when_settings_repeat() {
+        let init = "%%{init: {'é': false, 'é': true, 'é': other}}%%";
+        assert_eq!(setting(init, "é"), Some(true));
+    }
+
+    #[test]
+    fn ignores_an_empty_setting_key() {
+        assert_eq!(setting("---\n: true\n---\nclassDiagram\n", ""), None);
+    }
+
+    #[test]
     fn bounds_the_source() {
-        let long = "a".repeat(MAX_SOURCE_BYTES + 1);
-        assert!(matches!(prepare(&long), Err(Error::Limit(_))));
+        let prefix = "erDiagram\n%%";
+        let comment = "é".repeat((MAX_SOURCE_BYTES - prefix.len()) / 'é'.len_utf8());
+        let mut source = format!("{prefix}{comment}");
+        assert_eq!(source.len(), MAX_SOURCE_BYTES);
+        assert!(prepare(&source).is_ok());
+
+        source.push('\n');
+        assert!(matches!(prepare(&source), Err(Error::Limit(_))));
         assert!(matches!(
             prepare("  \n"),
             Err(Error::Syntax { line: 1, .. })

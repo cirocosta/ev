@@ -264,6 +264,13 @@ mod tests {
     }
 
     #[test]
+    fn wraps_multibyte_words_at_the_width_boundary() {
+        let label = layout("aé 茶 水", FONT, &FixedWidth(1.), 30.);
+        assert_eq!(label.lines, ["aé", "茶 水"]);
+        assert!((label.width - 30.).abs() < 0.01);
+    }
+
+    #[test]
     fn wraps_long_lines_at_words() {
         let label = layout("one two three four", FONT, &FixedWidth(1.), 100.);
         assert_eq!(label.lines, ["one two", "three four"]);
