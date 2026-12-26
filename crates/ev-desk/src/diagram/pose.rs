@@ -423,6 +423,7 @@ impl Poses {
         view: &mut SurfaceView<L, P>,
         cx: &mut PaintCx,
         (layout_width, prepared): (Option<f32>, bool),
+        quiet_row: Option<u64>,
         pictures: &Pictures,
         waker: &ev_host::Waker,
         retirement: TileRetirement<'_>,
@@ -439,6 +440,11 @@ impl Poses {
             layout_width,
             prepared,
             |surface: &Surface<L, P>, id, chunk, frame, row_slot| {
+                // Keep the row's room, but hand its cue to the rail now,
+                // even if the surface is drawing an older prepared chunk.
+                if quiet_row == Some(id) {
+                    return;
+                }
                 let Some(content) = chunk.image_content() else {
                     frame.draw(chunk, row_slot);
                     return;

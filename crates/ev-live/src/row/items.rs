@@ -433,7 +433,7 @@ pub fn build(
             let label = match (state, duration_ms) {
                 (ThinkingState::Interrupted, _) => "Thought (interrupted)".to_owned(),
                 (ThinkingState::Live, _) => THINKING.to_owned(),
-                (ThinkingState::Done, Some(ms)) if *ms >= 1000 => {
+                (ThinkingState::Done, Some(ms)) if *ms >= 2000 => {
                     format!("Thought for {}s", ms / 1000)
                 }
                 (ThinkingState::Done, _) => "Thought".to_owned(),
@@ -459,6 +459,7 @@ pub fn build(
                 Fold::Closed,
                 RowBody::Thinking(ThinkingHead {
                     state,
+                    placeholder: false,
                     duration_ms: *duration_ms,
                     truncated: *truncated,
                     label: label.into(),

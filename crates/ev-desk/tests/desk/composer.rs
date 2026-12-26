@@ -492,6 +492,69 @@ fn thinking_and_queued_share_the_composer_row_metrics() {
 }
 
 #[test]
+fn the_work_rail_capitalizes_waiting_without_changing_the_model() {
+    let (mut rig, bus) = Rig::with_bus(&head("idle", 4));
+    bus.append(r#"{"seq":0,"time":"2026-10-18T10:00:02Z","type":"status","status":{"activity":"waiting for gpt-6.2-sol"}}"#);
+    rig.settle("the waiting status", |desk| {
+        desk.feed()
+            .is_some_and(|feed| &*feed.snapshot().activity == "waiting for gpt-6.2-sol")
+    });
+    assert!(rig.rect_of("Waiting for gpt-6.2-sol").is_some());
+    assert!(rig.rect_of("waiting for gpt-6.2-sol").is_none());
+}
+
+#[test]
+fn the_work_rail_times_the_turn_across_activity_changes() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    };
+    use std::time::Duration;
+
+    let start = chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let now = Arc::new(AtomicI64::new(start + 133_000));
+    let clock = Arc::clone(&now);
+    let (mut rig, bus) = Rig::with_bus_clock(
+        &head("idle", 4),
+        Arc::new(move || clock.load(Ordering::Relaxed)),
+    );
+    rig.send(Event::Focus(false));
+    rig.nudge();
+    // attaching late shows the age of turn.start, not the age of the window.
+    assert!(rig.rect_of("2m 13s").is_some());
+    bus.append(r#"{"seq":0,"time":"2026-10-18T10:02:13Z","type":"status","status":{"activity":"thinking"}}"#);
+    rig.until_shown("Thinking");
+    assert!(rig.rect_of("2m 13s").is_some());
+
+    // a timer wake, not a pulse, redraws an unfocused window.
+    now.store(start + 134_000, Ordering::Relaxed);
+    rig.script.advance(Duration::from_secs(1));
+    rig.pump();
+    assert!(rig.rect_of("2m 14s").is_some());
+    bus.append(r#"{"seq":0,"time":"2026-10-18T10:02:14Z","type":"status","status":{"activity":"compacting"}}"#);
+    rig.until_shown("Compacting");
+    assert!(rig.rect_of("2m 14s").is_some());
+    let waiting =
+        "Waiting for a very long Model-Identifier that still has to fit beside the elapsed time";
+    bus.append(r#"{"seq":0,"time":"2026-10-18T10:02:14Z","type":"status","status":{"activity":"waiting for a very long Model-Identifier that still has to fit beside the elapsed time"}}"#);
+    rig.until_shown(waiting);
+    rig.resize(420.0, 700.0);
+    let (x, y, w, h) = rig.rect_of(waiting).unwrap();
+    let (elapsed_x, elapsed_y, elapsed_w, elapsed_h) = rig.rect_of("2m 14s").unwrap();
+    assert!(elapsed_x >= x + w && elapsed_x + elapsed_w <= 420.0);
+    assert_eq!((elapsed_y, elapsed_h), (y, h), "the time shares the row");
+
+    bus.append(r#"{"seq":5,"time":"2026-10-18T10:02:14Z","type":"turn.end","turn_end":{"id":"t1","status":"done"}}"#);
+    rig.until_gone("2m 14s");
+    bus.append(
+        r#"{"seq":6,"time":"2026-10-18T10:02:14Z","type":"turn.start","turn_start":{"id":"t2"}}"#,
+    );
+    rig.until_shown("0s");
+}
+
+#[test]
 fn the_work_rail_ticks_without_running_the_display_clock() {
     use std::time::Duration;
 

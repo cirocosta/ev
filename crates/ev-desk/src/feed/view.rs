@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use ev_draw::color::Paint;
 use ev_live::row::model::Role;
-use ev_live::{Hub, RowBody, SessionKey, SessionSnap, Slot, Status};
+use ev_live::{Hub, RowBody, RowId, SessionKey, SessionSnap, Slot, Status};
 use ev_ui::surface::{Anchor, Change, Surface};
 use ev_ui::{Context, FrameRequest, Id, SurfaceView, Ui};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -174,6 +174,8 @@ pub struct FeedTab {
     live_seen: bool,
     view: SurfaceView<FeedList, FeedPrepare>,
     pub(crate) presented_node: Option<Id>,
+    /// First-work placeholder covered by this frame's composer rail.
+    pub(crate) quiet_thinking: Option<RowId>,
     presented: Option<Arc<SessionSnap>>,
     changes: Vec<Change>,
     live: Vec<ev_live::Change>,
@@ -404,6 +406,7 @@ impl FeedTab {
             live_seen,
             view,
             presented_node: None,
+            quiet_thinking: None,
             presented: None,
             changes: Vec::with_capacity(16),
             live: Vec::with_capacity(16),
@@ -1453,6 +1456,28 @@ impl FeedTab {
     pub(crate) fn delegated_bottom(&self, hovered: &Hovered) -> Option<f32> {
         let rect = self.view.surface().row_rect(hovered.voice_end?)?;
         Some(rect.y + rect.h)
+    }
+
+    pub(crate) fn thinking_placeholder(&self, facts: &SessionSnap) -> Option<RowId> {
+        let shown = self.snapshot();
+        if shown.rows_epoch != shown.reset_epoch
+            || shown.reset_epoch != facts.reset_epoch
+            || shown.open_turn.is_none()
+            || shown.open_turn != facts.open_turn
+        {
+            return None;
+        }
+        // Live Voice captions can follow the journal's first-work row.
+        let mut index = shown.rows.len();
+        loop {
+            index = index.checked_sub(1)?;
+            let last = shown.rows.get(index)?;
+            match &*last.body {
+                RowBody::Text(block) if matches!(block.role, Role::Said | Role::Voice) => {}
+                RowBody::Thinking(head) if head.placeholder => return Some(last.id),
+                _ => return None,
+            }
+        }
     }
 
     pub(crate) fn set_waits(&mut self, waits: Waits) {

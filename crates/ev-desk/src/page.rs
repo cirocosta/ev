@@ -28,7 +28,8 @@ use crate::chrome::composer::{self, Outcome, View, show};
 use crate::chrome::message;
 use crate::chrome::search as search_bar;
 use crate::chrome::statusbar::{
-    StatusText, composer_notice, composer_work, paint_work_pulses, status_bar, window_notice,
+    StatusText, composer_notice, composer_work, paint_work_rails, shows_thinking, status_bar,
+    window_notice,
 };
 use crate::chrome::titlebar::{self as tabs, MenuButton};
 use crate::chrome::{empty, side, toolbar};
@@ -151,7 +152,7 @@ impl Desk {
             self.tab_menu = None;
         }
         self.marks.clear();
-        self.work_pulses.clear();
+        self.work_frames.clear();
         self.mark_clips.clear();
         self.strip_spans.clear();
         self.float_marks.clear();
@@ -657,6 +658,7 @@ impl Desk {
         let mut copy_candidates = Vec::new();
         if let Some(tab) = self.tabs.get_mut(index) {
             tab.data.sync_agent_names(self.agent_authority.as_ref());
+            tab.data.quiet_thinking = None;
             let below = tab.data.end_below();
             ui.scope(Id::new("tab").with(tab.serial), |ui| {
                 if focus_feed {
@@ -1039,10 +1041,20 @@ impl Desk {
                 frame: self.draft_frames,
                 marks: &mut self.float_marks,
             };
-            view.work_above =
-                composer_work(ui, &snap, inset, self.window_active, &mut self.work_pulses);
+            view.work_above = composer_work(
+                ui,
+                &snap,
+                inset,
+                self.window_active,
+                (self.clock)(),
+                styles,
+                &mut self.work_frames,
+            );
             out = show(ui, styles, composer, &view, marks, Some(slot), copy_feed);
         });
+        if view.work_above && shows_thinking(&snap) {
+            tab.data.quiet_thinking = tab.data.thinking_placeholder(&snap);
+        }
         if let Some(action) = out.voice {
             self.voice_action(&key, action, None);
         }
@@ -1122,7 +1134,7 @@ impl Desk {
     /// scroll area.
     fn paint_marks(&mut self, cx: &mut PaintCx) {
         self.icons.paint_clipped(cx, &self.marks, &self.mark_clips);
-        paint_work_pulses(cx, &self.work_pulses);
+        paint_work_rails(cx, &self.work_frames);
     }
 
     // Stage every affected surface before publishing any of them. The old

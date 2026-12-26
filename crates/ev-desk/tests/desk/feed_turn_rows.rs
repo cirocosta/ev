@@ -411,6 +411,100 @@ fn long_content_is_painted_as_rows_of_at_most_40_lines() {
     let _ = screen::dump(&mut rig);
 }
 
+#[test]
+fn the_composer_thinking_rail_replaces_only_the_feed_placeholder() {
+    let mut j = Journal::new(json!({}));
+    j.push(0, "turn.start", json!({"id":"t1"}));
+    let (mut rig, bus) = Rig::with_bus(&j.text());
+    let waiting = rows_where(&mut rig, |b| matches!(b, RowBody::Thinking(_)))[0].1;
+    let feed = rig.desk().feed().unwrap();
+    let key = feed.key().clone();
+    let owner = feed.snapshot().voice_origin().expect("live route").clone();
+    let captions = rig.desk().hub().voice_captions(&key, &owner).unwrap();
+    let binding = captions.binding(captions.ready_epoch().unwrap()).unwrap();
+    binding.publish(
+        "room",
+        1,
+        &[ev_client::VoiceLine {
+            id: "line".into(),
+            role: "user".into(),
+            text: "Live caption".into(),
+            done: true,
+        }],
+    );
+    let has_caption = |rig: &mut Rig| screen::shown(rig).iter().any(|row| row.has("Live caption"));
+    rig.settle_step("a caption after the placeholder", |rig| {
+        rig.pump();
+        has_caption(rig)
+    });
+    let fallback = painted(&mut rig, waiting);
+    assert!(fallback.has("Thinking..."));
+    assert_ne!(common::ink::glyphs_in(&rig, fallback.rect), Vec::new());
+
+    // Keep the inline workers stopped while each new rail label is presented.
+    let frame_with = |rig: &mut Rig, label: &str| {
+        rig.settle_step(label, |rig| {
+            rig.send(Event::Visibility(true));
+            assert!(rig.script.frame(rig.window));
+            rig.rect_of(label).is_some()
+        });
+    };
+    bus.append(r#"{"seq":0,"time":"2026-10-18T10:00:01Z","type":"status","status":{"activity":"thinking"}}"#);
+    frame_with(&mut rig, "Thinking");
+    let hidden = screen::row(&mut rig, waiting).expect("the first-work slot stays in place");
+    assert_eq!(
+        common::ink::glyphs_in(&rig, hidden.rect),
+        Vec::new(),
+        "the first frame with the Thinking rail still draws the feed placeholder"
+    );
+    assert!((fallback.rect.h - hidden.rect.h).abs() < f32::EPSILON);
+    let caption = screen::shown(&mut rig)
+        .into_iter()
+        .find(|row| row.has("Live caption"))
+        .unwrap();
+    assert_ne!(common::ink::glyphs_in(&rig, caption.rect), Vec::new());
+
+    bus.append(r#"{"seq":0,"time":"2026-10-18T10:00:02Z","type":"status","status":{"activity":"Reading files"}}"#);
+    frame_with(&mut rig, "Reading files");
+    let revealed = screen::row(&mut rig, waiting).unwrap();
+    assert_ne!(common::ink::glyphs_in(&rig, revealed.rect), Vec::new());
+
+    bus.append(r#"{"seq":0,"time":"2026-10-18T10:00:03Z","type":"status","status":{"activity":"thinking"}}"#);
+    rig.until_shown("Thinking");
+    j.push(
+        4,
+        "thinking",
+        json!({"op":"delta","turn":"t1","segment":"s","delta":"A real thought"}),
+    );
+    bus.append(j.text().lines().next_back().unwrap());
+    rig.settle("the recorded thought", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.snapshot()
+                .rows
+                .iter()
+                .any(|row| row.id.0 != waiting && matches!(&*row.body, RowBody::Thinking(_)))
+        })
+    });
+    let thinking = rows_where(&mut rig, |b| matches!(b, RowBody::Thinking(_)));
+    assert_eq!(thinking.len(), 1);
+    let thought = thinking[0].1;
+    assert_ne!(thought, waiting);
+    assert!(painted(&mut rig, thought).has("Thinking..."));
+
+    j.push(
+        6,
+        "thinking",
+        json!({"op":"end","turn":"t1","segment":"s","duration_ms":1999,
+            "truncated":false,"interrupted":false}),
+    );
+    bus.append(j.text().lines().next_back().unwrap());
+    rig.settle_step("the short thought ends", |rig| {
+        rig.pump();
+        screen::row(rig, thought).is_some_and(|row| row.has("Thought"))
+    });
+    assert_eq!(painted(&mut rig, thought).line(), "Thought");
+}
+
 /// The line a running turn shows before anything else is where its first
 /// row then is, so nothing moves when that row arrives.
 #[test]

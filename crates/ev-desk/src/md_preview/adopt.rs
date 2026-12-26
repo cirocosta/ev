@@ -416,6 +416,7 @@ impl MdPreview {
                 &mut self.view,
                 cx,
                 (None, false),
+                None,
                 &self.prepare.feed.pictures,
                 &self.waker,
                 retirement.tiles(hub),

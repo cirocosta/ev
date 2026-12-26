@@ -109,6 +109,7 @@ fn estimate_question_content(q: &QuestionRow, width: f32, open: bool, allowed: b
 }
 
 const PLAN_STEP_INSET: f32 = 2.0 * LEVEL;
+const PLAN_DISCLOSURE: f32 = LEVEL;
 
 // the plan tool accepts multiline titles; join their nonempty lines.
 fn plan_title_lines(title: &str) -> impl Iterator<Item = &str> {
@@ -141,7 +142,8 @@ pub fn estimate_plan(plan: &PlanRow, width: f32, open: bool, st: &crate::theme::
     let count_bytes = plan.done.checked_ilog10().unwrap_or(0)
         + plan.steps.len().checked_ilog10().unwrap_or(0)
         + 3;
-    let room = width - LEVEL - space::S8 - count_bytes as f32 * st.small.size * 0.6;
+    let room =
+        width - LEVEL - PLAN_DISCLOSURE - space::S8 - count_bytes as f32 * st.small.size * 0.6;
     let title_lines = (title_bytes as f32 / (room / (style.size * 0.52)).max(1.0))
         .ceil()
         .max(1.0);
@@ -455,8 +457,10 @@ pub fn plan(c: &mut Canvas, plan: &PlanRow) -> f32 {
     let foldable = c.row.foldable();
     let open = !foldable || c.row.open();
     let top = 0.0;
+    c.gutter_kind(Icon::ListChecks, slots::FAINT, x, (top, LABEL));
+    let progress_end = c.right() - PLAN_DISCLOSURE;
     if foldable {
-        c.gutter_chevron(c.row.open(), x, (top, LABEL));
+        c.gutter_chevron(open, progress_end, (top, LABEL));
     }
     let at = x + LEVEL;
     let title = plan.title.trim();
@@ -471,7 +475,7 @@ pub fn plan(c: &mut Canvas, plan: &PlanRow) -> f32 {
     let style = super::activity_title(&st);
     let done = format!("{}/{}", plan.done, plan.steps.len());
     let count_width = c.width(&done, st.small);
-    let title_room = (c.right() - at - count_width - space::S8).max(0.0);
+    let title_room = (progress_end - at - count_width - space::S8).max(0.0);
     let header = if open && c.width(title, style) > title_room {
         c.put(title, style, Point::new(at, top), Some(title_room))
             .max(LINE)
@@ -480,7 +484,7 @@ pub fn plan(c: &mut Canvas, plan: &PlanRow) -> f32 {
         c.label(&shown, style, at, top);
         LINE
     };
-    c.label_right(&done, st.small, c.right(), top);
+    c.label_right(&done, st.small, progress_end, top);
     if foldable {
         c.hit(Rect::new(x - 4.0, -2.0, w + 8.0, header + 4.0), Hit::Fold);
     }
