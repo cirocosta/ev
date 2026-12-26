@@ -376,6 +376,8 @@ pub struct TextBlock {
     pub from_voice: bool,
     /// The first block of a message: two messages in a row stay two.
     pub opens: bool,
+    /// Rows back to the opening block of this message. Zero for standalone text.
+    pub message_offset: usize,
     /// The main-journal message sequence on its first presented text block.
     pub journal_seq: Option<std::num::NonZeroU64>,
 }

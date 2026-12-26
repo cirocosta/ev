@@ -242,6 +242,8 @@ pub struct FeedTab {
     /// The message under the pointer, which shows its controls.
     hovered: Option<Hovered>,
     action_stops: Vec<ActionStop>,
+    keyboard_stops: bool,
+    focused_stop: Option<Id>,
     /// The "Search this chat" field and what it found, while it shows.
     search: Option<super::search::Search>,
     /// A worker that builds the rows of a snapshot that changed many.
@@ -438,6 +440,8 @@ impl FeedTab {
             holds_end: None,
             hovered: None,
             action_stops: Vec::new(),
+            keyboard_stops: false,
+            focused_stop: None,
             search: None,
             catch: None,
             inline_once: false,
@@ -992,8 +996,8 @@ impl FeedTab {
         // answers that were laid out may be taller than their preview
         let headers_changed = self.code_headers.track(self.view.surface(), view);
         let pan_changed = self.track_diagram_headers(scale);
-        let actions_changed =
-            self.setup_actions.track(self.view.surface()) | self.track_action_stops();
+        let actions_changed = self.setup_actions.track(self.view.surface())
+            | (self.keyboard_stops && self.track_action_stops());
         let layout_width = self.view.surface().shown_viewport().w;
         self.judge_answers(if layout_width > 0.0 {
             layout_width
@@ -1312,14 +1316,16 @@ impl FeedTab {
         self.hovered.as_ref().map(|hovered| hovered.head)
     }
 
-    /// Only prepared heads on screen become action stops. Opening the menu,
-    /// not declaring a stop, resolves the rest of the message.
+    /// One prepared representative per visible message, keyed by its opening
+    /// row even when that row has scrolled out of view.
     fn track_action_stops(&mut self) -> bool {
         let mut count = 0;
         let mut changed = false;
         let surface = self.view.surface();
         for shown in surface.shown_rows() {
-            if shown.chunk.is_none() {
+            let viewport = surface.shown_viewport();
+            let mut rect = shown.rect.intersect(viewport);
+            if shown.chunk.is_none() || rect.h <= 0.0 || rect.w <= 0.0 {
                 continue;
             }
             let Some(row) = self
@@ -1330,22 +1336,39 @@ impl FeedTab {
             else {
                 continue;
             };
-            let label = match &*row.body {
-                RowBody::Text(b) if b.opens && b.role == Role::User => "Message actions",
-                RowBody::Text(b) if b.opens && b.role == Role::Answer => "Answer actions",
-                RowBody::Text(b) if b.journal_seq.is_some() => "Commentary actions",
+            let (head, label) = match &*row.body {
+                RowBody::Text(b) => {
+                    let Some((_, head)) = self.message_opening(shown.index, row, b) else {
+                        continue;
+                    };
+                    let label = match b.role {
+                        Role::User => "Message actions",
+                        Role::Answer => "Answer actions",
+                        Role::Note if matches!(&*head.body, RowBody::Text(b) if b.journal_seq.is_some()) => {
+                            "Commentary actions"
+                        }
+                        _ => continue,
+                    };
+                    (head, label)
+                }
                 RowBody::Attachments(a) if a.opens && a.journal_seq.is_some() => {
-                    "Attachment actions"
+                    (row, "Attachment actions")
                 }
                 _ => continue,
             };
             let id = Id::new("message-trigger")
-                .with(shown.id)
+                .with(head.id.0)
                 .with(self.snap.rows_epoch);
+            if count > 0 && self.action_stops[count - 1].id == id {
+                continue;
+            }
+            // The first or last paragraph can be a sliver at the edge.
+            rect.y = rect.y.min((viewport.y + viewport.h - 16.0).max(viewport.y));
+            rect.h = 16.0;
             let stop = ActionStop {
                 index: shown.index,
                 id,
-                rect: shown.rect,
+                rect,
                 label,
             };
             if let Some(old) = self.action_stops.get_mut(count) {
@@ -1362,13 +1385,42 @@ impl FeedTab {
         changed
     }
 
-    pub(crate) fn message_trigger(
+    /// Projected message pieces are consecutive. Never borrow a journal
+    /// sequence from a different role, depth, or synthetic group heading.
+    pub(crate) fn message_opening(
         &self,
+        index: usize,
+        row: &ev_live::Row,
+        block: &ev_live::row::model::TextBlock,
+    ) -> Option<(usize, &ev_live::Row)> {
+        let start = index.checked_sub(block.message_offset)?;
+        let head = self.list.rows().get(start)?;
+        (head.depth == row.depth
+            && matches!(&*head.body, RowBody::Text(b) if b.opens && b.role == block.role))
+        .then_some((start, head))
+    }
+
+    pub(crate) fn message_trigger(
+        &mut self,
         ui: &mut ev_ui::Ui,
         styles: &Styles,
     ) -> Option<(usize, ev_draw::geom::Point, Id)> {
+        // A pointer click can leave the feed focused. Its next Tab uses
+        // the presented focus order, before that key changes modality.
+        self.keyboard_stops =
+            ui.focus_visible() || ui.focused() == Some(ui.scoped(Id::new("feed")));
+        if !self.keyboard_stops {
+            self.action_stops.clear();
+            self.focused_stop = None;
+            return None;
+        }
+        let previous = self.focused_stop.take();
         let mut pressed = None;
         for stop in &self.action_stops {
+            let scoped = ui.scoped(stop.id);
+            if ui.focused() == Some(scoped) {
+                self.focused_stop = Some(scoped);
+            }
             if let Some(back) =
                 crate::chrome::message::trigger(ui, styles, stop.rect, stop.id, stop.label)
             {
@@ -1378,6 +1430,9 @@ impl FeedTab {
                     back,
                 ));
             }
+        }
+        if previous.is_some() && previous == ui.focused() && self.focused_stop.is_none() {
+            ui.focus(Id::new("feed"));
         }
         pressed
     }

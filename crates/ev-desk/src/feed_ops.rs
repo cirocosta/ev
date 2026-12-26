@@ -391,7 +391,12 @@ pub(crate) fn message_menu(
     }
     let row = data.row(index)?;
     let message = data.message(index);
-    let head_index = message.as_ref().map_or(index, |(r, _)| r.start);
+    let head_index = match &*row.body {
+        RowBody::Text(b) if b.role == Role::Note => data
+            .message_opening(index, &row, b)
+            .map_or(index, |(at, _)| at),
+        _ => message.as_ref().map_or(index, |(r, _)| r.start),
+    };
     let head = data.row(head_index)?;
     let (seq, role) = match &*head.body {
         RowBody::Text(b) => (b.journal_seq, Some(b.role)),

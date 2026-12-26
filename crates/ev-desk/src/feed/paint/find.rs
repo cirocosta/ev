@@ -98,6 +98,7 @@ mod tests {
             interrupted: false,
             from_voice: false,
             opens: false,
+            message_offset: 0,
             journal_seq: None,
         }
     }

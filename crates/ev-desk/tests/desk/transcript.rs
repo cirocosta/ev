@@ -149,7 +149,6 @@ fn an_attachment_only_prompt_selects_its_message_not_the_turn_cut() {
         .collect::<Vec<_>>()
         .join("\n");
     let mut rig = Rig::with_journal(&text);
-    await_label(&mut rig, "Attachment actions");
     let feed = rig.desk().feed().unwrap();
     let id = feed
         .snapshot()

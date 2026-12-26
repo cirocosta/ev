@@ -353,6 +353,7 @@ impl Rig {
         let line = &text.lines.lines[0];
         let x = row.rect.x + text.origin.x + line.left + 0.1;
         let y = row.rect.y + text.origin.y + line.top + line.height / 2.0;
+        assert_eq!(surface.hit(Point::new(x, y)).map(|hit| hit.id), Some(id));
         self.right_click(x, y);
     }
 

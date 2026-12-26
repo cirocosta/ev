@@ -208,6 +208,9 @@ fn check_markdown_prefixes(text: &str, prefixes: impl IntoIterator<Item = usize>
         let current = folder.snapshot(Duration::ZERO);
         let prefix = &text[..end];
         let mut expected = parse(prefix, Role::Answer).blocks;
+        for (index, block) in expected.iter_mut().enumerate() {
+            block.message_offset = index;
+        }
         if let Some(head) = expected.first_mut() {
             head.opens = true;
         }
@@ -240,6 +243,9 @@ fn check_markdown_prefixes(text: &str, prefixes: impl IntoIterator<Item = usize>
     assert!(answer_feed_rows(&recorded).map(|row| row.id).eq(ids));
     // only the first row says where in the journal its message is.
     let mut expected = parse(text, Role::Answer).blocks;
+    for (index, block) in expected.iter_mut().enumerate() {
+        block.message_offset = index;
+    }
     expected[0].opens = true;
     expected[0].journal_seq = NonZeroU64::new(4);
     assert_eq!(answer_rows(&recorded), expected.iter().collect::<Vec<_>>());

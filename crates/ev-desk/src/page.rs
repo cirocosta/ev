@@ -1541,7 +1541,7 @@ fn feed_input(ui: &Ui, feed: Id, searching: bool, fold_focus: bool) -> FeedKeys 
                     }
                     Key::Escape => keys.escape = true,
                     // after the handoff to the box, a Tab is the box's
-                    Key::Tab if plain && keys.typed.is_none() => {
+                    Key::Tab if plain && !e.consumed() && keys.typed.is_none() => {
                         let forward = !k.modifiers.contains(Modifiers::SHIFT);
                         keys.fold.push(FoldKey::Step { forward });
                     }

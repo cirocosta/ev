@@ -452,7 +452,11 @@ fn a_narrower_window_does_not_cut_an_answer_that_was_shown_whole() {
 fn a_live_answer_link_menu_lists_the_link_first_and_keeps_it_across_a_delta() {
     let (mut rig, bus) = Rig::with_bus(&running());
     bus.append(&text_frame(0, "see [here](https://example.com) "));
-    super::transcript::await_label(&mut rig, "Answer actions");
+    rig.settle("the linked answer", |d| {
+        d.feed()
+            .is_some_and(|f| live_text(f.snapshot()).contains("here"))
+    });
+    rig.nudge();
     let feed = rig.desk().feed().unwrap();
     let id = feed
         .snapshot()

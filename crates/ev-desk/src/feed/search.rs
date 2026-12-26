@@ -672,6 +672,7 @@ mod tests {
                     interrupted: false,
                     from_voice: false,
                     opens: false,
+                    message_offset: 0,
                 })),
             })
             .collect()
@@ -774,6 +775,7 @@ mod tests {
                 interrupted: false,
                 from_voice: false,
                 opens: false,
+                message_offset: 0,
             })),
         });
         search.start(after, "foo");
