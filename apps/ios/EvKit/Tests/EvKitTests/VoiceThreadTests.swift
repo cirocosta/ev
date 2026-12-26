@@ -57,7 +57,10 @@ private func asked(_ id: String, wrapped: String, human: String) -> String {
     #expect(t.touched == 0)
     // two that said something are two: nothing in the journal says that
     // the second is the first come back.
-    let two = try folded([voice("start"), line("t1", "user", "a"), voice("end"), voice("start"), line("t1", "user", "b")])
+    let two = try folded([
+        voice("start"), line("t1", "user", "a"), voice("end"),
+        voice("start"), line("t1", "user", "b"),
+    ])
     #expect(two.items.count == 5)
 }
 
@@ -66,7 +69,10 @@ private func asked(_ id: String, wrapped: String, human: String) -> String {
     func heard(_ text: String) -> String {
         #""type":"voice","voice":{"action":"utterance","role":"user","text":"\#(text)",\#(room)}"#
     }
-    let t = try folded([voice("start"), heard(" run the tests"), asked("i1", wrapped: "context", human: " run the tests")])
+    let t = try folded([
+        voice("start"), heard(" run the tests"),
+        asked("i1", wrapped: "context", human: " run the tests"),
+    ])
     #expect(spoken(t) == ["sent: run the tests"])
     // heard better later, it stays the one message, in the words it was sent.
     let late = try folded([
