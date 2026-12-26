@@ -286,9 +286,9 @@ fn retired_discard_mode_refuses_before_archiving_any_child() {
             discard: Some(SessionKey::new("alpha", "child")),
         },
     );
-    assert!(report.archived.is_empty());
+    assert_eq!(report.archived, Vec::<SessionKey>::new());
     assert!(matches!(report.stopped, Some((_, ArchiveError::Failed(_)))));
-    assert!(rig.calls().is_empty());
+    assert_eq!(rig.calls(), Vec::<String>::new());
 }
 
 #[test]
