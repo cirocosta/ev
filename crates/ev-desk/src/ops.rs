@@ -104,6 +104,15 @@ impl Desk {
     /// Makes the session's tab and activates it; does not do the
     /// bookkeeping of a change (`tabs_changed`).
     pub(crate) fn ensure_tab(&mut self, key: &SessionKey) -> crate::panes::Resource {
+        self.admit_tab(key, false)
+    }
+
+    pub(crate) fn replace_assistant_tab(&mut self, key: &SessionKey) -> crate::panes::Resource {
+        self.admit_tab(key, true)
+    }
+
+    /// keep both resources until the pane replacement and draft transfer finish.
+    fn admit_tab(&mut self, key: &SessionKey, replacing: bool) -> crate::panes::Resource {
         self.ever_opened = true;
         let restore = self
             .tabs
@@ -119,7 +128,7 @@ impl Desk {
         // or a live shell
         let views = &self.views;
         let panes = &self.panes;
-        let restoring = self.restoring;
+        let restoring = self.restoring || replacing;
         let opened = self.tabs.open_keeping(
             key,
             |_| FeedTab::open(hub, cx, styles, pictures, key, restore.as_ref().expect("new tab"), compact),
@@ -440,6 +449,24 @@ impl Desk {
             if focused {
                 self.focus_selected();
             }
+        }
+    }
+
+    pub(crate) fn retire_assistant_tab(&mut self, key: &SessionKey) {
+        if self.views.of(key).next().is_none()
+            && self.views.terms_of(key).is_empty()
+            && let Some(at) = self.tabs.find(key)
+            && let Some(tab) = self.tabs.get(at)
+            && !tab.data.composer.has_local_work()
+            && !tab.data.composer.draft_unavailable
+            && self
+                .panes
+                .placement(crate::panes::Resource::Session(tab.serial))
+                .is_none()
+            && let Some(tab) = self.tabs.close(at)
+        {
+            self.tabs.forget(key);
+            self.let_go(tab);
         }
     }
 

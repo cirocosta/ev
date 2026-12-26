@@ -104,28 +104,67 @@ impl Source for Assisted {
         let server = Arc::clone(&self.0);
         Box::pin(async move {
             let life = format!("life-{}", session.id);
-            let _ = out.send(common::started_session(&session.id, &life)).await;
-            let event = |body| {
-                let event = serde_json::from_value(body).expect("event");
-                ev_live::Batch::now(vec![ev_live::Signal::Event(Box::new(event))])
+            let mut start = common::started_session(&session.id, &life);
+            if let Some(n) = (1..=3).find(|&n| *session.id == *chapter(n))
+                && !server.plain.load(Ordering::SeqCst)
+                && let ev_live::Signal::Event(header) = &mut start.signals[3]
+            {
+                header.session.as_mut().unwrap().assistant = Some(ev_protocol::Assistant {
+                    chapter: u64::from(n),
+                    previous: (n > 1).then(|| chapter(n - 1)),
+                    ..Default::default()
+                });
+            }
+            let ready = start.signals.pop().unwrap();
+            let said = server.said.load(Ordering::SeqCst) && *session.id == *chapter(1);
+            if said {
+                for line in common::more_turns(0, &[("hello", "the answer")]).lines() {
+                    start.signals.push(ev_live::Signal::Event(Box::new(
+                        serde_json::from_str(line).unwrap(),
+                    )));
+                }
+            }
+            let closed = || {
+                let record = serde_json::json!({
+                    "seq": if said {7} else {2}, "time": "2026-10-18T12:00:02Z", "type": "close"
+                });
+                ev_live::Signal::Event(Box::new(serde_json::from_value(record).unwrap()))
             };
-            if server.said.load(Ordering::SeqCst) && *session.id == *chapter(1) {
-                let said = event(serde_json::json!({
-                    "seq": 2, "time": "2026-10-18T12:00:01Z", "type": "message",
-                    "message": {"role": "assistant", "text": "the answer"}
-                }));
-                let _ = out.send(said).await;
-                while server.moved.load(Ordering::SeqCst) == 0 {
+            let ended =
+                || (1..=server.moved.load(Ordering::SeqCst)).any(|n| *session.id == *chapter(n));
+            let already = ended();
+            if already {
+                start.signals.push(closed());
+            }
+            start.signals.push(ready);
+            let _ = out.send(start).await;
+            if said && !already {
+                while !ended() {
                     tokio::select! {
                         () = cancel.cancelled() => return,
                         () = tokio::time::sleep(std::time::Duration::from_millis(1)) => {}
                     }
                 }
-                let _ = out
-                    .send(event(serde_json::json!({
-                        "seq": 3, "time": "2026-10-18T12:00:02Z", "type": "close"
-                    })))
-                    .await;
+                let _ = out.send(ev_live::Batch::now(vec![closed()])).await;
+            }
+            if server.said.load(Ordering::SeqCst) && *session.id == *chapter(2) && !already {
+                while !server
+                    .sent
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(key, _)| *key == session)
+                {
+                    tokio::select! {
+                        () = cancel.cancelled() => return,
+                        () = tokio::time::sleep(std::time::Duration::from_millis(1)) => {}
+                    }
+                }
+                for line in common::more_turns(0, &[("keep going", "next answer")]).lines() {
+                    let event =
+                        ev_live::Signal::Event(Box::new(serde_json::from_str(line).unwrap()));
+                    let _ = out.send(ev_live::Batch::now(vec![event])).await;
+                }
             }
             cancel.cancelled().await;
         })
@@ -434,8 +473,7 @@ fn an_answer_stays_until_it_was_read_and_left() {
         snap.assistants.iter().any(|s| s.key == at(2))
     });
     rig.nudge();
-    rig.click_label("Show earlier messages");
-    assert_eq!(rig.desk().active_key(), Some(&at(1)));
+    assert!(rig.rect_of("Show earlier messages").is_none());
 }
 
 /// Answers can arrive out of order. An older one says where the
@@ -645,28 +683,100 @@ fn a_failed_follow_is_asked_again() {
     assert_eq!(text(&mut rig), "half a thought");
 }
 
-/// A page somebody reads is not emptied by another client: it says where
-/// the conversation is.
 #[test]
-fn a_chapter_that_ended_under_a_reader_stays_until_they_go_on() {
+fn an_idle_assistant_can_roll_without_leaving_the_page() {
+    let server = Arc::new(Server::default());
+    server.said.store(true, Ordering::SeqCst);
+    server.long.store(true, Ordering::SeqCst);
+    let mut rig = rig(&server);
+    let first = SessionKey::new("alpha", &chapter(1));
+    rig.desk().open_session(&first);
+    expect_continuous_assistant(&mut rig);
+}
+
+fn expect_continuous_assistant(rig: &mut Rig) {
+    rig.settle(
+        "the current composer and earlier answer share a tab",
+        |desk| {
+            desk.active_key() == Some(&SessionKey::new("alpha", &chapter(2)))
+                && desk.feed().is_some_and(|tab| {
+                    let snap = tab.snapshot();
+                    !snap.closed
+                        && snap.status == ev_live::Status::Live
+                        && snap.rows.iter().any(|row| {
+                            matches!(&*row.body, ev_live::RowBody::Text(block)
+                        if &*block.text == "the answer" && block.answer_seq.is_none())
+                        })
+                })
+        },
+    );
+    rig.nudge();
+    assert!(rig.rect_of("Continue conversation").is_none());
+    assert!(rig.rect_of("Show earlier messages").is_none());
+}
+
+#[test]
+fn restoring_a_closed_assistant_without_a_draft_resumes_the_conversation() {
+    let server = Arc::new(Server::default());
+    server.said.store(true, Ordering::SeqCst);
+    server.moved.store(1, Ordering::SeqCst);
+    let mut rig = rig(&server);
+    rig.desk()
+        .open_session(&SessionKey::new("alpha", &chapter(1)));
+    expect_continuous_assistant(&mut rig);
+    rig.type_text("keep going");
+    rig.enter(false);
+    rig.settle("the next message goes to the live assistant", |_| {
+        server
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(key, _)| *key.id == *chapter(2))
+    });
+    rig.settle(
+        "new live rows follow history even with repeated turn ids",
+        |desk| {
+            let Some(tab) = desk.feed() else { return false };
+            let snap = tab.snapshot();
+            let messages = snap.rows.iter().filter_map(|row| match &*row.body {
+                ev_live::RowBody::Text(block) => Some(&*block.text),
+                _ => None,
+            });
+            snap.history_len == 2
+                && messages.eq(["hello", "the answer", "keep going", "next answer"])
+        },
+    );
+}
+
+#[test]
+fn scrollback_skips_an_empty_predecessor() {
+    let server = Arc::new(Server::default());
+    server.said.store(true, Ordering::SeqCst);
+    server.moved.store(2, Ordering::SeqCst);
+    let mut rig = rig(&server);
+    rig.desk()
+        .open_session(&SessionKey::new("alpha", &chapter(3)));
+    rig.settle(
+        "the last exchange is visible through an empty journal",
+        |desk| {
+            desk.feed()
+                .is_some_and(|tab| tab.snapshot().history_len == 2)
+        },
+    );
+}
+
+#[test]
+fn another_client_can_roll_while_the_answer_is_on_screen() {
     let server = Arc::new(Server::default());
     server.said.store(true, Ordering::SeqCst);
     let mut rig = rig(&server);
-    let at = |at| SessionKey::new("alpha", &chapter(at));
     rig.click_label("Assistant, alpha");
     rig.settle("the answer is on screen", |desk| {
         (desk.tabs().active_tab()).is_some_and(|tab| !tab.data.snapshot().rows.is_empty())
     });
     server.moved.store(1, Ordering::SeqCst);
-    rig.settle("the chapter closed", |desk| {
-        (desk.tabs().active_tab()).is_some_and(|tab| tab.data.snapshot().closed)
-    });
-    rest(&mut rig);
-    assert_eq!(rig.desk().active_key(), Some(&at(1)));
-    rig.click_label("Continue conversation");
-    rig.settle("the next chapter is on screen", |desk| {
-        desk.active_key() == Some(&at(2))
-    });
+    expect_continuous_assistant(&mut rig);
     let shown = rig.desk().panes().panes()[0].tabs().len();
     assert_eq!(shown, 1, "it took the tab's place");
 }

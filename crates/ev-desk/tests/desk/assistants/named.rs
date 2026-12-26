@@ -26,6 +26,7 @@ struct Server {
     creates: Vec<Arc<str>>,
     hold: Option<(NamedAssistantId, oneshot::Receiver<()>)>,
     roll: Option<NamedAssistantId>,
+    answered: Option<String>,
     refuse_instructions: bool,
     opens: Vec<NamedAssistantId>,
     next_revision: u64,
@@ -89,9 +90,20 @@ impl Source for Named {
         cancel: CancellationToken,
         out: tokio::sync::mpsc::Sender<ev_live::Batch>,
     ) -> BoxFuture<'static, ()> {
+        let answered = self.0.lock().unwrap().answered.as_deref() == Some(&*session.id);
         Box::pin(async move {
             let life = format!("life-{}", session.id);
             let _ = out.send(common::started_session(&session.id, &life)).await;
+            if answered {
+                for line in common::more_turns(0, &[("hello", "the answer")]).lines() {
+                    let event = serde_json::from_str(line).unwrap();
+                    let _ = out
+                        .send(ev_live::Batch::now(vec![ev_live::Signal::Event(Box::new(
+                            event,
+                        ))]))
+                        .await;
+                }
+            }
             cancel.cancelled().await;
         })
     }
@@ -370,6 +382,27 @@ fn an_offline_machine_can_be_changed_without_retyping_the_draft() {
 }
 
 #[test]
+fn a_visible_named_chapter_checks_once_after_replay() {
+    let server = Named::default();
+    let id = {
+        let mut state = server.0.lock().unwrap();
+        let id = state.seed("Scout");
+        let first = receipt(&id, 1, None);
+        state.answered = Some(first.id.clone());
+        state.row(&id).unwrap().current = Some(first);
+        id
+    };
+    let mut rig = rig(&server);
+    rig.click_label("Scout, alpha");
+    live(&mut rig, &id, 1);
+    rig.settle("the window checked the visible chapter", |_| {
+        !server.0.lock().unwrap().opens.is_empty()
+    });
+    super::rest(&mut rig);
+    assert_eq!(server.0.lock().unwrap().opens, [id]);
+}
+
+#[test]
 fn late_open_and_rollover_do_not_steal_the_other_assistants_draft() {
     let server = Named::default();
     let (a, b, release) = {
@@ -501,4 +534,24 @@ fn a_relaunch_keeps_what_was_read_of_a_named_assistant() {
     ended(&server, &a, 40);
     let rig = relaunched(&server, dir.path(), 50);
     assert!(rig.rect_of("Scout, alpha, New result").is_some());
+}
+
+#[test]
+fn a_visible_named_assistant_follows_the_same_owner_without_a_click() {
+    let server = Named::default();
+    let id = {
+        let mut state = server.0.lock().unwrap();
+        let id = state.seed("Scout");
+        let first = receipt(&id, 1, None);
+        state.answered = Some(first.id.clone());
+        state.row(&id).unwrap().current = Some(first);
+        state.roll = Some(id.clone());
+        id
+    };
+    let mut rig = rig(&server);
+    rig.click_label("Scout, alpha");
+    live(&mut rig, &id, 2);
+    assert_eq!(rig.desk().panes().panes()[0].tabs().len(), 1);
+    rig.type_text("keep going");
+    assert_eq!(rig.composer_text(), "keep going");
 }

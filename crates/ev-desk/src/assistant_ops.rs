@@ -5,8 +5,8 @@
 //! for when the machine connects. The conversation itself exists once
 //! somebody opened it: until then its row asks the server for it. The
 //! server goes on in a new session when a conversation grows long, but only
-//! when it is asked. That empties the page, so nothing asks while an answer
-//! is on screen or unread: the window asks once it was read and left.
+//! when it is asked. Check after a visible turn as well as on leaving.
+//! The tab follows the conversation, including after a restart.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -45,6 +45,8 @@ pub(crate) struct Assistants {
     /// The sessions the window asked to follow a conversation to, because
     /// the one it was in closed: each is asked for once.
     followed: Vec<SessionKey>,
+    /// a failed reopen also retries if the listing stays unchanged.
+    retry: Option<ev_host::Time>,
     /// The conversations that went on in another session and are still
     /// shown in the one before, until their tab can go there.
     moves: Vec<Move>,
@@ -69,8 +71,6 @@ struct Move {
     from: SessionKey,
     to: SessionKey,
     incarnation: Option<String>,
-    /// The reader asked to go there.
-    clicked: bool,
 }
 
 /// Why a server was asked for its assistant.
@@ -119,10 +119,11 @@ fn state(status: SessionStatus) -> Option<(&'static str, u8)> {
 impl Desk {
     /// Brings the header's rows up to date. It reads the directory itself,
     /// not the one the sidebar shows, which holds still under the pointer.
-    pub(crate) fn sync_assistants(&mut self) {
+    pub(crate) fn sync_assistants(&mut self, ui: &mut ev_ui::Ui) {
         let generation = self.wiring.directory().generation();
         let snap = self.wiring.directory().load();
-        if self.assistants.taken != generation {
+        let changed = self.assistants.taken != generation;
+        if changed {
             self.assistants.taken = generation;
             self.ask_for_assistants(&snap.machines);
             let running: Vec<SessionKey> = snap
@@ -138,7 +139,10 @@ impl Desk {
                     self.assistants.ended.push(Ended { key, seen: false });
                 }
             }
-            self.find_left_draft(&snap);
+        }
+        // tab restoration and the first directory listing can arrive in either order.
+        let retry = self.reopen_due(ui);
+        if self.find_restored_assistant(&snap) || changed || retry {
             self.follow_closed(&snap);
         }
         self.ask_for_read();
@@ -152,6 +156,7 @@ impl Desk {
             tab.data.assistant = session.is_some_and(|session| session.is_assistant());
         }
         for summary in snap.assistants.iter() {
+            let on = self.assistant_on_screen(&summary.key);
             if let Some(at) = self.tabs.find(&summary.key)
                 && let Some(tab) = self.tabs.get_mut(at)
             {
@@ -159,6 +164,10 @@ impl Desk {
                 let mut current = self.assistants.current.iter();
                 if !current.any(|key| key.machine == summary.key.machine) {
                     self.assistants.current.push(summary.key.clone());
+                }
+                if on && self.assistants.current.contains(&summary.key) && tab.data.check_chapter()
+                {
+                    self.ask_for_assistant(&summary.key.machine, Ask::Read);
                 }
             }
         }
@@ -276,51 +285,89 @@ impl Desk {
         }
     }
 
-    /// A tab restored on a session that closed while the window was away can
-    /// hold a draft, which its page no longer shows: the conversation goes
-    /// on from there.
-    fn find_left_draft(&mut self, snap: &ev_live::DirectorySnap) {
-        for summary in snap.assistants.iter() {
-            let machine = &summary.key.machine;
-            let mut current = self.assistants.current.iter();
-            if current.any(|key| key.machine == *machine) {
+    fn reopen_due(&mut self, ui: &mut ev_ui::Ui) -> bool {
+        let now = ui.frame_time().now;
+        if self.assistants.retry == Some(ev_host::Time::default()) {
+            self.assistants.retry = Some(now + FIRST_AGAIN);
+        }
+        let retry = self.assistants.retry.take_if(|at| *at <= now).is_some();
+        if let Some(at) = self.assistants.retry {
+            ui.request_frame_at(at);
+        }
+        retry
+    }
+
+    /// Only placed tabs count. The tab cache also holds retired journals.
+    fn find_restored_assistant(&mut self, snap: &ev_live::DirectorySnap) -> bool {
+        let mut found = false;
+        for tab in self.tabs.iter() {
+            if self
+                .assistants
+                .current
+                .iter()
+                .any(|key| key.machine == tab.key.machine)
+                || self
+                    .panes
+                    .placement(Resource::Session(tab.serial))
+                    .is_none()
+            {
                 continue;
             }
-            let mut at = Arc::clone(summary);
-            // as many steps as there are sessions: the links are a server's
-            for _ in 0..snap.rows.len() {
-                let Some(earlier) = at.extra.as_ref().and_then(|e| e.earlier.as_ref()) else {
-                    break;
-                };
-                let key = SessionKey::new(machine, earlier);
-                let tab = self.tabs.find(&key).and_then(|at| self.tabs.get(at));
-                if tab.is_some_and(|tab| tab.data.composer.has_local_work()) {
-                    self.assistants.current.push(key);
-                    break;
-                }
-                let Some(before) = snap.session(&key) else {
-                    break;
-                };
-                at = Arc::clone(before);
+            let facts = tab.data.facts();
+            let closed = facts.closed
+                && facts
+                    .facts
+                    .assistant
+                    .as_ref()
+                    .is_some_and(|a| a.owner.is_default());
+            if closed
+                || snap
+                    .session(&tab.key)
+                    .is_some_and(|s| s.is_assistant() && s.status == SessionStatus::Closed)
+            {
+                self.assistants.current.push(tab.key.clone());
+                found = true;
             }
         }
+        found
     }
 
     /// Follows the conversations another client moved on: nothing more can
     /// be said in the session they were in.
     fn follow_closed(&mut self, snap: &ev_live::DirectorySnap) {
-        for summary in snap.assistants.iter() {
-            let left = self.assistants.current.iter().any(|key| {
-                key.machine == summary.key.machine
-                    && *key != summary.key
-                    && (snap.session(key)).is_some_and(|old| old.status == SessionStatus::Closed)
-            });
-            let moving = self.assistants.moves.iter().any(|m| m.to == summary.key);
-            if left && !moving && !self.assistants.followed.contains(&summary.key) {
-                self.assistants.followed.push(summary.key.clone());
-                self.ask_for_assistant(&summary.key.machine, Ask::Closed);
+        let mut requests = Vec::new();
+        for key in &self.assistants.current {
+            let closed = snap
+                .session(key)
+                .is_some_and(|s| s.status == SessionStatus::Closed)
+                || self
+                    .tabs
+                    .find(key)
+                    .and_then(|at| self.tabs.get(at))
+                    .is_some_and(|tab| tab.data.facts().closed);
+            // a restart between closing a journal and creating its successor
+            // leaves no open row. the same idempotent open repairs that gap.
+            if closed
+                && !self.assistants.moves.iter().any(|m| m.from == *key)
+                && !self.assistants.followed.contains(key)
+                && snap
+                    .machines
+                    .iter()
+                    .any(|m| m.name == key.machine && m.status == MachineStatus::Connected)
+            {
+                self.assistants.followed.push(key.clone());
+                requests.push(Arc::clone(&key.machine));
             }
         }
+        for machine in requests {
+            self.ask_for_assistant(&machine, Ask::Closed);
+        }
+    }
+
+    /// the composer remains editable while the successor is opening.
+    pub(crate) fn following_assistant(&self, key: &SessionKey) -> bool {
+        self.assistants.current.contains(key)
+            || self.assistants.moves.iter().any(|m| m.from == *key)
     }
 
     /// Whether the session is one an assistant's conversation is or was in.
@@ -431,7 +478,6 @@ impl Desk {
         self.named_assistants.new_intent();
         let mut moves = self.assistants.moves.iter_mut();
         if let Some(moving) = moves.find(|m| !m.named && m.to.machine == *machine) {
-            moving.clicked = true;
             let to = moving.to.clone();
             self.move_on();
             self.show_session(&to);
@@ -518,6 +564,7 @@ impl Desk {
                     Ask::Closed => {
                         let followed = &mut self.assistants.followed;
                         followed.retain(|key| key.machine != *machine);
+                        self.assistants.retry.get_or_insert_default();
                     }
                     Ask::Click | Ask::Read => {}
                 }
@@ -542,14 +589,12 @@ impl Desk {
             return;
         }
         let moves = &mut self.assistants.moves;
-        let clicked = ask == Ask::Click || moves.iter().any(|m| m.from == from && m.clicked);
         moves.retain(|m| m.from != from);
         moves.push(Move {
             named: false,
             from,
             to,
             incarnation,
-            clicked,
         });
         self.move_on();
     }
@@ -560,35 +605,21 @@ impl Desk {
         from: SessionKey,
         to: SessionKey,
         incarnation: Option<String>,
-        clicked: bool,
     ) {
-        let clicked = clicked
-            || self
-                .assistants
-                .moves
-                .iter()
-                .any(|m| m.named && m.from == from && m.clicked);
         self.assistants.moves.retain(|m| m.from != from);
         self.assistants.moves.push(Move {
             named: true,
             from,
             to,
             incarnation,
-            clicked,
         });
         self.move_on();
     }
 
     pub(crate) fn activate_named_move(&mut self, to: &SessionKey) -> bool {
-        let Some(moving) = self
-            .assistants
-            .moves
-            .iter_mut()
-            .find(|m| m.named && m.to == *to)
-        else {
+        if !self.assistants.moves.iter().any(|m| m.named && m.to == *to) {
             return false;
-        };
-        moving.clicked = true;
+        }
         self.move_on();
         if self.tabs.find(to).is_some() {
             self.show_session(to);
@@ -597,9 +628,7 @@ impl Desk {
         true
     }
 
-    /// Takes each conversation that went on to its next session, once
-    /// nothing in its box waits for an answer. The next session starts
-    /// empty, so a page somebody reads stays until they leave it or ask.
+    /// Hand off even while visible. Never race a saved draft or an outstanding send.
     fn move_on(&mut self) {
         let mut at = 0;
         while let Some(moving) = self.assistants.moves.get(at) {
@@ -608,15 +637,15 @@ impl Desk {
                 self.assistants.moves.swap_remove(at);
                 continue;
             };
-            let read = !moving.clicked
-                && self.assistant_on_screen(&moving.from)
-                && (moving.named
-                    || (!old.data.composer.has_local_work()
-                        && !old.data.snapshot().rows.is_empty()));
-            // two drafts do not mix: the older waits for an empty box
+            let next = tab(&moving.to);
+            let reading = self.draft_reads.contains_key(&old.serial)
+                || next.is_some_and(|tab| self.draft_reads.contains_key(&tab.serial));
             let drafts = old.data.composer.has_local_work()
-                && tab(&moving.to).is_some_and(|tab| tab.data.composer.has_local_work());
-            if read || drafts || !old.data.composer.can_hand_on() {
+                && next.map_or_else(
+                    || self.restored.has_saved_work(&moving.to),
+                    |tab| tab.data.composer.has_local_work() || tab.data.composer.draft_unavailable,
+                );
+            if reading || drafts || !old.data.composer.can_hand_on() {
                 at += 1;
                 continue;
             }
@@ -642,13 +671,15 @@ impl Desk {
             return;
         };
         let shown = self.command_resource() == Some(old);
-        let new = self.ensure_tab(&to);
+        let new = self.replace_assistant_tab(&to);
         self.move_draft(&from, &to, incarnation);
         if !named {
+            self.assistants.followed.retain(|key| *key != from);
             self.assistants.current.retain(|old| *old != from);
             self.assistants.current.push(to);
         }
         self.panes.replace(old, new);
+        self.retire_assistant_tab(&from);
         if shown {
             self.panes.select(new);
         }
@@ -667,12 +698,17 @@ impl Desk {
         };
         // the box there can hold what was typed since: it stays
         let next = self.tabs.find(to).and_then(|at| self.tabs.get(at));
-        if next.is_some_and(|tab| tab.data.composer.has_local_work()) {
+        if next.is_some_and(|tab| {
+            tab.data.composer.has_local_work() || tab.data.composer.draft_unavailable
+        }) {
             return;
         }
         let Some(tab) = self.tabs.get_mut(at) else {
             return;
         };
+        if tab.data.composer.draft_unavailable {
+            return;
+        }
         let mut held = std::mem::take(&mut tab.data.composer);
         let mut work = Vec::new();
         if let Some(at) = self.tabs.find(to)

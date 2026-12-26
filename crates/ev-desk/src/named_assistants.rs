@@ -372,7 +372,6 @@ impl Desk {
         let rows = rows.unwrap_or_default();
         m.entries
             .retain(|id, _| rows.iter().any(|row| row.config.id == *id));
-        let mut changes = Vec::new();
         for row in rows {
             let id = row.config.id.clone();
             let e = m
@@ -381,36 +380,7 @@ impl Desk {
                 .or_insert_with(|| Entry::new(row.config.clone()));
             e.config(row.config);
             if let Some(info) = row.current.filter(|info| owner_matches(info, &id)) {
-                let from = e
-                    .key(machine)
-                    .filter(|from| *from.id != info.id)
-                    .or_else(|| {
-                        info.assistant
-                            .as_ref()?
-                            .previous
-                            .as_ref()
-                            .map(|previous| SessionKey::new(machine, previous))
-                    });
-                if e.adopt(info)
-                    && let Some(from) = from
-                    && let Some(to) = e.key(machine)
-                {
-                    changes.push((
-                        from,
-                        to,
-                        e.current.as_ref().and_then(|i| i.incarnation.clone()),
-                    ));
-                }
-            }
-        }
-        for (from, to, incarnation) in changes {
-            // A passive read never opens a tab. Only relocate an existing
-            // current chapter, or recover a draft left on a proven predecessor.
-            let old = self.tabs.find(&from).and_then(|at| self.tabs.get(at));
-            if old
-                .is_some_and(|tab| tab.data.snapshot().closed || tab.data.composer.has_local_work())
-            {
-                self.queue_named_move(from, to, incarnation, false);
+                e.adopt(info);
             }
         }
         self.again = true;
@@ -575,7 +545,16 @@ impl Desk {
             .from
             .filter(|from| {
                 *from != to
-                    && (self.named_assistants.for_chapter(from).as_ref() == Some(&who)
+                    && (self
+                        .tabs
+                        .find(from)
+                        .and_then(|at| self.tabs.get(at))
+                        .is_some_and(|tab| {
+                            tab.data.facts().facts.assistant.as_ref().is_some_and(
+                                |a| matches!(&a.owner,AssistantId::Named(id) if id == &who.id),
+                            )
+                        })
+                        || self.named_assistants.for_chapter(from).as_ref() == Some(&who)
                         || previous.is_some_and(|id| *from.id == *id))
             })
             .or_else(|| previous.map(|id| SessionKey::new(&who.machine, id)));
@@ -590,7 +569,7 @@ impl Desk {
             m.catalog_invalidated |= m.catalog.is_some();
         }
         if let Some(from) = from.filter(|from| *from != to && self.tabs.find(from).is_some()) {
-            self.queue_named_move(from, to.clone(), incarnation, show);
+            self.queue_named_move(from, to.clone(), incarnation);
             if show && self.tabs.find(&to).is_some() {
                 self.show_session(&to);
             }
@@ -599,17 +578,79 @@ impl Desk {
         }
     }
 
-    fn observe_named_chapters(&mut self) {
+    fn reconcile_named_tabs(&mut self) -> Vec<(Identity, SessionKey)> {
+        let mut moves = Vec::new();
+        let mut opens = Vec::new();
         for tab in self.tabs.iter_mut() {
-            if let Some(who) = self.named_assistants.for_chapter(&tab.key)
-                && let Some(entry) = self.named_assistants.entry(&who)
+            let Some(machine) = self.named_assistants.machines.get(&tab.key.machine) else {
+                continue;
+            };
+            let snap = Arc::clone(tab.data.facts());
+            // older named sessions are absent from the ordinary directory.
+            // a replayed header can identify a tab left several sessions behind.
+            let header = snap.facts.assistant.as_deref();
+            let entry = match header.map(|a| &a.owner) {
+                Some(AssistantId::Named(id)) => machine.entries.get(id),
+                Some(AssistantId::Default) => None,
+                None => machine
+                    .entries
+                    .values()
+                    .find(|e| e.chapters.contains_key(&*tab.key.id)),
+            };
+            let Some(entry) = entry else { continue };
+            tab.data.named_assistant_title = Some(Arc::clone(&entry.title));
+            tab.data.assistant = true;
+            tab.data.composer.follows_chapters();
+            if !machine.connected
+                || !machine.supported
+                || self
+                    .panes
+                    .placement(Resource::Session(tab.serial))
+                    .is_none()
             {
-                tab.data.named_assistant_title = Some(Arc::clone(&entry.title));
-                tab.data.assistant = true;
-                tab.data.composer.follows_chapters();
+                continue;
+            }
+            if entry
+                .current
+                .as_ref()
+                .is_none_or(|info| *tab.key.id == info.id)
+                && snap.closed
+                && entry.opening.is_none()
+                && !tab.data.recovered_assistant
+            {
+                opens.push((
+                    Identity {
+                        machine: Arc::clone(&tab.key.machine),
+                        id: entry.config.id.clone(),
+                    },
+                    tab.key.clone(),
+                ));
+                tab.data.recovered_assistant = true;
+            }
+            if let Some(info) = &entry.current
+                && *tab.key.id != info.id
+                && info.status != "closed"
+                && info.assistant.as_ref().is_some_and(|a| {
+                    a.previous.as_deref() == Some(&*tab.key.id)
+                        || (snap.closed && header.is_some_and(|old| old.chapter < a.chapter))
+                        || entry.chapters.contains_key(&*tab.key.id)
+                })
+            {
+                moves.push((
+                    tab.key.clone(),
+                    SessionKey::new(&tab.key.machine, &info.id),
+                    info.incarnation.clone(),
+                ));
             }
         }
-        let mut opens = Vec::new();
+        for (from, to, incarnation) in moves {
+            self.queue_named_move(from, to, incarnation);
+        }
+        opens
+    }
+
+    fn observe_named_chapters(&mut self) {
+        let mut opens = self.reconcile_named_tabs();
         let workbench = &self.workbench;
         let covered = self.covered();
         for (machine, m) in &mut self.named_assistants.machines {
@@ -621,15 +662,17 @@ impl Desk {
                     continue;
                 };
                 let on = !covered && workbench.is_visible(Resource::Session(tab.serial));
-                tab.data.assistant = true;
-                tab.data.composer.follows_chapters();
                 let snap = tab.data.snapshot();
                 let now_read = on
                     && !snap.running
                     && snap.approval.is_none()
                     && snap.question.is_none()
                     && snap.status == ev_live::Status::Live;
-                if m.connected && m.supported && e.opening.is_none() && e.read && !on {
+                if m.connected
+                    && m.supported
+                    && e.opening.is_none()
+                    && ((e.read && !on) || (now_read && tab.data.check_chapter()))
+                {
                     opens.push((
                         Identity {
                             machine: Arc::clone(machine),
