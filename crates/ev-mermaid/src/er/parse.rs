@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use crate::Error;
 use crate::source::{
-    Line, MAX_EDGES, MAX_NESTING, MAX_NODES, is_accessibility_line, without_classes,
+    Line, MAX_EDGES, MAX_NESTING, MAX_NODES, is_accessibility_line, strip_classes,
 };
 
 /// How many of an entity a relationship end allows. The names are
@@ -324,7 +324,7 @@ impl Parser {
     /// `A ||--o{ B : label`, `A {`, or a bare entity.
     fn statement(&mut self, l: &Line, text: &str) -> Result<(), Error> {
         let bad = || Error::syntax(l.num, "invalid or unsupported ER statement");
-        let text = &without_classes(text);
+        let text = &strip_classes(text);
         let (name, alias, rest) = entity(text).ok_or_else(bad)?;
         let rest = rest.trim();
         if rest.is_empty() {

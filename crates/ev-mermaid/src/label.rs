@@ -144,8 +144,9 @@ pub fn clean(text: &str) -> String {
         .unwrap_or(text);
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
+    let mut may_have_tag = true;
     while let Some(c) = rest.chars().next() {
-        if c == '<' {
+        if c == '<' && may_have_tag {
             if let Some(end) = rest.find('>') {
                 let tag = rest[1..end].trim().trim_end_matches('/').trim();
                 let name = tag
@@ -162,6 +163,9 @@ pub fn clean(text: &str) -> String {
                     rest = &rest[end + 1..];
                     continue;
                 }
+            } else {
+                // no later suffix can contain a closing bracket either.
+                may_have_tag = false;
             }
         } else if rest.starts_with("\\n") {
             out.push('\n');
@@ -252,6 +256,11 @@ mod tests {
         assert_eq!(clean("#quot;x#quot; &amp; #35;"), "\"x\" & #");
         assert_eq!(clean("`a **b**`"), "a b");
         assert_eq!(clean("1 < 2"), "1 < 2");
+    }
+
+    #[test]
+    fn keeps_unterminated_tags_without_skipping_other_markup() {
+        assert_eq!(clean("<b>é</b><< &amp; <茶\\n**tea**"), "é<< & <茶\ntea");
     }
 
     #[test]

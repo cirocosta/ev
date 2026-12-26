@@ -10,7 +10,7 @@
 
 use crate::Error;
 use crate::source::{
-    Line, MAX_EDGES, MAX_NESTING, MAX_NODES, is_accessibility_line, without_classes,
+    Line, MAX_EDGES, MAX_NESTING, MAX_NODES, is_accessibility_line, strip_classes,
 };
 
 /// What a state statement says its state is.
@@ -328,7 +328,7 @@ impl Parser {
     /// `A --> B : label`, or `A : description`, or a bare state.
     fn statement(&mut self, l: &Line, text: &str) -> Result<(), Error> {
         let bad = || Error::syntax(l.num, "invalid or unsupported state statement");
-        let text = &without_classes(text);
+        let text = &strip_classes(text);
         if let Some((a, rest)) = text.split_once("-->") {
             let (b, label) = match rest.split_once(':') {
                 Some((b, label)) => (b, label.trim()),
