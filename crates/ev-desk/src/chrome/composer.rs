@@ -3155,10 +3155,20 @@ pub(crate) fn show(
                 }
                 return;
             }
+            // The placeholder also names the field for accessibility, even
+            // while the draft hides it. A new /goal still asks for an objective.
+            let active_goal =
+                mode == Mode::Goal && view.mode == Mode::Goal && composer.aim.is_none();
             let placeholder = if slash::fork_prompt(composer.field.text()).is_some() {
                 "Optional first prompt for the fork"
+            } else if active_goal && view.shell_running {
+                "Goal active · Shell command running; queue a message"
             } else if view.shell_running {
                 "Shell command running; queue a message"
+            } else if active_goal && view.running {
+                "Goal active · Steer the running turn, or / for commands"
+            } else if active_goal {
+                "Goal active · Send a message, or / for commands"
             } else if let Some(asks) = mode.placeholder().filter(|_| {
                 !view.running && (mode != Mode::Goal || composer.aim == Some(Aim::Goal))
             }) {
@@ -3219,6 +3229,10 @@ pub(crate) fn show(
             }
             let slash_on = !edit_requested && composer.slash.items.is_some();
             let mut style = field_style;
+            let goal_inset = style.padding.right;
+            if active_goal && !composer.field.is_empty() {
+                style.padding.right += 6.0 * ui.theme().caption.size;
+            }
             style.wants_tabs = slash_on;
             style.submit = if slash_on || edit_requested {
                 Submit::Never
@@ -3380,6 +3394,18 @@ pub(crate) fn show(
             // takes precedence over this restoration.
             if answer_focus == Some(true) {
                 ui.restore_control(field_id, None);
+            }
+            if active_goal && !composer.field.is_empty() {
+                let anchor = ev_ui::Anchor::Inside {
+                    id,
+                    x: Align::End,
+                    y: Align::Center,
+                    offset: ev_draw::geom::Point::new(-goal_inset, 0.0),
+                };
+                let caption = ui.theme().caption;
+                ui.floating_decoration(Id::new("active-goal"), anchor, &Style::row(), |ui| {
+                    ui.label(Id::new("goal"), "Goal active", &caption, false);
+                });
             }
             // the voice button floats inside the box's trailing edge,
             // where the padding keeps text from running under it
