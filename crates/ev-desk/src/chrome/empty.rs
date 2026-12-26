@@ -235,6 +235,9 @@ pub(crate) fn home(
                         false,
                     );
                 });
+                if !facts.locked {
+                    super::refs::attachments(ui, styles, marks, refs);
+                }
                 if let Some(prep) = &facts.prep {
                     prep_line(ui, styles, prep);
                 }
@@ -257,7 +260,14 @@ pub(crate) fn home(
             let card = card_frame(ui, facts);
             ui.container(Id::new("card"), &card, |ui| {
                 if facts.show_line {
-                    let chips = mentions::chips(ui, styles, facts.line, !facts.locked, marks);
+                    let chips = mentions::chips(
+                        ui,
+                        styles,
+                        facts.line,
+                        !facts.locked,
+                        !refs.literal_prompt(),
+                        marks,
+                    );
                     (out.change, out.remove) = (chips.change, chips.remove);
                     if chips.add {
                         // the + starts a token where the caret is, as typing @ would
@@ -287,10 +297,13 @@ pub(crate) fn home(
                 out.images = super::chips::show(ui, facts.images, |_| !facts.locked, thumbs, marks);
                 message_box(ui, facts, message, refs, focus, &mut out);
                 out.field_rect = ui.rect(Id::new("message"));
+                if !facts.locked || !refs.literal_prompt() {
+                    super::refs::editor(ui, styles, marks, refs, message);
+                }
                 if std::mem::take(&mut refs.refocus) {
                     *focus = true;
+                    ui.request_frame();
                 }
-                super::refs::editor(ui, styles, marks, refs, message);
                 super::refs::strip(ui, styles, marks, refs, message);
                 // red once the caret has left a broken token; Start refuses
                 // every one, which `can_start` already says
@@ -910,6 +923,7 @@ fn message_box(
         // as in a session's box: `/plan` or `/goal` and a space leave the
         // text and become the box's mode
         if response.changed
+            && !refs.literal_prompt()
             && facts.aim.is_none()
             && !facts.locked
             && let Some(aim) = composer::Aim::take(message)

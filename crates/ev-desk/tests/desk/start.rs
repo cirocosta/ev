@@ -3177,6 +3177,14 @@ fn a_reader_element_of_a_started_draft_cannot_start_the_next() {
 }
 
 fn edit_recorded_sources(inputs: &[ev_protocol::VolumeInput], message: &str) -> (Rig, Arc<Ledger>) {
+    edit_recorded_with_records(inputs, message, None)
+}
+
+fn edit_recorded_with_records(
+    inputs: &[ev_protocol::VolumeInput],
+    message: &str,
+    records: Option<ev_desk::record::Records>,
+) -> (Rig, Arc<Ledger>) {
     use serde_json::json;
     let mut journal = common::events::Journal::new(
         json!({"id":"failed", "volume":{"handle":"h", "requested":inputs}}),
@@ -3202,12 +3210,12 @@ fn edit_recorded_sources(inputs: &[ev_protocol::VolumeInput], message: &str) -> 
             .collect(),
         ..Ledger::default()
     });
-    let (mut rig, ledger) = rig_over(ledger, None);
+    let (mut rig, ledger) = rig_over(ledger, records);
     rig.desk().open_session(&SessionKey::new("alpha", "failed"));
     rig.until_shown("Edit sources");
     rig.click_label("Edit sources");
     nothing_created(&ledger);
-    assert!(sent(&ledger).is_empty());
+    assert_eq!(sent(&ledger), [] as [Command; 0]);
     (rig, ledger)
 }
 
@@ -3219,13 +3227,13 @@ fn edit_recorded_pr_resubmits_its_source_and_queued_message() {
     .unwrap()];
     let message = "ev#2373 review ev#2373 and keep @acme/literal";
     let (mut rig, ledger) = edit_recorded_sources(&inputs, message);
-    assert!(!rig.desk().start_message().unwrap().contains("github-pr:"));
+    assert_eq!(rig.desk().start_message(), Some(message));
     rig.click_label("Start");
     rig.settle("the new session receives the queued message", |_| {
         !sent(&ledger).is_empty()
     });
     assert_eq!(ledger.volumes.lock().unwrap()[0].1.inputs, inputs);
-    assert!(created(&ledger).is_empty());
+    assert_eq!(created(&ledger), [] as [(String, Create); 0]);
     assert!(matches!(&sent(&ledger)[..], [Command::PlanQueue {text, ..}] if text == message));
 }
 
@@ -3233,7 +3241,15 @@ fn edit_recorded_pr_resubmits_its_source_and_queued_message() {
 fn edit_recorded_pins_and_jira_without_parsing_the_prompt() {
     let inputs = ["code=git:https://github.com/acme/app.git#release/v2#0123456789012345678901234567890123456789", JIRA].map(|s| ev_protocol::VolumeInput::parse(s).unwrap());
     let message = "  literal app, APP-42 and @git: not another source\n\n@acme/app ";
-    let (mut rig, ledger) = edit_recorded_sources(&inputs, message);
+    let dir = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(dir.path());
+    let (rig, ledger) = edit_recorded_with_records(&inputs, message, Some(records.clone()));
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records));
+    rig.desk().open_home();
+    rig.nudge();
+    assert_eq!(rig.desk().start_message(), Some(message));
+    nothing_created(&ledger);
     rig.click_label("Start");
     rig.settle("the new session receives the literal message", |_| {
         !sent(&ledger).is_empty()
@@ -3244,6 +3260,129 @@ fn edit_recorded_pins_and_jira_without_parsing_the_prompt() {
         "{:?}",
         sent(&ledger)
     );
+}
+
+#[test]
+fn edit_recorded_named_replacement_and_text_history_leave_the_source_alone() {
+    let inputs = [ev_protocol::VolumeInput::parse(GIT).unwrap()];
+    let original = "app @acme/literal";
+    let edited = "apple @acme/literal";
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, original);
+    rig.key(Key::Right, Modifiers::META, code::ARROW_RIGHT);
+    rig.send(Event::Text(
+        ev_host::TextEvent::CommitReplacing {
+            text: "apple".into(),
+            range: (0, 3),
+        },
+        ev_host::Time::default(),
+    ));
+    rig.pump();
+    assert_eq!(rig.desk().start_message(), Some(edited));
+    rig.cmd('z', code::Z);
+    assert_eq!(rig.desk().start_message(), Some(original));
+    cmd_shift(&mut rig, 'z', code::Z);
+    assert_eq!(rig.desk().start_message(), Some(edited));
+    rig.cmd('a', code::A);
+    rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
+    assert_eq!(rig.desk().start_message(), Some(""));
+    rig.cmd('z', code::Z);
+    assert_eq!(rig.desk().start_message(), Some(edited));
+    nothing_created(&ledger);
+    rig.click_label("Start");
+    rig.settle("the edited prompt is queued", |_| !sent(&ledger).is_empty());
+    assert_eq!(ledger.volumes.lock().unwrap()[0].1.inputs, inputs);
+    assert!(matches!(&sent(&ledger)[..], [Command::PlanQueue {text, ..}] if text == edited));
+}
+
+#[test]
+fn edit_recorded_remove_stays_removed_across_text_undo_and_relaunch() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(dir.path());
+    let inputs = [ev_protocol::VolumeInput::parse(GIT).unwrap()];
+    let message = "code app @acme/literal";
+    let (rig, ledger) = edit_recorded_with_records(&inputs, message, Some(records.clone()));
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records.clone()));
+    rig.desk().open_home();
+    rig.nudge();
+    assert_eq!(rig.desk().start_message(), Some(message));
+    rig.click_label("code");
+    rig.click_label("Remove");
+    rig.until_gone("code");
+    assert_eq!(rig.desk().start_message(), Some(message));
+    rig.click_label("New session message");
+    rig.key(Key::Right, Modifiers::META, code::ARROW_RIGHT);
+    rig.type_text("!");
+    assert_eq!(rig.desk().start_message(), Some("code app @acme/literal!"));
+    rig.cmd('z', code::Z);
+    assert_eq!(rig.desk().start_message(), Some(message));
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records));
+    rig.desk().open_home();
+    rig.nudge();
+    nothing_created(&ledger);
+    rig.click_label("Start");
+    rig.settle("the plain prompt is queued", |_| !sent(&ledger).is_empty());
+    assert!(ledger.volumes.lock().unwrap().is_empty());
+    assert_eq!(created(&ledger).len(), 1);
+    assert!(matches!(&sent(&ledger)[..], [Command::PlanQueue {text, ..}] if text == message));
+}
+
+#[test]
+fn edit_recorded_source_only_edits_the_checkout_and_retries_only_on_request() {
+    let mut inputs = [ev_protocol::VolumeInput::parse(&format!(
+        "{GIT}#0123456789abcdef0123456789abcdef01234567"
+    ))
+    .unwrap()];
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, "");
+    rig.click_label("code");
+    rig.cmd('a', code::A);
+    rig.type_text("src");
+    rig.click_label("default branch");
+    rig.cmd('a', code::A);
+    rig.type_text("next");
+    rig.click_label("Done");
+    assert_eq!(rig.desk().start_message(), Some(""));
+    nothing_created(&ledger);
+    ledger
+        .failures
+        .lock()
+        .unwrap()
+        .push_back(RequestError::new("not available"));
+    rig.click_label("Start");
+    rig.until_shown("Retry");
+    inputs[0].name = "src".into();
+    inputs[0].branch = "next".into();
+    inputs[0].commit.clear();
+    {
+        let volumes = ledger.volumes.lock().unwrap();
+        assert_eq!(volumes.len(), 1);
+        assert_eq!(volumes[0].1.inputs, inputs);
+    }
+    rig.click_label("Retry");
+    rig.settle("retried session is live", |desk| {
+        desk.active_key().is_some_and(|key| &*key.id != "failed")
+    });
+    let volumes = ledger.volumes.lock().unwrap();
+    assert_eq!(volumes.len(), 2);
+    assert_eq!(volumes[0], volumes[1]);
+    assert_eq!(sent(&ledger), [] as [Command; 0]);
+}
+
+#[test]
+fn edit_recorded_shell_prompt_requires_a_fresh_enter_in_the_created_session() {
+    let inputs = [ev_protocol::VolumeInput::parse(GIT).unwrap()];
+    let draft = "!pwd  ";
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, draft);
+    assert_eq!(rig.desk().start_message(), Some(draft));
+    rig.click_label("Start");
+    rig.settle("the session presents the shell draft", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.field.text() == draft)
+    });
+    assert_eq!(ledger.volumes.lock().unwrap()[0].1.inputs, inputs);
+    assert_eq!(sent(&ledger), [] as [Command; 0]);
+    assert!(!rig.desk().feed().unwrap().composer.sending());
 }
 
 #[test]
