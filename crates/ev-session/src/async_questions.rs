@@ -182,16 +182,7 @@ impl Session {
             return receipt(op, seq).map(|receipt| (receipt, false));
         }
         if owner.broken.is_some() {
-            if !owner
-                .journal
-                .pending_first()
-                .as_ref()
-                .and_then(as_operation)
-                .is_some_and(|op| matches(&op))
-            {
-                return Err(check_loaded(owner).expect_err("broken session"));
-            }
-            self.repair_storage_pending(owner)?;
+            self.repair_async_operation(owner, matches)?;
             check_target(owner)?;
             return owner
                 .state
