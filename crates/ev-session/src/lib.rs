@@ -1742,48 +1742,6 @@ impl Session {
             self.listing_changed();
         }
     }
-    fn recover(&self, owner: &mut Inner) -> Result<()> {
-        let unfinished: Vec<_> = owner
-            .state
-            .view
-            .shell_processes
-            .values()
-            .filter(|process| process.end.is_none())
-            .map(|process| process.id.clone())
-            .collect();
-        for id in unfinished {
-            self.append(
-                owner,
-                ev_protocol::TYPE_SHELL_LIFECYCLE,
-                "shell_lifecycle",
-                json!(ev_protocol::ShellLifecycle {
-                    id,
-                    time: chrono::Utc::now().into(),
-                    phase: ev_protocol::ShellPhase::TrackingLost {
-                        reason: "the server restarted; process exit is unknown".into()
-                    }
-                }),
-                AppendClass::Finalization,
-            )?;
-        }
-        if owner.state.turn.is_some() {
-            let usage = recorded_usage(owner);
-            self.end_turn(
-                owner,
-                usage,
-                Some("the server restarted during this turn"),
-                true,
-            )?;
-        }
-        self.recover_voice(owner)?;
-        if owner.awaits_first_turn() {
-            return Ok(());
-        }
-        if !owner.state.closed {
-            self.discard_interrupted(owner, "the server restarted before this input ran")?;
-        }
-        self.pause_goal_after_restart(owner)
-    }
     fn discard_pending(&self, owner: &mut Inner, reason: &str) -> Result<()> {
         self.discard_queue(owner, reason, false)
     }
