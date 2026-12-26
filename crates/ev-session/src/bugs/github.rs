@@ -1,5 +1,6 @@
 use super::{Candidate, PublicReport, check_cancel, validate_url};
 use crate::{Result, SessionError, clip};
+use ev_tools::shell::OutputEnd;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -237,7 +238,7 @@ impl GitHub {
                 .collect::<Vec<_>>()
                 .join(" ")
         );
-        let manager = ev_tools::shell::Manager::new(self.environment.clone());
+        let manager = ev_tools::shell::Manager::for_machine_output(self.environment.clone());
         let mut observation = manager
             .run(&command, &self.directory, Duration::ZERO, cancel)
             .map_err(|_| request_error())?;
@@ -246,20 +247,34 @@ impl GitHub {
             if observation.truncated || output.len() + observation.output.len() > 8 << 20 {
                 return Ok(ApiOutput::TooLarge);
             }
-            output.push_str(&observation.output);
-            if !observation.running {
-                if observation.exit_code != Some(0) {
-                    return Err(request_error());
-                }
-                break;
+            if observation.invalid_utf8 {
+                return Err(SessionError::invalid("GitHub returned non-UTF-8 output"));
             }
-            if cancel.load(std::sync::atomic::Ordering::Acquire) || Instant::now() >= until {
+            output.push_str(&observation.output);
+            if !observation.running && observation.exit_code != Some(0) {
+                return Err(request_error());
+            }
+            match observation.output_end {
+                OutputEnd::Eof if !observation.running => break,
+                OutputEnd::Aborted => {
+                    return Err(SessionError::unavailable(
+                        "GitHub command output was incomplete; its mutation outcome may be unknown",
+                    ));
+                }
+                _ => {}
+            }
+            let remaining = until.saturating_duration_since(Instant::now());
+            if cancel.load(std::sync::atomic::Ordering::Acquire) || remaining.is_zero() {
                 return Err(SessionError::unavailable(
                     "GitHub request cancelled or timed out; its mutation outcome may be unknown",
                 ));
             }
             observation = manager
-                .poll(&observation.id, Duration::from_millis(10), cancel)
+                .poll(
+                    &observation.id,
+                    remaining.min(Duration::from_millis(10)),
+                    cancel,
+                )
                 .map_err(|_| request_error())?;
         }
         check_cancel(cancel)?;
@@ -463,5 +478,145 @@ mod tests {
         assert_eq!(calls.matches("second-overflow\n").count(), 6);
         assert!(!calls.contains("third-normal"));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn machine_json_waits_for_stdout_after_parent_exit() {
+        assert_eq!(gated_machine_json(false).unwrap(), json!({"text":"café"}));
+    }
+
+    #[test]
+    fn machine_json_can_cancel_while_waiting_for_eof() {
+        assert_eq!(
+            gated_machine_json(true).unwrap_err().message,
+            "GitHub request cancelled or timed out; its mutation outcome may be unknown"
+        );
+    }
+
+    fn gated_machine_json(cancel_while_waiting: bool) -> Result<Value> {
+        use std::sync::{Arc, atomic::Ordering, mpsc};
+        let root = std::env::temp_dir().join(format!("ev-gh-eof-{}", crate::new_id()));
+        std::fs::create_dir(&root).unwrap();
+        let command = fixture_command(
+            &root,
+            r#"#!/bin/sh
+        printf '{"text":"caf'
+        (
+            i=0
+            while [ ! -f ../release ] && [ "$i" -lt 500 ]; do i=$((i+1)); sleep .01; done
+            [ -f ../release ] && printf '\303\251"}'
+        ) &
+        touch ../prefix
+        exit 0
+        "#,
+        );
+        let github = GitHub::new(
+            root.join("private"),
+            BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
+        )
+        .with_command(command);
+        let (tx, rx) = mpsc::sync_channel(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let worker = std::thread::spawn(move || {
+            tx.send(github.api(&[], None, &worker_cancel)).unwrap();
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !root.join("prefix").exists() {
+            assert!(Instant::now() < deadline, "fake command never wrote prefix");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // Keep the output deliberately withheld for ten old 100ms observer
+        // waits. Returning an error before the gate is released is a failure.
+        let early = rx.recv_timeout(Duration::from_secs(1)).ok();
+        if cancel_while_waiting {
+            cancel.store(true, Ordering::Release);
+        } else {
+            std::fs::write(root.join("release"), b"").unwrap();
+        }
+        let returned_early = early.is_some();
+        let result = early.unwrap_or_else(|| rx.recv_timeout(Duration::from_secs(5)).unwrap());
+        worker.join().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        eprintln!("returned before gate={returned_early}, result={result:?}");
+        assert!(!returned_early);
+        result
+    }
+
+    #[test]
+    fn machine_json_rejects_invalid_utf8_in_a_json_string() {
+        let root = std::env::temp_dir().join(format!("ev-gh-utf8-{}", crate::new_id()));
+        std::fs::create_dir(&root).unwrap();
+        let command = fixture_command(
+            &root,
+            r#"#!/bin/sh
+        printf '{"text":"caf\377"}'
+        "#,
+        );
+        let github = GitHub::new(
+            root.join("private"),
+            BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
+        )
+        .with_command(command);
+        let result = github.api(&[], None, &AtomicBool::new(false));
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(
+            result.unwrap_err().message,
+            "GitHub returned non-UTF-8 output"
+        );
+    }
+
+    #[test]
+    fn machine_json_does_not_parse_a_valid_prefix_before_eof_at_deadline() {
+        let root = std::env::temp_dir().join(format!("ev-gh-deadline-{}", crate::new_id()));
+        std::fs::create_dir(&root).unwrap();
+        let command = fixture_command(
+            &root,
+            r#"#!/bin/sh
+        printf '{"text":"valid"}'
+        ( sleep 5 ) &
+        exit 0
+        "#,
+        );
+        let github = GitHub::new(
+            root.join("private"),
+            BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
+        )
+        .with_command(command);
+        let result = github.api_until(
+            &[],
+            None,
+            &AtomicBool::new(false),
+            Instant::now() + Duration::from_millis(350),
+        );
+        std::fs::remove_dir_all(root).unwrap();
+        let Err(error) = result else {
+            panic!("valid prefix accepted before EOF")
+        };
+        assert_eq!(
+            error.message,
+            "GitHub request cancelled or timed out; its mutation outcome may be unknown"
+        );
+    }
+
+    #[test]
+    fn machine_json_rejects_a_complete_valid_response_from_failed_command() {
+        let root = std::env::temp_dir().join(format!("ev-gh-exit-{}", crate::new_id()));
+        std::fs::create_dir(&root).unwrap();
+        let command = fixture_command(
+            &root,
+            r#"#!/bin/sh
+        printf '{"text":"valid"}'
+        exit 7
+        "#,
+        );
+        let github = GitHub::new(
+            root.join("private"),
+            BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
+        )
+        .with_command(command);
+        let result = github.api(&[], None, &AtomicBool::new(false));
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(result.unwrap_err(), request_error());
     }
 }
