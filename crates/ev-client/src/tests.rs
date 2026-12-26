@@ -897,6 +897,13 @@ mod identity_tests {
     }
 }
 
+/// The method and path in a recorded HTTP request line.
+pub(super) fn method_and_path(line: &str) -> &str {
+    line.match_indices(' ')
+        .nth(1)
+        .map_or(line, |(end, _)| &line[..end])
+}
+
 pub(super) fn server(
     replies: Vec<String>,
 ) -> (
@@ -1232,7 +1239,7 @@ fn session_changes_are_commands() {
     let requests = task.join().unwrap();
     let heads: Vec<_> = requests
         .iter()
-        .map(|(head, _)| head.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .map(|(head, _)| method_and_path(head))
         .collect();
     assert_eq!(
         heads,
@@ -1581,7 +1588,7 @@ fn the_async_session_calls_put_on_the_wire_what_the_blocking_ones_do() {
     assert_eq!(asynchronous, blocking, "the same requests and bodies");
     let paths: Vec<_> = asynchronous
         .iter()
-        .map(|(head, _)| head.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .map(|(head, _)| method_and_path(head))
         .collect();
     assert_eq!(
         paths,
@@ -1699,7 +1706,7 @@ fn the_async_file_calls_ask_for_what_the_blocking_ones_ask_for() {
     assert_eq!(asynchronous, blocking);
     let heads: Vec<_> = asynchronous
         .iter()
-        .map(|(head, _)| head.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .map(|(head, _)| method_and_path(head))
         .collect();
     assert_eq!(
         heads,
