@@ -3,6 +3,7 @@
 import argparse
 import re
 from collections.abc import Callable, Iterator
+from functools import cache
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -99,13 +100,15 @@ def link_error(
 def check(root: Path) -> list[str]:
     root = root.resolve()
     parser = MarkdownIt("commonmark").enable("table")
-    cached_anchors: dict[Path, set[str]] = {}
+
+    @cache
+    def summarize_document(path: Path) -> tuple[int, set[str], list[tuple[int, str]]]:
+        text = path.read_text(encoding="utf-8")
+        tokens = parser.parse(text)
+        return len(text.splitlines()), anchors(tokens), list(links(tokens))
 
     def anchors_of(target: Path) -> set[str]:
-        if target not in cached_anchors:
-            text = target.read_text(encoding="utf-8")
-            cached_anchors[target] = anchors(parser.parse(text))
-        return cached_anchors[target]
+        return summarize_document(target)[1]
 
     errors = []
     for document in documents(root):
@@ -113,14 +116,13 @@ def check(root: Path) -> list[str]:
         if not document.is_file():
             errors.append(f"{name}:1: missing document")
             continue
-        text = document.read_text(encoding="utf-8")
-        count = len(text.splitlines())
+        count, _, destinations = summarize_document(document.resolve())
         limited = name.parts[0] == "docs" or name.as_posix() in ENTRY_POINTS
         if limited and count > LINE_LIMIT:
             errors.append(
                 f"{name}:{LINE_LIMIT + 1}: {count} lines; limit is {LINE_LIMIT}"
             )
-        for number, destination in links(parser.parse(text)):
+        for number, destination in destinations:
             if error := link_error(root, document, destination, anchors_of):
                 errors.append(f"{name}:{number}: {error}")
     return errors

@@ -3,8 +3,9 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from check_docs import check
+from check_docs import MarkdownIt, check
 
 
 class DocumentationChecks(unittest.TestCase):
@@ -58,6 +59,14 @@ class DocumentationChecks(unittest.TestCase):
         self.assertEqual(check(self.root), [])
         self.write("docs/README.md", "[bad](a%20b.md#missing)\n")
         self.assertIn("missing heading", check(self.root)[0])
+
+    def test_scan_and_fragment_lookup_share_one_parse_per_document(self):
+        self.write("README.md", "[later](docs/README.md#guide)\n")
+        self.write("docs/README.md", "# Guide\n\n[self](#guide)\n")
+        parse = MarkdownIt.parse
+        with patch.object(MarkdownIt, "parse", autospec=True, side_effect=parse) as spy:
+            self.assertEqual(check(self.root), [])
+        self.assertEqual(spy.call_count, 3)
 
     def test_markdown_directory_has_no_heading_fragments(self):
         (self.root / "folder.md").mkdir()
