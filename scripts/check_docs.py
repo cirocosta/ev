@@ -90,7 +90,7 @@ def link_error(
     if (
         parsed.fragment
         and target.suffix == ".md"
-        and unquote(parsed.fragment) not in anchors_of(target)
+        and (not target.is_file() or unquote(parsed.fragment) not in anchors_of(target))
     ):
         return f"missing heading {destination}"
     return None

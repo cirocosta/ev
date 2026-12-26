@@ -59,6 +59,15 @@ class DocumentationChecks(unittest.TestCase):
         self.write("docs/README.md", "[bad](a%20b.md#missing)\n")
         self.assertIn("missing heading", check(self.root)[0])
 
+    def test_markdown_directory_has_no_heading_fragments(self):
+        (self.root / "folder.md").mkdir()
+        self.write(
+            "docs/README.md", "[folder](/folder.md)\n\n[section](/folder.md#topic)\n"
+        )
+        self.assertEqual(
+            check(self.root), ["docs/README.md:3: missing heading /folder.md#topic"]
+        )
+
     def test_images_and_reference_links_check_the_target(self):
         self.write(
             "docs/README.md",
