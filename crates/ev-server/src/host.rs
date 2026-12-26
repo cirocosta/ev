@@ -336,7 +336,7 @@ mod tests {
         let cwd = root.path().join(OsStr::from_bytes(b"cwd-\xff"));
         let report = Cache::default().report(&cwd, root.path(), ev_session::Loaded::default());
         let host: ev_client::Host = serde_json::from_value(report).unwrap();
-        assert!(host.dir.is_empty());
+        assert_eq!(host.dir, "");
         assert!(host.cpus > 0);
     }
 
@@ -419,9 +419,9 @@ mod tests {
         assert_eq!(scans.recv_timeout(timeout).unwrap(), worker);
         drop(state);
         cache.state.lock().unwrap().health = None;
-        let stale = report();
-        assert!(stale.get("disk").is_none());
-        assert_eq!(stale["checkouts"], expected);
+        let snapshot = report();
+        assert!(snapshot.get("disk").is_none());
+        assert_eq!(snapshot["checkouts"], expected);
         release.send(()).unwrap();
         let until = Instant::now() + timeout;
         while report()["checkouts"] != json!([]) {
