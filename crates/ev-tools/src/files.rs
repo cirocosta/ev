@@ -1,4 +1,5 @@
 pub mod coordination;
+mod csv_header;
 
 use crate::{MAX_OUTPUT, Result, Returns, ToolError, ToolResult, cut, resolve};
 use ev_protocol::{DiffFacts, EditFacts, Facts, Hunk, ReadFacts};
@@ -31,7 +32,16 @@ pub(crate) struct ReadArgs {
     start_line: u64,
     #[serde(default)]
     line_count: u64,
+    #[serde(default)]
+    format: Option<ReadFormat>,
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReadFormat {
+    CsvHeader,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WriteArgs {
@@ -146,6 +156,11 @@ pub(crate) fn read_unrecorded(
     let given = a.path.clone();
     let target = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
     let read = coordination::coordinate(&target, |key| {
+        if matches!(a.format, Some(ReadFormat::CsvHeader)) {
+            let (result, data) = csv_header::read(&path, key, a.start_line, a.line_count, returns)?;
+            // parsed values do not establish a text read for a later edit.
+            return Ok((result, data, None));
+        }
         let (result, data, whole) = read_window_inner(directory, key, a, returns)?;
         let seen = result
             .facts
