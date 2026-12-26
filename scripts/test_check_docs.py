@@ -60,6 +60,18 @@ class DocumentationChecks(unittest.TestCase):
         self.write("docs/README.md", "[bad](a%20b.md#missing)\n")
         self.assertIn("missing heading", check(self.root)[0])
 
+    def test_local_link_queries_do_not_change_path_or_heading_checks(self):
+        self.write("docs/other.md", "# Topic\n")
+        self.write(
+            "docs/README.md",
+            "# Guide\n\n[other](other.md?view=full#topic)\n\n"
+            "[self](?view=full#guide)\n\n[bad](other.md?view=full#absent)\n",
+        )
+        self.assertEqual(
+            check(self.root),
+            ["docs/README.md:7: missing heading other.md?view=full#absent"],
+        )
+
     def test_heading_suffixes_skip_anchors_allocated_by_other_titles(self):
         self.write("docs/README.md", "# A-2\n# A\n# A\n# A\n# A-1\n")
         self.write(
