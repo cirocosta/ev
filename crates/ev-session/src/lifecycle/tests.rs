@@ -89,10 +89,7 @@ fn retired_workspace_ownership_cannot_load_archive_or_delete() {
         fs::write(&path, &bytes).unwrap();
         for error in [
             fixture.manager.get(&id).err().unwrap(),
-            fixture
-                .manager
-                .archive(&id, "client", false, false)
-                .unwrap_err(),
+            fixture.manager.archive(&id, "client", false).unwrap_err(),
             fixture.manager.delete(&id).unwrap_err(),
         ] {
             assert_eq!(error.code, ErrorCode::Invalid);
@@ -120,10 +117,7 @@ fn unrelated_retired_journal_does_not_hold_a_modern_volume() {
     let info = session.info();
     let path = PathBuf::from(text(&info, "cwd"));
     let handle = text(&info["volume"], "handle");
-    fixture
-        .manager
-        .archive(&id, "client", false, false)
-        .unwrap();
+    fixture.manager.archive(&id, "client", false).unwrap();
     let old = new_id();
     let journal = fixture.manager.path(&old);
     let write = |cwd: &std::path::Path| {
@@ -757,10 +751,7 @@ fn ordinary_fork_inherits_executable_context_and_archives_independently() {
     );
     let before_archive = source.events();
     fork.claim("owner").unwrap();
-    fixture
-        .manager
-        .archive(&target, "owner", true, false)
-        .unwrap();
+    fixture.manager.archive(&target, "owner", true).unwrap();
     assert_eq!(fork.info()["status"], "closed");
     assert_eq!(
         source.events(),
@@ -1133,7 +1124,7 @@ fn fork_staging_rejects_a_recreated_source() {
     let mutate_manager = manager.clone();
     let cwd = fixture.root.to_str().unwrap().to_owned();
     let mutate = fork_test_task(move || -> Result<_> {
-        mutate_manager.archive(&id, "owner", true, false)?;
+        mutate_manager.archive(&id, "owner", true)?;
         mutate_manager.delete(&id)?;
         mutate_manager.create(&id, &cwd, Vec::new(), settings(), None)
     });
@@ -1179,7 +1170,7 @@ fn fork_staging_reports_source_deletion_when_copy_fails() {
     let entry = entered.recv_timeout(FORK_TEST_WAIT);
     let delete_manager = manager.clone();
     let delete = fork_test_task(move || {
-        delete_manager.archive(&id, "owner", true, false)?;
+        delete_manager.archive(&id, "owner", true)?;
         delete_manager.delete(&id)
     });
     let deleted = delete.recv_timeout(FORK_TEST_WAIT);
@@ -1620,7 +1611,7 @@ fn unavailable_provider_retry_matches_original_settings() {
         .unwrap();
     fixture
         .manager
-        .archive(&session.id(), "owner", true, false)
+        .archive(&session.id(), "owner", true)
         .unwrap();
     let request = ev_protocol::CreateSession {
         id: session.id(),
@@ -1830,7 +1821,7 @@ fn reviewed_archive_allows_blank_summary() {
         session.claim("owner").unwrap();
         fixture
             .manager
-            .archive_reviewed(&id, "owner", json!({"summary": summary}), false)
+            .archive_reviewed(&id, "owner", json!({"summary": summary}))
             .unwrap();
         assert_eq!(session.info()["archive"]["complete"], true);
         assert_eq!(session.info()["review"]["summary"], summary);
@@ -1880,15 +1871,15 @@ fn reviewed_archive_normalizes_once_and_keeps_immutable_content() {
     );
     fixture
         .manager
-        .archive_reviewed(&id, "owner", review, false)
+        .archive_reviewed(&id, "owner", review)
         .unwrap();
     assert!(
         fixture
             .manager
-            .archive_reviewed(&id, "owner", json!({"summary":"changed"}), false)
+            .archive_reviewed(&id, "owner", json!({"summary":"changed"}))
             .is_err()
     );
-    assert!(fixture.manager.archive(&id, "owner", true, false).is_err());
+    assert!(fixture.manager.archive(&id, "owner", true).is_err());
     fixture.manager.delete(&id).unwrap();
     assert!(!fixture.manager.path(&id).exists());
     fixture.manager.delete(&id).unwrap();
@@ -2080,7 +2071,7 @@ fn retained_archive_waits_for_cleanup_without_blocking_an_unrelated_fork() {
     assert!(archived.tools.set(Arc::new(tools)).is_ok());
     let manager = fixture.manager.clone();
     let id = text(&archived.info(), "id").to_owned();
-    let archive_task = std::thread::spawn(move || manager.archive(&id, "owner", true, false));
+    let archive_task = std::thread::spawn(move || manager.archive(&id, "owner", true));
     blocker.entered.wait();
     let closing = archived.clone();
     let (closed_tx, closed_rx) = std::sync::mpsc::channel();
@@ -2116,7 +2107,7 @@ fn cleanup_confirmation_waits_without_changing_archive_decisions() {
     let fixture = Fixture::new();
     let archived = fixture.session();
     let id = text(&archived.info(), "id").to_owned();
-    fixture.manager.archive(&id, "owner", true, false).unwrap();
+    fixture.manager.archive(&id, "owner", true).unwrap();
     let original = archived.events();
     lock(&archived.inner).resource_cleanup = ResourceCleanup::Pending;
     let blocker = Arc::new(BlockingClose {

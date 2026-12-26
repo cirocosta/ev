@@ -12,16 +12,18 @@ fn event(seq: u64, kind: &str, payload: serde_json::Value) -> Event {
     serde_json::from_value(value).unwrap()
 }
 
-fn session(managed: bool) -> Event {
+fn session(volume: bool) -> Event {
     let mut payload = json!({"id":"session","cwd":"/work"});
-    if managed {
-        payload["workspace"] = json!({"repository":"repo","base_ref":"refs/heads/main","path":"/work","branch":"ev/task/session","id":"session","alias":"origin","endpoint":"local","endpoint_hash":"hash","request_hash":"hash"});
+    if volume {
+        payload["volume"] = json!({"handle":"h","inputs":[
+            {"name":"repo","repository":"repo","commit":"abc","branch":"main"}
+        ]});
     }
     event(1, "session", payload)
 }
 
 #[test]
-fn managed_setup_tracks_base_failure_and_retry_ready() {
+fn volume_setup_tracks_failure_and_retry_ready() {
     let mut transcript = Transcript::default();
     let start = session(true);
     transcript.push(&start);
@@ -30,25 +32,15 @@ fn managed_setup_tracks_base_failure_and_retry_ready() {
     };
     assert_eq!(setup.start, start.time);
     assert_eq!(setup.end, None);
-    assert_eq!(setup.repository, "repo");
-    assert_eq!(setup.base_ref, "refs/heads/main");
+    assert_eq!(setup.repository, "repo=git:repo#main");
     assert_eq!(setup.path, "/work");
     assert_eq!(setup.branch, "ev/task/session");
-    assert_eq!(setup.commit, "");
+    assert_eq!(setup.commit, "repo@abc");
     assert!(!setup.failed);
     assert_eq!(setup.error, None);
 
-    transcript.push(&event(
-        2,
-        "workspace_base",
-        json!({"commit":"abc","recipe_key":"recipe"}),
-    ));
-    let Entry::Setup(setup) = &transcript.entries[0] else {
-        panic!("setup entry")
-    };
-    assert_eq!(setup.commit, "abc");
     let failed = event(
-        3,
+        2,
         "workspace_error",
         json!({"phase":"copy","message":"failed"}),
     );
@@ -61,10 +53,11 @@ fn managed_setup_tracks_base_failure_and_retry_ready() {
     assert_eq!(setup.error.as_ref().unwrap().message, "failed");
     assert_eq!(setup.end, Some(failed.time));
 
+    transcript.push(&event(3, "workspace_retry", json!({})));
     let ready = event(
         4,
         "workspace_ready",
-        json!({"id":"session","path":"/work","branch":"ev/task/session","commit":"abc","instructions":"SECRET","skills":[{"body":"SECRET"}]}),
+        json!({"id":"session","path":"/work","instructions":"SECRET","skills":[{"body":"SECRET"}]}),
     );
     transcript.push_owned(Box::new(ready.clone()));
     assert_eq!(transcript.entries.len(), 1);
@@ -100,7 +93,7 @@ fn ready_setup_keeps_skill_metadata_without_loading_bodies() {
             2,
             "workspace_ready",
             json!({
-                "id":"session", "path":"/work", "branch":"ev/task/session", "commit":"abc",
+                "id":"session", "path":"/work",
                 "instructions":"PRIVATE_INSTRUCTIONS",
                 "skills":[
                     {"name":"databricks-query", "description":"Query customer data", "path":"/work/.claude/skills/databricks-query/SKILL.md", "body":"PRIVATE_BODY"},
@@ -149,20 +142,12 @@ fn catalog_comes_from_the_session_or_the_ready_workspace() {
     assert_eq!(root, "/repo/sub");
     assert_eq!(skills.len(), 1);
     assert_eq!(skills[0].name, "review");
-    let discovered = event(
-        1,
-        "session",
-        json!({"id":"session","cwd":"/repo/sub","discovery":{"owner":"o","root":"/repo","repository":"r"},"skills":[skill]}),
-    );
-    assert_eq!(Transcript::from_events(&[discovered]).skills().0, "/repo");
-
     let mut managed = Transcript::from_events(&[session(true)]);
     assert!(managed.skills().1.is_empty(), "no catalog before readiness");
-    managed.push(&event(2, "workspace_base", json!({"commit":"abc"})));
     managed.push(&event(
-        3,
+        2,
         "workspace_ready",
-        json!({"id":"session","path":"/work","branch":"ev/task/session","commit":"abc","skills":[skill]}),
+        json!({"id":"session","path":"/work","skills":[skill]}),
     ));
     let (root, skills) = managed.skills();
     assert_eq!(root, "/work");
@@ -181,7 +166,7 @@ fn live_workspace_frames_do_not_finish_setup() {
     transcript.push(&event(
         0,
         "workspace_ready",
-        json!({"id":"session","path":"/work","branch":"ev/task/session","commit":"abc", "skills":[{"name":"transient", "path":"/work/.claude/skills/transient/SKILL.md"}]}),
+        json!({"id":"session","path":"/work", "skills":[{"name":"transient", "path":"/work/.claude/skills/transient/SKILL.md"}]}),
     ));
     let Entry::Setup(setup) = &transcript.entries[0] else {
         panic!("setup entry")
@@ -194,13 +179,8 @@ fn live_workspace_frames_do_not_finish_setup() {
 fn ready_setup_precedes_turns_and_replay_matches_incremental_fold() {
     let events = vec![
         session(true),
-        event(2, "workspace_base", json!({"commit":"abc"})),
-        event(
-            3,
-            "workspace_ready",
-            json!({"id":"session","path":"/work","branch":"ev/task/session","commit":"abc"}),
-        ),
-        event(4, "turn.start", json!({"id":"turn"})),
+        event(2, "workspace_ready", json!({"id":"session","path":"/work"})),
+        event(3, "turn.start", json!({"id":"turn"})),
     ];
     let replay = Transcript::from_events(&events);
     let mut owned = Transcript::default();
@@ -212,7 +192,7 @@ fn ready_setup_precedes_turns_and_replay_matches_incremental_fold() {
     let Entry::Setup(setup) = &replay.entries[0] else {
         panic!("setup entry")
     };
-    assert_eq!(setup.end, Some(events[2].time));
+    assert_eq!(setup.end, Some(events[1].time));
     assert!(setup.skills.is_empty(), "older logs may omit the catalog");
     assert!(!setup.failed);
     assert_eq!(setup.error, None);
@@ -221,7 +201,7 @@ fn ready_setup_precedes_turns_and_replay_matches_incremental_fold() {
 }
 
 #[test]
-fn base_selection_after_failure_reopens_setup_until_ready() {
+fn retry_after_failure_reopens_setup_until_ready() {
     let mut transcript = Transcript::from_events(&[
         session(true),
         event(
@@ -230,20 +210,16 @@ fn base_selection_after_failure_reopens_setup_until_ready() {
             json!({"phase":"resolve","message":"base unavailable"}),
         ),
     ]);
-    transcript.push(&event(3, "workspace_base", json!({"commit":"abc"})));
+    transcript.push(&event(3, "workspace_retry", json!({})));
     let Entry::Setup(setup) = &transcript.entries[0] else {
         panic!("setup entry")
     };
     assert!(!setup.failed);
     assert_eq!(setup.error, None);
     assert_eq!(setup.end, None);
-    assert_eq!(setup.commit, "abc");
+    assert_eq!(setup.commit, "repo@abc");
 
-    let ready = event(
-        4,
-        "workspace_ready",
-        json!({"id":"session","path":"/work","branch":"ev/task/session","commit":"abc"}),
-    );
+    let ready = event(4, "workspace_ready", json!({"id":"session","path":"/work"}));
     transcript.push(&ready);
     let Entry::Setup(setup) = &transcript.entries[0] else {
         panic!("setup entry")

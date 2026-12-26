@@ -404,7 +404,7 @@ fn it_cannot_be_closed_archived_or_deleted() {
     let id = session.id();
     for refused in [
         session.close("desk"),
-        fixture.manager.archive(&id, "desk", false, true),
+        fixture.manager.archive(&id, "desk", false),
     ] {
         let error = refused.unwrap_err();
         assert_eq!(error.reason, Some("assistant"), "{error}");
@@ -475,10 +475,7 @@ fn a_full_chapter_gives_way_to_the_next_once_it_is_idle() {
 
     // an ended chapter is an ordinary closed session: it can go, and the
     // conversation still goes on from the last one.
-    fixture
-        .manager
-        .archive(&first.id(), "desk", false, false)
-        .unwrap();
+    fixture.manager.archive(&first.id(), "desk", false).unwrap();
     fixture.manager.delete(&first.id()).unwrap();
     assert!(Arc::ptr_eq(&second, &get(&fixture.manager, CHAPTER_BYTES)));
 }

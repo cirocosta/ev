@@ -8,16 +8,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ev_live::{
-    ArchiveError, ArchiveMode, ArchiveReport, ArchiveStep, BoxFuture, Config, DeleteError,
-    DeletePlan, DeleteReport, DirectoryUpdate, Hub, MachineStatus, PlanRefusal, SessionKey,
-    SessionStatus, Source, Summary, Wakes,
+    ArchiveError, ArchiveReport, ArchiveStep, BoxFuture, Config, DeleteError, DeletePlan,
+    DeleteReport, DirectoryUpdate, Hub, MachineStatus, PlanRefusal, SessionKey, SessionStatus,
+    Source, Summary, Wakes,
 };
 use tokio::sync::mpsc::Sender;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
 struct Wire {
-    /// What the source was asked, in order: `archive id claim force owner`
+    /// What the source was asked, in order: `archive id claim owner`
     /// or `delete id`.
     calls: Vec<String>,
     archive_fails: HashMap<String, ArchiveError>,
@@ -74,8 +74,8 @@ impl Source for Scripted {
         Box::pin(async move {
             let mut wire = wire.lock().expect("wire");
             wire.calls.push(format!(
-                "archive {} claim={} force={} owner={}",
-                session.id, step.claim, step.force, step.owner
+                "archive {} claim={} owner={}",
+                session.id, step.claim, step.owner
             ));
             wire.archive_fails.remove(&*session.id).map_or(Ok(()), Err)
         })
@@ -159,10 +159,10 @@ impl Rig {
         }
     }
 
-    fn archive(&self, key: &str, mode: ArchiveMode) -> ArchiveReport {
+    fn archive(&self, key: &str, claim: bool) -> ArchiveReport {
         let (tx, rx) = mpsc::channel();
         self.hub
-            .archive_session(&SessionKey::new("alpha", key), mode, move |r| {
+            .archive_session(&SessionKey::new("alpha", key), claim, move |r| {
                 let _ = tx.send(r);
             });
         rx.recv_timeout(Duration::from_secs(10)).expect("a report")
@@ -212,16 +212,16 @@ fn tree() -> Vec<Summary> {
 fn an_archive_closes_the_subagents_first_and_stores_the_summary_with_the_owner() {
     let rig = rig(tree(), Vec::new(), false);
     rig.directory("the tree", |d| d.total == 5);
-    let report = rig.archive("owner", ArchiveMode::default());
+    let report = rig.archive("owner", false);
     assert_eq!(ids(&report.archived), ["grand", "child", "owner"]);
     assert_eq!(report.stopped, None);
     assert_eq!(report.subagents, 2);
     assert_eq!(
         rig.calls(),
         [
-            "archive grand claim=false force=false owner=false",
-            "archive child claim=false force=false owner=false",
-            "archive owner claim=false force=false owner=true",
+            "archive grand claim=false owner=false",
+            "archive child claim=false owner=false",
+            "archive owner claim=false owner=true",
         ],
         "an archived subagent and an unrelated session are left alone"
     );
@@ -231,16 +231,15 @@ fn an_archive_closes_the_subagents_first_and_stores_the_summary_with_the_owner()
 fn the_first_step_that_fails_stops_the_owner() {
     let rig = rig(tree(), Vec::new(), false);
     rig.directory("the tree", |d| d.total == 5);
-    rig.wire
-        .lock()
-        .expect("wire")
-        .archive_fails
-        .insert("child".into(), ArchiveError::WorkspaceDirty("dirty".into()));
-    let report = rig.archive("owner", ArchiveMode::default());
+    rig.wire.lock().expect("wire").archive_fails.insert(
+        "child".into(),
+        ArchiveError::Uncertain("connection lost".into()),
+    );
+    let report = rig.archive("owner", false);
     assert_eq!(ids(&report.archived), ["grand"]);
     assert_eq!(
         report.stopped.as_ref().map(|(k, e)| (&*k.id, e.clone())),
-        Some(("child", ArchiveError::WorkspaceDirty("dirty".into())))
+        Some(("child", ArchiveError::Uncertain("connection lost".into())))
     );
     assert_eq!(rig.calls().len(), 2, "the owner was never asked");
 }
@@ -254,41 +253,21 @@ fn control_is_claimed_only_when_the_user_confirmed() {
         .expect("wire")
         .archive_fails
         .insert("grand".into(), ArchiveError::NotController);
-    let first = rig.archive("owner", ArchiveMode::default());
+    let first = rig.archive("owner", false);
     assert_eq!(
         first.stopped.map(|(_, e)| e),
         Some(ArchiveError::NotController)
     );
-    let mode = ArchiveMode {
-        claim: true,
-        discard: None,
-    };
-    rig.archive("owner", mode);
+    rig.archive("owner", true);
     let calls = rig.calls();
     assert_eq!(
         &calls[1..],
         [
-            "archive grand claim=true force=false owner=false",
-            "archive child claim=true force=false owner=false",
-            "archive owner claim=true force=false owner=true",
+            "archive grand claim=true owner=false",
+            "archive child claim=true owner=false",
+            "archive owner claim=true owner=true",
         ]
     );
-}
-
-#[test]
-fn retired_discard_mode_refuses_before_archiving_any_child() {
-    let rig = rig(tree(), Vec::new(), false);
-    rig.directory("the tree", |d| d.total == 5);
-    let report = rig.archive(
-        "owner",
-        ArchiveMode {
-            claim: true,
-            discard: Some(SessionKey::new("alpha", "child")),
-        },
-    );
-    assert_eq!(report.archived, Vec::<SessionKey>::new());
-    assert!(matches!(report.stopped, Some((_, ArchiveError::Failed(_)))));
-    assert_eq!(rig.calls(), Vec::<String>::new());
 }
 
 #[test]

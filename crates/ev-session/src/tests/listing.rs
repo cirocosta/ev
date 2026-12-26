@@ -44,43 +44,25 @@ fn shares_what_it_would_build(manager: &Manager) {
 #[test]
 fn loaded_row_and_reuse_key_share_one_shell_count() {
     // Model a shell finishing or starting between each observation.
-    #[derive(Default)]
-    struct ChangingRunner(std::sync::atomic::AtomicUsize);
-    impl ev_tools::worker::Runner for ChangingRunner {
-        fn run(
-            &self,
-            _: &ToolCall,
-            _: &AtomicBool,
-            _: ev_tools::Returns,
-        ) -> ev_tools::Result<(ev_tools::ToolResult, ev_tools::codemode::Data)> {
-            unreachable!("the listing does not execute tools")
-        }
-        fn shells(&self) -> Vec<ev_tools::shell::Info> {
-            Vec::new()
-        }
-        fn running_shells(&self) -> usize {
-            1 - self.0.fetch_add(1, Ordering::Relaxed) % 2
-        }
-        fn reserve_shell_id(&self, _: &str) {}
-        fn close(&self) {}
-    }
     let (root, manager, session) = fixture(&Script::new(vec![]));
-    let runner = Arc::new(ChangingRunner::default());
-    let tools = ev_tools::ToolSet::new(root.clone(), BTreeMap::new()).with_runner(runner.clone());
-    assert!(session.tools.set(Arc::new(tools)).is_ok());
+    let mut observations = 0;
     let mut known = None;
     for (index, expected) in [1, 0, 1].into_iter().enumerate() {
         let catalog::Loaded::Changed {
             key,
             entry: Some(row),
-        } = session.catalog_row(known)
+        } = session.catalog_row_with(known, || {
+            let count = 1 - observations % 2;
+            observations += 1;
+            count
+        })
         else {
             panic!("shell changes publish a row");
         };
         assert_eq!(row["shells"], expected);
         assert_eq!(key.shells, expected);
         known = Some(key);
-        assert_eq!(runner.0.load(Ordering::Relaxed), index + 1);
+        assert_eq!(observations, index + 1);
     }
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
@@ -442,7 +424,7 @@ fn a_damaged_journal_blocks_no_delete_or_archive_of_another_session() {
 
     let reopened = Manager::open(private_config(directory)).unwrap();
     reopened.check_dependents(&healthy, &json!({})).unwrap();
-    reopened.archive(&healthy, "client", true, false).unwrap();
+    reopened.archive(&healthy, "client", true).unwrap();
     reopened.delete(&healthy).unwrap();
     assert_eq!(
         reopened.get(&healthy).err().unwrap().code,
@@ -519,7 +501,7 @@ fn made(manager: &Manager, mut description: Value, closed: bool) -> String {
     description["settings"] = json!(settings_for_test());
     manager.create_raw(description, vec![]).unwrap();
     if closed {
-        manager.archive(&id, "client", false, false).unwrap();
+        manager.archive(&id, "client", false).unwrap();
     }
     id
 }
@@ -565,7 +547,7 @@ fn archiving_without_workspace_removal_leaves_the_catalog_cold() {
 
     let restarted = Manager::open(private_config(root.join("sessions"))).unwrap();
     assert!(restarted.with_links(&unrelated, |_, _| ()).is_none());
-    restarted.archive(&id, "client", false, false).unwrap();
+    restarted.archive(&id, "client", false).unwrap();
     assert!(restarted.with_links(&unrelated, |_, _| ()).is_none());
 
     // confirm a persisted exact row was available if the cache were loaded.
@@ -581,7 +563,7 @@ fn a_first_delete_after_restart_preloads_kept_dependency_rows() {
     let owner = text(&session.info(), "id").to_owned();
     let parent = json!({"session":owner,"machine":"mac","call":"c"});
     let child = made(&manager, json!({"cwd":root,"parent":parent}), false);
-    manager.archive(&owner, "client", false, false).unwrap();
+    manager.archive(&owner, "client", false).unwrap();
     manager.shutdown().unwrap();
 
     let restarted = Manager::open(private_config(root.join("sessions"))).unwrap();
@@ -608,7 +590,7 @@ fn deleting_a_parent_is_held_by_its_children_in_every_state() {
         // a remote parent keeps the child from loading the owner.
         let parent = json!({"session":owner,"machine":"mac","call":"c"});
         let child = made(&manager, json!({"cwd":root,"parent":parent}), closed);
-        manager.archive(&owner, "client", false, false).unwrap();
+        manager.archive(&owner, "client", false).unwrap();
 
         in_each_state(&root, &manager, &child, |manager| {
             let message = format!(

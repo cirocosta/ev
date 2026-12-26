@@ -140,7 +140,7 @@ fn decodes_alike(e: &Event) -> bool {
         delegation_budget: _,
         file_edit,
         shell_lifecycle,
-        workspace_base,
+        retired_workspace_base: (),
         workspace_sources,
         workspace_ready,
         workspace_error,
@@ -181,7 +181,6 @@ fn decodes_alike(e: &Event) -> bool {
         && project_association.is_none()
         && file_edit.is_none()
         && shell_lifecycle.is_none()
-        && workspace_base.is_none()
         && workspace_sources.is_none()
         && workspace_ready.is_none()
         && workspace_error.is_none()

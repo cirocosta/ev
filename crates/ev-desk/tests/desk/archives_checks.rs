@@ -520,15 +520,16 @@ fn finish_archive_cleanup_is_offered_to_a_closed_session_only() {
     });
     rig.pump();
     assert!(rig.rect_of("Finish archive cleanup").is_some());
+    assert!(
+        rig.rect_of("Shell and tool cleanup is incomplete. Workspace files are retained.")
+            .is_some()
+    );
     assert!(rig.desk().tabs().is_empty());
     rig.click_label("Finish archive cleanup");
     rig.settle("cleanup completion without a tab", |desk| {
         desk.notice() == Some("Archived \u{201c}Finished\u{201d}")
     });
-    assert_eq!(
-        world.calls(),
-        ["archive done-one claim=false force=false owner=true"]
-    );
+    assert_eq!(world.calls(), ["archive done-one claim=false owner=true"]);
 }
 
 #[test]

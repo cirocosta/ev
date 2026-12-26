@@ -22,11 +22,6 @@ enum Read {
 
 impl ToolSet {
     pub fn prepare_read(&self, call: &ToolCall) -> Result<PreparedRead> {
-        if self.runner.is_some() {
-            return Err(ToolError(
-                "deferred reads require local builtin tools; this session uses a runner".into(),
-            ));
-        }
         if !call.arguments.is_object() {
             return Err(ToolError(
                 "deferred read arguments must be an object".into(),
@@ -179,39 +174,6 @@ mod tests {
                 .prepare_read(&call("grep_files", json!({"query":"x","limit":1000})))
                 .is_ok()
         );
-    }
-
-    struct NoRunner;
-    impl crate::worker::Runner for NoRunner {
-        fn run(
-            &self,
-            _: &ToolCall,
-            _: &AtomicBool,
-            _: crate::Returns,
-        ) -> Result<(ToolResult, codemode::Data)> {
-            panic!("preparation must not run or bypass a runner")
-        }
-        fn shells(&self) -> Vec<crate::shell::Info> {
-            Vec::new()
-        }
-        fn reserve_shell_id(&self, _: &str) {}
-        fn close(&self) {}
-    }
-
-    #[test]
-    fn runner_context_is_rejected_before_any_execution() {
-        let tools = ToolSet::new(
-            PathBuf::from("/missing/deferred-fixture"),
-            std::collections::BTreeMap::default(),
-        )
-        .with_runner(std::sync::Arc::new(NoRunner));
-        let error = tools
-            .prepare_read(&call("read_file", json!({"path":"file"})))
-            .err()
-            .expect("runner must be rejected");
-        assert!(error.to_string().contains("runner"));
-        // a lost worker connection may have run the call.
-        assert!(!tools.failure_is_definite("edit_file"));
     }
 
     #[test]

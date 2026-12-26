@@ -226,7 +226,6 @@ pub struct Setup {
     pub start: Time,
     pub end: Option<Time>,
     pub repository: String,
-    pub base_ref: String,
     pub path: String,
     pub branch: String,
     pub commit: String,
@@ -862,8 +861,7 @@ impl Transcript {
                 }
             }
             crate::TYPE_SESSION => self.start_setup(e),
-            crate::TYPE_WORKSPACE_BASE
-            | crate::TYPE_WORKSPACE_READY
+            crate::TYPE_WORKSPACE_READY
             | crate::TYPE_WORKSPACE_SOURCES
             | crate::TYPE_WORKSPACE_RETRY
             | crate::TYPE_WORKSPACE_ERROR => self.update_setup(e),
@@ -1180,17 +1178,13 @@ impl Transcript {
         }
     }
 
-    /// The skill catalog the agent was offered and the directory its
-    /// project skills sit under: a managed session's workspace once ready,
-    /// else the project root it was discovered from, else its directory.
+    /// The skill catalog the agent was offered and its directory, from
+    /// the volume setup once ready or from the session header.
     pub fn skills(&self) -> (&str, &[crate::Skill]) {
         let session = &self.state.session;
         match self.entries.first() {
             Some(Entry::Setup(setup)) => (&setup.path, &setup.skills),
-            _ => match &session.discovery {
-                Some(d) if !d.root.is_empty() => (&d.root, &session.skills),
-                _ => (&session.cwd, &session.skills),
-            },
+            _ => (&session.cwd, &session.skills),
         }
     }
 
@@ -1274,7 +1268,6 @@ impl Transcript {
                 start: e.time,
                 end: None,
                 repository: inputs,
-                base_ref: String::new(),
                 path: session.cwd.clone(),
                 branch: if commits.is_empty() {
                     String::new()
@@ -1294,28 +1287,7 @@ impl Transcript {
                 failed: false,
                 error: None,
             })));
-            return;
         }
-        let Some(workspace) = session.workspace.as_ref() else {
-            return;
-        };
-        self.changes.mark(self.entries.len(), None);
-        self.entries.push(Entry::Setup(Box::new(Setup {
-            start: e.time,
-            end: None,
-            repository: workspace.repository.clone(),
-            base_ref: workspace.base_ref.clone(),
-            path: workspace.path.clone(),
-            branch: workspace.branch.clone(),
-            commit: String::new(),
-            sources: Vec::new(),
-            resolved: None,
-            skills: Vec::new(),
-            instructions: String::new(),
-            instruction_sources: Vec::new(),
-            failed: false,
-            error: None,
-        })));
     }
 
     fn update_setup(&mut self, e: &Event) {
@@ -1324,19 +1296,8 @@ impl Transcript {
         };
         self.changes.mark(0, None);
         match e.kind.as_str() {
-            crate::TYPE_WORKSPACE_BASE => {
-                if let Some(base) = &e.workspace_base {
-                    setup.commit.clone_from(&base.commit);
-                    setup.end = None;
-                    setup.failed = false;
-                    setup.error = None;
-                }
-            }
             crate::TYPE_WORKSPACE_READY => {
                 if let Some(ready) = &e.workspace_ready {
-                    if !ready.commit.is_empty() {
-                        setup.commit.clone_from(&ready.commit);
-                    }
                     setup.skills.clone_from(&ready.skills);
                     setup.instructions.clone_from(&ready.instructions);
                     setup

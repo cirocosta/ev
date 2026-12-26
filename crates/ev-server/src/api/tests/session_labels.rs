@@ -139,7 +139,7 @@ async fn legacy_moves_and_missing_catalog_survive_archive_and_replay() {
         let stale = edit('d', &old, &json!([]));
         write(&app, "PUT", &labels_path, &stale, StatusCode::CONFLICT).await;
         catalog(&app, &[(&first, "Same name")]);
-        app.sessions.archive(&id, "test", keep, false).unwrap();
+        app.sessions.archive(&id, "test", keep).unwrap();
         app.sessions.unload_idle(Duration::ZERO);
         let archived = get(&app, &path).await;
         assert_eq!(archived["labels"][0]["name"], moved);

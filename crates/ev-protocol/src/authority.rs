@@ -915,13 +915,6 @@ impl AuthoritativeState {
             .map(|w| &w["error"])
             .filter(|error| error.is_object())
     }
-    /// The managed workspace's recipe, or empty before one is recorded.
-    #[must_use]
-    pub fn recipe_key(&self) -> &str {
-        self.workspace
-            .as_ref()
-            .map_or("", |w| text(w, "recipe_key"))
-    }
     pub fn voice_context(&self) -> String {
         if self.voice_pending.is_empty() {
             return String::new();
@@ -1472,7 +1465,7 @@ impl AuthoritativeState {
                 self.session = raw["session"].clone();
                 self.turn_settings = self.view.session.settings.clone();
                 self.created = Some(e.time);
-                if present(&self.session, "workspace") || present(&self.session, "volume") {
+                if present(&self.session, "volume") {
                     self.workspace = Some(json!({"ready":false}));
                 }
             }
@@ -1486,12 +1479,6 @@ impl AuthoritativeState {
                         self.session["settings"][field] = json!(value);
                     }
                 }
-            }
-            "workspace_base" => {
-                let w = self.workspace.as_mut().expect("validated managed intent");
-                w["commit"] = raw["workspace_base"]["commit"].clone();
-                w["recipe_key"] = raw["workspace_base"]["recipe_key"].clone();
-                w["error"] = Value::Null;
             }
             crate::TYPE_WORKSPACE_SOURCES => {
                 self.session["volume"]["inputs"] = raw["workspace_sources"]["inputs"].clone();

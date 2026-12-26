@@ -193,7 +193,7 @@ fn message_event(seq: u64, time: Time, message: crate::Message) -> Event {
         delegation_budget: None,
         file_edit: None,
         shell_lifecycle: None,
-        workspace_base: None,
+        retired_workspace_base: (),
         workspace_sources: None,
         workspace_ready: None,
         workspace_error: None,

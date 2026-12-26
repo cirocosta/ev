@@ -18,7 +18,7 @@ use super::common::{Fixture, Rig, calm, journal};
 #[derive(Default)]
 pub struct Wire {
     pub listing: Vec<Summary>,
-    /// `archive ID claim=.. force=.. owner=..` and `delete ID`, in order.
+    /// `archive ID claim=.. owner=..` and `delete ID`, in order.
     pub calls: Vec<String>,
     pub archive_answers: HashMap<String, VecDeque<Result<(), ArchiveError>>>,
     pub delete_answers: HashMap<String, Result<(), DeleteError>>,
@@ -193,8 +193,8 @@ impl Source for Scripted {
             let answer = {
                 let mut wire = world.wire.lock().expect("wire");
                 wire.calls.push(format!(
-                    "archive {} claim={} force={} owner={}",
-                    session.id, step.claim, step.force, step.owner
+                    "archive {} claim={} owner={}",
+                    session.id, step.claim, step.owner
                 ));
                 wire.archive_answers
                     .get_mut(&*session.id)
