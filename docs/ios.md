@@ -137,6 +137,14 @@ start a new session to send. See [Recover input](http-api-routes.md#recover-inpu
 
 ## Other workflows
 
+- **Linked sessions:** tap the session title to open Session Details.
+  Running workers appear first, followed by waiting and unknown status;
+  expand **Finished** for completed children. The running count covers
+  only recent observations, not every recorded delegation. A child with
+  a verified local session link opens when tapped. Unavailable, expired,
+  or remote links remain informational. Older servers may not support
+  [live observations](http-api-routes.md#linked-session-status); their
+  unverified workers show **Status unknown**.
 - **Share photos:** choose ev in the iOS share sheet. New Session offers
   the pictures in an unsent draft the next time ev opens.
 - **GitHub:** with [server GitHub access](http-api-routes.md#github)
@@ -149,8 +157,9 @@ start a new session to send. See [Recover input](http-api-routes.md#recover-inpu
   an editable draft; a first line of `/plan` starts in Plan mode. A write in flight retains its operation ID across
   relaunch, so recovery observes it rather than posting a second time.
 
-Documents, file browsing, terminal access, and child sessions' own feeds
-are not available in this app. It discovers servers with Bonjour, tailnet
+Documents, file browsing, and terminal access are not available in this
+app. Cross-machine child-session navigation is not supported. The app
+discovers servers with Bonjour, tailnet
 announcements, a pairing code, or a manually named host; the server's
 `/v1/machines` inventory works only over its Unix socket.
 
