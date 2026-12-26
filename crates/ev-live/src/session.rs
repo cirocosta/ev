@@ -222,6 +222,8 @@ pub struct SessionSnap {
     pub rows: Tree<Row>,
     /// read-only chat rows before this journal's own rows.
     pub history_len: usize,
+    /// an older journal is available and no page is in flight.
+    pub history_more: bool,
     pub status: Status,
     pub(crate) follow_origin: Option<Arc<crate::DirectoryRoute>>,
     pub(crate) incarnation: Option<Arc<str>>,
@@ -411,6 +413,7 @@ impl SessionSnap {
             id,
             rows: Tree::new(),
             history_len: 0,
+            history_more: false,
             status: Status::Connecting,
             follow_origin: None,
             incarnation: None,
@@ -1274,6 +1277,7 @@ impl Folder {
             id: Arc::clone(&self.id),
             rows,
             history_len: 0,
+            history_more: false,
             status: self.status.clone(),
             follow_origin: self.follow_origin.clone(),
             incarnation: state.session.incarnation.as_deref().map(|incarnation| {

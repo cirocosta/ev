@@ -722,7 +722,7 @@ impl Desk {
                 click.clone_from(&response.click);
                 let feed_id = response.response.id();
                 keys = feed_input(ui, feed_id, tab.data.searching(), tab.data.has_fold_focus());
-                if keys.moved && tab.data.snapshot().history_len > 0
+                if keys.moved && tab.data.snapshot().history_more
                     && tab.data.view().layout().is_some_and(|l| l.scroll < 160.0)
                 {
                     earlier = Some(tab.key.clone());
@@ -827,7 +827,20 @@ impl Desk {
                     let column = tab.data.column(area.w);
                     jump = jump_to_latest(ui, area, column, &mut self.float_marks);
                 }
-                if unstarted
+                // A blank feed has no scroll range after a run of empty journals.
+                if tab.data.snapshot().history_more && tab.data.snapshot().rows.is_empty() {
+                    let anchor = Float::Inside {
+                        id: Id::new("feed"),
+                        x: Align::Center,
+                        y: Align::Center,
+                        offset: Point::default(),
+                    };
+                    ui.floating_clipped(Id::new("history"), anchor, Id::new("feed"), &Style::row(), |ui| {
+                        if ui.button(Id::new("earlier"), "Load earlier messages").clicked() {
+                            earlier = Some(tab.key.clone());
+                        }
+                    });
+                } else if unstarted
                     && let Some(area) = ui.rect(Id::new("feed"))
                 {
                     assistant_words(ui, &self.styles, area.w, &tab.key.machine);

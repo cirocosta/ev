@@ -105,7 +105,7 @@ impl Source for Assisted {
         Box::pin(async move {
             let life = format!("life-{}", session.id);
             let mut start = common::started_session(&session.id, &life);
-            if let Some(n) = (1..=3).find(|&n| *session.id == *chapter(n))
+            if let Some(n) = (1..=11).find(|&n| *session.id == *chapter(n))
                 && !server.plain.load(Ordering::SeqCst)
                 && let ev_live::Signal::Event(header) = &mut start.signals[3]
             {
@@ -764,6 +764,24 @@ fn scrollback_skips_an_empty_predecessor() {
                 .is_some_and(|tab| tab.snapshot().history_len == 2)
         },
     );
+}
+
+#[test]
+fn a_blank_feed_can_reach_chat_beyond_the_automatic_history_budget() {
+    let server = Arc::new(Server::default());
+    server.said.store(true, Ordering::SeqCst);
+    server.moved.store(10, Ordering::SeqCst);
+    let mut rig = rig(&server);
+    rig.desk()
+        .open_session(&SessionKey::new("alpha", &chapter(11)));
+    rig.until_shown("Load earlier messages");
+    assert_eq!(rig.desk().feed().unwrap().snapshot().history_len, 0);
+    rig.click_label("Load earlier messages");
+    rig.settle("the earlier exchange is visible", |desk| {
+        desk.feed()
+            .is_some_and(|tab| tab.snapshot().history_len == 2)
+    });
+    assert!(rig.rect_of("Load earlier messages").is_none());
 }
 
 #[test]
