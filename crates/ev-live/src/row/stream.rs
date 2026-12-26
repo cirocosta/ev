@@ -615,6 +615,45 @@ mod perf_tests {
     }
 
     #[test]
+    fn a_split_underscore_label_reparses_only_the_warm_list_tail() {
+        let item = "- __Status__: passed.\n";
+        for history in [64, 4096] {
+            let mut text = item.repeat(history);
+            let tail = text.len() - item.len();
+            let mut stream = StreamState::default();
+            let id = RowId(10);
+            let mut rev = 0;
+            let mut next_rev = || {
+                rev += 1;
+                rev
+            };
+            stream.update(id, 1, &text, &mut next_rev);
+            let settled = stream.rows()[..history - 1].to_vec();
+            for chunk in ["-", " ", "_", "_", "Next__: repeat."] {
+                text.push_str(chunk);
+                markdown::work::start();
+                stream.update(id, 1, &text, &mut next_rev);
+                let (read, _) = markdown::work::finish();
+                assert_eq!(read, text.len() - tail, "{chunk:?}, {history} rows");
+
+                let expected = markdown::parse_with_parser(&text, Role::Answer).blocks;
+                let count = expected.len();
+                assert_eq!(stream.rows().len(), count);
+                for (i, (row, mut block)) in stream.rows().iter().zip(expected).enumerate() {
+                    block.opens = i == 0;
+                    block.message_offset = i;
+                    block.live = i + 1 == count;
+                    assert_eq!(row.body.as_ref(), &RowBody::Text(block));
+                    assert_eq!(row.id, id.part(i as u64));
+                    if let Some(old) = settled.get(i) {
+                        assert!(row.same(old));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn settled_rows_are_outside_the_next_parse() {
         for (item, append, prefixes) in [
             (
