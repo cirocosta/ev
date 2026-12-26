@@ -262,6 +262,17 @@ private final class HeldPhotoStub: URLProtocol, @unchecked Sendable {
     return model
 }
 
+@MainActor
+private func sendRecoveredPhoto(_ model: SessionModel, receipts: Receipts) async throws {
+    for _ in 0 ..< 1000 where model.recovered == nil {
+        try await Task.sleep(for: .milliseconds(1))
+    }
+    model.sendRecovered()
+    for _ in 0 ..< 1000 where receipts.posted.isEmpty {
+        try await Task.sleep(for: .milliseconds(1))
+    }
+}
+
 @MainActor @Test(arguments: [false, true])
 func lostRecoveredPhotoReceiptReusesExactSavedRefsAfterRelaunch(pinned: Bool) async throws {
     let client = CapabilityAndPhotoStub.client()
@@ -276,13 +287,7 @@ func lostRecoveredPhotoReceiptReusesExactSavedRefsAfterRelaunch(pinned: Bool) as
     try await firsts.keep(input, for: ref)
     let firstReceipt = Receipts()
     let first = recoveredPhotoModel(client, firsts, firstReceipt)
-    for _ in 0 ..< 1000 where first.recovered == nil {
-        try await Task.sleep(for: .milliseconds(1))
-    }
-    first.sendRecovered()
-    for _ in 0 ..< 1000 where firstReceipt.posted.isEmpty {
-        try await Task.sleep(for: .milliseconds(1))
-    }
+    try await sendRecoveredPhoto(first, receipts: firstReceipt)
     #expect(firstReceipt.posted == [input.id])
     let sent = try #require(firstReceipt.images.first)
     #expect(sent.count == 1)
@@ -304,13 +309,7 @@ func lostRecoveredPhotoReceiptReusesExactSavedRefsAfterRelaunch(pinned: Bool) as
 
     let secondReceipt = Receipts()
     let reopened = recoveredPhotoModel(client, firsts, secondReceipt)
-    for _ in 0 ..< 1000 where reopened.recovered == nil {
-        try await Task.sleep(for: .milliseconds(1))
-    }
-    reopened.sendRecovered()
-    for _ in 0 ..< 1000 where secondReceipt.posted.isEmpty {
-        try await Task.sleep(for: .milliseconds(1))
-    }
+    try await sendRecoveredPhoto(reopened, receipts: secondReceipt)
     #expect(secondReceipt.posted == [input.id])
     #expect(secondReceipt.images == [sent])
     #expect(secondReceipt.texts == [input.text] && secondReceipt.incarnations == ["fixture"])
