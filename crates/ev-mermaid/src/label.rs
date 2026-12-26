@@ -204,8 +204,9 @@ pub(crate) fn decode_entities(text: &str) -> String {
 /// Decodes an HTML entity (`&amp;`) or Mermaid's form (`#quot;`, `#35;`)
 /// at the start of `s`.
 fn entity(s: &str) -> Option<(char, usize)> {
-    let end = s.find(';')?;
-    if !(2..=10).contains(&end) {
+    // the semicolon must be at byte index 2 through 10.
+    let end = s.bytes().take(11).position(|b| b == b';')?;
+    if end < 2 {
         return None;
     }
     let body = &s[1..end];
@@ -251,6 +252,12 @@ mod tests {
         assert_eq!(clean("#quot;x#quot; &amp; #35;"), "\"x\" & #");
         assert_eq!(clean("`a **b**`"), "a b");
         assert_eq!(clean("1 < 2"), "1 < 2");
+    }
+
+    #[test]
+    fn decodes_entities_at_the_byte_limit() {
+        let text = "é &#x001F600; &#x0001F600; &#é &amp;";
+        assert_eq!(decode_entities(text), "é 😀 &#x0001F600; &#é &");
     }
 
     #[test]
