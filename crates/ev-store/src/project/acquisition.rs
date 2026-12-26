@@ -1,7 +1,6 @@
 use super::Definition;
 use crate::volume::{Spec, Stage, Volume, Volumes};
 use crate::{Error, Result, fs, hex, invalid, random_id, valid_hex};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -15,42 +14,9 @@ use std::{
 use tokio::{io::AsyncReadExt, process::Command};
 use tokio_util::sync::CancellationToken;
 
-const MATERIALIZATION: &str = "git-copy-v1";
 const VOLUME: &str = "git-volume-v1";
 const RECIPE_POLICY: &str =
     "sha1;full-ancestry;raw-blobs;no-conversions;no-gitlinks;private-admin;v1";
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceIntent {
-    pub materialization: String,
-    pub alias: String,
-    pub endpoint: String,
-    pub endpoint_hash: String,
-    pub repository: String,
-    pub request_hash: String,
-    pub base_ref: String,
-    pub id: String,
-    pub path: String,
-    pub branch: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Owner {
-    kind: String,
-    id: String,
-    request: String,
-    endpoint: String,
-    commit: String,
-    recipe: String,
-}
-
-/// Whether removal may discard local work in an owned workspace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RemovalPolicy {
-    RequireClean,
-    /// Skip the Git cleanliness check; ownership checks still apply.
-    DiscardLocalWork,
-}
 
 #[derive(Debug, Clone)]
 pub struct Provisioner {
@@ -64,126 +30,18 @@ impl Provisioner {
         }
         fs::private_dir(root.as_ref())?;
         let root = stdfs::canonicalize(root)?;
-        for name in ["repositories", "workspaces", "staging"] {
-            fs::private_dir(&root.join(name))?;
-        }
+        fs::private_dir(&root.join("repositories"))?;
         fs::sync(&root)?;
         if let Some(parent) = root.parent() {
             fs::sync(parent)?;
         }
         Ok(Self { root })
     }
-    /// The provisioner of a root [`Self::new`] prepared, for checks such
-    /// as [`Self::verify`], under the same root policy. Opening it creates
-    /// and syncs nothing, though `verify` and the workspace operations
-    /// still create a missing `workspaces` directory.
-    pub fn existing(root: impl AsRef<Path>) -> Result<Self> {
-        if !root.as_ref().is_absolute() {
-            return Err(invalid("managed state root must be absolute"));
-        }
-        // as `new` does, check the root as named, so a symlink is refused.
-        fs::check_private_dir(root.as_ref())?;
-        let root = stdfs::canonicalize(root)?;
-        Ok(Self { root })
-    }
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-    pub fn path(&self, id: &str) -> Result<PathBuf> {
-        if !valid_hex(id, 32) {
-            return Err(invalid("invalid managed session id"));
-        }
-        Ok(self.root.join("workspaces").join(id))
-    }
-    pub fn intent(
-        &self,
-        id: &str,
-        alias: &str,
-        definition: &Definition,
-        request_hash: &str,
-        base_override: Option<&str>,
-    ) -> Result<WorkspaceIntent> {
-        let mut definition = definition.clone();
-        if let Some(branch) = base_override {
-            definition.base_branch = branch.into();
-        }
-        definition.validate(alias)?;
-        if !valid_hex(request_hash, 64) {
-            return Err(invalid("invalid project request hash"));
-        }
-        Ok(WorkspaceIntent {
-            materialization: MATERIALIZATION.into(),
-            alias: alias.into(),
-            endpoint: definition.repository.clone(),
-            endpoint_hash: definition.endpoint_hash(),
-            repository: definition.identity(),
-            request_hash: request_hash.into(),
-            base_ref: format!("refs/heads/{}", definition.base_branch),
-            id: id.into(),
-            path: self.path(id)?.to_string_lossy().into_owned(),
-            branch: format!("ev/task/{id}"),
-        })
-    }
-    fn binding(&self, workspace: &WorkspaceIntent) -> Result<()> {
-        let definition = Definition {
-            repository: workspace.endpoint.clone(),
-            base_branch: workspace
-                .base_ref
-                .strip_prefix("refs/heads/")
-                .unwrap_or_default()
-                .into(),
-        };
-        definition.validate(&workspace.alias)?;
-        if workspace.materialization != MATERIALIZATION
-            || workspace.path != self.path(&workspace.id)?.to_string_lossy()
-            || workspace.endpoint_hash != definition.endpoint_hash()
-            || workspace.repository != definition.identity()
-            || workspace.branch != format!("ev/task/{}", workspace.id)
-            || !valid_hex(&workspace.request_hash, 64)
-        {
-            return Err(invalid(
-                "managed binding does not match owned paths and endpoint",
-            ));
-        }
-        fs::private_dir(&self.root.join("workspaces"))?;
-        Ok(())
-    }
     fn cache(&self, endpoint_hash: &str) -> PathBuf {
         self.root
             .join("repositories")
             .join(format!("{endpoint_hash}.git"))
     }
-    fn removal(&self, workspace: &WorkspaceIntent) -> PathBuf {
-        self.root
-            .join("staging")
-            .join(format!("remove-{}", workspace.id))
-    }
-    fn workspace_lock(&self, workspace: &WorkspaceIntent) -> PathBuf {
-        self.root
-            .join("staging")
-            .join(format!("workspace-{}.lock", workspace.id))
-    }
-
-    /// Fetch an exact branch and return the immutable selection. The caller must
-    /// commit the corresponding `workspace_base` event before calling checkout.
-    pub async fn select(
-        &self,
-        workspace: &WorkspaceIntent,
-        cancellation: &CancellationToken,
-    ) -> Result<String> {
-        self.binding(workspace)?;
-        self.fetch(
-            &workspace.endpoint,
-            &workspace.endpoint_hash,
-            &[(
-                &workspace.base_ref,
-                workspace.base_ref.trim_start_matches("refs/heads/"),
-            )],
-            cancellation,
-        )
-        .await
-    }
-
     /// Resolve the remote's symbolic HEAD, not the acquisition cache's HEAD:
     /// its branch, and the commit it is at when that is a SHA-1.
     pub async fn default_branch(
@@ -652,169 +510,6 @@ impl Provisioner {
             Err(error) => Err(error.into()),
         }
     }
-
-    /// Materialize the recorded commit in an independent private checkout. An
-    /// existing published checkout is verified and never rebuilt or overwritten.
-    pub async fn checkout(
-        &self,
-        workspace: &WorkspaceIntent,
-        commit: &str,
-        recipe: &str,
-        cancellation: &CancellationToken,
-    ) -> Result<()> {
-        self.binding(workspace)?;
-        if !valid_hex(commit, 40) || recipe != recipe_key(workspace, commit) {
-            return Err(invalid("recorded materialization recipe changed"));
-        }
-        let _lock = lock(&self.workspace_lock(workspace), cancellation).await?;
-        if present(&self.removal(workspace).with_extension("json"))? {
-            return Err(invalid(
-                "workspace removal started; finish deletion instead of provisioning",
-            ));
-        }
-        let destination = Path::new(&workspace.path);
-        if stdfs::symlink_metadata(destination).is_ok() {
-            self.verify(workspace, recipe)?;
-            return fs::sync(
-                destination
-                    .parent()
-                    .ok_or_else(|| invalid("workspace has no parent"))?,
-            );
-        }
-        let stage = self
-            .root
-            .join("staging")
-            .join(format!("workspace-{}", workspace.id));
-        fresh_stage(&stage)?;
-        {
-            let cache = self.cache(&workspace.endpoint_hash);
-            let _cache_lock = lock(&cache.with_extension("lock"), cancellation).await?;
-            safe_admin(&cache, true)?;
-            run_git(
-                &self.root,
-                &[
-                    "clone",
-                    "--quiet",
-                    "--no-checkout",
-                    "--no-hardlinks",
-                    "--template=",
-                    "--",
-                    path_str(&cache)?,
-                    path_str(&stage)?,
-                ],
-                true,
-                cancellation,
-            )
-            .await?;
-        }
-        materialize(
-            &stage,
-            &workspace.endpoint,
-            &workspace.branch,
-            &workspace.base_ref,
-            commit,
-            cancellation,
-        )
-        .await?;
-        let owner = Owner {
-            kind: "workspace".into(),
-            id: workspace.id.clone(),
-            request: workspace.request_hash.clone(),
-            endpoint: workspace.endpoint.clone(),
-            commit: commit.into(),
-            recipe: recipe.into(),
-        };
-        fs::replace(
-            &stage.join(".git/ev-owner.json"),
-            &serde_json::to_vec(&owner)?,
-        )?;
-        cancellation_check(cancellation)?;
-        publish(&stage, destination)
-    }
-
-    pub fn verify(&self, workspace: &WorkspaceIntent, recipe: &str) -> Result<()> {
-        self.binding(workspace)?;
-        plain_directory(Path::new(&workspace.path))?;
-        safe_admin(&Path::new(&workspace.path).join(".git"), false)?;
-        let owner = read_owner(&Path::new(&workspace.path).join(".git/ev-owner.json"))?;
-        match_owner(&owner, workspace, recipe)
-    }
-
-    pub async fn removal_started(
-        &self,
-        workspace: &WorkspaceIntent,
-        recipe: &str,
-        cancellation: &CancellationToken,
-    ) -> Result<bool> {
-        self.binding(workspace)?;
-        let _lock = lock(&self.workspace_lock(workspace), cancellation).await?;
-        let Some(owner) = optional_owner(&self.removal(workspace).with_extension("json"))? else {
-            return Ok(false);
-        };
-        match_owner(&owner, workspace, recipe)?;
-        Ok(true)
-    }
-
-    /// A durable receipt fences future provisioning and allows deletion to
-    /// resume after a crash without trusting partially removed administration.
-    pub async fn remove(
-        &self,
-        workspace: &WorkspaceIntent,
-        recipe: &str,
-        policy: RemovalPolicy,
-        cancellation: &CancellationToken,
-    ) -> Result<()> {
-        self.binding(workspace)?;
-        let _lock = lock(&self.workspace_lock(workspace), cancellation).await?;
-        let destination = self.removal(workspace);
-        let receipt = destination.with_extension("json");
-        let owner = if let Some(owner) = optional_owner(&receipt)? {
-            match_owner(&owner, workspace, recipe)?;
-            owner
-        } else {
-            if stdfs::symlink_metadata(&destination).is_ok() {
-                return Err(invalid("unowned workspace removal path; inspect manually"));
-            }
-            match stdfs::symlink_metadata(&workspace.path) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-                Err(error) => return Err(error.into()),
-                Ok(_) => (),
-            }
-            self.verify(workspace, recipe)?;
-            if policy == RemovalPolicy::RequireClean {
-                clean(Path::new(&workspace.path), cancellation).await?;
-            }
-            let owner = read_owner(&Path::new(&workspace.path).join(".git/ev-owner.json"))?;
-            let temporary = destination.with_extension(format!("receipt-{}", random_id(8)?));
-            fs::replace(&temporary, &serde_json::to_vec(&owner)?)?;
-            rename_no_replace(&temporary, &receipt)?;
-            fs::sync(
-                receipt
-                    .parent()
-                    .ok_or_else(|| invalid("receipt has no parent"))?,
-            )?;
-            owner
-        };
-        if stdfs::symlink_metadata(&workspace.path).is_ok() {
-            self.verify(workspace, &owner.recipe)?;
-            if policy == RemovalPolicy::RequireClean {
-                clean(Path::new(&workspace.path), cancellation).await?;
-            }
-            cancellation_check(cancellation)?;
-            rename_no_replace(Path::new(&workspace.path), &destination)?;
-            fs::sync(&self.root.join("workspaces"))?;
-            fs::sync(&self.root.join("staging"))?;
-        }
-        match stdfs::symlink_metadata(&destination) {
-            Ok(_) => {
-                plain_directory(&destination)?;
-                stdfs::remove_dir_all(&destination)?;
-                fs::sync(&self.root.join("staging"))
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.into()),
-        }
-    }
 }
 
 /// The deterministic handle and labels of a definition's version volume.
@@ -946,21 +641,6 @@ pub async fn switch_branch(
     Ok(())
 }
 
-pub fn recipe_key(workspace: &WorkspaceIntent, commit: &str) -> String {
-    let mut hash = Sha256::new();
-    for value in [
-        MATERIALIZATION,
-        "git",
-        &workspace.endpoint,
-        commit,
-        "sha1",
-        RECIPE_POLICY,
-    ] {
-        hash.update(format!("{}:{value}", value.len()));
-    }
-    hex(&hash.finalize())
-}
-
 async fn lock(path: &Path, cancellation: &CancellationToken) -> Result<File> {
     let file = fs::open_file(path, fs::OpenMode::ReadWriteCreate)?;
     loop {
@@ -991,29 +671,6 @@ fn cancellation_check(cancellation: &CancellationToken) -> Result<()> {
 fn path_str(path: &Path) -> Result<&str> {
     path.to_str()
         .ok_or_else(|| invalid("managed path is not UTF-8"))
-}
-fn read_owner(path: &Path) -> Result<Owner> {
-    Ok(serde_json::from_slice(&fs::read(path, 64 << 10)?)?)
-}
-fn optional_owner(path: &Path) -> Result<Option<Owner>> {
-    match read_owner(path) {
-        Ok(owner) => Ok(Some(owner)),
-        Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-fn match_owner(owner: &Owner, workspace: &WorkspaceIntent, recipe: &str) -> Result<()> {
-    if owner.kind != "workspace"
-        || owner.id != workspace.id
-        || owner.request != workspace.request_hash
-        || owner.endpoint != workspace.endpoint
-        || !valid_hex(&owner.commit, 40)
-        || owner.recipe != recipe_key(workspace, &owner.commit)
-        || owner.recipe != recipe
-    {
-        return Err(invalid("workspace ownership changed; inspect manually"));
-    }
-    Ok(())
 }
 fn plain_directory(path: &Path) -> Result<()> {
     if !stdfs::symlink_metadata(path)?.is_dir() {
@@ -1163,81 +820,6 @@ fn check_tree(tree: &[u8], stage: &Path) -> Result<()> {
         }
     }
     Ok(())
-}
-
-async fn clean(path: &Path, cancellation: &CancellationToken) -> Result<()> {
-    safe_admin(&path.join(".git"), true)?;
-    let index = removal_git(path, &["ls-files", "-v", "-z"], cancellation).await?;
-    if index
-        .split(|byte| *byte == 0)
-        .filter_map(|entry| entry.first())
-        .any(|first| *first == b'S' || first.is_ascii_lowercase())
-    {
-        return Err(Error::Dirty(
-            "index flags that may hide local changes".into(),
-        ));
-    }
-    let status = removal_git(
-        path,
-        &[
-            "status",
-            "--porcelain=v1",
-            "--untracked-files=all",
-            "--ignored=matching",
-            "--ignore-submodules=none",
-        ],
-        cancellation,
-    )
-    .await?;
-    if !status.is_empty() {
-        return Err(Error::Dirty(
-            "the workspace has uncommitted files; confirm discard to remove it".into(),
-        ));
-    }
-    let owner = read_owner(&path.join(".git/ev-owner.json"))?;
-    let commits = removal_git(
-        path,
-        &[
-            "rev-list",
-            "--max-count=1",
-            "--all",
-            "--reflog",
-            "HEAD",
-            "--not",
-            "--remotes",
-            &owner.commit,
-        ],
-        cancellation,
-    )
-    .await?;
-    if commits.iter().any(|byte| !byte.is_ascii_whitespace()) {
-        return Err(Error::Dirty(
-            "the workspace has unpushed commits; confirm discard to remove it".into(),
-        ));
-    }
-    Ok(())
-}
-
-fn present(path: &Path) -> Result<bool> {
-    match stdfs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error.into()),
-    }
-}
-
-async fn removal_git(
-    path: &Path,
-    args: &[&str],
-    cancellation: &CancellationToken,
-) -> Result<Vec<u8>> {
-    // inspect the exact tree we will delete, regardless of core.worktree, and
-    // never permit a modified clone to fetch missing objects during inspection.
-    let admin = format!("--git-dir={}", path.join(".git").display());
-    let tree = format!("--work-tree={}", path.display());
-    let mut exact = vec![admin.as_str(), tree.as_str(), "-c", "protocol.allow=never"];
-    exact.extend_from_slice(args);
-    run_git_bytes(path, &exact, true, cancellation).await
 }
 
 struct ProcessGroup(Option<u32>);
@@ -1674,75 +1256,12 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn verifying_an_existing_workspace_syncs_nothing() {
-        let private = || {
-            tempfile::Builder::new()
-                .permissions(stdfs::Permissions::from_mode(0o700))
-                .tempdir()
-                .unwrap()
-        };
-        let (source, state) = (private(), private());
-        git(source.path(), &["init", "-b", "main"], None);
-        let blob = git(
-            source.path(),
-            &["hash-object", "-w", "--stdin"],
-            Some(b"hi\n"),
-        );
-        let tree = format!("100644 blob {blob}\tREADME\n");
-        let tree = git(source.path(), &["mktree"], Some(tree.as_bytes()));
-        let commit = git(
-            source.path(),
-            &["commit-tree", &tree, "-m", "fixture"],
-            None,
-        );
-        git(
-            source.path(),
-            &["update-ref", "refs/heads/main", &commit],
-            None,
-        );
-        let provisioner = Provisioner::new(state.path()).unwrap();
-        let definition = Definition {
-            repository: source.path().to_str().unwrap().into(),
-            base_branch: "main".into(),
-        };
-        let intent = provisioner
-            .intent(&"a".repeat(32), "ev", &definition, &"b".repeat(64), None)
-            .unwrap();
-        let cancellation = CancellationToken::new();
-        let commit = provisioner.select(&intent, &cancellation).await.unwrap();
-        let recipe = recipe_key(&intent, &commit);
-        provisioner
-            .checkout(&intent, &commit, &recipe, &cancellation)
-            .await
-            .unwrap();
-        let synced = || fs::SYNCED.with(std::cell::RefCell::take);
-        synced();
-        Provisioner::new(state.path()).unwrap();
-        assert!(!synced().is_empty(), "preparing a root syncs it");
-        let existing = Provisioner::existing(state.path()).unwrap();
-        existing.verify(&intent, &recipe).unwrap();
-        let mut wrong = intent.clone();
-        wrong.id = "c".repeat(32);
-        assert!(existing.verify(&wrong, &recipe).is_err());
-        assert_eq!(synced(), [] as [PathBuf; 0]);
-        assert!(Provisioner::existing(state.path().join("missing")).is_err());
-    }
-
     #[test]
-    fn a_symlinked_root_is_refused_when_opened_as_when_prepared() {
-        let base = tempfile::Builder::new()
-            .permissions(stdfs::Permissions::from_mode(0o700))
-            .tempdir()
-            .unwrap();
+    fn a_symlinked_acquisition_root_is_refused() {
+        let base = private_directory();
         let (root, link) = (base.path().join("root"), base.path().join("link"));
         Provisioner::new(&root).unwrap();
-        std::os::unix::fs::symlink(&root, &link).unwrap();
+        symlink(&root, &link).unwrap();
         assert!(Provisioner::new(&link).is_err());
-        assert!(Provisioner::existing(&link).is_err());
-        assert_eq!(
-            Provisioner::existing(&root).unwrap().root(),
-            stdfs::canonicalize(&root).unwrap()
-        );
     }
 }
