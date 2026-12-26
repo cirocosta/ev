@@ -28,6 +28,7 @@
 
         enum Section: String, CaseIterable, Identifiable {
             case tokens, tools, plan, agents, voice, thinking, diff, changes
+            case linkedSessions = "linked-sessions"
             case browseRows = "browse-rows"
             case toolDetails = "tool-details"
             case planReview = "plan-review"
@@ -64,6 +65,7 @@
                 case .plan: "Plans"
                 case .planReview: "Plan Review"
                 case .agents: "Subagents"
+                case .linkedSessions: "Linked sessions"
                 case .voice: "Voice"
                 case .archiveBlocked: "Archive, Subagents Running"
                 case .archiveMoved: "Archive, Turn Changed"
@@ -129,6 +131,7 @@
         }
 
         private func page(_ section: Section) -> AnyView? {
+            if section == .linkedSessions { return AnyView(LinkedSessionsGallery()) }
             if section == .changes {
                 return AnyView(PullChangesGallery())
             }
@@ -205,6 +208,7 @@
             case .planReview: PlanReviewGallery(client: model.client)
             case .toolDetails: toolDetailStates
             case .agents: agentStates
+            case .linkedSessions: LinkedSessionsGallery()
             case .jira, .jiraTicket, .jiraRetry, .jiraStale, .jiraDenied, .jiraTree:
                 JiraGallery.Part(rawValue: section.rawValue).map { JiraGallery(part: $0) }
             case .githubStaleChecks, .githubStaleItem, .githubGone, .githubDraftUnsaved, .githubDraftCleanup,

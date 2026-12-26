@@ -34,6 +34,16 @@ final class SessionModel {
     /// The bytes decoded to read the streamed text, for a test to count.
     @ObservationIgnored private(set) var decodedBytes = 0
     private(set) var state = State()
+    /// Only the Details sheet observes this independent, compact projection.
+    private(set) var linkedChildren: [LinkedChild] = []
+    @ObservationIgnored private var linkedRevision: UInt64 = 0
+    private(set) var linkedEpoch = 0
+
+    private func publishLinked() {
+        guard linkedRevision != transcript.linked.revision else { return }
+        linkedRevision = transcript.linked.revision
+        linkedChildren = transcript.linked.rows
+    }
 
     /// The text the current model call streamed so far, decoded when it
     /// is read, once for each change. Deltas come in bursts between two
@@ -101,6 +111,7 @@ final class SessionModel {
     private(set) var planningReconnect = 0
 
     func reconcilePlanning() {
+        linkedEpoch += 1
         caughtUp = false
         planningReconnect += 1
     }
@@ -263,6 +274,7 @@ extension SessionModel {
     /// rows shown and the messages on their way stay as they are.
     func beginFollowing() -> Int {
         follower += 1
+        linkedEpoch += 1
         caughtUp = false
         return follower
     }
@@ -275,6 +287,7 @@ extension SessionModel {
     func endFollowing(_ mine: Int) {
         guard mine == follower else { return }
         preparation?.cancel()
+        linkedEpoch += 1
         caughtUp = false
     }
 
@@ -282,6 +295,7 @@ extension SessionModel {
     func receive(_ element: EvClient.StreamElement) {
         switch element {
         case .connected:
+            linkedEpoch += 1
             // open, but live only once caught up: a new connection replays what the last one missed.
             caughtUp = false
             if connection == .reconnecting {
@@ -292,21 +306,28 @@ extension SessionModel {
                 }
             }
         case .disconnected:
+            linkedEpoch += 1
             connection = .reconnecting
             caughtUp = false
             capabilityGeneration += 1
             supportsSessionInputs = nil
         case let .named(named):
-            if lineage != named { caughtUp = false }
+            if lineage != named {
+                linkedEpoch += 1
+                caughtUp = false
+            }
             lineage = named // another life: the held draft and its banner go now (#1718).
             updatePlanningReceipt()
             if draftLineage.map({ $0 != named }) == true {
                 (questionDraft, draftLineage) = (nil, nil)
             }
         case .reset:
+            linkedEpoch += 1
             inputLifeGeneration += 1
             let held = holdForReplay()
             (transcript, lineage, spoken) = (Transcript(), nil, LiveRoom.Tail()) // its captions too (#1562).
+            linkedRevision = 0
+            linkedChildren = []
             // the log starts over, and may lack what the last replay recorded: those sends stay until it does.
             outbox.resetReplay()
             updatePlanningReceipt()
@@ -320,6 +341,7 @@ extension SessionModel {
         case let .events(kept):
             kept.forEach(apply)
         case let .failed(e):
+            linkedEpoch += 1
             // nothing follows the session any more.
             connection = .failed(ErrorText(e) ?? "The session's stream ended.")
             caughtUp = false
@@ -330,7 +352,15 @@ extension SessionModel {
         let waiting = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
         let previousLife = transcript.incarnation
         let change = transcript.apply(e)
-        if previousLife != transcript.incarnation { inputLifeGeneration += 1 }
+        if previousLife != transcript.incarnation {
+            inputLifeGeneration += 1
+            linkedEpoch += 1
+        }
+        if case .live = e.payload {
+            publishLinked()
+        } else if caughtUp {
+            publishLinked()
+        }
         updatePlanningReceipt()
         if case .live = e.payload {
             // the replay is in: its records become rows once, here. a row
