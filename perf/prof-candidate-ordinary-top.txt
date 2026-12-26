@@ -1,0 +1,105 @@
+/tmp/ev2184-ios.zrLoFo/prof-candidate-ordinary: instruments, 3.48 s recorded, 1 track, 95 functions
+
+     #  kind    unit  samples  weight  name
+  >  1  points  time     3485  3.49 s  Main Thread (0xb25667) (ReplayProbe, pid: 45438)
+
+Selection: track 1, all of it: 3485 samples, 3.49 s
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (95 of 95)
+        own    own%      total   total%  function
+       0 ns   0.00%     3.49 s  100.00%  start  dyld
+  552.00 ms  15.84%     3.42 s   98.13%  main  ReplayProbe main.swift
+  111.00 ms   3.19%     1.86 s   53.34%  Transcript.apply(_:)  ReplayProbe Transcript.swift
+  118.00 ms   3.39%  638.00 ms   18.31%  outlined init with copy of Event  ReplayProbe <compiler-generated>
+  388.00 ms  11.13%  571.00 ms   16.38%  initializeWithCopy for Event  ReplayProbe <compiler-generated>
+  331.00 ms   9.50%  496.00 ms   14.23%  Transcript.fold(_:)  ReplayProbe Transcript.swift
+  117.00 ms   3.36%  440.00 ms   12.63%  bool swift::RefCounts<swift::RefCountBitsT<(swift::RefCountInlinedness)1>>::doDecrementSlow<(swift::PerformDeinit)1>(swift::RefCountBitsT<(swift::RefCountInlinedness)1>, unsigned int)  libswiftCore.dylib
+  166.00 ms   4.76%  353.00 ms   10.13%  AsyncCards.fold(_:into:)  ReplayProbe AsyncQuestion.swift
+   61.00 ms   1.75%  281.00 ms    8.06%  _swift_release_dealloc  libswiftCore.dylib
+  269.00 ms   7.72%  269.00 ms    7.72%  outlined enum get tag of Event.Payload  ReplayProbe <compiler-generated>
+  179.00 ms   5.14%  268.00 ms    7.69%  Streamed.apply(_:)  ReplayProbe Streamed.swift
+   55.00 ms   1.58%  241.00 ms    6.92%  outlined destroy of Event  ReplayProbe <compiler-generated>
+   54.00 ms   1.55%  167.00 ms    4.79%  destroy for Event  ReplayProbe <compiler-generated>
+  117.00 ms   3.36%  117.00 ms    3.36%  outlined copy of Event.Payload  ReplayProbe <compiler-generated>
+  109.00 ms   3.13%  109.00 ms    3.13%  swift_arrayDestroy  libswiftCore.dylib
+  106.00 ms   3.04%  106.00 ms    3.04%  __swift_instantiateConcreteTypeFromMangledNameV2  ReplayProbe <compiler-generated>
+       0 ns   0.00%   95.00 ms    2.73%  _stringCompare(_:_:expecting:)  ReplayProbe <compiler-generated>
+       0 ns   0.00%   95.00 ms    2.73%  static String.== infix(_:_:)  ReplayProbe <compiler-generated>
+   93.00 ms   2.67%   93.00 ms    2.67%  swift_unownedRelease  libswiftCore.dylib
+   81.00 ms   2.32%   81.00 ms    2.32%  swift_deallocClassInstance  libswiftCore.dylib
+   77.00 ms   2.21%   77.00 ms    2.21%  _stringCompareWithSmolCheck(_:_:expecting:)  libswiftCore.dylib
+   75.00 ms   2.15%   75.00 ms    2.15%  outlined consume of Event.Payload  ReplayProbe <compiler-generated>
+   74.00 ms   2.12%   74.00 ms    2.12%  swift_release  libswiftCore.dylib
+   63.00 ms   1.81%   63.00 ms    1.81%  DYLD-STUB$$swift_bridgeObjectRetain  ReplayProbe
+   59.00 ms   1.69%   59.00 ms    1.69%  swift_bridgeObjectRelease  libswiftCore.dylib
+       0 ns   0.00%   59.00 ms    1.69%  specialized _allocateUninitializedArray<A>(_:)  ReplayProbe <compiler-generated>
+   35.00 ms   1.00%   35.00 ms    1.00%  swift_bridgeObjectRetain  libswiftCore.dylib
+   35.00 ms   1.00%   35.00 ms    1.00%  DYLD-STUB$$swift_bridgeObjectRelease  ReplayProbe
+   17.00 ms   0.49%   33.00 ms    0.95%  _ContiguousArrayStorage.__deallocating_deinit  libswiftCore.dylib
+   30.00 ms   0.86%   30.00 ms    0.86%  type metadata accessor for Transcript  ReplayProbe <compiler-generated>
+   28.00 ms   0.80%   28.00 ms    0.80%  ___chkstk_darwin  libsystem_pthread.dylib
+   18.00 ms   0.52%   18.00 ms    0.52%  specialized Sequence.compactMap<A>(_:)  ReplayProbe <compiler-generated>
+   18.00 ms   0.52%   18.00 ms    0.52%  swift_initStackObject  libswiftCore.dylib
+   18.00 ms   0.52%   18.00 ms    0.52%  DYLD-STUB$$_stringCompareWithSmolCheck(_:_:expecting:)  ReplayProbe
+   14.00 ms   0.40%   14.00 ms    0.40%  DYLD-STUB$$swift_initStackObject  ReplayProbe
+   12.00 ms   0.34%   12.00 ms    0.34%  DYLD-STUB$$swift_release  ReplayProbe
+       0 ns   0.00%    3.00 ms    0.09%  dyld4::prepare(dyld4::APIs&, mach_o::UnsafeHeader const*)  dyld
+       0 ns   0.00%    3.00 ms    0.09%  dyld4::start(dyld4::KernelArgs*, void*, void*, unsigned long long)::$_1::operator()() const  dyld
+    1.00 ms   0.03%    1.00 ms    0.03%  __open  dyld
+    1.00 ms   0.03%    1.00 ms    0.03%  _kernelrpc_mach_vm_protect_trap  dyld
+    1.00 ms   0.03%    1.00 ms    0.03%  invocation function for block in mach_o::UnsafeHeader::forEachSection(void (mach_o::UnsafeHeader::SectionInfo const&, bool&) block_pointer) const  dyld
+    1.00 ms   0.03%    1.00 ms    0.03%  mach_absolute_time  libsystem_kernel.dylib
+    1.00 ms   0.03%    1.00 ms    0.03%  0x269848ccc  LDAP
+       0 ns   0.00%    1.00 ms    0.03%  open_with_subsystem  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::open(char const*, int, int)  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::SyscallDelegate::mapFileReadOnly(Diagnostics&, char const*, int*, unsigned long*, dyld4::FileID*, char*) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::SyscallDelegate::withReadOnlyMappedFile(Diagnostics&, char const*, void (void const*, unsigned long, dyld4::FileID const&, char const*, int) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::Loader::getOnDiskBinarySliceOffset(dyld4::RuntimeState&, mach_o::UnsafeHeader const*, char const*)  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::JustInTimeLoader::makeLaunchLoader(Diagnostics&, dyld4::RuntimeState&)  dyld
+       0 ns   0.00%    1.00 ms    0.03%  invocation function for block in dyld4::ProcessConfig::DyldCache::makeDataConstWritable(dyld4::ProcessConfig::Logging const&, dyld4::SyscallDelegate const&, bool) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  DyldSharedCache::forEachRegion(void (void const*, unsigned long long, unsigned long long, unsigned int, unsigned int, unsigned long long, unsigned long long, bool&) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  DyldSharedCache::forEachCache(void (DyldSharedCache const*, bool&) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::ProcessConfig::DyldCache::makeDataConstWritable(dyld4::ProcessConfig::Logging const&, dyld4::SyscallDelegate const&, bool) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  invocation function for block in dyld4::Loader::adjustFunctionVariantsInDyldCache(dyld4::RuntimeState&)  dyld
+       0 ns   0.00%    1.00 ms    0.03%  DyldSharedCache::forEachFunctionVariantPatchLocation(void (void const*, mach_o::PointerMetaData, mach_o::FunctionVariants const&, mach_o::UnsafeHeader const*, int, bool&) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::Loader::adjustFunctionVariantsInDyldCache(dyld4::RuntimeState&)  dyld
+       0 ns   0.00%    1.00 ms    0.03%  mach_o::UnsafeHeader::forEachLoadCommand(void (load_command const*, bool&) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  mach_o::UnsafeHeader::forEachSection(void (mach_o::UnsafeHeader::SectionInfo const&, bool&) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::JustInTimeLoader::parseSectionLocations(mach_o::UnsafeHeader const*, dyld4::SectionLocations&)  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::APIs::_dyld_lookup_section_info(mach_header const*, _dyld_section_location_info_s*, _dyld_section_location_kind)  dyld
+       0 ns   0.00%    1.00 ms    0.03%  map_images_nolock  libobjc.A.dylib
+       0 ns   0.00%    1.00 ms    0.03%  map_images  libobjc.A.dylib
+       0 ns   0.00%    1.00 ms    0.03%  invocation function for block in dyld4::RuntimeState::setObjCNotifiers(dyld4::ReadOnlyCallback<void (*)(char const*, mach_header const*)>, dyld4::ReadOnlyCallback<void (*)(mach_header const*, void*, mach_header const*, void const*)>, dyld4::ReadOnlyCallback<void (*)(_dyld_objc_notify_mapped_info const*)>, dyld4::ReadOnlyCallback<void (*)(unsigned int, _dyld_objc_notify_mapped_info const*, void (unsigned int) block_pointer)>)::$_0::operator()() const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::RuntimeLocks::withLoadersReadLock(void () block_pointer)  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::RuntimeState::setObjCNotifiers(dyld4::ReadOnlyCallback<void (*)(char const*, mach_header const*)>, dyld4::ReadOnlyCallback<void (*)(mach_header const*, void*, mach_header const*, void const*)>, dyld4::ReadOnlyCallback<void (*)(_dyld_objc_notify_mapped_info const*)>, dyld4::ReadOnlyCallback<void (*)(unsigned int, _dyld_objc_notify_mapped_info const*, void (unsigned int) block_pointer)>)  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::APIs::_dyld_objc_register_callbacks(dyld4::ObjCCallbacks const*)  dyld
+       0 ns   0.00%    1.00 ms    0.03%  _dyld_objc_register_callbacks  libdyld.dylib
+       0 ns   0.00%    1.00 ms    0.03%  _objc_init  libobjc.A.dylib
+       0 ns   0.00%    1.00 ms    0.03%  _os_object_init  libdispatch.dylib
+       0 ns   0.00%    1.00 ms    0.03%  libdispatch_init  libdispatch.dylib
+       0 ns   0.00%    1.00 ms    0.03%  libSystem_initializer  libSystem.B.dylib
+       0 ns   0.00%    1.00 ms    0.03%  invocation function for block in dyld4::Loader::findAndRunAllInitializers(dyld4::RuntimeState&) const::$_0::operator()() const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  invocation function for block in mach_o::Image::forEachInitializer(void (unsigned int) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  mach_o::Header::SegmentInfo mach_o::Header::parse_segment_command<true>(mach_o::Header::LoadCommandInfo const&, unsigned short, void (mach_o::Header::SegmentInfo const&, mach_o::Header::SectionInfo const&) block_pointer, mach_o::Error*) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  invocation function for block in mach_o::Header::forEachSection(void (mach_o::Header::SectionInfo const&, bool&) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  mach_o::Header::forEachLoadCommand(void (mach_o::Header::LoadCommandInfo const&, bool&) block_pointer, mach_o::Error*) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  mach_o::Header::forEachSection(void (mach_o::Header::SectionInfo const&, bool&) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  mach_o::Image::forEachInitializer(void (unsigned int) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::Loader::findAndRunAllInitializers(dyld4::RuntimeState&) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::PrebuiltLoader::runInitializers(dyld4::RuntimeState&) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::APIs::runAllInitializersForMain()  dyld
+       0 ns   0.00%    1.00 ms    0.03%  partial apply for closure #1 in JSONDecoder._decode<A>(_:from:)  Foundation
+       0 ns   0.00%    1.00 ms    0.03%  closure #1 in static JSONDecoder.withUTF8Representation<A>(of:_:)  Foundation
+       0 ns   0.00%    1.00 ms    0.03%  partial apply for closure #1 in static JSONDecoder.withUTF8Representation<A>(of:_:)  Foundation
+       0 ns   0.00%    1.00 ms    0.03%  Data.withBufferView<A>(_:)  Foundation
+       0 ns   0.00%    1.00 ms    0.03%  JSONDecoder.decode<A>(_:from:)  Foundation
+       0 ns   0.00%    1.00 ms    0.03%  dispatch thunk of JSONDecoder.decode<A>(_:from:)  Foundation
+       0 ns   0.00%    1.00 ms    0.03%  _xzm_free_main  libsystem_malloc.dylib
+       0 ns   0.00%    1.00 ms    0.03%  _StringGuts.prepareForAppendInPlace(totalCount:otherUTF8Count:)  libswiftCore.dylib
+       0 ns   0.00%    1.00 ms    0.03%  _StringGuts.append(_:)  libswiftCore.dylib
+       0 ns   0.00%    1.00 ms    0.03%  DefaultStringInterpolation.appendLiteral(_:)  ReplayProbe <compiler-generated>
+       0 ns   0.00%    1.00 ms    0.03%  __cxa_finalize_ranges  libsystem_c.dylib
+       0 ns   0.00%    1.00 ms    0.03%  exit  libsystem_c.dylib
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::LibSystemHelpers::exit(int) const  libdyld.dylib
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::LibSystemHelpersWrapper::exit(int) const  dyld

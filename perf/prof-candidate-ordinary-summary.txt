@@ -1,0 +1,32 @@
+/tmp/ev2184-ios.zrLoFo/prof-candidate-ordinary: instruments, 3.48 s recorded, 1 track, 95 functions
+
+     #  kind    unit  samples  weight  name
+  >  1  points  time     3485  3.49 s  Main Thread (0xb25667) (ReplayProbe, pid: 45438)
+
+Selection: track 1, all of it: 3485 samples, 3.49 s
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 37)
+        own    own%      total  total%  function
+  552.00 ms  15.84%     3.42 s  98.13%  main  ReplayProbe main.swift
+  388.00 ms  11.13%  571.00 ms  16.38%  initializeWithCopy for Event  ReplayProbe <compiler-generated>
+  331.00 ms   9.50%  496.00 ms  14.23%  Transcript.fold(_:)  ReplayProbe Transcript.swift
+  269.00 ms   7.72%  269.00 ms   7.72%  outlined enum get tag of Event.Payload  ReplayProbe <compiler-generated>
+  179.00 ms   5.14%  268.00 ms   7.69%  Streamed.apply(_:)  ReplayProbe Streamed.swift
+  166.00 ms   4.76%  353.00 ms  10.13%  AsyncCards.fold(_:into:)  ReplayProbe AsyncQuestion.swift
+  118.00 ms   3.39%  638.00 ms  18.31%  outlined init with copy of Event  ReplayProbe <compiler-generated>
+  117.00 ms   3.36%  440.00 ms  12.63%  bool swift::RefCounts<swift::RefCountBitsT<(swift::RefCountInlinedness)1>>::doDecrementSlow<(swift::PerformDeinit)1>(swift::RefCountBitsT<(swift::RefCountInlinedness)1>, unsigned int)  libswiftCore.dylib
+  117.00 ms   3.36%  117.00 ms   3.36%  outlined copy of Event.Payload  ReplayProbe <compiler-generated>
+  111.00 ms   3.19%     1.86 s  53.34%  Transcript.apply(_:)  ReplayProbe Transcript.swift
+  109.00 ms   3.13%  109.00 ms   3.13%  swift_arrayDestroy  libswiftCore.dylib
+  106.00 ms   3.04%  106.00 ms   3.04%  __swift_instantiateConcreteTypeFromMangledNameV2  ReplayProbe <compiler-generated>
+   93.00 ms   2.67%   93.00 ms   2.67%  swift_unownedRelease  libswiftCore.dylib
+   81.00 ms   2.32%   81.00 ms   2.32%  swift_deallocClassInstance  libswiftCore.dylib
+   77.00 ms   2.21%   77.00 ms   2.21%  _stringCompareWithSmolCheck(_:_:expecting:)  libswiftCore.dylib
+   75.00 ms   2.15%   75.00 ms   2.15%  outlined consume of Event.Payload  ReplayProbe <compiler-generated>
+   74.00 ms   2.12%   74.00 ms   2.12%  swift_release  libswiftCore.dylib
+   63.00 ms   1.81%   63.00 ms   1.81%  DYLD-STUB$$swift_bridgeObjectRetain  ReplayProbe
+   61.00 ms   1.75%  281.00 ms   8.06%  _swift_release_dealloc  libswiftCore.dylib
+   59.00 ms   1.69%   59.00 ms   1.69%  swift_bridgeObjectRelease  libswiftCore.dylib
+
+Note: Time Profiler assigns a statistical weight to each point sample.

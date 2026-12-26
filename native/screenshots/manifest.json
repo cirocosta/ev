@@ -1,0 +1,62 @@
+[
+  {
+    "attachments" : [
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "F8708019-84D5-4C34-A20F-23EC2253F307",
+        "deviceName" : "dot EV #2184 fixture",
+        "exportedFileName" : "0CD502B8-6B0B-42EE-A374-5C60B04FFED8.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "linked-sessions-large-more_0_855A928F-6F12-420C-8AA4-57F1557D1B82.png",
+        "timestamp" : 1798253627.43
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "F8708019-84D5-4C34-A20F-23EC2253F307",
+        "deviceName" : "dot EV #2184 fixture",
+        "exportedFileName" : "239D598F-7C42-4CFE-A135-FE7F9899D65F.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "linked-sessions-large_0_9AAD2146-4D32-46D5-9562-FF95C632D441.png",
+        "timestamp" : 1798253626.254
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "F8708019-84D5-4C34-A20F-23EC2253F307",
+        "deviceName" : "dot EV #2184 fixture",
+        "exportedFileName" : "C7A4F77A-F489-4E1C-8659-8E76487CACED.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "linked-sessions-dark-more_0_64F07229-5B9C-4600-9BE3-E87254DAD81F.png",
+        "timestamp" : 1798253618.875
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "F8708019-84D5-4C34-A20F-23EC2253F307",
+        "deviceName" : "dot EV #2184 fixture",
+        "exportedFileName" : "08CE6F40-8AF6-43C9-88EA-1EFCB2049779.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "linked-sessions-dark_0_D4E6BF91-93DB-45D1-9827-FB9018967F4B.png",
+        "timestamp" : 1798253617.609
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "F8708019-84D5-4C34-A20F-23EC2253F307",
+        "deviceName" : "dot EV #2184 fixture",
+        "exportedFileName" : "49D64549-302A-42EA-B5CF-57AA0D9A6398.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "linked-sessions-light-more_0_34584C1D-4FB3-428D-851C-7F164F02218A.png",
+        "timestamp" : 1798253611.015
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "F8708019-84D5-4C34-A20F-23EC2253F307",
+        "deviceName" : "dot EV #2184 fixture",
+        "exportedFileName" : "B883231F-E001-416E-8AB9-DE9AFAABBF76.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "linked-sessions-light_0_D619BC98-E865-4C1E-9CE8-FF682BF96656.png",
+        "timestamp" : 1798253609.827
+      }
+    ],
+    "testIdentifier" : "GalleryTests/testEverySectionInEveryAppearance()",
+    "testIdentifierURL" : "test://com.apple.xcode/EvMobile/EvMobileUITests/GalleryTests/testEverySectionInEveryAppearance"
+  }
+]

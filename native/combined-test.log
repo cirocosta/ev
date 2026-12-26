@@ -1,0 +1,467 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile -destination "platform=iOS Simulator,id=F8708019-84D5-4C34-A20F-23EC2253F307" -parallel-testing-enabled NO -derivedDataPath /tmp/ev2184-ios.zrLoFo/DerivedData -resultBundlePath /tmp/ev2184-ios.zrLoFo/combined-tests.xcresult "-only-testing:EvMobileTests/LinkedSessionsTests" "-only-testing:EvMobileUITests/GalleryTests/testLinkedSessionsShowObservedGroupsAndNavigate"
+
+Resolve Package Graph
+
+
+Resolved source packages:
+  EvKit: /tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvKit
+
+Writing result bundle at path:
+	/tmp/ev2184-ios.zrLoFo/combined-tests.xcresult
+
+ComputePackagePrebuildTargetDependencyGraph
+
+Prepare packages
+
+CreateBuildRequest
+
+SendProjectDescription
+
+CreateBuildOperation
+
+ComputeTargetDependencyGraph
+note: Building targets in dependency order
+note: Target dependency graph (7 targets)
+    Target 'EvMobileUITests' in project 'EvMobile'
+        ➜ Explicit dependency on target 'EvMobile' in project 'EvMobile'
+    Target 'EvMobileTests' in project 'EvMobile'
+        ➜ Explicit dependency on target 'EvMobile' in project 'EvMobile'
+    Target 'EvMobile' in project 'EvMobile'
+        ➜ Explicit dependency on target 'EvWidget' in project 'EvMobile'
+        ➜ Explicit dependency on target 'EvShare' in project 'EvMobile'
+        ➜ Explicit dependency on target 'EvKit-product' in project 'EvKit'
+    Target 'EvShare' in project 'EvMobile'
+        ➜ Explicit dependency on target 'EvKit-product' in project 'EvKit'
+    Target 'EvKit-product' in project 'EvKit'
+        ➜ Explicit dependency on target 'EvKit' in project 'EvKit'
+    Target 'EvKit' in project 'EvKit' (no dependencies)
+    Target 'EvWidget' in project 'EvMobile' (no dependencies)
+
+GatherProvisioningInputs
+
+CreateBuildDescription
+
+ExecuteExternalTool /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc --version
+
+ExecuteExternalTool /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -v -E -dM -isysroot /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.3.sdk -x c -c /dev/null
+
+ExecuteExternalTool /Applications/Xcode.app/Contents/Developer/usr/bin/actool --print-asset-tag-combinations --output-format xml1 /tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvMobile/Assets.xcassets
+
+ExecuteExternalTool /Applications/Xcode.app/Contents/Developer/usr/bin/actool --version --output-format xml1
+
+ExecuteExternalTool /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld -version_details
+
+Build description signature: a9486cdc820a6b9374293c058d8ba64a
+Build description path: /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/XCBuildData/a9486cdc820a6b9374293c058d8ba64a.xcbuilddata
+ClangStatCache /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-stat-cache /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.3.sdk /tmp/ev2184-ios.zrLoFo/DerivedData/SDKStatCaches.noindex/iphonesimulator27.3-24C60-9839732bbbaeb55941afa31d70fd75ba7039310f09529eea304b1d109e615e34.sdkstatcache
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvMobile.xcodeproj
+    /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-stat-cache /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.3.sdk -o /tmp/ev2184-ios.zrLoFo/DerivedData/SDKStatCaches.noindex/iphonesimulator27.3-24C60-9839732bbbaeb55941afa31d70fd75ba7039310f09529eea304b1d109e615e34.sdkstatcache
+
+ProcessInfoPlistFile /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvWidget.appex/Info.plist /tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvWidget/Info.plist (in target 'EvWidget' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-infoPlistUtility /tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvWidget/Info.plist -producttype com.apple.product-type.app-extension -expandbuildsettings -format binary -platform iphonesimulator -o /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvWidget.appex/Info.plist
+
+SwiftDriver EvMobile normal arm64 com.apple.xcode.tools.swift.compiler (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-SwiftDriver -- /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name ev -Onone @/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev.SwiftFileList -DDEBUG -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.3.sdk -target arm64-apple-ios26.0-simulator -g -module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/ModuleCache.noindex -Xfrontend -serialize-debugging-options -enable-testing -index-store-path /tmp/ev2184-ios.zrLoFo/DerivedData/Index.noindex/DataStore -Xcc -D_LIBCPP_HARDENING_MODE\=_LIBCPP_HARDENING_MODE_DEBUG -swift-version 6 -I /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator -F /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/PackageFrameworks -F /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator -c -j12 -enable-batch-mode -incremental -Xcc -ivfsstatcache -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/SDKStatCaches.noindex/iphonesimulator27.3-24C60-9839732bbbaeb55941afa31d70fd75ba7039310f09529eea304b1d109e615e34.sdkstatcache -output-file-map /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/EvMobile-OutputFileMap.json -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/ModuleCache.noindex -sdk-module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /tmp/ev2184-ios.zrLoFo/DerivedData/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -emit-const-values -const-gather-protocols-list /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/EvMobile_const_extract_protocols.json -Xcc -iquote -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev-generated-files.hmap -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev-own-target-headers.hmap -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev-all-non-framework-target-headers.hmap -Xcc -ivfsoverlay -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile-b8e45c700ece7c4c80f5f0cc335b7fb6-VFS-iphonesimulator/all-product-headers.yaml -Xcc -iquote -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev-project-headers.hmap -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/include -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/DerivedSources-normal/arm64 -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/DerivedSources/arm64 -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/DerivedSources -Xcc -DDEBUG\=1 -emit-objc-header -emit-objc-header-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev-Swift.h -working-directory /tmp/ev2184-ios.zrLoFo/repo/apps/ios -experimental-emit-module-separately -disable-cmo
+
+ProcessInfoPlistFile /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvShare.appex/Info.plist /tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvShare/Info.plist (in target 'EvShare' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-infoPlistUtility /tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvShare/Info.plist -producttype com.apple.product-type.app-extension -expandbuildsettings -format binary -platform iphonesimulator -o /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvShare.appex/Info.plist
+
+SwiftCompile normal arm64 Compiling\ LinkedSessionsSection.swift /tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvMobile/SessionDetail/LinkedSessionsSection.swift (in target 'EvMobile' from project 'EvMobile')
+
+SwiftCompile normal arm64 /tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvMobile/SessionDetail/LinkedSessionsSection.swift (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-SwiftPerFileCompile LinkedSessionsSection.swift
+
+SwiftEmitModule normal arm64 Emitting\ module\ for\ ev (in target 'EvMobile' from project 'EvMobile')
+
+SwiftCompile normal arm64 (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    
+
+/tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvMobile/SessionDetail/FeedRows.swift:267:27: warning: Storing a closure in '@Entry var readWhole' may invalidate dependents on every update because closures may not be comparable. (from macro 'Entry ')
+265 | extension EnvironmentValues {
+266 |     /// Opens text whole in a sheet; nil where there is none to open.
+267 |     @Entry var readWhole: (@MainActor (Reading) -> Void)?
+    |                           `- warning: Storing a closure in '@Entry var readWhole' may invalidate dependents on every update because closures may not be comparable. (from macro 'Entry ')
+268 |     /// Starts a new session from this one's conversation through the
+269 |     /// message recorded at a seq; nil where that cannot be done.
+
+/tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvMobile/SessionDetail/FeedRows.swift:270:26: warning: Storing a closure in '@Entry var forkFrom' may invalidate dependents on every update because closures may not be comparable. (from macro 'Entry ')
+268 |     /// Starts a new session from this one's conversation through the
+269 |     /// message recorded at a seq; nil where that cannot be done.
+270 |     @Entry var forkFrom: (@MainActor (UInt64) -> Void)?
+    |                          `- warning: Storing a closure in '@Entry var forkFrom' may invalidate dependents on every update because closures may not be comparable. (from macro 'Entry ')
+271 |     /// Opens another session, as one just forked from this one.
+272 |     @Entry var openSession: (@MainActor (SessionRef) -> Void)?
+
+/tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvMobile/SessionDetail/FeedRows.swift:272:29: warning: Storing a closure in '@Entry var openSession' may invalidate dependents on every update because closures may not be comparable. (from macro 'Entry ')
+270 |     @Entry var forkFrom: (@MainActor (UInt64) -> Void)?
+271 |     /// Opens another session, as one just forked from this one.
+272 |     @Entry var openSession: (@MainActor (SessionRef) -> Void)?
+    |                             `- warning: Storing a closure in '@Entry var openSession' may invalidate dependents on every update because closures may not be comparable. (from macro 'Entry ')
+273 |     /// The server of the session on screen, for links to its other
+274 |     /// sessions, such as a subagent's.
+
+/tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvMobile/SessionDetail/Forward.swift:54:31: warning: Storing a closure in '@Entry var forwardAnswer' may invalidate dependents on every update because closures may not be comparable. (from macro 'Entry ')
+ 52 |     /// Opens the sheet that hands an answer to another session; nil where
+ 53 |     /// there is none to open.
+ 54 |     @Entry var forwardAnswer: (@MainActor (Forwarded) -> Void)?
+    |                               `- warning: Storing a closure in '@Entry var forwardAnswer' may invalidate dependents on every update because closures may not be comparable. (from macro 'Entry ')
+ 55 | }
+ 56 | 
+
+/tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvMobile/GitHub/GitHubRoutes.swift:37:28: warning: Storing a closure in '@Entry var openGitHub' may invalidate dependents on every update because closures may not be comparable. (from macro 'Entry ')
+ 35 | extension EnvironmentValues {
+ 36 |     /// Opens a GitHub page over the one on screen; nil where none can be.
+ 37 |     @Entry var openGitHub: (@MainActor (GitHubRoute) -> Void)?
+    |                            `- warning: Storing a closure in '@Entry var openGitHub' may invalidate dependents on every update because closures may not be comparable. (from macro 'Entry ')
+ 38 | }
+ 39 | 
+
+/tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvMobile/SessionDetail/GoalSheet.swift:288:26: warning: Storing a closure in '@Entry var openGoal' may invalidate dependents on every update because closures may not be comparable. (from macro 'Entry ')
+286 | extension EnvironmentValues {
+287 |     /// Opens Goal Details for the page; nil where there is none.
+288 |     @Entry var openGoal: (@MainActor (Goal) -> Void)?
+    |                          `- warning: Storing a closure in '@Entry var openGoal' may invalidate dependents on every update because closures may not be comparable. (from macro 'Entry ')
+289 | }
+290 | 
+SwiftDriverJobDiscovery normal arm64 Compiling LinkedSessionsSection.swift (in target 'EvMobile' from project 'EvMobile')
+
+SwiftCompile normal arm64 Compiling\ SessionSheet.swift /tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvMobile/SessionDetail/SessionSheet.swift (in target 'EvMobile' from project 'EvMobile')
+
+SwiftCompile normal arm64 /tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvMobile/SessionDetail/SessionSheet.swift (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-SwiftPerFileCompile SessionSheet.swift
+
+SwiftDriverJobDiscovery normal arm64 Compiling SessionSheet.swift (in target 'EvMobile' from project 'EvMobile')
+
+SwiftDriver\ Compilation EvMobile normal arm64 com.apple.xcode.tools.swift.compiler (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-Swift-Compilation -- /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name ev -Onone @/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev.SwiftFileList -DDEBUG -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.3.sdk -target arm64-apple-ios26.0-simulator -g -module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/ModuleCache.noindex -Xfrontend -serialize-debugging-options -enable-testing -index-store-path /tmp/ev2184-ios.zrLoFo/DerivedData/Index.noindex/DataStore -Xcc -D_LIBCPP_HARDENING_MODE\=_LIBCPP_HARDENING_MODE_DEBUG -swift-version 6 -I /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator -F /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/PackageFrameworks -F /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator -c -j12 -enable-batch-mode -incremental -Xcc -ivfsstatcache -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/SDKStatCaches.noindex/iphonesimulator27.3-24C60-9839732bbbaeb55941afa31d70fd75ba7039310f09529eea304b1d109e615e34.sdkstatcache -output-file-map /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/EvMobile-OutputFileMap.json -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/ModuleCache.noindex -sdk-module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /tmp/ev2184-ios.zrLoFo/DerivedData/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -emit-const-values -const-gather-protocols-list /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/EvMobile_const_extract_protocols.json -Xcc -iquote -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev-generated-files.hmap -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev-own-target-headers.hmap -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev-all-non-framework-target-headers.hmap -Xcc -ivfsoverlay -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile-b8e45c700ece7c4c80f5f0cc335b7fb6-VFS-iphonesimulator/all-product-headers.yaml -Xcc -iquote -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev-project-headers.hmap -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/include -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/DerivedSources-normal/arm64 -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/DerivedSources/arm64 -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/DerivedSources -Xcc -DDEBUG\=1 -emit-objc-header -emit-objc-header-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev-Swift.h -working-directory /tmp/ev2184-ios.zrLoFo/repo/apps/ios -experimental-emit-module-separately -disable-cmo
+
+SwiftDriverJobDiscovery normal arm64 Emitting module for ev (in target 'EvMobile' from project 'EvMobile')
+
+SwiftDriver\ Compilation\ Requirements EvMobile normal arm64 com.apple.xcode.tools.swift.compiler (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-Swift-Compilation-Requirements -- /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name ev -Onone @/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev.SwiftFileList -DDEBUG -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.3.sdk -target arm64-apple-ios26.0-simulator -g -module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/ModuleCache.noindex -Xfrontend -serialize-debugging-options -enable-testing -index-store-path /tmp/ev2184-ios.zrLoFo/DerivedData/Index.noindex/DataStore -Xcc -D_LIBCPP_HARDENING_MODE\=_LIBCPP_HARDENING_MODE_DEBUG -swift-version 6 -I /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator -F /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/PackageFrameworks -F /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator -c -j12 -enable-batch-mode -incremental -Xcc -ivfsstatcache -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/SDKStatCaches.noindex/iphonesimulator27.3-24C60-9839732bbbaeb55941afa31d70fd75ba7039310f09529eea304b1d109e615e34.sdkstatcache -output-file-map /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/EvMobile-OutputFileMap.json -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/ModuleCache.noindex -sdk-module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /tmp/ev2184-ios.zrLoFo/DerivedData/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -emit-const-values -const-gather-protocols-list /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/EvMobile_const_extract_protocols.json -Xcc -iquote -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev-generated-files.hmap -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev-own-target-headers.hmap -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev-all-non-framework-target-headers.hmap -Xcc -ivfsoverlay -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile-b8e45c700ece7c4c80f5f0cc335b7fb6-VFS-iphonesimulator/all-product-headers.yaml -Xcc -iquote -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev-project-headers.hmap -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/include -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/DerivedSources-normal/arm64 -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/DerivedSources/arm64 -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/DerivedSources -Xcc -DDEBUG\=1 -emit-objc-header -emit-objc-header-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev-Swift.h -working-directory /tmp/ev2184-ios.zrLoFo/repo/apps/ios -experimental-emit-module-separately -disable-cmo
+
+Copy /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.swiftmodule/Project/arm64-apple-ios-simulator.swiftsourceinfo /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev.swiftsourceinfo (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks -rename /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev.swiftsourceinfo /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.swiftmodule/Project/arm64-apple-ios-simulator.swiftsourceinfo
+
+Copy /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.swiftmodule/arm64-apple-ios-simulator.abi.json /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev.abi.json (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks -rename /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev.abi.json /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.swiftmodule/arm64-apple-ios-simulator.abi.json
+
+Copy /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.swiftmodule/arm64-apple-ios-simulator.swiftmodule /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev.swiftmodule (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks -rename /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev.swiftmodule /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.swiftmodule/arm64-apple-ios-simulator.swiftmodule
+
+Ld /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/ev.debug.dylib normal (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -Xlinker -reproducible -target arm64-apple-ios26.0-simulator -dynamiclib -isysroot /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.3.sdk -O0 -Xlinker -no_warn_duplicate_libraries -L/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EagerLinkingTBDs/Debug-iphonesimulator -L/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator -F/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EagerLinkingTBDs/Debug-iphonesimulator -F/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/PackageFrameworks -F/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator -filelist /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev.LinkFileList -install_name @rpath/ev.debug.dylib -Xlinker -rpath -Xlinker @loader_path -Xlinker -rpath -Xlinker /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/PackageFrameworks -Xlinker -rpath -Xlinker @executable_path/Frameworks -Xlinker -dead_strip -Xlinker -object_path_lto -Xlinker /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev_lto.o -rdynamic -Xlinker -no_deduplicate -Xlinker -objc_abi_version -Xlinker 2 -Xlinker -dependency_info -Xlinker /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev_dependency_info.dat -fobjc-link-runtime -L/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphonesimulator -L/usr/lib/swift -Xlinker -add_ast_path -Xlinker /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev.swiftmodule -Xlinker -alias -Xlinker _main -Xlinker ___debug_main_executable_dylib_entry_point -Xlinker -no_adhoc_codesign -o /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/ev.debug.dylib
+
+ConstructStubExecutorLinkFileList /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev-ExecutorLinkFileList-normal-arm64.txt (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    construct-stub-executor-link-file-list /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/ev.debug.dylib /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/usr/lib/libPreviewsJITStubExecutor_no_swift_entry_point.a /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/usr/lib/libPreviewsJITStubExecutor.a --output /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev-ExecutorLinkFileList-normal-arm64.txt
+note: Using stub executor library with Swift entry point. (in target 'EvMobile' from project 'EvMobile')
+
+Ld /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/ev normal (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -Xlinker -reproducible -target arm64-apple-ios26.0-simulator -isysroot /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.3.sdk -O0 -Xlinker -no_warn_duplicate_libraries -L/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator -F/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/PackageFrameworks -F/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator -Xlinker -rpath -Xlinker @executable_path -Xlinker -rpath -Xlinker @loader_path -Xlinker -rpath -Xlinker /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/PackageFrameworks -Xlinker -rpath -Xlinker @executable_path/Frameworks -rdynamic -Xlinker -no_deduplicate -Xlinker -objc_abi_version -Xlinker 2 -e ___debug_blank_executor_main -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __debug_dylib -Xlinker /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev-DebugDylibPath-normal-arm64.txt -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __debug_instlnm -Xlinker /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev-DebugDylibInstallName-normal-arm64.txt -Xlinker -filelist -Xlinker /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev-ExecutorLinkFileList-normal-arm64.txt -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev.app-Simulated.xcent -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __ents_der -Xlinker /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev.app-Simulated.xcent.der /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/ev.debug.dylib -Xlinker -no_adhoc_codesign -o /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/ev
+
+Copy /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvShare.appex /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvShare.appex (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -exclude Headers -exclude PrivateHeaders -exclude Modules -exclude \*.tbd -resolve-src-symlinks -remove-static-executable /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvShare.appex /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns
+
+Copy /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvWidget.appex /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvWidget.appex (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -exclude Headers -exclude PrivateHeaders -exclude Modules -exclude \*.tbd -resolve-src-symlinks -remove-static-executable /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvWidget.appex /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns
+
+ExtractAppIntentsMetadata (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsmetadataprocessor --toolchain-dir /var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-v27.3.47.0.C5Wkj8/Metal.xctoolchain --module-name ev --sdk-root /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.3.sdk --xcode-version 27C47 --platform-family iOS --deployment-target 26.0 --bundle-identifier dev.cirocosta.ev.mobile --output /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app --target-triple arm64-apple-ios26.0-simulator --binary-file /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/ev --dependency-file /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev_dependency_info.dat --stringsdata-file /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ExtractedAppShortcutsMetadata.stringsdata --source-file-list /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev.SwiftFileList --metadata-file-list /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev.DependencyMetadataFileList --static-metadata-file-list /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev.DependencyStaticMetadataFileList --swift-const-vals-list /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/Objects-normal/arm64/ev.SwiftConstValuesFileList --compile-time-extraction --deployment-aware-processing --no-app-shortcuts-localization
+2026-12-25 21:39:41.582 appintentsmetadataprocessor[41507:11649041] Starting App Intents metadata extraction
+2026-12-25 21:39:41.586 appintentsmetadataprocessor[41507:11649041] warning: Metadata extraction skipped, no AppIntents.framework dependency found
+
+ProcessInfoPlistFile /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/Info.plist /tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvMobile/Info.plist (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-infoPlistUtility /tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvMobile/Info.plist -producttype com.apple.product-type.application -genpkginfo /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PkgInfo -expandbuildsettings -format binary -platform iphonesimulator -additionalcontentfile /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/assetcatalog_generated_info.plist -scanforprivacyfile /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvShare.appex -scanforprivacyfile /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvWidget.appex -o /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/Info.plist
+
+SwiftDriver EvMobileTests normal arm64 com.apple.xcode.tools.swift.compiler (in target 'EvMobileTests' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-SwiftDriver -- /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name EvMobileTests -Onone @/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests.SwiftFileList -DDEBUG -plugin-path /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.3.sdk -target arm64-apple-ios26.0-simulator -g -module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/ModuleCache.noindex -Xfrontend -serialize-debugging-options -enable-testing -index-store-path /tmp/ev2184-ios.zrLoFo/DerivedData/Index.noindex/DataStore -Xcc -D_LIBCPP_HARDENING_MODE\=_LIBCPP_HARDENING_MODE_DEBUG -swift-version 6 -I /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator -Isystem /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/usr/lib -F /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/PackageFrameworks -F /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator -F /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/Library/Frameworks -F /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.3.sdk/Developer/Library/Frameworks -c -j12 -enable-batch-mode -incremental -Xcc -ivfsstatcache -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/SDKStatCaches.noindex/iphonesimulator27.3-24C60-9839732bbbaeb55941afa31d70fd75ba7039310f09529eea304b1d109e615e34.sdkstatcache -output-file-map /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests-OutputFileMap.json -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/ModuleCache.noindex -sdk-module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /tmp/ev2184-ios.zrLoFo/DerivedData/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -emit-const-values -const-gather-protocols-list /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests_const_extract_protocols.json -Xcc -iquote -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/EvMobileTests-generated-files.hmap -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/EvMobileTests-own-target-headers.hmap -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/EvMobileTests-all-non-framework-target-headers.hmap -Xcc -ivfsoverlay -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile-b8e45c700ece7c4c80f5f0cc335b7fb6-VFS-iphonesimulator/all-product-headers.yaml -Xcc -iquote -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/EvMobileTests-project-headers.hmap -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/include -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/DerivedSources-normal/arm64 -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/DerivedSources/arm64 -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/DerivedSources -Xcc -DDEBUG\=1 -emit-objc-header -emit-objc-header-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests-Swift.h -working-directory /tmp/ev2184-ios.zrLoFo/repo/apps/ios -experimental-emit-module-separately -disable-cmo
+
+CopySwiftLibs /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-swiftStdLibTool --copy --verbose --sign - --scan-executable /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/ev.debug.dylib --scan-folder /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/Frameworks --scan-folder /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns --scan-folder /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/SystemExtensions --scan-folder /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/Extensions --platform iphonesimulator --toolchain /var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-v27.3.47.0.C5Wkj8/Metal.xctoolchain --toolchain /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain --destination /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/Frameworks --strip-bitcode --strip-bitcode-tool /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/bitcode_strip --emit-dependency-info /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/SwiftStdLibToolInputDependencies.dep --filter-for-swift-os
+
+ProcessInfoPlistFile /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvMobileTests.xctest/Info.plist /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/empty-EvMobileTests.plist (in target 'EvMobileTests' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-infoPlistUtility /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/empty-EvMobileTests.plist -producttype com.apple.product-type.bundle.unit-test -expandbuildsettings -format binary -platform iphonesimulator -o /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvMobileTests.xctest/Info.plist
+
+SwiftEmitModule normal arm64 Emitting\ module\ for\ EvMobileTests (in target 'EvMobileTests' from project 'EvMobile')
+
+SwiftCompile normal arm64 (in target 'EvMobileTests' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    
+
+SwiftCompile normal arm64 Compiling\ LinkedSessionsTests.swift /tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvMobileTests/LinkedSessionsTests.swift (in target 'EvMobileTests' from project 'EvMobile')
+
+SwiftCompile normal arm64 /tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvMobileTests/LinkedSessionsTests.swift (in target 'EvMobileTests' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-SwiftPerFileCompile LinkedSessionsTests.swift
+
+SwiftDriverJobDiscovery normal arm64 Compiling LinkedSessionsTests.swift (in target 'EvMobileTests' from project 'EvMobile')
+
+SwiftDriverJobDiscovery normal arm64 Emitting module for EvMobileTests (in target 'EvMobileTests' from project 'EvMobile')
+
+SwiftDriver\ Compilation\ Requirements EvMobileTests normal arm64 com.apple.xcode.tools.swift.compiler (in target 'EvMobileTests' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-Swift-Compilation-Requirements -- /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name EvMobileTests -Onone @/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests.SwiftFileList -DDEBUG -plugin-path /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.3.sdk -target arm64-apple-ios26.0-simulator -g -module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/ModuleCache.noindex -Xfrontend -serialize-debugging-options -enable-testing -index-store-path /tmp/ev2184-ios.zrLoFo/DerivedData/Index.noindex/DataStore -Xcc -D_LIBCPP_HARDENING_MODE\=_LIBCPP_HARDENING_MODE_DEBUG -swift-version 6 -I /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator -Isystem /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/usr/lib -F /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/PackageFrameworks -F /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator -F /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/Library/Frameworks -F /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.3.sdk/Developer/Library/Frameworks -c -j12 -enable-batch-mode -incremental -Xcc -ivfsstatcache -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/SDKStatCaches.noindex/iphonesimulator27.3-24C60-9839732bbbaeb55941afa31d70fd75ba7039310f09529eea304b1d109e615e34.sdkstatcache -output-file-map /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests-OutputFileMap.json -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/ModuleCache.noindex -sdk-module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /tmp/ev2184-ios.zrLoFo/DerivedData/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -emit-const-values -const-gather-protocols-list /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests_const_extract_protocols.json -Xcc -iquote -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/EvMobileTests-generated-files.hmap -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/EvMobileTests-own-target-headers.hmap -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/EvMobileTests-all-non-framework-target-headers.hmap -Xcc -ivfsoverlay -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile-b8e45c700ece7c4c80f5f0cc335b7fb6-VFS-iphonesimulator/all-product-headers.yaml -Xcc -iquote -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/EvMobileTests-project-headers.hmap -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/include -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/DerivedSources-normal/arm64 -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/DerivedSources/arm64 -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/DerivedSources -Xcc -DDEBUG\=1 -emit-objc-header -emit-objc-header-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests-Swift.h -working-directory /tmp/ev2184-ios.zrLoFo/repo/apps/ios -experimental-emit-module-separately -disable-cmo
+
+SwiftDriver\ Compilation EvMobileTests normal arm64 com.apple.xcode.tools.swift.compiler (in target 'EvMobileTests' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-Swift-Compilation -- /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name EvMobileTests -Onone @/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests.SwiftFileList -DDEBUG -plugin-path /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.3.sdk -target arm64-apple-ios26.0-simulator -g -module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/ModuleCache.noindex -Xfrontend -serialize-debugging-options -enable-testing -index-store-path /tmp/ev2184-ios.zrLoFo/DerivedData/Index.noindex/DataStore -Xcc -D_LIBCPP_HARDENING_MODE\=_LIBCPP_HARDENING_MODE_DEBUG -swift-version 6 -I /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator -Isystem /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/usr/lib -F /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/PackageFrameworks -F /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator -F /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/Library/Frameworks -F /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.3.sdk/Developer/Library/Frameworks -c -j12 -enable-batch-mode -incremental -Xcc -ivfsstatcache -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/SDKStatCaches.noindex/iphonesimulator27.3-24C60-9839732bbbaeb55941afa31d70fd75ba7039310f09529eea304b1d109e615e34.sdkstatcache -output-file-map /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests-OutputFileMap.json -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/ModuleCache.noindex -sdk-module-cache-path /tmp/ev2184-ios.zrLoFo/DerivedData/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /tmp/ev2184-ios.zrLoFo/DerivedData/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -emit-const-values -const-gather-protocols-list /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests_const_extract_protocols.json -Xcc -iquote -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/EvMobileTests-generated-files.hmap -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/EvMobileTests-own-target-headers.hmap -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/EvMobileTests-all-non-framework-target-headers.hmap -Xcc -ivfsoverlay -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile-b8e45c700ece7c4c80f5f0cc335b7fb6-VFS-iphonesimulator/all-product-headers.yaml -Xcc -iquote -Xcc /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/EvMobileTests-project-headers.hmap -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/include -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/DerivedSources-normal/arm64 -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/DerivedSources/arm64 -Xcc -I/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/DerivedSources -Xcc -DDEBUG\=1 -emit-objc-header -emit-objc-header-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests-Swift.h -working-directory /tmp/ev2184-ios.zrLoFo/repo/apps/ios -experimental-emit-module-separately -disable-cmo
+
+Copy /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvMobileTests.swiftmodule/Project/arm64-apple-ios-simulator.swiftsourceinfo /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests.swiftsourceinfo (in target 'EvMobileTests' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks -rename /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests.swiftsourceinfo /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvMobileTests.swiftmodule/Project/arm64-apple-ios-simulator.swiftsourceinfo
+
+Copy /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvMobileTests.swiftmodule/arm64-apple-ios-simulator.swiftmodule /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests.swiftmodule (in target 'EvMobileTests' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks -rename /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests.swiftmodule /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvMobileTests.swiftmodule/arm64-apple-ios-simulator.swiftmodule
+
+Copy /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvMobileTests.swiftmodule/arm64-apple-ios-simulator.abi.json /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests.abi.json (in target 'EvMobileTests' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks -rename /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests.abi.json /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvMobileTests.swiftmodule/arm64-apple-ios-simulator.abi.json
+
+Ld /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvMobileTests.xctest/EvMobileTests normal (in target 'EvMobileTests' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -Xlinker -reproducible -target arm64-apple-ios26.0-simulator -bundle -isysroot /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.3.sdk -O0 -Xlinker -no_warn_duplicate_libraries -L/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EagerLinkingTBDs/Debug-iphonesimulator -L/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator -L/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/usr/lib -F/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EagerLinkingTBDs/Debug-iphonesimulator -F/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/PackageFrameworks -F/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator -iframework /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/Library/Frameworks -iframework /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.3.sdk/Developer/Library/Frameworks -filelist /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests.LinkFileList -Xlinker -rpath -Xlinker @loader_path -Xlinker -rpath -Xlinker /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/PackageFrameworks -Xlinker -rpath -Xlinker @loader_path/Frameworks -Xlinker -rpath -Xlinker @executable_path/Frameworks -Xlinker -dead_strip -bundle_loader /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/ev -Xlinker -object_path_lto -Xlinker /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests_lto.o -rdynamic -Xlinker -no_deduplicate -Xlinker -objc_abi_version -Xlinker 2 -Xlinker -dependency_info -Xlinker /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests_dependency_info.dat -fobjc-link-runtime -L/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphonesimulator -L/usr/lib/swift -Xlinker -add_ast_path -Xlinker /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests.swiftmodule -Xlinker -needed_framework -Xlinker XCTest -framework XCTest -Xlinker -needed-lXCTestSwiftSupport -lXCTestSwiftSupport /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/ev.debug.dylib -Xlinker -no_adhoc_codesign -o /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvMobileTests.xctest/EvMobileTests
+
+CopySwiftLibs /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvMobileTests.xctest (in target 'EvMobileTests' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-swiftStdLibTool --copy --verbose --sign - --scan-executable /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvMobileTests.xctest/EvMobileTests --scan-folder /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvMobileTests.xctest/Frameworks --scan-folder /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvMobileTests.xctest/PlugIns --scan-folder /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvMobileTests.xctest/SystemExtensions --scan-folder /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvMobileTests.xctest/Extensions --platform iphonesimulator --toolchain /var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-v27.3.47.0.C5Wkj8/Metal.xctoolchain --toolchain /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain --destination /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvMobileTests.xctest/Frameworks --strip-bitcode --scan-executable /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/usr/lib/libXCTestSwiftSupport.dylib --strip-bitcode-tool /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/bitcode_strip --emit-dependency-info /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/SwiftStdLibToolInputDependencies.dep --filter-for-swift-os
+
+ExtractAppIntentsMetadata (in target 'EvMobileTests' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsmetadataprocessor --toolchain-dir /var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-v27.3.47.0.C5Wkj8/Metal.xctoolchain --module-name EvMobileTests --sdk-root /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.3.sdk --xcode-version 27C47 --platform-family iOS --deployment-target 26.0 --bundle-identifier dev.cirocosta.ev.mobile.tests --output /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvMobileTests.xctest --target-triple arm64-apple-ios26.0-simulator --binary-file /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvMobileTests.xctest/EvMobileTests --dependency-file /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests_dependency_info.dat --stringsdata-file /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/ExtractedAppShortcutsMetadata.stringsdata --source-file-list /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests.SwiftFileList --metadata-file-list /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/EvMobileTests.DependencyMetadataFileList --static-metadata-file-list /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/EvMobileTests.DependencyStaticMetadataFileList --swift-const-vals-list /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileTests.build/Objects-normal/arm64/EvMobileTests.SwiftConstValuesFileList --compile-time-extraction --deployment-aware-processing --no-app-shortcuts-localization
+2026-12-25 21:39:44.140 appintentsmetadataprocessor[41535:11649215] Starting App Intents metadata extraction
+2026-12-25 21:39:44.141 appintentsmetadataprocessor[41535:11649215] warning: Metadata extraction skipped, no AppIntents.framework dependency found
+
+CodeSign /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvMobileTests.xctest (in target 'EvMobileTests' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    
+    Signing Identity:     "Sign to Run Locally"
+    
+    /usr/bin/codesign --force --sign - --timestamp\=none --generate-entitlement-der --strip-disallowed-xattrs /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvMobileTests.xctest
+
+CodeSign /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/ev.debug.dylib (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    
+    Signing Identity:     "Sign to Run Locally"
+    
+    /usr/bin/codesign --force --sign - --timestamp\=none --generate-entitlement-der --strip-disallowed-xattrs /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/ev.debug.dylib
+
+CodeSign /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/__preview.dylib (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    
+    Signing Identity:     "Sign to Run Locally"
+    
+    /usr/bin/codesign --force --sign - --timestamp\=none --generate-entitlement-der --strip-disallowed-xattrs /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/__preview.dylib
+/tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/__preview.dylib: replacing existing signature
+
+CodeSign /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    
+    Signing Identity:     "Sign to Run Locally"
+    
+    /usr/bin/codesign --force --sign - --entitlements /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobile.build/ev.app.xcent --timestamp\=none --generate-entitlement-der --strip-disallowed-xattrs /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app
+
+ValidateEmbeddedBinary /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvShare.appex (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    /Applications/Xcode.app/Contents/Developer/usr/bin/embeddedBinaryValidationUtility /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvShare.appex -signing-cert - -info-plist-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/Info.plist
+
+ValidateEmbeddedBinary /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvWidget.appex (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    /Applications/Xcode.app/Contents/Developer/usr/bin/embeddedBinaryValidationUtility /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/PlugIns/EvWidget.appex -signing-cert - -info-plist-path /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app/Info.plist
+
+Validate /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app (in target 'EvMobile' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-validationUtility /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/ev.app -shallow-bundle -infoplist-subpath Info.plist
+
+ProcessInfoPlistFile /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvMobileUITests-Runner.app/PlugIns/EvMobileUITests.xctest/Info.plist /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileUITests.build/empty-EvMobileUITests.plist (in target 'EvMobileUITests' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-infoPlistUtility /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileUITests.build/empty-EvMobileUITests.plist -producttype com.apple.product-type.bundle.ui-testing -expandbuildsettings -format binary -platform iphonesimulator -additionalcontentfile /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileUITests.build/ProductTypeInfoPlistAdditions.plist -o /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvMobileUITests-Runner.app/PlugIns/EvMobileUITests.xctest/Info.plist
+
+CopySwiftLibs /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvMobileUITests-Runner.app/PlugIns/EvMobileUITests.xctest (in target 'EvMobileUITests' from project 'EvMobile')
+    cd /tmp/ev2184-ios.zrLoFo/repo/apps/ios
+    builtin-swiftStdLibTool --copy --verbose --sign - --scan-executable /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvMobileUITests-Runner.app/PlugIns/EvMobileUITests.xctest/EvMobileUITests --scan-folder /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvMobileUITests-Runner.app/PlugIns/EvMobileUITests.xctest/Frameworks --scan-folder /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvMobileUITests-Runner.app/PlugIns/EvMobileUITests.xctest/PlugIns --scan-folder /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvMobileUITests-Runner.app/PlugIns/EvMobileUITests.xctest/SystemExtensions --scan-folder /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvMobileUITests-Runner.app/PlugIns/EvMobileUITests.xctest/Extensions --platform iphonesimulator --toolchain /var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-v27.3.47.0.C5Wkj8/Metal.xctoolchain --toolchain /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain --destination /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Products/Debug-iphonesimulator/EvMobileUITests-Runner.app/PlugIns/EvMobileUITests.xctest/Frameworks --strip-bitcode --scan-executable /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/usr/lib/libXCTestSwiftSupport.dylib --strip-bitcode-tool /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/bitcode_strip --emit-dependency-info /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/EvMobile.build/Debug-iphonesimulator/EvMobileUITests.build/SwiftStdLibToolInputDependencies.dep --filter-for-swift-os
+
+PruneExplicitPrecompiledModules /tmp/ev2184-ios.zrLoFo/DerivedData/SDKExplicitPrecompiledModules
+
+PruneExplicitPrecompiledModules /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/ExplicitPrecompiledModules
+
+PruneExplicitPrecompiledModules /tmp/ev2184-ios.zrLoFo/DerivedData/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules
+
+2026-12-25 21:40:09.626248-0500 ev[41827:11652381] [] nw_listener_socket_inbox_create_socket setsockopt SO_NECP_LISTENUUID failed [2: No such file or directory]
+IOSurfaceClientSetSurfaceNotify failed e00002c7
+2026-12-25 21:40:09.797417-0500 ev[41827:11651602] [API] cannot add handler to 0 from 0 - dropping
+2026-12-25 21:40:09.801351-0500 ev[41827:11651602] [XPCErrors] non-launching port is incompatible with service identifier "com.apple.PointerUI.pointeruid.default-service"
+2026-12-25 21:40:09.841411-0500 ev[41827:11651602] [API] cannot add handler to 0 from 0 - dropping
+Test Suite 'Selected tests' started at 2026-12-25 21:40:10.908.
+Test Suite 'EvMobileTests.xctest' started at 2026-12-25 21:40:10.908.
+Test Suite 'EvMobileTests.xctest' passed at 2026-12-25 21:40:10.908.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+Test Suite 'Selected tests' passed at 2026-12-25 21:40:10.910.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.002) seconds
+◇ Test run started.
+↳ Testing Library Version: 2503
+↳ Target Platform: arm64-apple-ios17.0-simulator
+◇ Suite LinkedSessionsTests started.
+◇ Test linkedObservationsExpireFromRequestStartAndCannotCrossABinding() started.
+✔ Test linkedObservationsExpireFromRequestStartAndCannotCrossABinding() passed after 0.009 seconds.
+◇ Test linkedReplayPublishesOnlyAtCatchUpAndNeverRebuildsFeed() started.
+✔ Test linkedReplayPublishesOnlyAtCatchUpAndNeverRebuildsFeed() passed after 0.006 seconds.
+✔ Suite LinkedSessionsTests passed after 0.016 seconds.
+✔ Test run with 2 tests in 1 suite passed after 0.020 seconds.
+2026-12-25 21:40:12.178714-0500 EvMobileUITests-Runner[41902:11652691] [Default] Running tests...
+    t =      nans Interface orientation changed to Portrait
+Test Suite 'Selected tests' started at 2026-12-25 21:40:14.898.
+Test Suite 'EvMobileUITests.xctest' started at 2026-12-25 21:40:14.899.
+Test Suite 'GalleryTests' started at 2026-12-25 21:40:14.899.
+Test Case '-[EvMobileUITests.GalleryTests testLinkedSessionsShowObservedGroupsAndNavigate]' started.
+    t =     0.00s Start Test at 2026-12-25 21:40:14.900
+    t =     0.28s Set Up
+    t =     0.28s Setting device orientation to Portrait
+    t =     0.31s     Device orientation changed to Portrait
+    t =     0.36s     Wait for com.apple.springboard to idle
+    t =     0.77s Open dev.cirocosta.ev.mobile
+    t =     0.77s     Launch dev.cirocosta.ev.mobile
+2026-12-25 21:40:16.346 xcodebuild[41423:11648553] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+2026-12-25 21:40:16.346 xcodebuild[41423:11648553] [MT] IDELaunchParametersSnapshot: no debugger version
+objc[41902]: Class UIAccessibilityLoaderWebShared is implemented in both /private/var/run/com.apple.security.cryptexd/mnt/com.apple.iPhoneOS.SimulatorRuntime-v24.2.8117.0.1UKjiY/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebCore.axbundle/WebCore (0x104e14310) and /private/var/run/com.apple.security.cryptexd/mnt/com.apple.iPhoneOS.SimulatorRuntime-v24.2.8117.0.1UKjiY/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebKit.axbundle/WebKit (0x104e48398). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+    t =     2.23s         Setting up automation session
+    t =     4.85s         Wait for dev.cirocosta.ev.mobile to idle
+    t =     5.92s Waiting 10.0s for "gallery-linked-sessions" Other to exist
+    t =     6.98s     Checking `Expect predicate `existsNoRetry == 1` for object "gallery-linked-sessions" Other`
+    t =     6.98s         Checking existence of `"gallery-linked-sessions" Other`
+    t =     7.07s Get number of matches for: Elements matching predicate 'identifier BEGINSWITH "gallery-" AND identifier != "gallery-linked-sessions"'
+    t =     7.09s Tap "Open Session Details" Button
+    t =     7.12s     Wait for dev.cirocosta.ev.mobile to idle
+    t =     7.23s     Find the "Open Session Details" Button
+    t =     7.32s     Check for interrupting elements affecting "Open Session Details" Button
+    t =     7.39s     Synthesize event
+    t =     7.87s     Wait for dev.cirocosta.ev.mobile to idle
+    t =     8.41s Waiting 10.0s for "1 active" StaticText to exist
+    t =     9.46s     Checking `Expect predicate `existsNoRetry == 1` for object "1 active" StaticText`
+    t =     9.46s         Checking existence of `"1 active" StaticText`
+    t =     9.52s Checking existence of `"Waiting" StaticText`
+    t =     9.53s Checking existence of `"Status unknown" StaticText`
+    t =     9.55s Checking existence of `"Finished (1)" Button`
+    t =     9.57s Tap "Finished (1)" Button
+    t =     9.57s     Wait for dev.cirocosta.ev.mobile to idle
+    t =     9.57s     Find the "Finished (1)" Button
+    t =     9.59s     Check for interrupting elements affecting "Finished (1)" Button
+    t =     9.62s     Synthesize event
+    t =     9.91s     Wait for dev.cirocosta.ev.mobile to idle
+    t =    10.61s Waiting 5.0s for "linked-00000000000000000000000000000004" Any to exist
+    t =    11.69s     Checking `Expect predicate `existsNoRetry == 1` for object "linked-00000000000000000000000000000004" Any`
+    t =    11.69s         Checking existence of `"linked-00000000000000000000000000000004" Any`
+    t =    11.77s Tap "Finish running child" Button
+    t =    11.77s     Wait for dev.cirocosta.ev.mobile to idle
+    t =    11.77s     Find the "Finish running child" Button
+    t =    11.79s     Check for interrupting elements affecting "Finish running child" Button
+    t =    11.81s     Synthesize event
+    t =    12.10s     Wait for dev.cirocosta.ev.mobile to idle
+    t =    12.80s Waiting 5.0s for "0 active" StaticText to exist
+    t =    13.80s     Checking `Expect predicate `existsNoRetry == 1` for object "0 active" StaticText`
+    t =    13.80s         Checking existence of `"0 active" StaticText`
+    t =    13.82s Checking existence of `"Finished (2)" Button`
+    t =    13.84s Waiting 10.0s for "linked-00000000000000000000000000000002" Button to exist
+    t =    14.90s     Checking `Expect predicate `existsNoRetry == 1` for object "linked-00000000000000000000000000000002" Button`
+    t =    14.90s         Checking existence of `"linked-00000000000000000000000000000002" Button`
+    t =    14.92s         Capturing element debug description
+    t =    15.89s     Checking `Expect predicate `existsNoRetry == 1` for object "linked-00000000000000000000000000000002" Button`
+    t =    15.89s         Checking existence of `"linked-00000000000000000000000000000002" Button`
+    t =    15.91s         Capturing element debug description
+    t =    16.85s     Checking `Expect predicate `existsNoRetry == 1` for object "linked-00000000000000000000000000000002" Button`
+    t =    16.85s         Checking existence of `"linked-00000000000000000000000000000002" Button`
+    t =    16.87s         Capturing element debug description
+    t =    17.94s     Checking `Expect predicate `existsNoRetry == 1` for object "linked-00000000000000000000000000000002" Button`
+    t =    17.94s         Checking existence of `"linked-00000000000000000000000000000002" Button`
+    t =    17.95s         Capturing element debug description
+    t =    18.90s     Checking `Expect predicate `existsNoRetry == 1` for object "linked-00000000000000000000000000000002" Button`
+    t =    18.90s         Checking existence of `"linked-00000000000000000000000000000002" Button`
+    t =    18.92s         Capturing element debug description
+    t =    19.87s     Checking `Expect predicate `existsNoRetry == 1` for object "linked-00000000000000000000000000000002" Button`
+    t =    19.87s         Checking existence of `"linked-00000000000000000000000000000002" Button`
+    t =    19.89s         Capturing element debug description
+    t =    20.85s     Checking `Expect predicate `existsNoRetry == 1` for object "linked-00000000000000000000000000000002" Button`
+    t =    20.85s         Checking existence of `"linked-00000000000000000000000000000002" Button`
+    t =    20.86s         Capturing element debug description
+    t =    21.93s     Checking `Expect predicate `existsNoRetry == 1` for object "linked-00000000000000000000000000000002" Button`
+    t =    21.93s         Checking existence of `"linked-00000000000000000000000000000002" Button`
+    t =    21.95s         Capturing element debug description
+    t =    22.91s     Checking `Expect predicate `existsNoRetry == 1` for object "linked-00000000000000000000000000000002" Button`
+    t =    22.91s         Checking existence of `"linked-00000000000000000000000000000002" Button`
+    t =    22.92s         Capturing element debug description
+    t =    23.84s     Checking `Expect predicate `existsNoRetry == 1` for object "linked-00000000000000000000000000000002" Button`
+    t =    23.84s         Checking existence of `"linked-00000000000000000000000000000002" Button`
+    t =    23.86s         Capturing element debug description
+    t =    23.86s     Checking existence of `"linked-00000000000000000000000000000002" Button`
+    t =    23.88s Collecting debug information to assist test failure triage
+    t =    23.88s     Requesting snapshot of accessibility hierarchy for app with pid 41952
+/tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvMobileUITests/GalleryTests.swift:281: error: -[EvMobileUITests.GalleryTests testLinkedSessionsShowObservedGroupsAndNavigate] : XCTAssertTrue failed
+    t =    24.17s Tap "linked-00000000000000000000000000000002" Button
+    t =    24.17s     Wait for dev.cirocosta.ev.mobile to idle
+    t =    24.17s     Find the "linked-00000000000000000000000000000002" Button
+    t =    25.20s         Find the "linked-00000000000000000000000000000002" Button (retry 1)
+    t =    26.23s         Find the "linked-00000000000000000000000000000002" Button (retry 2)
+    t =    26.24s Requesting snapshot of accessibility hierarchy for app with pid 41952
+/tmp/ev2184-ios.zrLoFo/repo/apps/ios/EvMobileUITests/GalleryTests.swift:282: error: -[EvMobileUITests.GalleryTests testLinkedSessionsShowObservedGroupsAndNavigate] : Failed to tap "linked-00000000000000000000000000000002" Button: No matches found for Elements matching predicate '"linked-00000000000000000000000000000002" IN identifiers' from input {(
+    Button, label: 'Sheet Grabber', value: Half screen,
+    Button, label: 'Open Session Details',
+    Button, label: 'Finish running child',
+    Button, label: 'Close',
+    Button, identifier: 'doc.on.doc', label: 'Copy session ID',
+    Button, label: 'Finished (2)'
+)}
+Possibly caused by runtime issues:
+Automation type mismatch: computed Button from legacy attributes vs DisclosureTriangle from modern attribute. Input attributes and values: {
+    "XC_kAXXCAttributeAutomationType" = 13;
+    "XC_kAXXCAttributeElementBaseType" = NSObject;
+    "XC_kAXXCAttributeElementType" = "SwiftUI.AccessibilityNode";
+    "XC_kAXXCAttributeTraits" = 8589934593;
+}
+See test report attachments for more detail.
+    t =    26.27s Tear Down
+Test Case '-[EvMobileUITests.GalleryTests testLinkedSessionsShowObservedGroupsAndNavigate]' failed (26.608 seconds).
+Test Suite 'GalleryTests' failed at 2026-12-25 21:40:41.509.
+	 Executed 1 test, with 2 failures (0 unexpected) in 26.608 (26.610) seconds
+Test Suite 'EvMobileUITests.xctest' failed at 2026-12-25 21:40:41.509.
+	 Executed 1 test, with 2 failures (0 unexpected) in 26.608 (26.610) seconds
+Test Suite 'Selected tests' failed at 2026-12-25 21:40:41.509.
+	 Executed 1 test, with 2 failures (0 unexpected) in 26.608 (26.611) seconds
+2026-12-25 21:40:41.957 xcodebuild[41423:11648587]  IDETestOperationsObserverDebug: Failure collecting diagnostics from simulator: Process exited with error 72:
+ xcrun: error: unable to find utility "simctl", not a developer tool or in PATH
+
+2026-12-25 21:40:41.965 xcodebuild[41423:11648553] [MT] IDETestOperationsObserverDebug: 57.136 elapsed -- Testing started completed.
+2026-12-25 21:40:41.965 xcodebuild[41423:11648553] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-12-25 21:40:41.965 xcodebuild[41423:11648553] [MT] IDETestOperationsObserverDebug: 57.137 sec, +57.136 sec -- end
+
+Test session results, code coverage, and logs:
+	/tmp/ev2184-ios.zrLoFo/combined-tests.xcresult
+
+Failing tests:
+	GalleryTests.testLinkedSessionsShowObservedGroupsAndNavigate()
+	GalleryTests.testLinkedSessionsShowObservedGroupsAndNavigate()
+
+** TEST FAILED **
+
+Testing started

@@ -1,0 +1,33 @@
+/tmp/ev2184-ios.zrLoFo/prof-candidate-mixed: instruments, 3.49 s recorded, 1 track, 91 functions
+
+     #  kind    unit  samples  weight  name
+  >  1  points  time     3486  3.49 s  Main Thread (0xb259f1) (ReplayProbe, pid: 45519)
+
+Selection: track 1, all of it: 3486 samples, 3.49 s
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 41)
+        own    own%      total  total%  function
+  595.00 ms  17.07%     3.42 s  98.22%  main  ReplayProbe <compiler-generated>
+  378.00 ms  10.84%  525.00 ms  15.06%  initializeWithCopy for Event  ReplayProbe <compiler-generated>
+  342.00 ms   9.81%  466.00 ms  13.37%  Transcript.fold(_:)  ReplayProbe Transcript.swift
+  280.00 ms   8.03%  280.00 ms   8.03%  outlined enum get tag of Event.Payload  ReplayProbe <compiler-generated>
+  168.00 ms   4.82%  264.00 ms   7.57%  Streamed.apply(_:)  ReplayProbe Streamed.swift
+  131.00 ms   3.76%  268.00 ms   7.69%  AsyncCards.fold(_:into:)  ReplayProbe AsyncQuestion.swift
+  127.00 ms   3.64%  127.00 ms   3.64%  outlined copy of Event.Payload  ReplayProbe <compiler-generated>
+  111.00 ms   3.18%     1.70 s  48.71%  Transcript.apply(_:)  ReplayProbe <compiler-generated>
+  107.00 ms   3.07%  406.00 ms  11.65%  bool swift::RefCounts<swift::RefCountBitsT<(swift::RefCountInlinedness)1>>::doDecrementSlow<(swift::PerformDeinit)1>(swift::RefCountBitsT<(swift::RefCountInlinedness)1>, unsigned int)  libswiftCore.dylib
+  106.00 ms   3.04%  106.00 ms   3.04%  __swift_instantiateConcreteTypeFromMangledNameV2  ReplayProbe <compiler-generated>
+  104.00 ms   2.98%  104.00 ms   2.98%  swift_unownedRelease  libswiftCore.dylib
+   89.00 ms   2.55%   89.00 ms   2.55%  swift_release  libswiftCore.dylib
+   87.00 ms   2.50%   87.00 ms   2.50%  swift_arrayDestroy  libswiftCore.dylib
+   79.00 ms   2.27%   79.00 ms   2.27%  outlined consume of Event.Payload  ReplayProbe <compiler-generated>
+   78.00 ms   2.24%  620.00 ms  17.79%  outlined init with copy of Event  ReplayProbe <compiler-generated>
+   78.00 ms   2.24%   78.00 ms   2.24%  swift_deallocClassInstance  libswiftCore.dylib
+   77.00 ms   2.21%  155.00 ms   4.45%  destroy for Event  ReplayProbe <compiler-generated>
+   66.00 ms   1.89%   66.00 ms   1.89%  DYLD-STUB$$swift_bridgeObjectRetain  ReplayProbe
+   64.00 ms   1.84%   64.00 ms   1.84%  _stringCompareWithSmolCheck(_:_:expecting:)  libswiftCore.dylib
+   63.00 ms   1.81%  263.00 ms   7.54%  _swift_release_dealloc  libswiftCore.dylib
+
+Note: Time Profiler assigns a statistical weight to each point sample.
+Note: Samples without a backtrace appear as [no stack] (1).

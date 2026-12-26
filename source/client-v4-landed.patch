@@ -1,0 +1,1182 @@
+diff --git a/apps/ios/EvKit/Sources/EvKit/Event.swift b/apps/ios/EvKit/Sources/EvKit/Event.swift
+index bb622465c..4ea139598 100644
+--- a/apps/ios/EvKit/Sources/EvKit/Event.swift
++++ b/apps/ios/EvKit/Sources/EvKit/Event.swift
+@@ -41,6 +41,7 @@ public struct Event: Decodable, Sendable {
+         case planning(Planning)
+         case fileEdit(FileEdit)
+         case asyncQuestion(AsyncQuestionRecord)
++        case delegation(DelegationRecord)
+         case ping
+         case other
+     }
+@@ -96,6 +97,7 @@ public struct Event: Decodable, Sendable {
+         case "file.edit": decode(FileEdit.self, key: "file_edit").map(Payload.fileEdit)
+         case AsyncQuestionRecord.event: decode(AsyncQuestionRecord.self, key: "async_question")
+             .map(Payload.asyncQuestion)
++        case "delegation": decode(DelegationRecord.self).map(Payload.delegation)
+         case "ping": .ping
+         default: nil
+         }
+diff --git a/apps/ios/EvKit/Sources/EvKit/LinkedSessions.swift b/apps/ios/EvKit/Sources/EvKit/LinkedSessions.swift
+new file mode 100644
+index 000000000..30f156bae
+--- /dev/null
++++ b/apps/ios/EvKit/Sources/EvKit/LinkedSessions.swift
+@@ -0,0 +1,114 @@
++import Foundation
++
++/// Durable membership, not evidence of a live worker.
++public struct DelegationRecord: Decodable, Sendable {
++    public let action: String
++    public let child: String?
++    public let call: String?
++    public let machine: String?
++    public let task: String?
++    public let status: String?
++}
++
++public struct LinkedChild: Equatable, Identifiable, Sendable {
++    public let id: String
++    public let call: String
++    public let task: String
++    public var machine: String?
++    public var status: String
++    public var revision: UInt64
++
++    public var finished: Bool { ["done", "error", "interrupted"].contains(status) }
++    public var local: Bool { machine == "" }
++}
++
++public struct LinkedChildren: Sendable {
++    private var order: [String] = []
++    private var entries: [String: LinkedChild] = [:]
++    public private(set) var revision: UInt64 = 0
++    public var rows: [LinkedChild] { order.compactMap { entries[$0] } }
++
++    mutating func apply(_ record: DelegationRecord, seq: UInt64) {
++        guard seq > 0, let id = record.child, LinkedStatusRequest.validID(id) else { return }
++        switch record.action {
++        case "start":
++            guard entries[id] == nil, let call = record.call, !call.isEmpty else { return }
++            entries[id] = LinkedChild(
++                id: id, call: call, task: record.task ?? "", machine: record.machine,
++                status: record.status ?? "", revision: seq
++            )
++            order.append(id)
++        case "update":
++            guard var child = entries[id], !child.finished else { return }
++            child.status = record.status ?? ""
++            if let machine = record.machine, !machine.isEmpty { child.machine = machine }
++            child.revision = seq
++            entries[id] = child
++        default: return // pause is a delivery fact, not child activity.
++        }
++        revision = seq
++    }
++}
++
++public struct LinkedStatusRequest: Hashable, Sendable {
++    public let parent: String
++    public let incarnation: String
++    public let lineage: String
++    public let children: [String]
++
++    public init?(parent: String, incarnation: String, lineage: String, children: [String]) {
++        guard Self.validID(parent), Self.validID(incarnation), Self.validID(lineage),
++              (1 ... 20).contains(children.count), children.allSatisfy(Self.validID),
++              Set(children).count == children.count else { return nil }
++        self.parent = parent
++        self.incarnation = incarnation
++        self.lineage = lineage
++        self.children = children
++    }
++
++    public static func validID(_ value: String) -> Bool {
++        value.utf8.count == 32 && value.utf8.allSatisfy { (48 ... 57).contains($0) || (97 ... 102).contains($0) }
++    }
++}
++
++public enum LinkedWorkerStatus: String, Sendable, Decodable {
++    case running = "observed_running"
++    case approval = "waiting_approval"
++    case question = "waiting_question"
++    case unknown
++}
++
++public struct LinkedStatusResponse: Decodable, Sendable {
++    public struct Child: Decodable, Sendable {
++        public let session: String
++        public let status: LinkedWorkerStatus
++    }
++
++    public let parent: String
++    public let incarnation: String
++    public let lineage: String
++    public let children: [Child]
++
++    public func matches(_ request: LinkedStatusRequest) -> Bool {
++        parent == request.parent && incarnation == request.incarnation && lineage == request.lineage
++            && children.map(\.session) == request.children
++    }
++}
++
++public extension EvClient {
++    func linkedStatus(_ selection: LinkedStatusRequest) async throws -> LinkedStatusResponse {
++        var r = request(
++            "/v1/sessions/\(selection.parent)/incarnations/\(selection.incarnation)/linked-status",
++            query: [
++                URLQueryItem(name: "lineage", value: selection.lineage),
++                URLQueryItem(name: "children", value: selection.children.joined(separator: ",")),
++            ]
++        )
++        r.cachePolicy = .reloadIgnoringLocalCacheData
++        let response = try await send(r, as: LinkedStatusResponse.self)
++        guard response.matches(selection) else {
++            throw EvError(status: 502, code: "invalid_result", message: "The server answered with another linked selection")
++        }
++        return response
++    }
++}
+diff --git a/apps/ios/EvKit/Sources/EvKit/Session.swift b/apps/ios/EvKit/Sources/EvKit/Session.swift
+index fe3e0b1ad..ee6adea8b 100644
+--- a/apps/ios/EvKit/Sources/EvKit/Session.swift
++++ b/apps/ios/EvKit/Sources/EvKit/Session.swift
+@@ -159,12 +159,19 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
+ 
+     public struct Parent: Decodable, Hashable, Sendable {
+         public var id: String
++        public var session: String?
++        public var call: String?
++        public var machine: String?
++
+         public init(from decoder: Decoder) throws {
+             let c = try decoder.container(keyedBy: CodingKeys.self)
+-            id = c.lenient(.id, "")
++            session = try? c.decode(String.self, forKey: .session)
++            call = try? c.decode(String.self, forKey: .call)
++            machine = try? c.decode(String.self, forKey: .machine)
++            id = session ?? c.lenient(.id, "")
+         }
+ 
+-        enum CodingKeys: String, CodingKey { case id }
++        enum CodingKeys: String, CodingKey { case id, session, call, machine }
+     }
+ 
+     public init(from decoder: Decoder) throws {
+diff --git a/apps/ios/EvKit/Sources/EvKit/Transcript.swift b/apps/ios/EvKit/Sources/EvKit/Transcript.swift
+index 905533e20..452a6c021 100644
+--- a/apps/ios/EvKit/Sources/EvKit/Transcript.swift
++++ b/apps/ios/EvKit/Sources/EvKit/Transcript.swift
+@@ -47,6 +47,7 @@ public struct Transcript: Sendable {
+     /// How many inputs are queued: taken by no turn and not withdrawn.
+     /// Counted as records arrive, not by walking the feed.
+     public private(set) var waiting = 0
++    public private(set) var linked = LinkedChildren()
+ 
+     private var toolIndex: [String: Int] = [:]
+     /// A preamble of this turn without calls, and its item: see `prose`.
+@@ -174,6 +175,7 @@ public struct Transcript: Sendable {
+             if edit.path.hasSuffix(PlanState.draft(of: session)) {
+                 plan.proposal = nil
+             }
++        case let .delegation(record): linked.apply(record, seq: e.seq)
+         case .settings, .text, .ping, .other, .asyncQuestion: break
+         }
+     }
+diff --git a/apps/ios/EvKit/Tests/EvKitTests/LinkedSessionsTests.swift b/apps/ios/EvKit/Tests/EvKitTests/LinkedSessionsTests.swift
+new file mode 100644
+index 000000000..b99099bc9
+--- /dev/null
++++ b/apps/ios/EvKit/Tests/EvKitTests/LinkedSessionsTests.swift
+@@ -0,0 +1,120 @@
++import Foundation
++import Testing
++@testable import EvKit
++
++private let child = String(repeating: "a", count: 32)
++private let parent = String(repeating: "b", count: 32)
++private let life = String(repeating: "c", count: 32)
++private let lineage = String(repeating: "d", count: 32)
++
++private func record(_ seq: UInt64, _ payload: String) throws -> Event {
++    try JSONDecoder().decode(Event.self, from: Data("""
++        {"seq":\(seq),"type":"delegation","delegation":\(payload)}
++        """.utf8))
++}
++
++@Test func durableLinkedMembershipIsIndependentOfFeedAndNeverReopensFinished() throws {
++    var transcript = Transcript()
++    let start = #"{"action":"start","child":"\#(child)","call":"c","machine":"","task":"Check","status":"starting"}"#
++    #expect(try transcript.apply(record(1, start)).isEmpty)
++    #expect(transcript.items.isEmpty && transcript.touched == nil)
++    #expect(transcript.linked.rows.count == 1)
++    #expect(transcript.linked.rows[0].local)
++    #expect(!transcript.linked.rows[0].finished)
++    #expect(transcript.linked.revision == 1)
++
++    let move = #"{"action":"update","child":"\#(child)","machine":"other","status":"future_value"}"#
++    #expect(try transcript.apply(record(1, move)).isEmpty) // duplicate seq
++    #expect(transcript.linked.rows[0].machine == "")
++    #expect(try transcript.apply(record(2, move)).isEmpty)
++    #expect(transcript.linked.rows[0].machine == "other")
++    #expect(!transcript.linked.rows[0].finished)
++    #expect(try transcript.apply(record(3, #"{"action":"pause"}"#)).isEmpty)
++    #expect(transcript.linked.revision == 2)
++    let terminal = #"{"action":"update","child":"\#(child)","status":"done"}"#
++    #expect(try transcript.apply(record(4, terminal)).isEmpty)
++    #expect(transcript.linked.rows[0].finished)
++    #expect(try transcript.apply(record(5, move)).isEmpty)
++    #expect(transcript.linked.revision == 4)
++    #expect(transcript.linked.rows[0].status == "done")
++    #expect(Transcript().linked.rows.isEmpty)
++}
++
++@Test func linkedReceiptMustEchoTheWholeOrderedSelection() throws {
++    let other = String(repeating: "e", count: 32)
++    let request = try #require(LinkedStatusRequest(parent: parent, incarnation: life, lineage: lineage, children: [child, other]))
++    let data = Data(#"{"parent":"\#(parent)","incarnation":"\#(life)","lineage":"\#(lineage)","children":[{"session":"\#(child)","status":"waiting_question"},{"session":"\#(other)","status":"unknown"}]}"#.utf8)
++    let response = try JSONDecoder().decode(LinkedStatusResponse.self, from: data)
++    #expect(response.matches(request))
++    #expect(response.children[0].status == .question)
++    let reverse = try #require(LinkedStatusRequest(parent: parent, incarnation: life, lineage: lineage, children: [other, child]))
++    #expect(!response.matches(reverse))
++    #expect(LinkedStatusRequest(parent: parent, incarnation: life, lineage: lineage, children: [child, child]) == nil)
++    #expect(LinkedStatusRequest(parent: parent, incarnation: "", lineage: lineage, children: [child]) == nil)
++    #expect(LinkedStatusRequest(parent: parent, incarnation: life, lineage: lineage, children: (0 ..< 21).map { String(format: "%032x", $0) }) == nil)
++}
++
++@Test func canonicalParentFieldsAreNotGuessedFromLegacyID() throws {
++    let canonical = try JSONDecoder().decode(SessionInfo.Parent.self, from: Data(#"{"session":"p","call":"c","machine":""}"#.utf8))
++    #expect(canonical.id == "p" && canonical.session == "p" && canonical.call == "c" && canonical.machine == "")
++    let legacy = try JSONDecoder().decode(SessionInfo.Parent.self, from: Data(#"{"id":"p"}"#.utf8))
++    #expect(legacy.id == "p" && legacy.session == nil && legacy.call == nil && legacy.machine == nil)
++}
++
++@Test func linkedStatusUsesOnlyThePassiveScopedRouteAndRejectsWrongReceipts() async throws {
++    let request = try #require(LinkedStatusRequest(parent: parent, incarnation: life, lineage: lineage, children: [child]))
++    let good = Data(#"{"parent":"\#(parent)","incarnation":"\#(life)","lineage":"\#(lineage)","children":[{"session":"\#(child)","status":"observed_running"}]}"#.utf8)
++    let wrong = Data(#"{"parent":"\#(parent)","incarnation":"other","lineage":"\#(lineage)","children":[{"session":"\#(child)","status":"observed_running"}]}"#.utf8)
++    let client = ServerStub.client { n, _ in
++        switch n {
++        case 0: .init(body: good)
++        case 1: .init(body: wrong)
++        default: .init(status: 404)
++        }
++    }
++    #expect(try await client.linkedStatus(request).children[0].status == .running)
++    do {
++        _ = try await client.linkedStatus(request)
++        Issue.record("wrong echo was admitted")
++    } catch let error as EvError {
++        #expect(error.code == "invalid_result")
++    }
++    do {
++        _ = try await client.linkedStatus(request)
++        Issue.record("missing endpoint was admitted")
++    } catch let error as EvError {
++        #expect(error.status == 404)
++    }
++    let requests = ServerStub.requests(of: client)
++    #expect(requests.count == 3)
++    for asked in requests {
++        #expect(asked.httpMethod == "GET")
++        #expect(asked.url?.path() == "/v1/sessions/\(parent)/incarnations/\(life)/linked-status")
++        let query = URLComponents(url: try #require(asked.url), resolvingAgainstBaseURL: false)?.queryItems
++        #expect(query == [.init(name: "lineage", value: lineage), .init(name: "children", value: child)])
++        #expect(asked.cachePolicy == .reloadIgnoringLocalCacheData)
++    }
++}
++
++@Test(arguments: [30_000, 300_000])
++func linkedProjectionDoesNotWalkUnrelatedReplay(count: Int) throws {
++    let unrelated = try JSONDecoder().decode(Event.self, from: Data(#"{"seq":0,"type":"unrelated"}"#.utf8))
++    for linked in [false, true] {
++        var transcript = Transcript()
++        if linked {
++            let start = #"{"action":"start","child":"\#(child)","call":"c","machine":"","status":"starting"}"#
++            transcript.apply(try record(1, start))
++        }
++        let revision = transcript.linked.revision
++        let start = ContinuousClock.now
++        for seq in 2 ... count + 1 {
++            var event = unrelated
++            event.seq = UInt64(seq)
++            _ = transcript.apply(event)
++        }
++        print("linked_replay count=\(count) membership=\(linked) elapsed=\(ContinuousClock.now - start)")
++        #expect(transcript.linked.revision == revision)
++        #expect(transcript.linked.rows.count == (linked ? 1 : 0))
++        #expect(transcript.items.isEmpty)
++    }
++}
+diff --git a/apps/ios/EvMobile/Gallery/ComponentGallery.swift b/apps/ios/EvMobile/Gallery/ComponentGallery.swift
+index 50d29958b..f17a0d514 100644
+--- a/apps/ios/EvMobile/Gallery/ComponentGallery.swift
++++ b/apps/ios/EvMobile/Gallery/ComponentGallery.swift
+@@ -28,6 +28,7 @@
+ 
+         enum Section: String, CaseIterable, Identifiable {
+             case tokens, tools, plan, agents, voice, thinking, diff, changes
++            case linkedSessions = "linked-sessions"
+             case browseRows = "browse-rows"
+             case toolDetails = "tool-details"
+             case planReview = "plan-review"
+@@ -64,6 +65,7 @@
+                 case .plan: "Plans"
+                 case .planReview: "Plan Review"
+                 case .agents: "Subagents"
++                case .linkedSessions: "Linked sessions"
+                 case .voice: "Voice"
+                 case .archiveBlocked: "Archive, Subagents Running"
+                 case .archiveMoved: "Archive, Turn Changed"
+@@ -129,6 +131,7 @@
+         }
+ 
+         private func page(_ section: Section) -> AnyView? {
++            if section == .linkedSessions { return AnyView(LinkedSessionsGallery()) }
+             if section == .changes {
+                 return AnyView(PullChangesGallery())
+             }
+@@ -205,6 +208,7 @@
+             case .planReview: PlanReviewGallery(client: model.client)
+             case .toolDetails: toolDetailStates
+             case .agents: agentStates
++            case .linkedSessions: LinkedSessionsGallery()
+             case .jira, .jiraTicket, .jiraRetry, .jiraStale, .jiraDenied, .jiraTree:
+                 JiraGallery.Part(rawValue: section.rawValue).map { JiraGallery(part: $0) }
+             case .githubStaleChecks, .githubStaleItem, .githubGone, .githubDraftUnsaved, .githubDraftCleanup,
+diff --git a/apps/ios/EvMobile/Gallery/LinkedSessionsGallery.swift b/apps/ios/EvMobile/Gallery/LinkedSessionsGallery.swift
+new file mode 100644
+index 000000000..0b8a49ac8
+--- /dev/null
++++ b/apps/ios/EvMobile/Gallery/LinkedSessionsGallery.swift
+@@ -0,0 +1,80 @@
++#if DEBUG
++import EvKit
++import SwiftUI
++
++/// Exercises the actual Session Details sheet with no server or model
++/// access. The two read seams answer only this fixture's known IDs.
++struct LinkedSessionsGallery: View {
++    private static let parent = String(format: "%032x", 9)
++    private static let life = String(format: "%032x", 10)
++    private static let lineage = String(format: "%032x", 11)
++
++    @State private var model = makeModel()
++    @State private var showing = false
++    @State private var opened = ""
++
++    private static func decode(_ json: String) -> Event {
++        try! JSONDecoder().decode(Event.self, from: Data(json.utf8))
++    }
++
++    private static func makeModel() -> SessionModel {
++        let model = SessionModel(
++            client: EvClient(endpoint: Endpoint(baseURL: URL(string: "http://gallery.test:7448")!, token: "")),
++            id: parent, info: nil, submit: { _ in }
++        )
++        model.receive(.named(lineage))
++        model.receive(.event(decode(#"{"seq":1,"type":"session","session":{"id":"\#(parent)","incarnation":"\#(life)","cwd":"/fixture"}}"#)))
++        let tasks = ["Verify the Desk PR", "Check replay behavior", "Unreachable worker", "Finished review"]
++        for (index, task) in tasks.enumerated() {
++            let child = String(format: "%032x", index + 1)
++            let machine = index == 2 ? "remote-machine" : ""
++            let status = index == 3 ? "done" : "running"
++            model.receive(.event(decode(#"{"seq":\#(index + 2),"type":"delegation","delegation":{"action":"start","child":"\#(child)","call":"call-\#(index + 1)","machine":"\#(machine)","task":"\#(task)","status":"\#(status)"}}"#)))
++        }
++        model.receive(.event(decode(#"{"type":"live","live":{"status":{},"controller":""}}"#)))
++        return model
++    }
++
++    var body: some View {
++        VStack {
++            Button("Open Session Details") { showing = true }
++            Text(opened)
++        }
++        .sheet(isPresented: $showing) {
++            SessionSheet(
++                model: model,
++                linkedObserve: { request in
++                    let rows = request.children.map { id -> [String: String] in
++                        let suffix = id.suffix(1)
++                        return ["session": id, "status": suffix == "1" ? "observed_running" : suffix == "2" ? "waiting_question" : "unknown"]
++                    }
++                    let data = try JSONSerialization.data(withJSONObject: [
++                        "parent": request.parent, "incarnation": request.incarnation,
++                        "lineage": request.lineage, "children": rows,
++                    ] as [String: Any])
++                    return try JSONDecoder().decode(LinkedStatusResponse.self, from: data)
++                },
++                linkedVerify: { id in
++                    let suffix = id.suffix(1)
++                    guard suffix == "2" else { throw EvError(status: 404, code: "missing", message: "Fixture unavailable") }
++                    return try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"\#(id)","incarnation":"\#(Self.life)","parent":{"session":"\#(Self.parent)","call":"call-2","machine":""}}"#.utf8))
++                }
++            )
++            .environment(\.openSession) { ref in
++                opened = "Opened child \(ref.id.suffix(1))"
++            }
++            .safeAreaInset(edge: .bottom) {
++                // The interaction fixture has a transition control; keep
++                // visual captures of the actual sheet free of that overlay.
++                if ProcessInfo.processInfo.environment["EV_GALLERY_APPEARANCE"] == nil {
++                    Button("Finish running child") {
++                        let child = String(format: "%032x", 1)
++                        model.receive(.event(Self.decode(#"{"seq":6,"type":"delegation","delegation":{"action":"update","child":"\#(child)","status":"done"}}"#)))
++                    }
++                    .padding()
++                }
++            }
++        }
++    }
++}
++#endif
+diff --git a/apps/ios/EvMobile/SessionDetail/LinkedSessionsSection.swift b/apps/ios/EvMobile/SessionDetail/LinkedSessionsSection.swift
+new file mode 100644
+index 000000000..8e51fb29c
+--- /dev/null
++++ b/apps/ios/EvMobile/SessionDetail/LinkedSessionsSection.swift
+@@ -0,0 +1,387 @@
++import EvKit
++import SwiftUI
++
++/// One sheet lifetime, one parent journal life. Ephemeral reads never
++/// adopt the status of a replacement page, pairing or child binding.
++struct LinkedScope: Equatable {
++    let endpoint: Endpoint
++    let parent: String
++    let incarnation: String
++    let lineage: String
++    let epoch: Int
++    var visibilityEpoch: Int = 0
++
++    func request(_ children: [String]) -> LinkedStatusRequest? {
++        LinkedStatusRequest(parent: parent, incarnation: incarnation, lineage: lineage, children: children)
++    }
++}
++
++/// A bounded fair walk over the current compact membership, not the feed.
++struct LinkedBatches {
++    private var next = 0
++
++    mutating func take(_ children: [LinkedChild]) -> [LinkedChild] {
++        let candidates = children.filter { !$0.finished && $0.local }
++        guard !candidates.isEmpty else { next = 0; return [] }
++        let offset = next % candidates.count
++        let batch = Array(candidates[offset ..< min(offset + 20, candidates.count)])
++        next = (offset + batch.count) % candidates.count
++        return batch
++    }
++}
++
++struct LinkedObservations {
++    typealias Instant = ContinuousClock.Instant
++    struct Receipt {
++        let scope: LinkedScope
++        let binding: LinkedChild
++        let status: LinkedWorkerStatus
++        let expires: Instant
++    }
++
++    private(set) var receipts: [String: Receipt] = [:]
++    static let ttl: Duration = .seconds(5)
++    var expiry: Instant? { receipts.values.map(\.expires).min() }
++
++    mutating func expire(_ now: Instant) {
++        receipts = receipts.filter { $0.value.expires > now }
++    }
++
++    mutating func receive(
++        _ response: LinkedStatusResponse?, request: LinkedStatusRequest,
++        scope: LinkedScope, currentScope: LinkedScope?, bindings: [LinkedChild],
++        current: [LinkedChild], started: Instant, now: Instant
++    ) {
++        guard currentScope == scope else { return }
++        let expires = started.advanced(by: Self.ttl)
++        let rows = response.flatMap { $0.matches(request) ? $0.children : nil }
++        for binding in bindings where current.contains(binding) {
++            receipts.removeValue(forKey: binding.id)
++            guard now < expires, !binding.finished,
++                  let status = rows?.first(where: { $0.session == binding.id })?.status,
++                  status != .unknown else { continue }
++            receipts[binding.id] = Receipt(scope: scope, binding: binding, status: status, expires: expires)
++        }
++    }
++
++    func status(_ child: LinkedChild, scope: LinkedScope?, now: Instant) -> LinkedWorkerStatus {
++        guard let receipt = receipts[child.id], receipt.scope == scope,
++              receipt.binding == child, receipt.expires > now else { return .unknown }
++        return receipt.status
++    }
++}
++
++struct LinkedNavigation {
++    let scope: LinkedScope
++    let binding: LinkedChild
++    let childLife: String
++    let expires: ContinuousClock.Instant
++
++    static func verified(
++        _ info: SessionInfo, scope: LinkedScope, binding: LinkedChild, started: ContinuousClock.Instant,
++        now: ContinuousClock.Instant
++    ) -> Self? {
++        guard info.id == binding.id, LinkedStatusRequest.validID(info.incarnation), binding.local,
++              info.parent?.session == scope.parent, info.parent?.call == binding.call,
++              info.parent?.machine == "", now < started.advanced(by: LinkedObservations.ttl) else { return nil }
++        return Self(scope: scope, binding: binding, childLife: info.incarnation, expires: started.advanced(by: LinkedObservations.ttl))
++    }
++}
++
++/// The sheet hands navigation off at most once. A held check cannot
++/// open after another tap has already consumed the sheet.
++struct LinkedOpenSelection {
++    private(set) var pending: LinkedChild?
++    private(set) var consumed = false
++
++    mutating func queue(_ child: LinkedChild) {
++        guard !consumed else { return }
++        pending = child
++    }
++
++    mutating func clear() { pending = nil }
++
++    mutating func consume() -> Bool {
++        guard !consumed else { return false }
++        pending = nil
++        consumed = true
++        return true
++    }
++}
++
++struct LinkedSessionsSection: View {
++    let model: SessionModel
++    @Environment(SessionsModel.self) private var sessions: SessionsModel?
++    @Environment(\.openSession) private var openSession
++    @Environment(\.dismiss) private var dismiss
++    @Environment(\.scenePhase) private var scenePhase
++    @Environment(\.dynamicTypeSize) private var typeSize
++
++    @State private var observations = LinkedObservations()
++    @State private var navigation: [String: LinkedNavigation] = [:]
++    @State private var visible: [String: Int] = [:]
++    @State private var expanded = false
++    @State private var selection = LinkedOpenSelection()
++    @State private var batches = LinkedBatches()
++    @State private var navNext = 0
++    @State private var unsupported: LinkedScope?
++    @State private var pollScope: LinkedScope?
++    @State private var polling = false
++    @State private var now = ContinuousClock.now
++    @State private var active = false
++    @State private var visibilityEpoch = 0
++
++    // The fixture uses the exact sheet and typed response; production uses
++    // only the page's existing client.
++    var observe: ((LinkedStatusRequest) async throws -> LinkedStatusResponse)?
++    var verify: ((String) async throws -> SessionInfo)?
++
++    private var scope: LinkedScope? {
++        guard active, model.caughtUp, model.connection == .live, model.pairingAvailable(),
++              let lineage = model.lineage else { return nil }
++        let value = LinkedScope(
++            endpoint: model.client.endpoint, parent: model.id, incarnation: model.transcript.incarnation,
++            lineage: lineage, epoch: model.linkedEpoch, visibilityEpoch: visibilityEpoch
++        )
++        guard LinkedStatusRequest.validID(value.parent), LinkedStatusRequest.validID(value.incarnation),
++              LinkedStatusRequest.validID(value.lineage) else { return nil }
++        return value
++    }
++
++    private var expiry: ContinuousClock.Instant? {
++        ([observations.expiry] + navigation.values.map { Optional($0.expires) }).compactMap(\.self).min()
++    }
++
++    private func canOpen(_ child: LinkedChild) -> Bool {
++        guard openSession != nil, let receipt = navigation[child.id] else { return false }
++        return receipt.scope == scope && receipt.binding == child && receipt.expires > .now
++    }
++
++    var body: some View {
++        let children = model.linkedChildren
++        let finished = children.filter(\.finished)
++        let unresolved = children.filter { !$0.finished }
++        // A single clock reading per projection: expiry crossing while
++        // constructing rows cannot put one child in two groups.
++        let sampled = max(now, .now)
++        let current = scope
++        let statuses = Dictionary(uniqueKeysWithValues: unresolved.map {
++            ($0.id, observations.status($0, scope: current, now: sampled))
++        })
++        let running = unresolved.filter { statuses[$0.id] == .running }
++        let waiting = unresolved.filter { statuses[$0.id] == .approval || statuses[$0.id] == .question }
++        let unknown = unresolved.filter { statuses[$0.id] == .unknown }
++
++        if !children.isEmpty {
++            VStack(alignment: .leading, spacing: Space.close) {
++                let header = typeSize.isAccessibilitySize
++                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.hair))
++                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Space.close))
++                header {
++                    Text("Linked sessions")
++                        .font(.headline)
++                        .accessibilityAddTraits(.isHeader)
++                    if !typeSize.isAccessibilitySize { Spacer(minLength: Space.close) }
++                    Text("\(running.count) observed running")
++                        .font(.caption)
++                        .foregroundStyle(Theme.inkDim)
++                }
++                LazyVStack(alignment: .leading, spacing: Space.item) {
++                    ForEach(running) { row($0, observed: .running) }
++                    if !waiting.isEmpty {
++                        groupTitle("Waiting")
++                        ForEach(waiting) { row($0, observed: statuses[$0.id] ?? .unknown) }
++                    }
++                    if !unknown.isEmpty {
++                        groupTitle("Status unknown")
++                        ForEach(unknown) { row($0, observed: .unknown) }
++                    }
++                    if !finished.isEmpty {
++                        DisclosureGroup("Finished (\(finished.count))", isExpanded: $expanded) {
++                            ForEach(finished) { row($0, observed: .unknown) }
++                        }
++                        .font(.callout)
++                    }
++                }
++            }
++            .onChange(of: scenePhase, initial: true) { _, phase in
++                let next = phase == .active
++                guard active != next else { return }
++                active = next
++                visibilityEpoch += 1
++                observations = LinkedObservations()
++                navigation = [:]
++                selection.clear()
++            }
++            .task { await poll() }
++            // The nearest monotonic expiry is independent of the network
++            // request (which may suspend for much longer than five seconds).
++            .task(id: expiry) {
++                guard let expiry else { return }
++                do { try await ContinuousClock().sleep(until: expiry) } catch { return }
++                now = .now
++                observations.expire(now)
++                navigation = navigation.filter { $0.value.expires > now }
++            }
++        }
++    }
++
++    private func groupTitle(_ title: String) -> some View {
++        Text(title).font(.caption.weight(.semibold))
++            .foregroundStyle(Theme.inkDim)
++            .accessibilityAddTraits(.isHeader)
++    }
++
++    private func row(_ child: LinkedChild, observed: LinkedWorkerStatus) -> some View {
++        let linked = canOpen(child)
++        return Group {
++            if linked {
++                Button {
++                    // The click is for this rendered binding. Revalidate
++                    // if its receipt expired before the action dispatched.
++                    if !openOnce(child) {
++                        selection.queue(child)
++                    }
++                } label: { label(child, observed: observed, linked: true) }
++                    .buttonStyle(.plain)
++                    .accessibilityElement(children: .ignore)
++                    .accessibilityLabel(accessible(child, observed: observed))
++                    .accessibilityAddTraits(.isButton)
++                    .accessibilityHint("Opens the agent's session")
++                    .accessibilityIdentifier("linked-\(child.id)")
++            } else {
++                label(child, observed: observed, linked: false)
++                    .accessibilityElement(children: .ignore)
++                    .accessibilityLabel(accessible(child, observed: observed))
++                    .accessibilityIdentifier("linked-\(child.id)")
++            }
++        }
++        // A row moving groups can appear in its new position before the
++        // previous position disappears. Keep the balanced observations.
++        .onAppear { visible[child.id, default: 0] += 1 }
++        .onDisappear {
++            if let count = visible[child.id], count > 1 { visible[child.id] = count - 1 }
++            else { visible.removeValue(forKey: child.id) }
++        }
++    }
++
++    private func words(_ child: LinkedChild, observed: LinkedWorkerStatus) -> (title: String, details: [String]) {
++        let word = child.finished ? (child.status == "done" ? "Done" : child.status == "error" ? "Failed" : "Interrupted") : {
++            switch observed {
++            case .running: "Running"
++            case .approval: "Waiting for approval"
++            case .question: "Waiting for answer"
++            case .unknown: "Status unknown"
++            }
++        }()
++        let machine = child.machine.flatMap { $0.isEmpty ? sessions?.name(of: model.client.endpoint.baseURL) : $0 }
++        let title = child.task.isEmpty ? child.id : child.task
++        return (title, [word, machine].compactMap(\.self))
++    }
++
++    private func accessible(_ child: LinkedChild, observed: LinkedWorkerStatus) -> String {
++        let words = words(child, observed: observed)
++        return ([words.title] + words.details).joined(separator: ", ")
++    }
++
++    private func label(_ child: LinkedChild, observed: LinkedWorkerStatus, linked: Bool) -> some View {
++        let words = words(child, observed: observed)
++        return HStack(spacing: Space.close) {
++            VStack(alignment: .leading, spacing: Space.hair) {
++                Text(words.title).font(.callout)
++                Text(words.details.joined(separator: " · "))
++                    .font(.caption)
++                    .foregroundStyle(Theme.inkDim)
++            }
++            Spacer(minLength: Space.close)
++            if linked {
++                Image(systemName: "chevron.right").font(.caption.weight(.semibold))
++                    .foregroundStyle(Theme.inkDim)
++                    .accessibilityHidden(true)
++            }
++        }
++        .contentShape(.rect)
++        .padding(.vertical, 4)
++    }
++
++    private func openOnce(_ child: LinkedChild) -> Bool {
++        guard let openSession, canOpen(child), model.linkedChildren.contains(child),
++              selection.consume() else { return false }
++        dismiss()
++        openSession(SessionRef(server: model.client.endpoint.baseURL, id: child.id))
++        return true
++    }
++
++    private func poll() async {
++        // A replacement task cannot start another read while the cancelled
++        // task is still waiting for its transport to unwind.
++        while polling {
++            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
++        }
++        guard !Task.isCancelled else { return }
++        polling = true
++        defer { polling = false }
++        while !Task.isCancelled, !selection.consumed {
++            let current = scope
++            if pollScope != current {
++                pollScope = current
++                observations = LinkedObservations()
++                navigation = [:]
++                selection.clear()
++                batches = LinkedBatches()
++                navNext = 0
++            }
++            if let current {
++                if unsupported != current {
++                    let batch = batches.take(model.linkedChildren)
++                    if let request = current.request(batch.map(\.id)) {
++                        let started = ContinuousClock.now
++                        var response: LinkedStatusResponse?
++                        do {
++                            if let observe { response = try await observe(request) }
++                            else { response = try await model.client.linkedStatus(request) }
++                        } catch let error as EvError where error.status == 404 {
++                            if scope == current, !Task.isCancelled {
++                                unsupported = current
++                                observations = LinkedObservations()
++                            }
++                        } catch {}
++                        guard !Task.isCancelled else { return }
++                        now = .now
++                        observations.receive(
++                            response, request: request, scope: current, currentScope: scope,
++                            bindings: batch, current: model.linkedChildren, started: started, now: now
++                        )
++                    }
++                }
++                // One separate, passive visible-row verification at a time.
++                // Its ordinary summary status is never used for liveness.
++                if scope == current, openSession != nil, !Task.isCancelled, !selection.consumed {
++                    let rows = model.linkedChildren.filter { $0.local && visible[$0.id, default: 0] > 0 }
++                    let wanted = selection.pending.flatMap { rows.contains($0) ? $0 : nil }
++                    if !rows.isEmpty {
++                        let candidate = wanted ?? rows[navNext % rows.count]
++                        navNext = (navNext + 1) % rows.count
++                        let started = ContinuousClock.now
++                        let info: SessionInfo?
++                        do {
++                            if let verify { info = try await verify(candidate.id) }
++                            else { info = try await model.client.session(candidate.id) }
++                        } catch { info = nil }
++                        guard !Task.isCancelled else { return }
++                        if scope == current, model.linkedChildren.contains(candidate) {
++                            navigation[candidate.id] = info.flatMap {
++                                LinkedNavigation.verified($0, scope: current, binding: candidate, started: started, now: .now)
++                            }
++                            if selection.pending == candidate {
++                                selection.clear()
++                                if openOnce(candidate) { return }
++                            }
++                        }
++                    }
++                }
++            }
++            do { try await Task.sleep(for: .seconds(2)) } catch { return }
++        }
++    }
++}
+diff --git a/apps/ios/EvMobile/SessionDetail/SessionModel.swift b/apps/ios/EvMobile/SessionDetail/SessionModel.swift
+index eb2dfa7aa..9db8f9a0b 100644
+--- a/apps/ios/EvMobile/SessionDetail/SessionModel.swift
++++ b/apps/ios/EvMobile/SessionDetail/SessionModel.swift
+@@ -34,6 +34,16 @@ final class SessionModel {
+     /// The bytes decoded to read the streamed text, for a test to count.
+     @ObservationIgnored private(set) var decodedBytes = 0
+     private(set) var state = State()
++    /// Only the Details sheet observes this independent, compact projection.
++    private(set) var linkedChildren: [LinkedChild] = []
++    @ObservationIgnored private var linkedRevision: UInt64 = 0
++    private(set) var linkedEpoch = 0
++
++    private func publishLinked() {
++        guard linkedRevision != transcript.linked.revision else { return }
++        linkedRevision = transcript.linked.revision
++        linkedChildren = transcript.linked.rows
++    }
+ 
+     /// The text the current model call streamed so far, decoded when it
+     /// is read, once for each change. Deltas come in bursts between two
+@@ -101,6 +111,7 @@ final class SessionModel {
+     private(set) var planningReconnect = 0
+ 
+     func reconcilePlanning() {
++        linkedEpoch += 1
+         caughtUp = false
+         planningReconnect += 1
+     }
+@@ -263,6 +274,7 @@ extension SessionModel {
+     /// rows shown and the messages on their way stay as they are.
+     func beginFollowing() -> Int {
+         follower += 1
++        linkedEpoch += 1
+         caughtUp = false
+         return follower
+     }
+@@ -275,6 +287,7 @@ extension SessionModel {
+     func endFollowing(_ mine: Int) {
+         guard mine == follower else { return }
+         preparation?.cancel()
++        linkedEpoch += 1
+         caughtUp = false
+     }
+ 
+@@ -282,6 +295,7 @@ extension SessionModel {
+     func receive(_ element: EvClient.StreamElement) {
+         switch element {
+         case .connected:
++            linkedEpoch += 1
+             // open, but live only once caught up: a new connection replays what the last one missed.
+             caughtUp = false
+             if connection == .reconnecting {
+@@ -292,21 +306,28 @@ extension SessionModel {
+                 }
+             }
+         case .disconnected:
++            linkedEpoch += 1
+             connection = .reconnecting
+             caughtUp = false
+             capabilityGeneration += 1
+             supportsSessionInputs = nil
+         case let .named(named):
+-            if lineage != named { caughtUp = false }
++            if lineage != named {
++                linkedEpoch += 1
++                caughtUp = false
++            }
+             lineage = named // another life: the held draft and its banner go now (#1718).
+             updatePlanningReceipt()
+             if draftLineage.map({ $0 != named }) == true {
+                 (questionDraft, draftLineage) = (nil, nil)
+             }
+         case .reset:
++            linkedEpoch += 1
+             inputLifeGeneration += 1
+             let held = holdForReplay()
+             (transcript, lineage, spoken) = (Transcript(), nil, LiveRoom.Tail()) // its captions too (#1562).
++            linkedRevision = 0
++            linkedChildren = []
+             // the log starts over, and may lack what the last replay recorded: those sends stay until it does.
+             outbox.resetReplay()
+             updatePlanningReceipt()
+@@ -320,6 +341,7 @@ extension SessionModel {
+         case let .events(kept):
+             kept.forEach(apply)
+         case let .failed(e):
++            linkedEpoch += 1
+             // nothing follows the session any more.
+             connection = .failed(ErrorText(e) ?? "The session's stream ended.")
+             caughtUp = false
+@@ -330,7 +352,15 @@ extension SessionModel {
+         let waiting = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
+         let previousLife = transcript.incarnation
+         let change = transcript.apply(e)
+-        if previousLife != transcript.incarnation { inputLifeGeneration += 1 }
++        if previousLife != transcript.incarnation {
++            inputLifeGeneration += 1
++            linkedEpoch += 1
++        }
++        if case .live = e.payload {
++            publishLinked()
++        } else if caughtUp {
++            publishLinked()
++        }
+         updatePlanningReceipt()
+         if case .live = e.payload {
+             // the replay is in: its records become rows once, here. a row
+diff --git a/apps/ios/EvMobile/SessionDetail/SessionSheet.swift b/apps/ios/EvMobile/SessionDetail/SessionSheet.swift
+index a940a1a75..e6c92b083 100644
+--- a/apps/ios/EvMobile/SessionDetail/SessionSheet.swift
++++ b/apps/ios/EvMobile/SessionDetail/SessionSheet.swift
+@@ -8,6 +8,8 @@ import SwiftUI
+ /// are changed from here.
+ struct SessionSheet: View {
+     let model: SessionModel
++    var linkedObserve: ((LinkedStatusRequest) async throws -> LinkedStatusResponse)?
++    var linkedVerify: ((String) async throws -> SessionInfo)?
+     @Environment(SessionsModel.self) private var sessions: SessionsModel?
+     @State private var labelling = false
+     @Environment(\.dismiss) private var dismiss
+@@ -43,6 +45,7 @@ struct SessionSheet: View {
+                     if let plan = model.state.checklist {
+                         part(plan.title.isEmpty ? "Plan" : plan.title) { steps(plan) }
+                     }
++                    LinkedSessionsSection(model: model, observe: linkedObserve, verify: linkedVerify)
+                     if let sessions, sessions.keepsLabels(model.client.endpoint.baseURL), let info = model.info {
+                         labels(info)
+                             .sheet(isPresented: $labelling) {
+diff --git a/apps/ios/EvMobileTests/LinkedSessionsTests.swift b/apps/ios/EvMobileTests/LinkedSessionsTests.swift
+new file mode 100644
+index 000000000..9236860e3
+--- /dev/null
++++ b/apps/ios/EvMobileTests/LinkedSessionsTests.swift
+@@ -0,0 +1,162 @@
++@testable import ev
++import EvKit
++import Foundation
++import Testing
++
++@Suite @MainActor struct LinkedSessionsTests {
++@Test func linkedObservationsExpireFromRequestStartAndCannotCrossABinding() throws {
++    let parent = String(repeating: "a", count: 32)
++    let life = String(repeating: "b", count: 32)
++    let lineage = String(repeating: "c", count: 32)
++    let id = String(repeating: "d", count: 32)
++    let endpoint = Endpoint(baseURL: URL(string: "http://fixture.test")!, token: "", pairing: "one")
++    let scope = LinkedScope(endpoint: endpoint, parent: parent, incarnation: life, lineage: lineage, epoch: 1)
++    let request = try #require(scope.request([id]))
++    let data = Data(#"{"parent":"\#(parent)","incarnation":"\#(life)","lineage":"\#(lineage)","children":[{"session":"\#(id)","status":"observed_running"}]}"#.utf8)
++    let reply = try JSONDecoder().decode(LinkedStatusResponse.self, from: data)
++    var transcript = Transcript()
++    let start = try JSONDecoder().decode(Event.self, from: Data(#"{"seq":1,"type":"delegation","delegation":{"action":"start","child":"\#(id)","call":"c","machine":"","status":"starting","task":"Check"}}"#.utf8))
++    transcript.apply(start)
++    let child = try #require(transcript.linked.rows.first)
++    let began = ContinuousClock.now
++    var receipts = LinkedObservations()
++    receipts.receive(reply, request: request, scope: scope, currentScope: scope, bindings: [child], current: [child], started: began, now: began.advanced(by: .seconds(4)))
++    #expect(receipts.status(child, scope: scope, now: began.advanced(by: .seconds(4))) == .running)
++    #expect(receipts.status(child, scope: scope, now: began.advanced(by: .seconds(5))) == .unknown)
++    #expect(receipts.status(child, scope: nil, now: began) == .unknown)
++    let newScope = LinkedScope(endpoint: endpoint, parent: parent, incarnation: life, lineage: lineage, epoch: 2)
++    #expect(receipts.status(child, scope: newScope, now: began) == .unknown)
++    var resumedScope = scope
++    resumedScope.visibilityEpoch = 2
++    #expect(receipts.status(child, scope: resumedScope, now: began) == .unknown)
++    var resumed = LinkedObservations()
++    resumed.receive(reply, request: request, scope: scope, currentScope: resumedScope, bindings: [child], current: [child], started: began, now: began)
++    #expect(resumed.receipts.isEmpty) // old response held across scene inactive/active
++
++    var changed = child
++    changed.revision = 2
++    #expect(receipts.status(changed, scope: scope, now: began) == .unknown)
++    receipts.receive(reply, request: request, scope: scope, currentScope: newScope, bindings: [child], current: [changed], started: began, now: began)
++    #expect(receipts.status(changed, scope: newScope, now: began) == .unknown)
++    receipts.expire(began.advanced(by: .seconds(5)))
++    #expect(receipts.receipts.isEmpty)
++    receipts.receive(reply, request: request, scope: scope, currentScope: scope, bindings: [child], current: [child], started: began, now: began.advanced(by: .seconds(5)))
++    #expect(receipts.receipts.isEmpty)
++
++    let info = try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"\#(id)","incarnation":"\#(life)","parent":{"session":"\#(parent)","machine":"","call":"c"}}"#.utf8))
++    #expect(LinkedNavigation.verified(info, scope: scope, binding: child, started: began, now: began) != nil)
++    let wrong = try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"\#(id)","incarnation":"\#(life)","parent":{"session":"\#(parent)","machine":"","call":"other"}}"#.utf8))
++    #expect(LinkedNavigation.verified(wrong, scope: scope, binding: child, started: began, now: began) == nil)
++    let malformed = try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"\#(id)","incarnation":" ","parent":{"session":"\#(parent)","machine":"","call":"c"}}"#.utf8))
++    #expect(LinkedNavigation.verified(malformed, scope: scope, binding: child, started: began, now: began) == nil)
++    var selection = LinkedOpenSelection()
++    selection.queue(child)
++    let held = selection.pending
++    #expect(held == child)
++    let firstOpen = selection.consume() // another verified tap wins the sheet
++    #expect(firstOpen)
++    #expect(selection.pending == nil)
++    #expect(held != selection.pending) // held validation cannot dispatch now
++    selection.queue(child)
++    #expect(selection.pending == nil)
++    let secondOpen = selection.consume()
++    #expect(!secondOpen)
++}
++
++    @Test func linkedReplayPublishesOnlyAtCatchUpAndNeverRebuildsFeed() throws {
++        let parent = String(repeating: "a", count: 32)
++        let child = String(repeating: "b", count: 32)
++        let life = String(repeating: "c", count: 32)
++        let model = SessionModel(
++            client: EvClient(endpoint: Endpoint(baseURL: URL(string: "http://fixture.test")!, token: "")),
++            id: parent, info: nil, submit: { _ in }
++        )
++        let decode: (String) throws -> Event = { try JSONDecoder().decode(Event.self, from: Data($0.utf8)) }
++        _ = model.beginFollowing()
++        model.receive(.event(try decode(#"{"seq":1,"type":"session","session":{"id":"\#(parent)","incarnation":"\#(life)"}}"#)))
++        model.receive(.event(try decode(#"{"seq":2,"type":"delegation","delegation":{"action":"start","child":"\#(child)","call":"c","machine":"","status":"starting"}}"#)))
++        #expect(model.linkedChildren.isEmpty)
++        model.receive(.event(try decode(#"{"type":"live"}"#))) // no typed live payload
++        #expect(model.linkedChildren.isEmpty && !model.caughtUp)
++        model.receive(.event(try decode(#"{"type":"live","live":{"status":{}}}"#)))
++        #expect(model.linkedChildren.count == 1)
++        let projections = model.projections
++        let binding = model.linkedChildren
++        for seq in 3 ... 1000 {
++            model.receive(.event(try decode(#"{"seq":\#(seq),"type":"unrelated"}"#)))
++        }
++        #expect(model.linkedChildren == binding && model.projections == projections)
++        model.receive(.event(try decode(#"{"seq":1001,"type":"delegation","delegation":{"action":"update","child":"\#(child)","status":"done"}}"#)))
++        #expect(model.linkedChildren[0].finished && model.projections == projections)
++        let epoch = model.linkedEpoch
++        model.receive(.reset)
++        #expect(model.linkedChildren.isEmpty && model.linkedEpoch > epoch)
++    }
++
++    @Test func batchesAreBoundedAndWalkEveryCurrentLocalNonterminalChild() throws {
++        var transcript = Transcript()
++        for index in 1 ... 45 {
++            let child = String(format: "%032x", index)
++            let machine = index == 44 ? "remote" : ""
++            let status = index == 45 ? "done" : "starting"
++            let record = try JSONDecoder().decode(Event.self, from: Data(#"{"seq":\#(index),"type":"delegation","delegation":{"action":"start","child":"\#(child)","machine":"\#(machine)","call":"call","status":"\#(status)"}}"#.utf8))
++            transcript.apply(record)
++        }
++        var batches = LinkedBatches()
++        let first = batches.take(transcript.linked.rows)
++        let second = batches.take(transcript.linked.rows)
++        let third = batches.take(transcript.linked.rows)
++        #expect(first.count == 20 && second.count == 20 && third.count == 3)
++        #expect(Set((first + second + third).map(\.id)).count == 43)
++        #expect((first + second + third).allSatisfy { $0.local && !$0.finished })
++        #expect(batches.take(transcript.linked.rows) == first)
++
++        let scope = LinkedScope(
++            endpoint: Endpoint(baseURL: URL(string: "http://fixture.test")!, token: ""),
++            parent: String(repeating: "a", count: 32), incarnation: String(repeating: "b", count: 32),
++            lineage: String(repeating: "c", count: 32), epoch: 1
++        )
++        let children = transcript.linked.rows
++        let unresolved = children.filter { !$0.finished }
++        let began = ContinuousClock.now
++        var observations = LinkedObservations()
++        func reply(_ batch: [LinkedChild], override: Bool = false) throws -> (LinkedStatusRequest, LinkedStatusResponse) {
++            let request = try #require(scope.request(batch.map(\.id)))
++            let rows = batch.enumerated().map { index, child in
++                ["session": child.id, "status": override && index == 0 ? "unknown" : override && index == 1 ? "waiting_approval" : "observed_running"]
++            }
++            let payload: [String: Any] = [
++                "parent": request.parent, "incarnation": request.incarnation, "lineage": request.lineage,
++                "children": rows,
++            ]
++            let data = try JSONSerialization.data(withJSONObject: payload)
++            return (request, try JSONDecoder().decode(LinkedStatusResponse.self, from: data))
++        }
++        func counts(at seconds: Int) -> (running: Int, waiting: Int, unknown: Int) {
++            let current = unresolved.map { observations.status($0, scope: scope, now: began.advanced(by: .seconds(seconds))) }
++            return (
++                current.filter { $0 == .running }.count,
++                current.filter { $0 == .approval || $0 == .question }.count,
++                current.filter { $0 == .unknown }.count
++            )
++        }
++        for (batch, elapsed, expected) in [(first, 0, 20), (second, 2, 40), (third, 4, 43)] {
++            let (request, response) = try reply(batch)
++            let start = began.advanced(by: .seconds(elapsed))
++            observations.receive(response, request: request, scope: scope, currentScope: scope, bindings: batch, current: children, started: start, now: start)
++            #expect(counts(at: elapsed).running == expected)
++            #expect(counts(at: elapsed).unknown == unresolved.count - expected)
++        }
++        // Before the next page arrives, its expired workers become unknown.
++        let expired = counts(at: 5)
++        #expect(expired.running == 23 && expired.unknown == 21)
++        let (request, response) = try reply(first, override: true)
++        let renewed = began.advanced(by: .seconds(6))
++        observations.receive(response, request: request, scope: scope, currentScope: scope, bindings: first, current: children, started: renewed, now: renewed)
++        let refreshed = counts(at: 6)
++        #expect(refreshed.running == 41 && refreshed.waiting == 1 && refreshed.unknown == 2)
++        let nextExpired = counts(at: 7)
++        #expect(nextExpired.running == 21 && nextExpired.waiting == 1 && nextExpired.unknown == 22)
++    }
++
++}
+diff --git a/apps/ios/EvMobileUITests/GalleryTests.swift b/apps/ios/EvMobileUITests/GalleryTests.swift
+index 04c5af30b..92cf59559 100644
+--- a/apps/ios/EvMobileUITests/GalleryTests.swift
++++ b/apps/ios/EvMobileUITests/GalleryTests.swift
+@@ -9,7 +9,7 @@ import XCTest
+ @MainActor
+ final class GalleryTests: XCTestCase {
+     static let all = [
+-        "tokens", "browse-rows", "tools", "tool-details", "plan", "plan-review", "agents", "voice", "thinking",
++        "tokens", "browse-rows", "tools", "tool-details", "plan", "plan-review", "agents", "linked-sessions", "voice", "thinking",
+         "diff", "changes",
+         "jira",
+         "jira-ticket",
+@@ -262,6 +262,34 @@ final class GalleryTests: XCTestCase {
+         XCTAssertTrue(app.staticTexts["Started issues: 11, 22"].waitForExistence(timeout: 5))
+     }
+ 
++    func testLinkedSessionsShowObservedGroupsAndNavigate() {
++        XCUIDevice.shared.orientation = .portrait
++        let app = open("linked-sessions")
++        app.buttons["Open Session Details"].tap()
++        XCTAssertTrue(app.staticTexts["1 observed running"].waitForExistence(timeout: 10))
++        XCTAssertTrue(app.staticTexts["Waiting"].exists)
++        XCTAssertTrue(app.staticTexts["Status unknown"].exists)
++        let finished = app.buttons["Finished (1)"]
++        XCTAssertTrue(finished.exists)
++        let done = app.descendants(matching: .any)["linked-00000000000000000000000000000004"].firstMatch
++        XCTAssertFalse(done.exists)
++        let unavailable = app.descendants(matching: .any)["linked-00000000000000000000000000000003"].firstMatch
++        XCTAssertTrue(unavailable.label.contains("Status unknown"))
++        XCTAssertTrue(unavailable.label.contains("remote-machine"))
++        XCTAssertFalse(app.buttons["linked-00000000000000000000000000000003"].exists)
++        finished.tap()
++        XCTAssertTrue(done.waitForExistence(timeout: 5))
++        app.buttons["Finish running child"].tap()
++        XCTAssertTrue(app.staticTexts["0 observed running"].waitForExistence(timeout: 5))
++        XCTAssertTrue(app.buttons["Finished (2)"].exists)
++        let reachable = app.buttons["linked-00000000000000000000000000000002"]
++        XCTAssertTrue(reachable.waitForExistence(timeout: 10))
++        XCTAssertTrue(reachable.label.contains("Check replay behavior"))
++        XCTAssertTrue(reachable.label.contains("Waiting for answer"))
++        reachable.tap()
++        XCTAssertTrue(app.staticTexts["Opened child 2"].waitForExistence(timeout: 5))
++    }
++
+     func testEverySectionInEveryAppearance() throws {
+         let environment = ProcessInfo.processInfo.environment
+         guard environment["EV_GALLERY_VISUAL"] == "1" else {
+@@ -301,6 +329,9 @@ final class GalleryTests: XCTestCase {
+ 
+     private func showCaptureState(_ section: String, in app: XCUIApplication) {
+         switch section {
++        case "linked-sessions":
++            app.buttons["Open Session Details"].tap()
++            XCTAssertTrue(app.staticTexts["1 observed running"].waitForExistence(timeout: 10))
+         case "plan-review":
+             app.buttons["Review Plan"].tap()
+             XCTAssertTrue(app.navigationBars["Plan"].waitForExistence(timeout: 5))

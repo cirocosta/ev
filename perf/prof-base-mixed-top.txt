@@ -1,0 +1,101 @@
+/tmp/ev2184-ios.zrLoFo/prof-base-mixed: instruments, 3.49 s recorded, 1 track, 91 functions
+
+     #  kind    unit  samples  weight  name
+  >  1  points  time     3488  3.49 s  Main Thread (0xb2590c) (ReplayProbe, pid: 45478)
+
+Selection: track 1, all of it: 3488 samples, 3.49 s
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (91 of 91)
+        own    own%      total   total%  function
+       0 ns   0.00%     3.49 s  100.00%  start  dyld
+  555.00 ms  15.91%     3.43 s   98.19%  main  ReplayProbe <compiler-generated>
+  117.00 ms   3.35%     1.77 s   50.75%  Transcript.apply(_:)  ReplayProbe Transcript.swift
+   76.00 ms   2.18%  595.00 ms   17.06%  outlined init with copy of Event  ReplayProbe <compiler-generated>
+  376.00 ms  10.78%  520.00 ms   14.91%  initializeWithCopy for Event  ReplayProbe <compiler-generated>
+  131.00 ms   3.76%  474.00 ms   13.59%  bool swift::RefCounts<swift::RefCountBitsT<(swift::RefCountInlinedness)1>>::doDecrementSlow<(swift::PerformDeinit)1>(swift::RefCountBitsT<(swift::RefCountInlinedness)1>, unsigned int)  libswiftCore.dylib
+  339.00 ms   9.72%  453.00 ms   12.99%  Transcript.fold(_:)  ReplayProbe Transcript.swift
+  174.00 ms   4.99%  299.00 ms    8.57%  AsyncCards.fold(_:into:)  ReplayProbe AsyncQuestion.swift
+   52.00 ms   1.49%  271.00 ms    7.77%  _swift_release_dealloc  libswiftCore.dylib
+  260.00 ms   7.45%  260.00 ms    7.45%  outlined enum get tag of Event.Payload  ReplayProbe <compiler-generated>
+  164.00 ms   4.70%  251.00 ms    7.20%  Streamed.apply(_:)  ReplayProbe Streamed.swift
+   56.00 ms   1.61%  233.00 ms    6.68%  outlined destroy of Event  ReplayProbe <compiler-generated>
+   70.00 ms   2.01%  137.00 ms    3.93%  destroy for Event  ReplayProbe <compiler-generated>
+  133.00 ms   3.81%  133.00 ms    3.81%  outlined copy of Event.Payload  ReplayProbe <compiler-generated>
+  116.00 ms   3.33%  116.00 ms    3.33%  swift_arrayDestroy  libswiftCore.dylib
+  112.00 ms   3.21%  112.00 ms    3.21%  swift_unownedRelease  libswiftCore.dylib
+   96.00 ms   2.75%   96.00 ms    2.75%  __swift_instantiateConcreteTypeFromMangledNameV2  ReplayProbe <compiler-generated>
+   92.00 ms   2.64%   92.00 ms    2.64%  swift_release  libswiftCore.dylib
+   78.00 ms   2.24%   78.00 ms    2.24%  swift_deallocClassInstance  libswiftCore.dylib
+   64.00 ms   1.83%   64.00 ms    1.83%  outlined consume of Event.Payload  ReplayProbe <compiler-generated>
+   61.00 ms   1.75%   61.00 ms    1.75%  _stringCompareWithSmolCheck(_:_:expecting:)  libswiftCore.dylib
+   56.00 ms   1.61%   56.00 ms    1.61%  DYLD-STUB$$swift_bridgeObjectRetain  ReplayProbe
+   53.00 ms   1.52%   53.00 ms    1.52%  swift_bridgeObjectRelease  libswiftCore.dylib
+       0 ns   0.00%   51.00 ms    1.46%  specialized _allocateUninitializedArray<A>(_:)  ReplayProbe <compiler-generated>
+   44.00 ms   1.26%   44.00 ms    1.26%  type metadata accessor for Transcript  ReplayProbe <compiler-generated>
+   22.00 ms   0.63%   44.00 ms    1.26%  _ContiguousArrayStorage.__deallocating_deinit  libswiftCore.dylib
+   37.00 ms   1.06%   37.00 ms    1.06%  DYLD-STUB$$swift_bridgeObjectRelease  ReplayProbe
+   30.00 ms   0.86%   30.00 ms    0.86%  swift_bridgeObjectRetain  libswiftCore.dylib
+   27.00 ms   0.77%   27.00 ms    0.77%  ___chkstk_darwin  libsystem_pthread.dylib
+   26.00 ms   0.75%   26.00 ms    0.75%  DYLD-STUB$$_stringCompareWithSmolCheck(_:_:expecting:)  ReplayProbe
+       0 ns   0.00%   26.00 ms    0.75%  _stringCompare(_:_:expecting:)  ReplayProbe <compiler-generated>
+       0 ns   0.00%   26.00 ms    0.75%  static String.== infix(_:_:)  ReplayProbe <compiler-generated>
+   21.00 ms   0.60%   21.00 ms    0.60%  DYLD-STUB$$swift_initStackObject  ReplayProbe
+   18.00 ms   0.52%   18.00 ms    0.52%  DYLD-STUB$$swift_release  ReplayProbe
+   14.00 ms   0.40%   14.00 ms    0.40%  swift_initStackObject  libswiftCore.dylib
+   14.00 ms   0.40%   14.00 ms    0.40%  specialized Sequence.compactMap<A>(_:)  ReplayProbe <compiler-generated>
+       0 ns   0.00%    3.00 ms    0.09%  dyld4::prepare(dyld4::APIs&, mach_o::UnsafeHeader const*)  dyld
+       0 ns   0.00%    3.00 ms    0.09%  dyld4::start(dyld4::KernelArgs*, void*, void*, unsigned long long)::$_1::operator()() const  dyld
+       0 ns   0.00%    2.00 ms    0.06%  invocation function for block in dyld4::Loader::findAndRunAllInitializers(dyld4::RuntimeState&) const::$_0::operator()() const  dyld
+       0 ns   0.00%    2.00 ms    0.06%  invocation function for block in mach_o::Image::forEachInitializer(void (unsigned int) block_pointer) const  dyld
+       0 ns   0.00%    2.00 ms    0.06%  mach_o::Header::SegmentInfo mach_o::Header::parse_segment_command<true>(mach_o::Header::LoadCommandInfo const&, unsigned short, void (mach_o::Header::SegmentInfo const&, mach_o::Header::SectionInfo const&) block_pointer, mach_o::Error*) const  dyld
+       0 ns   0.00%    2.00 ms    0.06%  invocation function for block in mach_o::Header::forEachSection(void (mach_o::Header::SectionInfo const&, bool&) block_pointer) const  dyld
+       0 ns   0.00%    2.00 ms    0.06%  mach_o::Header::forEachLoadCommand(void (mach_o::Header::LoadCommandInfo const&, bool&) block_pointer, mach_o::Error*) const  dyld
+       0 ns   0.00%    2.00 ms    0.06%  mach_o::Header::forEachSection(void (mach_o::Header::SectionInfo const&, bool&) block_pointer) const  dyld
+       0 ns   0.00%    2.00 ms    0.06%  mach_o::Image::forEachInitializer(void (unsigned int) block_pointer) const  dyld
+       0 ns   0.00%    2.00 ms    0.06%  dyld4::Loader::findAndRunAllInitializers(dyld4::RuntimeState&) const  dyld
+       0 ns   0.00%    2.00 ms    0.06%  dyld4::PrebuiltLoader::runInitializers(dyld4::RuntimeState&) const  dyld
+    1.00 ms   0.03%    1.00 ms    0.03%  0x195c6b589  dyld
+    1.00 ms   0.03%    1.00 ms    0.03%  mach_o::GenericTrie::find(CString, bool) const  dyld
+    1.00 ms   0.03%    1.00 ms    0.03%  _platform_strncmp$VARIANT$Base  libsystem_platform.dylib
+    1.00 ms   0.03%    1.00 ms    0.03%  _platform_memmove  libsystem_platform.dylib
+       0 ns   0.00%    1.00 ms    0.03%  0x195cd7aeb  dyld
+       0 ns   0.00%    1.00 ms    0.03%  0x195cb5ee3  dyld
+       0 ns   0.00%    1.00 ms    0.03%  mach_o::ExportsTrie::hasExportedSymbol(CString, mach_o::Symbol&, bool) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::Loader::hasExportedSymbol(Diagnostics&, dyld4::RuntimeState&, char const*, dyld4::Loader::ExportedSymbolMode, dyld4::Loader::ResolverMode, dyld4::Loader::ResolvedSymbol*, bool, dyld3::Array<dyld4::Loader const*>*) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::Loader::resolveSymbol(Diagnostics&, dyld4::RuntimeState&, int, char const*, bool, bool, void (unsigned int, unsigned int, dyld4::Loader::ResolvedSymbol const&) block_pointer, bool) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  invocation function for block in dyld4::Loader::forEachBindTarget(Diagnostics&, dyld4::RuntimeState&, void (unsigned int, unsigned int, dyld4::Loader::ResolvedSymbol const&) block_pointer, bool, void (dyld4::Loader::ResolvedSymbol const&, bool&) block_pointer, void (dyld4::Loader::ResolvedSymbol const&, bool&) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  mach_o::ChainedFixups::forEachBindTarget(void (mach_o::Fixup::BindTarget const&, bool&) block_pointer, mach_o::Error*) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  mach_o::Image::forEachBindTarget(void (mach_o::Fixup::BindTarget const&, bool&) block_pointer, void (mach_o::Fixup::BindTarget const&, bool&) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::Loader::forEachBindTarget(Diagnostics&, dyld4::RuntimeState&, void (unsigned int, unsigned int, dyld4::Loader::ResolvedSymbol const&) block_pointer, bool, void (dyld4::Loader::ResolvedSymbol const&, bool&) block_pointer, void (dyld4::Loader::ResolvedSymbol const&, bool&) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::JustInTimeLoader::applyFixups(Diagnostics&, dyld4::RuntimeState&, dyld4::DyldCacheDataConstLazyScopedWriter&, bool, lsl::Vector<std::__1::pair<dyld4::Loader const*, char const*>>*) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  map_images_nolock  libobjc.A.dylib
+       0 ns   0.00%    1.00 ms    0.03%  map_images  libobjc.A.dylib
+       0 ns   0.00%    1.00 ms    0.03%  invocation function for block in dyld4::RuntimeState::setObjCNotifiers(dyld4::ReadOnlyCallback<void (*)(char const*, mach_header const*)>, dyld4::ReadOnlyCallback<void (*)(mach_header const*, void*, mach_header const*, void const*)>, dyld4::ReadOnlyCallback<void (*)(_dyld_objc_notify_mapped_info const*)>, dyld4::ReadOnlyCallback<void (*)(unsigned int, _dyld_objc_notify_mapped_info const*, void (unsigned int) block_pointer)>)::$_0::operator()() const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::RuntimeLocks::withLoadersReadLock(void () block_pointer)  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::RuntimeState::setObjCNotifiers(dyld4::ReadOnlyCallback<void (*)(char const*, mach_header const*)>, dyld4::ReadOnlyCallback<void (*)(mach_header const*, void*, mach_header const*, void const*)>, dyld4::ReadOnlyCallback<void (*)(_dyld_objc_notify_mapped_info const*)>, dyld4::ReadOnlyCallback<void (*)(unsigned int, _dyld_objc_notify_mapped_info const*, void (unsigned int) block_pointer)>)  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::APIs::_dyld_objc_register_callbacks(dyld4::ObjCCallbacks const*)  dyld
+       0 ns   0.00%    1.00 ms    0.03%  _dyld_objc_register_callbacks  libdyld.dylib
+       0 ns   0.00%    1.00 ms    0.03%  _objc_init  libobjc.A.dylib
+       0 ns   0.00%    1.00 ms    0.03%  _os_object_init  libdispatch.dylib
+       0 ns   0.00%    1.00 ms    0.03%  libdispatch_init  libdispatch.dylib
+       0 ns   0.00%    1.00 ms    0.03%  libSystem_initializer  libSystem.B.dylib
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::APIs::runAllInitializersForMain()  dyld
+       0 ns   0.00%    1.00 ms    0.03%  color_space_state_create_icc_with_profile  CoreGraphics
+       0 ns   0.00%    1.00 ms    0.03%  color_space_state_create_generic_gray  CoreGraphics
+       0 ns   0.00%    1.00 ms    0.03%  create_singleton  CoreGraphics
+       0 ns   0.00%    1.00 ms    0.03%  __CGColorSpaceCreateGenericGray_block_invoke  CoreGraphics
+       0 ns   0.00%    1.00 ms    0.03%  _dispatch_client_callout  libdispatch.dylib
+       0 ns   0.00%    1.00 ms    0.03%  _dispatch_once_callout  libdispatch.dylib
+       0 ns   0.00%    1.00 ms    0.03%  CGColorSpaceCreateGenericGray  CoreGraphics
+       0 ns   0.00%    1.00 ms    0.03%  CGColorSpaceCreateWithName  CoreGraphics
+       0 ns   0.00%    1.00 ms    0.03%  CGColorCreateGenericGray  CoreGraphics
+       0 ns   0.00%    1.00 ms    0.03%  _GLOBAL__sub_I_PKGMenuBarContext.mm  SkyLight
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::LibSystemHelpers::callInitializer(int, char const* const*, char const* const*, char const* const*, dyld4::ProgramVars const*, void (*)(int, char const* const*, char const* const*, char const* const*, dyld4::ProgramVars const*)) const  libdyld.dylib
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::Loader::runInitializersBottomUp(dyld4::RuntimeState&, lsl::Vector<AuthenticatedValue<dyld4::Loader const*>>&, lsl::Vector<AuthenticatedValue<dyld4::Loader const*>>&) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::Loader::runInitializersBottomUpPlusUpwardLinks(dyld4::RuntimeState&) const::$_0::operator()() const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  dyld4::Loader::runInitializersBottomUpPlusUpwardLinks(dyld4::RuntimeState&) const  dyld
+       0 ns   0.00%    1.00 ms    0.03%  protocol witness for TextOutputStream.write(_:) in conformance DefaultStringInterpolation  ReplayProbe <compiler-generated>
+       0 ns   0.00%    1.00 ms    0.03%  specialized String.write<A>(to:)  ReplayProbe <compiler-generated>
+       0 ns   0.00%    1.00 ms    0.03%  specialized protocol witness for TextOutputStreamable.write<A>(to:) in conformance String  ReplayProbe <compiler-generated>
+       0 ns   0.00%    1.00 ms    0.03%  specialized DefaultStringInterpolation.appendInterpolation<A>(_:)  ReplayProbe <compiler-generated>

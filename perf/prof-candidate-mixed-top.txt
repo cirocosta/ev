@@ -1,0 +1,101 @@
+/tmp/ev2184-ios.zrLoFo/prof-candidate-mixed: instruments, 3.49 s recorded, 1 track, 91 functions
+
+     #  kind    unit  samples  weight  name
+  >  1  points  time     3486  3.49 s  Main Thread (0xb259f1) (ReplayProbe, pid: 45519)
+
+Selection: track 1, all of it: 3486 samples, 3.49 s
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (91 of 91)
+        own    own%      total  total%  function
+       0 ns   0.00%     3.48 s  99.94%  start  dyld
+  595.00 ms  17.07%     3.42 s  98.22%  main  ReplayProbe <compiler-generated>
+  111.00 ms   3.18%     1.70 s  48.71%  Transcript.apply(_:)  ReplayProbe <compiler-generated>
+   78.00 ms   2.24%  620.00 ms  17.79%  outlined init with copy of Event  ReplayProbe <compiler-generated>
+  378.00 ms  10.84%  525.00 ms  15.06%  initializeWithCopy for Event  ReplayProbe <compiler-generated>
+  342.00 ms   9.81%  466.00 ms  13.37%  Transcript.fold(_:)  ReplayProbe Transcript.swift
+  107.00 ms   3.07%  406.00 ms  11.65%  bool swift::RefCounts<swift::RefCountBitsT<(swift::RefCountInlinedness)1>>::doDecrementSlow<(swift::PerformDeinit)1>(swift::RefCountBitsT<(swift::RefCountInlinedness)1>, unsigned int)  libswiftCore.dylib
+  280.00 ms   8.03%  280.00 ms   8.03%  outlined enum get tag of Event.Payload  ReplayProbe <compiler-generated>
+  131.00 ms   3.76%  268.00 ms   7.69%  AsyncCards.fold(_:into:)  ReplayProbe AsyncQuestion.swift
+  168.00 ms   4.82%  264.00 ms   7.57%  Streamed.apply(_:)  ReplayProbe Streamed.swift
+   63.00 ms   1.81%  263.00 ms   7.54%  _swift_release_dealloc  libswiftCore.dylib
+   55.00 ms   1.58%  258.00 ms   7.40%  outlined destroy of Event  ReplayProbe <compiler-generated>
+   77.00 ms   2.21%  155.00 ms   4.45%  destroy for Event  ReplayProbe <compiler-generated>
+  127.00 ms   3.64%  127.00 ms   3.64%  outlined copy of Event.Payload  ReplayProbe <compiler-generated>
+  106.00 ms   3.04%  106.00 ms   3.04%  __swift_instantiateConcreteTypeFromMangledNameV2  ReplayProbe <compiler-generated>
+  104.00 ms   2.98%  104.00 ms   2.98%  swift_unownedRelease  libswiftCore.dylib
+   89.00 ms   2.55%   89.00 ms   2.55%  swift_release  libswiftCore.dylib
+   87.00 ms   2.50%   87.00 ms   2.50%  swift_arrayDestroy  libswiftCore.dylib
+   79.00 ms   2.27%   79.00 ms   2.27%  outlined consume of Event.Payload  ReplayProbe <compiler-generated>
+   78.00 ms   2.24%   78.00 ms   2.24%  swift_deallocClassInstance  libswiftCore.dylib
+   66.00 ms   1.89%   66.00 ms   1.89%  DYLD-STUB$$swift_bridgeObjectRetain  ReplayProbe
+   64.00 ms   1.84%   64.00 ms   1.84%  _stringCompareWithSmolCheck(_:_:expecting:)  libswiftCore.dylib
+       0 ns   0.00%   47.00 ms   1.35%  specialized _allocateUninitializedArray<A>(_:)  ReplayProbe <compiler-generated>
+   45.00 ms   1.29%   45.00 ms   1.29%  swift_bridgeObjectRelease  libswiftCore.dylib
+   45.00 ms   1.29%   45.00 ms   1.29%  type metadata accessor for Transcript  ReplayProbe <compiler-generated>
+   45.00 ms   1.29%   45.00 ms   1.29%  DYLD-STUB$$swift_bridgeObjectRelease  ReplayProbe
+   43.00 ms   1.23%   43.00 ms   1.23%  swift_bridgeObjectRetain  libswiftCore.dylib
+   11.00 ms   0.32%   43.00 ms   1.23%  _ContiguousArrayStorage.__deallocating_deinit  libswiftCore.dylib
+   27.00 ms   0.77%   27.00 ms   0.77%  ___chkstk_darwin  libsystem_pthread.dylib
+       0 ns   0.00%   20.00 ms   0.57%  _stringCompare(_:_:expecting:)  ReplayProbe <compiler-generated>
+       0 ns   0.00%   20.00 ms   0.57%  static String.== infix(_:_:)  ReplayProbe <compiler-generated>
+   19.00 ms   0.55%   19.00 ms   0.55%  DYLD-STUB$$_stringCompareWithSmolCheck(_:_:expecting:)  ReplayProbe
+   18.00 ms   0.52%   18.00 ms   0.52%  DYLD-STUB$$swift_release  ReplayProbe
+   16.00 ms   0.46%   16.00 ms   0.46%  DYLD-STUB$$swift_initStackObject  ReplayProbe
+   12.00 ms   0.34%   12.00 ms   0.34%  specialized Sequence.compactMap<A>(_:)  ReplayProbe <compiler-generated>
+    9.00 ms   0.26%    9.00 ms   0.26%  swift_initStackObject  libswiftCore.dylib
+       0 ns   0.00%    7.00 ms   0.20%  LinkedChildren.apply(_:seq:)  ReplayProbe LinkedSessions.swift
+    1.00 ms   0.03%    4.00 ms   0.11%  specialized _NativeDictionary.setValue(_:forKey:isUnique:)  ReplayProbe <compiler-generated>
+       0 ns   0.00%    4.00 ms   0.11%  specialized Dictionary._Variant.setValue(_:forKey:)  ReplayProbe <compiler-generated>
+       0 ns   0.00%    4.00 ms   0.11%  specialized Dictionary.subscript.setter  ReplayProbe <compiler-generated>
+    3.00 ms   0.09%    3.00 ms   0.09%  Hasher.combine(bytes:)  libswiftCore.dylib
+       0 ns   0.00%    3.00 ms   0.09%  String.hash(into:)  libswiftCore.dylib
+       0 ns   0.00%    3.00 ms   0.09%  protocol witness for Hashable._rawHashValue(seed:) in conformance String  ReplayProbe <compiler-generated>
+       0 ns   0.00%    3.00 ms   0.09%  specialized __RawDictionaryStorage.find<A>(_:)  ReplayProbe <compiler-generated>
+       0 ns   0.00%    3.00 ms   0.09%  specialized _NativeDictionary.mutatingFind(_:isUnique:)  ReplayProbe <compiler-generated>
+    1.00 ms   0.03%    2.00 ms   0.06%  destroy for Event.Payload  ReplayProbe <compiler-generated>
+       0 ns   0.00%    2.00 ms   0.06%  dyld4::prepare(dyld4::APIs&, mach_o::UnsafeHeader const*)  dyld
+       0 ns   0.00%    2.00 ms   0.06%  dyld4::start(dyld4::KernelArgs*, void*, void*, unsigned long long)::$_1::operator()() const  dyld
+       0 ns   0.00%    2.00 ms   0.06%  outlined destroy of Event.Payload  ReplayProbe <compiler-generated>
+    1.00 ms   0.03%    1.00 ms   0.03%  0x100e11a8d
+    1.00 ms   0.03%    1.00 ms   0.03%  __open  dyld
+    1.00 ms   0.03%    1.00 ms   0.03%  _platform_strcmp$VARIANT$Base  libsystem_platform.dylib
+    1.00 ms   0.03%    1.00 ms   0.03%  _platform_memcmp  libsystem_platform.dylib
+    1.00 ms   0.03%    1.00 ms   0.03%  specialized ClosedRange.contains(_:)  ReplayProbe <compiler-generated>
+    1.00 ms   0.03%    1.00 ms   0.03%  [no stack]
+       0 ns   0.00%    1.00 ms   0.03%  0x100e0ff93
+       0 ns   0.00%    1.00 ms   0.03%  0x100e53d0f
+       0 ns   0.00%    1.00 ms   0.03%  0x100e372ff
+       0 ns   0.00%    1.00 ms   0.03%  open_with_subsystem  dyld
+       0 ns   0.00%    1.00 ms   0.03%  dyld4::open(char const*, int, int)  dyld
+       0 ns   0.00%    1.00 ms   0.03%  dyld4::Loader::setUpPageInLinking(Diagnostics&, dyld4::RuntimeState&, unsigned long, unsigned long long, dyld3::Array<void const*> const&) const  dyld
+       0 ns   0.00%    1.00 ms   0.03%  dyld4::Loader::applyFixupsGeneric(Diagnostics&, dyld4::RuntimeState&, unsigned long long, dyld3::Array<void const*> const&, dyld3::Array<void const*> const&, bool, dyld3::Array<dyld4::Loader::MissingFlatLazySymbol> const&) const  dyld
+       0 ns   0.00%    1.00 ms   0.03%  dyld4::JustInTimeLoader::applyFixups(Diagnostics&, dyld4::RuntimeState&, dyld4::DyldCacheDataConstLazyScopedWriter&, bool, lsl::Vector<std::__1::pair<dyld4::Loader const*, char const*>>*) const  dyld
+       0 ns   0.00%    1.00 ms   0.03%  xpc_dictionary_set_uint64  libxpc.dylib
+       0 ns   0.00%    1.00 ms   0.03%  _xpc_dyld_image_callback  libxpc.dylib
+       0 ns   0.00%    1.00 ms   0.03%  dyld4::APIs::_dyld_register_for_bulk_image_loads(dyld4::ReadOnlyCallback<void (*)(unsigned int, mach_header const**, char const**)>)::'block-literal'::$_4::operator()() const  dyld
+       0 ns   0.00%    1.00 ms   0.03%  invocation function for block in dyld4::APIs::_dyld_register_for_bulk_image_loads(dyld4::ReadOnlyCallback<void (*)(unsigned int, mach_header const**, char const**)>)  dyld
+       0 ns   0.00%    1.00 ms   0.03%  dyld4::RuntimeLocks::withLoadersReadLock(void () block_pointer)  dyld
+       0 ns   0.00%    1.00 ms   0.03%  dyld4::APIs::_dyld_register_for_bulk_image_loads(dyld4::ReadOnlyCallback<void (*)(unsigned int, mach_header const**, char const**)>)  dyld
+       0 ns   0.00%    1.00 ms   0.03%  _xpc_collect_images  libxpc.dylib
+       0 ns   0.00%    1.00 ms   0.03%  _libxpc_initializer  libxpc.dylib
+       0 ns   0.00%    1.00 ms   0.03%  libSystem_initializer  libSystem.B.dylib
+       0 ns   0.00%    1.00 ms   0.03%  invocation function for block in dyld4::Loader::findAndRunAllInitializers(dyld4::RuntimeState&) const::$_0::operator()() const  dyld
+       0 ns   0.00%    1.00 ms   0.03%  invocation function for block in mach_o::Image::forEachInitializer(void (unsigned int) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms   0.03%  mach_o::Header::SegmentInfo mach_o::Header::parse_segment_command<true>(mach_o::Header::LoadCommandInfo const&, unsigned short, void (mach_o::Header::SegmentInfo const&, mach_o::Header::SectionInfo const&) block_pointer, mach_o::Error*) const  dyld
+       0 ns   0.00%    1.00 ms   0.03%  invocation function for block in mach_o::Header::forEachSection(void (mach_o::Header::SectionInfo const&, bool&) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms   0.03%  mach_o::Header::forEachLoadCommand(void (mach_o::Header::LoadCommandInfo const&, bool&) block_pointer, mach_o::Error*) const  dyld
+       0 ns   0.00%    1.00 ms   0.03%  mach_o::Header::forEachSection(void (mach_o::Header::SectionInfo const&, bool&) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms   0.03%  mach_o::Image::forEachInitializer(void (unsigned int) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms   0.03%  dyld4::Loader::findAndRunAllInitializers(dyld4::RuntimeState&) const  dyld
+       0 ns   0.00%    1.00 ms   0.03%  dyld4::PrebuiltLoader::runInitializers(dyld4::RuntimeState&) const  dyld
+       0 ns   0.00%    1.00 ms   0.03%  dyld4::APIs::runAllInitializersForMain()  dyld
+       0 ns   0.00%    1.00 ms   0.03%  LinkedChild.finished.getter  ReplayProbe LinkedSessions.swift
+       0 ns   0.00%    1.00 ms   0.03%  protocol witness for static Equatable.== infix(_:_:) in conformance String  ReplayProbe <compiler-generated>
+       0 ns   0.00%    1.00 ms   0.03%  specialized __RawDictionaryStorage.find<A>(_:hashValue:)  ReplayProbe <compiler-generated>
+       0 ns   0.00%    1.00 ms   0.03%  specialized Dictionary.subscript.getter  ReplayProbe <compiler-generated>
+       0 ns   0.00%    1.00 ms   0.03%  closure #1 in implicit closure #1 in static LinkedStatusRequest.validID(_:)  ReplayProbe LinkedSessions.swift
+       0 ns   0.00%    1.00 ms   0.03%  specialized closure #1 in Sequence.allSatisfy(_:)  ReplayProbe <compiler-generated>
+       0 ns   0.00%    1.00 ms   0.03%  specialized Sequence.contains(where:)  ReplayProbe <compiler-generated>
+       0 ns   0.00%    1.00 ms   0.03%  specialized Sequence.allSatisfy(_:)  ReplayProbe <compiler-generated>
+       0 ns   0.00%    1.00 ms   0.03%  static LinkedStatusRequest.validID(_:)  ReplayProbe <compiler-generated>
