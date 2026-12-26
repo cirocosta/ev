@@ -707,10 +707,10 @@ pub(crate) fn token_at(text: &str, caret: usize) -> Option<(usize, usize)> {
 /// The reading of the token under the caret of `field`, unless Escape
 /// kept that token as plain text: the token's range after `@`, and what
 /// it reads.
-fn reading_of(field: &TextFieldState, literal: &[Range<usize>]) -> Option<(Range<usize>, Reading)> {
+fn reading_of(field: &TextFieldState, refs: &Refs) -> Option<(Range<usize>, Reading)> {
     let text = field.text();
     let (start, end) = token_at(text, field.selection().1)?;
-    if kept_at(literal, start, end) {
+    if !refs.unattached_token(start, end) {
         return None;
     }
     read_in(&text[start + 1..end]).map(|reading| (start + 1..end, reading))
@@ -879,7 +879,7 @@ impl ev_ui::TextFieldHook for StripKeys<'_> {
         if m.alt() || m.shift() {
             return false;
         }
-        let Some((_, reading)) = reading_of(state, &self.refs.literal) else {
+        let Some((_, reading)) = reading_of(state, self.refs) else {
             return false;
         };
         match (key.key, &reading) {
@@ -907,7 +907,7 @@ impl ev_ui::TextFieldHook for StripKeys<'_> {
             return takes_tab;
         }
         matches!(
-            reading_of(state, &self.refs.literal),
+            reading_of(state, self.refs),
             Some((_, Reading::Ready { .. }))
         )
     }
@@ -1041,6 +1041,13 @@ pub(crate) struct Refs {
 }
 
 impl Refs {
+    // A pill label is display text, not part of a new source's address.
+    fn unattached_token(&self, start: usize, end: usize) -> bool {
+        let next = self.pills.partition_point(|p| p.range.end <= start);
+        self.pills.get(next).is_none_or(|p| p.range.start >= end)
+            && !kept_at(&self.literal, start, end)
+    }
+
     pub(crate) fn keep_literal(&mut self, token: Range<usize>) {
         self.literal
             .retain(|r| r.end <= token.start || r.start >= token.end);
@@ -1049,27 +1056,33 @@ impl Refs {
         self.caret_read = None;
     }
 
+    pub(crate) fn valid_spans(text: &str, pills: &[Pill], literal: &[Range<usize>]) -> bool {
+        let mut ranges: Vec<_> = pills.iter().map(|p| &p.range).chain(literal).collect();
+        ranges.sort_unstable_by_key(|r| r.start);
+        let mut end = 0;
+        for r in ranges {
+            if r.start < end || text.get(r.clone()).is_none_or(str::is_empty) {
+                return false;
+            }
+            end = r.end;
+        }
+        literal.iter().all(|r| text[r.clone()].starts_with('@'))
+            && pills
+                .iter()
+                .all(|p| text[p.range.clone()] == p.source.label)
+    }
+
     pub(crate) fn from_saved(
         text: &str,
         mut pills: Vec<Pill>,
         literal: Vec<Range<usize>>,
     ) -> Option<Self> {
-        let mut ranges: Vec<_> = pills.iter().map(|p| &p.range).chain(&literal).collect();
-        ranges.sort_unstable_by_key(|r| r.start);
-        let mut end = 0;
-        for r in ranges {
-            if r.start < end || text.get(r.clone()).is_none_or(str::is_empty) {
-                return None;
-            }
-            end = r.end;
-        }
-        if literal.iter().any(|r| !text[r.clone()].starts_with('@')) {
+        if !Self::valid_spans(text, &pills, &literal) {
             return None;
         }
         pills.sort_by_key(|p| p.range.start);
         for (id, pill) in pills.iter_mut().enumerate() {
-            let s = &pill.source;
-            if text[pill.range.clone()] != s.label || !s.valid_saved() {
+            if !pill.source.valid_saved() {
                 return None;
             }
             pill.id = id as u64;
@@ -1380,7 +1393,7 @@ impl Refs {
         let caret = message.selection().1;
         let mut found: Vec<(usize, usize, Source)> = tokens(&text)
             .filter(|&(_, end)| ends(&text, end))
-            .filter(|&(start, end)| !kept_at(&self.literal, start, end))
+            .filter(|&(start, end)| self.unattached_token(start, end))
             .filter_map(|(start, end)| match read_in(&text[start + 1..end]) {
                 Some(Reading::Ready { source, .. }) => Some((start, end, source)),
                 _ => None,
@@ -1425,7 +1438,7 @@ impl Refs {
         if self.scan.as_ref().is_none_or(|(at, _)| *at != key) {
             let text = message.text();
             let found = tokens(text)
-                .filter(|&(start, end)| !kept_at(&self.literal, start, end))
+                .filter(|&(start, end)| self.unattached_token(start, end))
                 .filter(|&(start, end)| {
                     matches!(
                         read_in(&text[start + 1..end]),
@@ -1466,7 +1479,7 @@ impl Refs {
             self.literal.len(),
         );
         if self.caret_read.as_ref().is_none_or(|(at, _)| *at != key) {
-            let read = reading_of(message, &self.literal);
+            let read = reading_of(message, self);
             self.caret_read = Some((key, read));
         }
         let (_, read) = self.caret_read.as_ref()?;
