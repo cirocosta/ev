@@ -25,12 +25,12 @@ struct NewSessionView: View {
     @State private var labels: [SessionLabel]
     /// The model by its provider, and its effort: one choice. A name alone
     /// does not say whose model it is when two providers share it.
-    @State private var selection = ModelSelection(choice: ModelChoice(provider: "", model: ""), effort: "")
+    @State var selection = ModelSelection(choice: ModelChoice(provider: "", model: ""), effort: "")
     @State private var permissions = "full-access"
-    @State private var catalogRead: (key: StartCatalogKey, models: Catalog?)?
-    @State private var catalogRetry = 0
+    @State var catalogRead: (key: StartCatalogKey, models: Catalog?)?
+    @State var catalogRetry = 0
     @State private var starting = false
-    @State private var error: String?
+    @State var error: String?
     @State private var progress: String?
     @State private var sessionStart = SessionStart()
 
@@ -229,7 +229,7 @@ struct NewSessionView: View {
 
     /// The chosen machine, or the least busy one that answers: fewest
     /// sessions at work, then the lowest load.
-    private var target: Machine? {
+    var target: Machine? {
         if let machine, let chosen = model.machines.first(where: { $0.id == machine }) {
             return chosen
         }
@@ -239,7 +239,7 @@ struct NewSessionView: View {
         }
     }
 
-    private func name(of url: URL?) -> String {
+    func name(of url: URL?) -> String {
         model.machines.firstIndex { $0.id == url }.map(model.label) ?? "a machine"
     }
 
@@ -408,70 +408,6 @@ private extension NewSessionView {
             answered: roomAnswered, unreachable: target == nil || target?.error != nil
         )
         return request == .starts && catalog == nil && !retries(live: true) ? .waits : request
-    }
-}
-
-/// What the session runs on: a model by its provider, and its effort.
-private extension NewSessionView {
-    /// The provider the server uses when none is named.
-    var usualName: String {
-        target?.info?.defaults.provider ?? ""
-    }
-
-    var catalogKey: StartCatalogKey? {
-        target.map { StartCatalogKey($0, retry: catalogRetry) }
-    }
-
-    var currentCatalog: (key: StartCatalogKey, models: Catalog?)? {
-        guard let catalogRead, catalogRead.key == catalogKey else { return nil }
-        return catalogRead
-    }
-
-    var catalog: Catalog? {
-        currentCatalog?.models
-    }
-
-    func loadCatalog() async {
-        guard let target, !Task.isCancelled else { return }
-        let key = StartCatalogKey(target, retry: catalogRetry)
-        catalogRead = nil
-        let loaded = try? await target.client.catalog()
-        // only the answer of the machine the session would start on now:
-        // one held since before the target changed is another machine's.
-        guard !Task.isCancelled, key == catalogKey else { return }
-        catalogRead = (key, loaded)
-        guard let loaded else { return }
-        let defaults = target.info?.defaults
-        let usual = loaded.usual(
-            ModelSelection(
-                choice: ModelChoice(provider: usualName, model: defaults?.model ?? loaded.models.first ?? ""),
-                effort: defaults?.effort ?? "medium"
-            ),
-            remembered: ModelMemory().recall(on: target.id)
-        )
-        let before = selection
-        selection = loaded.settled(before, usual: usual)
-        if before.deliberate, !selection.deliberate {
-            // a pick by hand is not moved without a word.
-            error = "\(name(of: target.id)) does not offer \(before.choice.model) on \(before.choice.provider). "
-                + "The model is now \(selection.choice.model)."
-        }
-    }
-
-    /// Checks a new start against the target it will actually use.
-    func checked(on target: Machine) throws -> StartSettings {
-        guard let catalog else {
-            let message = currentCatalog == nil ? "Still reading the server’s models. Try again in a moment."
-                : "Could not load the server’s models. Open the model picker to retry."
-            throw StartRefusal(message)
-        }
-        if selection.deliberate, !catalog.offers(selection.choice) || !catalog.accepts(
-            selection.effort,
-            for: selection.choice
-        ) {
-            throw StartRefusal("\(name(of: target.id)) does not offer this model and effort. Choose another.")
-        }
-        return StartSettings(selection, usual: usualName)
     }
 }
 
