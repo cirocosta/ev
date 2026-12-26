@@ -333,3 +333,9 @@ private func keptLog(in dir: URL, _ lineage: String?, _ lines: [String]) throws 
     #expect(beforeRetry.withLock { $0 } == [1])
     #expect(log.kept(key).events.map(\.seq) == [1, 2, 3])
 }
+
+@Test func anUnnamedSuccessCannotPinANewNetworkCursor() {
+    var position = EvClient.Position(cursor: 0)
+    #expect(throws: EvError.self) { try position.admit(nil) }
+    #expect(position.lineage == nil)
+}
