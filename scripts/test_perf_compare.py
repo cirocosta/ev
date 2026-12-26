@@ -2,11 +2,19 @@
 
 import shlex
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from unittest.mock import patch
 
-from perf_compare import combine, compare, parse_bench, render, run, unreported
+from perf_compare import (
+    combine,
+    compare,
+    parse_bench,
+    render,
+    run,
+    unreported,
+    wait_quiet,
+)
 
 
 def row(ns, ns_min=None, **counts):
@@ -37,6 +45,23 @@ class PerfCompare(unittest.TestCase):
         execute.assert_called_once_with(cmd, check=False, text=True)
         self.assertTrue(log.getvalue().startswith("+ "))
         self.assertEqual(shlex.split(log.getvalue()[2:]), cmd)
+
+    def test_wait_quiet_counts_dirty_and_writeback_at_the_threshold(self):
+        log = StringIO()
+        with (
+            patch("perf_compare.os.getloadavg", return_value=(0, 0, 0)),
+            patch("perf_compare.Path") as path,
+            patch("perf_compare.time") as clock,
+            redirect_stdout(log),
+        ):
+            path.return_value.read_text.side_effect = [
+                "Dirty: 8192 kB\nWriteback: 8192 kB\n",
+                FileNotFoundError,
+            ]
+            clock.monotonic.side_effect = [0, 0, 1]
+            wait_quiet(load=2, wait=5)
+        clock.sleep.assert_called_once_with(1)
+        self.assertEqual(log.getvalue(), "waited 1s for a quiet host\n")
 
     def test_parse_ignores_other_output(self):
         text = 'running 1 test\nEV_BENCH {"a": 1}\n| table |\nEV_BENCH {"a": 2}\n'
