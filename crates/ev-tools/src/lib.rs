@@ -181,7 +181,7 @@ impl ToolSet {
         self
     }
     pub fn reserve_shell_id(&self, id: &str) {
-        self.shells.reserve_id(id)
+        self.shells.reserve_id(id);
     }
     /// make an earlier chapter's running local shells available to the shell tool.
     pub fn inherit_shells(&mut self, chapter: u64, previous: &Self) {
