@@ -667,6 +667,68 @@ fn it_reads_changed_instructions_when_it_loads_again() {
 }
 
 #[test]
+fn a_short_follow_up_has_the_previous_exchange_even_after_restart() {
+    use ev_protocol::authority::ReplayTarget;
+    let fixture = fixture();
+    let first = get(&fixture.manager, CHAPTER_BYTES);
+    let input = "a".repeat(32);
+    record(
+        &first,
+        "input",
+        "input",
+        json!({"id":input,"text":"which color?","mode":"queue"}),
+    );
+    record(&first, "turn.start", "turn_start", json!({"id":"t1"}));
+    record(
+        &first,
+        "message",
+        "message",
+        json!({"input":input,"role":"user","text":"which color?"}),
+    );
+    record(
+        &first,
+        "message",
+        "message",
+        json!({"role":"assistant","text":"blue"}),
+    );
+    record(
+        &first,
+        "turn.end",
+        "turn_end",
+        json!({"id":"t1","status":"done"}),
+    );
+    let second = get(&fixture.manager, 1);
+    let check = |session: &Arc<Session>| {
+        let (request, count) = session.request_without_tools(ReplayTarget::Text);
+        assert_eq!(count, 0);
+        assert_eq!(
+            request
+                .messages
+                .iter()
+                .map(|m| (m.role.as_str(), m.text.as_str()))
+                .collect::<Vec<_>>(),
+            [("user", "which color?"), ("assistant", "blue")]
+        );
+    };
+    check(&second);
+    fixture.manager.shutdown().unwrap();
+    let restarted = open(&fixture.root);
+    let session = get(&restarted, CHAPTER_BYTES);
+    check(&session);
+    record(
+        &session,
+        "compact",
+        "compact",
+        json!({"start":0,"summary":"the color was blue"}),
+    );
+    let (request, count) = session.request_without_tools(ReplayTarget::Text);
+    assert_eq!(count, 0);
+    assert_eq!(request.messages.len(), 1);
+    assert!(request.messages[0].text.contains("the color was blue"));
+    restarted.shutdown().unwrap();
+}
+
+#[test]
 fn an_active_assistant_has_room_to_finish_across_the_ordinary_limit() {
     let fixture = fixture();
     let first = get(&fixture.manager, CHAPTER_BYTES);
