@@ -196,9 +196,8 @@ pub fn gap_above(row: &FeedRow) -> f32 {
         },
         RowBody::Tool(_) | RowBody::Child(_) | RowBody::Group(_) | RowBody::Thinking(_) => {
             match before {
-                Before::Commentary | Before::CommentaryHead | Before::Plan if row.nesting() > 1 => {
-                    S8
-                }
+                Before::Commentary if row.nesting() > 1 => S12,
+                Before::CommentaryHead | Before::Plan if row.nesting() > 1 => S8,
                 Before::Call | Before::Detail if row.nesting() > 1 => S4,
                 _ => S24,
             }
