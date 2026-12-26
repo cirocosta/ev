@@ -1,0 +1,78 @@
+revision e5cf76f62228072b8fe30123a09e93f3cde73cf8
+   Compiling ev-browser v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/worker-removed/crates/ev-browser)
+   Compiling ev-mcp v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/worker-removed/crates/ev-mcp)
+   Compiling ev-computer v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/worker-removed/crates/ev-computer)
+   Compiling ev-visuals v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/worker-removed/crates/ev-visuals)
+   Compiling ev-mermaid v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/worker-removed/crates/ev-mermaid)
+   Compiling ev-store v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/worker-removed/crates/ev-store)
+   Compiling ev-client v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/worker-removed/crates/ev-client)
+   Compiling ev-provider v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/worker-removed/crates/ev-provider)
+   Compiling ev-tools v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/worker-removed/crates/ev-tools)
+   Compiling ev-validate v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/worker-removed/crates/ev-validate)
+   Compiling ev-session v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/worker-removed/crates/ev-session)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 28.44s
+     Running unittests src/lib.rs (/home/cirocosta/.cache/dot-ev2334.lSyMMY/target/debug/deps/ev_session-84bce3d1136693d2)
+
+running 19 tests
+test tests::listing::a_journal_that_cannot_be_opened_is_not_skipped_as_a_dependent ... ok
+test tests::listing::loaded_row_and_reuse_key_share_one_shell_count ... ok
+test tests::listing::summaries_name_the_default_provider_for_legacy_sessions ... ok
+test tests::listing::a_write_leaves_the_summary_current_for_readers_without_the_lock ... ok
+test tests::listing::a_dormant_point_read_sees_an_append_after_a_warm_listing ... ok
+test tests::listing::a_damaged_journal_blocks_no_delete_or_archive_of_another_session ... ok
+test tests::listing::a_first_delete_after_restart_preloads_kept_dependency_rows ... ok
+test tests::listing::a_damaged_journal_still_holds_the_workspace_it_works_in ... ok
+test tests::listing::a_listing_during_a_create_lists_its_journal ... ok
+test tests::listing::listings_share_the_summaries_that_did_not_change ... ok
+test tests::listing::archiving_without_workspace_removal_leaves_the_catalog_cold ... ok
+test tests::listing::unloaded_sessions_list_no_shells_rather_than_none ... ok
+test tests::listing_summaries_survive_a_restart_until_the_journal_changes ... ok
+test tests::listing::loading_and_unloading_move_the_generation ... ok
+test tests::listing::a_replaced_journal_cannot_reuse_its_cached_links ... ok
+test tests::listing::a_damaged_journal_lists_as_a_row_and_stays_strict_to_load ... ok
+test tests::listing::deleting_a_parent_is_held_by_its_children_in_every_state ... ok
+test tests::listing::a_volume_deletion_is_held_by_sessions_in_it_in_every_state ... ok
+test tests::listing::kept_summaries_follow_every_change_a_listing_shows ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 1173 filtered out; finished in 2.02s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s
+     Running unittests src/lib.rs (/home/cirocosta/.cache/dot-ev2334.lSyMMY/target/debug/deps/ev_session-84bce3d1136693d2)
+
+running 7 tests
+test tests::shell_lifecycle::shell_lifecycle_shutdown_keeps_journal_writer_lock_through_cleanup ... ok
+test tests::shell_lifecycle::shell_lifecycle_start_journal_failure_cleans_process_without_deadlock ... ok
+test tests::shell_lifecycle::shell_lifecycle_starts_cannot_spend_finalization_headroom ... ok
+test tests::shell_lifecycle::shell_lifecycle_recovery_marks_idle_history_unknown_and_reserves_its_id ... ok
+test tests::shell_lifecycle::shell_lifecycle_stop_after_leader_exit_still_cleans_descendants ... ok
+test tests::shell_lifecycle::shell_lifecycle_persists_exit_without_poll_and_shutdown_joins_publishers ... ok
+test tests::shell_lifecycle::shell_lifecycle_terminal_capacity_rejection_fences_without_pending_write ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 1185 filtered out; finished in 0.11s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s
+     Running unittests src/lib.rs (/home/cirocosta/.cache/dot-ev2334.lSyMMY/target/debug/deps/ev_session-84bce3d1136693d2)
+
+running 19 tests
+test runtime::codemode::attachment_tests::none_suppresses_without_assessing_bounds_or_reporting_overflow ... ok
+test runtime::codemode::attachment_tests::last_selects_within_a_result_and_ignores_prior_aggregate_bounds ... ok
+test runtime::codemode::attachment_tests::all_preserves_byte_boundaries_and_accepts_a_later_fitting_item ... ok
+test runtime::codemode::attachment_tests::all_preserves_duplicates_count_bounds_and_notice ... ok
+test runtime::codemode::attachment_tests::last_replaces_before_validation_and_never_substitutes_an_older_item ... ok
+test runtime::codemode::coordinator::tests::external_cancel_while_capacity_waiting_starts_nothing ... ok
+test runtime::codemode::coordinator::tests::admission_failure_and_spawn_failure_have_no_execution ... ok
+test runtime::codemode::owner_tests::ledger_lines_are_bounded_single_lines_keeping_the_path_tail ... ok
+test runtime::codemode::coordinator::tests::job_owner_cancels_before_join_on_unwind ... ok
+test runtime::codemode::coordinator::tests::independent_reads_overlap_reverse_completion_and_join_before_publication ... ok
+test runtime::codemode::coordinator::tests::two_programs_share_active_bound_and_each_obeys_its_own_bound ... ok
+test runtime::codemode::coordinator::tests::failure_stops_queued_admission_drains_and_selects_construction_order ... ok
+test runtime::codemode::coordinator::tests::aggregate_exhaustion_retains_truthful_success_and_drains ... ok
+test runtime::codemode::coordinator::tests::result_append_failure_cancels_owned_siblings_without_turn_cancel ... ok
+test runtime::codemode::owner_tests::status_reports_progress_and_warns_only_after_effects ... ok
+test runtime::codemode::owner_tests::a_failed_deferred_read_counts_as_started_not_completed ... ok
+test runtime::codemode::owner_tests::real_host_result_append_failure_drains_then_retains_explicit_recovery_work ... ok
+test runtime::codemode::owner_tests::real_host_steering_and_cancellation_drain_successful_observations_before_return ... ok
+test runtime::codemode::owner_tests::try_call_stops_when_cancellation_fails_the_tool ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 1173 filtered out; finished in 0.26s
+

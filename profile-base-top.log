@@ -1,0 +1,35 @@
+/tmp/dot-ev-worker-clean.SxAvBn/profile-base: instruments, 6.13 s recorded, 1 track, 94 functions
+
+     #  kind    unit  samples  weight  name
+  >  1  points  time     6096  6.10 s  Main Thread (0xbce863) (base, pid: 11401)
+
+Selection: track 1, all of it: 6096 samples, 6.10 s
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (25 of 94)
+        own    own%      total   total%  function
+       0 ns   0.00%     6.10 s  100.00%  start  dyld
+       0 ns   0.00%     6.09 s   99.95%  std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>  base
+       0 ns   0.00%     6.09 s   99.95%  std::rt::lang_start::<()>::{closure#0}  base
+       0 ns   0.00%     6.09 s   99.95%  std::rt::lang_start_internal  base
+       0 ns   0.00%     6.09 s   99.95%  main  base
+       0 ns   0.00%     6.09 s   99.92%  toolset_dispatch_bench::main  base
+   10.00 ms   0.16%     6.08 s   99.74%  <ev_tools::ToolSet>::effect  base
+    1.00 ms   0.02%     4.31 s   70.67%  std::fs::canonicalize::<std::path::PathBuf>  base
+       0 ns   0.00%     4.31 s   70.65%  std::sys::fs::canonicalize  base
+    1.00 ms   0.02%     4.30 s   70.51%  std::sys::fs::unix::canonicalize  base
+     3.42 s  56.05%     3.42 s   56.05%  __getattrlist  libsystem_kernel.dylib
+     1.23 s  20.16%     1.23 s   20.16%  lstat  libsystem_kernel.dylib
+  655.00 ms  10.74%  655.00 ms   10.74%  readlink  libsystem_kernel.dylib
+   11.00 ms   0.18%  239.00 ms    3.92%  <alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>  base
+    8.00 ms   0.13%  226.00 ms    3.71%  <alloc::raw_vec::RawVecInner>::finish_grow  base
+    2.00 ms   0.03%  223.00 ms    3.66%  <ev_tools::ToolSet>::shown  base
+    4.00 ms   0.07%  217.00 ms    3.56%  ev_tools::resolve::<&str>  base
+    8.00 ms   0.13%  211.00 ms    3.46%  _realloc  libsystem_malloc.dylib
+    8.00 ms   0.13%  190.00 ms    3.12%  _malloc_zone_realloc  libsystem_malloc.dylib
+  177.00 ms   2.90%  177.00 ms    2.90%  mach_absolute_time  libsystem_kernel.dylib
+   26.00 ms   0.43%  166.00 ms    2.72%  xzm_malloc_zone_malloc_type_realloc  libsystem_malloc.dylib
+   86.00 ms   1.41%  132.00 ms    2.17%  realpath$DARWIN_EXTSN  libsystem_c.dylib
+    6.00 ms   0.10%  122.00 ms    2.00%  <std::path::PathBuf>::_push  base
+    9.00 ms   0.15%  114.00 ms    1.87%  core::fmt::write  base
+    2.00 ms   0.03%   93.00 ms    1.53%  <core::bstr::ByteStr as core::fmt::Display>::fmt  base

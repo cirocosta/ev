@@ -1,0 +1,8 @@
+a31119a61d5e788b5f4bafc78c623edf3b3677f9
+55bb3f4febf9c3cd988eacebcd6e7835bccacc25
+   Compiling ev-browser v0.1.0 (/private/tmp/dot-ev-worker-clean.SxAvBn/base/crates/ev-browser)
+   Compiling ev-protocol v0.1.0 (/private/tmp/dot-ev-worker-clean.SxAvBn/base/crates/ev-protocol)
+   Compiling ev-mcp v0.1.0 (/private/tmp/dot-ev-worker-clean.SxAvBn/base/crates/ev-mcp)
+   Compiling ev-computer v0.1.0 (/private/tmp/dot-ev-worker-clean.SxAvBn/base/crates/ev-computer)
+   Compiling ev-tools v0.1.0 (/private/tmp/dot-ev-worker-clean.SxAvBn/base/crates/ev-tools)
+    Finished `release` profile [optimized] target(s) in 39.54s

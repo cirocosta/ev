@@ -1,0 +1,32 @@
+/tmp/dot-ev-worker-clean.SxAvBn/profile-head: instruments, 6.04 s recorded, 1 track, 91 functions
+
+     #  kind    unit  samples  weight  name
+  >  1  points  time     6023  6.02 s  Main Thread (0xbced92) (head, pid: 11468)
+
+Selection: track 1, all of it: 6023 samples, 6.02 s
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 58)
+        own    own%      total  total%  function
+     3.30 s  54.86%     3.30 s  54.86%  __getattrlist  libsystem_kernel.dylib
+     1.25 s  20.79%     1.25 s  20.79%  lstat  libsystem_kernel.dylib
+  701.00 ms  11.64%  701.00 ms  11.64%  readlink  libsystem_kernel.dylib
+  190.00 ms   3.15%  190.00 ms   3.15%  mach_absolute_time  libsystem_kernel.dylib
+   82.00 ms   1.36%  134.00 ms   2.22%  realpath$DARWIN_EXTSN  libsystem_c.dylib
+   65.00 ms   1.08%   65.00 ms   1.08%  _platform_memmove  libsystem_platform.dylib
+   42.00 ms   0.70%   42.00 ms   0.70%  _xzm_xzone_malloc_tiny  libsystem_malloc.dylib
+   40.00 ms   0.66%   72.00 ms   1.20%  _xzm_free_main  libsystem_malloc.dylib
+   38.00 ms   0.63%   38.00 ms   0.63%  <core::str::lossy::Utf8Chunks as core::iter::traits::iterator::Iterator>::next  head
+   34.00 ms   0.56%   46.00 ms   0.76%  _xzm_free  libsystem_malloc.dylib
+   28.00 ms   0.46%  194.00 ms   3.22%  xzm_malloc_zone_malloc_type_realloc  libsystem_malloc.dylib
+   24.00 ms   0.40%   24.00 ms   0.40%  strrchr  libsystem_c.dylib
+   22.00 ms   0.37%   22.00 ms   0.37%  _platform_strlcpy  libsystem_platform.dylib
+   18.00 ms   0.30%   18.00 ms   0.30%  <std::path::Components as core::iter::traits::iterator::Iterator>::next  head
+   15.00 ms   0.25%   19.00 ms   0.32%  std::sys::fs::symlink_metadata  head
+   13.00 ms   0.22%   13.00 ms   0.22%  _xzm_malloc  libsystem_malloc.dylib
+   13.00 ms   0.22%   13.00 ms   0.22%  xzm_malloc_zone_size  libsystem_malloc.dylib
+   12.00 ms   0.20%  254.00 ms   4.22%  <alloc::raw_vec::RawVecInner>::finish_grow  head
+   12.00 ms   0.20%  213.00 ms   3.54%  _malloc_zone_realloc  libsystem_malloc.dylib
+    8.00 ms   0.13%    8.00 ms   0.13%  <deduplicated_symbol>  libsystem_malloc.dylib
+
+Note: Time Profiler assigns a statistical weight to each point sample.

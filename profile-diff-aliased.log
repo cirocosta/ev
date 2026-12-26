@@ -1,0 +1,45 @@
+Before
+/tmp/dot-ev-worker-clean.SxAvBn/profile-base: instruments, 6.13 s recorded, 1 track, 94 functions
+
+     #  kind    unit  samples  weight  name
+  >  1  points  time     6096  6.10 s  Main Thread (0xbce863) (base, pid: 11401)
+
+Selection: track 1, all of it: 6096 samples, 6.10 s
+Time is the statistical weight of samples, not a measured duration.
+
+After
+/tmp/dot-ev-worker-clean.SxAvBn/profile-head: instruments, 6.04 s recorded, 1 track, 91 functions
+
+     #  kind    unit  samples  weight  name
+  >  1  points  time     6023  6.02 s  Main Thread (0xbced92) (head, pid: 11468)
+
+Selection: track 1, all of it: 6023 samples, 6.02 s
+Time is the statistical weight of samples, not a measured duration.
+
+Change in own cost, by share (25 of 71 changed; 57 unchanged)
+     before      after      change    share  function
+     3.42 s     3.30 s  -113.00 ms  -1.20pp  __getattrlist  libsystem_kernel.dylib
+  655.00 ms  701.00 ms   +46.00 ms  +0.89pp  readlink  libsystem_kernel.dylib
+     1.23 s     1.25 s   +23.00 ms  +0.63pp  lstat  libsystem_kernel.dylib
+   23.00 ms   38.00 ms   +15.00 ms  +0.25pp  <core::str::lossy::Utf8Chunks as core::iter::traits::iterator::Iterator>::next  head
+  177.00 ms  190.00 ms   +13.00 ms  +0.25pp  mach_absolute_time  libsystem_kernel.dylib
+   81.00 ms   65.00 ms   -16.00 ms  -0.25pp  _platform_memmove  libsystem_platform.dylib
+   34.00 ms   22.00 ms   -12.00 ms  -0.19pp  _platform_strlcpy  libsystem_platform.dylib
+   54.00 ms   42.00 ms   -12.00 ms  -0.19pp  _xzm_xzone_malloc_tiny  libsystem_malloc.dylib
+    9.00 ms    2.00 ms    -7.00 ms  -0.11pp  core::fmt::write  head
+   13.00 ms    6.00 ms    -7.00 ms  -0.11pp  <core::ffi::c_str::CStr>::from_bytes_with_nul  head
+   28.00 ms   34.00 ms    +6.00 ms  +0.11pp  _xzm_free  libsystem_malloc.dylib
+   12.00 ms   18.00 ms    +6.00 ms  +0.10pp  <std::path::Components as core::iter::traits::iterator::Iterator>::next  head
+          -    6.00 ms    +6.00 ms  +0.10pp  ev_tools::resolve::<&alloc::string::String>  head  (new)
+   35.00 ms   40.00 ms    +5.00 ms  +0.09pp  _xzm_free_main  libsystem_malloc.dylib
+   11.00 ms    6.00 ms    -5.00 ms  -0.08pp  <alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>  head
+   20.00 ms   15.00 ms    -5.00 ms  -0.08pp  std::sys::fs::symlink_metadata  head
+    8.00 ms   12.00 ms    +4.00 ms  +0.07pp  <alloc::raw_vec::RawVecInner>::finish_grow  head
+    8.00 ms   12.00 ms    +4.00 ms  +0.07pp  _malloc_zone_realloc  libsystem_malloc.dylib
+    1.00 ms    5.00 ms    +4.00 ms  +0.07pp  <&serde_json::map::Map<alloc::string::String, serde_json::value::Value> as serde_core::de::Deserializer>::deserialize_any::<<ev_tools::files::EditArgs as serde_core::de::Deserialize>::deserialize::__Visitor>  head
+    4.00 ms          -    -4.00 ms  -0.07pp  ev_tools::resolve::<&str>  head  (gone)
+    1.00 ms    4.00 ms    +3.00 ms  +0.05pp  _platform_strlen  libsystem_platform.dylib
+   86.00 ms   82.00 ms    -4.00 ms  -0.05pp  realpath$DARWIN_EXTSN  libsystem_c.dylib
+    4.00 ms    1.00 ms    -3.00 ms  -0.05pp  alloc::fmt::format::format_inner  head
+    6.00 ms    3.00 ms    -3.00 ms  -0.05pp  DYLD-STUB$$mach_absolute_time  libsystem_malloc.dylib
+   10.00 ms    7.00 ms    -3.00 ms  -0.05pp  <ev_tools::ToolSet>::effect  head

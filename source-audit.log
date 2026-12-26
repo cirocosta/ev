@@ -1,0 +1,74 @@
+Audit baseline 88286f054cc345add8c0b2c40b88e451d8904648
+Pre-B refs:
+88286f054:crates/ev-session/src/tests/listing.rs:49:    impl ev_tools::worker::Runner for ChangingRunner {
+88286f054:crates/ev-session/src/tests/listing.rs:69:    let tools = ev_tools::ToolSet::new(root.clone(), BTreeMap::new()).with_runner(runner.clone());
+88286f054:crates/ev-tools/src/lib.rs:177:    pub fn with_server_directory(mut self, server: PathBuf) -> Self {
+88286f054:crates/ev-tools/src/lib.rs:197:        if let Some(mapped) = worker::map_path(server, &self.directory, &there) {
+88286f054:crates/ev-tools/src/lib.rs:211:                worker::map_path(&self.directory, server, path).map(PathBuf::from)
+88286f054:crates/ev-tools/src/lib.rs:218:    pub fn with_runner(mut self, runner: Arc<dyn worker::Runner>) -> Self {
+88286f054:crates/ev-tools/src/lib.rs:409:                        Some(server) => worker::map_path(server, &self.directory, &target)
+88286f054:crates/ev-tools/src/lib.rs:517:            && worker::CORE.contains(&call.name.as_str())
+88286f054:crates/ev-tools/src/lib.rs:556:            && worker::CORE.contains(&call.name.as_str())
+88286f054:crates/ev-tools/src/lib.rs:1189:        let tools = set(instance).with_server_directory(server.clone());
+88286f054:crates/ev-tools/src/lib.rs:1212:        let same = set(&server).with_server_directory(server.clone());
+88286f054:crates/ev-tools/src/prepared_read.rs:207:        .with_runner(std::sync::Arc::new(NoRunner));
+88286f054:crates/ev-tools/src/worker/tests.rs:68:    let tools = ToolSet::new(local.path().to_path_buf(), BTreeMap::new()).with_runner(remote);
+88286f054:crates/ev-tools/src/worker/tests.rs:99:        ToolSet::new(local.path().to_path_buf(), BTreeMap::new()).with_runner(remote.clone());
+88286f054:crates/ev-tools/src/worker/tests.rs:301:    let tools = ToolSet::new(local.path().to_path_buf(), BTreeMap::new()).with_runner(remote);
+88286f054:crates/ev-tools/src/worker/tests.rs:593:    let tools = ToolSet::new(directory, BTreeMap::new()).with_runner(Arc::new(remote));
+88286f054:crates/ev-tools/src/worker/tests.rs:606:    let tools = ToolSet::new(local.path().to_path_buf(), BTreeMap::new()).with_runner(remote);
+Final refs (expect no matches):
+Actual current remote server startup unchanged:
+HEAD:crates/ev-remote/src/ssh/scripts/start.sh:11:EV_STATE="$state" nohup "$b" serve --tailscale=false </dev/null >"$state/ssh-start.log" 2>&1 &
+Current main
+a31119a61d5e788b5f4bafc78c623edf3b3677f9
+Candidate
+c70040db68e30a875d0050abad842bb9cbc614db
+Tree
+f0772d004d41717309010bd7d822d65e676f3c3c
+Merge tree
+f0772d004d41717309010bd7d822d65e676f3c3c
+Source delta
+ crates/ev-session/src/catalog_source.rs |  10 +-
+ crates/ev-session/src/tests/listing.rs  |  32 +-
+ crates/ev-tools/src/lib.rs              | 253 ++++--------
+ crates/ev-tools/src/prepared_read.rs    |  38 --
+ crates/ev-tools/src/worker.rs           | 703 --------------------------------
+ crates/ev-tools/src/worker/tests.rs     | 620 ----------------------------
+ 6 files changed, 95 insertions(+), 1561 deletions(-)
+Clippy formatting change only
+commit c70040db68e30a875d0050abad842bb9cbc614db
+Author: Ciro S. Costa <ciro9758@gmail.com>
+
+    tools: keep unit-return statement formatting
+
+diff --git a/crates/ev-tools/src/lib.rs b/crates/ev-tools/src/lib.rs
+index b4160d4ea..3136e1fda 100644
+--- a/crates/ev-tools/src/lib.rs
++++ b/crates/ev-tools/src/lib.rs
+@@ -181,7 +181,7 @@ impl ToolSet {
+         self
+     }
+     pub fn reserve_shell_id(&self, id: &str) {
+-        self.shells.reserve_id(id)
++        self.shells.reserve_id(id);
+     }
+     /// make an earlier chapter's running local shells available to the shell tool.
+     pub fn inherit_shells(&mut self, chapter: u64, previous: &Self) {
+Format and whitespace
+PASS
+Benchmark binaries
+22b729ae77323d9d8a3c7cd191d3ca9992eb9d55ae99b0f19578ef8398eeffd6  /tmp/dot-ev-worker-clean.SxAvBn/bin/base
+e7ada22ed1e6c2d66cc96ab02a6a4984b18b87606ea1fb4c7d5797c85d0def09  /tmp/dot-ev-worker-clean.SxAvBn/bin/head
+Profiler executable and source
+e83889fcb9b0996504e2754cf9765e5de3ebee60d042832bf5da3dd76483353b  /tmp/dot-ev2332-review.czASft/target/release/ev-profiler
+384f3fc42b9363c68314bda3465e528fc5cad42a
+Machine
+Darwin Mac 27.2.0 Darwin Kernel Version 27.2.0: Wed Oct 14 23:45:26 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_T8152 arm64
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+binary: rustc
+commit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67
+commit-date: 2026-10-13
+host: aarch64-apple-darwin
+release: 1.99.1
+LLVM version: 23.1.1

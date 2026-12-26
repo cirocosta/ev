@@ -1,0 +1,32 @@
+/tmp/dot-ev-worker-clean.SxAvBn/profile-base: instruments, 6.13 s recorded, 1 track, 94 functions
+
+     #  kind    unit  samples  weight  name
+  >  1  points  time     6096  6.10 s  Main Thread (0xbce863) (base, pid: 11401)
+
+Selection: track 1, all of it: 6096 samples, 6.10 s
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 58)
+        own    own%      total  total%  function
+     3.42 s  56.05%     3.42 s  56.05%  __getattrlist  libsystem_kernel.dylib
+     1.23 s  20.16%     1.23 s  20.16%  lstat  libsystem_kernel.dylib
+  655.00 ms  10.74%  655.00 ms  10.74%  readlink  libsystem_kernel.dylib
+  177.00 ms   2.90%  177.00 ms   2.90%  mach_absolute_time  libsystem_kernel.dylib
+   86.00 ms   1.41%  132.00 ms   2.17%  realpath$DARWIN_EXTSN  libsystem_c.dylib
+   81.00 ms   1.33%   81.00 ms   1.33%  _platform_memmove  libsystem_platform.dylib
+   54.00 ms   0.89%   54.00 ms   0.89%  _xzm_xzone_malloc_tiny  libsystem_malloc.dylib
+   35.00 ms   0.57%   51.00 ms   0.84%  _xzm_free_main  libsystem_malloc.dylib
+   34.00 ms   0.56%   34.00 ms   0.56%  _platform_strlcpy  libsystem_platform.dylib
+   28.00 ms   0.46%   34.00 ms   0.56%  _xzm_free  libsystem_malloc.dylib
+   27.00 ms   0.44%   27.00 ms   0.44%  strrchr  libsystem_c.dylib
+   26.00 ms   0.43%  166.00 ms   2.72%  xzm_malloc_zone_malloc_type_realloc  libsystem_malloc.dylib
+   23.00 ms   0.38%   23.00 ms   0.38%  <core::str::lossy::Utf8Chunks as core::iter::traits::iterator::Iterator>::next  base
+   20.00 ms   0.33%   31.00 ms   0.51%  std::sys::fs::symlink_metadata  base
+   16.00 ms   0.26%   16.00 ms   0.26%  _xzm_malloc  libsystem_malloc.dylib
+   13.00 ms   0.21%   13.00 ms   0.21%  <core::ffi::c_str::CStr>::from_bytes_with_nul  base
+   12.00 ms   0.20%   12.00 ms   0.20%  <std::path::Components as core::iter::traits::iterator::Iterator>::next  base
+   11.00 ms   0.18%  239.00 ms   3.92%  <alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>  base
+   11.00 ms   0.18%   11.00 ms   0.18%  xzm_malloc_zone_size  libsystem_malloc.dylib
+   10.00 ms   0.16%     6.08 s  99.74%  <ev_tools::ToolSet>::effect  base
+
+Note: Time Profiler assigns a statistical weight to each point sample.

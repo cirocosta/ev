@@ -1,0 +1,35 @@
+/tmp/dot-ev-worker-clean.SxAvBn/profile-head: instruments, 6.04 s recorded, 1 track, 91 functions
+
+     #  kind    unit  samples  weight  name
+  >  1  points  time     6023  6.02 s  Main Thread (0xbced92) (head, pid: 11468)
+
+Selection: track 1, all of it: 6023 samples, 6.02 s
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (25 of 91)
+        own    own%      total   total%  function
+       0 ns   0.00%     6.02 s  100.00%  start  dyld
+       0 ns   0.00%     6.02 s   99.95%  toolset_dispatch_bench::main  head
+       0 ns   0.00%     6.02 s   99.95%  std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>  head
+       0 ns   0.00%     6.02 s   99.95%  std::rt::lang_start::<()>::{closure#0}  head
+       0 ns   0.00%     6.02 s   99.95%  std::rt::lang_start_internal  head
+       0 ns   0.00%     6.02 s   99.95%  main  head
+    7.00 ms   0.12%     6.00 s   99.67%  <ev_tools::ToolSet>::effect  head
+    1.00 ms   0.02%     4.23 s   70.15%  std::sys::fs::canonicalize  head
+       0 ns   0.00%     4.22 s   69.98%  std::sys::fs::unix::canonicalize  head
+     3.30 s  54.86%     3.30 s   54.86%  __getattrlist  libsystem_kernel.dylib
+     1.25 s  20.79%     1.25 s   20.79%  lstat  libsystem_kernel.dylib
+  701.00 ms  11.64%  701.00 ms   11.64%  readlink  libsystem_kernel.dylib
+    6.00 ms   0.10%  261.00 ms    4.33%  <alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>  head
+   12.00 ms   0.20%  254.00 ms    4.22%  <alloc::raw_vec::RawVecInner>::finish_grow  head
+    7.00 ms   0.12%  237.00 ms    3.93%  _realloc  libsystem_malloc.dylib
+   12.00 ms   0.20%  213.00 ms    3.54%  _malloc_zone_realloc  libsystem_malloc.dylib
+    6.00 ms   0.10%  209.00 ms    3.47%  ev_tools::resolve::<&alloc::string::String>  head
+   28.00 ms   0.46%  194.00 ms    3.22%  xzm_malloc_zone_malloc_type_realloc  libsystem_malloc.dylib
+  190.00 ms   3.15%  190.00 ms    3.15%  mach_absolute_time  libsystem_kernel.dylib
+    2.00 ms   0.03%  160.00 ms    2.66%  core::fmt::write  head
+   82.00 ms   1.36%  134.00 ms    2.22%  realpath$DARWIN_EXTSN  libsystem_c.dylib
+    2.00 ms   0.03%  133.00 ms    2.21%  <core::bstr::ByteStr as core::fmt::Display>::fmt  head
+    2.00 ms   0.03%  116.00 ms    1.93%  <alloc::string::String as core::fmt::Write>::write_str  head
+    1.00 ms   0.02%  106.00 ms    1.76%  alloc::fmt::format::format_inner  head
+    4.00 ms   0.07%   90.00 ms    1.49%  <std::path::PathBuf>::_push  head
