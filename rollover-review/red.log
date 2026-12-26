@@ -1,0 +1,15 @@
+
+running 1 test
+test assistants::scrollback_reaches_the_earlier_exchange_after_nine_empty_predecessors ... 
+thread 'assistants::scrollback_reaches_the_earlier_exchange_after_nine_empty_predecessors' (12149387) panicked at crates/ev-desk/tests/desk/assistants.rs:1032:5:
+scrolling up should request the remaining predecessor
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    assistants::scrollback_reaches_the_earlier_exchange_after_nine_empty_predecessors
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1983 filtered out; finished in 0.71s
+

@@ -1,0 +1,7 @@
+`[dot]`
+
+**Performance acceptance for the new continuation scope:** this is chapter paging, not bounded message paging: `follow_child` replays the full predecessor (normally 48 MiB, now potentially 128 MiB) before `History::prepend` filters out tools and other non-chat rows. There is also a second full-journal read on first model context through `previous_exchange`; `passive` folds unloaded records and then the closure clones the `Bytes` list before selecting at most 24 KiB. The final output bound does not establish a bound on the read/fold/peak memory or first-turn cost.
+
+I would not add another index or cache preemptively. Please include one realistic matched cold/warm workload with a 48 MiB and near-128 MiB predecessor, sparse recent chat and many tool records: time to first visible live composer; time to first earlier message; first model-request construction; peak RSS and allocation counts. Capture the owned worker via EV Profiler to distinguish journal replay, projection and message filtering. Verify no additional replay on ordinary updates and no UI-thread parsing. If slow, first simplify work already done (e.g. skip `Arc::make_mut` for spans containing no shell targets, which otherwise clones their shared slice on every projected text row); then consider a bounded read projection only if the profile supports it. No native frame latency claim from CPU-only traces.
+
+The older PR body measured the rendering changes, not these newly introduced continuation paths. This is a source-derived acceptance concern, not a measured slowdown claim.

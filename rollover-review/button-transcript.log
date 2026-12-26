@@ -1,0 +1,44 @@
+
+running 39 tests
+test transcript::a_delegated_message_says_so_under_the_pointer_and_opens_what_was_sent ... ok
+test transcript::a_failed_read_is_tried_again_when_the_session_reconnects ... ok
+test transcript::a_failed_read_of_a_page_with_lines_says_why_and_can_be_retried ... ok
+test transcript::a_journal_the_fold_refuses_says_from_where_its_requests_are_unknown ... ok
+test transcript::a_line_shows_its_row_in_the_conversation ... ok
+test transcript::a_prompt_sent_while_its_turn_runs_acts_on_that_turn ... ok
+test transcript::a_request_bar_closes_the_number_editor_and_updates_the_header ... ok
+test transcript::a_request_bar_is_a_target_that_says_what_it_is_under_the_pointer ... ok
+test transcript::a_request_number_remains_single_line ... ok
+test transcript::a_row_the_reader_chose_stays_through_a_step ... ok
+test transcript::a_rows_accessible_label_says_the_line_its_kind_and_whether_it_was_sent ... ok
+test transcript::a_running_turns_prompt_carries_its_context_and_collapse_actions ... ok
+test transcript::a_segmented_choice_starts_where_the_rows_fills_do ... ok
+test transcript::a_session_with_no_identity_says_why_there_are_no_lines ... ok
+test transcript::a_step_to_another_request_selects_its_first_new_row ... ok
+test transcript::a_transcript_read_to_its_end_stays_as_it_is_when_the_session_is_lost ... ok
+test transcript::a_turn_with_no_prompt_bubble_keeps_context_on_its_end_line ... ok
+test transcript::an_answer_target_on_a_failed_journal_is_selected_and_revealed_after_retry ... ok
+test transcript::an_unreachable_sessions_transcript_says_why_and_loads_on_reconnect ... ok
+test transcript::asking_again_retargets_the_one_view_and_closing_the_conversation_closes_it ... ok
+test transcript::dragging_the_splitter_does_not_scroll_back_to_the_pick ... ok
+test transcript::enter_in_find_steps_through_the_matches_around_the_ends ... ok
+test transcript::escape_in_find_clears_the_query_without_dismissing_a_request_edit ... ok
+test transcript::find_filters_the_journal_and_escape_clears_then_closes ... ok
+test transcript::holding_a_clamped_splitter_during_resize_preserves_the_preference ... ok
+test transcript::narrow_transcript_stacks_and_resizes_both_lenses ... ok
+test transcript::request_navigation_jumps_to_endpoints_and_an_exact_number ... ok
+test transcript::restart_of_a_transcript_only_pane_focuses_its_owner_without_duplicating_it ... ok
+test transcript::restart_selects_the_restorable_tab_after_the_transcript ... ok
+test transcript::restart_selects_the_transcripts_owner_when_no_restorable_tab_follows ... ok
+test transcript::the_answer_chip_opens_and_retargets_the_exact_journal_message ... ok
+test transcript::the_context_control_of_a_later_turn_opens_that_turns_context ... ok
+test transcript::the_context_control_opens_what_the_turns_first_request_had ... ok
+test transcript::the_context_lists_each_tool_and_says_what_was_sent_in_plain_words ... ok
+test transcript::the_journal_says_what_each_line_was_to_the_request ... ok
+test transcript::the_keyboard_walks_the_lines_and_the_requests_and_goes_back ... ok
+test transcript::the_show_turn_context_command_opens_the_latest_turns_context ... ok
+test transcript::what_the_server_records_next_joins_an_open_page ... ok
+test transcript::wide_transcript_stacks_and_resizes_both_lenses ... ok
+
+test result: ok. 39 passed; 0 failed; 0 ignored; 0 measured; 1945 filtered out; finished in 1.65s
+

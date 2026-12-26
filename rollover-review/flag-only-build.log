@@ -1,0 +1,4 @@
+   Compiling ev-live v0.1.0 (/private/tmp/dot-ev2332-rollover-review.K2NRwK/head/crates/ev-live)
+   Compiling ev-desk v0.1.0 (/private/tmp/dot-ev2332-rollover-review.K2NRwK/head/crates/ev-desk)
+    Finished `release` profile [optimized] target(s) in 58.36s
+  Executable tests/desk/main.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/desk-12aadbaf8f24efbc)

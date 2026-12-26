@@ -1,0 +1,120 @@
+diff --git a/crates/ev-desk/src/page.rs b/crates/ev-desk/src/page.rs
+index d8906e22d..75f0b50b8 100644
+--- a/crates/ev-desk/src/page.rs
++++ b/crates/ev-desk/src/page.rs
+@@ -722,7 +722,7 @@ impl Desk {
+                 click.clone_from(&response.click);
+                 let feed_id = response.response.id();
+                 keys = feed_input(ui, feed_id, tab.data.searching(), tab.data.has_fold_focus());
+-                if keys.moved && tab.data.snapshot().history_len > 0
++                if keys.moved && tab.data.snapshot().history_more
+                     && tab.data.view().layout().is_some_and(|l| l.scroll < 160.0)
+                 {
+                     earlier = Some(tab.key.clone());
+@@ -827,7 +827,15 @@ impl Desk {
+                     let column = tab.data.column(area.w);
+                     jump = jump_to_latest(ui, area, column, &mut self.float_marks);
+                 }
+-                if unstarted
++                if tab.data.snapshot().history_more && tab.data.snapshot().rows.is_empty() {
++                    let at = Float::Inside { id: Id::new("feed"), x: Align::Center, y: Align::Center, offset: Point::default() };
++                    ui.floating_clipped(Id::new("earlier-empty"), at, Id::new("feed"), &Style::row(), |ui| {
++                        use crate::chrome::controls::{self, Button, Kind};
++                        if controls::button(ui, &self.styles, None, Id::new("load"), Button::new(Kind::Ghost, "Load earlier messages")) {
++                            earlier = Some(tab.key.clone());
++                        }
++                    });
++                } else if unstarted
+                     && let Some(area) = ui.rect(Id::new("feed"))
+                 {
+                     assistant_words(ui, &self.styles, area.w, &tab.key.machine);
+diff --git a/crates/ev-desk/tests/desk/assistants.rs b/crates/ev-desk/tests/desk/assistants.rs
+index cde2e52b0..24dbcd597 100644
+--- a/crates/ev-desk/tests/desk/assistants.rs
++++ b/crates/ev-desk/tests/desk/assistants.rs
+@@ -49,6 +49,7 @@ pub struct Server {
+     answered: std::sync::atomic::AtomicUsize,
+     uploaded: Mutex<Vec<SessionKey>>,
+     sent: Mutex<Vec<(SessionKey, Command)>>,
++    history_followed: Mutex<Vec<String>>,
+ }
+ 
+ impl Server {
+@@ -103,9 +104,10 @@ impl Source for Assisted {
+     ) -> ev_live::BoxFuture<'static, ()> {
+         let server = Arc::clone(&self.0);
+         Box::pin(async move {
++            server.history_followed.lock().unwrap().push(session.id.to_string());
+             let life = format!("life-{}", session.id);
+             let mut start = common::started_session(&session.id, &life);
+-            if let Some(n) = (1..=3).find(|&n| *session.id == *chapter(n))
++            if let Some(n) = (1..=16).find(|&n| *session.id == *chapter(n))
+                 && !server.plain.load(Ordering::SeqCst)
+                 && let ev_live::Signal::Event(header) = &mut start.signals[3]
+             {
+@@ -1007,3 +1009,23 @@ fn an_empty_session_has_no_assistants_words() {
+     rig.nudge();
+     assert!(rig.rect_of("Assistant on").is_none());
+ }
++
++#[test]
++fn scrollback_reaches_the_earlier_exchange_after_nine_empty_predecessors() {
++    let server = Arc::new(Server::default());
++    server.said.store(true, Ordering::SeqCst);
++    server.moved.store(10, Ordering::SeqCst);
++    let mut rig = rig(&server);
++    rig.desk().open_session(&SessionKey::new("alpha", &chapter(11)));
++    rig.settle("the bounded background scan reaches chapter two", |_| {
++        server.history_followed.lock().unwrap().contains(&chapter(2))
++    });
++    rest(&mut rig);
++    assert!(!server.history_followed.lock().unwrap().contains(&chapter(1)), "the background scan stays bounded");
++    assert!(rig.desk().feed().unwrap().snapshot().history_more);
++    assert!(rig.rect_of("Load earlier messages").is_some(), "an empty feed needs an explicit way to continue");
++    rig.click_label("Load earlier messages");
++    rig.settle("earliest exchange remains reachable through empty chapters", |desk| {
++        desk.feed().is_some_and(|tab| tab.snapshot().history_len == 2)
++    });
++}
+diff --git a/crates/ev-live/src/session.rs b/crates/ev-live/src/session.rs
+index 78acb100c..09356b42d 100644
+--- a/crates/ev-live/src/session.rs
++++ b/crates/ev-live/src/session.rs
+@@ -222,6 +222,8 @@ pub struct SessionSnap {
+     pub rows: Tree<Row>,
+     /// read-only chat rows before this journal's own rows.
+     pub history_len: usize,
++    /// A predecessor remains available to request, even with zero visible rows.
++    pub history_more: bool,
+     pub status: Status,
+     pub(crate) follow_origin: Option<Arc<crate::DirectoryRoute>>,
+     pub(crate) incarnation: Option<Arc<str>>,
+@@ -411,6 +413,7 @@ impl SessionSnap {
+             id,
+             rows: Tree::new(),
+             history_len: 0,
++            history_more: false,
+             status: Status::Connecting,
+             follow_origin: None,
+             incarnation: None,
+@@ -1274,6 +1277,7 @@ impl Folder {
+             id: Arc::clone(&self.id),
+             rows,
+             history_len: 0,
++            history_more: false,
+             status: self.status.clone(),
+             follow_origin: self.follow_origin.clone(),
+             incarnation: state.session.incarnation.as_deref().map(|incarnation| {
+diff --git a/crates/ev-live/src/session/history.rs b/crates/ev-live/src/session/history.rs
+index 89b8d6ade..ae1990079 100644
+--- a/crates/ev-live/src/session/history.rs
++++ b/crates/ev-live/src/session/history.rs
+@@ -98,6 +98,8 @@ impl Publisher {
+                 }
+             }
+         }
++        snap.history_more = self.history.waiting.is_none()
++            && self.history.oldest.as_ref().and_then(|a| a.previous.as_ref()).is_some();
+         self.history.compose(snap);
+     }
+ }

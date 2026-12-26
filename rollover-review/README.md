@@ -1,0 +1,13 @@
+# EV #2332 continuation follow-up, exact 97abb838e4abb7e575514fabe5533dbe21276802
+
+Original head was rebased and enlarged to include assistant continuity and shell lifecycle changes. This evidence focuses on one concrete Desk history usability defect and the original transcript/rail fixes. No production branch change, real session data, live provider, or user desktop interaction. All test sessions use the existing fake Source and scripted Desk Rig. Rust 1.99.1, Mac ARM64, Cargo locked Release `cargo test --locked --release -p ev-desk --test desk --no-run` in disposable exact-head worktree. Copy each distinct built executable before next build; fingerprints provided.
+
+## Red: bounded scan leaves a blank, unreachable history
+
+`regression.patch` extends the existing three-chapter fixture to 16 and tracks followed fake chapter IDs. Chapter 1 has a two-message exchange; chapters 2 through 10 are closed, empty; chapter 11 is live. Wait for the existing automatic bounded scan to reach chapter 2, confirm it did not reach chapter 1, dispatch six upward scroll events to the blank feed, require chapter 1 to be followed. Actual failure: `scrolling up should request the remaining predecessor`, 0.71 s. Positive control `scrollback_skips_an_empty_predecessor` passes. On the same exact production source, 39/39 transcript tests passed, including `escape_in_find_clears_the_query_without_dismissing_a_request_edit`.
+
+The initial candidate used `SessionSnap.history_more` instead of `history_len > 0`; it still failed the same wheel test on an empty feed: the view cannot rely on its scroll event to reach the earlier chapter. This is why a readiness signal alone is insufficient. The output bound must remain; do not silently walk arbitrarily many empty chapters.
+
+## Candidate: explicit continuation for an empty feed
+
+`button-candidate.patch` combines a readiness flag (no outstanding history request and remaining predecessor) with a `Load earlier messages` button on an otherwise blank feed. Normal visible scrollback uses the flag; no per-paint request and no unbounded auto walk. The same fixture checks the original bound, visible explicit control, and clicks it before requiring the earlier exchange. This is a deliberate different manual interaction from the red wheel test, not a claim of unchanged wheel behavior. Actual 0.19 s pass, 34/34 assistant tests, 39/39 transcript tests, 4/4 focused work rail tests. Candidate is a review suggestion, not production-ready styling or physical accessibility acceptance. Need verify keyboard/direct user access, repeated empty batches, wide/narrow native UI and no extra wakes when history is exhausted. The earlier tests do not measure cold 48/128 MiB journal replay; that performance gate remains separate.
