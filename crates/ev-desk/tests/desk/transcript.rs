@@ -750,6 +750,47 @@ fn a_step_to_another_request_selects_its_first_new_row() {
 }
 
 #[test]
+fn request_navigation_jumps_to_endpoints_and_an_exact_number() {
+    use ev_host::{Key, Modifiers, code};
+
+    let mut rig = transcript(&journal(), None);
+    rig.desk().toggle_sidebar();
+    rig.resize(360.0, 800.0);
+    rig.nudge();
+    assert_eq!(page(&mut rig).request(), Some(3));
+    rig.click_label("First request");
+    rig.nudge();
+    assert_eq!(page(&mut rig).request(), Some(0));
+    rig.click_label("Request 1 of 4");
+    rig.nudge();
+    assert!(!shows(&rig, "Request 1 of 4"), "number editor did not open");
+    rig.type_text("0");
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    rig.nudge();
+    assert_eq!(page(&mut rig).request(), Some(0));
+    assert!(shows(&rig, "Enter a request from 1 to 4"));
+    rig.type_text("3");
+    rig.resize(800.0, 800.0);
+    rig.nudge();
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    rig.nudge();
+    assert_eq!(page(&mut rig).request(), Some(2));
+    rig.click_label("Context");
+    rig.nudge();
+    assert_eq!(page(&mut rig).request(), Some(2));
+    rig.click_label("Latest request");
+    rig.nudge();
+    assert_eq!(page(&mut rig).request(), Some(3));
+    assert_eq!(page(&mut rig).lens(), Lens::Context);
+    rig.click_label("Request 4 of 4");
+    rig.nudge();
+    rig.type_text("2");
+    escape(&mut rig);
+    assert_eq!(page(&mut rig).request(), Some(3));
+    assert!(shows(&rig, "Request 4 of 4"));
+}
+
+#[test]
 fn a_row_the_reader_chose_stays_through_a_step() {
     let mut rig = transcript(&two_requests(), Some(1));
     rig.click_label("You");
@@ -763,7 +804,7 @@ fn a_row_the_reader_chose_stays_through_a_step() {
 fn the_journal_says_what_each_line_was_to_the_request() {
     let rig = transcript(&two_requests(), None);
     for label in [
-        "Request 2: 4 of 9 lines sent, 1 partly",
+        "4 of 9 lines sent, 1 partly",
         "sent as line 4",
         "partly sent",
         "reply to #2",
