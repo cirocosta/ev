@@ -96,8 +96,8 @@ optional project folder (fixed after creation), and instructions. Each assistant
 Use **Assistant details** to rename it or edit instructions for the next turn. If settings change elsewhere,
 select **Use latest revision** to refresh the form without losing your edits. Named assistants have no schedules or triggers.
 
-The assistant has no **Archive** action. Desk carries your draft, images, and model choice to the next
-chapter. **Show earlier messages** opens the prior chapter; **Continue conversation** resumes the current one.
+The assistant has no **Archive** action. Keep typing in the same tab, even after a restart.
+Desk carries your draft, images, and model choice forward. Scroll up to read or copy earlier messages.
 
 ### The panel in the menu bar
 
