@@ -61,6 +61,8 @@ deduplication keep their original identity and content. See [HTTP API](http-api.
 checks retry identity for directory and general sessions. Manager reserves
 the ID before preparing and publishing a new journal.
 
+The manager's [listing methods](../crates/ev-session/src/listing.rs) serve
+passive reads and route cache maintenance to the catalog.
 The [session catalog](../crates/ev-session/src/catalog/mod.rs) projects
 listing rows from loaded owners or folds dormant journals without loading,
 repairing, or locking them for writing. A durable deletion hides the row
