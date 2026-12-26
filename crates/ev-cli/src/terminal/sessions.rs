@@ -520,7 +520,7 @@ mod tests {
     }
 
     #[test]
-    fn long_machines_and_pod_contexts_do_not_wrap_into_the_next_row() {
+    fn long_machine_names_do_not_wrap_into_the_next_row() {
         let session = row("abcde012300000000000000000000001", 1, "Run the tests");
         let machine = format!("builder/{}east", "us-".repeat(40));
         let shown = SessionRows::new(40, false, "").render(&session, &machine);

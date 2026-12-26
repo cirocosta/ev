@@ -186,9 +186,14 @@ pub struct SessionInfo {
     /// The volume the session runs in and its inputs.
     #[serde(default)]
     pub volume: Option<ev_protocol::SessionVolume>,
-    /// The pod that runs the session's tools, when it has one.
-    #[serde(default)]
-    pub pod: Option<ev_protocol::SessionPod>,
+    /// Refuse a retired execution binding instead of treating it as a directory.
+    #[serde(
+        default,
+        rename = "pod",
+        skip_serializing,
+        deserialize_with = "ev_protocol::refuse_retired_pod"
+    )]
+    pub retired_pod: (),
     /// Absent on legacy archives, whose cleanup can still be retried.
     #[serde(default)]
     pub archive: Option<Archive>,

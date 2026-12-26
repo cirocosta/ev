@@ -1267,14 +1267,7 @@ impl Transcript {
             } else {
                 &volume.inputs
             };
-            let mut inputs = describe_sources(sources);
-            if let Some(pod) = &session.pod {
-                if !inputs.is_empty() {
-                    inputs.push(' ');
-                }
-                let _ =
-                    std::fmt::Write::write_fmt(&mut inputs, format_args!("in {}", pod.describe()));
-            }
+            let inputs = describe_sources(sources);
             let commits = source_versions(&volume.inputs);
             self.changes.mark(self.entries.len(), None);
             self.entries.push(Entry::Setup(Box::new(Setup {

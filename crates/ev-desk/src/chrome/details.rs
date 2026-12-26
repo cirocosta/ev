@@ -664,12 +664,8 @@ fn tilde_in(path: &str, home: &str) -> String {
     }
 }
 
-/// The session's directory: the pod's workspace for a session that runs
-/// in a pod, else the one the log records, which the facts carry.
+/// The session's recorded directory, falling back to its listing.
 fn directory(snap: &SessionSnap, listed: &str) -> String {
-    if let Some(pod) = &snap.facts.pod_workspace {
-        return pod.to_string();
-    }
     if !snap.facts.cwd.is_empty() {
         return snap.facts.cwd.to_string();
     }
@@ -729,7 +725,7 @@ impl Texts {
         if first
             || was.listed != key.listed
             || self.cwd.is_empty()
-            || changed(|o, n| o.cwd != n.cwd || o.pod_workspace != n.pod_workspace)
+            || changed(|o, n| o.cwd != n.cwd)
         {
             self.cwd = directory(snap, listed);
             self.workspace = tilde(&self.cwd);

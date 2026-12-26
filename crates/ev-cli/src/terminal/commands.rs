@@ -956,11 +956,7 @@ impl Ui<'_> {
         };
         let settings = &self.state.session.settings;
         let usage = &self.state.usage;
-        let mut place = super::place(&self.session);
-        if let Some(pod) = &self.session.pod {
-            place.push_str("  ·  ");
-            place.push_str(pod.workspace(&self.session.cwd));
-        }
+        let place = super::place(&self.session);
         let session = single_line(&self.session.id);
         let remote = displayed(self.args.get("remote"), "local");
         let place = single_line(&place);

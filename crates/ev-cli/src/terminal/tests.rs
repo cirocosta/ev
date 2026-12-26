@@ -391,13 +391,7 @@ fn session_status_reports_the_selected_place_settings_and_ended_usage() {
     );
 
     ui.args.set_remote("dev".into());
-    ui.session.pod = Some(ev_protocol::SessionPod {
-        provider: "docker".into(),
-        name: "build".into(),
-        context: "engine".into(),
-        workspace: "/work/shop".into(),
-        ..Default::default()
-    });
+    ui.session.cwd = "/work/shop".into();
     ui.state.session.settings = ev_protocol::Settings {
         provider: "fixture".into(),
         model: "small\nAccess".into(),
@@ -408,7 +402,7 @@ fn session_status_reports_the_selected_place_settings_and_ended_usage() {
     ui.state.usage.output_tokens = 140;
     assert_eq!(
         ui.session_status(),
-        "Session  abc  ·  dev\nPlace    container build on engine  ·  /work/shop\nModel    fixture / small Access  ·  effort high\nAccess   read-only\nReported tokens (ended turns)  4,200 input  ·  140 output"
+        "Session  abc  ·  dev\nPlace    /work/shop\nModel    fixture / small Access  ·  effort high\nAccess   read-only\nReported tokens (ended turns)  4,200 input  ·  140 output"
     );
 }
 

@@ -1,7 +1,6 @@
 use crate::model::{Breakpoints, CacheReported};
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize, de::IgnoredAny};
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -528,9 +527,14 @@ pub struct Session {
     /// The volume this session runs in and the inputs copied into it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<SessionVolume>,
-    /// The pod that runs this session's tools, when it has one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pod: Option<SessionPod>,
+    /// Explicit refusal of journal ownership from retired execution backends.
+    #[serde(
+        default,
+        rename = "pod",
+        skip_serializing,
+        deserialize_with = "refuse_retired_pod"
+    )]
+    pub retired_pod: (),
     pub id: String,
     pub cwd: String,
     /// When the session started: the `session` event's time, which the
@@ -2218,75 +2222,16 @@ pub struct SessionVolume {
     pub inputs: Vec<VolumeInput>,
 }
 
-/// The pod a session's tools run in: its provider, a context of the
-/// server's Kubernetes, Docker, or SSH configuration, the pod's namespace,
-/// name and image, its CPU, memory and workspace limits as Kubernetes
-/// quantities, and what the context's settings add: claims or volumes
-/// mounted at paths, such as caches, and environment variables.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct SessionPod {
-    /// `kubernetes` for a pod, `docker` for a container, `ssh` for a
-    /// machine reached over SSH.
-    pub provider: String,
-    /// The `compute` entry of the server's settings that placed the pod,
-    /// whose settings, such as `idle`, apply to it while it runs; for a
-    /// context that `compute` does not list, the context.
-    pub pool: String,
-    pub context: String,
-    pub namespace: String,
-    pub name: String,
-    pub image: String,
-    pub cpu: String,
-    pub memory: String,
-    pub disk: String,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub mounts: BTreeMap<String, String>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub env: BTreeMap<String, String>,
-    /// Recorded legacy pod placement fields, retained while client display paths remain.
-    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
-    pub spec: serde_json::Map<String, serde_json::Value>,
-    /// The workspace inside the instance, `HOME/work` under a directory
-    /// its provider gave the session, which only an `ssh` pod records;
-    /// empty for the session's `cwd`, as on Kubernetes and Docker.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub workspace: String,
-}
-
-impl SessionPod {
-    /// The workspace inside the instance: its own, or the session's `cwd`.
-    #[must_use]
-    pub fn workspace<'a>(&'a self, cwd: &'a str) -> &'a str {
-        if self.workspace.is_empty() {
-            cwd
-        } else {
-            &self.workspace
-        }
+/// Refuse retired pod ownership rather than projecting it as an ordinary directory.
+pub fn refuse_retired_pod<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<(), D::Error> {
+    if Option::<serde::de::IgnoredAny>::deserialize(deserializer)?.is_some() {
+        return Err(serde::de::Error::custom(
+            "retired session ownership field: pod",
+        ));
     }
-
-    /// Where the pod runs, for people: `pod NAMESPACE/NAME on CONTEXT`,
-    /// `container NAME on CONTEXT` for Docker, or `machine NAME on HOST`
-    /// for a machine reached over SSH.
-    #[must_use]
-    pub fn place(&self) -> String {
-        match self.provider.as_str() {
-            "docker" => format!("container {} on {}", self.name, self.context),
-            "ssh" => format!("machine {} on {}", self.name, self.context),
-            _ => format!("pod {}/{} on {}", self.namespace, self.name, self.context),
-        }
-    }
-
-    /// Where the pod runs and from which image; a machine over SSH runs
-    /// no image, so it names its workspace instead.
-    #[must_use]
-    pub fn describe(&self) -> String {
-        if self.provider == "ssh" {
-            format!("{} ({})", self.place(), self.workspace)
-        } else {
-            format!("{} ({})", self.place(), self.image)
-        }
-    }
+    Ok(())
 }
 
 /// One input, copied to a named directory below the session volume. Recorded
@@ -2791,26 +2736,21 @@ mod tests {
     }
 
     #[test]
-    fn a_pod_says_where_it_runs_for_each_provider() {
-        let mut pod = SessionPod {
-            context: "kind-ev".into(),
-            namespace: "ev".into(),
-            name: "ev-abc".into(),
-            image: "rust:1".into(),
-            ..SessionPod::default()
-        };
-        assert_eq!(pod.describe(), "pod ev/ev-abc on kind-ev (rust:1)");
-        pod.provider = "docker".into();
-        pod.namespace.clear();
-        assert_eq!(pod.describe(), "container ev-abc on kind-ev (rust:1)");
-        pod.provider = "ssh".into();
-        pod.context = "dev@box".into();
-        pod.workspace = "/home/dev/.cache/ev/pods/ev-abc/work".into();
-        assert_eq!(pod.place(), "machine ev-abc on dev@box");
-        assert_eq!(
-            pod.describe(),
-            "machine ev-abc on dev@box (/home/dev/.cache/ev/pods/ev-abc/work)"
+    fn retired_pod_ownership_is_refused_not_projected_as_a_directory() {
+        let old = serde_json::from_value::<Session>(serde_json::json!({
+            "id": "fixture", "cwd": "/work", "pod": {"provider": "docker"}
+        }))
+        .unwrap_err();
+        assert!(
+            old.to_string()
+                .contains("retired session ownership field: pod")
         );
+        let current: Session = serde_json::from_value(serde_json::json!({
+            "id": "fixture", "cwd": "/work"
+        }))
+        .unwrap();
+        assert_eq!(current.cwd, "/work");
+        assert!(serde_json::to_value(current).unwrap().get("pod").is_none());
     }
 
     #[test]
