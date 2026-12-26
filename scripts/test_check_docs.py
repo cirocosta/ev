@@ -91,6 +91,14 @@ class DocumentationChecks(unittest.TestCase):
             self.assertEqual(check(self.root), [])
         self.assertEqual(spy.call_count, 3)
 
+    def test_fragment_checks_see_heading_changes_between_runs(self):
+        self.write("README.md", "[section](docs/README.md#guide)\n")
+        self.assertEqual(check(self.root), [])
+        self.write("docs/README.md", "# Updated\n")
+        self.assertEqual(
+            check(self.root), ["README.md:1: missing heading docs/README.md#guide"]
+        )
+
     def test_markdown_directory_has_no_heading_fragments(self):
         (self.root / "folder.md").mkdir()
         self.write(
