@@ -7,7 +7,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ev_desk::feed::{FeedList, FeedPrepare, Folds};
+use ev_desk::feed::{Before, FeedList, FeedPrepare, Folds};
+use ev_desk::icons::{Icon, slot_of};
 use ev_draw::arena::{Arena, HeapBlocks};
 use ev_draw::atlas::Atlas;
 use ev_draw::chunk::ChunkBuilder;
@@ -63,7 +64,9 @@ fn every_row_starts_on_the_bounded_activity_grid() {
         ev_desk::theme::Styles::new(&FixedShaper),
         Arc::new(ShapeCache::new(1 << 24)),
     );
+    let brain = slot_of(&atlas, Icon::Brain, 16);
     let mut checked = 0;
+    let mut thinking_checked = 0;
     let mut off = Vec::new();
     for (name, list) in lists() {
         for at in 0..list.len() {
@@ -87,40 +90,57 @@ fn every_row_starts_on_the_bounded_activity_grid() {
             };
             let prepared = prepare.prepare(&row, &mut cx);
             // right-aligned words (a pill, a status) are not where a line starts
-            let texts = prepared
-                .chunk
-                .texts()
-                .iter()
-                .map(|t| t.origin.x)
-                .filter(|x| *x < COLUMN + 100.0);
-            // glyphs in a gutter: the icons left of where the text starts,
-            // and the glyph characters set in the gutter (a test case's
-            // mark); one to a 24 point gutter on a line
-            let text_left = prepared
+            let left = prepared
                 .chunk
                 .texts()
                 .iter()
                 .map(|t| t.origin.x)
                 .filter(|x| *x < COLUMN + 100.0)
-                .fold(f32::MAX, f32::min);
+                .reduce(f32::min);
+            // count icons and glyph marks (such as a test case's mark) to
+            // the left of the text, one per 24 point gutter on a line
+            let text_left = left.unwrap_or(f32::MAX);
             let mut gutters = std::collections::BTreeMap::<(i32, i32), u32>::new();
-            for icon in prepared
+            let mut glyphs = Vec::new();
+            for (slot, r) in prepared
                 .chunk
                 .fore_ranges()
                 .flat_map(|range| heap.read(range))
-                .filter(|i| i.glyph_slot().is_some() && i.rect().x + i.rect().w <= text_left + 0.5)
+                .filter_map(|i| Some((i.glyph_slot()?, i.rect())))
+                .filter(|(_, r)| r.x + r.w <= text_left + 0.5)
             {
-                let r = icon.rect();
                 let gutter = ((r.x + r.w / 2.0 - (COLUMN - 24.0)) / 24.0).floor() as i32;
                 *gutters.entry((gutter, (r.y / 8.0) as i32)).or_default() += 1;
+                glyphs.push((slot, r));
             }
-            if matches!(row.body(), ev_live::RowBody::Thinking(_)) && !gutters.is_empty() {
-                off.push(format!("{name} row {at}: thought drew a gutter icon"));
+            if matches!(row.body(), ev_live::RowBody::Thinking(_)) {
+                thinking_checked += 1;
+                if !matches!(glyphs.as_slice(), [(slot, r)] if *slot == brain && r.x >= text_left - 24.0)
+                {
+                    off.push(format!(
+                        "{name} row {at}: expected one Brain glyph in the thinking gutter; got {glyphs:?}"
+                    ));
+                }
+            } else if glyphs.iter().any(|(slot, _)| *slot == brain) {
+                off.push(format!(
+                    "{name} row {at}: Brain glyph outside a thinking head"
+                ));
+            }
+            // commentary continuations (or text under a commentary head)
+            // do not repeat the head's gutter mark
+            if !glyphs.is_empty()
+                && matches!(row.body(), ev_live::RowBody::Text(b)
+                    if b.role == ev_live::row::model::Role::Note
+                        && (!b.opens || row.before() == Before::CommentaryHead))
+            {
+                off.push(format!(
+                    "{name} row {at}: commentary repeated a gutter mark"
+                ));
             }
             if gutters.values().any(|n| *n > 1) {
                 off.push(format!("{name} row {at}: two glyphs in one gutter"));
             }
-            let Some(left) = texts.reduce(f32::min) else {
+            let Some(left) = left else {
                 continue;
             };
             checked += 1;
@@ -137,6 +157,7 @@ fn every_row_starts_on_the_bounded_activity_grid() {
         }
     }
     assert!(checked > 100, "{checked} rows");
+    assert!(thinking_checked > 0, "no thinking heads checked");
     assert_eq!(off, Vec::<String>::new());
 }
 
