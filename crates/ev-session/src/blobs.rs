@@ -2,7 +2,6 @@ use crate::{
     AuthoritativeState, ErrorCode, Input, Manager, PathBuf, Result, Session, SessionError, Value,
     fs, json, lock, new_id, text, validate_id,
 };
-use sha2::{Digest as _, Sha256};
 use std::{
     collections::VecDeque,
     io::{Read, Seek, Write},
@@ -281,7 +280,7 @@ impl Session {
             ));
         }
         let mut description = describe(data)?;
-        let reference = format!("{:x}", Sha256::digest(data));
+        let reference = sha256(data);
         description["ref"] = json!(reference);
         let directory = self.blob_directory();
         fs::create_dir_all(&directory)?;
@@ -372,7 +371,7 @@ fn read_blob_after_open(
     Read::by_ref(&mut file)
         .take((MAX_BLOB + 1) as u64)
         .read_to_end(&mut data)?;
-    if data.len() > MAX_BLOB || format!("{:x}", Sha256::digest(&data)) != reference {
+    if data.len() > MAX_BLOB || sha256(&data) != reference {
         return Err(SessionError::invalid(
             "attachment content does not match its reference",
         ));
@@ -400,6 +399,11 @@ impl Session {
         Ok(())
     }
 }
+/// The hash that names an attachment, as [`crate::file_version`] computes one.
+pub(crate) fn sha256(data: &[u8]) -> String {
+    crate::github::hex(ring::digest::digest(&ring::digest::SHA256, data).as_ref())
+}
+
 fn valid_reference(reference: &str) -> bool {
     ev_protocol::is_lower_hex(reference, 64)
 }

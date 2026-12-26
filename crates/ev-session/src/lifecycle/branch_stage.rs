@@ -6,8 +6,6 @@ use std::collections::BTreeSet;
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 
-use sha2::{Digest as _, Sha256};
-
 use crate::journal::AppendClass;
 use crate::{Journal, Manager, Path, PathBuf, Result, SessionError, Value, fs, new_id, valid_id};
 
@@ -128,7 +126,7 @@ impl Manager {
             let mut data = Vec::new();
             file.take((crate::MAX_BLOB + 1) as u64)
                 .read_to_end(&mut data)?;
-            if data.len() > crate::MAX_BLOB || format!("{:x}", Sha256::digest(&data)) != reference {
+            if data.len() > crate::MAX_BLOB || crate::blobs::sha256(&data) != reference {
                 return Err(SessionError::invalid("attachment hash mismatch"));
             }
             total += data.len();
