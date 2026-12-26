@@ -389,8 +389,9 @@ impl Manager {
     /// The records of unloaded session `id` after `after`; call it under
     /// a reservation of the id.
     fn read_dormant(&self, id: &str, after: u64) -> Result<(Vec<u8>, u64, String)> {
-        let file = Journal::open_reader(&self.path(id))?;
-        let metadata = file.metadata()?;
+        // the length checked against the log's bound: a later one is not.
+        let (file, metadata) = crate::journal::open_bounded_with_metadata(&self.path(id))?;
+        self.dormancy.step(id, "opened");
         let identity = (metadata.dev(), metadata.ino());
         // taken, not copied: the reservation keeps other reads and parks
         // of the id out until it is back.
