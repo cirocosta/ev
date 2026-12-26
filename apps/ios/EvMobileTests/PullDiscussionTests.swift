@@ -4,8 +4,11 @@ import Foundation
 import Testing
 
 @MainActor struct PullDiscussionTests {
-    @Test func repositoryCaseAliasesShareOneCoordinator() {
-        let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://alias.test")!, token: "fixture"))
+    @Test func repositoryCaseAliasesShareOneCoordinator() throws {
+        let client = try EvClient(endpoint: Endpoint(
+            baseURL: #require(URL(string: "http://alias.test")),
+            token: "fixture"
+        ))
         let model = SessionsModel(clients: [client])
         let first = model.pullDiscussion(client: client, repository: .init(owner: "Fixture", name: "APP"), number: 42)
         let alias = model.pullDiscussion(client: client, repository: .init(owner: "fixture", name: "app"), number: 42)
@@ -20,7 +23,10 @@ import Testing
     func heldAdmissionDoesNotBlockAnotherBoard(revoke: HeldRevocation) async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://held.test")!, token: "fixture"))
+        let client = try EvClient(endpoint: Endpoint(
+            baseURL: #require(URL(string: "http://held.test")),
+            token: "fixture"
+        ))
         let repo = GitHub.Repository(owner: "o", name: "r")
         let (entered, signal) = AsyncStream<Void>.makeStream()
         let release = DispatchSemaphore(value: 0)
@@ -38,7 +44,9 @@ import Testing
                 Issue.record("Writer was not explicitly released")
                 throw URLError(.timedOut)
             }
-            if revoke == .provedAbsent { throw URLError(.cannotWriteToFile) }
+            if revoke == .provedAbsent {
+                throw URLError(.cannotWriteToFile)
+            }
         })
         b.configureWrites(client: client, repository: repo, number: 3, directory: directory)
         await a.open()
@@ -61,7 +69,9 @@ import Testing
                 if revoke == .cleanupFailure, placementChecks == 2 {
                     if let entry = a.record(root: 9, node: "node") {
                         #expect(!a.canCheck(entry))
-                    } else { Issue.record("Expected durable admission before cleanup") }
+                    } else {
+                        Issue.record("Expected durable admission before cleanup")
+                    }
                     do {
                         try FileManager.default.moveItem(at: directory, to: backup)
                         try Data().write(to: directory)
@@ -105,8 +115,12 @@ import Testing
             return
         }
         await b.refresh()
-        if revoke != .admissionFailure { #expect(b.pending.map(\.operation.id) == posts) }
-        if revoke == .provedAbsent { #expect(a.record(root: 9, node: "node") == nil) }
+        if revoke != .admissionFailure {
+            #expect(b.pending.map(\.operation.id) == posts)
+        }
+        if revoke == .provedAbsent {
+            #expect(a.record(root: 9, node: "node") == nil)
+        }
         if revoke == .admissionFailure {
             let uncertain = try #require(a.record(root: 9, node: "node"))
             #expect(a.canCheck(uncertain))
@@ -123,7 +137,7 @@ import Testing
     @Test func anotherBoardsMenuCannotSendAfterTerminalSettlement() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let endpoint = Endpoint(baseURL: URL(string: "http://boards.test")!, token: "fixture")
+        let endpoint = try Endpoint(baseURL: #require(URL(string: "http://boards.test")), token: "fixture")
         var posts = 0
         func board() -> PullDiscussion {
             let discussion = PullDiscussion(fetch: { try Self.detail() }, isOwner: { true })
@@ -155,12 +169,17 @@ import Testing
     @Test func anotherBoardRefreshesPendingAndDiscardsAReadOverSettlement() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let endpoint = Endpoint(baseURL: URL(string: "http://board-refresh.test")!, token: "fixture")
+        let endpoint = try Endpoint(baseURL: #require(URL(string: "http://board-refresh.test")), token: "fixture")
         let repo = GitHub.Repository(owner: "o", name: "r")
         let a = PullDiscussion(fetch: { try Self.detail() }, isOwner: { true })
-        a.configureWrites(client: EvClient(endpoint: endpoint), repository: repo, number: 3, directory: directory,
-                          submit: { .init(id: $0.id, phase: "unknown") },
-                          lookup: { .init(id: $0, phase: "rejected") })
+        a.configureWrites(
+            client: EvClient(endpoint: endpoint),
+            repository: repo,
+            number: 3,
+            directory: directory,
+            submit: { .init(id: $0.id, phase: "unknown") },
+            lookup: { .init(id: $0, phase: "rejected") }
+        )
         var reads = 0
         var onRead: ((Int) async -> Void)?
         let b = PullDiscussion(fetch: {
@@ -180,8 +199,12 @@ import Testing
         #expect(b.record(root: 9, node: "node")?.operation.id == entry.operation.id)
         #expect(b.intent(root: 9, target: target) == nil)
         onRead = { asked in
-            if asked == 3 { await a.check(entry) }
-            if asked == 4 { #expect(b.shown.value?.item.title == "read 2") }
+            if asked == 3 {
+                await a.check(entry)
+            }
+            if asked == 4 {
+                #expect(b.shown.value?.item.title == "read 2")
+            }
         }
         await b.refresh()
         onRead = nil
@@ -194,26 +217,37 @@ import Testing
     @Test func initialReadExhaustionCanBeRetried() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let endpoint = Endpoint(baseURL: URL(string: "http://epoch.test")!, token: "fixture")
+        let endpoint = try Endpoint(baseURL: #require(URL(string: "http://epoch.test")), token: "fixture")
         let repo = GitHub.Repository(owner: "o", name: "r")
         let a = PullDiscussion(fetch: { try Self.detail() }, isOwner: { true })
-        a.configureWrites(client: EvClient(endpoint: endpoint), repository: repo, number: 3, directory: directory,
-                          submit: { .init(id: $0.id, phase: "unknown") },
-                          lookup: { .init(id: $0, phase: "rejected") })
+        a.configureWrites(
+            client: EvClient(endpoint: endpoint),
+            repository: repo,
+            number: 3,
+            directory: directory,
+            submit: { .init(id: $0.id, phase: "unknown") },
+            lookup: { .init(id: $0, phase: "rejected") }
+        )
         await a.open()
         let target = try #require(a.shown.value?.threads?.first?.resolutionTarget)
         let intent = try #require(a.intent(root: 9, target: target))
         var reads = 0
         let b = PullDiscussion(fetch: {
             reads += 1
-            if reads == 1 { await a.send(intent, placementIsCurrent: { true }) }
-            if reads == 2, let entry = a.record(root: 9, node: "node") { await a.check(entry) }
+            if reads == 1 {
+                await a.send(intent, placementIsCurrent: { true })
+            }
+            if reads == 2, let entry = a.record(root: 9, node: "node") {
+                await a.check(entry)
+            }
             return try Self.detail(title: "read \(reads)")
         }, isOwner: { true })
         b.configureWrites(client: EvClient(endpoint: endpoint), repository: repo, number: 3, directory: directory)
         await b.open()
         #expect(reads == 2)
-        if case .failed = b.shown.phase {} else { Issue.record("Expected a recoverable initial read failure") }
+        if case .failed = b.shown.phase {} else {
+            Issue.record("Expected a recoverable initial read failure")
+        }
         #expect(b.shown.value == nil)
         #expect(b.intent(root: 9, target: target) == nil)
         await b.refresh()
@@ -226,7 +260,10 @@ import Testing
     func missingAcknowledgementSurvivesRelaunchAndDoesNotResend(cancelAfterDispatch: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://owner.test")!, token: "fixture"))
+        let client = try EvClient(endpoint: Endpoint(
+            baseURL: #require(URL(string: "http://owner.test")),
+            token: "fixture"
+        ))
         let repo = GitHub.Repository(owner: "o", name: "r")
         var posts: [GitHub.Operation] = []
         var lookups: [String] = []
@@ -247,7 +284,9 @@ import Testing
                 throw URLError(.networkConnectionLost)
             }, lookup: { id in
                 lookups.append(id)
-                if phase == "missing" { throw EvError(status: 404, code: "not_found", message: "missing") }
+                if phase == "missing" {
+                    throw EvError(status: 404, code: "not_found", message: "missing")
+                }
                 let decoder = JSONDecoder()
                 decoder.keyDecodingStrategy = .convertFromSnakeCase
                 return try decoder.decode(GitHub.OperationStatus.self, from: Data("""
@@ -262,7 +301,9 @@ import Testing
         let intent = try #require(first.intent(root: 9, target: target))
         let sending = Task { await first.send(intent, placementIsCurrent: { true }) }
         if cancelAfterDispatch {
-            for await _ in dispatched { sending.cancel() }
+            for await _ in dispatched {
+                sending.cancel()
+            }
         }
         await sending.value
         await first.send(intent, placementIsCurrent: { true })

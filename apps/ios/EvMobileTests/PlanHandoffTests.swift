@@ -216,9 +216,18 @@ private func until(_ model: SessionModel, _ phase: PlanHandoff.Phase) async {
 private final class PlanLookupStub: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     private nonisolated(unsafe) static var lookups = 0
-    static func reset() { lock.withLock { lookups = 0 } }
-    override static func canInit(with _: URLRequest) -> Bool { true }
-    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    static func reset() {
+        lock.withLock { lookups = 0 }
+    }
+
+    override static func canInit(with _: URLRequest) -> Bool {
+        true
+    }
+
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
     override func startLoading() {
         let number = Self.lock.withLock { Self.lookups += 1; return Self.lookups }
         let input = request.url!.lastPathComponent

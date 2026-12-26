@@ -587,11 +587,18 @@ struct LogModelTests {
         #expect(model.state == .failed("GitHub did not return the requested later log window"))
     }
 
-    private let current = GitHub.JobKey(server: server, repository: repo, headSha: "h1", runId: 9, attempt: 1, jobId: 501)
+    private let current = GitHub.JobKey(
+        server: server,
+        repository: repo,
+        headSha: "h1",
+        runId: 9,
+        attempt: 1,
+        jobId: 501
+    )
 
     private func window(_ offset: Int, _ end: Int, attempt: Int = 1) -> GitHub.Log {
         var answer = log(attempt: attempt, job: 501, text: "")
-        answer.segment = GitHub.Segment(offset: offset, end: end, total: 120_000, errorOffset: 55_000, text: "fixture")
+        answer.segment = GitHub.Segment(offset: offset, end: end, total: 120_000, errorOffset: 55000, text: "fixture")
         return answer
     }
 
@@ -600,20 +607,20 @@ struct LogModelTests {
         // An explicit offset of 30000 snaps the right edge back to 45000.
         var model = GitHub.LogModel()
         let initial = model.select(current)
-        let centered = window(30_000, 79_152)
+        let centered = window(30000, 79152)
         model.apply(initial, .success(centered))
-        let earlierRequest = model.page(30_000, earlier: true)
+        let earlierRequest = model.page(30000, earlier: true)
         let earlier = try #require(earlierRequest)
-        #expect(earlier.before == 30_000)
-        model.apply(earlier, .success(window(0, 30_000)))
+        #expect(earlier.before == 30000)
+        model.apply(earlier, .success(window(0, 30000)))
 
-        let laterRequest = model.page(30_000)
+        let laterRequest = model.page(30000)
 
         let later = try #require(laterRequest)
         #expect(later.offset == nil)
         #expect(later.before == nil)
         #expect(!later.loadsAnnotations)
-        let answer = later.offset == nil ? centered : window(30_000, 45_000)
+        let answer = later.offset == nil ? centered : window(30000, 45000)
         model.apply(later, .success(answer))
         #expect(try model.state == .readable(#require(centered.segment)))
     }
@@ -665,7 +672,7 @@ struct LogModelTests {
         model.apply(initial, .success(window(0, 1)))
         for edge in 1 ... 1024 {
             let request = model.page(edge)
-            model.apply(try #require(request), .success(window(edge, edge + 1)))
+            try model.apply(#require(request), .success(window(edge, edge + 1)))
         }
 
         // The recent recipes are still exact, but the original default
@@ -683,13 +690,13 @@ struct LogModelTests {
     @Test func retraceRejectsEitherWrongEdgeAndRetriesTheSameRecipe() throws {
         var model = GitHub.LogModel()
         let initial = model.select(current)
-        model.apply(initial, .success(window(30_000, 79_152)))
-        let earlierRequest = model.page(30_000, earlier: true)
+        model.apply(initial, .success(window(30000, 79152)))
+        let earlierRequest = model.page(30000, earlier: true)
         let earlier = try #require(earlierRequest)
-        model.apply(earlier, .success(window(0, 30_000)))
-        let laterRequest = model.page(30_000)
+        model.apply(earlier, .success(window(0, 30000)))
+        let laterRequest = model.page(30000)
         var ticket = try #require(laterRequest)
-        for reply in [window(30_000, 45_000), window(45_000, 79_152)] {
+        for reply in [window(30000, 45000), window(45000, 79152)] {
             let stale = ticket
             model.apply(ticket, .success(reply))
             #expect(model.state == .failed("GitHub did not return the requested visited log window"))
@@ -699,10 +706,10 @@ struct LogModelTests {
             #expect(ticket.offset == initial.offset)
             #expect(ticket.before == initial.before)
             #expect(!ticket.loadsAnnotations)
-            let staleApplied = model.apply(stale, .success(window(30_000, 79_152)))
+            let staleApplied = model.apply(stale, .success(window(30000, 79152)))
             #expect(!staleApplied)
         }
-        let centered = window(30_000, 79_152)
+        let centered = window(30000, 79152)
         model.apply(ticket, .success(centered))
         #expect(try model.state == .readable(#require(centered.segment)))
     }
@@ -710,43 +717,43 @@ struct LogModelTests {
     @Test func aSelectionSwitchDropsAnInFlightRetraceAndItsHistory() throws {
         var model = GitHub.LogModel()
         let initial = model.select(current)
-        model.apply(initial, .success(window(30_000, 79_152)))
-        let earlierRequest = model.page(30_000, earlier: true)
+        model.apply(initial, .success(window(30000, 79152)))
+        let earlierRequest = model.page(30000, earlier: true)
         let earlier = try #require(earlierRequest)
-        model.apply(earlier, .success(window(0, 30_000)))
-        let staleRequest = model.page(30_000)
+        model.apply(earlier, .success(window(0, 30000)))
+        let staleRequest = model.page(30000)
         let stale = try #require(staleRequest)
         #expect(stale.offset == nil)
         let rerun = model.select(key(attempt: 2, job: 501))
-        model.apply(rerun, .success(window(0, 30_000, attempt: 2)))
-        let staleApplied = model.apply(stale, .success(window(30_000, 79_152)))
+        model.apply(rerun, .success(window(0, 30000, attempt: 2)))
+        let staleApplied = model.apply(stale, .success(window(30000, 79152)))
         #expect(!staleApplied)
-        let laterRequest = model.page(30_000)
+        let laterRequest = model.page(30000)
         let later = try #require(laterRequest)
-        #expect(later.offset == 30_000)
+        #expect(later.offset == 30000)
         #expect(later.before == nil)
         let back = model.select(current)
-        model.apply(back, .success(window(0, 30_000)))
-        let staleAppliedAfterReselect = model.apply(stale, .success(window(30_000, 79_152)))
+        model.apply(back, .success(window(0, 30000)))
+        let staleAppliedAfterReselect = model.apply(stale, .success(window(30000, 79152)))
         #expect(!staleAppliedAfterReselect)
-        #expect(model.page(30_000)?.offset == 30_000)
+        #expect(model.page(30000)?.offset == 30000)
     }
 
     @Test func resolvedAttemptFencesRetracingEvenWhenSelectionStartedUnknown() throws {
         let unknown = key(attempt: 0, job: 501)
         var model = GitHub.LogModel()
         let initial = model.select(unknown)
-        model.apply(initial, .success(window(30_000, 79_152)))
-        let earlierRequest = model.page(30_000, earlier: true)
-        model.apply(try #require(earlierRequest), .success(window(0, 30_000)))
-        let laterRequest = model.page(30_000)
+        model.apply(initial, .success(window(30000, 79152)))
+        let earlierRequest = model.page(30000, earlier: true)
+        try model.apply(#require(earlierRequest), .success(window(0, 30000)))
+        let laterRequest = model.page(30000)
         let later = try #require(laterRequest)
-        model.apply(later, .success(window(30_000, 79_152, attempt: 2)))
+        model.apply(later, .success(window(30000, 79152, attempt: 2)))
         #expect(model.state == .failed("GitHub answered about another job or attempt"))
 
         let retryRequest = model.retry(for: unknown)
-        let centered = window(30_000, 79_152)
-        model.apply(try #require(retryRequest), .success(centered))
+        let centered = window(30000, 79152)
+        try model.apply(#require(retryRequest), .success(centered))
         #expect(try model.state == .readable(#require(centered.segment)))
     }
 

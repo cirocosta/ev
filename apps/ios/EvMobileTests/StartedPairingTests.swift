@@ -4,8 +4,14 @@ import Foundation
 import Testing
 
 final class WaitingFeedStub: URLProtocol, @unchecked Sendable {
-    override static func canInit(with _: URLRequest) -> Bool { true }
-    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override static func canInit(with _: URLRequest) -> Bool {
+        true
+    }
+
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
     override func startLoading() {}
     override func stopLoading() {}
 }
@@ -32,12 +38,17 @@ struct StartedPairingTests {
         let once = started.opening(on: endpoint)
         let firsts = FirstInputs(directory: directory)
         if !once.input.isEmpty, !once.message.isEmpty {
-            try? await firsts.keep(FirstInput(id: once.input, text: once.message), for: started.ref, pairing: endpoint.pairing)
+            try? await firsts.keep(
+                FirstInput(id: once.input, text: once.message),
+                for: started.ref,
+                pairing: endpoint.pairing
+            )
         }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [WaitingFeedStub.self]
         let model = SessionModel(
-            client: EvClient(endpoint: endpoint, clientName: "started", configuration: configuration), id: started.ref.id, info: fixtureInfo(id: started.ref.id), first: once.message,
+            client: EvClient(endpoint: endpoint, clientName: "started", configuration: configuration),
+            id: started.ref.id, info: fixtureInfo(id: started.ref.id), first: once.message,
             firstID: once.input, fresh: once.live, firsts: firsts,
             submit: { command in
                 if case .submitGuarded = command {

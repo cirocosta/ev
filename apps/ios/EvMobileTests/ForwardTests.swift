@@ -376,11 +376,16 @@ private final class HeldForkStub: URLProtocol, @unchecked Sendable {
         )
     }
 
-    static var started: Bool { lock.withLock { held != nil } }
+    static var started: Bool {
+        lock.withLock { held != nil }
+    }
+
     static var body: Data? {
         lock.withLock {
             guard let request = held?.request else { return nil }
-            if let body = request.httpBody { return body }
+            if let body = request.httpBody {
+                return body
+            }
             guard let stream = request.httpBodyStream else { return nil }
             stream.open()
             defer { stream.close() }
@@ -404,9 +409,18 @@ private final class HeldForkStub: URLProtocol, @unchecked Sendable {
         pending.client?.urlProtocolDidFinishLoading(pending)
     }
 
-    override static func canInit(with _: URLRequest) -> Bool { true }
-    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() { Self.lock.withLock { Self.held = self } }
+    override static func canInit(with _: URLRequest) -> Bool {
+        true
+    }
+
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        Self.lock.withLock { Self.held = self }
+    }
+
     override func stopLoading() {}
 }
 
@@ -419,7 +433,9 @@ private final class HeldForkStub: URLProtocol, @unchecked Sendable {
     #expect(!HeldForkStub.started)
     model.supportsSessionInputs = true
     let request = Task { await model.fork(at: 7, as: "fork", expectedIncarnation: "A") }
-    for _ in 0 ..< 1000 where !HeldForkStub.started { try await Task.sleep(for: .milliseconds(1)) }
+    for _ in 0 ..< 1000 where !HeldForkStub.started {
+        try await Task.sleep(for: .milliseconds(1))
+    }
     let body = try #require(HeldForkStub.body)
     let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
     #expect(json["expected_incarnation"] as? String == "A")

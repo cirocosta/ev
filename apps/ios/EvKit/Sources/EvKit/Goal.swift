@@ -179,7 +179,9 @@ public struct GoalExpectation: Encodable, Equatable, Sendable {
         finished = goal?.status == .done ? true : nil
     }
 
-    var isAbsent: Bool { id == nil }
+    var isAbsent: Bool {
+        id == nil
+    }
 
     var hasTarget: Bool {
         guard let id, let objective else { return false }

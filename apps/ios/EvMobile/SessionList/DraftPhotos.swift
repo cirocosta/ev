@@ -32,7 +32,9 @@ final class DraftPhotos {
     }
 
     /// Includes shared photos whose slots are held while they are claimed.
-    var isPreparing: Bool { preparing > 0 || shareRoom > 0 }
+    var isPreparing: Bool {
+        preparing > 0 || shareRoom > 0
+    }
 
     /// Prepares picked or taken photos, holding their places first so
     /// quick picks never pass the limit between them.

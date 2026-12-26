@@ -103,7 +103,9 @@ func waitForDelivery(_ ready: () -> Bool) async -> Bool {
     let deadline = ContinuousClock.now + .seconds(3)
     while !ready(), ContinuousClock.now < deadline {
         try? await Task.sleep(for: .milliseconds(10))
-        if Task.isCancelled { return false }
+        if Task.isCancelled {
+            return false
+        }
     }
     return ready()
 }

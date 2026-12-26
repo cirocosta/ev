@@ -11,8 +11,14 @@ private final class GoalStartStub: URLProtocol, @unchecked Sendable {
         lock.withLock { bodies[client.clientName, default: []] }
     }
 
-    override static func canInit(with _: URLRequest) -> Bool { true }
-    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override static func canInit(with _: URLRequest) -> Bool {
+        true
+    }
+
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
     override func startLoading() {
         let name = request.value(forHTTPHeaderField: "X-Ev-Client") ?? ""
         let body = startRequestBody(request)

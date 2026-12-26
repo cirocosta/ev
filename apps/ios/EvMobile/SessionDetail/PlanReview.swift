@@ -351,8 +351,12 @@ private struct PlanNotice: View {
     }
 
     private var refused: Bool {
-        if phase == .discarded { return true }
-        if case .refused = phase { return asked }
+        if phase == .discarded {
+            return true
+        }
+        if case .refused = phase {
+            return asked
+        }
         return false
     }
 

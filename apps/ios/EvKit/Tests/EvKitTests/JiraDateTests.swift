@@ -55,7 +55,11 @@ private func reference(_ text: String) -> Date? {
         $0 % 2 == 0 ? "2026-11-21T20:00:0\($0 % 10).123Z" : "2026-11-21T20:00:0\($0 % 10)Z"
     }
     let clock = ContinuousClock()
-    let fresh = clock.measure { for t in texts { _ = reference(t) } }
-    let shared = clock.measure { for t in texts { _ = Jira.date(t) } }
+    let fresh = clock.measure { for t in texts {
+        _ = reference(t)
+    } }
+    let shared = clock.measure { for t in texts {
+        _ = Jira.date(t)
+    } }
     print("JIRA_DATE_COST 20000 mixed: per-date \(fresh), shared under lock \(shared)")
 }

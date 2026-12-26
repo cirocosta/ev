@@ -56,7 +56,12 @@ struct PullChangesPage: View {
         self.server = server
         self.repository = repository
         self.number = number
-        _model = State(initialValue: model ?? PullChangesModel(client: client, repository: repository, number: number, shared: discussion))
+        _model = State(initialValue: model ?? PullChangesModel(
+            client: client,
+            repository: repository,
+            number: number,
+            shared: discussion
+        ))
     }
 
     var body: some View {
@@ -80,10 +85,15 @@ struct PullChangesPage: View {
                                     file: file, rows: model.rows[file.id], threads: model.threads[file.path] ?? [:],
                                     comment: model.stale ? nil : { row in comment(on: row, in: file) },
                                     reply: reply(to:), resolution: resolution(for:),
-                                    gitHub: GitHubMarkdown(address: nil, repository: repository, kind: .pull,
-                                                           number: number, imagePreviews: client,
-                                                           imageViewer: model.imageViewer,
-                                                           liveInlineRevisions: model.previewRevisions),
+                                    gitHub: GitHubMarkdown(
+                                        address: nil,
+                                        repository: repository,
+                                        kind: .pull,
+                                        number: number,
+                                        imagePreviews: client,
+                                        imageViewer: model.imageViewer,
+                                        liveInlineRevisions: model.previewRevisions
+                                    ),
                                     chosen: chosen?.file == file.id ? chosen?.row.id : nil,
                                     choose: choosing ? { row in choose(row, in: file) } : nil
                                 )
@@ -584,7 +594,12 @@ struct DiffFileBody: View {
                     chosen: chosen == row.id, choose: choose.map { pick in { pick(row) } }
                 )
                 ForEach(threads(at: row)) { thread in
-                    DiffThread(thread: thread, reply: reply.map { start in { start(thread.id) } }, resolution: resolution?(thread), gitHub: gitHub)
+                    DiffThread(
+                        thread: thread,
+                        reply: reply.map { start in { start(thread.id) } },
+                        resolution: resolution?(thread),
+                        gitHub: gitHub
+                    )
                 }
             }
         } else {
@@ -789,7 +804,9 @@ struct DiffThread: View {
                             .font(.caption)
                             .foregroundStyle(Theme.inkDim)
                     }
-                    if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                    if !typeSize.isAccessibilitySize {
+                        Spacer(minLength: 0)
+                    }
                     if let reply {
                         Button(action: reply) {
                             Text("Reply")
@@ -819,8 +836,16 @@ struct DiffThread: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Theme.ink)
             if let gitHub {
-                gitHub.photos("", source: .init(.inline, id: comment.id), revision: GitHubImageProof.currentRevision(comment.previewRevision, id: comment.id, live: gitHub.liveInlineRevisions),
-                              excerpt: comment.text) {
+                gitHub.photos(
+                    "",
+                    source: .init(.inline, id: comment.id),
+                    revision: GitHubImageProof.currentRevision(
+                        comment.previewRevision,
+                        id: comment.id,
+                        live: gitHub.liveInlineRevisions
+                    ),
+                    excerpt: comment.text
+                ) {
                     GitHubPhotoProse(text: comment.text)
                         .font(.footnote)
                         .foregroundStyle(Theme.ink)

@@ -82,14 +82,22 @@ final class SessionModel {
     /// How often the rows were made anew, for tests.
     @ObservationIgnored private(set) var projections = 0
     /// Messages sent but not yet acknowledged, and those that failed.
-    var outgoing: [Outgoing] { outbox.items }
-    var handoff: PlanHandoff? { outbox.handoff }
+    var outgoing: [Outgoing] {
+        outbox.items
+    }
+
+    var handoff: PlanHandoff? {
+        outbox.handoff
+    }
+
     private let outbox: SessionOutbox
     @ObservationIgnored private var draftAttachmentOwners: [Attachment: String] = [:]
 
     func rememberDraftAttachments(_ attachments: [Attachment], incarnation: String?) {
         guard let incarnation, !incarnation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        for attachment in attachments { draftAttachmentOwners[attachment] = incarnation }
+        for attachment in attachments {
+            draftAttachmentOwners[attachment] = incarnation
+        }
     }
 
     @ObservationIgnored private var watchedPlanningReceipt: PlanningReceipt?
@@ -104,7 +112,9 @@ final class SessionModel {
         let reached = watchedPlanningReceipt.map {
             lineage == $0.lineage && transcript.cursor >= $0.sequence
         } ?? false
-        if reached != planningReceiptReached { planningReceiptReached = reached }
+        if reached != planningReceiptReached {
+            planningReceiptReached = reached
+        }
     }
 
     private(set) var planningFeedGeneration = 0
@@ -159,7 +169,9 @@ final class SessionModel {
             supportsSessionInputs = info.supportsSessionInputs
         } catch {
             guard generation == capabilityGeneration else { return }
-            if (error as? EvError)?.code == "incompatible" { supportsSessionInputs = false }
+            if (error as? EvError)?.code == "incompatible" {
+                supportsSessionInputs = false
+            }
         }
     }
 
@@ -586,7 +598,9 @@ extension SessionModel {
         // sent again: it is the message to hold in view once more.
         sent = Sent(id: item.id, revision: (sent?.revision ?? 0) + 1)
         Task {
-            if supportsSessionInputs != true { await resolveSessionInputs(force: true) }
+            if supportsSessionInputs != true {
+                await resolveSessionInputs(force: true)
+            }
             await outbox.deliver(item.id, in: self)
         }
     }

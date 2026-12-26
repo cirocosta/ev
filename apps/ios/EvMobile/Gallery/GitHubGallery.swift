@@ -389,7 +389,8 @@
             return VStack {
                 Button("Refresh Issue") { disclosureRefresh += 1 }
                 ItemPage(
-                    client: Self.client, server: Self.server, repository: Self.repository, kind: description ? .issue : .pull,
+                    client: Self.client, server: Self.server, repository: Self.repository,
+                    kind: description ? .issue : .pull,
                     number: description ? 24 : 42, start: { _, _, _, _ in },
                     fetch: { Self.disclosureIssue(revision: disclosureRefresh, description: description) },
                     refreshRequest: disclosureRefresh,
@@ -400,7 +401,9 @@
 
         static func disclosureIssue(revision: Int, description: Bool) -> GitHub.Detail {
             var detail = description ? issue : pull
-            if !description { detail.comments = issue.comments }
+            if !description {
+                detail.comments = issue.comments
+            }
             detail.item.body = "Refresh the same comment, then replace it."
             detail.comments[0].id = revision < 2 ? 38 : 39
             let line = revision == 0 ? "The release note is pending." : "The release note is ready."
@@ -466,10 +469,12 @@
                 neighbor.body = "The next conversation comment."
                 detail.comments = [detail.comments[0], neighbor]
                 if ProcessInfo.processInfo.arguments.contains("--discussion-viewport") {
-                    detail.comments += (1...400).map { index in
+                    detail.comments += (1 ... 400).map { index in
                         var comment = neighbor
                         comment.id = 1000 + index
-                        comment.body = "Viewport fixture \(index): " + (index.isMultiple(of: 2) ? "plain text" : "**Markdown**")
+                        comment
+                            .body = "Viewport fixture \(index): " +
+                            (index.isMultiple(of: 2) ? "plain text" : "**Markdown**")
                         return comment
                     }
                     detail.comments.remove(at: 1)
@@ -566,7 +571,8 @@
         static func readingPage(_ section: String) -> AnyView? {
             guard let part = Part(rawValue: section) else { return nil }
             switch part {
-            case .issueReading, .pullReading, .disclosureRefresh, .disclosureDescriptionRefresh, .disclosurePerformance, .commentDisclosurePerformance:
+            case .issueReading, .pullReading, .disclosureRefresh, .disclosureDescriptionRefresh, .disclosurePerformance,
+                 .commentDisclosurePerformance:
                 return AnyView(Self(part: part, framed: false))
             default:
                 return nil

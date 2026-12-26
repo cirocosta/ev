@@ -9,11 +9,21 @@ extension GitHubMarkdown {
         let target: GitHubImageSource
     }
 
-    func photos<Content: View>(
-        _ body: String, source: GitHubImageSource, revision: String? = nil, expanded: [String] = [], excerpt: AttributedString? = nil, enabled: Bool = true, @ViewBuilder content: () -> Content
+    func photos(
+        _ body: String, source: GitHubImageSource, revision: String? = nil, expanded: [String] = [],
+        excerpt: AttributedString? = nil, enabled: Bool = true, @ViewBuilder content: () -> some View
     ) -> some View {
-        GitHubPhotos(source: body, revision: revision, expanded: expanded, excerpt: excerpt, enabled: enabled, target: source, context: self, content: content())
-            .id(PhotosID(client: imagePreviews.map(ObjectIdentifier.init), page: page, target: source))
+        GitHubPhotos(
+            source: body,
+            revision: revision,
+            expanded: expanded,
+            excerpt: excerpt,
+            enabled: enabled,
+            target: source,
+            context: self,
+            content: content()
+        )
+        .id(PhotosID(client: imagePreviews.map(ObjectIdentifier.init), page: page, target: source))
     }
 }
 
@@ -21,7 +31,9 @@ struct GitHubPhotoRendering {
     let enabled: Bool
     let target: GitHubImageSource
     let input: PhotoInput?
-    var revision: String? { input?.revision }
+    var revision: String? {
+        input?.revision
+    }
 }
 
 extension EnvironmentValues {
@@ -100,8 +112,15 @@ struct PhotoInput {
 
     fileprivate func key(_ asset: String) -> TileKey? {
         guard let client = context.imagePreviews, let generation = context.imageViewer, let revision else { return nil }
-        return TileKey(owner: client.cacheScope, proof: .init(revision: revision, generation: generation), repository: context.repository,
-                       kind: context.kind, number: context.number, target: target, asset: asset)
+        return TileKey(
+            owner: client.cacheScope,
+            proof: .init(revision: revision, generation: generation),
+            repository: context.repository,
+            kind: context.kind,
+            number: context.number,
+            target: target,
+            asset: asset
+        )
     }
 }
 
@@ -132,7 +151,10 @@ private struct GitHubPhotoTile: View {
                     HStack {
                         Text(label).lineLimit(1)
                         Spacer(minLength: 8)
-                        Image(decorative: picture.image, scale: 1).resizable().scaledToFit().frame(width: 56, height: 36)
+                        Image(decorative: picture.image, scale: 1).resizable().scaledToFit().frame(
+                            width: 56,
+                            height: 36
+                        )
                     }
                     .frame(maxHeight: .infinity).contentShape(Rectangle())
                 }
@@ -161,23 +183,35 @@ private struct GitHubPhotoTile: View {
         .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
         .task(id: visible ? attempt : nil) {
             guard visible, let key, let client = input?.context.imagePreviews, picture == nil else { return }
-            if finishedRetry == key || (temporary?.0 == key && retried != key) { return }
+            if finishedRetry == key || (temporary?.0 == key && retried != key) {
+                return
+            }
             temporary = nil
             let outcome = await TileFlights.shared.load(key, client: client)
             guard !Task.isCancelled else { return }
             switch outcome {
-            case .ready(let picture): result = (key, picture)
-            case .temporary(let seconds):
-                if retried == key { finishedRetry = key }
+            case let .ready(picture): result = (key, picture)
+            case let .temporary(seconds):
+                if retried == key {
+                    finishedRetry = key
+                }
                 if retried != key, let date = GitHubImageBatch.retryDate(after: seconds, now: .now) {
                     temporary = (key, date)
                 }
             case .unavailable:
-                if retried == key { finishedRetry = key }
+                if retried == key {
+                    finishedRetry = key
+                }
             }
         }
-        .onChange(of: key) { _, _ in result = nil; selected = false; temporary = nil; retried = nil; finishedRetry = nil }
-        .onChange(of: visible) { _, visible in if !visible && !selected { result = nil } }
+        .onChange(of: key) { _, _ in
+            result = nil; selected = false; temporary = nil; retried = nil; finishedRetry = nil
+        }
+        .onChange(of: visible) {
+            _, visible in if !visible, !selected {
+                result = nil
+            }
+        }
         .fullScreenCover(isPresented: $selected) {
             if let picture {
                 ZoomPreview(image: picture.image)
@@ -226,6 +260,7 @@ private actor TileFlights {
         let task: Task<TileOutcome, Never>
         var readers: Set<UUID>
     }
+
     private var flights: [TileKey: Flight] = [:]
 
     func load(_ key: TileKey, client: EvClient) async -> TileOutcome {
@@ -240,11 +275,14 @@ private actor TileFlights {
             flight = Flight(id: UUID(), task: Task {
                 do {
                     let batch = try await client.githubImagePreviews(
-                        key.repository, kind: key.kind, number: key.number, source: key.target, assets: [key.asset], proof: key.proof
+                        key.repository, kind: key.kind, number: key.number, source: key.target, assets: [key.asset],
+                        proof: key.proof
                     )
                     guard !Task.isCancelled, batch.matches(key.proof),
                           let entry = batch.images.first(where: { $0.id == key.asset }) else { return .unavailable }
-                    if let seconds = entry.retryAfter { return .temporary(seconds) }
+                    if let seconds = entry.retryAfter {
+                        return .temporary(seconds)
+                    }
                     guard let bytes = entry.data, let picture = Self.decode(bytes) else { return .unavailable }
                     return .ready(picture)
                 } catch let error as EvError where error.status == 503 {
@@ -277,12 +315,15 @@ private actor TileFlights {
 
     private nonisolated static func decode(_ bytes: Data) -> PreviewPicture? {
         guard bytes.count <= 8 << 20,
-              let source = CGImageSourceCreateWithData(bytes as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let source = CGImageSourceCreateWithData(
+                  bytes as CFData,
+                  [kCGImageSourceShouldCache: false] as CFDictionary
+              ),
               CGImageSourceGetCount(source) == 1,
               let type = CGImageSourceGetType(source) as String?, ["public.png", "public.jpeg"].contains(type),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int,
-              (1...8192).contains(w), (1...8192).contains(h), w * h <= 24_000_000,
+              (1 ... 8192).contains(w), (1 ... 8192).contains(h), w * h <= 24_000_000,
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                   kCGImageSourceCreateThumbnailFromImageAlways: true,
                   kCGImageSourceCreateThumbnailWithTransform: true,

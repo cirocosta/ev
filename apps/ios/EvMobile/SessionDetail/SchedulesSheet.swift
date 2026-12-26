@@ -44,9 +44,13 @@ final class SessionSchedules {
     enum Action: String {
         case pause = "Pause", resume = "Resume", cancel = "Cancel schedule", delete = "Delete"
 
-        var isDestructive: Bool { self == .cancel || self == .delete }
+        var isDestructive: Bool {
+            self == .cancel || self == .delete
+        }
 
-        var question: String { self == .cancel ? "Cancel this schedule?" : "Delete this schedule?" }
+        var question: String {
+            self == .cancel ? "Cancel this schedule?" : "Delete this schedule?"
+        }
 
         static func available(for row: Schedule) -> [Self] {
             switch row.state {
@@ -137,7 +141,11 @@ struct SchedulesSheet: View {
             .task { await model.refresh() }
             .alert(
                 confirmation?.action.question ?? "", isPresented: Binding(
-                    get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
+                    get: { confirmation != nil }, set: {
+                        if !$0 {
+                            confirmation = nil
+                        }
+                    }
                 ), presenting: confirmation
             ) { target in
                 Button(target.action.rawValue, role: .destructive) { apply(target.action, to: target.row) }
@@ -193,9 +201,13 @@ struct SchedulesSheet: View {
 
 /// What a schedule's row says, in the words Desk uses.
 extension Schedule {
-    var isTimer: Bool { kind == "timer" }
+    var isTimer: Bool {
+        kind == "timer"
+    }
 
-    var canRun: Bool { state == "active" || state == "paused" }
+    var canRun: Bool {
+        state == "active" || state == "paused"
+    }
 
     func when(now: Date = .now) -> String {
         let at = { (epoch: Int64?) in epoch.map { Self.moment($0, now: now) } ?? "an unknown time" }
@@ -259,5 +271,7 @@ extension [Schedule] {
 }
 
 private extension Schedule {
-    var lastDue: Int64 { history?.last?.run.occurrence.due ?? expires ?? 0 }
+    var lastDue: Int64 {
+        history?.last?.run.occurrence.due ?? expires ?? 0
+    }
 }

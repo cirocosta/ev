@@ -90,9 +90,14 @@ struct UnsentRow: View {
         if missed {
             return "\(title): \(summary). Edit it to send After This Turn."
         }
-        if item.failure == SessionModel.upgradeMessage { return "\(title): \(summary). \(SessionModel.upgradeMessage)" }
+        if item.failure == SessionModel.upgradeMessage {
+            return "\(title): \(summary). \(SessionModel.upgradeMessage)"
+        }
         if item.failure == SessionModel
-            .missingInputIdentity { return "\(title): \(summary). \(SessionModel.missingInputIdentity)" }
+            .missingInputIdentity
+        {
+            return "\(title): \(summary). \(SessionModel.missingInputIdentity)"
+        }
         return "\(title): \(rejectedPlanComment ? item.failure ?? summary : summary)"
     }
 
@@ -103,8 +108,12 @@ struct UnsentRow: View {
     }
 
     private var title: String {
-        if item.discarded { return "Discarded before delivery" }
-        if missed { return "Its turn ended" }
+        if item.discarded {
+            return "Discarded before delivery"
+        }
+        if missed {
+            return "Its turn ended"
+        }
         return item.rejected ? "Not sent" : "Delivery unconfirmed"
     }
 

@@ -39,7 +39,9 @@ func refusedUploadNeverFallsBackToAnUnguardedPost(status: Int) async {
         try await client.uploadBlob("s", expectedIncarnation: "old", data: Data([1]), mime: "image/png", name: "image")
     }
     #expect(error?.status == status)
-    if status == 409 { #expect(error?.reason == "session_incarnation_mismatch") }
+    if status == 409 {
+        #expect(error?.reason == "session_incarnation_mismatch")
+    }
     #expect(ServerStub.requests(of: client).map { $0.url?.path } == ["/v1/sessions/s/incarnations/old/blobs"])
 }
 

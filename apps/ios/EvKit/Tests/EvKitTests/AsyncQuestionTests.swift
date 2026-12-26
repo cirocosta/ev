@@ -130,8 +130,12 @@ private func card(_ t: Transcript) throws -> AsyncQuestionItem {
             .replacingOccurrences(of: attempt, with: String(repeating: input, count: 32))
             .replacingOccurrences(of: "\"c1\"", with: call)
     }
-    func secondCard(_ line: String) -> String { cardLine(line, id: second, operation: "b", input: "c", call: "\"c2\"") }
-    func thirdCard(_ line: String) -> String { cardLine(line, id: third, operation: "e", input: "f", call: "\"c3\"") }
+    func secondCard(_ line: String) -> String {
+        cardLine(line, id: second, operation: "b", input: "c", call: "\"c2\"")
+    }
+    func thirdCard(_ line: String) -> String {
+        cardLine(line, id: third, operation: "e", input: "f", call: "\"c3\"")
+    }
     let records = [
         turnStart, askCall, posted, askResult, secondCard(askCall), secondCard(posted),
         secondCard(askResult), thirdCard(askCall), thirdCard(posted), thirdCard(askResult),
@@ -160,7 +164,7 @@ private func card(_ t: Transcript) throws -> AsyncQuestionItem {
                 (100, #""type":"turn.start","turn_start":{"id":"t2"}"#),
                 (101, #""type":"turn.end","turn_end":{"id":"t2","status":"error"}"#),
             ] {
-                t.apply(try JSONDecoder().decode(Event.self, from: Data(#"{"seq":\#(seq),"time":"",\#(line)}"#.utf8)))
+                try t.apply(JSONDecoder().decode(Event.self, from: Data(#"{"seq":\#(seq),"time":"",\#(line)}"#.utf8)))
             }
             for id in [q, second] {
                 #expect(t.cards.card(id, in: t.items)?.deliveryUncertain == false)

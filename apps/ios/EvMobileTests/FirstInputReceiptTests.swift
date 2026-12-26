@@ -231,7 +231,9 @@ extension FirstInputTests {
     let discard = #"{"seq":3,"type":"discard","discard":{"input":"\#(id)"}}"#
     try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(discard.utf8))))
     model.receive(liveFrame())
-    for _ in 0 ..< 1000 where model.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
+    for _ in 0 ..< 1000 where model.recovered == nil {
+        try await Task.sleep(for: .milliseconds(1))
+    }
     #expect(model.recovered?.id == id)
     #expect(model.recoveredDiscarded)
     model.sendRecovered()

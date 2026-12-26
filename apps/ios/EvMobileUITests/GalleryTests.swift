@@ -9,13 +9,15 @@ import XCTest
 @MainActor
 final class GalleryTests: XCTestCase {
     static let all = [
-        "tokens", "browse-rows", "tools", "tool-details", "plan", "plan-review", "agents", "linked-sessions", "voice", "thinking",
+        "tokens", "browse-rows", "tools", "tool-details", "plan", "plan-review", "agents", "linked-sessions", "voice",
+        "thinking",
         "diff", "changes",
         "jira",
         "jira-ticket",
         "jira-retry", "jira-stale", "jira-denied", "jira-tree", "github-stale-checks", "github-stale-item",
         "github-gone", "github-draft-unsaved", "github-draft-cleanup", "archive-blocked", "archive-moved",
-        "archive-legacy", "question", "question-short", "question-card", "recovered", "missed-steer", "sessions", "sessions-empty",
+        "archive-legacy", "question", "question-short", "question-card", "recovered", "missed-steer", "sessions",
+        "sessions-empty",
         "sessions-unreachable", "sessions-stale", "new-session", "composer", "composer-arriving", "github-warm",
         "github-warm-failed", "github-warm-loading", "github-warm-empty", "github-warm-spent", "github-warm-scroll",
         "github-warm-scroll-metadata",
@@ -512,20 +514,20 @@ extension GalleryTests {
         XCTAssertTrue(editBar.waitForExistence(timeout: 5))
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
         XCTAssertEqual(editor.value as? String, """
-            <details>
-            <summary>Release details</summary>
+        <details>
+        <summary>Release details</summary>
 
-            The release note is pending.
+        The release note is pending.
 
-            <details>
-            <summary>Receipt details</summary>
+        <details>
+        <summary>Receipt details</summary>
 
-            The original receipt is retained.
+        The original receipt is retained.
 
-            </details>
+        </details>
 
-            </details>
-            """)
+        </details>
+        """)
         editBar.buttons["Close"].tap()
         XCTAssertTrue(editBar.waitForNonExistence(timeout: 5))
         XCTAssertTrue(editor.waitForNonExistence(timeout: 5))

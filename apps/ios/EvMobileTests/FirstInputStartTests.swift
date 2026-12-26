@@ -213,6 +213,8 @@ extension FirstInputTests {
         #expect(secondReceipt.posted == [id])
         #expect(secondReceipt.texts == firstReceipt.texts)
         firstReceipt.deliver(id)
-        if !secondReceipt.posted.isEmpty { secondReceipt.deliver(id) }
+        if !secondReceipt.posted.isEmpty {
+            secondReceipt.deliver(id)
+        }
     }
 }

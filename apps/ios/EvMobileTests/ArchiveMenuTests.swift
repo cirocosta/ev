@@ -95,13 +95,15 @@ private final class HeldCommands {
 
 @MainActor @Test func explicitControlPinsDisplayedIncarnation() async throws {
     let held = HeldCommands()
-    let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://127.0.0.1:9")!, token: ""))
+    let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
     let model = SessionModel(client: client, id: "s", info: nil, submit: held.submit)
     model.supportsSessionInputs = true
     let event = #"{"seq":1,"type":"session","session":{"id":"s","incarnation":"shown"}}"#
-    model.receive(.event(try JSONDecoder().decode(Event.self, from: Data(event.utf8))))
+    try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(event.utf8))))
     let task = Task { await model.takeControl() }
-    for _ in 0 ..< 1000 where held.sent.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+    for _ in 0 ..< 1000 where held.sent.isEmpty {
+        try await Task.sleep(for: .milliseconds(1))
+    }
     #expect(held.sent.count == 1)
     #expect(held.bodies.first?.contains(#""expected_incarnation":"shown""#) == true)
     held.release()

@@ -95,7 +95,9 @@ private func goalEvent(_ id: String, objective: String, seq: Int) throws -> EvCl
     let shown = try #require(model.state.goal)
     model.requestGoalAction(.clear, for: shown, incarnation: "shown")
     try model.receive(goalEvent("b", objective: "second", seq: 2))
-    for _ in 0 ..< 100 where model.error == nil { await Task.yield() }
+    for _ in 0 ..< 100 where model.error == nil {
+        await Task.yield()
+    }
     #expect(posted.isEmpty)
     #expect(model.error != nil)
 }
@@ -112,7 +114,9 @@ private func goalEvent(_ id: String, objective: String, seq: Int) throws -> EvCl
     model.receive(.reset)
     fixtureReady(model, incarnation: "new-life")
     try model.receive(goalEvent("g", objective: "same", seq: 1))
-    for _ in 0 ..< 100 where model.error == nil { await Task.yield() }
+    for _ in 0 ..< 100 where model.error == nil {
+        await Task.yield()
+    }
     #expect(posted.isEmpty)
     #expect(model.error != nil)
 }

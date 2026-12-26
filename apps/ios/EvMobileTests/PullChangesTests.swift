@@ -294,7 +294,7 @@ struct PullChangesTests {
         #expect(model.stale)
         #expect(model.placementTicket == nil)
         #expect(model.files.map(\.path) == ["a.swift"])
-        #expect(model.threads["a.swift"]?.values.flatMap { $0 }.map(\.id) == [9])
+        #expect(model.threads["a.swift"]?.values.flatMap(\.self).map(\.id) == [9])
         #expect(shared.eligibleRevision == receipt)
     }
 
@@ -360,7 +360,9 @@ struct PullChangesTests {
         var reads = 0
         let shared = PullDiscussion(fetch: {
             reads += 1
-            if reads == 2 { throw EvError(status: 503, code: "unavailable", message: "retry") }
+            if reads == 2 {
+                throw EvError(status: 503, code: "unavailable", message: "retry")
+            }
             return try detail(head: reads == 1 ? "h1" : "h2")
         }, isOwner: { true })
         let model = model(server)
@@ -585,7 +587,10 @@ struct PullChangesTests {
                 let head = await model.refreshReviewHead()
                 returned.withLock { $0 = .some(head) }
             }
-            #expect(await eventually { returned.withLock { $0 } != nil }, "the review refresh waited for the discussion")
+            #expect(
+                await eventually { returned.withLock { $0 } != nil },
+                "the review refresh waited for the discussion"
+            )
             #expect(returned.withLock { $0 } == .some("h2"), "the review refresh lost the new page")
             #expect(!model.refreshing && model.rows["a.swift"] != nil)
             #expect(model.threads.isEmpty, "no h1 threads under h2 rows")

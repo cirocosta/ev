@@ -327,7 +327,9 @@ public final class EvClient: Sendable {
             if let guarded = command.takingControl {
                 return try await commandReceipt(session, guarded)
             }
-            if command.hasGoalExpectation { throw e }
+            if command.hasGoalExpectation {
+                throw e
+            }
             if let incarnation = command.claimIncarnation {
                 try await self.command(session, .claimControlGuarded(expectedIncarnation: incarnation))
             } else {

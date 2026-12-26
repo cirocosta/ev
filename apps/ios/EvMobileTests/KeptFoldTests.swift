@@ -30,7 +30,10 @@ func keptRecordsAreFoldedWithTheActorFreeBetweenSlices() async throws {
     let reconnect = model.planningReconnect
     var seen: [UInt64] = []
     var budget = 0
-    let whole = try await model.fold(kept: keptLog(5000), as: mine, reconnect: reconnect, sincePause: &budget) { seen.append(model.transcript.cursor) }
+    let whole = try await model
+        .fold(kept: keptLog(5000), as: mine, reconnect: reconnect, sincePause: &budget) {
+            seen.append(model.transcript.cursor)
+        }
     let slice = UInt64(SessionModel.slice)
     #expect(whole && model.transcript.cursor == 5000)
     #expect(seen == Array(stride(from: slice, to: 5000, by: Int(slice))))
@@ -45,7 +48,8 @@ func aFoldStopsWhenANewerFollowerTakesOver() async throws {
     let mine = model.beginFollowing()
     let reconnect = model.planningReconnect
     var budget = 0
-    let whole = try await model.fold(kept: keptLog(1000), as: mine, reconnect: reconnect, sincePause: &budget) { _ = model.beginFollowing() }
+    let whole = try await model
+        .fold(kept: keptLog(1000), as: mine, reconnect: reconnect, sincePause: &budget) { _ = model.beginFollowing() }
     #expect(!whole)
     #expect(model.transcript.cursor == UInt64(SessionModel.slice))
 }
@@ -62,7 +66,10 @@ func aFoldStopsWhenItsTaskIsCancelled() async throws {
     let kept = try keptLog(1000)
     let fold = Task { @MainActor in
         var budget = 0
-        return await model.fold(kept: kept, as: mine, reconnect: reconnect, sincePause: &budget) { withUnsafeCurrentTask { $0?.cancel() } }
+        return await model
+            .fold(kept: kept, as: mine, reconnect: reconnect, sincePause: &budget) {
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
     }
     #expect(await !fold.value)
     #expect(model.transcript.cursor == UInt64(SessionModel.slice))
@@ -85,10 +92,16 @@ func keptChunksShareTheBudgetAndStopWhenTheFollowerChanges(interruption: String)
             kept: Array(events[range]), as: mine, reconnect: reconnect, sincePause: &budget
         ) {
             paused.append(model.transcript.cursor)
-            if interruption == "takeover" { _ = model.beginFollowing() }
-            if interruption == "reconnect" { model.reconcilePlanning() }
+            if interruption == "takeover" {
+                _ = model.beginFollowing()
+            }
+            if interruption == "reconnect" {
+                model.reconcilePlanning()
+            }
         }
-        if !folded { break }
+        if !folded {
+            break
+        }
     }
     let stopped = interruption != "continue"
     #expect(paused == (stopped ? [128] : [128, 256]))

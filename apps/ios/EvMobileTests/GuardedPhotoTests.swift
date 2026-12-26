@@ -35,14 +35,26 @@ final class CapabilityAndPhotoStub: URLProtocol, @unchecked Sendable {
         states.withLock { $0[client.clientName, default: State()].supported = value }
     }
 
-    static func infoCount(_ client: EvClient) -> Int { state(client).infoCount }
-    static func uploadPaths(_ client: EvClient) -> [String] { state(client).uploads }
-    static func postCount(_ client: EvClient) -> Int { state(client).posts }
+    static func infoCount(_ client: EvClient) -> Int {
+        state(client).infoCount
+    }
+
+    static func uploadPaths(_ client: EvClient) -> [String] {
+        state(client).uploads
+    }
+
+    static func postCount(_ client: EvClient) -> Int {
+        state(client).posts
+    }
+
     static func holdNextInfo(_ client: EvClient) {
         states.withLock { $0[client.clientName, default: State()].holdNext = true }
     }
 
-    static func isHeld(_ client: EvClient) -> Bool { state(client).held != nil }
+    static func isHeld(_ client: EvClient) -> Bool {
+        state(client).held != nil
+    }
+
     static func release(_ client: EvClient) {
         let answer = states.withLock { states in
             let held = states[client.clientName]?.held
@@ -50,11 +62,19 @@ final class CapabilityAndPhotoStub: URLProtocol, @unchecked Sendable {
             states[client.clientName]?.holdNext = false
             return held
         }
-        if let (pending, body) = answer { pending.respond(body) }
+        if let (pending, body) = answer {
+            pending.respond(body)
+        }
     }
 
-    override static func canInit(with _: URLRequest) -> Bool { true }
-    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override static func canInit(with _: URLRequest) -> Bool {
+        true
+    }
+
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
     override func startLoading() {
         let name = request.value(forHTTPHeaderField: "X-Ev-Client") ?? ""
         let answer = Self.states.withLock { states -> String? in
@@ -64,7 +84,9 @@ final class CapabilityAndPhotoStub: URLProtocol, @unchecked Sendable {
                 state.uploads.append(request.url!.path)
                 return #"{"ref":"abc","mime":"image/png"}"#
             }
-            if request.httpMethod == "POST" { state.posts += 1 }
+            if request.httpMethod == "POST" {
+                state.posts += 1
+            }
             state.infoCount += 1
             let body = state.supported ? #"{"api":9,"capabilities":["session-inputs-v3"]}"#
                 : #"{"api":9,"capabilities":["session-inputs-v2"]}"#
@@ -73,7 +95,9 @@ final class CapabilityAndPhotoStub: URLProtocol, @unchecked Sendable {
             state.held = (self, body)
             return nil
         }
-        if let answer { respond(answer) }
+        if let answer {
+            respond(answer)
+        }
     }
 
     private func respond(_ body: String) {
@@ -127,7 +151,9 @@ struct GuardedPhotoTests {
         let photo = Task {
             await model.upload(Data([1]), mime: "image/png", name: "photo", expectedIncarnation: "shown")
         }
-        for _ in 0 ..< 1000 where !HeldPhotoStub.started(client) { try await Task.sleep(for: .milliseconds(1)) }
+        for _ in 0 ..< 1000 where !HeldPhotoStub.started(client) {
+            try await Task.sleep(for: .milliseconds(1))
+        }
         try #require(HeldPhotoStub.started(client))
         model.receive(.reset)
         fixtureReady(model, incarnation: "replacement")
@@ -149,7 +175,10 @@ private final class HeldPhotoStub: URLProtocol, @unchecked Sendable {
         )
     }
 
-    static func started(_ client: EvClient) -> Bool { lock.withLock { held[client.clientName] != nil } }
+    static func started(_ client: EvClient) -> Bool {
+        lock.withLock { held[client.clientName] != nil }
+    }
+
     static func release(_ client: EvClient) {
         let pending = lock.withLock { held.removeValue(forKey: client.clientName) }
         guard let pending else { return }
@@ -159,8 +188,14 @@ private final class HeldPhotoStub: URLProtocol, @unchecked Sendable {
         pending.client?.urlProtocolDidFinishLoading(pending)
     }
 
-    override static func canInit(with _: URLRequest) -> Bool { true }
-    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override static func canInit(with _: URLRequest) -> Bool {
+        true
+    }
+
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
     override func startLoading() {
         let name = request.value(forHTTPHeaderField: "X-Ev-Client") ?? ""
         Self.lock.withLock { Self.held[name] = self }
@@ -185,14 +220,20 @@ private final class HeldPhotoStub: URLProtocol, @unchecked Sendable {
         submit: receipts.submit
     )
     fixtureReady(model)
-    for _ in 0 ..< 1000 where model.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
+    for _ in 0 ..< 1000 where model.recovered == nil {
+        try await Task.sleep(for: .milliseconds(1))
+    }
     model.sendRecovered()
-    for _ in 0 ..< 1000 where !HeldPhotoStub.started(client) { try await Task.sleep(for: .milliseconds(1)) }
+    for _ in 0 ..< 1000 where !HeldPhotoStub.started(client) {
+        try await Task.sleep(for: .milliseconds(1))
+    }
     try #require(HeldPhotoStub.started(client))
     model.receive(.reset)
     fixtureReady(model, incarnation: "replacement")
     HeldPhotoStub.release(client)
-    for _ in 0 ..< 1000 where model.uploadingRecovered { try await Task.sleep(for: .milliseconds(1)) }
+    for _ in 0 ..< 1000 where model.uploadingRecovered {
+        try await Task.sleep(for: .milliseconds(1))
+    }
     #expect(await firsts.pending(ref)?.input.photos == [photo])
     #expect(model.recovered?.id == "old")
     #expect(receipts.posted.isEmpty)
@@ -205,7 +246,9 @@ private final class HeldPhotoStub: URLProtocol, @unchecked Sendable {
         submit: receipts.submit
     )
     fixtureReady(reopened, incarnation: "replacement")
-    for _ in 0 ..< 1000 where reopened.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
+    for _ in 0 ..< 1000 where reopened.recovered == nil {
+        try await Task.sleep(for: .milliseconds(1))
+    }
     #expect(reopened.recovered?.photos == [photo])
 }
 
@@ -233,29 +276,41 @@ func lostRecoveredPhotoReceiptReusesExactSavedRefsAfterRelaunch(pinned: Bool) as
     try await firsts.keep(input, for: ref)
     let firstReceipt = Receipts()
     let first = recoveredPhotoModel(client, firsts, firstReceipt)
-    for _ in 0 ..< 1000 where first.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
+    for _ in 0 ..< 1000 where first.recovered == nil {
+        try await Task.sleep(for: .milliseconds(1))
+    }
     first.sendRecovered()
-    for _ in 0 ..< 1000 where firstReceipt.posted.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+    for _ in 0 ..< 1000 where firstReceipt.posted.isEmpty {
+        try await Task.sleep(for: .milliseconds(1))
+    }
     #expect(firstReceipt.posted == [input.id])
     let sent = try #require(firstReceipt.images.first)
     #expect(sent.count == 1)
-    if pinned { #expect(sent == [stored]) }
+    if pinned {
+        #expect(sent == [stored])
+    }
     let uploads = pinned ? [] : ["/v1/sessions/s/incarnations/fixture/blobs"]
     #expect(CapabilityAndPhotoStub.uploadPaths(client) == uploads)
     #expect(await firsts.pending(ref)?.input.attachments == sent)
     #expect(await firsts.pending(ref)?.input.photos == [photo])
     #expect(CapabilityAndPhotoStub.postCount(client) == 0)
     firstReceipt.lose(input.id)
-    for _ in 0 ..< 1000 where !first.failed(input.id) { try await Task.sleep(for: .milliseconds(1)) }
+    for _ in 0 ..< 1000 where !first.failed(input.id) {
+        try await Task.sleep(for: .milliseconds(1))
+    }
     try #require(first.failed(input.id))
     #expect(await firsts.pending(ref)?.input.photos == [photo])
     #expect(await firsts.pending(ref)?.input.attachments == sent)
 
     let secondReceipt = Receipts()
     let reopened = recoveredPhotoModel(client, firsts, secondReceipt)
-    for _ in 0 ..< 1000 where reopened.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
+    for _ in 0 ..< 1000 where reopened.recovered == nil {
+        try await Task.sleep(for: .milliseconds(1))
+    }
     reopened.sendRecovered()
-    for _ in 0 ..< 1000 where secondReceipt.posted.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+    for _ in 0 ..< 1000 where secondReceipt.posted.isEmpty {
+        try await Task.sleep(for: .milliseconds(1))
+    }
     #expect(secondReceipt.posted == [input.id])
     #expect(secondReceipt.images == [sent])
     #expect(secondReceipt.texts == [input.text] && secondReceipt.incarnations == ["fixture"])
@@ -263,7 +318,9 @@ func lostRecoveredPhotoReceiptReusesExactSavedRefsAfterRelaunch(pinned: Bool) as
     #expect(await firsts.pending(ref)?.input.photos == [photo])
     #expect(CapabilityAndPhotoStub.postCount(client) == 0)
     secondReceipt.deliver(input.id)
-    for _ in 0 ..< 1000 where await firsts.pending(ref) != nil { try await Task.sleep(for: .milliseconds(1)) }
+    for _ in 0 ..< 1000 where await firsts.pending(ref) != nil {
+        try await Task.sleep(for: .milliseconds(1))
+    }
     #expect(await firsts.pending(ref) == nil)
 }
 
@@ -303,10 +360,14 @@ func lostRecoveredPhotoReceiptReusesExactSavedRefsAfterRelaunch(pinned: Bool) as
         submit: Receipts().submit
     )
     fixtureReady(model)
-    for _ in 0 ..< 1000 where model.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
+    for _ in 0 ..< 1000 where model.recovered == nil {
+        try await Task.sleep(for: .milliseconds(1))
+    }
     let original = try #require(model.recovered)
     model.supportsSessionInputs = nil
-    if await model.copyRecoveredToDraft(original) != nil { Issue.record("copied without a verified capability") }
+    if await model.copyRecoveredToDraft(original) != nil {
+        Issue.record("copied without a verified capability")
+    }
     #expect(await firsts.pending(ref)?.input.photos == [photo])
     model.supportsSessionInputs = true
     let copy = try #require(await model.copyRecoveredToDraft(original))
@@ -321,7 +382,9 @@ func lostRecoveredPhotoReceiptReusesExactSavedRefsAfterRelaunch(pinned: Bool) as
         submit: Receipts().submit
     )
     fixtureReady(reopened)
-    for _ in 0 ..< 1000 where reopened.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
+    for _ in 0 ..< 1000 where reopened.recovered == nil {
+        try await Task.sleep(for: .milliseconds(1))
+    }
     let saved = try #require(reopened.recovered)
     #expect(saved.photos == [photo] && saved.id == "old")
     #expect(await reopened.copyRecoveredToDraft(saved)?.1 == copy.1)
@@ -350,7 +413,9 @@ func lostRecoveredPhotoReceiptReusesExactSavedRefsAfterRelaunch(pinned: Bool) as
     fixtureLife(model, incarnation: "replacement")
     model.receive(.named("l"))
     model.receive(liveFrame())
-    for _ in 0 ..< 1000 where model.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
+    for _ in 0 ..< 1000 where model.recovered == nil {
+        try await Task.sleep(for: .milliseconds(1))
+    }
     let recovered = try #require(model.recovered)
     #expect(model.needsNewDraft(recovered))
     let copy = try #require(await model.copyRecoveredToDraft(recovered))

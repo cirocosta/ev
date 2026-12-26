@@ -272,7 +272,9 @@ final class SessionsModel {
     /// The labels to pick from for a start: the machine's, or, while the
     /// app picks the machine, every name in use once.
     func startLabels(on id: URL?) -> [SessionLabel] {
-        if let id { return labels(on: id) }
+        if let id {
+            return labels(on: id)
+        }
         var names: Set<String> = []
         return snapshots.values.joined().flatMap(\.labels).byName.filter { names.insert($0.name).inserted }
     }
@@ -289,8 +291,12 @@ final class SessionsModel {
         let known = labels(on: id)
         return chosen.map { label in
             let named = known.filter { $0.name == label.name }
-            if known.contains(where: { $0.id == label.id }) { return label }
-            if named.count == 1 { return named[0] }
+            if known.contains(where: { $0.id == label.id }) {
+                return label
+            }
+            if named.count == 1 {
+                return named[0]
+            }
             return label.id.hasPrefix("project:") ? SessionLabel(named: label.name) : label
         }.byName
     }

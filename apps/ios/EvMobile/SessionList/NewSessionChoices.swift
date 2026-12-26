@@ -41,7 +41,9 @@ struct NewSessionChoices<Repository: View, Model: View, Labels: View>: View {
     }
 
     private var computerName: String {
-        if fleet.machines.count == 1 { return fleet.label(0) }
+        if fleet.machines.count == 1 {
+            return fleet.label(0)
+        }
         return fleet.machines.firstIndex { $0.id == machine }.map(fleet.label) ?? "Least busy"
     }
 

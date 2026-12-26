@@ -31,7 +31,9 @@ extension SessionModel {
     private func submitSetup(expectedIncarnation: String? = nil, _ command: (String) -> Command) async throws {
         let incarnation = try setupIncarnation()
         let changed = EvError(status: 0, code: "incarnation_unavailable", message: "The session changed.")
-        if let expectedIncarnation, expectedIncarnation != incarnation { throw changed }
+        if let expectedIncarnation, expectedIncarnation != incarnation {
+            throw changed
+        }
         try await submit(command(incarnation))
         guard inputAvailable(incarnation) else { throw changed }
         error = nil
@@ -171,7 +173,9 @@ extension SessionModel {
         }
     }
 
-    var canSendPlanningDraft: Bool { caughtUp && planningReceiptReached && state.planningSelected }
+    var canSendPlanningDraft: Bool {
+        caughtUp && planningReceiptReached && state.planningSelected
+    }
 
     var confirmedLineage: String? {
         guard caughtUp, let lineage,

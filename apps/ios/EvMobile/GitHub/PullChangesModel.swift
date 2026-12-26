@@ -121,7 +121,9 @@ final class PullChangesModel {
                 var rows: [(String, [Diff.Row])] = []
                 for file in files {
                     // a retired page's parse stops at the next file.
-                    if Task.isCancelled { return rows }
+                    if Task.isCancelled {
+                        return rows
+                    }
                     if let patch = file.patch {
                         rows.append((file.id, Diff.rows(patch)))
                     }
@@ -164,7 +166,9 @@ final class PullChangesModel {
     }
 
     func open() async {
-        if !loaded, !refreshing { await load(refreshDiscussion: false) }
+        if !loaded, !refreshing {
+            await load(refreshDiscussion: false)
+        }
     }
 
     /// The head after a fresh first page and its rows. The review sheet
@@ -238,7 +242,9 @@ final class PullChangesModel {
                         try await discussion.value
                     } onCancel: { discussion.cancel() }
                     guard let detail else {
-                        if let self, asked == placing { await projectShared() }
+                        if let self, asked == placing {
+                            await projectShared()
+                        }
                         return
                     }
                     read = .success(detail)
@@ -394,8 +400,11 @@ final class PullChangesModel {
     /// The discussion again, after a comment was written.
     private func discussionForLoad(refresh: Bool) async throws -> GitHub.Detail? {
         if let shared {
-            if refresh { await shared.refresh() }
-            else { await shared.open() }
+            if refresh {
+                await shared.refresh()
+            } else {
+                await shared.open()
+            }
             return nil
         }
         return try await detail()
@@ -459,7 +468,7 @@ final class PullChangesModel {
               let pinned = currentPair, pair == nil || pair == pinned
         else { return }
         switch read {
-        case .failure(let error):
+        case let .failure(error):
             // the last result remains visible after a transient failure.
             if (error as? EvError)?.status == 409 {
                 hide(.moved, order: order)
@@ -502,7 +511,9 @@ final class PullChangesModel {
     @concurrent nonisolated static func index(_ threads: [GitHub.Thread]) async -> ThreadIndex {
         var index: ThreadIndex = [:]
         for thread in threads where !thread.outdated {
-            if Task.isCancelled { return [:] }
+            if Task.isCancelled {
+                return [:]
+            }
             guard let path = thread.path, let line = thread.line else { continue }
             index[path, default: [:]][Place(side: thread.side ?? "RIGHT", line: line), default: []]
                 .append(ThreadPreview(thread))

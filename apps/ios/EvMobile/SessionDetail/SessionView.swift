@@ -236,7 +236,9 @@ struct SessionView: View {
         .task(id: model.planningReconnect) {
             if !seededCapability {
                 seededCapability = true
-                if let supportsSessionInputs { model.setSessionInputs(supportsSessionInputs) }
+                if let supportsSessionInputs {
+                    model.setSessionInputs(supportsSessionInputs)
+                }
             }
             await model.resolveSessionInputs()
             await model.follow()

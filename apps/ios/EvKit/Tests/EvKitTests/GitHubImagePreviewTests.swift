@@ -1,20 +1,30 @@
+@testable import EvKit
 import Foundation
 import Testing
-@testable import EvKit
 
 @Test func githubPreviewRecognizesOnlyCanonicalHTMLImageTokens() throws {
     let src = "https://github.com/user-attachments/assets/A"
     let tag = "<img width=\"464\" height=\"120\" alt=\"image\" src=\"\(src)\" />"
     let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
     func parts(_ source: String) throws -> [GitHubImagePart] {
-        GitHubImagePart.split(GitHubImageAsset.recognizingHTML(in: try AttributedString(markdown: source, options: options)))
+        try GitHubImagePart.split(GitHubImageAsset.recognizingHTML(in: AttributedString(
+            markdown: source,
+            options: options
+        )))
     }
     let url = try #require(URL(string: src))
     #expect(try parts(tag) == [.image(url, label: "image")])
     #expect(try parts("<img src=\"\(src)\">") == [.image(url, label: "")])
-    for inert in ["`\(tag)`", "\\\(tag)", "<!-- \(tag) -->", "<img src=\"\(src)?x\">",
-                  "<img src=\"https://example.com/a\">", "<img src=\"\(src)\" onerror=\"x\">",
-                  "<img src=\"\(src)\" src=\"\(src)\">", "<img src=\"\(src)\" width=\"50%\">"] {
+    for inert in [
+        "`\(tag)`",
+        "\\\(tag)",
+        "<!-- \(tag) -->",
+        "<img src=\"\(src)?x\">",
+        "<img src=\"https://example.com/a\">",
+        "<img src=\"\(src)\" onerror=\"x\">",
+        "<img src=\"\(src)\" src=\"\(src)\">",
+        "<img src=\"\(src)\" width=\"50%\">",
+    ] {
         #expect(try GitHubImagePart.selectors(in: parts(inert)).isEmpty)
     }
 }
@@ -24,7 +34,8 @@ import Testing
     let text = try AttributedString(markdown: "before ![Photo](\(url)) after")
     let parts = GitHubImagePart.split(text)
     guard parts.count == 3, case let .prose(before) = parts[0],
-          case let .image(destination, label) = parts[1], case let .prose(after) = parts[2] else {
+          case let .image(destination, label) = parts[1], case let .prose(after) = parts[2]
+    else {
         Issue.record("Expected prose, image, prose")
         return
     }
@@ -38,7 +49,7 @@ import Testing
     let source = "<details>\n<summary>Hidden</summary>\n<img src=\"https://github.com/user-attachments/assets/A\">\n</details>"
     let blocks = GitHubMarkdownBlock.cached(source)
     let parts = try GitHubImagePart.visibleProse(in: blocks).flatMap {
-        GitHubImagePart.split(try AttributedString(markdown: $0))
+        try GitHubImagePart.split(AttributedString(markdown: $0))
     }
     #expect(GitHubImagePart.selectors(in: parts).isEmpty)
     guard case let .disclosure(_, child, false)? = blocks.first else {
@@ -46,7 +57,10 @@ import Testing
         return
     }
     let opened = try GitHubImagePart.visibleProse(in: GitHubMarkdownBlock.cached(child)).flatMap {
-        let text = try AttributedString(markdown: $0, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+        let text = try AttributedString(
+            markdown: $0,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        )
         return GitHubImagePart.split(GitHubImageAsset.recognizingHTML(in: text))
     }
     #expect(GitHubImagePart.selectors(in: opened + opened) == ["A"], "Child: \(child); parts: \(opened)")
@@ -82,17 +96,26 @@ import Testing
 }
 
 @Test func githubPreviewRejectsResponsesFromEarlierRefreshes() throws {
-    let held = try GitHub.decoder.decode(GitHubImageBatch.self, from: Data(#"{"revision":"body-1","generation":"account-1","viewer_login":"same-login","images":[]}"#.utf8))
+    let held = try GitHub.decoder.decode(
+        GitHubImageBatch.self,
+        from: Data(#"{"revision":"body-1","generation":"account-1","viewer_login":"same-login","images":[]}"#.utf8)
+    )
     #expect(held.matches(.init(revision: "body-1", generation: "account-1")))
     #expect(!held.matches(.init(revision: "body-1", generation: "account-2")))
     #expect(!held.matches(.init(revision: "body-2", generation: "account-1")))
-    let legacy = try GitHub.decoder.decode(GitHubImageBatch.self, from: Data(#"{"revision":"body-1","images":[]}"#.utf8))
+    let legacy = try GitHub.decoder.decode(
+        GitHubImageBatch.self,
+        from: Data(#"{"revision":"body-1","images":[]}"#.utf8)
+    )
     #expect(!legacy.matches(.init(revision: "body-1", generation: "account-1")))
 }
 
 @Test func githubPreviewRetryAfterUsesOwnerDelay() throws {
     let now = Date(timeIntervalSince1970: 100)
-    let batch = try GitHub.decoder.decode(GitHubImageBatch.self, from: Data(#"{"images":[{"id":"A","retry_after":5}]}"#.utf8))
+    let batch = try GitHub.decoder.decode(
+        GitHubImageBatch.self,
+        from: Data(#"{"images":[{"id":"A","retry_after":5}]}"#.utf8)
+    )
     let seconds = try #require(batch.images.first?.retryAfter)
     #expect(GitHubImageBatch.retryDate(after: seconds, now: now) == now.addingTimeInterval(5))
     #expect(GitHubImageBatch.retryDate(after: 0, now: now) == now)

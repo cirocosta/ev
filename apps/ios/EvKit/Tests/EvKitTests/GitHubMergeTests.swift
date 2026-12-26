@@ -3,7 +3,8 @@ import Foundation
 import Testing
 
 private func detail(
-    state: String = "open", mergeable: String = #""clean""#, merge: String? = "true", methods: String? = #"["rebase","squash"]"#
+    state: String = "open", mergeable: String = #""clean""#, merge: String? = "true",
+    methods: String? = #"["rebase","squash"]"#
 ) throws -> GitHub.Detail {
     let methodsField = methods.map { #""merge_methods":\#($0),"# } ?? ""
     let mergeField = merge.map { #", "merge":\#($0)"# } ?? ""

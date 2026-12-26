@@ -131,7 +131,9 @@
         }
 
         private func page(_ section: Section) -> AnyView? {
-            if section == .linkedSessions { return AnyView(LinkedSessionsGallery()) }
+            if section == .linkedSessions {
+                return AnyView(LinkedSessionsGallery())
+            }
             if section == .changes {
                 return AnyView(PullChangesGallery())
             }

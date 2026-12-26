@@ -160,7 +160,9 @@ struct FirstInputFiles {
                 _ = try writeLocked(record.kept, at: ref, verified: true, onlyNew: false)
             } else {
                 try save(record, at: ref)
-                if let set = record.photoSet { photos.retain(set.id, at: ref) }
+                if let set = record.photoSet {
+                    photos.retain(set.id, at: ref)
+                }
             }
         }
     }

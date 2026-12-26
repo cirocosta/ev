@@ -41,7 +41,9 @@ struct LinkedObservations {
 
     private(set) var receipts: [String: Receipt] = [:]
     static let ttl: Duration = .seconds(5)
-    var expiry: Instant? { receipts.values.map(\.expires).min() }
+    var expiry: Instant? {
+        receipts.values.map(\.expires).min()
+    }
 
     mutating func expire(_ now: Instant) {
         receipts = receipts.filter { $0.value.expires > now }
@@ -84,7 +86,12 @@ struct LinkedNavigation {
         guard info.id == binding.id, LinkedStatusRequest.validID(info.incarnation), binding.local,
               info.parent?.session == scope.parent, info.parent?.call == binding.call,
               info.parent?.machine == "", now < started.advanced(by: LinkedObservations.ttl) else { return nil }
-        return Self(scope: scope, binding: binding, childLife: info.incarnation, expires: started.advanced(by: LinkedObservations.ttl))
+        return Self(
+            scope: scope,
+            binding: binding,
+            childLife: info.incarnation,
+            expires: started.advanced(by: LinkedObservations.ttl)
+        )
     }
 }
 
@@ -99,7 +106,9 @@ struct LinkedOpenSelection {
         pending = child
     }
 
-    mutating func clear() { pending = nil }
+    mutating func clear() {
+        pending = nil
+    }
 
     mutating func consume() -> Bool {
         guard !consumed else { return false }
@@ -181,7 +190,9 @@ struct LinkedSessionsSection: View {
                     Text("Linked sessions")
                         .font(.headline)
                         .accessibilityAddTraits(.isHeader)
-                    if !typeSize.isAccessibilitySize { Spacer(minLength: Space.close) }
+                    if !typeSize.isAccessibilitySize {
+                        Spacer(minLength: Space.close)
+                    }
                     Text("\(running.count) observed running")
                         .font(.caption)
                         .foregroundStyle(Theme.inkDim)
@@ -260,20 +271,24 @@ struct LinkedSessionsSection: View {
         // previous position disappears. Keep the balanced observations.
         .onAppear { visible[child.id, default: 0] += 1 }
         .onDisappear {
-            if let count = visible[child.id], count > 1 { visible[child.id] = count - 1 }
-            else { visible.removeValue(forKey: child.id) }
+            if let count = visible[child.id], count > 1 {
+                visible[child.id] = count - 1
+            } else {
+                visible.removeValue(forKey: child.id)
+            }
         }
     }
 
     private func words(_ child: LinkedChild, observed: LinkedWorkerStatus) -> (title: String, details: [String]) {
-        let word = child.finished ? (child.status == "done" ? "Done" : child.status == "error" ? "Failed" : "Interrupted") : {
-            switch observed {
-            case .running: "Running"
-            case .approval: "Waiting for approval"
-            case .question: "Waiting for answer"
-            case .unknown: "Status unknown"
-            }
-        }()
+        let word = child
+            .finished ? (child.status == "done" ? "Done" : child.status == "error" ? "Failed" : "Interrupted") : {
+                switch observed {
+                case .running: "Running"
+                case .approval: "Waiting for approval"
+                case .question: "Waiting for answer"
+                case .unknown: "Status unknown"
+                }
+            }()
         let machine = child.machine.flatMap { $0.isEmpty ? sessions?.name(of: model.client.endpoint.baseURL) : $0 }
         let title = child.task.isEmpty ? child.id : child.task
         return (title, [word, machine].compactMap(\.self))
@@ -338,8 +353,11 @@ struct LinkedSessionsSection: View {
                         let started = ContinuousClock.now
                         var response: LinkedStatusResponse?
                         do {
-                            if let observe { response = try await observe(request) }
-                            else { response = try await model.client.linkedStatus(request) }
+                            if let observe {
+                                response = try await observe(request)
+                            } else {
+                                response = try await model.client.linkedStatus(request)
+                            }
                         } catch let error as EvError where error.status == 404 {
                             if scope == current, !Task.isCancelled {
                                 unsupported = current
@@ -365,17 +383,28 @@ struct LinkedSessionsSection: View {
                         let started = ContinuousClock.now
                         let info: SessionInfo?
                         do {
-                            if let verify { info = try await verify(candidate.id) }
-                            else { info = try await model.client.session(candidate.id) }
+                            if let verify {
+                                info = try await verify(candidate.id)
+                            } else {
+                                info = try await model.client.session(candidate.id)
+                            }
                         } catch { info = nil }
                         guard !Task.isCancelled else { return }
                         if scope == current, model.linkedChildren.contains(candidate) {
                             navigation[candidate.id] = info.flatMap {
-                                LinkedNavigation.verified($0, scope: current, binding: candidate, started: started, now: .now)
+                                LinkedNavigation.verified(
+                                    $0,
+                                    scope: current,
+                                    binding: candidate,
+                                    started: started,
+                                    now: .now
+                                )
                             }
                             if selection.pending == candidate {
                                 selection.clear()
-                                if openOnce(candidate) { return }
+                                if openOnce(candidate) {
+                                    return
+                                }
                             }
                         }
                     }

@@ -197,7 +197,9 @@ public extension EvClient {
                 replayBoundary = false
             }
             guard event.seq > 0 else { return true }
-            if replayBoundary, event.seq <= cursor { return false }
+            if replayBoundary, event.seq <= cursor {
+                return false
+            }
             let (next, overflow) = cursor.addingReportingOverflow(1)
             guard !overflow, event.seq == next else {
                 badSequence += 1

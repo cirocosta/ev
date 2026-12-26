@@ -37,7 +37,7 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
         model.receive(liveFrame())
         #expect(model.showsAssistantWelcome == (info.id == "first"))
         if info.id == "first" {
-            model.receive(try recordedInput("first-message", seq: 1))
+            try model.receive(recordedInput("first-message", seq: 1))
             #expect(!model.showsAssistantWelcome, "not once the conversation has a message")
         }
     }
@@ -141,13 +141,13 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
     #expect(model.subtitle(for: .machine(host)) == "1 needs you")
 }
 
-
 /// An accepted local draft can still be waiting on its old chapter when the
 /// server reports that chapter closed, including after an explicit refusal.
 @MainActor @Test func aClosedChapterKeepsUnresolvedSendRecovery() async throws {
     let client = ChapterStatusStub.makeClient()
     let receipts = Receipts()
-    let old = try #require(rows(#"[{"id":"s","incarnation":"fixture","status":"idle","assistant":{"chapter":1}}]"#).first)
+    let old = try #require(rows(#"[{"id":"s","incarnation":"fixture","status":"idle","assistant":{"chapter":1}}]"#)
+        .first)
     let next = try #require(rows(#"[{"id":"next","status":"idle","assistant":{"chapter":2,"previous":"s"}}]"#).first)
     let model = SessionModel(client: client, id: "s", info: old, submit: receipts.submit)
     fixtureLife(model)
@@ -164,7 +164,9 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
             EmptyView()
         }
     }
-    func shows(_ next: SessionInfo?) -> Bool { bar(next).showsContinuation }
+    func shows(_ next: SessionInfo?) -> Bool {
+        bar(next).showsContinuation
+    }
     #expect(!bar(next).showsComposer, "recover old work without re-enabling compose")
     #expect(!shows(nil), "waiting to learn the next chapter must keep recovery")
     #expect(!shows(next), "unresolved send must keep recovery")
@@ -189,8 +191,10 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
     for planning in [true, false] {
         let client = ChapterStatusStub.makeClient()
         let receipts = Receipts()
-        let old = try #require(rows(#"[{"id":"s","incarnation":"fixture","status":"idle","assistant":{"chapter":1}}]"#).first)
-        let next = try #require(rows(#"[{"id":"next","status":"idle","assistant":{"chapter":2,"previous":"s"}}]"#).first)
+        let old = try #require(rows(#"[{"id":"s","incarnation":"fixture","status":"idle","assistant":{"chapter":1}}]"#)
+            .first)
+        let next = try #require(rows(#"[{"id":"next","status":"idle","assistant":{"chapter":2,"previous":"s"}}]"#)
+            .first)
         let model = SessionModel(client: client, id: "s", info: old, submit: receipts.submit)
         fixtureLife(model)
         model.receive(.named("l"))
@@ -198,7 +202,12 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
         model.receive(liveFrame())
         let proof = SessionModel.PlanningReceipt(lineage: "l", sequence: 1)
         try #require(model.confirmsPlanning(proof, enabled: planning))
-        let id = try #require(model.send("keep my words", mode: .queue, planningReceipt: proof, expectedPlanning: planning))
+        let id = try #require(model.send(
+            "keep my words",
+            mode: .queue,
+            planningReceipt: proof,
+            expectedPlanning: planning
+        ))
         defer { receipts.deliver(id) }
         await receipts.settle(posts: 1)
         await model.refreshInfo()
@@ -234,7 +243,8 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
 @MainActor @Test func viewingANewerChapterPreventsLateAutomaticAdvance() async throws {
     let client = ChapterStatusStub.makeClient()
     let receipts = Receipts()
-    let old = try #require(rows(#"[{"id":"s","incarnation":"fixture","status":"idle","assistant":{"chapter":1}}]"#).first)
+    let old = try #require(rows(#"[{"id":"s","incarnation":"fixture","status":"idle","assistant":{"chapter":1}}]"#)
+        .first)
     let next = try #require(rows(#"[{"id":"next","status":"idle","assistant":{"chapter":2,"previous":"s"}}]"#).first)
     let model = SessionModel(client: client, id: "s", info: old, submit: receipts.submit)
     fixtureLife(model)
@@ -263,7 +273,8 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
 /// An empty in-memory feed is not evidence of an empty chapter before replay.
 @MainActor @Test func aClosedChapterWaitsForItsJournalBeforeMoving() throws {
     let client = ChapterStatusStub.makeClient()
-    let old = try #require(rows(#"[{"id":"s","incarnation":"fixture","status":"closed","assistant":{"chapter":1}}]"#).first)
+    let old = try #require(rows(#"[{"id":"s","incarnation":"fixture","status":"closed","assistant":{"chapter":1}}]"#)
+        .first)
     let next = try #require(rows(#"[{"id":"next","status":"idle","assistant":{"chapter":2,"previous":"s"}}]"#).first)
     for withHistory in [false, true] {
         let model = SessionModel(client: client, id: "s", info: old)
@@ -277,7 +288,7 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
         #expect(!mayMove(), "the journal has not arrived")
         if withHistory {
             let message = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"An answer to read"}}"#
-            model.receive(.event(try JSONDecoder().decode(Event.self, from: Data(message.utf8))))
+            try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(message.utf8))))
             #expect(model.lines.isEmpty, "the rows are not published until the replay boundary")
             #expect(!mayMove(), "unpublished history is not an empty chapter")
         }
@@ -310,25 +321,40 @@ private final class ChapterVisitStub: URLProtocol, @unchecked Sendable {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ChapterVisitStub.self]
         return EvClient(
-            fixtureEndpoint: Endpoint(baseURL: URL(string: "http://chapter-visit.invalid:7448")!, token: "", pairing: pairing),
+            fixtureEndpoint: Endpoint(
+                baseURL: URL(string: "http://chapter-visit.invalid:7448")!,
+                token: "",
+                pairing: pairing
+            ),
             configuration: config
         )
     }
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override class func canInit(with _: URLRequest) -> Bool {
+        true
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
     override func startLoading() {
         guard let url = request.url else { return }
         let exact = request.httpMethod == "GET" && url.path == "/v1/sessions/b"
         let json = exact
             ? #"{"id":"b","status":"idle","assistant":{"title":"After","previous":"a"}}"#
             : #"{"id":"c","status":"idle","assistant":{"title":"Current","previous":"b"}}"#
-        let reply = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
-                                    headerFields: ["Content-Type": "application/json"])!
+        let reply = HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: nil,
+            headerFields: ["Content-Type": "application/json"]
+        )!
         client?.urlProtocol(self, didReceive: reply, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(json.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
+
     override func stopLoading() {}
 }
 
@@ -474,8 +500,14 @@ private final class ChapterStatusStub: URLProtocol, @unchecked Sendable {
         )
     }
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override class func canInit(with _: URLRequest) -> Bool {
+        true
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
     override func startLoading() {
         guard let url = request.url, let reply = HTTPURLResponse(
             url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"]

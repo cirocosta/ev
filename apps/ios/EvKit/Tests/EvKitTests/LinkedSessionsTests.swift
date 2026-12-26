@@ -1,6 +1,6 @@
+@testable import EvKit
 import Foundation
 import Testing
-@testable import EvKit
 
 private let child = String(repeating: "a", count: 32)
 private let parent = String(repeating: "b", count: 32)
@@ -9,8 +9,8 @@ private let lineage = String(repeating: "d", count: 32)
 
 private func record(_ seq: UInt64, _ payload: String) throws -> Event {
     try JSONDecoder().decode(Event.self, from: Data("""
-        {"seq":\(seq),"type":"delegation","delegation":\(payload)}
-        """.utf8))
+    {"seq":\(seq),"type":"delegation","delegation":\(payload)}
+    """.utf8))
 }
 
 @Test(arguments: ["done", "error", "interrupted"])
@@ -43,29 +43,61 @@ func durableLinkedMembershipIsIndependentOfFeedAndNeverReopensFinished(terminalS
 
 @Test func linkedReceiptMustEchoTheWholeOrderedSelection() throws {
     let other = String(repeating: "e", count: 32)
-    let request = try #require(LinkedStatusRequest(parent: parent, incarnation: life, lineage: lineage, children: [child, other]))
-    let data = Data(#"{"parent":"\#(parent)","incarnation":"\#(life)","lineage":"\#(lineage)","children":[{"session":"\#(child)","status":"waiting_question"},{"session":"\#(other)","status":"unknown"}]}"#.utf8)
+    let request = try #require(LinkedStatusRequest(
+        parent: parent,
+        incarnation: life,
+        lineage: lineage,
+        children: [child, other]
+    ))
+    let data = Data(
+        #"{"parent":"\#(parent)","incarnation":"\#(life)","lineage":"\#(lineage)","children":[{"session":"\#(child)","status":"waiting_question"},{"session":"\#(other)","status":"unknown"}]}"#
+            .utf8
+    )
     let response = try JSONDecoder().decode(LinkedStatusResponse.self, from: data)
     #expect(response.matches(request))
     #expect(response.children[0].status == .question)
-    let reverse = try #require(LinkedStatusRequest(parent: parent, incarnation: life, lineage: lineage, children: [other, child]))
+    let reverse = try #require(LinkedStatusRequest(
+        parent: parent,
+        incarnation: life,
+        lineage: lineage,
+        children: [other, child]
+    ))
     #expect(!response.matches(reverse))
     #expect(LinkedStatusRequest(parent: parent, incarnation: life, lineage: lineage, children: [child, child]) == nil)
     #expect(LinkedStatusRequest(parent: parent, incarnation: "", lineage: lineage, children: [child]) == nil)
-    #expect(LinkedStatusRequest(parent: parent, incarnation: life, lineage: lineage, children: (0 ..< 21).map { String(format: "%032x", $0) }) == nil)
+    #expect(LinkedStatusRequest(
+        parent: parent,
+        incarnation: life,
+        lineage: lineage,
+        children: (0 ..< 21).map { String(format: "%032x", $0) }
+    ) == nil)
 }
 
 @Test func canonicalParentFieldsAreNotGuessedFromLegacyID() throws {
-    let canonical = try JSONDecoder().decode(SessionInfo.Parent.self, from: Data(#"{"session":"p","call":"c","machine":""}"#.utf8))
+    let canonical = try JSONDecoder().decode(
+        SessionInfo.Parent.self,
+        from: Data(#"{"session":"p","call":"c","machine":""}"#.utf8)
+    )
     #expect(canonical.id == "p" && canonical.session == "p" && canonical.call == "c" && canonical.machine == "")
     let legacy = try JSONDecoder().decode(SessionInfo.Parent.self, from: Data(#"{"id":"p"}"#.utf8))
     #expect(legacy.id == "p" && legacy.session == nil && legacy.call == nil && legacy.machine == nil)
 }
 
 @Test func linkedStatusUsesOnlyThePassiveScopedRouteAndRejectsWrongReceipts() async throws {
-    let request = try #require(LinkedStatusRequest(parent: parent, incarnation: life, lineage: lineage, children: [child]))
-    let good = Data(#"{"parent":"\#(parent)","incarnation":"\#(life)","lineage":"\#(lineage)","children":[{"session":"\#(child)","status":"observed_running"}]}"#.utf8)
-    let wrong = Data(#"{"parent":"\#(parent)","incarnation":"other","lineage":"\#(lineage)","children":[{"session":"\#(child)","status":"observed_running"}]}"#.utf8)
+    let request = try #require(LinkedStatusRequest(
+        parent: parent,
+        incarnation: life,
+        lineage: lineage,
+        children: [child]
+    ))
+    let good = Data(
+        #"{"parent":"\#(parent)","incarnation":"\#(life)","lineage":"\#(lineage)","children":[{"session":"\#(child)","status":"observed_running"}]}"#
+            .utf8
+    )
+    let wrong = Data(
+        #"{"parent":"\#(parent)","incarnation":"other","lineage":"\#(lineage)","children":[{"session":"\#(child)","status":"observed_running"}]}"#
+            .utf8
+    )
     let client = ServerStub.client { n, _ in
         switch n {
         case 0: .init(body: good)
@@ -91,20 +123,20 @@ func durableLinkedMembershipIsIndependentOfFeedAndNeverReopensFinished(terminalS
     for asked in requests {
         #expect(asked.httpMethod == "GET")
         #expect(asked.url?.path() == "/v1/sessions/\(parent)/incarnations/\(life)/linked-status")
-        let query = URLComponents(url: try #require(asked.url), resolvingAgainstBaseURL: false)?.queryItems
+        let query = try URLComponents(url: #require(asked.url), resolvingAgainstBaseURL: false)?.queryItems
         #expect(query == [.init(name: "lineage", value: lineage), .init(name: "children", value: child)])
         #expect(asked.cachePolicy == .reloadIgnoringLocalCacheData)
     }
 }
 
-@Test(arguments: [30_000, 300_000])
+@Test(arguments: [30000, 300_000])
 func linkedProjectionDoesNotWalkUnrelatedReplay(count: Int) throws {
     let unrelated = try JSONDecoder().decode(Event.self, from: Data(#"{"seq":0,"type":"unrelated"}"#.utf8))
     for linked in [false, true] {
         var transcript = Transcript()
         if linked {
             let start = #"{"action":"start","child":"\#(child)","call":"c","machine":"","status":"starting"}"#
-            transcript.apply(try record(1, start))
+            try transcript.apply(record(1, start))
         }
         let revision = transcript.linked.revision
         let start = ContinuousClock.now
