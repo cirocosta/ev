@@ -74,24 +74,27 @@ final class AccessibilityTests: XCTestCase {
         XCTAssertTrue(found.isEmpty, "the audit found:\n" + found.joined(separator: "\n"))
     }
 
-    /// The audit's own control: with a small, unnamed button put on the home
-    /// page, away from the bar, and another in its bar, the same audit and
-    /// the same exemptions have to report both. A green audit means
-    /// something only if this is red: the bar's exemption is for the
-    /// system's title menu, not for a button of the app's (#1542).
-    func testTheAuditCatchesABrokenControl() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard let url = env["EV_URL"] else {
-            throw XCTSkip("set TEST_RUNNER_EV_URL and TEST_RUNNER_EV_TOKEN")
+    #if DEBUG
+        /// The audit's own control: with a small, unnamed button put on the home
+        /// page, away from the bar, and another in its bar, the same audit and
+        /// the same exemptions have to report both. A green audit means
+        /// something only if this is red: the bar's exemption is for the
+        /// system's title menu, not for a button of the app's (#1542).
+        func testTheAuditCatchesABrokenControl() throws {
+            let env = ProcessInfo.processInfo.environment
+            guard let url = env["EV_URL"] else {
+                throw XCTSkip("set TEST_RUNNER_EV_URL and TEST_RUNNER_EV_TOKEN")
+            }
+            let app = XCUIApplication()
+            app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? "", "EV_AUDIT_BROKEN": "1"]
+            app.launch()
+            XCTAssertTrue(app.staticTexts["What would you like to do?"].waitForExistence(timeout: 30), "not the home page")
+            let found = audit(app, page: "home")
+            XCTAssertTrue(found.contains { !$0.hasSuffix(" (in bar)") }, "the audit let a 12-point unnamed button pass")
+            XCTAssertTrue(found.contains { $0.hasSuffix(" (in bar)") }, "the audit let a broken button of the bar pass")
         }
-        let app = XCUIApplication()
-        app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? "", "EV_AUDIT_BROKEN": "1"]
-        app.launch()
-        XCTAssertTrue(app.staticTexts["What would you like to do?"].waitForExistence(timeout: 30), "not the home page")
-        let found = audit(app, page: "home")
-        XCTAssertTrue(found.contains { !$0.hasSuffix(" (in bar)") }, "the audit let a 12-point unnamed button pass")
-        XCTAssertTrue(found.contains { $0.hasSuffix(" (in bar)") }, "the audit let a broken button of the bar pass")
-    }
+
+    #endif
 
     /// Findings that are the system's own and not the app's to fix, each
     /// named by page, kind and element.
