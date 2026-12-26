@@ -280,7 +280,25 @@ impl Session {
         self.repair_storage_pending(owner)
     }
 
-    pub(super) fn repair_storage_pending(&self, owner: &mut Inner) -> Result<()> {
+    /// Repair a broken journal only for a matching async operation retry.
+    pub(super) fn repair_async_operation(
+        &self,
+        owner: &mut Inner,
+        matches: impl FnOnce(&ev_protocol::async_question::Operation) -> bool,
+    ) -> Result<()> {
+        if !owner
+            .journal
+            .pending_first()
+            .as_ref()
+            .and_then(async_questions::as_operation)
+            .is_some_and(|op| matches(&op))
+        {
+            return Err(check_loaded(owner).expect_err("broken session"));
+        }
+        self.repair_storage_pending(owner)
+    }
+
+    fn repair_storage_pending(&self, owner: &mut Inner) -> Result<()> {
         check_storage_replay(owner, ReplayMode::SettleWork)?;
         let cause = owner.broken.clone();
         let interrupted_turn = owner.state.turn.is_some();
