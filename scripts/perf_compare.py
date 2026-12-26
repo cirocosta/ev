@@ -45,7 +45,8 @@ def parse_bench(text):
     """Returns the EV_BENCH objects in text, ignoring other output."""
     prefix = "EV_BENCH "
     rows = []
-    for line in text.splitlines():
+    # splitlines would also split Unicode separators inside JSON strings.
+    for line in text.split("\n"):
         if line.startswith(prefix):
             rows.append(json.loads(line[len(prefix) :]))
     return rows

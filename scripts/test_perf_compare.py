@@ -144,6 +144,12 @@ class PerfCompare(unittest.TestCase):
         )
         self.assertEqual(parse_bench(text), [{"a": 1}, {"a": 2}])
 
+    def test_parse_preserves_unicode_separators_inside_records(self):
+        text = 'EV_BENCH {"case": "a\u2028b\u2029c"}\r\nEV_BENCH {"case": "next"}'
+        self.assertEqual(
+            parse_bench(text), [{"case": "a\u2028b\u2029c"}, {"case": "next"}]
+        )
+
     def test_rounds_take_min_time_and_median_counts(self):
         rounds = [
             [row(30, allocs_per_event=5.0)],
