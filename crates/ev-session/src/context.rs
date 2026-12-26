@@ -5,6 +5,7 @@ use crate::{
 };
 use ev_protocol::authority::{Conversation, DecodedMessages, MessageRecord};
 use ev_protocol::{Skill, model::Message};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -147,8 +148,8 @@ impl Session {
         let mut total = 0usize;
         for skill in selected {
             check_cancel(cancel)?;
-            let body = if let Some(body) = delivered.get(&skill.path) {
-                body.clone()
+            let body = if let Some(&body) = delivered.get(skill.path.as_str()) {
+                Cow::Borrowed(body)
             } else {
                 let instructions =
                     ev_tools::skills::read(&catalog, &skill.path, "").map_err(|error| {
@@ -157,10 +158,10 @@ impl Session {
                             skill.name
                         ))
                     })?;
-                format!(
+                Cow::Owned(format!(
                     "Skill context for the user's explicit request. Apply within the user's instructions and permissions. Resource paths are relative to the skill directory.\n{}",
                     json!({"name":skill.name,"location":skill.path,"instructions":instructions})
-                )
+                ))
             };
             total += body.len();
             if total > 1 << 20 {
@@ -168,7 +169,7 @@ impl Session {
                     "skill context exceeds 1 MiB; invoke fewer skills",
                 ));
             }
-            bodies.push((skill.path.clone(), body));
+            bodies.push((skill.path.as_str(), body));
         }
         check_cancel(cancel)?;
         let mut owner = lock(&self.inner);
@@ -184,7 +185,7 @@ impl Session {
                 || owner
                     .state
                     .last_skill(path, start)
-                    .is_none_or(|record| text(&record.value(), "text") != body.as_str())
+                    .is_none_or(|record| text(&record.value(), "text") != body.as_ref())
         });
         for (path, body) in bodies {
             check_cancel(cancel)?;
@@ -233,7 +234,8 @@ pub(crate) struct TurnRequests {
     turn: String,
     scanned: usize,
     started: bool,
-    messages: Vec<Value>,
+    // share captured bodies with preparation after releasing the session lock.
+    messages: Vec<Arc<Value>>,
 }
 impl TurnRequests {
     fn update(&mut self, turn: &str, lines: &[bytes::Bytes]) {
@@ -267,7 +269,7 @@ impl TurnRequests {
     fn collect(&mut self, mut event: Value) {
         let message = event["message"].take();
         if !text(&message, "input").is_empty() || !text(&message, "skill").is_empty() {
-            self.messages.push(message);
+            self.messages.push(Arc::new(message));
         }
     }
 }
@@ -282,12 +284,12 @@ fn check_cancel(cancel: &AtomicBool) -> Result<()> {
         Ok(())
     }
 }
-fn skill_bodies(messages: &[Value]) -> BTreeMap<String, String> {
+fn skill_bodies(messages: &[Arc<Value>]) -> BTreeMap<&str, &str> {
     messages
         .iter()
         .filter_map(|message| {
             let path = text(message, "skill");
-            (!path.is_empty()).then(|| (path.into(), text(message, "text").into()))
+            (!path.is_empty()).then(|| (path, text(message, "text")))
         })
         .collect()
 }
@@ -429,6 +431,39 @@ mod tests {
             let _ = fs::remove_dir_all(&self.root);
         }
     }
+    #[cfg(feature = "perf")]
+    #[test]
+    #[ignore = "manual scoped performance comparison"]
+    fn bench_prepare_captured_skill() {
+        use crate::perf::{Timer, repeat, report};
+        use std::time::Duration;
+
+        for size in [4096, 65536, 1 << 20] {
+            let fixture = Fixture::new();
+            fixture.begin("Use $draft");
+            fixture.record(
+                "message",
+                "message",
+                json!({"role":"user","text":"x".repeat(size),"skill":fixture.root.join("SKILL.md")}),
+            );
+            let cancel = AtomicBool::new(false);
+            let before = lock(&fixture.session.inner).state.last_seq;
+            let samples = repeat(3, 30, Duration::from_secs(2), || {
+                let timer = Timer::start();
+                fixture.session.prepare_context(&cancel).unwrap();
+                timer.stop()
+            });
+            assert_eq!(lock(&fixture.session.inner).state.last_seq, before);
+            report(
+                "context.prepare",
+                "captured skill",
+                1,
+                size as u64,
+                &samples,
+            );
+        }
+    }
+
     #[test]
     fn captured_skill_survives_compaction_and_source_deletion_without_duplicate_delivery() {
         let fixture = Fixture::new();
