@@ -142,8 +142,8 @@ class PerfCompare(unittest.TestCase):
         self.assertEqual(flags(row(100), row(95)), [])
 
     def test_slowdown_needs_the_minimum_to_rise_too(self):
-        self.assertEqual(flags(row(100, 100), row(150, 101)), ["noisy"])
-        self.assertEqual(flags(row(100, 100), row(150, 150)), ["slower"])
+        self.assertEqual(flags(row(100, 100), row(150, 105)), ["noisy"])
+        self.assertEqual(flags(row(100, 100), row(150, 106)), ["slower"])
         self.assertEqual(flags(row(100, 100), row(108, 101)), ["noisy"])
 
     def test_count_change_is_flagged_but_jitter_is_not(self):

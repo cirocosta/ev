@@ -124,11 +124,12 @@ def compare(base, head, warn=5.0, regress=10.0):
         # counts only when the minimum rose too. The limit: a slowdown that
         # touches only slow samples (a tail) leaves the minimum alone and
         # reads as noisy, so a noisy row needs a rerun before either reading.
-        min_change = (
-            (h["ns_min"] - b["ns_min"]) / b["ns_min"] * 100 if b["ns_min"] else 100
-        )
-        if kind in ("slower", "warn") and min_change <= warn:
-            kind = "noisy"
+        if kind in ("slower", "warn"):
+            min_change = (
+                (h["ns_min"] - b["ns_min"]) / b["ns_min"] * 100 if b["ns_min"] else 100
+            )
+            if min_change <= warn:
+                kind = "noisy"
         if kind:
             flags.append(kind)
         changed = []
