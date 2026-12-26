@@ -556,10 +556,10 @@ fn uploads_report_progress_and_decode_the_reply() {
     let image = vec![7u8; 200_000];
     let mut reports = Vec::new();
     let got = client
-        .upload("s1", "image/png", &image, &mut |n| reports.push(n))
+        .upload_guarded("s1", "life", "image/png", &image, &mut |n| reports.push(n))
         .unwrap();
     let (head, body) = server.join().unwrap();
-    assert!(head.starts_with("POST /v1/sessions/s1/blobs HTTP/1.1"));
+    assert!(head.starts_with("POST /v1/sessions/s1/incarnations/life/blobs HTTP/1.1"));
     assert!(head.contains("Content-Type: image/png\r\n"));
     assert_eq!(body, image);
     assert_eq!(reports.last(), Some(&200_000));
@@ -1802,7 +1802,9 @@ fn the_async_upload_posts_what_the_blocking_upload_posts() {
     let (client, task) = raw_server(vec![(200, reply.into())]);
     let mut blocking_progress = 0;
     let blocking_answer = client
-        .upload("s1", "image/png", &bytes, &mut |n| blocking_progress = n)
+        .upload_guarded("s1", "life", "image/png", &bytes, &mut |n| {
+            blocking_progress = n;
+        })
         .unwrap();
     let blocking = task.join().unwrap();
 
@@ -1810,8 +1812,9 @@ fn the_async_upload_posts_what_the_blocking_upload_posts() {
     let transport = client.transport().unwrap();
     let progress = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = std::sync::Arc::clone(&progress);
-    let async_answer = block_on(transport.upload(
+    let async_answer = block_on(transport.upload_guarded(
         "s1",
+        "life",
         "image/png",
         std::sync::Arc::from(bytes.clone()),
         move |n| seen.store(n, std::sync::atomic::Ordering::SeqCst),
@@ -1820,7 +1823,10 @@ fn the_async_upload_posts_what_the_blocking_upload_posts() {
     let asynchronous = task.join().unwrap();
 
     assert_eq!(asynchronous[0].0, blocking[0].0);
-    assert_eq!(asynchronous[0].0, "POST /v1/sessions/s1/blobs HTTP/1.1");
+    assert_eq!(
+        asynchronous[0].0,
+        "POST /v1/sessions/s1/incarnations/life/blobs HTTP/1.1"
+    );
     for header in ["content-type", "content-length", "x-ev-client"] {
         assert_eq!(asynchronous[0].1[header], blocking[0].1[header], "{header}");
     }
@@ -1955,23 +1961,33 @@ fn a_refused_upload_fails_with_the_blocking_calls_error() {
     let body = r#"{"code":"too_large","error":"image exceeds 8 MiB"}"#;
     let (client, task) = raw_server(vec![(413, body.into())]);
     let blocking = client
-        .upload("s1", "image/png", b"x", &mut |_| {})
+        .upload_guarded("s1", "life", "image/png", b"x", &mut |_| {})
         .unwrap_err();
     task.join().unwrap();
     let (client, task) = raw_server(vec![(413, body.into())]);
     let transport = client.transport().unwrap();
-    let asynchronous =
-        block_on(transport.upload("s1", "image/png", std::sync::Arc::from(&b"x"[..]), |_| {}))
-            .unwrap_err();
+    let asynchronous = block_on(transport.upload_guarded(
+        "s1",
+        "life",
+        "image/png",
+        std::sync::Arc::from(&b"x"[..]),
+        |_| {},
+    ))
+    .unwrap_err();
     task.join().unwrap();
     assert_eq!(asynchronous.to_string(), blocking.to_string());
     assert_eq!(asynchronous.code(), Some("too_large"));
     // a server without the route.
     let (client, task) = raw_server(vec![(404, "not found".into())]);
     let transport = client.transport().unwrap();
-    let missing =
-        block_on(transport.upload("s1", "image/png", std::sync::Arc::from(&b""[..]), |_| {}))
-            .unwrap_err();
+    let missing = block_on(transport.upload_guarded(
+        "s1",
+        "life",
+        "image/png",
+        std::sync::Arc::from(&b""[..]),
+        |_| {},
+    ))
+    .unwrap_err();
     task.join().unwrap();
     assert!(
         matches!(missing, Error::Refused { status: 404, .. }),

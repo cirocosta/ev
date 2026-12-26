@@ -588,10 +588,6 @@ pub(crate) fn document_image(call: &Call) -> Reply {
     let (data, mime) = crate::files::image(&root, call.query("path"))?;
     Ok(bytes_response(data, mime, "no-store"))
 }
-pub(crate) fn put_blob(call: &Call) -> Reply {
-    Ok(json_response(session(call)?.put_blob(&call.body)?))
-}
-
 pub(crate) fn put_blob_guarded(call: &Call) -> Reply {
     Ok(json_response(
         session(call)?.put_blob_guarded(&call.body, call.param(1))?,
