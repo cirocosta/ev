@@ -1654,8 +1654,8 @@ impl Query {
         let titles = reply
             .options
             .iter()
-            .filter_map(|&i| self.options.get(i).map(|o| o.title.trim().to_string()));
-        let text = Some(reply.text.trim().to_string()).filter(|t| !t.is_empty());
+            .filter_map(|&i| self.options.get(i).map(|o| o.title.trim()));
+        let text = Some(reply.text.trim()).filter(|t| !t.is_empty());
         titles.chain(text).collect::<Vec<_>>().join(", ")
     }
 }
@@ -2823,6 +2823,32 @@ mod tests {
         drop(later);
     }
     use super::*;
+
+    #[test]
+    fn reply_description_keeps_choice_order_and_skips_missing_options() {
+        let query = Query {
+            options: [" A ", "B", " "]
+                .map(|title| QueryOption {
+                    title: title.into(),
+                    ..QueryOption::default()
+                })
+                .into(),
+            ..Query::default()
+        };
+        for (options, text, expected) in [
+            (vec![1, 99, 0], "  more  ", "B, A, more"),
+            (vec![2, 0], " ", ", A"),
+            (vec![99], " ", ""),
+        ] {
+            assert_eq!(
+                query.describe(&Reply {
+                    options,
+                    text: text.into()
+                }),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn a_pod_request_without_labels_keeps_its_bytes() {
