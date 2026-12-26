@@ -12,8 +12,16 @@ const RECORDS_PAGE: usize = 8 << 20;
 
 impl Manager {
     /// The committed journal lines after sequence number `after`, exactly as
-    /// stored: a page of whole lines, and nothing at the end of the journal.
-    /// It never loads, repairs or changes the session.
+    /// stored. A page contains whole lines up to 8 MiB, or one longer line.
+    /// Advance `after` to the last returned sequence number; an empty page
+    /// means there are no later committed records in this read.
+    ///
+    /// This method never loads, repairs, or changes the session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the journal cannot be read or if `expected` does
+    /// not match the session incarnation. A deleted session is not found.
     pub fn read_records(&self, id: &str, expected: &str, after: u64) -> Result<Vec<u8>> {
         validate_id(id)?;
         if expected.trim().is_empty() {
@@ -36,6 +44,16 @@ impl Manager {
         Ok(page(&folded.lines, after).concat())
     }
 
+    /// Export the committed transcript as its original UTF-8 journal bytes.
+    /// Unlike [`Self::read_records`], this returns the whole transcript in
+    /// one response. It checks the recorded workspace binding when present,
+    /// without loading or repairing a dormant session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an incarnation mismatch, an unreadable or
+    /// incomplete transcript, a transcript over 2.5 MiB, or a workspace
+    /// that cannot be verified. Pod sessions do not support this export.
     pub fn read_transcript(&self, id: &str, expected: &str) -> Result<Vec<u8>> {
         validate_id(id)?;
         if expected.trim().is_empty() {
