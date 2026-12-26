@@ -80,7 +80,7 @@ fn a_slash_shows_the_commands_as_chips_and_typing_filters_them() {
     // Archive closes the session, not its workspace files.
     let mut archive = Rig::with_journal(&calm());
     typed(&mut archive, "/arc");
-    assert_eq!(labels(&mut archive), ["/archive"]);
+    assert_eq!(labels(&mut archive), ["/archive", "/search"]);
     assert!(
         archive
             .center_of("Archive this session and retain its workspace files")
