@@ -17,7 +17,7 @@ use ev_live::{Tree, row::changed_words};
 use ev_protocol::git_review::{File, FileStatus, Patch, PatchUnavailable};
 use ev_ui::{
     Context, Id, PaintCx, SurfaceView,
-    surface::{Anchor, Change, Prepare, PrepareCx, Prepared, Row, RowList, Surface},
+    surface::{Anchor, Change, Pool, Prepare, PrepareCx, Prepared, Row, RowList, Surface},
 };
 
 use crate::feed::paint::shade;
@@ -34,12 +34,13 @@ const GAP_HEIGHT: f32 = space::S24 + space::S4;
 const RICH_LINE: usize = 512;
 const SPLIT_LABELS: &str = "Before  →  After";
 
+/// One line as it is drawn, read out of its patch.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Line {
+struct Line<'a> {
     number: u64,
     sign: u8,
     language: Option<Language>,
-    text: Arc<str>,
+    text: &'a str,
     /// the bytes of `text` its other side does not have; empty when unpaired
     mark: Range<u32>,
 }
@@ -53,14 +54,32 @@ struct FileTitle {
     ruled: bool,
 }
 
+impl FileTitle {
+    fn new(file: &File, index: usize) -> Self {
+        Self {
+            path: file.path.as_str().into(),
+            added: file.added,
+            removed: file.removed,
+            ruled: index > 0,
+        }
+    }
+
+    /// Whether this is the title of `file` at `index` of a stack.
+    fn heads(&self, file: &File, index: usize) -> bool {
+        *self.path == *file.path
+            && (self.added, self.removed) == (file.added, file.removed)
+            && self.ruled == (index > 0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Content {
-    File(FileTitle),
-    Header(Arc<str>),
+enum Content<'a> {
+    File(&'a FileTitle),
+    Header(&'a str),
     /// unchanged lines the patch skips
-    Gap(Arc<str>),
-    Unified(Option<u64>, Option<u64>, Line),
-    Split(Option<Line>, Option<Line>),
+    Gap(&'a str),
+    Unified(Option<u64>, Option<u64>, Line<'a>),
+    Split(Option<Line<'a>>, Option<Line<'a>>),
 }
 
 // Source identity is independent of the draw ID and of the destination format.
@@ -72,7 +91,7 @@ enum Side {
 }
 
 #[cfg(feature = "perf")]
-impl Content {
+impl Content<'_> {
     fn source_lines(&self) -> [Option<(Side, u64)>; 2] {
         let (before, after) = match self {
             Self::Unified(before, after, _) => (*before, *after),
@@ -89,12 +108,34 @@ impl Content {
     }
 }
 
+/// A row as the surface asks for it: a patch and a place in it, so that
+/// a list of rows holds no line and no text.
 #[derive(Clone)]
 pub(super) struct Item {
     id: u64,
     rev: u32,
-    group: Option<usize>,
-    content: Content,
+    source: Source,
+}
+
+#[derive(Clone)]
+enum Source {
+    File(Arc<FileTitle>),
+    Header(Arc<str>),
+    Patch {
+        patch: Arc<PreparedPatch>,
+        at: usize,
+        split: bool,
+    },
+}
+
+impl Item {
+    fn content(&self) -> Content<'_> {
+        match &self.source {
+            Source::File(title) => Content::File(title),
+            Source::Header(text) => Content::Header(text),
+            Source::Patch { patch, at, split } => patch.content(*at, *split),
+        }
+    }
 }
 
 impl Row for Item {
@@ -111,18 +152,112 @@ impl Row for Item {
     }
 }
 
+/// The rows of one file: its heading, then what stands below it.
+#[derive(Clone)]
+struct FileRows {
+    title: Arc<FileTitle>,
+    heading: u64,
+    rev: u32,
+    /// The id of the first row below the heading; the others follow it.
+    first: u64,
+    notes: Vec<Arc<str>>,
+    patch: Option<Arc<PreparedPatch>>,
+    split: bool,
+    /// False while its patch is not read yet.
+    ready: bool,
+}
+
+impl FileRows {
+    /// The rows below the heading.
+    fn body(&self) -> usize {
+        let patch = self.patch.as_ref();
+        self.notes.len() + patch.map_or(0, |patch| patch.len(self.split))
+    }
+
+    fn get(&self, at: usize) -> Option<Item> {
+        let Some(below) = at.checked_sub(1) else {
+            return Some(Item {
+                id: self.heading,
+                rev: self.rev,
+                source: Source::File(Arc::clone(&self.title)),
+            });
+        };
+        let source = match below.checked_sub(self.notes.len()) {
+            None => Source::Header(Arc::clone(&self.notes[below])),
+            Some(at) => Source::Patch {
+                patch: Arc::clone(self.patch.as_ref()?),
+                at,
+                split: self.split,
+            },
+        };
+        Some(Item {
+            id: self.first + below as u64,
+            rev: 1,
+            source,
+        })
+    }
+}
+
+/// The rows of every file. It holds one entry a file and reads the rows
+/// out of the patches, so another format or a patch that arrives costs the
+/// files, not their lines.
 #[derive(Clone, Default)]
-pub(super) struct Rows(Tree<Item>);
+pub(super) struct Rows {
+    files: Tree<FileRows>,
+    /// The first row of each file, then the number of rows.
+    starts: Arc<[usize]>,
+}
+
+impl Rows {
+    fn new(files: Vec<FileRows>) -> Self {
+        let mut starts = Vec::with_capacity(files.len() + 1);
+        let mut end = 0;
+        starts.push(0);
+        for file in &files {
+            end += 1 + file.body();
+            starts.push(end);
+        }
+        Self {
+            files: files.into_iter().collect(),
+            starts: starts.into(),
+        }
+    }
+
+    /// The file that has the row `at`.
+    fn file_at(&self, at: usize) -> Option<usize> {
+        (at < self.len()).then(|| self.starts.partition_point(|&start| start <= at) - 1)
+    }
+
+    /// The rows of a file, its heading first.
+    fn span(&self, file: usize) -> Range<usize> {
+        self.starts[file]..self.starts[file + 1]
+    }
+
+    /// Puts `rows` in the place of file `file` and returns the change.
+    fn replace(&mut self, file: usize, rows: FileRows) -> Change {
+        let old = self.span(file);
+        let new = old.start..old.start + 1 + rows.body();
+        self.files.set(file, rows);
+        for start in &mut Arc::make_mut(&mut self.starts)[file + 1..] {
+            *start = *start - old.end + new.end;
+        }
+        Change {
+            old: old.start + 1..old.end,
+            new: new.start + 1..new.end,
+        }
+    }
+}
 
 impl RowList for Rows {
     type Row = Item;
 
     fn len(&self) -> usize {
-        self.0.len()
+        self.starts.last().copied().unwrap_or_default()
     }
 
     fn get(&self, at: usize) -> Option<Item> {
-        self.0.get(at).cloned()
+        let file = self.file_at(at)?;
+        self.files.get(file)?.get(at - self.starts[file])
     }
 }
 
@@ -244,7 +379,7 @@ impl Draw {
         }
     }
 
-    fn line(&self, cx: &mut PrepareCx<'_>, line: &Line, x: f32, width: f32, group: u8) -> f32 {
+    fn line(&self, cx: &mut PrepareCx<'_>, line: &Line<'_>, x: f32, width: f32, group: u8) -> f32 {
         let (sign, color) = match line.sign {
             b'+' => ("+", role::SUCCESS),
             b'-' => ("−", role::DANGER),
@@ -264,7 +399,7 @@ impl Draw {
         let height = crate::text::put(
             cx,
             &self.0,
-            (&line.text, &runs),
+            (line.text, &runs),
             Point::new(x + space::S12, space::S2),
             Some((width - space::S24).max(space::S8)),
         ) + space::S4;
@@ -274,8 +409,8 @@ impl Draw {
     }
 }
 
-fn syntax_runs(line: &Line, style: TextStyle) -> Vec<ev_draw::text::StyleRun> {
-    let text = line.text.as_ref();
+fn syntax_runs(line: &Line<'_>, style: TextStyle) -> Vec<ev_draw::text::StyleRun> {
+    let text = line.text;
     let spans = line
         .language
         .filter(|_| text.len() <= RICH_LINE)
@@ -296,7 +431,7 @@ fn syntax_runs(line: &Line, style: TextStyle) -> Vec<ev_draw::text::StyleRun> {
     runs
 }
 
-fn tint(cx: &mut PrepareCx<'_>, line: Option<&Line>, x: f32, w: f32, h: f32) {
+fn tint(cx: &mut PrepareCx<'_>, line: Option<&Line<'_>>, x: f32, w: f32, h: f32) {
     let color = match line.map(|line| line.sign) {
         Some(b'+') => role::ADDED_BG,
         Some(b'-') => role::REMOVED_BG,
@@ -313,7 +448,7 @@ impl Prepare for Draw {
     type Row = Item;
 
     fn estimate(&self, row: &Item, _: f32) -> f32 {
-        match row.content {
+        match row.content() {
             Content::File(_) => FILE_HEIGHT,
             Content::Gap(_) => GAP_HEIGHT,
             _ => LINE_HEIGHT,
@@ -322,7 +457,7 @@ impl Prepare for Draw {
 
     fn prepare(&self, row: &Item, cx: &mut PrepareCx<'_>) -> Prepared {
         let width = cx.width;
-        let height = match &row.content {
+        let height = match row.content() {
             Content::File(title) => {
                 self.file_heading(cx, title, false);
                 FILE_HEIGHT
@@ -343,11 +478,11 @@ impl Prepare for Draw {
                 h
             }
             Content::Unified(old, new, line) => {
-                self.number(cx, *old, space::S4);
-                self.number(cx, *new, GUTTER);
+                self.number(cx, old, space::S4);
+                self.number(cx, new, GUTTER);
                 let start = GUTTER * 2.0;
-                let h = self.line(cx, line, start, width - start, 0);
-                tint(cx, Some(line), 0.0, width, h);
+                let h = self.line(cx, &line, start, width - start, 0);
+                tint(cx, Some(&line), 0.0, width, h);
                 h
             }
             Content::Split(old, new) => {
@@ -412,13 +547,10 @@ impl StickyHeader {
         split: bool,
         reader_top: f32,
     ) -> Option<(Rect, Rect)> {
-        let (item, rect, view) = diff.sticky_row(reader_top)?;
-        let Content::File(title) = &item.content else {
-            return None;
-        };
+        let (file, rect, view) = diff.sticky_row(reader_top)?;
         let context = &self.context;
         let stamp = Stamp {
-            row: item.id,
+            row: file.heading,
             split,
             width: rect.w.to_bits(),
             scale: scale.0.to_bits(),
@@ -435,7 +567,7 @@ impl StickyHeader {
                     scale,
                     width: rect.w,
                 },
-                title,
+                &file.title,
                 split,
             );
             self.prepared = Some((
@@ -487,10 +619,10 @@ fn copy(
     _: bool,
     out: &mut String,
 ) -> bool {
-    let line = match (&row.content, group) {
+    let line = match (row.content(), group) {
         (Content::Unified(_, _, line), 0) => Some(line),
-        (Content::Split(old, _), 0) => old.as_ref(),
-        (Content::Split(_, new), 1) => new.as_ref(),
+        (Content::Split(old, _), 0) => old,
+        (Content::Split(_, new), 1) => new,
         _ => None,
     };
     let Some(line) = line else { return false };
@@ -508,7 +640,7 @@ fn copy(
 
 /// GitHub sends a bounded unified patch instead of a local Git diff.
 pub(crate) struct PullPatch {
-    rows: Vec<Content>,
+    rows: Arc<PreparedPatch>,
     pub(super) clipped: bool,
 }
 
@@ -521,43 +653,32 @@ impl PullPatch {
         let mut lines = patch.lines();
         let mut old = 0..0;
         let mut new = 0..0;
-        let language = Language::detect(&file.path, "");
         let mut next = 1;
-        let mut rows: Vec<_> = lines
-            .by_ref()
-            .take(ROW_LIMIT)
-            .filter_map(|line| {
-                if let Some(rest) = line.strip_prefix("@@") {
-                    let Some(ranges) = hunk_ranges(line) else {
-                        (old, new) = (0..0, 0..0);
-                        return Some(Content::Header(line.into()));
-                    };
-                    (old, new) = ranges;
-                    let section = rest.split_once("@@").map_or("", |(_, section)| section);
-                    let gap = skipped(&mut next, new.start, new.end - new.start);
-                    return gap_row(gap, section.trim());
-                }
-                let Some(sign @ (b'+' | b'-' | b' ')) = line.as_bytes().first().copied() else {
-                    return Some(Content::Header(line.into()));
+        let mut rows = PatchRows::new(&file.path);
+        for line in lines.by_ref().take(ROW_LIMIT) {
+            if let Some(rest) = line.strip_prefix("@@") {
+                let Some(ranges) = hunk_ranges(line) else {
+                    (old, new) = (0..0, 0..0);
+                    rows.header(line);
+                    continue;
                 };
-                let before = (sign != b'+').then(|| old.next()).flatten();
-                let after = (sign != b'-').then(|| new.next()).flatten();
-                Some(Content::Unified(
-                    before,
-                    after,
-                    Line {
-                        number: after.or(before).unwrap_or_default(),
-                        sign,
-                        language,
-                        text: line[1..].into(),
-                        mark: 0..0,
-                    },
-                ))
-            })
-            .collect();
-        mark_rows(&mut rows);
+                (old, new) = ranges;
+                let section = rest.split_once("@@").map_or("", |(_, section)| section);
+                let gap = skipped(&mut next, new.start, new.end - new.start);
+                rows.gap(gap, section.trim());
+                continue;
+            }
+            let Some(sign @ (b'+' | b'-' | b' ')) = line.as_bytes().first().copied() else {
+                rows.header(line);
+                continue;
+            };
+            let before = (sign != b'+').then(|| old.next()).flatten();
+            let after = (sign != b'-').then(|| new.next()).flatten();
+            rows.line(before, after, sign, &line[1..], 0..0);
+        }
+        rows.mark();
         Some(Self {
-            rows,
+            rows: Arc::new(PreparedPatch::of(rows)),
             clipped: lines.next().is_some(),
         })
     }
@@ -576,12 +697,122 @@ fn hunk_ranges(line: &str) -> Option<(Range<u64>, Range<u64>)> {
     (fields.next()? == "@@").then_some((old, new))
 }
 
+/// A line of a patch: its text and mark are places in the patch's text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PatchLine {
+    old: Option<u64>,
+    new: Option<u64>,
+    sign: u8,
+    text: Range<u32>,
+    /// from the start of the line, see [`Line::mark`]
+    mark: Range<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PatchRow {
+    Header(Range<u32>),
+    Gap(Range<u32>),
+    Line(PatchLine),
+}
+
+/// The unified rows of one file and the one text they all point into: a
+/// patch is a few allocations however many lines it has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PatchRows {
+    text: String,
+    rows: Vec<PatchRow>,
+    language: Option<Language>,
+}
+
+impl PatchRows {
+    fn new(path: &str) -> Self {
+        Self {
+            text: String::new(),
+            rows: Vec::new(),
+            language: Language::detect(path, ""),
+        }
+    }
+
+    /// Adds `text` and returns its place, or an empty one past 4 GiB.
+    fn put(&mut self, text: &str) -> Range<u32> {
+        let start = self.text.len();
+        let place = u32::try_from(start)
+            .ok()
+            .zip(u32::try_from(start + text.len()).ok());
+        place.map_or(0..0, |(start, end)| {
+            self.text.push_str(text);
+            start..end
+        })
+    }
+
+    fn header(&mut self, text: &str) {
+        let text = self.put(text);
+        self.rows.push(PatchRow::Header(text));
+    }
+
+    /// Nothing when nothing was skipped.
+    fn gap(&mut self, lines: u64, section: &str) {
+        let mut label = match lines {
+            0 => return,
+            1 => "1 unmodified line".to_owned(),
+            _ => format!("{lines} unmodified lines"),
+        };
+        if !section.is_empty() {
+            label.push_str(" · ");
+            label.push_str(section);
+        }
+        let label = self.put(&label);
+        self.rows.push(PatchRow::Gap(label));
+    }
+
+    fn line(&mut self, old: Option<u64>, new: Option<u64>, sign: u8, text: &str, mark: Range<u32>) {
+        let text = self.put(text);
+        self.rows.push(PatchRow::Line(PatchLine {
+            old,
+            new,
+            sign,
+            text,
+            mark,
+        }));
+    }
+
+    fn mark(&mut self) {
+        mark_rows(&self.text, &mut self.rows);
+    }
+
+    fn text(&self, place: &Range<u32>) -> &str {
+        text_at(&self.text, place)
+    }
+
+    fn read(&self, line: &PatchLine, number: Option<u64>) -> Line<'_> {
+        Line {
+            number: number.unwrap_or_default(),
+            sign: line.sign,
+            language: self.language,
+            text: self.text(&line.text),
+            mark: line.mark.clone(),
+        }
+    }
+}
+
+fn text_at<'a>(text: &'a str, place: &Range<u32>) -> &'a str {
+    &text[place.start as usize..place.end as usize]
+}
+
+/// A row of the split format: the unified rows on its two sides. Both are
+/// the same one for a row that is not a change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Pair {
+    old: Option<u32>,
+    new: Option<u32>,
+}
+
 /// Prepare both layouts once on the request task. A format switch only
 /// arranges these shared rows and lets the surface reflow visible text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedPatch {
-    unified: Vec<Content>,
-    split: Vec<Content>,
+    unified: PatchRows,
+    split: Vec<Pair>,
     pub unreadable: bool,
     pub empty: bool,
     unavailable: Option<Arc<str>>,
@@ -593,12 +824,21 @@ impl PreparedPatch {
             return Self::refused(reason);
         }
         let unified = unified_rows(patch);
-        let split = split_rows(&unified);
         Self {
-            unified,
-            split,
+            split: split_rows(&unified.rows),
             unreadable: patch.unreadable_text,
             empty: patch.diff.hunks.is_empty() && patch.diff.more == 0,
+            ..Self::of(unified)
+        }
+    }
+
+    /// Rows that only show unified.
+    fn of(unified: PatchRows) -> Self {
+        Self {
+            unified,
+            split: Vec::new(),
+            unreadable: false,
+            empty: false,
             unavailable: None,
         }
     }
@@ -618,59 +858,51 @@ impl PreparedPatch {
     /// The exact words of an older server's file-local refusal.
     pub(super) fn unavailable(message: &str) -> Self {
         Self {
-            unified: Vec::new(),
-            split: Vec::new(),
-            unreadable: false,
-            empty: false,
             unavailable: Some(message.into()),
+            ..Self::of(PatchRows::new(""))
         }
     }
 
-    fn content(&self, split: bool) -> &[Content] {
-        if split { &self.split } else { &self.unified }
+    fn len(&self, split: bool) -> usize {
+        if split {
+            self.split.len()
+        } else {
+            self.unified.rows.len()
+        }
     }
 
-    #[cfg(feature = "perf")]
-    pub(super) fn fixture_text(&self) -> impl Iterator<Item = &Arc<str>> {
-        self.unified
-            .iter()
-            .chain(&self.split)
-            .flat_map(|row| match row {
-                Content::File(_) => [None, None],
-                Content::Header(text) | Content::Gap(text) => [Some(text), None],
-                Content::Unified(_, _, line) => [Some(&line.text), None],
-                Content::Split(left, right) => [
-                    left.as_ref().map(|line| &line.text),
-                    right.as_ref().map(|line| &line.text),
-                ],
-            })
-            .flatten()
+    fn content(&self, at: usize, split: bool) -> Content<'_> {
+        let rows = &self.unified;
+        let sides = split.then(|| &self.split[at]);
+        let side = |at: Option<u32>| at.map(|at| &rows.rows[at as usize]);
+        let row = sides.map_or_else(|| rows.rows.get(at), |pair| side(pair.old.or(pair.new)));
+        match (row, sides) {
+            (Some(PatchRow::Header(text)), _) => Content::Header(rows.text(text)),
+            (Some(PatchRow::Gap(text)), _) => Content::Gap(rows.text(text)),
+            (Some(PatchRow::Line(line)), None) => {
+                Content::Unified(line.old, line.new, rows.read(line, line.old.or(line.new)))
+            }
+            (_, Some(pair)) => {
+                let line = |at| match side(at) {
+                    Some(PatchRow::Line(line)) => Some(line),
+                    _ => None,
+                };
+                Content::Split(
+                    line(pair.old).map(|line| rows.read(line, line.old)),
+                    line(pair.new).map(|line| rows.read(line, line.new)),
+                )
+            }
+            (None, None) => Content::Header(""),
+        }
     }
 
     #[cfg(feature = "perf")]
     pub(super) fn fixture_bytes(&self) -> usize {
-        let arc =
-            |text: &str| (text.len() + 2 * size_of::<usize>()).next_multiple_of(size_of::<usize>());
         size_of::<Self>()
-            + (self.unified.capacity() + self.split.capacity()) * size_of::<Content>()
-            // split rows share the text of the unified ones
-            + self
-                .unified
-                .iter()
-                .map(|row| match row {
-                    Content::Header(text) | Content::Gap(text) => arc(text),
-                    Content::Unified(_, _, line) => arc(&line.text),
-                    Content::Split(..) | Content::File(_) => {
-                        unreachable!("unified patches hold neither")
-                    }
-                })
-                .sum::<usize>()
+            + self.unified.text.capacity()
+            + self.unified.rows.capacity() * size_of::<PatchRow>()
+            + self.split.capacity() * size_of::<Pair>()
     }
-}
-
-struct Group {
-    heading: Item,
-    ready: bool,
 }
 
 #[cfg(feature = "perf")]
@@ -678,28 +910,30 @@ pub(super) struct BuiltStack {
     source: BTreeMap<(usize, Side, u64), u64>,
     surface: Surface<Rows, Draw>,
     rows: Rows,
-    groups: Vec<Group>,
     serial: u64,
 }
 
 pub(super) struct Diff {
     pub view: SurfaceView<Rows, Draw>,
+    draw: Arc<Draw>,
+    pool: Arc<Pool>,
     rows: Rows,
-    groups: Vec<Group>,
     serial: u64,
 }
 
 impl Diff {
     pub fn new(cx: &Context) -> Self {
-        let mut surface = Surface::new(Arc::new(Draw(Arc::clone(&cx.shapes))), &cx.pool);
+        let draw = Arc::new(Draw(Arc::clone(&cx.shapes)));
+        let mut surface = Surface::new(Arc::clone(&draw), &cx.pool);
         surface.set_rows(Rows::default(), &[]);
         let mut view = SurfaceView::new(VIEW, surface);
         view.set_line_height(LINE_HEIGHT);
         view.enable_selection(Paint::indexed(role::FIND), copy);
         Self {
             view,
+            draw,
+            pool: Arc::clone(&cx.pool),
             rows: Rows::default(),
-            groups: Vec::new(),
             serial: 0,
         }
     }
@@ -720,18 +954,15 @@ impl Diff {
         let mut surface = Surface::new(Arc::new(Draw(Arc::clone(&cx.shapes))), &cx.pool);
         surface.fill(rows.clone(), [], width);
         let mut source = BTreeMap::new();
-        for row in &rows.0 {
-            if let Some(file) = row.group {
-                for (side, line) in row.content.source_lines().into_iter().flatten() {
-                    source.entry((file, side, line)).or_insert(row.id);
-                }
+        for (file, row) in (0..rows.len()).filter_map(|at| rows.file_at(at).zip(rows.get(at))) {
+            for (side, line) in row.content().source_lines().into_iter().flatten() {
+                source.entry((file, side, line)).or_insert(row.id);
             }
         }
         BuiltStack {
             source,
             surface,
             rows,
-            groups: builder.groups,
             serial: builder.serial,
         }
     }
@@ -742,15 +973,14 @@ impl Diff {
         let destination = match surface.anchor() {
             Anchor::Row { id, .. } => surface
                 .row_index(id)
-                .and_then(|at| self.rows.0.get(at))
-                .and_then(|row| {
-                    let file = row.group?;
-                    row.content
+                .and_then(|at| self.rows.file_at(at).zip(self.rows.get(at)))
+                .and_then(|(file, row)| {
+                    row.content()
                         .source_lines()
                         .into_iter()
                         .flatten()
                         .find_map(|(side, line)| built.source.get(&(file, side, line)).copied())
-                        .or_else(|| built.groups.get(file).map(|group| group.heading.id))
+                        .or_else(|| built.rows.files.get(file).map(|file| file.heading))
                 }),
             Anchor::Tail => None,
         };
@@ -766,91 +996,95 @@ impl Diff {
             surface.set_external_offset(top);
         }
         std::mem::swap(&mut self.rows, &mut built.rows);
-        std::mem::swap(&mut self.groups, &mut built.groups);
         std::mem::swap(&mut self.serial, &mut built.serial);
         built
     }
 
-    fn item(&mut self, group: Option<usize>, content: Content) -> Item {
-        self.serial += 1;
-        Item {
-            id: self.serial,
-            rev: 1,
-            group,
-            content,
-        }
+    /// Takes `count` ids and returns the first.
+    fn ids(&mut self, count: usize) -> u64 {
+        let first = self.serial + 1;
+        self.serial += count as u64;
+        first
     }
 
+    /// The rows of a file: a heading, `notes`, then `patch`.
+    fn file_rows(
+        &mut self,
+        title: Arc<FileTitle>,
+        notes: Vec<Arc<str>>,
+        patch: Option<Arc<PreparedPatch>>,
+        split: bool,
+    ) -> FileRows {
+        let mut rows = FileRows {
+            title,
+            heading: self.ids(1),
+            rev: 1,
+            first: 0,
+            notes,
+            patch,
+            split,
+            ready: true,
+        };
+        rows.first = self.ids(rows.body());
+        rows
+    }
+
+    /// Shows `rows` in the place of rows it has none of. A new surface
+    /// takes them in one insert: `set_rows` would first look for each new
+    /// row among the old ones.
     fn replace_rows(&mut self, rows: Rows) {
-        self.view.surface_mut().set_rows(
-            rows.clone(),
-            &[Change {
-                old: 0..self.rows.len(),
-                new: 0..rows.len(),
-            }],
-        );
+        let change = Change {
+            old: 0..self.rows.len(),
+            new: 0..rows.len(),
+        };
+        let surface = self.view.surface_mut();
+        let mut built = Surface::new(Arc::clone(&self.draw), &self.pool);
+        built.fill(rows.clone(), [], surface.estimate_width());
+        surface.adopt(&mut built, &[change]);
         self.rows = rows;
     }
 
     /// One file of a pull request, headed as the reader heads its files.
     pub(super) fn show_pull_patch(&mut self, file: &File, patch: Option<&PullPatch>) {
-        let title = Content::File(FileTitle {
-            path: file.path.as_str().into(),
-            added: file.added,
-            removed: file.removed,
-            ruled: false,
-        });
-        let rows = std::iter::once(title)
-            .chain(
-                patch
-                    .into_iter()
-                    .flat_map(|patch| patch.rows.iter().cloned()),
-            )
-            .map(|content| self.item(None, content))
-            .collect();
-        self.replace_rows(Rows(rows));
+        let title = Arc::new(FileTitle::new(file, 0));
+        let patch = patch.map(|patch| Arc::clone(&patch.rows));
+        let rows = self.file_rows(title, Vec::new(), patch, false);
+        self.replace_rows(Rows::new(vec![rows]));
         self.view.surface_mut().scroll_to_top();
     }
 
     /// Display recorded per-call patches without a Git source or a refresh.
     pub(super) fn show_recorded(&mut self, files: &[ev_live::row::RecordedFile]) {
         use ev_live::row::DiffKind;
-        self.groups.clear();
-        let mut rows = Vec::new();
+        const NONE: &str = "No patch recorded";
+        let mut all = Vec::with_capacity(files.len());
         for (index, file) in files.iter().enumerate() {
-            let title = Content::File(FileTitle {
+            let title = FileTitle {
                 path: Arc::clone(&file.file.path),
                 added: file.file.added,
                 removed: file.file.removed,
                 ruled: index > 0,
-            });
-            let heading = self.item(Some(index), title);
-            rows.push(heading.clone());
-            self.groups.push(Group {
-                heading,
-                ready: true,
-            });
+            };
+            let mut rows = PatchRows::new(&file.file.path);
             if file.patches.is_empty() {
-                rows.push(self.item(Some(index), Content::Header("No patch recorded".into())));
+                rows.header(NONE);
             }
-            let language = Language::detect(&file.file.path, "");
             for (at, patch) in file.patches.iter().enumerate() {
                 if file.patches.len() > 1 {
-                    let label = format!("Edit {} of {}", at + 1, file.patches.len());
-                    rows.push(self.item(Some(index), Content::Header(label.into())));
+                    rows.header(&format!("Edit {} of {}", at + 1, file.patches.len()));
                 }
                 if !patch
                     .iter()
                     .any(|chunk| !chunk.lines.is_empty() || chunk.omitted != 0)
                 {
-                    rows.push(self.item(Some(index), Content::Header("No patch recorded".into())));
+                    rows.header(NONE);
                 }
                 for chunk in patch {
                     for (at, line) in chunk.lines.iter().enumerate() {
-                        let text: Arc<str> = chunk.line_text(line).into();
+                        let text = chunk.line_text(line);
                         let sign = match line.kind {
                             DiffKind::Hunk => {
-                                rows.push(self.item(Some(index), Content::Header(text)));
+                                rows.header(text);
                                 continue;
                             }
                             DiffKind::Context => b' ',
@@ -859,35 +1093,18 @@ impl Diff {
                         };
                         let old = (line.old != 0).then_some(u64::from(line.old));
                         let new = (line.new != 0).then_some(u64::from(line.new));
-                        let code = Line {
-                            number: new.or(old).unwrap_or(0),
-                            sign,
-                            language,
-                            text,
-                            mark: chunk.mark_of(at).cloned().unwrap_or_default(),
-                        };
-                        rows.push(self.item(Some(index), Content::Unified(old, new, code)));
+                        let mark = chunk.mark_of(at).cloned().unwrap_or_default();
+                        rows.line(old, new, sign, text, mark);
                     }
                     if chunk.omitted > 0 {
-                        let text = format!("{} patch lines were not recorded", chunk.omitted);
-                        rows.push(self.item(Some(index), Content::Header(text.into())));
+                        rows.header(&format!("{} patch lines were not recorded", chunk.omitted));
                     }
                 }
             }
+            let patch = Arc::new(PreparedPatch::of(rows));
+            all.push(self.file_rows(Arc::new(title), Vec::new(), Some(patch), false));
         }
-        self.replace_rows(Rows(rows.into_iter().collect()));
-    }
-
-    fn file_item(&mut self, file: &File, group: usize) -> Item {
-        self.item(
-            Some(group),
-            Content::File(FileTitle {
-                path: file.path.as_str().into(),
-                added: file.added,
-                removed: file.removed,
-                ruled: group > 0,
-            }),
-        )
+        self.replace_rows(Rows::new(all));
     }
 
     #[cfg(feature = "perf")]
@@ -911,7 +1128,7 @@ impl Diff {
         changed: Option<usize>,
         visit: impl FnMut(),
     ) {
-        if reset || self.groups.len() != files.len() {
+        if reset || self.rows.files.len() != files.len() {
             let rows = self.stack_rows(files, patches, split);
             self.replace_rows(rows);
             if reset {
@@ -941,41 +1158,36 @@ impl Diff {
     /// had, in ascending order, or none for a new one. The rows of a kept
     /// file stay, and so does the reader. False when other files show.
     pub(super) fn relist(&mut self, files: &[File], from: &[Option<usize>], split: bool) -> bool {
-        let end = |group: usize| self.rows.0.partition_point(|row| row.group <= Some(group));
-        let ends: Vec<usize> = (0..self.groups.len()).map(end).collect();
-        if ends.last().copied().unwrap_or_default() != self.rows.len() {
+        let old = self.rows.clone();
+        if from.iter().flatten().any(|&was| was >= old.files.len()) {
             return false;
         }
-        let start = |group: usize| group.checked_sub(1).map_or(0, |before| ends[before]);
-        let old = self.rows.clone();
-        let old_groups = std::mem::take(&mut self.groups);
-        let mut rows: Vec<Item> = Vec::with_capacity(old.len());
+        let mut rows: Vec<FileRows> = Vec::with_capacity(files.len());
         let mut changes = Vec::new();
         // the old rows up to here are kept or in a change
         let mut read = 0;
+        // the new rows so far
+        let mut at = 0;
         for (index, file) in files.iter().enumerate() {
-            let mut heading = self.file_item(file, index);
-            let at = rows.len();
-            let Some(was) = from[index] else {
-                let body = self.stack_body(index, file, None, split);
-                self.groups.push(Group {
-                    heading: heading.clone(),
-                    ready: body.is_some(),
-                });
-                rows.push(heading);
-                rows.extend(body.into_iter().flatten());
+            let Some(kept) = from[index].and_then(|was| Some((was, old.files.get(was)?))) else {
+                let fresh = self.stack_file(index, file, None, split);
+                let end = at + 1 + fresh.body();
+                rows.push(fresh);
                 changes.push(Change {
                     old: read..read,
-                    new: at..rows.len(),
+                    new: at..end,
                 });
+                at = end;
                 continue;
             };
-            let before = &old_groups[was];
-            let mut first = start(was);
+            let (was, before) = kept;
+            let span = old.span(was);
+            let mut kept = before.clone();
+            let mut first = span.start;
             let mut fresh = at;
-            (heading.id, heading.rev) = (before.heading.id, before.heading.rev);
-            if before.heading.content != heading.content {
-                heading.rev += 1;
+            if !before.title.heads(file, index) {
+                kept.title = Arc::new(FileTitle::new(file, index));
+                kept.rev += 1;
                 first += 1;
                 fresh += 1;
             }
@@ -985,24 +1197,17 @@ impl Diff {
                     new: at..fresh,
                 });
             }
-            self.groups.push(Group {
-                heading: heading.clone(),
-                ready: before.ready,
-            });
-            rows.push(heading);
-            rows.extend(old.0.range(start(was) + 1..ends[was]).map(|row| Item {
-                group: Some(index),
-                ..row.clone()
-            }));
-            read = ends[was];
+            at += span.len();
+            read = span.end;
+            rows.push(kept);
         }
         if read != old.len() {
             changes.push(Change {
                 old: read..old.len(),
-                new: rows.len()..rows.len(),
+                new: at..at,
             });
         }
-        self.rows = Rows(rows.into_iter().collect());
+        self.rows = Rows::new(rows);
         self.view
             .surface_mut()
             .set_rows(self.rows.clone(), &changes);
@@ -1013,7 +1218,7 @@ impl Diff {
         &mut self,
         files: &[File],
         split: bool,
-        groups: impl IntoIterator<Item = (usize, &'a PreparedPatch)>,
+        groups: impl IntoIterator<Item = (usize, &'a Arc<PreparedPatch>)>,
         mut visit: impl FnMut(),
     ) {
         let mut changes = Vec::new();
@@ -1023,28 +1228,20 @@ impl Diff {
             if self.patch_ready(index) {
                 continue;
             }
-            let Some(file) = files.get(index) else {
+            let Some((file, rows)) = files.get(index).zip(self.rows.files.get(index)) else {
                 continue;
             };
-            let Some(body) = self.stack_body(index, file, Some(patch), split) else {
-                continue;
-            };
-            self.groups[index].ready = true;
-            if body.is_empty() {
-                continue;
+            let rows = rows.clone();
+            // the files are in order: each change is before the next one,
+            // in the new rows and moved by the ones before it in the old
+            let moved = self.with_patch(rows, file, patch, split);
+            let mut change = self.rows.replace(index, moved);
+            change.old.start -= inserted;
+            change.old.end -= inserted;
+            inserted += change.new.len();
+            if !change.new.is_empty() {
+                changes.push(change);
             }
-            // file groups stay ordered even when their new rows get later IDs.
-            let at = self.rows.0.partition_point(|row| row.group <= Some(index));
-            let count = body.len();
-            self.rows.0.splice(at..at, body);
-            // Surface uses old coordinates for selection and new ones for
-            // applying the insertions in order.
-            let old_at = at - inserted;
-            changes.push(Change {
-                old: old_at..old_at,
-                new: at..at + count,
-            });
-            inserted += count;
         }
         if !changes.is_empty() {
             self.view
@@ -1057,94 +1254,72 @@ impl Diff {
         &mut self,
         index: usize,
         file: &File,
-        patch: &PreparedPatch,
+        patch: &Arc<PreparedPatch>,
         split: bool,
     ) {
-        let Some(body) = self.stack_body(index, file, Some(patch), split) else {
+        let Some(rows) = self.rows.files.get(index).cloned() else {
             return;
         };
-        let start = self.rows.0.partition_point(|row| row.group < Some(index)) + 1;
-        let end = self.rows.0.partition_point(|row| row.group <= Some(index));
-        if start > end {
-            return;
-        }
-        let count = body.len();
-        self.rows.0.splice(start..end, body);
-        self.view.surface_mut().set_rows(
-            self.rows.clone(),
-            &[Change {
-                old: start..end,
-                new: start..start + count,
-            }],
-        );
+        let rows = self.with_patch(rows, file, patch, split);
+        let change = self.rows.replace(index, rows);
+        self.view
+            .surface_mut()
+            .set_rows(self.rows.clone(), &[change]);
     }
 
     fn stack_rows(&mut self, files: &[File], patches: &super::StackPatches, split: bool) -> Rows {
-        self.groups.clear();
-        let mut rows = Vec::new();
-        for (index, file) in files.iter().enumerate() {
-            let heading = self.file_item(file, index);
-            let body = self.stack_body(index, file, patches.get(&index), split);
-            rows.push(heading.clone());
-            let ready = body.is_some();
-            rows.extend(body.into_iter().flatten());
-            self.groups.push(Group { heading, ready });
-        }
-        Rows(rows.into_iter().collect())
+        let rows = files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| self.stack_file(index, file, patches.get(&index), split))
+            .collect();
+        Rows::new(rows)
     }
 
-    fn stack_body(
+    fn stack_file(
         &mut self,
         index: usize,
         file: &File,
-        patch: Option<&PreparedPatch>,
+        patch: Option<&Arc<PreparedPatch>>,
         split: bool,
-    ) -> Option<Vec<Item>> {
-        let mut contents = Vec::new();
-        if let Some(mode) = &file.mode {
-            contents.push(Content::Header(
-                format!("File mode {} → {}", mode.before, mode.after).into(),
-            ));
+    ) -> FileRows {
+        let body = stack_body(file, patch);
+        let ready = body.is_some();
+        let (notes, patch) = body.unwrap_or_default();
+        // another format heads the same files
+        let shown = self.rows.files.get(index).map(|shown| &shown.title);
+        let title = match shown {
+            Some(title) if title.heads(file, index) => Arc::clone(title),
+            _ => Arc::new(FileTitle::new(file, index)),
+        };
+        FileRows {
+            ready,
+            ..self.file_rows(title, notes, patch, split)
         }
-        let conflicted = file.status == FileStatus::Conflicted;
-        if conflicted || file.unreadable_path {
-            if conflicted {
-                contents.push(Content::Header(
-                    "Unresolved conflict. No two-tree diff is available.".into(),
-                ));
-            }
-            if file.unreadable_path {
-                contents.push(Content::Header(
-                    "The filename is not UTF-8. Preview unavailable.".into(),
-                ));
-            }
-        } else if file.binary {
-            contents.push(Content::Header("Binary file changed.".into()));
-        } else {
-            let patch = patch?;
-            if let Some(message) = &patch.unavailable {
-                contents.push(Content::Header(Arc::clone(message)));
-            } else if patch.unreadable {
-                contents.push(Content::Header(
-                    "The file contents are not UTF-8. Preview unavailable.".into(),
-                ));
-            } else {
-                if patch.empty && file.mode.is_none() {
-                    contents.push(Content::Header(empty_message(file).into()));
-                }
-                contents.extend(patch.content(split).iter().cloned());
-            }
-        }
-        Some(
-            contents
-                .into_iter()
-                .map(|content| self.item(Some(index), content))
-                .collect(),
-        )
+    }
+
+    /// `rows` with new rows for `patch` below the same heading.
+    fn with_patch(
+        &mut self,
+        rows: FileRows,
+        file: &File,
+        patch: &Arc<PreparedPatch>,
+        split: bool,
+    ) -> FileRows {
+        let (notes, patch) = stack_body(file, Some(patch)).unwrap_or_default();
+        let mut rows = FileRows {
+            notes,
+            patch,
+            split,
+            ready: true,
+            ..rows
+        };
+        rows.first = self.ids(rows.body());
+        rows
     }
 
     pub(super) fn heading_id(&self, index: usize) -> Option<u64> {
-        Some(self.groups.get(index)?.heading.id)
+        Some(self.rows.files.get(index)?.heading)
     }
 
     /// Whether the row the page is held at is in file `index`.
@@ -1153,53 +1328,76 @@ impl Diff {
         let Anchor::Row { id, .. } = surface.anchor() else {
             return false;
         };
-        let row = surface.row_index(id).and_then(|at| self.rows.get(at));
-        row.is_some_and(|row| row.group == Some(index))
+        let file = surface.row_index(id).and_then(|at| self.rows.file_at(at));
+        file == Some(index)
     }
 
     pub(super) fn patch_ready(&self, index: usize) -> bool {
-        self.groups.get(index).is_some_and(|group| group.ready)
+        self.rows.files.get(index).is_some_and(|file| file.ready)
     }
 
-    pub(super) fn visible_files(&self) -> impl Iterator<Item = usize> + '_ {
-        let range = self
-            .view
-            .layout()
-            .map_or(0..0, |layout| layout.rows_in_view.clone());
-        let range = if range.end <= self.rows.len() {
-            range
-        } else {
-            0..0
-        };
-        let mut previous = None;
-        self.rows.0.range(range).filter_map(move |item| {
-            let group = item.group?;
-            (previous.replace(group) != Some(group)).then_some(group)
-        })
+    pub(super) fn visible_files(&self) -> Range<usize> {
+        let layout = self.view.layout();
+        let rows = layout.map_or(0..0, |layout| layout.rows_in_view.clone());
+        let last = rows.end.checked_sub(1).filter(|&last| last >= rows.start);
+        last.and_then(|last| Some(self.rows.file_at(rows.start)?..self.rows.file_at(last)? + 1))
+            .unwrap_or_default()
     }
 
     pub fn waiting(&self) -> Option<usize> {
-        self.visible_files()
-            .find(|&group| self.groups.get(group).is_some_and(|group| !group.ready))
+        self.visible_files().find(|&file| !self.patch_ready(file))
     }
 
-    fn sticky_row(&self, reader_top: f32) -> Option<(&Item, Rect, Rect)> {
-        let group = self.leading_file()?;
-        let item = &self.groups.get(group)?.heading;
+    fn sticky_row(&self, reader_top: f32) -> Option<(&FileRows, Rect, Rect)> {
+        let index = self.leading_file()?;
+        let file = self.rows.files.get(index)?;
         let surface = self.view.surface();
         let view = surface.shown_viewport();
-        let natural = surface.row_top(item.id)?;
+        let natural = surface.row_top(file.heading)?;
         let next = self
-            .heading_id(group + 1)
+            .heading_id(index + 1)
             .and_then(|id| surface.row_top(id));
         let rect = sticky_rect(view, natural, next, reader_top)?;
-        Some((item, rect, view))
+        Some((file, rect, view))
     }
 
     pub fn leading_file(&self) -> Option<usize> {
-        let top = self.view.layout()?.rows_in_view.start;
-        self.rows.get(top)?.group
+        self.rows.file_at(self.view.layout()?.rows_in_view.start)
     }
+}
+
+/// What stands below a file's heading. None until its patch is read.
+type Body = (Vec<Arc<str>>, Option<Arc<PreparedPatch>>);
+
+fn stack_body(file: &File, patch: Option<&Arc<PreparedPatch>>) -> Option<Body> {
+    let mut notes: Vec<Arc<str>> = Vec::new();
+    if let Some(mode) = &file.mode {
+        notes.push(format!("File mode {} → {}", mode.before, mode.after).into());
+    }
+    let conflicted = file.status == FileStatus::Conflicted;
+    if conflicted || file.unreadable_path {
+        if conflicted {
+            notes.push("Unresolved conflict. No two-tree diff is available.".into());
+        }
+        if file.unreadable_path {
+            notes.push("The filename is not UTF-8. Preview unavailable.".into());
+        }
+    } else if file.binary {
+        notes.push("Binary file changed.".into());
+    } else {
+        let patch = patch?;
+        if let Some(message) = &patch.unavailable {
+            notes.push(Arc::clone(message));
+        } else if patch.unreadable {
+            notes.push("The file contents are not UTF-8. Preview unavailable.".into());
+        } else {
+            if patch.empty && file.mode.is_none() {
+                notes.push(empty_message(file).into());
+            }
+            return Some((notes, Some(Arc::clone(patch))));
+        }
+    }
+    Some((notes, None))
 }
 
 pub(super) fn empty_message(file: &File) -> &'static str {
@@ -1219,24 +1417,10 @@ fn skipped(next: &mut u64, start: u64, count: u64) -> u64 {
     gap
 }
 
-/// Nothing when nothing was skipped.
-fn gap_row(lines: u64, section: &str) -> Option<Content> {
-    let mut label = match lines {
-        0 => return None,
-        1 => "1 unmodified line".to_owned(),
-        _ => format!("{lines} unmodified lines"),
-    };
-    if !section.is_empty() {
-        label.push_str(" · ");
-        label.push_str(section);
-    }
-    Some(Content::Gap(label.into()))
-}
-
 /// Pairs the removed and added lines of each change in order.
-fn mark_rows(rows: &mut [Content]) {
-    let sign = |row: &Content| match row {
-        Content::Unified(_, _, line) => line.sign,
+fn mark_rows(text: &str, rows: &mut [PatchRow]) {
+    let sign = |row: &PatchRow| match row {
+        PatchRow::Line(line) => line.sign,
         _ => 0,
     };
     let mut at = 0;
@@ -1251,26 +1435,26 @@ fn mark_rows(rows: &mut [Content]) {
             .count();
         let (old, new) = rows[at..at + removed + added].split_at_mut(removed);
         for pair in old.iter_mut().zip(new) {
-            if let (Content::Unified(_, _, old), Content::Unified(_, _, new)) = pair {
-                mark_pair(old, new);
+            if let (PatchRow::Line(old), PatchRow::Line(new)) = pair {
+                mark_pair(text, old, new);
             }
         }
         at += (removed + added).max(1);
     }
 }
 
-fn mark_pair(old: &mut Line, new: &mut Line) {
-    if old.text.len() > RICH_LINE || new.text.len() > RICH_LINE {
+fn mark_pair(text: &str, old: &mut PatchLine, new: &mut PatchLine) {
+    let (before, after) = (text_at(text, &old.text), text_at(text, &new.text));
+    if before.len() > RICH_LINE || after.len() > RICH_LINE {
         return;
     }
     // shared indentation is no likeness: compare what follows it
-    let indent = old
-        .text
+    let indent = before
         .bytes()
-        .zip(new.text.bytes())
+        .zip(after.bytes())
         .take_while(|(a, b)| a == b && matches!(a, b' ' | b'\t'))
         .count();
-    let (before, after) = (&old.text[indent..], &new.text[indent..]);
+    let (before, after) = (&before[indent..], &after[indent..]);
     let Some((a, b)) = changed_words(before, after) else {
         return;
     };
@@ -1309,23 +1493,25 @@ fn whole_words(
     (widen(old, a), widen(new, b))
 }
 
-fn unified_rows(patch: &Patch) -> Vec<Content> {
+fn unified_rows(patch: &Patch) -> PatchRows {
     const FINAL_NEWLINE: [&str; 3] = [
         "No final newline before this change.",
         "No final newline after this change.",
         "No final newline on either side.",
     ];
-    let mut items = Vec::new();
+    let mut items = PatchRows::new(&patch.diff.path);
+    let lines = || patch.diff.hunks.iter().flat_map(|hunk| &hunk.lines);
+    items.rows.reserve(lines().count() + patch.diff.hunks.len());
+    items.text.reserve(lines().map(String::len).sum());
     if patch.no_newline_before || patch.no_newline_after {
         let index =
             usize::from(patch.no_newline_before) + 2 * usize::from(patch.no_newline_after) - 1;
-        items.push(Content::Header(FINAL_NEWLINE[index].into()));
+        items.header(FINAL_NEWLINE[index]);
     }
-    let language = Language::detect(&patch.diff.path, "");
     let mut next = 1;
     for hunk in &patch.diff.hunks {
         let gap = skipped(&mut next, hunk.new_start, hunk.new_lines);
-        items.extend(gap_row(gap, hunk.section.trim()));
+        items.gap(gap, hunk.section.trim());
         let (mut old, mut new) = (hunk.old_start, hunk.new_start);
         for source in &hunk.lines {
             let Some((sign, text)) = source.split_at_checked(1) else {
@@ -1339,43 +1525,38 @@ fn unified_rows(patch: &Patch) -> Vec<Content> {
             };
             old += u64::from(before.is_some());
             new += u64::from(after.is_some());
-            let line = Line {
-                sign: sign.as_bytes()[0],
-                language,
-                number: before.or(after).unwrap_or_default(),
-                text: text.into(),
-                mark: 0..0,
-            };
-            items.push(Content::Unified(before, after, line));
+            items.line(before, after, sign.as_bytes()[0], text, 0..0);
         }
     }
     if patch.diff.more != 0 {
-        items.push(Content::Header(
-            format!("{} more lines omitted", patch.diff.more).into(),
-        ));
+        items.header(&format!("{} more lines omitted", patch.diff.more));
     }
-    mark_rows(&mut items);
+    items.mark();
     items
 }
 
-fn split_rows(unified: &[Content]) -> Vec<Content> {
+fn split_rows(unified: &[PatchRow]) -> Vec<Pair> {
     let mut items = Vec::new();
+    // a change is its removed lines, then its added ones
     let (mut removed, mut added) = (Vec::new(), Vec::new());
-    for row in unified {
+    for (at, row) in (0_u32..).zip(unified) {
         match row {
-            Content::Unified(Some(_), None, line) => removed.push(line.clone()),
-            Content::Unified(None, Some(_), line) => added.push(line.clone()),
-            Content::Unified(_, Some(number), line) => {
+            PatchRow::Line(PatchLine {
+                old: Some(_),
+                new: None,
+                ..
+            }) => removed.push(at),
+            PatchRow::Line(PatchLine {
+                old: None,
+                new: Some(_),
+                ..
+            }) => added.push(at),
+            _ => {
                 flush(&mut items, &mut removed, &mut added);
-                let after = Line {
-                    number: *number,
-                    ..line.clone()
-                };
-                items.push(Content::Split(Some(line.clone()), Some(after)));
-            }
-            other => {
-                flush(&mut items, &mut removed, &mut added);
-                items.push(other.clone());
+                items.push(Pair {
+                    old: Some(at),
+                    new: Some(at),
+                });
             }
         }
     }
@@ -1383,17 +1564,22 @@ fn split_rows(unified: &[Content]) -> Vec<Content> {
     items
 }
 
-fn flush(items: &mut Vec<Content>, old: &mut Vec<Line>, new: &mut Vec<Line>) {
+fn flush(items: &mut Vec<Pair>, old: &mut Vec<u32>, new: &mut Vec<u32>) {
     let len = old.len().max(new.len());
     let (mut old, mut new) = (old.drain(..), new.drain(..));
-    for _ in 0..len {
-        items.push(Content::Split(old.next(), new.next()));
-    }
+    items.extend((0..len).map(|_| Pair {
+        old: old.next(),
+        new: new.next(),
+    }));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn contents(patch: &PreparedPatch) -> impl Iterator<Item = Content<'_>> {
+        (0..patch.len(false)).map(|at| patch.content(at, false))
+    }
 
     #[test]
     fn pull_patch_reads_bounded_source_coordinates_without_guessing() {
@@ -1409,11 +1595,9 @@ mod tests {
             patch_state: "available".into(),
         };
         let patch = PullPatch::prepare(&file).unwrap();
-        let coordinates = patch
-            .rows
-            .iter()
+        let coordinates = contents(&patch.rows)
             .filter_map(|row| match row {
-                Content::Unified(old, new, _) => Some((*old, *new)),
+                Content::Unified(old, new, _) => Some((old, new)),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -1430,8 +1614,8 @@ mod tests {
         assert_eq!(hunk_ranges("@@ -0,0 +1 @@"), Some((0..0, 1..2)));
         assert!(!patch.clipped);
         assert!(matches!(
-            &patch.rows[0],
-            Content::Gap(label) if &**label == "10 unmodified lines · function"
+            patch.rows.content(0, false),
+            Content::Gap("10 unmodified lines · function")
         ));
     }
 
@@ -1446,8 +1630,8 @@ mod tests {
         }
     }
 
-    fn rows_of(hunks: Vec<ev_protocol::Hunk>) -> Vec<Content> {
-        unified_rows(&Patch {
+    fn rows_of(hunks: Vec<ev_protocol::Hunk>) -> PreparedPatch {
+        PreparedPatch::new(&Patch {
             diff: ev_protocol::DiffFacts {
                 path: "a.py".into(),
                 hunks,
@@ -1465,10 +1649,9 @@ mod tests {
             // a pure removal names the line before it
             hunk(9, 0, "", &["-x"]),
         ]);
-        let gaps: Vec<_> = rows
-            .iter()
+        let gaps: Vec<_> = contents(&rows)
             .filter_map(|row| match row {
-                Content::Gap(label) => Some(&**label),
+                Content::Gap(label) => Some(label),
                 _ => None,
             })
             .collect();
@@ -1476,7 +1659,7 @@ mod tests {
             gaps,
             ["1 unmodified line · def main():", "5 unmodified lines"]
         );
-        assert!(matches!(rows[0], Content::Unified(..)));
+        assert!(matches!(rows.content(0, false), Content::Unified(..)));
     }
 
     fn marked(removed: &str, added: &str) -> (String, String) {
@@ -1486,8 +1669,7 @@ mod tests {
             "",
             &[&format!("-{removed}"), &format!("+{added}")],
         )]);
-        let words: Vec<_> = rows
-            .iter()
+        let words: Vec<_> = contents(&rows)
             .filter_map(|row| match row {
                 Content::Unified(_, _, line) => {
                     Some(line.text[line.mark.start as usize..line.mark.end as usize].to_owned())
@@ -1534,25 +1716,21 @@ mod tests {
 
     #[test]
     fn split_copy_keeps_each_side_and_its_blank_lines() {
-        let line = |text: &str| Line {
-            number: 1,
-            sign: b' ',
-            language: None,
-            text: text.into(),
-            mark: 0..0,
-        };
-        let first = Item {
-            id: 1,
+        let patch = Arc::new(rows_of(vec![hunk(
+            1,
+            2,
+            "",
+            &["-", "-before", "+right", "+after"],
+        )]));
+        let [first, next] = [0, 1].map(|at| Item {
+            id: at as u64 + 1,
             rev: 1,
-            group: None,
-            content: Content::Split(Some(line("")), Some(line("right"))),
-        };
-        let next = Item {
-            id: 2,
-            rev: 1,
-            group: None,
-            content: Content::Split(Some(line("before")), Some(line("after"))),
-        };
+            source: Source::Patch {
+                patch: Arc::clone(&patch),
+                at,
+                split: true,
+            },
+        });
         let mut left = String::new();
         assert!(copy(&first, None, 0..u32::MAX, 0, false, &mut left));
         assert!(copy(&next, Some(&first), 0..u32::MAX, 0, false, &mut left));
@@ -1590,6 +1768,9 @@ mod sticky_tests {
 }
 
 #[cfg(test)]
+mod steps_tests;
+
+#[cfg(test)]
 mod relist_tests {
     use super::*;
     use ev_draw::arena::{Arena, HeapBlocks};
@@ -1597,7 +1778,7 @@ mod relist_tests {
     use ev_draw::text::{FixedShaper, Shaper};
     use ev_ui::surface::Pool;
 
-    fn diff() -> Diff {
+    pub(super) fn diff() -> Diff {
         let shaper: Arc<dyn Shaper> = Arc::new(FixedShaper);
         let atlas = Atlas::default();
         let arena = Arena::new(Arc::new(HeapBlocks::new()), 1 << 14);
@@ -1631,8 +1812,8 @@ mod relist_tests {
 
     #[test]
     fn a_heading_at_the_top_stays_there_with_new_counts() {
-        let patch = PreparedPatch::unavailable("the patch");
-        let read = (0..2).map(|at| (at, patch.clone())).collect();
+        let patch = Arc::new(PreparedPatch::unavailable("the patch"));
+        let read = (0..2).map(|at| (at, Arc::clone(&patch))).collect();
         let mut diff = diff();
         diff.show_stack_observed(&[file(0, 1), file(1, 1)], &read, false, true, None, || {});
         let heading = |diff: &Diff| Anchor::Row {
@@ -1651,7 +1832,7 @@ mod relist_tests {
     fn a_new_list_has_the_rows_of_one_made_afresh() {
         let list = |set: usize| (0..4).filter(move |name| set & (1 << name) != 0);
         for (old, new) in (0..16).flat_map(|old| (0..16).map(move |new| (old, new))) {
-            let patch = PreparedPatch::unavailable("the patch");
+            let patch = Arc::new(PreparedPatch::unavailable("the patch"));
             let before: Vec<File> = list(old).map(|name| file(name, 1)).collect();
             let after: Vec<File> = list(new)
                 .enumerate()
@@ -1660,10 +1841,12 @@ mod relist_tests {
             let from: Vec<Option<usize>> = list(new)
                 .map(|name| list(old).position(|was| was == name))
                 .collect();
-            let read = (0..before.len()).map(|at| (at, patch.clone())).collect();
+            let read = (0..before.len())
+                .map(|at| (at, Arc::clone(&patch)))
+                .collect();
             let kept = (0..after.len())
                 .filter(|&at| from[at].is_some())
-                .map(|at| (at, patch.clone()))
+                .map(|at| (at, Arc::clone(&patch)))
                 .collect();
 
             let mut moved = diff();
@@ -1671,16 +1854,22 @@ mod relist_tests {
             assert!(moved.relist(&after, &from, false));
             let mut fresh = diff();
             fresh.show_stack_observed(&after, &kept, false, true, None, || {});
-            let rows = |diff: &Diff| -> Vec<(Option<usize>, Content)> {
-                let rows = diff.rows.0.iter();
-                rows.map(|row| (row.group, row.content.clone())).collect()
+            let rows = |diff: &Diff| -> Vec<String> {
+                let rows = &diff.rows;
+                (0..rows.len())
+                    .map(|at| {
+                        let row = rows.get(at).unwrap();
+                        format!("{:?} {:?}", rows.file_at(at), row.content())
+                    })
+                    .collect()
             };
             assert_eq!(rows(&moved), rows(&fresh), "{old:04b} to {new:04b}");
             let ready = |diff: &Diff| -> Vec<bool> {
-                diff.groups.iter().map(|group| group.ready).collect()
+                diff.rows.files.iter().map(|file| file.ready).collect()
             };
             assert_eq!(ready(&moved), ready(&fresh), "{old:04b} to {new:04b}");
-            for (at, row) in moved.rows.0.iter().enumerate() {
+            for at in 0..moved.rows.len() {
+                let row = moved.rows.get(at).unwrap();
                 assert_eq!(moved.view.surface().row_index(row.id), Some(at));
             }
         }

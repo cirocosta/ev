@@ -35,8 +35,11 @@ use crate::app::Desk;
 use crate::showcase;
 
 mod preview_expand;
+mod review;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use review::CASES as REVIEW_CASES;
 
 /// The window's cases, with p95 budgets in microseconds.
 pub const CASES: &[Case] = &[

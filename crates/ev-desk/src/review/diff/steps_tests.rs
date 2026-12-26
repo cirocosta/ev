@@ -1,0 +1,203 @@
+//! A stack that changed step by step against one made afresh, and the
+//! split format against one that pairs the unified rows in order.
+
+use super::relist_tests::diff;
+use super::*;
+use ev_protocol::git_review::ModeChange;
+use ev_protocol::{DiffFacts, Hunk};
+
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        usize::try_from(self.0 >> 33).unwrap() % n
+    }
+}
+
+/// Runs of removed, added and unchanged lines in any order, with blank and
+/// wide-character lines, lines with no sign, and hunks with nothing in them.
+fn patch(rng: &mut Rng) -> Arc<PreparedPatch> {
+    if rng.below(8) == 0 {
+        return Arc::new(PreparedPatch::unavailable("refused"));
+    }
+    let hunks = (0..rng.below(4))
+        .map(|at| Hunk {
+            old_start: at as u64 * 100 + 1,
+            old_lines: 0,
+            new_start: at as u64 * 100 + 1 + rng.below(3) as u64,
+            new_lines: rng.below(3) as u64,
+            section: ["", "fn é()"][rng.below(2)].into(),
+            lines: (0..rng.below(12))
+                .map(|_| {
+                    let sign = ["-", "+", "+", "-", " ", "\\", ""][rng.below(7)];
+                    let text = ["", "let é = 1;", "let é = 22;", "\tx"][rng.below(4)];
+                    format!("{sign}{text}")
+                })
+                .collect(),
+        })
+        .collect();
+    Arc::new(PreparedPatch::new(&Patch {
+        diff: DiffFacts {
+            path: "a.rs".into(),
+            hunks,
+            more: rng.below(2) as u64,
+        },
+        unreadable_text: rng.below(8) == 0,
+        no_newline_after: rng.below(4) == 0,
+        ..Patch::default()
+    }))
+}
+
+fn file(rng: &mut Rng, name: usize) -> File {
+    File {
+        path: format!("{name}.rs"),
+        status: [
+            FileStatus::Modified,
+            FileStatus::Added,
+            FileStatus::Conflicted,
+        ][rng.below(8).saturating_sub(5)],
+        added: 1,
+        removed: 0,
+        binary: rng.below(6) == 0,
+        unreadable_path: rng.below(9) == 0,
+        mode: (rng.below(5) == 0).then(|| ModeChange {
+            before: "100644".into(),
+            after: "100755".into(),
+        }),
+    }
+}
+
+/// The rows as they read, with the file each one is in.
+fn read(diff: &Diff) -> Vec<String> {
+    let rows = &diff.rows;
+    let mut ids = std::collections::HashSet::new();
+    (0..rows.len())
+        .map(|at| {
+            let row = rows.get(at).unwrap();
+            assert!(ids.insert(row.id), "row {at} has the id of another one");
+            assert_eq!(diff.view.surface().row_index(row.id), Some(at));
+            format!("{:?} {:?}", rows.file_at(at), row.content())
+        })
+        .collect()
+}
+
+#[test]
+fn a_stack_changed_in_steps_is_one_made_afresh() {
+    for seed in 0..60 {
+        let rng = &mut Rng(seed);
+        let mut names = 0;
+        let mut name = || {
+            names += 1;
+            names
+        };
+        let mut files: Vec<File> = (0..rng.below(7)).map(|_| file(rng, name())).collect();
+        let mut patches = super::super::StackPatches::new();
+        let mut split = false;
+        let mut moved = diff();
+        moved.show_stack_observed(&files, &patches, split, true, None, || {});
+        for step in 0..40 {
+            let index = rng.below(files.len().max(1));
+            match rng.below(5) {
+                0 => {
+                    split = !split;
+                    moved.show_stack_observed(&files, &patches, split, true, None, || {});
+                }
+                1 if index < files.len() => {
+                    let patch = patch(rng);
+                    if moved.patch_ready(index) {
+                        moved.update_stack_patch(index, &files[index], &patch, split);
+                        patches.insert(index, patch);
+                    } else {
+                        patches.insert(index, patch);
+                        let changed = Some(index);
+                        moved.show_stack_observed(&files, &patches, split, false, changed, || {});
+                    }
+                }
+                2 => {
+                    for index in 0..files.len() {
+                        if !moved.patch_ready(index) && rng.below(2) == 0 {
+                            patches.insert(index, patch(rng));
+                        }
+                    }
+                    moved.show_stack_observed(&files, &patches, split, false, None, || {});
+                }
+                3 => {
+                    let mut from = Vec::new();
+                    let mut next = Vec::new();
+                    let mut kept = super::super::StackPatches::new();
+                    for (was, file_was) in files.iter().enumerate() {
+                        if rng.below(4) == 0 {
+                            from.push(None);
+                            next.push(file(rng, name()));
+                        }
+                        if rng.below(4) != 0 {
+                            if let Some(patch) = patches.get(&was) {
+                                kept.insert(next.len(), Arc::clone(patch));
+                            }
+                            from.push(Some(was));
+                            next.push(File {
+                                added: file_was.added + rng.below(2) as u64,
+                                ..file_was.clone()
+                            });
+                        }
+                    }
+                    assert!(moved.relist(&next, &from, split));
+                    (files, patches) = (next, kept);
+                }
+                _ => moved.show_stack_observed(&files, &patches, split, false, None, || {}),
+            }
+            let mut fresh = diff();
+            fresh.show_stack_observed(&files, &patches, split, true, None, || {});
+            assert_eq!(read(&moved), read(&fresh), "seed {seed} step {step}");
+            assert_eq!(moved.rows.starts, fresh.rows.starts);
+            let (a, b) = (moved.view.surface(), fresh.view.surface());
+            assert_eq!(a.len(), b.len());
+            assert!((a.content_extent() - b.content_extent()).abs() < 0.01);
+            for index in 0..files.len() {
+                assert_eq!(moved.patch_ready(index), fresh.patch_ready(index));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_split_format_pairs_the_unified_rows_in_order() {
+    fn flush<'a>(out: &mut Vec<Content<'a>>, sides: &mut [Vec<Line<'a>>; 2]) {
+        let [old, new] = sides.each_mut().map(std::mem::take);
+        let count = old.len().max(new.len());
+        let (mut old, mut new) = (old.into_iter(), new.into_iter());
+        out.extend((0..count).map(|_| Content::Split(old.next(), new.next())));
+    }
+    for seed in 0..500 {
+        let patch = patch(&mut Rng(seed));
+        let mut expected = Vec::new();
+        let mut sides = [Vec::new(), Vec::new()];
+        for at in 0..patch.len(false) {
+            match patch.content(at, false) {
+                Content::Unified(Some(_), None, line) => sides[0].push(line),
+                Content::Unified(None, Some(_), line) => sides[1].push(line),
+                Content::Unified(_, Some(number), line) => {
+                    flush(&mut expected, &mut sides);
+                    let after = Line {
+                        number,
+                        ..line.clone()
+                    };
+                    expected.push(Content::Split(Some(line), Some(after)));
+                }
+                other => {
+                    flush(&mut expected, &mut sides);
+                    expected.push(other);
+                }
+            }
+        }
+        flush(&mut expected, &mut sides);
+        let split: Vec<_> = (0..patch.len(true))
+            .map(|at| patch.content(at, true))
+            .collect();
+        assert_eq!(split, expected, "seed {seed}");
+    }
+}
