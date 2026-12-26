@@ -47,6 +47,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def reply(self, value=None, status=200):
         self.send_response(status)
         self.send_header("Content-Type", "application/x-ndjson" if value is None else "application/json")
+        if status == 200 and self.path.startswith("/v1/sessions/") and "/events?" in self.path:
+            self.send_header("X-Ev-Lineage", "fixture-life")
         self.end_headers()
         if value is not None:
             self.wfile.write(json.dumps(value).encode())

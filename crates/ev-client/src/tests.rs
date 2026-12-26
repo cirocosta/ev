@@ -983,10 +983,15 @@ pub(super) fn server(
             }
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
+            let lineage = if first.starts_with("GET /v1/sessions/") && first.contains("/events?") {
+                "X-Ev-Lineage: same\r\n"
+            } else {
+                ""
+            };
             requests.push((first, serde_json::from_slice(&body).unwrap_or_default()));
             write!(
                 conn,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                "HTTP/1.1 200 OK\r\n{lineage}Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
                 reply.len()
             )
             .unwrap();

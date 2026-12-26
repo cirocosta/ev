@@ -268,9 +268,10 @@ replay. Neither is a substitute for a lossless owner journal export.
 
 Before applying replay on a reconnect, compare the response's
 `X-Ev-Lineage` with your saved lineage. It identifies this journal history
-and can change on repair, replacement, or restart. If it differs, is
-missing, or the server returns `409` with `cursor`, discard the incomplete
-replay and start from `after=0`. Do not edit the journal while the server
+and can change on repair, replacement, or restart. A successful event
+stream must include a valid, nonempty lineage; reject a response that
+omits it. If the lineage differs or the server returns `409` with `cursor`,
+discard the incomplete replay and start from `after=0`. Do not edit the journal while the server
 is running. Use backoff with jitter to spread reconnects; the official
 client considers 45 seconds of silence a lost connection.
 

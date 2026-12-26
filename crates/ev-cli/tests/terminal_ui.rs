@@ -167,6 +167,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def reply(self, body, mime='application/json'):
         self.send_response(200)
         self.send_header('Content-Type', mime)
+        if self.path.startswith('/v1/sessions/') and '/events?' in self.path:
+            self.send_header('X-Ev-Lineage', 'fixture-life')
         self.end_headers()
         self.wfile.write(body)
     def frame(self, kind, seq=None, **payload):

@@ -116,7 +116,7 @@ mod tests {
             );
             write!(
                 stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 200 OK\r\nX-Ev-Lineage: same\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             )
             .unwrap();
@@ -140,6 +140,7 @@ mod tests {
                 signals.as_slice(),
                 [
                     Signal::Connected,
+                    Signal::Lineage(_),
                     Signal::KeepAlive,
                     Signal::Unreadable(1, _),
                     Signal::Event(close),
@@ -175,7 +176,7 @@ mod tests {
     fn open(stream: &mut std::net::TcpStream, lines: &str) {
         write!(
             stream,
-            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{lines}\r\n",
+            "HTTP/1.1 200 OK\r\nX-Ev-Lineage: same\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{lines}\r\n",
             lines.len()
         )
         .unwrap();
@@ -291,7 +292,7 @@ mod tests {
         let body = format!("{MESSAGE}{{\"seq\":2,\"type\":");
         write!(
             cut,
-            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nX-Ev-Lineage: same\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
             body.len()
         )
         .unwrap();

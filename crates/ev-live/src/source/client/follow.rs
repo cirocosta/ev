@@ -75,7 +75,7 @@ impl Inner {
 /// The follow holds a watch on its machine's endpoint generation. When
 /// discovery moves the machine, the stream in flight is dropped and the
 /// follow retains the cursor and lineage. A changed lineage resets the
-/// folder before replay; a legacy stream resets on endpoint changes. A
+/// folder before replay; an unpinned cursor resets on endpoint changes. A
 /// batch advances the cursor only after `out` took it.
 pub(super) async fn run(
     inner: Arc<Inner>,
@@ -248,11 +248,7 @@ mod tests {
             let (mut stream, request) = request(stream).await;
             assert!(request.contains("after=0"));
             let body = "{\"seq\":1,\"time\":\"2026-01-01T00:00:00Z\",\"type\":\"session\",\"session\":{\"id\":\"s\",\"cwd\":\"/old\"}}\n";
-            let header = if old_lineage.is_empty() {
-                String::new()
-            } else {
-                format!("X-Ev-Lineage: {old_lineage}\r\n")
-            };
+            let header = format!("X-Ev-Lineage: {old_lineage}\r\n");
             stream.get_mut().write_all(format!("HTTP/1.1 200 OK\r\n{header}Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n", body.len()).as_bytes()).await.unwrap();
             let _ = held.await;
         });
@@ -270,11 +266,7 @@ mod tests {
                     tail.to_owned()
                 };
                 paths.push(request);
-                let header = if lineage.is_empty() {
-                    String::new()
-                } else {
-                    format!("X-Ev-Lineage: {lineage}\r\n")
-                };
+                let header = format!("X-Ev-Lineage: {lineage}\r\n");
                 let _ = stream.get_mut().write_all(format!("HTTP/1.1 200 OK\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
             }
             path_tx.send(paths).unwrap();
@@ -340,11 +332,6 @@ mod tests {
     #[tokio::test]
     async fn a_moved_route_with_changed_lineage_resets() {
         moved_route("old", "new", &[1, 0], true).await;
-    }
-
-    #[tokio::test]
-    async fn a_moved_legacy_route_resets_before_replay() {
-        moved_route("", "", &[0], true).await;
     }
 
     #[tokio::test]

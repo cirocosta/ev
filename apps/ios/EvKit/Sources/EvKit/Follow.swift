@@ -10,7 +10,7 @@ public extension EvClient {
     /// (signalled by a `.reset` element). Cancel the task to stop.
     ///
     /// `lineage` is the life of the journal the records through `after`
-    /// are of, as a `.named` element last said; nil when none was (#1562).
+    /// are of, as a `.named` element last said; nil for unbound local records.
     ///
     /// What was read waits in a bounded handoff until the reader takes
     /// it: a reader that is busy holds the reads back, nothing is
@@ -66,7 +66,7 @@ public extension EvClient {
                     // the view starts over, and the log is that one's.
                     position.generation = log?.forget(key, from: position.generation) ?? position.generation
                     await send(.reset)
-                } catch let e as EvError where [401, 403, 404].contains(e.status) {
+                } catch let e as EvError where e.code == "lineage" || [401, 403, 404].contains(e.status) {
                     await send(.failed(e))
                     break
                 } catch {
@@ -171,14 +171,15 @@ public extension EvClient {
         var lineage: String?
 
         /// Takes an events answer that names `named` as its journal's
-        /// life before its replay, or nil, or throws a cursor error: the
-        /// view and the kept log start over from the first record.
-        /// Records held are continued only by an answer of their own life.
-        /// Records of no named life are continued only by an answer that
-        /// names none either, as an older server's does: that keeps how
-        /// such a server was always followed, and cannot tell its journal
-        /// was replaced, so it gives no guarantee against a mixed history.
+        /// life before its replay, or throws a protocol error. Records held
+        /// are continued only by an answer of their own life; a different
+        /// named life resets the view and the kept log.
         mutating func admit(_ named: String?) throws {
+            guard let named, !named.isEmpty,
+                  named.utf8.allSatisfy({ $0 >= 33 && $0 <= 126 && $0 != 44 })
+            else {
+                throw EvError(status: 0, code: "lineage", message: "the event stream has no valid journal lineage")
+            }
             guard held > 0 || cursor > 0 else {
                 lineage = named
                 return
@@ -285,8 +286,8 @@ public extension EvClient {
         case event(Event)
         /// Records of the kept log, in order, before the stream connects.
         case events([Event])
-        /// The life of the journal what was handed over is of, nil when
-        /// the server names none: given back to `follow` with its cursor.
+        /// The life of the journal what was handed over is of; given back
+        /// to `follow` with its cursor.
         case named(String?)
         /// A failure that a reconnect cannot fix, such as a bad token.
         case failed(EvError)

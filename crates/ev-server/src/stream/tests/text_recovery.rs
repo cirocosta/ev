@@ -220,8 +220,11 @@ async fn a_dropped_final_delta_recovers_on_the_same_response() {
 
     // the provider now waits in silence. only a replacement snapshot
     // can supply the last delta while the assistant message is withheld.
-    let mut slow =
-        Viewer::new(follow(app.clone(), id.clone(), attached, EventView::Full).into_body());
+    let mut slow = Viewer::new(
+        follow(app.clone(), id.clone(), attached, EventView::Full)
+            .unwrap()
+            .into_body(),
+    );
     slow.until(|view| view.streamed.text == expected).await;
     assert!(!slow.streamed.gap);
     assert_eq!(slow.count(TYPE_TEXT), capacity);

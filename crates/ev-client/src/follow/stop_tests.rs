@@ -28,7 +28,7 @@ fn accepted<S: Read + Write>(mut stream: S) -> S {
 fn open(stream: &mut impl Write, lines: &str) {
     write!(
         stream,
-        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{lines}\r\n",
+        "HTTP/1.1 200 OK\r\nX-Ev-Lineage: same\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{lines}\r\n",
         lines.len()
     )
     .unwrap();

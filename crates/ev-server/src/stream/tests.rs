@@ -456,7 +456,9 @@ async fn a_slow_viewer_recovers_a_missed_controller_change() {
     assert_eq!(removed(), 0, "repeat claims must not retire the viewer");
     session.claim("second").unwrap();
 
-    let mut body = follow(app.clone(), session_id(), attached, EventView::Full).into_body();
+    let mut body = follow(app.clone(), session_id(), attached, EventView::Full)
+        .unwrap()
+        .into_body();
     let mut controllers = Vec::new();
     tokio::time::timeout(Duration::from_secs(5), async {
         while let Some(frame) = body.frame().await {
@@ -504,7 +506,9 @@ async fn slow_viewer(app: &App, root: &tempfile::TempDir) -> (Vec<u8>, u64, Vec<
     session.set_meta("client", change).unwrap();
     let mut journaled = records(&journal(root));
     assert_eq!(journaled.len() as u64, after + 1);
-    let mut body = follow(app.clone(), session_id(), attached, EventView::Full).into_body();
+    let mut body = follow(app.clone(), session_id(), attached, EventView::Full)
+        .unwrap()
+        .into_body();
     let mut received = Vec::new();
     read_records(&mut body, &mut received, 1).await;
     (received, after, journaled.pop().unwrap(), body)

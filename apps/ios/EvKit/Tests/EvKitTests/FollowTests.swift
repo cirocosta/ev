@@ -156,7 +156,7 @@ private func reopen(view: UInt64, disk: UInt64, journal: [UInt64]) async throws 
     let kept = EventLog(directory: dir)
     let lines = disk == 0 ? [] : (1 ... disk).map { ($0, Data(stale($0).utf8)) }
     let key = try EventLog.key(base: #require(URL(string: "http://stub.test")), session: "s")
-    kept.keep(key, lines, in: kept.kept(key).generation)
+    kept.keep(key, lines, in: kept.kept(key).generation, lineage: "fixture-life")
     let client = ServerStub.client(log: EventLog(directory: dir)) { n, request in
         let query = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?.queryItems
         let after = query?.first { $0.name == "after" }?.value.flatMap { UInt64($0) } ?? 0
@@ -172,7 +172,7 @@ private func reopen(view: UInt64, disk: UInt64, journal: [UInt64]) async throws 
     }
     let connections = 3
     var (connected, resets) = (0, 0)
-    following: for await element in client.follow("s", after: transcript.cursor) {
+    following: for await element in client.follow("s", after: transcript.cursor, lineage: "fixture-life") {
         switch element {
         case .connected: connected += 1
         case .reset: (transcript, resets) = (Transcript(), resets + 1)
@@ -251,19 +251,19 @@ private struct Reopened {
     let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
     let log = EventLog(directory: dir)
     let key = try EventLog.key(base: #require(URL(string: "http://stub.test")), session: "s")
-    log.keep(key, [1, 2].map { ($0, Data(stale($0).utf8)) }, in: log.kept(key).generation)
+    log.keep(key, [1, 2].map { ($0, Data(stale($0).utf8)) }, in: log.kept(key).generation, lineage: "fixture-life")
     let shorter = ServerStub.Answer(status: 409, body: Data(#"{"error":"shorter","code":"cursor"}"#.utf8))
     let a = ServerStub.client(log: log) { n, _ in
         guard n == 0 else { return ServerStub.Answer() }
         // B, which read the same kept log, had its answer first.
         let asked = log.kept(key, after: 2).generation
         if let started = log.forget(key, from: asked) {
-            log.keep(key, [(1, Data(record(1).utf8))], in: started)
+            log.keep(key, [(1, Data(record(1).utf8))], in: started, lineage: "fixture-life")
         }
         return shorter
     }
     var resets = 0
-    for await element in a.follow("s", after: 2) {
+    for await element in a.follow("s", after: 2, lineage: "fixture-life") {
         if case .reset = element {
             resets += 1
         }
@@ -284,7 +284,7 @@ private struct Reopened {
     let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
     let kept = EventLog(directory: dir)
     let key = try EventLog.key(base: #require(URL(string: "http://stub.test")), session: "s")
-    kept.keep(key, (1 ... 5000).map { ($0, Data(record($0).utf8)) }, in: kept.kept(key).generation)
+    kept.keep(key, (1 ... 5000).map { ($0, Data(record($0).utf8)) }, in: kept.kept(key).generation, lineage: "fixture-life")
     let client = ServerStub.client(log: EventLog(directory: dir)) { _, _ in .lines([live]) }
     let handoff = Handoff()
     var handoffs: [[UInt64]] = []
