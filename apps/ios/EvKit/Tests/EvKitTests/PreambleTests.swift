@@ -2,76 +2,76 @@
 import Foundation
 import Testing
 
-/// A preamble is the model's own line about the calls it is about to make,
-/// journaled as an assistant message whose phase is `commentary`
-/// (docs/tools.md, "Tool-run labels"). It labels one run of calls.
-struct PreambleTests {
-    private struct Log {
-        var transcript = Transcript()
-        var seq = 0
+private struct Log {
+    var transcript = Transcript()
+    var seq = 0
 
-        mutating func apply(_ type: String, _ body: [String: Any]) throws {
-            seq += 1
-            let key = type.replacingOccurrences(of: ".", with: "_")
-            let record: [String: Any] = ["seq": seq, "time": "2026-11-25T08:00:00Z", "type": type, key: body]
-            try transcript.apply(JSONDecoder().decode(Event.self, from: JSONSerialization.data(withJSONObject: record)))
+    mutating func apply(_ type: String, _ body: [String: Any]) throws {
+        seq += 1
+        let key = type.replacingOccurrences(of: ".", with: "_")
+        let record: [String: Any] = ["seq": seq, "time": "2026-11-25T08:00:00Z", "type": type, key: body]
+        try transcript.apply(JSONDecoder().decode(Event.self, from: JSONSerialization.data(withJSONObject: record)))
+    }
+
+    mutating func turn(_ id: String) throws {
+        try apply("turn.start", ["id": id])
+    }
+
+    mutating func end(_ id: String) throws {
+        try apply("turn.end", ["id": id, "status": "done"])
+    }
+
+    /// An assistant message: `phase` nil leaves the field out.
+    mutating func say(
+        _ text: String, phase: String? = nil, calls: [String] = [], tool: String = "shell",
+        interrupted: Bool = false
+    ) throws {
+        var body: [String: Any] = ["role": "assistant", "text": text]
+        body["phase"] = phase
+        if interrupted {
+            body["interrupted"] = true
         }
+        body["tool_calls"] = calls.map { ["id": $0, "name": tool, "arguments": ["command": "ls"]] }
+        try apply("message", body)
+    }
 
-        mutating func turn(_ id: String) throws {
-            try apply("turn.start", ["id": id])
-        }
+    mutating func result(_ id: String, failed: Bool = false) throws {
+        try apply("message", [
+            "role": "tool", "tool_call_id": id, "text": "ok", "failed": failed,
+            "facts": ["shell": ["exit_code": failed ? 1 : 0]],
+        ])
+    }
 
-        mutating func end(_ id: String) throws {
-            try apply("turn.end", ["id": id, "status": "done"])
-        }
+    mutating func think() throws {
+        try apply("reasoning", ["turn": "t", "duration_ms": 2500, "text": "Look at the tests."])
+    }
 
-        /// An assistant message: `phase` nil leaves the field out.
-        mutating func say(
-            _ text: String, phase: String? = nil, calls: [String] = [], tool: String = "shell",
-            interrupted: Bool = false
-        ) throws {
-            var body: [String: Any] = ["role": "assistant", "text": text]
-            body["phase"] = phase
-            if interrupted {
-                body["interrupted"] = true
-            }
-            body["tool_calls"] = calls.map { ["id": $0, "name": tool, "arguments": ["command": "ls"]] }
-            try apply("message", body)
-        }
-
-        mutating func result(_ id: String, failed: Bool = false) throws {
-            try apply("message", [
-                "role": "tool", "tool_call_id": id, "text": "ok", "failed": failed,
-                "facts": ["shell": ["exit_code": failed ? 1 : 0]],
-            ])
-        }
-
-        mutating func think() throws {
-            try apply("reasoning", ["turn": "t", "duration_ms": 2500, "text": "Look at the tests."])
-        }
-
-        var runs: [[ToolItem]] {
-            transcript.blocks.compactMap {
-                if case let .work(_, run) = $0 {
-                    run.tools
-                } else {
-                    nil
-                }
-            }
-        }
-
-        /// The prose the feed shows as messages of their own.
-        var prose: [String] {
-            transcript.blocks.compactMap {
-                if case let .item(item) = $0, case let .assistant(text) = item.kind, !item.isPreamble {
-                    text
-                } else {
-                    nil
-                }
+    var runs: [[ToolItem]] {
+        transcript.blocks.compactMap {
+            if case let .work(_, run) = $0 {
+                run.tools
+            } else {
+                nil
             }
         }
     }
 
+    /// The prose the feed shows as messages of their own.
+    var prose: [String] {
+        transcript.blocks.compactMap {
+            if case let .item(item) = $0, case let .assistant(text) = item.kind, !item.isPreamble {
+                text
+            } else {
+                nil
+            }
+        }
+    }
+}
+
+/// A preamble is the model's own line about the calls it is about to make,
+/// journaled as an assistant message whose phase is `commentary`
+/// (docs/tools.md, "Tool-run labels"). It labels one run of calls.
+struct PreambleTests {
     @Test func phaseIsDecodedLeniently() throws {
         func message(_ json: String) throws -> Message? {
             let line = #"{"seq":1,"time":"","type":"message","message":\#(json)}"#
