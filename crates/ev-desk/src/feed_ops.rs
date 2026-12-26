@@ -26,7 +26,10 @@ pub(crate) struct LinkMenu {
     pub serial: u64,
     pub at: Point,
     actions: Vec<FeedMenuAction>,
-    owner: MenuOwner,
+    /// The live source that journal actions need; copy reads only the
+    /// presented rows, so it survives a retired or replaced route.
+    owner: Option<MenuOwner>,
+    epoch: u64,
     index: usize,
     row: ev_live::Row,
     head: Option<(usize, ev_live::Row)>,
@@ -48,18 +51,40 @@ impl LinkMenu {
             if row.rev == old.rev && Arc::ptr_eq(&row.body, &old.body) {
                 return true;
             }
-            // Copy can follow a growing answer. Recorded and link actions
-            // still require the exact captured body and revision.
-            matches!(
-                self.actions.as_slice(),
-                [FeedMenuAction::CopyMessage(Role::Answer)]
-            ) && matches!((&*old.body, &*row.body), (RowBody::Text(a), RowBody::Text(b))
+            // Copy can follow a growing answer, and a captured address does
+            // not change with it. Recorded actions need the exact revision.
+            self.actions.iter().all(|a| {
+                matches!(
+                    a,
+                    FeedMenuAction::CopyMessage(Role::Answer) | FeedMenuAction::CopyAddress(_)
+                )
+            }) && matches!((&*old.body, &*row.body), (RowBody::Text(a), RowBody::Text(b))
                     if a.live && a.role == Role::Answer && b.role == a.role && b.opens == a.opens
                     && a.journal_seq.is_none() && b.journal_seq.is_none())
         };
-        self.owner.matches(snap)
+        snap.rows_epoch == self.epoch
+            && snap.reset_epoch == self.epoch
             && same(self.index, &self.row)
             && self.head.as_ref().is_none_or(|(i, head)| same(*i, head))
+    }
+
+    /// Whether the menu still names the latest and the presented rows. A
+    /// retired or replaced route takes only its journal actions.
+    fn current(&mut self, latest: &SessionSnap, shown: &SessionSnap) -> bool {
+        let routed = |o: &MenuOwner| o.matches(latest) && o.matches(shown);
+        if !self.owner.as_ref().is_some_and(routed)
+            && self.actions.iter().any(FeedMenuAction::routed)
+        {
+            self.actions.retain(|a| !a.routed());
+            self.owner = None;
+            self.focus_first |= self.keyboard;
+        }
+        !self.actions.is_empty() && self.valid(latest) && self.valid(shown)
+    }
+
+    fn may_run(&self, action: &FeedMenuAction, latest: &SessionSnap) -> bool {
+        self.valid(latest)
+            && (!action.routed() || self.owner.as_ref().is_some_and(|o| o.matches(latest)))
     }
 
     fn show(&mut self, ui: &mut Ui, styles: &crate::theme::Styles) -> Option<(usize, usize)> {
@@ -73,7 +98,7 @@ impl LinkMenu {
                 let item = Id::new(action.label())
                     .with(self.serial)
                     .with(self.row.id.0)
-                    .with(self.owner.epoch);
+                    .with(self.epoch);
                 if i == 0 && self.focus_first {
                     ui.focus(item);
                 }
@@ -107,6 +132,12 @@ pub(crate) enum FeedMenuAction {
 }
 
 impl FeedMenuAction {
+    /// Whether the action needs the live source that supplied the rows,
+    /// rather than only the presented rows (as copy does).
+    fn routed(&self) -> bool {
+        !matches!(self, Self::CopyAddress(_) | Self::CopyMessage(_))
+    }
+
     fn label(&self) -> &'static str {
         match self {
             Self::CopyMessage(Role::Answer) => "Copy Answer",
@@ -351,9 +382,12 @@ pub(crate) fn message_menu(
     mut actions: Vec<FeedMenuAction>,
 ) -> Option<LinkMenu> {
     let snap = data.snapshot();
-    let owner = MenuOwner::of(snap)?;
-    if !data.painted_source_matches() {
+    if snap.rows_epoch != snap.reset_epoch || !data.painted_source_matches() {
         return None;
+    }
+    let owner = MenuOwner::of(snap);
+    if owner.is_none() {
+        actions.retain(|a| !a.routed());
     }
     let row = data.row(index)?;
     let message = data.message(index);
@@ -365,9 +399,16 @@ pub(crate) fn message_menu(
         _ => (None, None),
     };
     if let Some((_, role)) = message {
-        actions.insert(0, FeedMenuAction::CopyMessage(role));
+        // the link the reader pointed at comes first
+        let at = actions
+            .iter()
+            .take_while(|a| matches!(a, FeedMenuAction::CopyAddress(_)))
+            .count();
+        actions.insert(at, FeedMenuAction::CopyMessage(role));
     }
-    if let Some(seq) = seq {
+    if let Some(seq) = seq
+        && let Some(owner) = &owner
+    {
         if owner.incarnation.is_some() {
             actions.push(FeedMenuAction::Transcript(seq.get()));
         }
@@ -395,6 +436,7 @@ pub(crate) fn message_menu(
         at,
         actions,
         owner,
+        epoch: snap.reset_epoch,
         index,
         row,
         head: (head_index != index).then_some((head_index, head)),
@@ -493,10 +535,8 @@ impl Desk {
         let mut menu = self.link_menu.take()?;
         let index = self.tabs.find_serial(menu.serial)?;
         let tab = self.tabs.get(index)?;
-        let current = tab.data.slot().load();
         if !self.resource_visible(Resource::Session(menu.serial))
-            || !menu.valid(&current)
-            || !menu.valid(tab.data.snapshot())
+            || !menu.current(&tab.data.slot().load(), tab.data.snapshot())
             || !menu
                 .actions
                 .iter()
@@ -513,7 +553,7 @@ impl Desk {
         let key = tab.key.clone();
         if let Some((i, order)) = menu.show(ui, &self.styles) {
             let action = &menu.actions[i];
-            if !menu.valid(&tab.data.slot().load()) {
+            if !menu.may_run(action, &tab.data.slot().load()) {
                 return None;
             }
             if matches!(
@@ -533,7 +573,7 @@ impl Desk {
                     self.open_message_transcript(
                         &key,
                         *seq,
-                        menu.owner.incarnation.as_deref()?.to_owned(),
+                        menu.owner.as_ref()?.incarnation.as_deref()?.to_owned(),
                     );
                     None
                 }
