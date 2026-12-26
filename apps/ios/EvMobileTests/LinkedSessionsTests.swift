@@ -32,16 +32,10 @@ import Testing
         transcript.apply(start)
         let child = try #require(transcript.linked.rows.first)
         let began = ContinuousClock.now
+        let read = LinkedObservations.Read(request: request, scope: scope, bindings: [child], started: began)
         var receipts = LinkedObservations()
         receipts.receive(
-            reply,
-            request: request,
-            scope: scope,
-            currentScope: scope,
-            bindings: [child],
-            current: [child],
-            started: began,
-            now: began.advanced(by: .seconds(4))
+            reply, for: read, currentScope: scope, current: [child], now: began.advanced(by: .seconds(4))
         )
         #expect(receipts.status(child, scope: scope, now: began.advanced(by: .seconds(4))) == .running)
         #expect(receipts.status(child, scope: scope, now: began.advanced(by: .seconds(5))) == .unknown)
@@ -52,43 +46,18 @@ import Testing
         resumedScope.visibilityEpoch = 2
         #expect(receipts.status(child, scope: resumedScope, now: began) == .unknown)
         var resumed = LinkedObservations()
-        resumed.receive(
-            reply,
-            request: request,
-            scope: scope,
-            currentScope: resumedScope,
-            bindings: [child],
-            current: [child],
-            started: began,
-            now: began
-        )
+        resumed.receive(reply, for: read, currentScope: resumedScope, current: [child], now: began)
         #expect(resumed.receipts.isEmpty) // old response held across scene inactive/active
 
         var changed = child
         changed.revision = 2
         #expect(receipts.status(changed, scope: scope, now: began) == .unknown)
-        receipts.receive(
-            reply,
-            request: request,
-            scope: scope,
-            currentScope: newScope,
-            bindings: [child],
-            current: [changed],
-            started: began,
-            now: began
-        )
+        receipts.receive(reply, for: read, currentScope: newScope, current: [changed], now: began)
         #expect(receipts.status(changed, scope: newScope, now: began) == .unknown)
         receipts.expire(began.advanced(by: .seconds(5)))
         #expect(receipts.receipts.isEmpty)
         receipts.receive(
-            reply,
-            request: request,
-            scope: scope,
-            currentScope: scope,
-            bindings: [child],
-            current: [child],
-            started: began,
-            now: began.advanced(by: .seconds(5))
+            reply, for: read, currentScope: scope, current: [child], now: began.advanced(by: .seconds(5))
         )
         #expect(receipts.receipts.isEmpty)
 
@@ -250,16 +219,8 @@ import Testing
         for (batch, elapsed, expected) in [(first, 0, 20), (second, 2, 40), (third, 4, 43)] {
             let (request, response) = try reply(batch)
             let start = began.advanced(by: .seconds(elapsed))
-            observations.receive(
-                response,
-                request: request,
-                scope: scope,
-                currentScope: scope,
-                bindings: batch,
-                current: children,
-                started: start,
-                now: start
-            )
+            let read = LinkedObservations.Read(request: request, scope: scope, bindings: batch, started: start)
+            observations.receive(response, for: read, currentScope: scope, current: children, now: start)
             #expect(counts(at: elapsed).running == expected)
             #expect(counts(at: elapsed).unknown == unresolved.count - expected)
         }
@@ -268,16 +229,8 @@ import Testing
         #expect(expired.running == 23 && expired.unknown == 21)
         let (request, response) = try reply(first, override: true)
         let renewed = began.advanced(by: .seconds(6))
-        observations.receive(
-            response,
-            request: request,
-            scope: scope,
-            currentScope: scope,
-            bindings: first,
-            current: children,
-            started: renewed,
-            now: renewed
-        )
+        let read = LinkedObservations.Read(request: request, scope: scope, bindings: first, started: renewed)
+        observations.receive(response, for: read, currentScope: scope, current: children, now: renewed)
         let refreshed = counts(at: 6)
         #expect(refreshed.running == 41 && refreshed.waiting == 1 && refreshed.unknown == 2)
         let nextExpired = counts(at: 7)
