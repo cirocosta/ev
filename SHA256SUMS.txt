@@ -1,0 +1,5 @@
+04ced6dd82bddb3b2660cc06b68fb1137f50d1b34c742819537921ec57e68b08  archive-clean-desk.log
+388734dff33795f15fc686f406908085ad02c9a4371062d9eee626a1c33eb604  archive-clean-live.log
+7f2f45ec28ea98622fedcbd5e5780848023c56467f29cbcadbeed5eb5bd3c821  archive-clean-mac-desk.log
+0e6b01e98aea3836eb40c79701ef3c4b499fd01fbd9ec5b794491d3bd78b8066  archive-clean-mac-live.log
+e4d91b4a416cb6aa1369df1e97a199c544a2b1444b9c6d117c4e80ec1a43bed6  README.md

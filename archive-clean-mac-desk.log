@@ -1,0 +1,79 @@
+   Compiling ev-protocol v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-clean/crates/ev-protocol)
+   Compiling ev-visuals v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-clean/crates/ev-visuals)
+   Compiling ev-mermaid v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-clean/crates/ev-mermaid)
+   Compiling ev-browser v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-clean/crates/ev-browser)
+   Compiling ev-computer v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-clean/crates/ev-computer)
+   Compiling ev-raster v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-clean/crates/ev-raster)
+   Compiling ev-client v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-clean/crates/ev-client)
+   Compiling ev-provider v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-clean/crates/ev-provider)
+   Compiling ev-voice v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-clean/crates/ev-voice)
+   Compiling ev-mcp v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-clean/crates/ev-mcp)
+   Compiling ev-remote v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-clean/crates/ev-remote)
+   Compiling ev-tools v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-clean/crates/ev-tools)
+   Compiling ev-dictation v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-clean/crates/ev-dictation)
+   Compiling ev-live v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-clean/crates/ev-live)
+   Compiling ev-store v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-clean/crates/ev-store)
+   Compiling ev-validate v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-clean/crates/ev-validate)
+   Compiling ev-edit v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-clean/crates/ev-edit)
+   Compiling ev-desk v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-clean/crates/ev-desk)
+   Compiling ev-session v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-clean/crates/ev-session)
+   Compiling ev-server v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/archive-clean/crates/ev-server)
+    Finished `release` profile [optimized] target(s) in 2m 33s
+     Running tests/desk/main.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/desk-a542b6119918ca25)
+
+running 52 tests
+test archives_checks::a_click_on_a_checkbox_checks_that_record_when_a_newer_one_sorted_in_under_it ... ok
+test archives_checks::a_drag_between_the_dialog_and_the_dim_keeps_the_dialog ... ok
+test archives_checks::a_message_typed_after_the_dialog_opened_is_asked_about_before_the_delete ... ok
+test archives_checks::a_press_on_one_record_cannot_release_on_the_next ... ok
+test archives_checks::a_record_that_leaves_the_listing_is_not_checked_any_more ... ok
+test archives_checks::a_refresh_that_finds_a_new_subagent_sends_no_delete_and_says_so ... ok
+test archives_checks::a_shift_click_ranges_over_the_records_the_reader_saw ... ok
+test archives_checks::an_archive_clears_only_its_own_notice_when_titles_repeat ... ok
+test archives_checks::an_archive_whose_answer_was_lost_is_not_told_as_failed ... ok
+test archives_checks::an_uncertain_delete_stops_its_machine_and_what_was_not_sent_is_named_apart ... ok
+test archives_checks::archiving_a_session_keeps_the_tab_that_holds_an_unsent_message ... ok
+test archives_checks::archiving_closes_the_tab_of_a_session_whose_terminal_was_live ... ok
+test archives_checks::delayed_archive_failure_stays_above_the_invoking_panes_composer ... ok
+test archives_checks::finish_archive_cleanup_is_offered_to_a_closed_session_only ... ok
+test archives_checks::nothing_can_be_unchecked_under_a_deletion_that_is_planning ... ok
+test archives_checks::select_all_checks_the_records_shown_when_it_was_pressed_not_those_that_arrive ... ok
+test archives_checks::select_all_takes_the_records_the_reader_saw_not_those_published_under_the_press ... ok
+test archives_checks::the_dialog_of_one_deletion_names_the_session_and_its_machine ... ok
+test archives_page::a_lost_answer_is_told_as_uncertain_and_the_record_stays ... ok
+test archives_page::a_subagent_of_a_session_that_is_not_archived_is_refused_with_the_old_words ... ok
+test archives_page::archiving_starts_at_once_and_another_clients_control_arms_the_next_click ... ok
+test archives_page::back_to_app_puts_the_page_away ... ok
+test archives_page::command_a_on_the_list_checks_every_shown_record ... ok
+test archives_page::deleting_asks_first_and_only_a_confirmation_deletes ... ok
+test archives_page::escape_clears_the_checks_before_it_leaves_the_page ... ok
+test archives_page::narrow_archives_give_the_list_a_readable_finite_viewport ... ok
+test archives_page::narrow_archives_retain_filter_checks_and_record_folds_through_navigation ... ok
+test archives_page::narrow_keyboard_reaches_the_preview_and_full_record ... ok
+test archives_page::narrow_list_owns_a_finite_viewport_and_reaches_its_last_row ... ok
+test archives_page::narrow_list_shows_the_deletion_report_after_its_last_record_goes ... ok
+test archives_page::select_all_checks_every_shown_record_and_the_dialog_counts_them ... ok
+test archives_page::selecting_a_record_shows_its_summary_and_the_actions_its_state_allows ... ok
+test archives_page::start_from_context_opens_home_with_a_block_that_cites_the_summary ... ok
+test archives_page::the_dialog_warns_when_a_session_to_delete_has_an_unsent_message ... ok
+test archives_page::the_execution_timeline_opens_beside_the_session ... ok
+test archives_page::the_full_record_opens_the_session_in_a_tab ... ok
+test archives_page::the_search_keeps_the_records_that_match_every_word ... ok
+test archives_page::the_sidebars_archive_row_opens_the_page_with_archived_sessions_newest_first ... ok
+test archives_page::up_and_down_browse_from_the_search_and_enter_opens_the_full_record ... ok
+test archives_running::a_report_of_an_earlier_deletion_is_not_taken_for_the_next_ones ... ok
+test archives_running::edits_to_a_warned_draft_survive_the_delete_reply ... ok
+test archives_running::edits_to_a_warned_file_survive_the_delete_reply ... ok
+test archives_running::keys_do_not_stop_a_deletion_that_runs_and_a_second_confirm_sends_nothing ... ok
+test archives_running::leaving_the_page_during_a_deletion_still_reports_it_and_closes_the_tabs ... ok
+test archives_running::quitting_during_a_deletion_is_refused_and_says_why ... ok
+test archives_running::text_typed_in_a_target_after_confirming_keeps_its_tab_and_is_told ... ok
+test archives_running::unsaved_edits_that_the_dialog_named_go_with_the_session ... ok
+test archives_scale::a_record_is_the_sidebars_row ... ok
+test archives_scale::the_delete_dialog_is_one_panel ... ok
+test archives_scale::the_list_shares_the_sidebars_edges_and_the_title_heads_the_column ... ok
+test archives_scale::the_record_is_on_the_page ... ok
+test page_tabs::selecting_settings_from_archives_shows_settings ... ok
+
+test result: ok. 52 passed; 0 failed; 0 ignored; 0 measured; 1934 filtered out; finished in 0.43s
+

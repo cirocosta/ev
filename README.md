@@ -1,0 +1,3 @@
+# Remove retired archive discard mode
+
+Exact 2e60c2c69 (full hash in source PR). Mac 27.2.1 locked release: 11 live archive tests and 52 Desk archive-related tests passed. XPS locked offline: 11 archive tests passed and Linux-preview Desk compile check passed. Format and diff check clean. No live provider, physical UI presentation or production state. Type-level removal makes the retired discard option unrepresentable; generic uncertain error handling, confirmed claim, child ordering, review, draft/save blocking and historical receipts are unchanged. No runtime performance claim for this removal of obsolete UI branches.
