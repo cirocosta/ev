@@ -37,7 +37,7 @@ struct GitHubPhotoRendering {
 }
 
 extension EnvironmentValues {
-    @Entry var githubPhotoRendering: GitHubPhotoRendering? = nil
+    @Entry var githubPhotoRendering: GitHubPhotoRendering?
 }
 
 struct GitHubPhotoProse: View {
