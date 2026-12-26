@@ -253,8 +253,14 @@ mod tests {
 
     #[test]
     fn bounds_the_source() {
-        let long = "a".repeat(MAX_SOURCE_BYTES + 1);
-        assert!(matches!(prepare(&long), Err(Error::Limit(_))));
+        let prefix = "erDiagram\n%%";
+        let comment = "é".repeat((MAX_SOURCE_BYTES - prefix.len()) / 'é'.len_utf8());
+        let mut source = format!("{prefix}{comment}");
+        assert_eq!(source.len(), MAX_SOURCE_BYTES);
+        assert!(prepare(&source).is_ok());
+
+        source.push('\n');
+        assert!(matches!(prepare(&source), Err(Error::Limit(_))));
         assert!(matches!(
             prepare("  \n"),
             Err(Error::Syntax { line: 1, .. })
