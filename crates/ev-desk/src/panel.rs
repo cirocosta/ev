@@ -394,7 +394,8 @@ impl Desk {
             | Action::Voice
             | Action::OpenTerminal
             | Action::NewTerminal
-            | Action::EditDraft => {
+            | Action::EditDraft
+            | Action::AssistantDetails => {
                 let own = self.panel_session();
                 self.leaves(own.as_ref(), move |desk| desk.run(action));
             }

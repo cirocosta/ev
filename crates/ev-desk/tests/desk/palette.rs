@@ -55,6 +55,16 @@ fn cmd_k_opens_in_all_and_the_same_key_or_escape_closes_it_with_the_keyboard_bac
 }
 
 #[test]
+fn a_regular_session_is_not_offered_assistant_details() {
+    let mut rig = Rig::new(calm(), 1);
+    rig.ready();
+    open(&mut rig);
+    rig.type_text("assistant details");
+    rig.nudge();
+    assert!(!labels(&mut rig).iter().any(|l| l == "Assistant details"));
+}
+
+#[test]
 fn escape_from_the_palette_returns_focus_to_its_chrome_invoker() {
     struct FocusHome(Option<ev_ui::Id>);
 

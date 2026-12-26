@@ -216,6 +216,16 @@ impl Desk {
                 Action::EditDraft,
             ));
         }
+        // like the tab menu's entry: only for a named assistant's chapter
+        if let Some(key) = self.command_resource().and_then(|r| self.resource_owner(r))
+            && self.named_identity(key).is_some()
+        {
+            items.push(action_item(
+                "Assistant details",
+                None,
+                Action::AssistantDetails,
+            ));
+        }
         for (name, key, action) in self.keys.actions() {
             if items
                 .iter()
@@ -449,6 +459,12 @@ impl Desk {
             }
             // the editor takes the keyboard, not the box
             Target::Action(Action::EditDraft) => self.open_draft(),
+            // the one the palette opened over, not whichever tab is active now
+            Target::Action(Action::AssistantDetails) => {
+                if let Some(who) = context.and_then(|key| self.named_identity(&key)) {
+                    self.edit_named_assistant(who);
+                }
+            }
             Target::Action(action) => {
                 self.focus_composer();
                 self.run(action);

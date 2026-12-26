@@ -67,25 +67,6 @@ pub(crate) struct VoiceUi {
     pub(super) menu: super::voice_menu::Menu,
 }
 
-pub(crate) fn choices(state: &State, key: &SessionKey) -> VoiceChoices {
-    if state.key.as_ref() != Some(key) {
-        return VoiceChoices::Start;
-    }
-    match state.phase {
-        Phase::Listening | Phase::Speaking | Phase::Muted => {
-            if state.muted {
-                VoiceChoices::Muted
-            } else if state.phase == Phase::Speaking {
-                VoiceChoices::Speaking
-            } else {
-                VoiceChoices::Live
-            }
-        }
-        Phase::Joining | Phase::Ending => VoiceChoices::End,
-        Phase::Off | Phase::Interrupted | Phase::Error => VoiceChoices::Start,
-    }
-}
-
 fn rejoin_muted(state: &State, key: &SessionKey) -> bool {
     state.muted
         && state.key.as_ref() == Some(key)
@@ -124,6 +105,34 @@ impl VoiceUi {
     fn pending_for(&self, key: &SessionKey) -> bool {
         self.checking.as_ref().is_some_and(|c| c.start.key == *key)
             || self.next.as_ref().is_some_and(|n| n.start.key == *key)
+    }
+
+    /// The picker's choices: a held check for this session, even one that
+    /// moves a call from elsewhere, can only be cancelled.
+    pub(crate) fn choices(&self, state: &State, key: &SessionKey) -> VoiceChoices {
+        if self.pending_for(key) {
+            return VoiceChoices::End;
+        }
+        if state.key.as_ref() != Some(key) {
+            return if attached(state.phase) {
+                VoiceChoices::Move
+            } else {
+                VoiceChoices::Start
+            };
+        }
+        match state.phase {
+            Phase::Listening | Phase::Speaking | Phase::Muted => {
+                if state.muted {
+                    VoiceChoices::Muted
+                } else if state.phase == Phase::Speaking {
+                    VoiceChoices::Speaking
+                } else {
+                    VoiceChoices::Live
+                }
+            }
+            Phase::Joining | Phase::Ending => VoiceChoices::End,
+            Phase::Off | Phase::Interrupted | Phase::Error => VoiceChoices::Start,
+        }
     }
 
     pub(crate) fn composer<'a>(
@@ -181,6 +190,8 @@ impl ComposerVoice<'_> {
                 (label(state.phase), level, stop, icon, action)
             }
         };
+        let muted = matches!(self, Self::Room(state, _) if state.muted
+            && matches!(state.phase, Phase::Listening | Phase::Speaking | Phase::Muted));
         let ink = if self.tinted() {
             role::MODE_VOICE
         } else {
@@ -195,6 +206,11 @@ impl ComposerVoice<'_> {
                 .gap(2.0)
                 .align(Align::Center, Align::Center),
             |ui| {
+                // A static crossed-out microphone, because quiet bars look alike.
+                if muted {
+                    icons::declare(ui, marks, Id::new("muted"), Icon::MicOff, 14.0, ink);
+                    return;
+                }
                 for (i, h) in [4.0_f32, 7.0, 10.0, 6.0, 4.0].into_iter().enumerate() {
                     let rise = if i % 2 == 0 { 6.0 } else { 3.0 };
                     ui.container(
@@ -273,10 +289,11 @@ impl ComposerVoice<'_> {
 }
 
 fn meter_enabled(state: &State) -> bool {
-    if state.muted || !matches!(state.phase, Phase::Speaking | Phase::Listening) {
-        return false;
-    }
-    !reduce_motion()
+    meter_moves(state, false) && !reduce_motion()
+}
+
+fn meter_moves(state: &State, reduced: bool) -> bool {
+    !reduced && !state.muted && matches!(state.phase, Phase::Speaking | Phase::Listening)
 }
 
 /// Whether the reader asked the system for less motion.
@@ -747,7 +764,7 @@ impl Desk {
                 Act::Unmute => {
                     matches!(state.phase, Phase::Listening | Phase::Speaking) && !state.muted
                 }
-                _ => false,
+                Act::Cut => false,
             };
             if accepted
                 && r.attempt == state.attempt
@@ -775,6 +792,21 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_meter_stands_still_when_muted_or_the_reader_wants_less_motion() {
+        let live = |phase, muted| State {
+            phase,
+            muted,
+            ..State::default()
+        };
+        for phase in [Phase::Listening, Phase::Speaking] {
+            assert!(meter_moves(&live(phase, false), false));
+            assert!(!meter_moves(&live(phase, false), true));
+            assert!(!meter_moves(&live(phase, true), false));
+        }
+        assert!(!meter_moves(&live(Phase::Muted, true), false));
+    }
 
     #[test]
     fn voice_rejoin_preserves_mute_after_an_error_or_interruption() {
