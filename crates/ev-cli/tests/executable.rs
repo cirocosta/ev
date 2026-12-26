@@ -3344,6 +3344,7 @@ fn close_fixture(
     listener: std::os::unix::net::UnixListener,
     info: String,
     replies: Vec<(String, &'static str, Value)>,
+    hold_receipt: Option<mpsc::Receiver<()>>,
 ) -> std::thread::JoinHandle<usize> {
     std::thread::spawn(move || {
         let mut replies = replies.into_iter();
@@ -3371,6 +3372,17 @@ fn close_fixture(
             } else {
                 let (expected, status, body) = replies.next().expect("unexpected session request");
                 assert_eq!(request.trim_end(), format!("{expected} HTTP/1.1"));
+                if replies.len() == 0
+                    && let Some(finished) = &hold_receipt
+                {
+                    // keep the last GET unanswered until close exits; a slow client
+                    // instead receives the valid receipt and fails the output check.
+                    let start = Instant::now();
+                    if finished.recv_timeout(Duration::from_secs(8)).is_ok() {
+                        eprintln!("held receipt GET to close exit: {:?}", start.elapsed());
+                        continue;
+                    }
+                }
                 (status, body.to_string())
             };
             write!(
@@ -3402,6 +3414,9 @@ fn close_reports_only_the_exact_archived_workspace_disposition() {
         ("future", Some("future"), true, UNKNOWN),
         ("missing", None, false, UNKNOWN),
         ("replaced", Some("reclaimed"), true, UNKNOWN),
+        ("wrong status", Some("reclaimed"), true, UNKNOWN),
+        ("wrong id", Some("reclaimed"), true, UNKNOWN),
+        ("held receipt", Some("reclaimed"), true, UNKNOWN),
         ("not found", None, false, UNKNOWN),
         ("existing directory", None, true, ""),
         ("refused", Some("pending"), false, ""),
@@ -3425,8 +3440,11 @@ fn close_reports_only_the_exact_archived_workspace_disposition() {
                 closed["archive"]["volume_cleanup"] = json!(phase);
             }
         }
-        if case == "replaced" {
-            closed["incarnation"] = json!("replacement");
+        match case {
+            "replaced" => closed["incarnation"] = json!("replacement"),
+            "wrong status" => closed["status"] = json!("idle"),
+            "wrong id" => closed["id"] = json!("fedcba9876543210fedcba9876543210"),
+            _ => {}
         }
         if matches!(case, "historical" | "kept") {
             row = closed.clone(); // replay an already complete archive
@@ -3453,8 +3471,17 @@ fn close_reports_only_the_exact_archived_workspace_disposition() {
             };
             replies.push((format!("GET {route}"), status, body));
         }
-        let server = close_fixture(listener, info, replies);
+        let (finished, hold) = mpsc::channel();
+        let server = close_fixture(
+            listener,
+            info,
+            replies,
+            (case == "held receipt").then_some(hold),
+        );
         let output = run(root, &["close", id]);
+        if case == "held receipt" {
+            finished.send(()).unwrap();
+        }
         drop(std::os::unix::net::UnixStream::connect(root.join("state/ev.sock")).unwrap());
         let remaining = server.join().unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();

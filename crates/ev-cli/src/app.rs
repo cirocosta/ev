@@ -964,7 +964,7 @@ impl App {
         if session.volume.is_some() {
             // replaying a completed archive preserves its original disposition.
             let archive = client
-                .session(&session.id)
+                .session_with_timeout(&session.id, Duration::from_secs(2))
                 .ok()
                 .filter(|row| {
                     row.incarnation.as_deref() == Some(expected)
