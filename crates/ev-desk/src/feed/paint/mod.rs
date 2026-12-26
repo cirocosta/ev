@@ -759,7 +759,7 @@ impl FeedPrepare {
                 self.document.then_some(width),
             ),
             RowBody::Tool(_) | RowBody::Child(_) => tool::height(row),
-            RowBody::Group(_) => group::HEIGHT,
+            RowBody::Group(head) => group::height(head),
             RowBody::Output(chunk) => detail::estimate_output(chunk, w),
             RowBody::Diff(chunk) => detail::estimate_diff(chunk, shown),
             RowBody::Tests(_) | RowBody::TestFile(_) => 26.0,
