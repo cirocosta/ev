@@ -632,8 +632,40 @@ pub fn compress(json: &[u8]) -> Result<Option<Vec<u8>>, Error> {
 /// The body without its input, which goes where `input` is null.
 fn envelope(model: &str, effort: &str, typed: bool, request: &Request) -> Result<Value, Error> {
     let output_limit = request.output_limit()?;
-    let tools:Vec<_>=request.tools.iter().map(|t|json!({"type":"function","name":t.name,"description":t.description,"parameters":t.parameters,"strict":false})).collect();
-    let mut body = json!({"model":model,"prompt_cache_key":if request.cache_key.is_empty(){&request.session}else{&request.cache_key},"instructions":if request.instructions.is_empty(){"You are a helpful coding assistant."}else{&request.instructions},"input":Value::Null,"tools":tools,"store":false,"stream":true,"parallel_tool_calls":true,"include":["reasoning.encrypted_content"]});
+    let tools = request
+        .tools
+        .iter()
+        .map(|tool| {
+            json!({
+                "type": "function",
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": tool.parameters,
+                "strict": false,
+            })
+        })
+        .collect();
+    let key = if request.cache_key.is_empty() {
+        &request.session
+    } else {
+        &request.cache_key
+    };
+    let instructions = if request.instructions.is_empty() {
+        "You are a helpful coding assistant."
+    } else {
+        &request.instructions
+    };
+    let mut body = json!({
+        "model": model,
+        "prompt_cache_key": key,
+        "instructions": instructions,
+        "input": null,
+        "store": false,
+        "stream": true,
+        "parallel_tool_calls": true,
+        "include": ["reasoning.encrypted_content"],
+    });
+    body["tools"] = Value::Array(tools);
     if typed && let Some(base) = request.reasoning_base {
         body["reasoning"] = json!({"effort":base,"summary":"auto"});
     } else if !effort.is_empty() && effort != "auto" {
@@ -704,7 +736,8 @@ fn message_items(
     }
     let content = images.parts(message, false, None, model);
     if !content.is_empty() {
-        let mut value = json!({"type":"message","role":message.role,"content":content});
+        let mut value = json!({"type":"message","role":message.role});
+        value["content"] = Value::Array(content);
         if !message.phase.is_empty() {
             value["phase"] = json!(message.phase);
         }
