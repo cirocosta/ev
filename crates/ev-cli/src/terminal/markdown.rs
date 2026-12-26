@@ -1,6 +1,7 @@
 //! Layout for a completed reply. Only the composer changes after these rows print.
 mod table;
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
@@ -53,9 +54,9 @@ impl Line {
         }
     }
 
-    fn paint(&self, range: Range<usize>, color: bool) -> String {
+    fn paint(&self, range: Range<usize>, color: bool) -> Cow<'_, str> {
         if !color {
-            return self.text[range].to_owned();
+            return Cow::Borrowed(&self.text[range]);
         }
         let mut out = String::new();
         let mut pos = range.start;
@@ -70,7 +71,7 @@ impl Line {
             out.push_str(&feed::paint(&self.text[start..pos], style, true));
         }
         out.push_str(&self.text[pos..range.end]);
-        out
+        Cow::Owned(out)
     }
 }
 
