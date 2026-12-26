@@ -87,6 +87,7 @@ pub mod timing;
 mod unload;
 mod voice;
 mod volumes;
+mod work_cancel;
 pub(crate) use background::AuditBudget;
 pub use background::{Background, BackgroundConfig};
 pub(crate) use unload::UNLOAD_AFTER;
@@ -866,32 +867,6 @@ impl Session {
             Some(expected),
             "session_incarnation_mismatch",
         )
-    }
-    /// Cancel the turn and wake whatever waits on it.
-    fn cancel_work(&self, owner: &Inner) {
-        if let Some(cancel) = &owner.cancel {
-            cancel.store(true, Ordering::Release);
-        }
-        self.changed.notify_all();
-        self.wake_tools();
-    }
-    /// Wait until no turn, save or forwarded decision is running.
-    fn wait_work_settled<'a>(&'a self, mut owner: MutexGuard<'a, Inner>) -> MutexGuard<'a, Inner> {
-        while owner.cancel.is_some() || owner.saving || owner.forwarding {
-            owner = self
-                .changed
-                .wait(owner)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
-        owner
-    }
-    /// Wake tool waits, such as shell observations, and provider calls
-    /// to see a cancel flag just set.
-    fn wake_tools(&self) {
-        if let Some(tools) = self.tools.get() {
-            tools.wake();
-        }
-        ev_provider::wake_cancelled();
     }
     pub fn decide(&self, client: &str, decision: Decision) -> Result<()> {
         self.decide_with_control(client, decision, false)
