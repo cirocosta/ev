@@ -12,10 +12,10 @@ use crate::catalog::FileKey;
 use crate::error::dirty_as_conflict;
 use crate::github;
 use crate::journal::AppendClass;
-use crate::lifecycle::{RequestSettings, hash_json, run_project, validate_history};
+use crate::lifecycle::{hash_json, run_project, validate_history};
 use crate::{
-    Arc, Duration, ErrorCode, Manager, Path, PathBuf, Result, Session, SessionError, Value, fs,
-    json, lock, now, text, valid_id, validate_id,
+    Arc, Duration, ErrorCode, Manager, Path, PathBuf, Result, Session, SessionError, Settings,
+    Value, fs, json, lock, now, text, valid_id, validate_id,
 };
 use ev_protocol::{SessionVolume, VolumeInput, valid_input_name};
 use ev_store::project::{Definition, cached_version, normalize_repository, switch_branch};
@@ -39,6 +39,17 @@ struct Request {
     settings: RequestSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pod: Option<ev_protocol::PodRequest>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct RequestSettings {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    provider: String,
+    model: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    effort: String,
+    permissions: String,
 }
 
 /// What a volume session request asks for, hashed as its retry identity.
@@ -151,6 +162,24 @@ fn before_volume_journal(mut error: SessionError) -> SessionError {
 type Recorded<'a> = &'a dyn Fn(&Arc<Session>);
 
 impl Manager {
+    fn project_settings(&self, requested: &RequestSettings) -> Result<Settings> {
+        let provider = ev_provider::config::Store::new(
+            self.config.config_directory.clone(),
+            self.config.provider.codex_home.clone(),
+            self.config.provider.environment.clone(),
+        );
+        let mut settings = provider
+            .volume_session_settings(&requested.provider, &requested.model, &requested.effort)
+            .map_err(|error| match error {
+                ev_provider::Error::Io(_) => SessionError::unavailable(error.to_string()),
+                _ => SessionError::invalid(error.to_string()),
+            })?;
+        if !requested.permissions.is_empty() {
+            settings.permissions.clone_from(&requested.permissions);
+        }
+        Ok(settings)
+    }
+
     /// Canonical typed intent for matching observers of an in-flight start.
     pub fn volume_launch_intent(raw: Value) -> Result<(String, Value)> {
         let request: Request = serde_json::from_value(raw)?;

@@ -2,7 +2,7 @@
 use crate::error::dirty_as_conflict;
 use crate::{
     Arc, AuthoritativeState, Duration, Manager, Ordering, Path, PathBuf, Result, Session,
-    SessionError, Settings, Value, fs, lock,
+    SessionError, Value, fs, lock,
 };
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -43,36 +43,8 @@ impl Manager {
             Err(error) => Err(error.into()),
         }
     }
-
-    pub(crate) fn project_settings(&self, requested: &RequestSettings) -> Result<Settings> {
-        let provider = ev_provider::config::Store::new(
-            self.config.config_directory.clone(),
-            self.config.provider.codex_home.clone(),
-            self.config.provider.environment.clone(),
-        );
-        let mut settings = provider
-            .volume_session_settings(&requested.provider, &requested.model, &requested.effort)
-            .map_err(|error| match error {
-                ev_provider::Error::Io(_) => SessionError::unavailable(error.to_string()),
-                _ => SessionError::invalid(error.to_string()),
-            })?;
-        if !requested.permissions.is_empty() {
-            settings.permissions.clone_from(&requested.permissions);
-        }
-        Ok(settings)
-    }
 }
 
-#[derive(Serialize, serde::Deserialize, Default)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct RequestSettings {
-    #[serde(skip_serializing_if = "String::is_empty")]
-    provider: String,
-    model: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    effort: String,
-    permissions: String,
-}
 pub(crate) fn hash_json(value: &impl Serialize) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
 }
@@ -154,7 +126,8 @@ mod tests {
     use super::*;
     use crate::journal::AppendClass;
     use crate::{
-        AtomicBool, BTreeMap, Config, ErrorCode, Parent, ResourceCleanup, json, new_id, now, text,
+        AtomicBool, BTreeMap, Config, ErrorCode, Parent, ResourceCleanup, Settings, json, new_id,
+        now, text,
     };
 
     pub(super) struct Fixture {
