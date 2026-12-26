@@ -40,6 +40,9 @@ pub struct AuthoritativeState {
     /// The model messages are decoded from them when asked for, rather than
     /// kept a second time.
     pub message_records: Vec<MessageRecord>,
+    /// Journal sequences worth checking for the next assistant's chat.
+    /// These are candidates only. The reader still checks origin and content.
+    pub assistant_chat: Vec<u64>,
     delivered_attachment_mimes: HashMap<String, String>,
     reasoning_updates: Vec<(usize, model::ReasoningEffort)>,
     compacted_reasoning_updates: usize,
@@ -967,18 +970,17 @@ impl AuthoritativeState {
                 self.view.check_project_association(e)
             }
             "message" => {
-                let check = |fields: &MessageFields<'_>| -> Result<()> {
-                    self.check_nested_ids(fields)?;
-                    self.check_human_shell_message(fields)
-                };
-                match &message {
-                    Some(fields) => check(fields)?,
-                    None => check(&MessageFields::of(&raw["message"]))?,
+                let check_payload = message.is_none();
+                let fields = message.unwrap_or_else(|| MessageFields::of(&raw["message"]));
+                self.check_nested_ids(&fields)?;
+                self.check_human_shell_message(&fields)?;
+                // The line decoder already checked the shape and excludes mail.
+                if check_payload {
+                    let message = payload(raw, "message")?;
+                    check_message(message)?;
+                    self.check_mail_delivery(message)?;
                 }
-                return match message {
-                    Some(message) => Ok(Some(message)),
-                    None => self.admit_message(payload(raw, "message")?).map(Some),
-                };
+                return Ok(Some(fields));
             }
             crate::async_question::EVENT if self.archive.is_some() || self.workspace_pending() => {
                 Err("async questions need a live, ready session".into())
@@ -1585,6 +1587,9 @@ impl AuthoritativeState {
         // null for a message folded from its line. no-op receipts, like
         // mail, use the Value path.
         let record = &raw["message"];
+        if self.view.session.assistant.is_some() && message.chat_candidate() {
+            self.assistant_chat.push(e.seq);
+        }
         if message.role == "tool"
             && !message.failed
             && let Some(receipt) = record.get("session_update_noop")
@@ -1858,14 +1863,6 @@ impl AuthoritativeState {
             "turn.end" => Err("a turn cannot end while a code-mode nested call is open".into()),
             _ => Ok(()),
         }
-    }
-
-    /// Checks a message's shape once for admission and retention, then
-    /// checks mail.
-    fn admit_message<'a>(&self, message: &'a Value) -> Result<MessageFields<'a>> {
-        check_message(message)?;
-        self.check_mail_delivery(message)?;
-        Ok(MessageFields::of(message))
     }
 
     fn check_mail_delivery(&self, m: &Value) -> Result<()> {

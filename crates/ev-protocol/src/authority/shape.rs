@@ -116,7 +116,9 @@ fn shapes_cover_every_field(
 }
 
 /// A string or null, borrowed where the input allows.
-fn text<'de: 'a, 'a, D: Deserializer<'de>>(deserializer: D) -> Result<Cow<'a, str>, D::Error> {
+pub(super) fn text<'de: 'a, 'a, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Cow<'a, str>, D::Error> {
     Ok(Option::<Text<'a>>::deserialize(deserializer)?.map_or_else(Cow::default, |text| text.0))
 }
 struct Text<'a>(Cow<'a, str>);

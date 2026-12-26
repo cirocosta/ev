@@ -333,32 +333,32 @@ fn open_stage(parent: &OwnedFd, server_state: &Path, after_create: impl FnOnce()
 }
 
 #[cfg(target_os = "macos")]
-#[allow(unsafe_code)]
-fn clone_stage(file: &File, root: &OwnedFd, path: &str) -> Result<()> {
-    use std::{ffi::CString, os::fd::AsRawFd};
+fn clone_flags(release: &std::ffi::CStr) -> rustix::fs::CloneFlags {
+    use rustix::fs::CloneFlags;
 
-    // from Darwin's <sys/clonefile.h>; libc exposes the syscall but not the flags.
-    const CLONE_NOOWNERCOPY: u32 = 0x0002;
-    const CLONE_NOFOLLOW_ANY: u32 = 0x0008;
-    const CLONE_RESOLVE_BENEATH: u32 = 0x0010;
-    let path = CString::new(path).map_err(|error| SessionError::invalid(error.to_string()))?;
-    // SAFETY: both descriptors and the NUL-terminated path live through the call.
-    let status = unsafe {
-        libc::fclonefileat(
-            file.as_raw_fd(),
-            root.as_raw_fd(),
-            path.as_ptr(),
-            CLONE_NOOWNERCOPY | CLONE_NOFOLLOW_ANY | CLONE_RESOLVE_BENEATH,
-        )
-    };
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(operation_error(
-            "publish attachment with fclonefileat",
-            std::io::Error::last_os_error().into(),
-        ))
+    // Darwin <sys/clonefile.h>. Before Darwin 25 the kernel rejects
+    // RESOLVE_BENEATH. The lookup still starts at the pinned root,
+    // components() excludes absolute paths and "..", and NOFOLLOW_ANY
+    // forbids redirecting any component. Never retry a rejected lookup.
+    const NOFOLLOW_ANY: CloneFlags = CloneFlags::from_bits_retain(0x0008);
+    const RESOLVE_BENEATH: CloneFlags = CloneFlags::from_bits_retain(0x0010);
+    let flags = CloneFlags::NOOWNERCOPY | NOFOLLOW_ANY;
+    let major = release
+        .to_str()
+        .ok()
+        .and_then(|s| s.split_once('.'))
+        .and_then(|(major, _)| major.parse::<u32>().ok());
+    match major {
+        Some(1..=24) => flags,
+        _ => flags | RESOLVE_BENEATH,
     }
+}
+
+#[cfg(target_os = "macos")]
+fn clone_stage(file: &File, root: &OwnedFd, path: &str) -> Result<()> {
+    let flags = clone_flags(rustix::system::uname().release());
+    rustix::fs::fclonefileat(file, root, path, flags)
+        .map_err(|error| operation_error("publish attachment with fclonefileat", io_error(error)))
 }
 
 #[cfg(target_os = "linux")]
@@ -532,6 +532,32 @@ mod tests {
         assert_eq!(fs::read(&competing).unwrap(), b"competing bytes");
         assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
         assert_eq!(fs::read_dir(&scratch).unwrap().count(), 1);
+        fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn save_attachment_keeps_both_lookup_guards_on_new_or_unknown_kernels() {
+        assert_eq!(clone_flags(c"24.6.0").bits(), 0x000a);
+        assert_eq!(clone_flags(c"25.0.0").bits(), 0x001a);
+        assert_eq!(clone_flags(c"unknown").bits(), 0x001a);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn save_attachment_clone_refuses_symlinks_during_publication() {
+        let scratch = std::env::temp_dir().join(format!("ev-attachment-{}", new_id()));
+        let root = scratch.join("workspace");
+        fs::create_dir_all(root.join("images")).unwrap();
+        symlink("images", root.join("alias")).unwrap();
+        let workspace = WorkspaceRoot::pin(&root).unwrap();
+        let mut stage = open_stage(&workspace.fd, &scratch, || {}).unwrap();
+        stage.write_all(b"image").unwrap();
+
+        // exercise the final syscall independently of the parent checks.
+        assert!(clone_stage(&stage, &workspace.fd, "alias/file.png").is_err());
+        clone_stage(&stage, &workspace.fd, "images/file.png").unwrap();
+        assert_eq!(fs::read(root.join("images/file.png")).unwrap(), b"image");
         fs::remove_dir_all(scratch).unwrap();
     }
 

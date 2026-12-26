@@ -481,7 +481,7 @@ impl Provider for Codex {
                             Some("compaction" | "compaction_summary")
                         )
                     })
-                    .map(|i| i.to_string().len())
+                    .map(crate::replay_item_size)
                     .sum()
             })
     }
@@ -632,8 +632,40 @@ pub fn compress(json: &[u8]) -> Result<Option<Vec<u8>>, Error> {
 /// The body without its input, which goes where `input` is null.
 fn envelope(model: &str, effort: &str, typed: bool, request: &Request) -> Result<Value, Error> {
     let output_limit = request.output_limit()?;
-    let tools:Vec<_>=request.tools.iter().map(|t|json!({"type":"function","name":t.name,"description":t.description,"parameters":t.parameters,"strict":false})).collect();
-    let mut body = json!({"model":model,"prompt_cache_key":if request.cache_key.is_empty(){&request.session}else{&request.cache_key},"instructions":if request.instructions.is_empty(){"You are a helpful coding assistant."}else{&request.instructions},"input":Value::Null,"tools":tools,"store":false,"stream":true,"parallel_tool_calls":true,"include":["reasoning.encrypted_content"]});
+    let tools = request
+        .tools
+        .iter()
+        .map(|tool| {
+            json!({
+                "type": "function",
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": tool.parameters,
+                "strict": false,
+            })
+        })
+        .collect();
+    let key = if request.cache_key.is_empty() {
+        &request.session
+    } else {
+        &request.cache_key
+    };
+    let instructions = if request.instructions.is_empty() {
+        "You are a helpful coding assistant."
+    } else {
+        &request.instructions
+    };
+    let mut body = json!({
+        "model": model,
+        "prompt_cache_key": key,
+        "instructions": instructions,
+        "input": null,
+        "store": false,
+        "stream": true,
+        "parallel_tool_calls": true,
+        "include": ["reasoning.encrypted_content"],
+    });
+    body["tools"] = Value::Array(tools);
     if typed && let Some(base) = request.reasoning_base {
         body["reasoning"] = json!({"effort":base,"summary":"auto"});
     } else if !effort.is_empty() && effort != "auto" {
@@ -704,7 +736,8 @@ fn message_items(
     }
     let content = images.parts(message, false, None, model);
     if !content.is_empty() {
-        let mut value = json!({"type":"message","role":message.role,"content":content});
+        let mut value = json!({"type":"message","role":message.role});
+        value["content"] = Value::Array(content);
         if !message.phase.is_empty() {
             value["phase"] = json!(message.phase);
         }
@@ -747,12 +780,29 @@ fn encode(
     compact: bool,
     sent: &mut Vec<Option<Encoded>>,
 ) -> Result<Vec<u8>, Error> {
+    // allow for the fixed fields and roughly a KiB of schema per tool.
+    // counting the exact JSON here would serialize the envelope twice.
+    let tools = request
+        .tools
+        .iter()
+        .map(|tool| tool.description.len() + 1024)
+        .sum::<usize>();
+    let cached = sent
+        .iter()
+        .flatten()
+        .map(|e| e.items.len() + 1)
+        .sum::<usize>();
+    // a new tool result can otherwise double a multi-MiB cached body.
+    // allow some room for JSON escapes. projected tool images can shift
+    // the cache positions, so this is only a capacity hint.
+    let appended = request
+        .messages
+        .iter()
+        .skip(sent.len())
+        .map(|message| message.text.len())
+        .sum::<usize>();
     let mut json = Vec::with_capacity(
-        sent.iter()
-            .flatten()
-            .map(|e| e.items.len() + 1)
-            .sum::<usize>()
-            + (64 << 10),
+        512 + request.instructions.len() + tools + cached + appended + appended / 8,
     );
     let mut first = true;
     json.push(b'{');
@@ -780,17 +830,21 @@ fn encode(
             } else {
                 let mut values = Vec::new();
                 items(model, typed, &message, &mut images, &mut values)?;
-                let mut encoded = Vec::new();
-                for value in &values {
-                    if !encoded.is_empty() {
-                        encoded.push(b',');
-                    }
-                    serde_json::to_writer(&mut encoded, value)?;
+                // write straight into the request. cache just the item's
+                // bytes, excluding any comma after the preceding message.
+                if !values.is_empty() && json.len() > start {
+                    json.push(b',');
                 }
-                join(&mut json, start, &encoded);
+                let offset = json.len();
+                for value in &values {
+                    if json.len() > offset {
+                        json.push(b',');
+                    }
+                    serde_json::to_writer(&mut json, value)?;
+                }
                 let entry = message.attachments.is_empty().then(|| Encoded {
-                    message: Arc::clone(&message),
-                    items: encoded,
+                    message,
+                    items: json[offset..].to_vec(),
                 });
                 if index < sent.len() {
                     sent[index] = entry;
@@ -1366,6 +1420,35 @@ mod tests {
     }
 
     #[test]
+    fn appending_a_tool_result_does_not_double_a_cached_request() {
+        let mut request = Request {
+            messages: vec![Arc::new(Message {
+                role: "user".into(),
+                text: "a".repeat(1 << 20),
+                ..Message::default()
+            })],
+            ..Request::default()
+        };
+        let mut sent = Vec::new();
+        let envelope = envelope("gpt-test", "high", false, &request).unwrap();
+        encode("gpt-test", false, &envelope, &request, false, &mut sent).unwrap();
+        request.messages.push(Arc::new(Message {
+            role: "tool".into(),
+            tool_call_id: "c1".into(),
+            text: "line 1234\n".repeat(5120),
+            ..Message::default()
+        }));
+        let bytes = encode("gpt-test", false, &envelope, &request, false, &mut sent).unwrap();
+        assert_eq!(bytes, fresh(&request, false));
+        assert!(
+            bytes.capacity() < bytes.len() + (64 << 10),
+            "capacity {} for {} bytes",
+            bytes.capacity(),
+            bytes.len()
+        );
+    }
+
+    #[test]
     fn encoding_reuses_only_equal_messages_and_matches_a_fresh_body() {
         let text = |role: &str, text: &str| Message {
             role: role.into(),
@@ -1460,6 +1543,14 @@ mod tests {
         request.instructions = "be terse".into();
         check(&request, false);
         request.messages.clear();
+        check(&request, false);
+        // empty projections between cached and new items add no separators.
+        for item in ["", "one", "", "two\n\"é\"", ""] {
+            request.messages.push(Arc::new(text("assistant", item)));
+        }
+        check(&request, false);
+        check(&request, true);
+        Arc::make_mut(&mut request.messages[1]).text.clear();
         check(&request, false);
     }
 

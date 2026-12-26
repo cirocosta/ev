@@ -829,6 +829,92 @@ fn bench_server_request_build() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// Short requests isolate fixed costs and the copies of a single large
+/// attachment. Both adapters read the same in-memory blob on every call.
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_provider_payload() {
+    use ev_provider::{Attachment, Message, Request, chat, codex};
+    perf::header("short provider requests with and without an image");
+    let root = perf::scratch("payload");
+    let settings = Settings {
+        model: "gpt-5.5".into(),
+        ..Settings::default()
+    };
+    let codex = codex::Codex::new(codex_config(&root, &settings)).unwrap();
+    let chat = chat::Chat::new(chat::Config::new(
+        "test".into(),
+        "test".into(),
+        "https://example.com".into(),
+        Arc::new(|| panic!("building a body needs no credentials")),
+    ))
+    .unwrap();
+    let image = Attachment {
+        r#ref: "0".repeat(64),
+        mime: "image/png".into(),
+        size: 1 << 20,
+        ..Attachment::default()
+    };
+    for (case, attachments) in [("text", vec![]), ("1 MiB image", vec![image])] {
+        let request = Request {
+            messages: vec![Arc::new(Message {
+                role: "user".into(),
+                text: "What changed?".into(),
+                attachments,
+                ..Message::default()
+            })],
+            blobs: Some(Arc::new(|_: &str| Ok(vec![42; 1 << 20]))),
+            ..Request::default()
+        };
+        let bytes = codex.encode(&request, false).unwrap();
+        assert_eq!(
+            bytes,
+            serde_json::to_vec(&codex.body(&request).unwrap()).unwrap()
+        );
+        if request.messages[0].attachments.is_empty() {
+            let samples = perf::repeat(2, 10, Duration::from_secs(2), || {
+                let fresh = codex::Codex::new(codex_config(&root, &settings)).unwrap();
+                let timer = Timer::start();
+                black_box(fresh.encode(&request, false).unwrap());
+                timer.stop()
+            });
+            perf::report(
+                "request.payload",
+                "text codex encode, first call",
+                1,
+                bytes.len() as u64,
+                &samples,
+            );
+        }
+        let samples = perf::repeat(2, 10, Duration::from_secs(2), || {
+            let timer = Timer::start();
+            black_box(codex.encode(&request, false).unwrap());
+            timer.stop()
+        });
+        perf::report(
+            "request.payload",
+            &format!("{case} codex encode"),
+            1,
+            bytes.len() as u64,
+            &samples,
+        );
+        let bytes = ev_provider::json_len(&chat.body(&request).unwrap()).unwrap();
+        let samples = perf::repeat(2, 10, Duration::from_secs(2), || {
+            let timer = Timer::start();
+            black_box(chat.body(&request).unwrap());
+            timer.stop()
+        });
+        perf::report(
+            "request.payload",
+            &format!("{case} chat body"),
+            1,
+            bytes as u64,
+            &samples,
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// A turn's later request on a journal whose first turn is followed by a
 /// file edit, whose synthetic record precedes nearly every other one.
 fn early_edit(root: &Path, settings: &Settings, events: usize) {

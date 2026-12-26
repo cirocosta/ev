@@ -28,6 +28,8 @@ pub(super) struct MessageFields<'a> {
     pub input: Cow<'a, str>,
     pub skill: Cow<'a, str>,
     pub failed: bool,
+    interrupted: bool,
+    commentary: bool,
     pub planning: bool,
     pub voice: bool,
     pub human_shell: bool,
@@ -47,10 +49,23 @@ impl<'a> MessageFields<'a> {
             input: text(m, "input").into(),
             skill: text(m, "skill").into(),
             failed: flag(m, "failed"),
+            interrupted: flag(m, "interrupted"),
+            commentary: text(m, "phase") == "commentary",
             planning: flag(m, "planning"),
             voice: flag(m, "voice"),
             human_shell: flag(m, "human_shell"),
             edit: edit.then(|| text(&facts["edit"], "path").into()),
+        }
+    }
+
+    /// A later chapter still checks the original record for origin and text.
+    pub(super) fn chat_candidate(&self) -> bool {
+        match self.role.as_ref() {
+            "user" => !self.input.is_empty(),
+            "assistant" => {
+                !self.commentary && !self.interrupted && self.tool_calls.iter().next().is_none()
+            }
+            _ => false,
         }
     }
 }
@@ -119,12 +134,14 @@ pub(super) fn decode(text: &str) -> Option<(Event, MessageFields<'_>)> {
         input: m.input,
         skill: m.skill,
         failed: m.failed,
+        interrupted: m.interrupted,
+        commentary: m.phase == "commentary",
         planning: m.planning,
         voice: m.voice,
         human_shell: m.human_shell,
         edit,
     };
-    let message = view_message(&fields, plan, proposal, m.skipped, m.interrupted);
+    let message = view_message(&fields, plan, proposal, m.skipped);
     Some((message_event(record.seq, record.time, message), fields))
 }
 
@@ -137,7 +154,6 @@ fn view_message(
     plan: Option<Plan>,
     proposal: Option<crate::PlanProposal>,
     skipped: bool,
-    interrupted: bool,
 ) -> crate::Message {
     crate::Message {
         delegation: String::new(),
@@ -161,7 +177,7 @@ fn view_message(
         from: crate::WorkInput::Other,
         async_answer: None,
         failed: fields.failed,
-        interrupted,
+        interrupted: fields.interrupted,
         skipped,
         facts: (plan.is_some() || proposal.is_some()).then(|| {
             Box::new(crate::Facts {
@@ -283,8 +299,8 @@ struct MessageLine<'a> {
     delegation: Blank,
     #[serde(default)]
     text: Quoted,
-    #[serde(default, deserialize_with = "deserialize_default")]
-    phase: Str,
+    #[serde(default, borrow, deserialize_with = "super::shape::text")]
+    phase: Cow<'a, str>,
     #[serde(default, deserialize_with = "deserialize_default")]
     replay: Option<ReplayShape>,
     #[serde(default, deserialize_with = "deserialize_default")]

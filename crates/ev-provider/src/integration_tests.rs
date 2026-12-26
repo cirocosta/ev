@@ -468,6 +468,67 @@ fn codex_cli_login_is_read_only_and_full_output_replays() {
 }
 
 #[test]
+fn provider_request_bytes_keep_the_same_key_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let codex = codex::Codex::new(codex_config(&temp, "m", "")).unwrap();
+    let chat = chat("https://example.com".into());
+    let request = Request {
+        session: "s".into(),
+        instructions: "ok".into(),
+        messages: vec![Arc::new(Message {
+            role: "user".into(),
+            text: "hi\n".into(),
+            ..Message::default()
+        })],
+        ..Request::default()
+    };
+    // independent of the JSON map used by both the fresh and cached paths.
+    let expected = concat!(
+        r#"{"include":["reasoning.encrypted_content"],"input":["#,
+        r#"{"content":[{"text":"hi\n","type":"input_text"}],"role":"user","type":"message"}],"#,
+        r#""instructions":"ok","model":"m","parallel_tool_calls":true,"prompt_cache_key":"s","#,
+        r#""store":false,"stream":true,"tools":[]}"#,
+    );
+    for _ in 0..2 {
+        assert_eq!(codex.encode(&request, false).unwrap(), expected.as_bytes());
+    }
+    assert_eq!(
+        serde_json::to_string(&chat.body(&request).unwrap()).unwrap(),
+        concat!(
+            r#"{"messages":[{"content":"ok","role":"system"},{"content":"hi\n","role":"user"}],"#,
+            r#""model":"m","stream":true,"stream_options":{"include_usage":true},"tools":[]}"#,
+        )
+    );
+}
+
+#[test]
+fn replay_estimates_count_the_encoded_bytes_of_matching_items() {
+    let temp = tempfile::tempdir().unwrap();
+    let codex = codex::Codex::new(codex_config(&temp, "m", "low")).unwrap();
+    let chat = chat("https://example.com".into());
+    let checkpoint = json!({"type":"compaction","encrypted_content":"opaque"});
+    let summary = json!({"type":"compaction_summary","text":"é\n\"\\\u{0}"});
+    let reasoning = json!({"type":"reasoning","reasoning_content":"one\ttwo"});
+    let compacted = checkpoint.to_string().len() + summary.to_string().len();
+    let total = compacted + reasoning.to_string().len();
+    let message = |provider: &str| Message {
+        role: "assistant".into(),
+        replay: Some(Replay {
+            provider: provider.into(),
+            model: "m".into(),
+            items: vec![checkpoint.clone(), summary.clone(), reasoning.clone()],
+            ..Replay::default()
+        }),
+        ..Message::default()
+    };
+    assert_eq!(codex.replay_size(&message("codex")), compacted);
+    assert_eq!(codex.replay_size(&message("")), compacted);
+    assert_eq!(codex.replay_size(&message("fixture")), 0);
+    assert_eq!(chat.replay_size(&message("fixture")), total);
+    assert_eq!(chat.replay_size(&message("codex")), 0);
+}
+
+#[test]
 fn codex_omits_producer_token_counts_when_replaying_journal_items() {
     const METADATA: &str = "internal_chat_message_metadata_passthrough";
     let temp = tempfile::tempdir().unwrap();

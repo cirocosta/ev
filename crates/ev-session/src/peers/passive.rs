@@ -56,13 +56,21 @@ pub(crate) struct Folded {
     pub(super) inspection: Value,
     pub(crate) incarnation: Option<String>,
     pub(crate) lines: Vec<Bytes>,
+    pub(super) assistant_chat: Vec<u64>,
     pub(super) bytes: usize,
 }
 impl Folded {
     fn cache_charge(&self) -> usize {
-        let index_bytes = self.lines.capacity().saturating_mul(size_of::<Bytes>());
+        let lines = self.lines.capacity().saturating_mul(size_of::<Bytes>());
+        let chat = self
+            .assistant_chat
+            .capacity()
+            .saturating_mul(size_of::<u64>());
         // a near-limit journal can still be kept alone for paging.
-        self.bytes.saturating_add(index_bytes).min(PASSIVE_BYTES)
+        self.bytes
+            .saturating_add(lines)
+            .saturating_add(chat)
+            .min(PASSIVE_BYTES)
     }
 }
 
@@ -191,6 +199,7 @@ impl Manager {
             bytes: lines.iter().map(Bytes::len).sum::<usize>() + identity_bytes + inspection_bytes,
             inspection,
             lines,
+            assistant_chat: state.assistant_chat,
         });
         self.passive.insert(id, stamp, folded.clone());
         Ok(folded)
