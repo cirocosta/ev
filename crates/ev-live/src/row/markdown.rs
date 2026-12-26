@@ -172,6 +172,8 @@ struct CodeState {
 
 struct TableState {
     aligns: Arc<[Align]>,
+    /// shared by rows until `measure` gives them their final shape.
+    unmeasured: Arc<TableShape>,
     header: bool,
     /// Where the table's first row is in `done.blocks`.
     first: usize,
@@ -442,6 +444,14 @@ impl Builder {
                     .collect();
                 self.table = Some(TableState {
                     aligns: aligns.into(),
+                    unmeasured: Arc::new(TableShape {
+                        columns: Vec::new(),
+                        widest: Vec::new(),
+                        heads: Vec::new(),
+                        candidates: Vec::new(),
+                        rows: 0,
+                        last: false,
+                    }),
                     header: false,
                     first: self.done.blocks.len(),
                 });
@@ -589,14 +599,7 @@ impl Builder {
             header: table.header,
             cells: std::mem::take(&mut self.cells).into(),
             aligns: Arc::clone(&table.aligns),
-            shape: Arc::new(TableShape {
-                columns: Vec::new(),
-                widest: Vec::new(),
-                heads: Vec::new(),
-                candidates: Vec::new(),
-                rows: 0,
-                last: false,
-            }),
+            shape: Arc::clone(&table.unmeasured),
         };
         self.cur = None;
         let text = std::mem::take(&mut self.text);
