@@ -60,6 +60,17 @@ class DocumentationChecks(unittest.TestCase):
         self.write("docs/README.md", "[bad](a%20b.md#missing)\n")
         self.assertIn("missing heading", check(self.root)[0])
 
+    def test_heading_suffixes_skip_anchors_allocated_by_other_titles(self):
+        self.write("docs/README.md", "# A-2\n# A\n# A\n# A\n# A-1\n")
+        self.write(
+            "README.md",
+            "\n".join(
+                f"[section](docs/README.md#{anchor})"
+                for anchor in ("a-2", "a", "a-1", "a-3", "a-1-1")
+            ),
+        )
+        self.assertEqual(check(self.root), [])
+
     def test_scan_and_fragment_lookup_share_one_parse_per_document(self):
         self.write("README.md", "[later](docs/README.md#guide)\n")
         self.write("docs/README.md", "# Guide\n\n[self](#guide)\n")

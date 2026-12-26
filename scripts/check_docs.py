@@ -38,6 +38,7 @@ def documents(root: Path) -> Iterator[Path]:
 
 def anchors(tokens: list[Token]) -> set[str]:
     used = set()
+    next_suffix: dict[str, int] = {}
     for index, token in enumerate(tokens):
         if token.type != "heading_open":
             continue
@@ -49,10 +50,13 @@ def anchors(tokens: list[Token]) -> set[str]:
         ).lower()
         base = re.sub(r"[^\w -]", "", title).replace(" ", "-")
         candidate = base
-        suffix = 0
-        while candidate in used:
-            suffix += 1
+        if candidate in used:
+            suffix = next_suffix.get(base, 1)
             candidate = f"{base}-{suffix}"
+            while candidate in used:
+                suffix += 1
+                candidate = f"{base}-{suffix}"
+            next_suffix[base] = suffix + 1
         used.add(candidate)
     return used
 
