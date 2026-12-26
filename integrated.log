@@ -1,0 +1,1293 @@
+Building for debugging...
+[2 / 11] EvKit
+[5 / 14] EvKit
+[11 / 15] EvKitTests-product
+[13 / 17] EvKitTests-product
+Build complete! (4.32 secs.)
+◇ Test run started.
+↳ Testing Library Version: 2503
+↳ Target Platform: arm64e-apple-macos14.0
+◇ Test aLineTakesItsStatusFromTheRecordedFacts() started.
+◇ Test aPlanIsPresentedByItsToolInPlanMode() started.
+◇ Test aReplayFromNothingKeptThatEndsBehindTheViewStartsItOver() started.
+◇ Test tableCellsMatchRunsOfBackticks() started.
+◇ Suite LineCommentTests started.
+◇ Suite ToolPhraseOutcomeTests started.
+◇ Suite ErrorTextTests started.
+◇ Test aFailedArchiveSaysWhetherTheSessionClosed() started.
+◇ Test forkIncludesOptionalSourceIncarnation() started.
+◇ Test aFinishedLineIsHeldUntilItsRowShows() started.
+◇ Test aClosedReplacementIsNotThisArchive() started.
+◇ Test linkedStatusUsesOnlyThePassiveScopedRouteAndRejectsWrongReceipts() started.
+◇ Test anEmptyStreamDoesNotResetTheWait() started.
+◇ Test anAssistantIsCalledByItsName() started.
+◇ Test aResultThatIsNotTheSessionAskedForIsRefused(frame:) started.
+◇ Test aCutBySizeKeepsCharactersWhole() started.
+◇ Test itemLinkReadsRepositoryAndNumberFromTheAddress() started.
+◇ Test aLogWhoseFileWasDeletedKeepsNoSuffix() started.
+◇ Test sharedFormattersReadFromManyThreads() started.
+◇ Test theNewestWaiterGoesFirst() started.
+◇ Test aNewPairingAtTheSameAddressDoesNotReadTheOldOnesLog() started.
+◇ Test aFailureWithWorkWaitingBehindItIsNotTriedAgain() started.
+◇ Test aSaveIsBoundToTheRevisionTheSheetOpenedOn() started.
+◇ Test githubClosedDisclosureProducesNoPreviewSelectors() started.
+◇ Test serverInfoReadsTheMachine() started.
+◇ Test githubPreviewSelectorsRejectNoncanonicalDestinations() started.
+◇ Test aViewOfNoNamedLifeStartsOverFromANamedLog() started.
+◇ Suite WarmListHintTests started.
+◇ Test repositoryNamesItsCheckout() started.
+◇ Suite ThreadResolutionTests started.
+◇ Test aRoomSnapshotDecodes() started.
+◇ Test aStoppedReaderHoldsTheDiskReadBack(count:) started.
+◇ Test aCleanupErrorAfterCloseChecksTheSelectedLife(status:life:) started.
+◇ Test unclosedBackticksAreLookedForOnce() started.
+◇ Test theFoldSaysWhatItChanged() started.
+◇ Test aConfirmedArchiveReadsNothingFirst() started.
+◇ Suite ReadyListTests started.
+◇ Test uploadsUseTheRequestedSessionRoute() started.
+◇ Test aStatusIsAskedSinceTheRevisionRead() started.
+◇ Test runningSubagentsAreAskedAboutThenStoppedWithTheArchive() started.
+◇ Test goalCommandsAreWhatTheServerTakes() started.
+◇ Suite GitHubClientTests started.
+◇ Test aLateCursorErrorKeepsTheLogAnotherStarted() started.
+◇ Suite ThinkingTests started.
+◇ Test aReplacedSessionGetsNoConfirmationFromTheOldRefusal() started.
+◇ Suite SubagentTests started.
+◇ Suite ReviewTests started.
+◇ Test aNoticeSaysWhatItWaitsOn() started.
+◇ Suite ReadyGateTests started.
+◇ Test aBareNameIsEveryTailnetPort() started.
+◇ Suite JiraTests started.
+◇ Suite ListModelTests started.
+◇ Suite GitHubLabelTests started.
+◇ Suite DiffTests started.
+◇ Suite DraftTests started.
+◇ Test aStreamedFenceWalksOnlyWhatIsNew() started.
+◇ Suite ReadyNoticeTests started.
+◇ Suite PullInputTests started.
+◇ Test anArchiveSendsTheTurnItMayStop() started.
+◇ Test serverTimesParse() started.
+◇ Test cancelledWaitersLeaveWhileTheTurnIsHeld() started.
+◇ Suite ShareInboxTests started.
+◇ Test aSessionSaysWhichTitleRevisionWasSeen() started.
+◇ Suite RetainedTests started.
+◇ Test anIncarnationRefusalIsNotReadBack() started.
+◇ Suite WarmListTests started.
+◇ Test aLabelSaveReplacesTheSetThatWasSeen() started.
+◇ Test aNewLabelHasTheIdEveryClientGivesItsName() started.
+◇ Suite LogModelTests started.
+◇ Test aPhraseIsOfTheRunItWasMadeFor() started.
+◇ Suite PreambleTests started.
+◇ Test aStatusWrittenAnotherWayIsNotNews() started.
+◇ Test twoServersSessionsDoNotShareALog() started.
+◇ Suite InterruptControlTests started.
+◇ Test aLongCharacterAtTheCutCostsNoMore(size:) started.
+◇ Test idsAre32LowercaseHex() started.
+◇ Test questionsAreAnsweredOrWithdrawn() started.
+◇ Test aStartSendsTheLabelsItWasGiven() started.
+◇ Test aPacketCanStartAtANonzeroOffset(sequence:) started.
+◇ Test aMachineThatWantsATokenIsNamedAtItsAddress() started.
+◇ Test readsAndWritesOfOneLogDoNotCross() started.
+◇ Test nothingIsOfferedThatCannotBeMerged() started.
+◇ Test everyLineEndEndsALine(end:) started.
+◇ Test aReconnectRaisesOnlyWhatIsNew() started.
+◇ Test aGrowingFenceParsesEachLineOnce(step:) started.
+◇ Test nothingIsAddedToAFileThatReplacedTheOneRead() started.
+◇ Test mixedDateDecodeCost() started.
+◇ Test aSessionIsDescribedInTheWordsThereAre() started.
+◇ Test commandConflictKeepsTheOptionalReason(typed:) started.
+◇ Test theRingKeepsTheOrderOfSoundAroundItsEnd() started.
+◇ Test aRoomWithNothingInItLeavesNothing() started.
+◇ Test manyLinesAreCutByLines() started.
+◇ Test theCardAttributesOnlyTheReplyThatSuppliedItsAnswers() started.
+◇ Test anAnswerOfNoNamedLifeDoesNotContinueANamedOne() started.
+◇ Test aPairingWithoutAPortIsItsExactAddress() started.
+◇ Test unicodeLineSeparatorsInsideAnEventDoNotSplitItsRecord() started.
+◇ Test aModelSaysWhetherItKeepsAnEffort() started.
+◇ Test aReplayedRecordChangesNothingTwice() started.
+◇ Test aRecordThatTouchesNoItemChangesNoRow() started.
+◇ Test aCatalogWithoutProvidersKeepsItsOneChoice() started.
+◇ Test acceptingAPlanIsTheExactInputTheServerTakes() started.
+◇ Test aKeptLineThatDoesNotDecodeEndsTheHandover() started.
+◇ Test liveFrameSetsTextAndController() started.
+◇ Test case passing 1 argument frame → "{"type":"result","result":{"id":"xyz","volume":{"handle":"h","inputs":[]},"provisioning":{"ready":true}}}" to aResultThatIsNotTheSessionAskedForIsRefused(frame:) started.
+◇ Test case passing 1 argument frame → "{"type":"result","result":{"id":"abc","provisioning":{"ready":true}}}" to aResultThatIsNotTheSessionAskedForIsRefused(frame:) started.
+◇ Test case passing 1 argument frame → "{"type":"result","result":{"id":"abc","volume":{"handle":"h","inputs":[]},"provisioning":{"ready":false}}}" to aResultThatIsNotTheSessionAskedForIsRefused(frame:) started.
+◇ Test case passing 1 argument frame → "{"type":"result","result":{"id":"abc","volume":{"handle":"h","inputs":[]}}}" to aResultThatIsNotTheSessionAskedForIsRefused(frame:) started.
+◇ Test aHeadlineReadsOnlyItsFirstLine() started.
+◇ Test everyFixtureDecodes() started.
+◇ Test forgettingAPairingLeavesTheNextOneAtItsAddress() started.
+◇ Test aVolumeSessionIsPlacedByItsInputs() started.
+◇ Test everyReplyAFailedTurnTakesIsDeliveryUncertain() started.
+◇ Test quoteBeforeListKeepsItsPlace() started.
+◇ Test aLogDeletedUnderAFollowerIsAskedForFromItsStart() started.
+◇ Test inputReceiptsMayBeAbsentButMustMatch() started.
+◇ Test itemLinkLeavesOtherAddressesAlone() started.
+◇ Test whatArrivesIsPlayedInOrderThenSilence() started.
+◇ Test goalActionsGuardBothCommandAndClaim(action:type:) started.
+◇ Test anUnknownStandingLeavesTheAnswerToGitHub(state:) started.
+◇ Test forgettingAServerLeavesTheMainActorFree() started.
+◇ Test forgettingAServerDeletesItsLogsAndNoOthers() started.
+◇ Test aRecordIsKeptOnceWhoeverSendsIt() started.
+◇ Test theHandoffStaysBoundedInRecordsAndBytes() started.
+◇ Test aLockedOfferStartsWithoutAnotherMachinesToken() started.
+◇ Test replayedRecordsAreFoldedOnce() started.
+◇ Test consumedInputDecodesItsResolution() started.
+◇ Test inputLookupValidatesIdentity() started.
+◇ Test anArchiveDoesNotStopATurnUnasked() started.
+◇ Test aRequestIsItsLineHoweverTheRecordsPadIt() started.
+◇ Test githubPreviewPreservesProseOnBothSides() started.
+◇ Test case passing 1 argument count → 5000 to aStoppedReaderHoldsTheDiskReadBack(count:) started.
+◇ Test planSelectionGuardsTheQueueAlongsideLineage() started.
+◇ Test anInterruptedReplyWaitsForResumeAndResumeQueuesAgain() started.
+◇ Test case passing 1 argument count → 20000 to aStoppedReaderHoldsTheDiskReadBack(count:) started.
+◇ Test aTurnsAnswerIsItsLastProse() started.
+◇ Test theJournalSettlesAHandoffBeforeItsAnswer() started.
+◇ Test guardedSetupClaimsOnlyTheSameIncarnation() started.
+◇ Test approvalIsDecidedAndToolGetsResult() started.
+◇ Test goalExpectationsEncodeOnlyTheObservedIdentity() started.
+◇ Test aReplacedJournalIsNeverMixedWithTheOldOne() started.
+◇ Test aPairingLinkCarriesAddressAndToken() started.
+◇ Test aReplacementIsNeverAskedAboutOrArchived() started.
+◇ Test guardedCapabilityRequiresBothVersionAndExactName(api:capability:supported:) started.
+◇ Test aCanceledSearchFindsNothing() started.
+◇ Test case passing 2 arguments status → "closed", life → "inc1" to aCleanupErrorAfterCloseChecksTheSelectedLife(status:life:) started.
+◇ Test closeAndDiscardAndSessionCloseEndACard() started.
+◇ Test recordsAlreadyHeldAreNotDecodedAgain() started.
+◇ Test onlyAGoalHandoffMakesTheAcceptedPlanTheGoal() started.
+◇ Test cancellingTheQuestionSendsNoArchive() started.
+◇ Test aGoalIsFoldedAsTheServerFoldsIt() started.
+◇ Test mergingFollowsGitHubsWord(state:possible:text:) started.
+◇ Test case passing 2 arguments status → "closed", life → "inc2" to aCleanupErrorAfterCloseChecksTheSelectedLife(status:life:) started.
+◇ Test case passing 2 arguments status → "idle", life → "inc1" to aCleanupErrorAfterCloseChecksTheSelectedLife(status:life:) started.
+◇ Test onlyANoContentAnswerConfirmsARelease(status:confirmed:) started.
+◇ Test case passing 2 arguments status → "idle", life → "inc2" to aCleanupErrorAfterCloseChecksTheSelectedLife(status:life:) started.
+◇ Test githubPreviewRejectsResponsesFromEarlierRefreshes() started.
+◇ Test carriageReturnsEndLinesToo() started.
+◇ Test aSharedLogHoldsOneLife() started.
+◇ Test regularGitHubCheckoutAcceptsTheIssueRepositoryURL() started.
+◇ Test persistentSequenceGapFailsWithoutSkipping() started.
+◇ Test aViewThatComesBackOverAnotherLifesLogStartsOver() started.
+◇ Test provisioningRejectsRetiredErrorShape() started.
+◇ Test aLaunchHeldForSetupDoesNotListen() started.
+◇ Test aKeptLogIsDecodedASliceAtATime() started.
+◇ Test anOfferIsProbedWithoutItsSessions() started.
+◇ Test theChosenLifeJudgesTheReadBack() started.
+◇ Test sessionPageFiltersAndCursor() started.
+◇ Test aDeliveredMessageKnowsItsRecord() started.
+◇ Test aSessionAtRestSaysWhyItDidNotFinish() started.
+◇ Test aMergeNamesTheCommitAndBranchThatWereRead() started.
+◇ Test aProvisioningSessionIsAtWork() started.
+◇ Test aFailedCheckMayBeTriedAgain() started.
+◇ Test preparationFramesReportStepsThenTheSession() started.
+◇ Test phrasesOnDiskAreOfThisRevision() started.
+◇ Test usageReadsCacheWriteTokensAndDefaults() started.
+◇ Test aRecordedSetupFailureIsNotSetupUnderWay() started.
+◇ Test aQuestionIsRaisedOnceAfterTheFirstSnapshot() started.
+◇ Test aRememberedRoomDoesNotOutweighAMachineThatIsAway() started.
+◇ Test aSettledRunBecomesLinesForTheModel() started.
+◇ Test aResumeOfTheSameLifeGoesOnFromTheKeptLog() started.
+◇ Test aRefusalEndsTheAttemptAndALostRequestDoesNot() started.
+◇ Test aLongLineAmongShortOnesIsCutBySize() started.
+◇ Test scheduleListReadsTimerAndTickerHistoryInOneResponse() started.
+◇ Test aMachineWhoseSessionsFailIsNotPreferred() started.
+◇ Test aHandoffWhoseAnswerWasLostIsSentAgainAsItself() started.
+◇ Test blobReadsTheSessionsAttachment() started.
+◇ Test aSessionsDetailsAreWhatTheClientHolds() started.
+◇ Test blobRefusesARefThatIsNotADigest() started.
+◇ Test scheduleListDistinguishesAnUnsupportedServerFromAnEmptyList() started.
+◇ Test anAcceptedPlanBecomesTheGoal() started.
+◇ Test theAssistantIsAskedForAndChecked() started.
+◇ Test guardedTakeoverPreservesInputAndPlanFields() started.
+◇ Test fetchVisualPreviewChecksWireResponse() started.
+◇ Test itemLinkLeavesPlacesInsideAnItemToTheBrowser() started.
+◇ Test aPollThatSaysNothingNewIsCounted() started.
+◇ Test inputLookupRejectsInvalidState(body:) started.
+◇ Test aTableIsPlannedWhole() started.
+◇ Test githubDisclosuresKeepNestedSourceForExpansion() started.
+◇ Test aLineDoesNotReadAResultsOutput() started.
+◇ Test aGoalIsPausedResumedEditedAndCleared() started.
+◇ Test aPostedCardIsAFeedItemAndNotATool() started.
+◇ Test anOpenOfferGetsNoCredential() started.
+◇ Test onlyNewServicesAreResolved() started.
+◇ Test onlyAPhraseIsKeptOfTheAnswer() started.
+◇ Test aFollowerLeftMidReplayResumesFromWhatWasFolded() started.
+◇ Test aHandoffToACancelledWaiterGoesOn() started.
+◇ Test aLogOfNoNamedLifeIsReadAgainOnce() started.
+◇ Test aDetailAndReceiptDecode() started.
+◇ Test aKeptLineThatIsNoEventIsCutAndRepaired() started.
+◇ Test anUnchangedRetryResendsTheWholeRequest() started.
+◇ Test aRequestForARoomWaitsOnlyForTheMachinesAnswer() started.
+◇ Test inputDuringTurnIsQueuedUntilDelivered() started.
+◇ Test aCheckFreesItsPlaceAndThePageCancelsTheOneHeld() started.
+◇ Test aReplayThatEndsBehindTheViewStartsTheViewOver() started.
+◇ Test previewRejectsNonPNGAndOversizedDimensions() started.
+◇ Test refusedUploadNeverFallsBackToAnUnguardedPost(status:) started.
+◇ Test aWriteCutShortIsCutAway() started.
+◇ Test breadcrumbsKeepABoundedFew() started.
+◇ Test anAnnouncementMustNameItsSender() started.
+◇ Test theWorkingModelCanSayAGoalIsDoneOrBlocked() started.
+◇ Test aRefusedLabelSaveIsSettled() started.
+◇ Test scheduleListRejectsACursorThatDoesNotAdvance() started.
+◇ Test pipesUnderARuledHeaderAreATable() started.
+◇ Test anUnaskedNotModifiedIsAnError() started.
+◇ Test guardedInputsNeverAutomaticallyClaim(takeControl:) started.
+◇ Test aLabelConflictKeepsBothEdits() started.
+◇ Test turnSummaryTimesTheTurnAndCountsEdits() started.
+◇ Test anImageTheServerWouldRefuseIsNotUploadedAsItIs() started.
+◇ Test aLogIsOnlyEverTheStartOfTheJournal() started.
+◇ Test handoffPreservesTerminalDispositionAgainstLateQueue() started.
+◇ Test operationBodiesMatchTheWire() started.
+◇ Test githubPreviewFencesOnlyTheEditedOrRemovedInlineComment() started.
+◇ Test skippedSearchesChangeNoCell() started.
+◇ Test githubDisclosuresHaveAnOptionalSummary() started.
+◇ Test sessionEntryDecodes() started.
+◇ Test aSpokenRequestShowsTheWordsSaidOnce() started.
+◇ Test aSessionCarriesItsLabels() started.
+◇ Test aSessionLinkLeadsBackToItsQuestion() started.
+◇ Test aRenameSavesOnlyAChange() started.
+◇ Test sessionPageRejectsInvalidProgress(body:) started.
+◇ Test nothingIsAddedToALogWhoseEndIsNotKnown() started.
+◇ Test guardedInputReceipt() started.
+◇ Test aSearchStopsAtItsDeadline() started.
+◇ Test resumingAheadOfDiskRepairsASameLengthOverwrite() started.
+◇ Test onlyConfirmedEditsCount() started.
+◇ Test tableOfPathsAndPatternsParsesAsWritten() started.
+◇ Test blobReportsAMissingAttachment() started.
+◇ Test gapAfterPrefixEchoAndLiveReconnectsWithoutCachingSuffix() started.
+◇ Test aReceiptForAnotherEditIsNotTaken() started.
+◇ Test commandBodiesMatchTheWire() started.
+◇ Test aDiscardedHandoffRequiresANewIdentity() started.
+◇ Test anArchiveDoesNotStopAnActiveTurnUnasked(status:) started.
+◇ Test aServerWithoutTagsAnswersInFull() started.
+◇ Test aPhraseThatNamesNothingIsNotKept() started.
+◇ Test aRenameIsTheMetaChangeTheServerTakes() started.
+◇ Test aServerSaysWhetherItKeepsLabels() started.
+◇ Test aFailedTakingTurnLeavesDeliveryUncertain() started.
+◇ Test sessionResponseNamesRequestedSession(route:) started.
+◇ Test cancellingAPendingPlanExitKeepsThePresentedRevision() started.
+◇ Test cachedParseMatchesParse() started.
+◇ Test anUncertainLabelSaveGoesAgainAsItWas() started.
+◇ Test anIdleParentWithADelegatedApprovalReachesItsChildren() started.
+◇ Test finishedTodayIsATurnThatEndedWellToday() started.
+◇ Test witnessedGoalsTakeControlOnlyWithTheSameCommand() started.
+◇ Test aModelIsChosenWithItsProvider() started.
+◇ Test onlyTheChangedCardIsTouched() started.
+◇ Test aSessionTakesAtMostThirtyTwoLabels() started.
+◇ Test tableCellsKeepBackslashesThatAreNotThePipes() started.
+◇ Test aLogDeletedForRoomUnderAFollowerKeepsNoSuffix() started.
+◇ Test aReplayThatReachesTheViewKeepsIt() started.
+◇ Test guardedUploadsRequireTwoPathComponents() started.
+◇ Test scheduleChangesSendObservedRevisionAndSurfaceConflicts() started.
+◇ Test catalogReadsModelsAndEfforts() started.
+◇ Test anAnsweredOrRemovedQuestionNoLongerWaits() started.
+◇ Test sessionEntryNeedsAReplyToAWaitingQuestion(status:needs:) started.
+◇ Test anArchiveNamesTheSelectedLife() started.
+◇ Test githubPreviewRecognizesOnlyCanonicalHTMLImageTokens() started.
+◇ Test aLogGivesBackWhatItWasGivenInOrder() started.
+◇ Test aCutInDropsWhatWaits() started.
+◇ Test theStatusOfEveryRecordedResultIsWhatItsDecodeSays() started.
+◇ Test anUnchangedListIsNotDecodedAgain() started.
+◇ Test aCheckRefusedForWantOfRoomDoesNotRun() started.
+◇ Test twoUnnamedRepliesInTheSameWordsAreTwoHistoricalRows() started.
+◇ Test aLinkIntoTheAppSaysWhere() started.
+◇ Test visualLocatorsUseRecordedUTF8Offsets() started.
+◇ Test aViewThatComesBackOverItsOwnLifesLogGoesOn() started.
+◇ Test onlyTheCurrentStretchOfPlaybackIsPlayed() started.
+◇ Test aPairingCodeIsAnExactAddress() started.
+◇ Test planSelectionWaitsForTheRunningTurnToEnd(enabled:) started.
+◇ Test anUnreadableRecordLeavesTheBytesAndCursorAtTheLastGoodRecord() started.
+◇ Test shortTextHasNoExcerpt() started.
+◇ Test theCatalogListsEveryProvidersModels() started.
+◇ Test aBlockingAnswerKeepsItsDelegatedJournalMarker() started.
+◇ Test aPartIsNoLargerThanAsked() started.
+◇ Test aGrowingFenceStartsOverWhenTheSourceChanges() started.
+◇ Test theKeyNamesTheRecordThatFollowsTheRun() started.
+◇ Test growingTextStartsOverWhenItIsNotAPrefix() started.
+◇ Test witnessedGoalsNeverClaimAfterAmbiguousOrMalformedRefusal() started.
+◇ Test onlyTheServersOwnRefusalIsARefusal() started.
+◇ Test aLineIsItselfByItsNameNotItsWords() started.
+◇ Test toolOutcomeReadsAResultOnce() started.
+◇ Test hashWithoutSpaceIsText() started.
+◇ Test markdownBlocks() started.
+◇ Test aPickIsCheckedAgainstTheMachinesCatalog() started.
+◇ Test githubPreviewSelectorsUseTheAttributedDiffExcerpt() started.
+◇ Test scheduleDetailSeparatesAdmissionDeliveryAndOutcome() started.
+◇ Test theNoticeStreamReconnects() started.
+◇ Test githubDisclosuresReadAnAdjacentSummaryOnTheOpeningLine() started.
+◇ Test whatIsSaidInTheRoomIsPartOfTheThread() started.
+◇ Test aBufferThatFoundTheLockTakenIsNotAnEmptyRing() started.
+◇ Test aSessionKeepsItsEffortOnlyWhereTheModelRunsAtIt() started.
+◇ Test unclosedFenceKeepsItsCode() started.
+◇ Test anImagesSizeIsReadFromItsHeader() started.
+◇ Test linkedReceiptMustEchoTheWholeOrderedSelection() started.
+◇ Test setupCommandsKeepOptionalIncarnation() started.
+◇ Test linkedProjectionDoesNotWalkUnrelatedReplay(count:) started.
+◇ Test sequenceGapReconnectsFromLastGoodRecord() started.
+◇ Test aReplyQueuesThenIsJournaledWhenTaken() started.
+◇ Test anUnrelatedConflictOnRetryKeepsTheRenameIdentity() started.
+◇ Test guardedPlanChecksLineageAndBlankInputCanBeNoOp() started.
+◇ Test growingTextParsesAsAWhole() started.
+◇ Test toolRunsFoldIntoOneSummary() started.
+◇ Test aTableIsWeighedUntilItIsRecords() started.
+◇ Test aPacketIsWhatTheProtocolSays() started.
+◇ Test inputReceiptDistinguishesMissingFromNullAndModernOmission() started.
+◇ Test scheduleListAcceptsPagedResponsesWithoutHistory() started.
+◇ Test theNewestPhrasesAreTheLastWritten() started.
+◇ Test aTypedAddressIsReadAsBefore() started.
+◇ Test sessionEntryNeedsReviewOfAPresentedPlan() started.
+◇ Test aNoteOfBlanksAndNewlinesAnswersNothing() started.
+◇ Test streamedTextFollowsByteOffsets() started.
+◇ Test theLimitHoldsAsLogsGrow() started.
+◇ Test aPlanCallBecomesTheSessionsSteps() started.
+◇ Test keptRecordsAreHandedOverInBoundedSlices() started.
+◇ Test shellVerbsClaimOnlyWhatTheResultShows() started.
+◇ Test afterACutNothingOfTheOldStretchIsPlayed() started.
+◇ Test durableLinkedMembershipIsIndependentOfFeedAndNeverReopensFinished(terminalStatus:) started.
+◇ Test aSparseTableHoldsOnlyTheCellsWritten() started.
+◇ Test sharedFormattersReadJiraDatesAsBefore(_:) started.
+◇ Test keptRowsAreNamedBeforeTheServerAnswers() started.
+◇ Test aCutBySizeIsWhereCharactersSayItIs() started.
+◇ Test aRefusedRetryKeepsTheHandoffUnconfirmed() started.
+◇ Test oneLongLineIsCutBySize() started.
+◇ Test aRoomIsOfferedWhereOneCanStart() started.
+◇ Test aGoalFromAnAcceptedPlanStartsWithoutTheLastOnesSteps() started.
+◇ Test aLateCursorErrorDoesNotEraseAnotherFollowersLog() started.
+◇ Test anAnnouncementIsReadThroughItsNewline() started.
+◇ Test waitingCallStandsAlone() started.
+◇ Test aPausedReaderHoldsTheReplayBack() started.
+◇ Test aForgottenLogStartsOver() started.
+◇ Test guardedReceiptRejectsInvalidEvidence(body:) started.
+◇ Test aSessionOnAMachineWithoutANameSaysSo() started.
+◇ Test forgettingAServerRetiresAFollowerWithNoFileYet() started.
+◇ Test guardedImplementationEncodesThePinnedLife() started.
+◇ Test githubDisclosuresIgnoreAnInlineHTMLGroupBeforeAStandaloneGroup() started.
+◇ Test aNewStreamNumberIsComparedAgain() started.
+◇ Test aViewThatComesBackOverNoLogStartsOverOnAnotherLife() started.
+◇ Test aCheckFromAClosedPageChangesNothing(oldFirst:) started.
+◇ Test onlyTheFailureASessionStoppedAtCanBeTriedAgain() started.
+◇ Test anAnnouncementIsReadUpToItsLimit() started.
+◇ Test whatWasPresentedIsTakenBackAsTheServerTakesIt() started.
+◇ Test aMachineRemembersTheModelItLastStartedWith() started.
+◇ Test aMilestoneKeepsTheGoalWorkingAndShowsInTheFeed() started.
+◇ Test aBriefStatusIsReadOnlyWhenItIsOne() started.
+◇ Test githubPreviewRetryAfterUsesOwnerDelay() started.
+◇ Test githubPreviewTruncatedFenceStaysInert() started.
+◇ Test anUnselectedArchivePinsTheLifeItRead() started.
+◇ Test case passing 1 argument size → 8192 to aLongCharacterAtTheCutCostsNoMore(size:) started.
+◇ Test namedVoiceLinesAreCorrectedByRoomGenerationAndID() started.
+◇ Test aRequestIsItsLineOnlyRightAfterIt() started.
+◇ Test canonicalParentFieldsAreNotGuessedFromLegacyID() started.
+◇ Test githubDisclosuresPreserveFollowingMarkdownAndFenceOffsets() started.
+◇ Test logsLongUnopenedAreDeleted() started.
+◇ Test aServiceRefusedForWantOfRoomIsAskedAgain() started.
+◇ Test soundThatWaitedTooLongIsSkippedNotPlayedLate() started.
+◇ Test aSearchSendsNoCredentials() started.
+◇ Test case passing 1 argument size → 65536 to aLongCharacterAtTheCutCostsNoMore(size:) started.
+◇ Test aConvertedImageIsCheckedAgain() started.
+◇ Test aForkDoesNotShareItsSourcesPhrase() started.
+◇ Test case passing 1 argument size → 262144 to aLongCharacterAtTheCutCostsNoMore(size:) started.
+◇ Test inputsStayQueuedUntilDelivered() started.
+◇ Test githubDisclosuresShareTheFenceGrammar() started.
+◇ Test case passing 1 argument size → 1048576 to aLongCharacterAtTheCutCostsNoMore(size:) started.
+◇ Test aGrowingTableSplitsEachLineOnce(step:) started.
+◇ Test case passing 1 argument sequence → 0 to aPacketCanStartAtANonzeroOffset(sequence:) started.
+◇ Test case passing 1 argument sequence → 18446744073709551615 to aPacketCanStartAtANonzeroOffset(sequence:) started.
+◇ Test eachLineKeepsItsOwnDraft() started.
+◇ Test aLineCommentEncodesItsAnchor() started.
+◇ Test aDraftKeptBeforeAnchorsStillDecodes() started.
+◇ Test aFailedOrUnresolvedRunCannotReuseAFalseSuccess(name:) started.
+◇ Test aDeniedOrSkippedCallKeepsTheTally() started.
+◇ Test anErrorTypeOfTheAppsOwnHasNoCodeToShow() started.
+◇ Test aWrittenMessageIsItsOwnSummary() started.
+◇ Test serverTextIsCapitalisedAsASentence() started.
+◇ Test case passing 1 argument end → "
+" to everyLineEndEndsALine(end:) started.
+◇ Test aTransportErrorSaysWhatHappenedAndWhatToDo(code:opening:) started.
+◇ Test case passing 1 argument end → "
+" to everyLineEndEndsALine(end:) started.
+◇ Test case passing 1 argument end → "" to everyLineEndEndsALine(end:) started.
+◇ Test aBridgedNSErrorMapsLikeAURLError() started.
+◇ Test case passing 1 argument end → " " to everyLineEndEndsALine(end:) started.
+◇ Test case passing 1 argument end → " " to everyLineEndEndsALine(end:) started.
+◇ Test case passing 1 argument end → "" to everyLineEndEndsALine(end:) started.
+◇ Test case passing 1 argument end → "" to everyLineEndEndsALine(end:) started.
+◇ Test case passing 1 argument end → "" to everyLineEndEndsALine(end:) started.
+◇ Test anyOtherErrorReadsAsASentenceWithItsDomain() started.
+◇ Test case passing 1 argument step → 0 to aGrowingFenceParsesEachLineOnce(step:) started.
+◇ Test case passing 1 argument step → 7 to aGrowingFenceParsesEachLineOnce(step:) started.
+◇ Test aTransportFailureWrappedAsARefusalStillMaps() started.
+◇ Test aCancellationSaysNothing() started.
+◇ Test malformedOrUnsupportedGitHubDisclosuresKeepTheOrdinaryMarkdown(_:) started.
+◇ Test case passing 1 argument typed → false to commandConflictKeepsTheOptionalReason(typed:) started.
+◇ Test case passing 1 argument typed → true to commandConflictKeepsTheOptionalReason(typed:) started.
+✔ Test tableCellsMatchRunsOfBackticks() passed after 0.017 seconds.
+✔ Test aFinishedLineIsHeldUntilItsRowShows() passed after 0.018 seconds.
+✔ Test aPlanIsPresentedByItsToolInPlanMode() passed after 0.019 seconds.
+✔ Test itemLinkReadsRepositoryAndNumberFromTheAddress() passed after 0.019 seconds.
+✔ Test aCutBySizeKeepsCharactersWhole() passed after 0.019 seconds.
+✔ Test aLineTakesItsStatusFromTheRecordedFacts() passed after 0.019 seconds.
+✔ Test aResultThatIsNotTheSessionAskedForIsRefused(frame:) with 4 test cases passed after 0.019 seconds.
+✔ Test anAssistantIsCalledByItsName() passed after 0.019 seconds.
+◇ Test theChildrenComeBackWithTheAttemptsTurn() started.
+◇ Test case passing 2 arguments action → .pause, type → "goal.pause" to goalActionsGuardBothCommandAndClaim(action:type:) started.
+◇ Test case passing 2 arguments action → .resume, type → "goal.resume" to goalActionsGuardBothCommandAndClaim(action:type:) started.
+◇ Test case passing 2 arguments action → .clear, type → "goal.clear" to goalActionsGuardBothCommandAndClaim(action:type:) started.
+✔ Test aFailureWithWorkWaitingBehindItIsNotTriedAgain() passed after 0.022 seconds.
+◇ Test case passing 1 argument state → ""unknown"" to anUnknownStandingLeavesTheAnswerToGitHub(state:) started.
+◇ Test case passing 1 argument state → "null" to anUnknownStandingLeavesTheAnswerToGitHub(state:) started.
+✔ Test serverInfoReadsTheMachine() passed after 0.022 seconds.
+✔ Test aSaveIsBoundToTheRevisionTheSheetOpenedOn() passed after 0.024 seconds.
+✔ Test githubPreviewSelectorsRejectNoncanonicalDestinations() passed after 0.024 seconds.
+◇ Test nothingElseIsAFallback(error:) started.
+◇ Test aDisabledWarmListFallsBackToTheUnflaggedList() started.
+◇ Test moreOnTheServerChecksOnReachingTheEnd() started.
+◇ Test noMoreOnTheServerMeansNoLoadMoreAndNoCheck() started.
+◇ Test anOlderServerOffersLoadMoreOnly() started.
+✔ Test repositoryNamesItsCheckout() passed after 0.024 seconds.
+◇ Test onlyThePermittedDirectionIsOffered() started.
+◇ Test invalidNodeIDsFailClosed() started.
+◇ Test reopenEncodesExplicitFalseAndKeepsNumericRoot() started.
+◇ Test olderAndMalformedTargetsPreserveReplyIdentity() started.
+✔ Test aRoomSnapshotDecodes() passed after 0.024 seconds.
+✔ Test aLogWhoseFileWasDeletedKeepsNoSuffix() passed after 0.025 seconds.
+✔ Test githubClosedDisclosureProducesNoPreviewSelectors() passed after 0.025 seconds.
+◇ Test case passing 3 arguments api → 10, capability → "session-inputs-v3", supported → true to guardedCapabilityRequiresBothVersionAndExactName(api:capability:supported:) started.
+◇ Test case passing 3 arguments api → 10, capability → "session-inputs-v2", supported → false to guardedCapabilityRequiresBothVersionAndExactName(api:capability:supported:) started.
+◇ Test case passing 3 arguments api → 9, capability → "session-inputs-v3", supported → false to guardedCapabilityRequiresBothVersionAndExactName(api:capability:supported:) started.
+◇ Test case passing 3 arguments api → 10, capability → "", supported → false to guardedCapabilityRequiresBothVersionAndExactName(api:capability:supported:) started.
+✔ Test theFoldSaysWhatItChanged() passed after 0.085 seconds.
+◇ Test case passing 3 arguments api → 11, capability → "session-inputs-v3", supported → false to guardedCapabilityRequiresBothVersionAndExactName(api:capability:supported:) started.
+◇ Test anOrdinaryRevalidationStillKeepsTheTail() started.
+◇ Test aWriteRereadsTheTailBehindAnIdenticalFirstPageAndBeatsTheOldReply() started.
+◇ Test aWarmListRereadsItsRunAfterAWriteEvenUnderTheSameRevision() started.
+◇ Test case passing 3 arguments state → "clean", possible → true, text → "Ready to merge" to mergingFollowsGitHubsWord(state:possible:text:) started.
+◇ Test case passing 3 arguments state → "has_hooks", possible → true, text → "Ready to merge" to mergingFollowsGitHubsWord(state:possible:text:) started.
+◇ Test case passing 3 arguments state → "unstable", possible → true, text → "Some checks have not passed" to mergingFollowsGitHubsWord(state:possible:text:) started.
+◇ Test case passing 3 arguments state → "dirty", possible → false, text → "Conflicts with main" to mergingFollowsGitHubsWord(state:possible:text:) started.
+◇ Test case passing 3 arguments state → "behind", possible → false, text → "Behind main: update the branch first" to mergingFollowsGitHubsWord(state:possible:text:) started.
+◇ Test case passing 3 arguments state → "blocked", possible → false, text → "Reviews or checks required by the branch are missing" to mergingFollowsGitHubsWord(state:possible:text:) started.
+◇ Test case passing 2 arguments status → 404, confirmed → false to onlyANoContentAnswerConfirmsARelease(status:confirmed:) started.
+◇ Test case passing 2 arguments status → 204, confirmed → true to onlyANoContentAnswerConfirmsARelease(status:confirmed:) started.
+◇ Test case passing 2 arguments status → 200, confirmed → false to onlyANoContentAnswerConfirmsARelease(status:confirmed:) started.
+◇ Test case passing 2 arguments status → 202, confirmed → false to onlyANoContentAnswerConfirmsARelease(status:confirmed:) started.
+◇ Test case passing 2 arguments status → 500, confirmed → false to onlyANoContentAnswerConfirmsARelease(status:confirmed:) started.
+◇ Test conversationKeepsTheReviewedCommitAcrossAHeadChange() started.
+✔ Test goalCommandsAreWhatTheServerTakes() passed after 0.087 seconds.
+◇ Test labelsSayFirstOutputNotThinking() started.
+◇ Test aReasoningRecordBecomesAThinkingItem() started.
+◇ Test aQuickProviderTitleAddsNothing() started.
+◇ Test aQuickRequestWithoutSummaryAddsNothing() started.
+◇ Test aMixedReplayKeepsJournalOrder() started.
+◇ Test case passing 1 argument body → "{"id":"%ID%","seq":0,"lineage":"l","status":"queued"}" to inputLookupRejectsInvalidState(body:) started.
+◇ Test case passing 1 argument body → "{"id":"%ID%","seq":2,"lineage":" ","status":"queued"}" to inputLookupRejectsInvalidState(body:) started.
+◇ Test case passing 1 argument body → "{"id":"%ID%","seq":2,"lineage":"l","incarnation":"","status":"queued"}" to inputLookupRejectsInvalidState(body:) started.
+◇ Test case passing 1 argument body → "{"id":"%ID%","seq":2,"lineage":"l","status":"queued","resolved_seq":3}" to inputLookupRejectsInvalidState(body:) started.
+◇ Test case passing 1 argument body → "{"id":"%ID%","seq":2,"lineage":"l","status":"delivered"}" to inputLookupRejectsInvalidState(body:) started.
+◇ Test case passing 1 argument body → "{"id":"%ID%","seq":2,"lineage":"l","status":"discarded","resolved_seq":2}" to inputLookupRejectsInvalidState(body:) started.
+◇ Test case passing 1 argument body → "{"id":"%ID%","seq":2,"lineage":"l","status":"consumed","resolved_seq":1}" to inputLookupRejectsInvalidState(body:) started.
+◇ Test aScheduledAgentIsItsRecordedChild() started.
+◇ Test aLocalChildIsLinkedFromItsWait() started.
+◇ Test stopsAndModelListsAreOrdinaryCalls(action:) started.
+◇ Test aRemoteChildIsNotLinkedFromAWaitByID() started.
+◇ Test prosePointsAtNoChild() started.
+◇ Test otherToolsAreNotAgents() started.
+◇ Test aRunningWaitWaitsOnItsNamedChild() started.
+◇ Test aLogOfAnAttemptNotKnownYetIsShownWithItsAttempt() started.
+◇ Test aWaitSaysWhatItWaitsFor() started.
+◇ Test aFailureAboutAnAbandonedWriteLeavesTheNewOneAlone() started.
+◇ Test aResultCarriesItsRecordedChild() started.
+◇ Test case passing 1 argument status → 404 to refusedUploadNeverFallsBackToAnUnguardedPost(status:) started.
+◇ Test case passing 1 argument status → 409 to refusedUploadNeverFallsBackToAnUnguardedPost(status:) started.
+◇ Test case passing 1 argument takeControl → false to guardedInputsNeverAutomaticallyClaim(takeControl:) started.
+◇ Test case passing 1 argument takeControl → true to guardedInputsNeverAutomaticallyClaim(takeControl:) started.
+✔ Test aNoticeSaysWhatItWaitsOn() passed after 0.096 seconds.
+◇ Test anAnswerAboutAnotherNumberOrWithoutEligibilityOffersNothing() started.
+◇ Test aDraftReadsWhileEligibilityIsHeldAndALateAnswerNeverEnablesAnotherKey() started.
+✔ Test aBareNameIsEveryTailnetPort() passed after 0.096 seconds.
+◇ Test case passing 1 argument body → "{"sessions":[{"id":"1"},{"id":"2"}],"next_cursor":"next"}" to sessionPageRejectsInvalidProgress(body:) started.
+◇ Test case passing 1 argument body → "{"sessions":[{"id":"1"}],"next_cursor":""}" to sessionPageRejectsInvalidProgress(body:) started.
+◇ Test case passing 1 argument body → "{"sessions":[{"id":"1"}],"next_cursor":"old"}" to sessionPageRejectsInvalidProgress(body:) started.
+◇ Test case passing 1 argument body → "{"sessions":[],"next_cursor":"next"}" to sessionPageRejectsInvalidProgress(body:) started.
+◇ Test sectionsFollowHowWorkMoves() started.
+◇ Test anEpicDecodesWithItsChildren() started.
+◇ Test aPageDecodesItsRowsAndCursor() started.
+◇ Test aMissingDescriptionAndChildrenAreEmpty() started.
+✔ Test aLateCursorErrorKeepsTheLogAnotherStarted() passed after 0.097 seconds.
+◇ Test aSavedPrefixCannotPageUntilTheFirstPageIsChecked() started.
+◇ Test aManualRefreshRechecksTheTailEvenWhenTheFirstPageIsUnchanged() started.
+◇ Test laterPagesKeepSelectionsAndUseTheCurrentCatalog() started.
+◇ Test aFailedFirstCheckRetainsRowsUntilAccessIsDenied() started.
+◇ Test aMetadataOnlyFirstPageUpdateKeepsTheCurrentPosition(_:) started.
+◇ Test aFailedNextPageKeepsTheRowsAndItsCursor() started.
+◇ Test aLatePageOfAnEarlierListIsDropped() started.
+◇ Test repositoryDecodesKnownZeroAndLegacyMissingCounts() started.
+◇ Test aGitHubIssueKeepsItsTypedSourceBesideTheCheckout() started.
+◇ Test aPageOfOnlyPullRequestsAsksForTheNext() started.
+◇ Test aDenialClearsWhatWasShown() started.
+◇ Test case passing 1 argument status → "running" to anArchiveDoesNotStopAnActiveTurnUnasked(status:) started.
+◇ Test case passing 1 argument status → "approval" to anArchiveDoesNotStopAnActiveTurnUnasked(status:) started.
+◇ Test case passing 1 argument status → "question" to anArchiveDoesNotStopAnActiveTurnUnasked(status:) started.
+◇ Test aMergedPullRequestIsNeverShownAsMerelyClosed() started.
+◇ Test rowsCarryTheirKindAndBothNumbers() started.
+◇ Test openingJoinsPrefetchAndRefreshDenialClearsThePairingsCache(_:) started.
+◇ Test aHeaderWithoutCountsStillPlacesLines() started.
+◇ Test pullCacheFenceDiscardsSavedPageWithoutEvictingIssues() started.
+◇ Test aSecondHunkRestartsTheNumbers() started.
+◇ Test case passing 1 argument route → .create to sessionResponseNamesRequestedSession(route:) started.
+◇ Test case passing 1 argument route → .fork to sessionResponseNamesRequestedSession(route:) started.
+◇ Test case passing 1 argument route → .detail to sessionResponseNamesRequestedSession(route:) started.
+◇ Test aConfirmationClearsOnlyTheRevisionItConfirms() started.
+◇ Test pullLabelsSurviveADraftRelaunchAndCanBeCleared() started.
+◇ Test aRelaunchFindsTheWriteInFlight() started.
+◇ Test partialPullLabelsKeepTheCreatedNumberAcrossRelaunch() started.
+◇ Test anUnknownWriteIsNeverResentUnderANewId() started.
+◇ Test severalPhotosAreNumberedInTheirAltText() started.
+◇ Test aPhotoRemovalKeepsTheOriginalSubmissionAndTheNewRevision() started.
+◇ Test aConflictKeepsTheDraftBesideTheRemoteText() started.
+◇ Test aRefusedRetryCannotRejectThePreviousPost() started.
+◇ Test changedMarkdownStopsOwningTheNativePhotos() started.
+◇ Test case passing 2 arguments status → "idle", needs → true to sessionEntryNeedsAReplyToAWaitingQuestion(status:needs:) started.
+◇ Test aSecondTapObservesTheFirstWrite() started.
+◇ Test nativePhotosKeepThePreviousClientBodyAndAuthoredMarkdown() started.
+◇ Test case passing 2 arguments status → "closed", needs → false to sessionEntryNeedsAReplyToAWaitingQuestion(status:needs:) started.
+◇ Test case passing 2 arguments status → "running", needs → true to sessionEntryNeedsAReplyToAWaitingQuestion(status:needs:) started.
+◇ Test case passing 1 argument enabled → true to planSelectionWaitsForTheRunningTurnToEnd(enabled:) started.
+◇ Test case passing 1 argument enabled → false to planSelectionWaitsForTheRunningTurnToEnd(enabled:) started.
+◇ Test case passing 1 argument count → 30000 to linkedProjectionDoesNotWalkUnrelatedReplay(count:) started.
+◇ Test case passing 1 argument count → 300000 to linkedProjectionDoesNotWalkUnrelatedReplay(count:) started.
+◇ Test onlyAQueuedWriteResumesAndAMissingOneIsExplainedNotResent() started.
+◇ Test receiptsAreInThePastAndHideWhenThePullRequestReadsAsADraftAgain() started.
+◇ Test case passing 1 argument terminalStatus → "done" to durableLinkedMembershipIsIndependentOfFeedAndNeverReopensFinished(terminalStatus:) started.
+◇ Test case passing 1 argument terminalStatus → "error" to durableLinkedMembershipIsIndependentOfFeedAndNeverReopensFinished(terminalStatus:) started.
+◇ Test case passing 1 argument terminalStatus → "interrupted" to durableLinkedMembershipIsIndependentOfFeedAndNeverReopensFinished(terminalStatus:) started.
+◇ Test case passing 1 argument text → "2026-11-21T20:00:00.123Z" to sharedFormattersReadJiraDatesAsBefore(_:) started.
+◇ Test case passing 1 argument text → "2026-11-21T20:00:00Z" to sharedFormattersReadJiraDatesAsBefore(_:) started.
+◇ Test case passing 1 argument text → "2026-11-21T20:00:00.5+02:00" to sharedFormattersReadJiraDatesAsBefore(_:) started.
+◇ Test case passing 1 argument text → "2026-11-21T20:00:00+02:00" to sharedFormattersReadJiraDatesAsBefore(_:) started.
+◇ Test case passing 1 argument text → "2026-11-21T20:00:00.123-0500" to sharedFormattersReadJiraDatesAsBefore(_:) started.
+◇ Test case passing 1 argument text → "2026-11-21T20:00:00-0500" to sharedFormattersReadJiraDatesAsBefore(_:) started.
+◇ Test case passing 1 argument text → "2026-11-21" to sharedFormattersReadJiraDatesAsBefore(_:) started.
+◇ Test case passing 1 argument text → "not a date" to sharedFormattersReadJiraDatesAsBefore(_:) started.
+◇ Test case passing 1 argument text → "" to sharedFormattersReadJiraDatesAsBefore(_:) started.
+◇ Test aPastedAddressSelectsThePullRequest() started.
+✔ Test serverTimesParse() passed after 0.121 seconds.
+◇ Test case passing 1 argument body → "{"seq":9}" to guardedReceiptRejectsInvalidEvidence(body:) started.
+◇ Test case passing 1 argument body → "{"seq":9,"lineage":"l","input":{"id":"other","seq":7}}" to guardedReceiptRejectsInvalidEvidence(body:) started.
+◇ Test case passing 1 argument body → "{"seq":9,"lineage":"l","input":{"id":"%ID%","seq":0}}" to guardedReceiptRejectsInvalidEvidence(body:) started.
+◇ Test case passing 1 argument body → "{"seq":6,"lineage":"l","input":{"id":"%ID%","seq":7}}" to guardedReceiptRejectsInvalidEvidence(body:) started.
+◇ Test case passing 1 argument body → "{"lineage":"l","input":{"id":"%ID%","seq":7}}" to guardedReceiptRejectsInvalidEvidence(body:) started.
+◇ Test case passing 1 argument body → "{"seq":9,"input":{"id":"%ID%","seq":7}}" to guardedReceiptRejectsInvalidEvidence(body:) started.
+◇ Test case passing 1 argument body → "{"seq":9,"lineage":" ","input":{"id":"%ID%","seq":7}}" to guardedReceiptRejectsInvalidEvidence(body:) started.
+◇ Test anAcknowledgedFileThatCannotBeRemovedIsNotOfferedAgain() started.
+◇ Test aShareIsWaitingUntilAcknowledgedOldestFirst() started.
+◇ Test theEarlierLedgerIsStillHonoured() started.
+◇ Test omittedPicturesAreNamedAndTheRestPublished() started.
+◇ Test anAbandonedStagingIsClearedLater() started.
+◇ Test anEmptyShareIsNotPublished() started.
+◇ Test overlappingAcknowledgementsAreAllRecorded() started.
+◇ Test aTransportErrorIsTransient() started.
+◇ Test aFirstReadThatFailsHasNothingToKeep() started.
+◇ Test greenThenHeldRefreshThen503ThenRetryThenAccessLossThenReopen() started.
+◇ Test aReadStartedBeforeALossCannotBringItBack() started.
+◇ Test aStaleReadKeepsWhenItWasLastChecked() started.
+◇ Test whatTakesAccessAway(error:loses:) started.
+✔ Test aSessionSaysWhichTitleRevisionWasSeen() passed after 0.126 seconds.
+◇ Test aWarmPageShowsAtOnceAndPagesOnlyAfterRevalidation() started.
+◇ Test loadingTwiceThenLiveIsPaced() started.
+◇ Test tailDemandOutlivesTheAutomaticCheck(whileHeld:) started.
+◇ Test aLoadingBudgetEndsInAnExplicitRetry() started.
+◇ Test onlyOpenPullRequestsAreWarm() started.
+◇ Test aPageThatRepeatsARowListsItOnce() started.
+◇ Test noTailDemandAsksNoPageTwo() started.
+◇ Test aFreshEmptyWarmOpenMakesOnlyTheWarmRead() started.
+◇ Test staleOrCheckingStillChecksAtOnce(stale:checking:) started.
+◇ Test loadingIsNotEmpty() started.
+◇ Test aShortFreshWarmOpenMakesOnlyTheWarmReadAndOffersLoadMore() started.
+◇ Test anUnchangedRevalidationOnlyUpdatesFreshness() started.
+◇ Test anUnavailableRevalidationKeepsThePrefixAndRetriesPageOne() started.
+◇ Test retryKeepsTheFailedWindowAndFencesOldReplies() started.
+◇ Test aSupersededTailRestartsAtPageOne() started.
+◇ Test logHistoryEvictsTheOppositeEdgeWhenItReachesItsBound() started.
+◇ Test case passing 1 argument oldFirst → true to aCheckFromAClosedPageChangesNothing(oldFirst:) started.
+◇ Test case passing 1 argument oldFirst → false to aCheckFromAClosedPageChangesNothing(oldFirst:) started.
+◇ Test aChangedFirstPageRestoresTheTopSurvivingVisibleRow() started.
+◇ Test aSelectionSwitchDropsAnInFlightRetraceAndItsHistory() started.
+◇ Test aPromotedPullRequestReseedsTheWalk() started.
+◇ Test earlierPageRetainsTheVisibleAnchorAndRejectsAnUnanchoredReply() started.
+◇ Test openingAnOldWarmListChecksOnceWithoutClearingItsRows() started.
+◇ Test invalidPageBoundsAreNotDisplayed() started.
+◇ Test anOldAttemptsLogCannotReplaceTheRerunOnScreen() started.
+◇ Test retracingSeveralWindowsReusesTheRecipesInBothDirections() started.
+◇ Test aStaleWarmPageIsCheckedAtOnce() started.
+◇ Test laterRetracesTheErrorCenteredWindowUsingTheDefaultRecipe() started.
+◇ Test leavingTheFilterDropsAPacedRetry() started.
+✔ Test aPhraseIsOfTheRunItWasMadeFor() passed after 0.126 seconds.
+◇ Test loadMoreRevalidatesOnceThenPages() started.
+◇ Test aNewHeadInvalidatesTheSelection() started.
+◇ Test aDenialClearsTheWarmRows(status:) started.
+◇ Test retraceRejectsEitherWrongEdgeAndRetriesTheSameRecipe() started.
+◇ Test aHeldPageTwoCannotAppendAcrossAChangedRevision() started.
+◇ Test anAnswerAboutAnotherJobIsNotShown() started.
+◇ Test aFailedCheckShowsStaleNotChecking(checking:) started.
+◇ Test aColdListKeepsItsFirstPageWhileItRefreshes() started.
+◇ Test aNewRevisionWithTheSameRowOrderDoesNotScroll() started.
+◇ Test anUnphasedOrBlankMessageGivesNoLabel() started.
+◇ Test aPreambleWithAQuestionIsNotCarriedPastIt() started.
+◇ Test aLabelIsNotTheTurnsAnswer() started.
+◇ Test groupingDoesNotCarryAPreambleIntoAnotherRequest() started.
+◇ Test aCommentaryMessageWithCallsLabelsItsOwnRun() started.
+◇ Test theServersFixtureLabelsAsTheServerTestDoes() started.
+◇ Test aLabelledRunIsNotPutIntoWords() started.
+◇ Test aNewerPreambleOrAnyOtherMessageDropsAnUnusedOne() started.
+◇ Test aLabelKeepsTheRealOutcomes() started.
+◇ Test anInterruptedPreambleIsNotALabel() started.
+◇ Test sharedWorkGroupingKeepsPollsAndPlanWithTheirNotes() started.
+◇ Test aPreambleWithoutCallsLabelsTheNextCallsAcrossReasoning() started.
+◇ Test aPreambleIsNotCarriedIntoAnotherTurn() started.
+◇ Test commentaryPresentAbsentAndFailedCompare() started.
+◇ Test queuedInputKeepsTheProgressNoteItSeparates() started.
+◇ Test phaseIsDecodedLeniently() started.
+◇ Test goalHandoffKeepsOneDisclosureAcrossToolRequests() started.
+✔ Test aStatusWrittenAnotherWayIsNotNews() passed after 0.127 seconds.
+✔ Test twoServersSessionsDoNotShareALog() passed after 0.127 seconds.
+◇ Test aGatewayErrorIsNotARefusal() started.
+◇ Test aGuardedServerTakesControlOnlyWithTheStop() started.
+◇ Test aRefusedGuardedStopIsNotFollowedByAClaim() started.
+◇ Test aStaleGuardedDecisionChangesNoController() started.
+◇ Test aGuardedServerTakesControlOnlyWithTheDecision(_:) started.
+◇ Test aStaleGuardedStopChangesNoController() started.
+◇ Test aRefusedDelegatedDecisionIsNotClaimed() started.
+✔ Test idsAre32LowercaseHex() passed after 0.127 seconds.
+✔ Test aLongCharacterAtTheCutCostsNoMore(size:) with 4 test cases passed after 0.128 seconds.
+◇ Test case passing 1 argument step → 0 to aGrowingTableSplitsEachLineOnce(step:) started.
+◇ Test case passing 1 argument step → 5 to aGrowingTableSplitsEachLineOnce(step:) started.
+✔ Test aNewLabelHasTheIdEveryClientGivesItsName() passed after 0.133 seconds.
+✔ Test aPacketCanStartAtANonzeroOffset(sequence:) with 2 test cases passed after 0.133 seconds.
+◇ Test case passing 1 argument name → "shell" to aFailedOrUnresolvedRunCannotReuseAFalseSuccess(name:) started.
+◇ Test case passing 1 argument name → "experiment" to aFailedOrUnresolvedRunCannotReuseAFalseSuccess(name:) started.
+◇ Test resolvedAttemptFencesRetracingEvenWhenSelectionStartedUnknown() started.
+◇ Test case passing 2 arguments code → Code(rawValue: -1004), opening → "Can't reach the server." to aTransportErrorSaysWhatHappenedAndWhatToDo(code:opening:) started.
+◇ Test case passing 2 arguments code → Code(rawValue: -1003), opening → "Can't reach the server." to aTransportErrorSaysWhatHappenedAndWhatToDo(code:opening:) started.
+◇ Test case passing 2 arguments code → Code(rawValue: -1006), opening → "Can't reach the server." to aTransportErrorSaysWhatHappenedAndWhatToDo(code:opening:) started.
+◇ Test case passing 2 arguments code → Code(rawValue: -1001), opening → "The server took too long to answer." to aTransportErrorSaysWhatHappenedAndWhatToDo(code:opening:) started.
+◇ Test case passing 2 arguments code → Code(rawValue: -1009), opening → "This device is offline." to aTransportErrorSaysWhatHappenedAndWhatToDo(code:opening:) started.
+◇ Test case passing 2 arguments code → Code(rawValue: -1020), opening → "This device is offline." to aTransportErrorSaysWhatHappenedAndWhatToDo(code:opening:) started.
+◇ Test case passing 2 arguments code → Code(rawValue: -1005), opening → "The connection dropped." to aTransportErrorSaysWhatHappenedAndWhatToDo(code:opening:) started.
+◇ Test case passing 2 arguments code → Code(rawValue: -1200), opening → "Couldn't make a secure connection." to aTransportErrorSaysWhatHappenedAndWhatToDo(code:opening:) started.
+◇ Test case passing 2 arguments code → Code(rawValue: -1202), opening → "Couldn't make a secure connection." to aTransportErrorSaysWhatHappenedAndWhatToDo(code:opening:) started.
+◇ Test case passing 2 arguments code → Code(rawValue: -1201), opening → "Couldn't make a secure connection." to aTransportErrorSaysWhatHappenedAndWhatToDo(code:opening:) started.
+✔ Test everyLineEndEndsALine(end:) with 8 test cases passed after 0.167 seconds.
+✔ Test aReconnectRaisesOnlyWhatIsNew() passed after 0.167 seconds.
+✔ Test nothingIsOfferedThatCannotBeMerged() passed after 0.168 seconds.
+✔ Test nothingIsAddedToAFileThatReplacedTheOneRead() passed after 0.168 seconds.
+✔ Test mixedDateDecodeCost() passed after 0.168 seconds.
+◇ Test case passing 1 argument source → "<details>
+<summary>Unclosed</summary>
+
+The following heading stays in the document.
+
+# After" to malformedOrUnsupportedGitHubDisclosuresKeepTheOrdinaryMarkdown(_:) started.
+◇ Test case passing 1 argument source → "</details>
+
+# After" to malformedOrUnsupportedGitHubDisclosuresKeepTheOrdinaryMarkdown(_:) started.
+◇ Test case passing 1 argument source → "<details>
+
+<details class="other">
+
+Inside
+
+</details>
+
+</details>
+
+# After" to malformedOrUnsupportedGitHubDisclosuresKeepTheOrdinaryMarkdown(_:) started.
+◇ Test case passing 1 argument source → "<details>
+
+<details class=">">
+
+Inside
+
+</details>
+
+</details>
+
+# After" to malformedOrUnsupportedGitHubDisclosuresKeepTheOrdinaryMarkdown(_:) started.
+◇ Test case passing 1 argument source → "<!--
+<details>
+<summary>Inside a comment</summary>
+</details>
+-->
+
+# After" to malformedOrUnsupportedGitHubDisclosuresKeepTheOrdinaryMarkdown(_:) started.
+◇ Test case passing 1 argument source → "    <details>
+    <summary>Indented code</summary>
+    </details>
+
+# After" to malformedOrUnsupportedGitHubDisclosuresKeepTheOrdinaryMarkdown(_:) started.
+◇ Test case passing 1 argument source → "<details open>
+<details open>
+<details open>
+<details open>
+<details open>
+<details open>
+<details open>
+<details open>
+<details open>
+Too deep
+</details>
+</details>
+</details>
+</details>
+</details>
+</details>
+</details>
+</details>
+</details>
+" to malformedOrUnsupportedGitHubDisclosuresKeepTheOrdinaryMarkdown(_:) started.
+✔ Test aSessionIsDescribedInTheWordsThereAre() passed after 0.169 seconds.
+✔ Test commandConflictKeepsTheOptionalReason(typed:) with 2 test cases passed after 0.170 seconds.
+✔ Test aRoomWithNothingInItLeavesNothing() passed after 0.169 seconds.
+✔ Test manyLinesAreCutByLines() passed after 0.169 seconds.
+✔ Test theCardAttributesOnlyTheReplyThatSuppliedItsAnswers() passed after 0.169 seconds.
+✔ Test questionsAreAnsweredOrWithdrawn() passed after 0.169 seconds.
+✔ Test aPairingWithoutAPortIsItsExactAddress() passed after 0.169 seconds.
+✔ Test aModelSaysWhetherItKeepsAnEffort() passed after 0.169 seconds.
+✔ Test aReplayedRecordChangesNothingTwice() passed after 0.169 seconds.
+✔ Test aCatalogWithoutProvidersKeepsItsOneChoice() passed after 0.169 seconds.
+✔ Test aRecordThatTouchesNoItemChangesNoRow() passed after 0.169 seconds.
+✔ Test acceptingAPlanIsTheExactInputTheServerTakes() passed after 0.169 seconds.
+✔ Test liveFrameSetsTextAndController() passed after 0.170 seconds.
+✔ Test aHeadlineReadsOnlyItsFirstLine() passed after 0.168 seconds.
+✔ Test aVolumeSessionIsPlacedByItsInputs() passed after 0.168 seconds.
+✔ Test forgettingAPairingLeavesTheNextOneAtItsAddress() passed after 0.168 seconds.
+✔ Test quoteBeforeListKeepsItsPlace() passed after 0.168 seconds.
+✔ Test itemLinkLeavesOtherAddressesAlone() passed after 0.168 seconds.
+✔ Test whatArrivesIsPlayedInOrderThenSilence() passed after 0.168 seconds.
+✔ Test goalActionsGuardBothCommandAndClaim(action:type:) with 3 test cases passed after 0.168 seconds.
+✔ Test anUnknownStandingLeavesTheAnswerToGitHub(state:) with 2 test cases passed after 0.168 seconds.
+✔ Test aRecordIsKeptOnceWhoeverSendsIt() passed after 0.168 seconds.
+◇ Test case passing 1 argument error → EvError(status: 503, code: "unavailable", reason: nil, message: "busy", body: nil, cause: nil) to nothingElseIsAFallback(error:) started.
+✔ Test forgettingAServerDeletesItsLogsAndNoOthers() passed after 0.168 seconds.
+◇ Test case passing 1 argument error → EvError(status: 503, code: "unavailable", reason: Optional("github_busy"), message: "busy", body: nil, cause: nil) to nothingElseIsAFallback(error:) started.
+◇ Test case passing 1 argument error → EvError(status: 403, code: "forbidden", reason: Optional("github_warm_pulls_disabled"), message: "busy", body: nil, cause: nil) to nothingElseIsAFallback(error:) started.
+◇ Test case passing 1 argument error → EvError(status: 404, code: "not_found", reason: nil, message: "busy", body: nil, cause: nil) to nothingElseIsAFallback(error:) started.
+✔ Test aLockedOfferStartsWithoutAnotherMachinesToken() passed after 0.168 seconds.
+✔ Test consumedInputDecodesItsResolution() passed after 0.168 seconds.
+✔ Test aRequestIsItsLineHoweverTheRecordsPadIt() passed after 0.168 seconds.
+✔ Test replayedRecordsAreFoldedOnce() passed after 0.169 seconds.
+✔ Test planSelectionGuardsTheQueueAlongsideLineage() passed after 0.168 seconds.
+✔ Test githubPreviewPreservesProseOnBothSides() passed after 0.168 seconds.
+✔ Test anInterruptedReplyWaitsForResumeAndResumeQueuesAgain() passed after 0.168 seconds.
+✔ Test theJournalSettlesAHandoffBeforeItsAnswer() passed after 0.167 seconds.
+✔ Test aTurnsAnswerIsItsLastProse() passed after 0.167 seconds.
+✔ Test unclosedBackticksAreLookedForOnce() passed after 0.172 seconds.
+✔ Test goalExpectationsEncodeOnlyTheObservedIdentity() passed after 0.167 seconds.
+✔ Test approvalIsDecidedAndToolGetsResult() passed after 0.167 seconds.
+✔ Test everyReplyAFailedTurnTakesIsDeliveryUncertain() passed after 0.170 seconds.
+✔ Test aGrowingFenceParsesEachLineOnce(step:) with 2 test cases passed after 0.172 seconds.
+✔ Test everyFixtureDecodes() passed after 0.170 seconds.
+✔ Test aStreamedFenceWalksOnlyWhatIsNew() passed after 0.182 seconds.
+✔ Test aPairingLinkCarriesAddressAndToken() passed after 0.176 seconds.
+✔ Test guardedCapabilityRequiresBothVersionAndExactName(api:capability:supported:) with 5 test cases passed after 0.176 seconds.
+✔ Test mergingFollowsGitHubsWord(state:possible:text:) with 6 test cases passed after 0.175 seconds.
+✔ Test aGoalIsFoldedAsTheServerFoldsIt() passed after 0.175 seconds.
+✔ Test closeAndDiscardAndSessionCloseEndACard() passed after 0.176 seconds.
+✔ Test onlyAGoalHandoffMakesTheAcceptedPlanTheGoal() passed after 0.176 seconds.
+✔ Test carriageReturnsEndLinesToo() passed after 0.175 seconds.
+✔ Test githubPreviewRejectsResponsesFromEarlierRefreshes() passed after 0.175 seconds.
+✔ Test aLaunchHeldForSetupDoesNotListen() passed after 0.175 seconds.
+✔ Test regularGitHubCheckoutAcceptsTheIssueRepositoryURL() passed after 0.175 seconds.
+✔ Test aSharedLogHoldsOneLife() passed after 0.176 seconds.
+✔ Test aDeliveredMessageKnowsItsRecord() passed after 0.177 seconds.
+✔ Test provisioningRejectsRetiredErrorShape() passed after 0.177 seconds.
+✔ Test aFailedCheckMayBeTriedAgain() passed after 0.177 seconds.
+linked_replay count=30000 membership=false elapsed=0.079161 seconds
+✔ Test aMergeNamesTheCommitAndBranchThatWereRead() passed after 0.177 seconds.
+✔ Test aSessionAtRestSaysWhyItDidNotFinish() passed after 0.177 seconds.
+✔ Test preparationFramesReportStepsThenTheSession() passed after 0.177 seconds.
+✔ Test usageReadsCacheWriteTokensAndDefaults() passed after 0.177 seconds.
+✔ Test phrasesOnDiskAreOfThisRevision() passed after 0.177 seconds.
+✔ Test aQuestionIsRaisedOnceAfterTheFirstSnapshot() passed after 0.177 seconds.
+✔ Test aRecordedSetupFailureIsNotSetupUnderWay() passed after 0.177 seconds.
+✔ Test aRefusalEndsTheAttemptAndALostRequestDoesNot() passed after 0.177 seconds.
+✔ Test aLongLineAmongShortOnesIsCutBySize() passed after 0.178 seconds.
+✔ Test aHandoffWhoseAnswerWasLostIsSentAgainAsItself() passed after 0.178 seconds.
+✔ Test aSessionsDetailsAreWhatTheClientHolds() passed after 0.178 seconds.
+✔ Test aRememberedRoomDoesNotOutweighAMachineThatIsAway() passed after 0.178 seconds.
+✔ Test aProvisioningSessionIsAtWork() passed after 0.178 seconds.
+✔ Test anAcceptedPlanBecomesTheGoal() passed after 0.178 seconds.
+linked_replay count=30000 membership=true elapsed=0.059171167 seconds
+✔ Test blobRefusesARefThatIsNotADigest() passed after 0.236 seconds.
+✔ Test itemLinkLeavesPlacesInsideAnItemToTheBrowser() passed after 0.236 seconds.
+✔ Test aPollThatSaysNothingNewIsCounted() passed after 0.236 seconds.
+✔ Test guardedTakeoverPreservesInputAndPlanFields() passed after 0.236 seconds.
+✔ Test aTableIsPlannedWhole() passed after 0.236 seconds.
+✔ Test githubDisclosuresKeepNestedSourceForExpansion() passed after 0.236 seconds.
+✔ Test aGoalIsPausedResumedEditedAndCleared() passed after 0.237 seconds.
+✔ Test anOpenOfferGetsNoCredential() passed after 0.237 seconds.
+✔ Test onlyNewServicesAreResolved() passed after 0.237 seconds.
+✔ Test onlyAPhraseIsKeptOfTheAnswer() passed after 0.237 seconds.
+✔ Test aLineDoesNotReadAResultsOutput() passed after 0.237 seconds.
+✔ Test aPostedCardIsAFeedItemAndNotATool() passed after 0.237 seconds.
+✔ Test aDetailAndReceiptDecode() passed after 0.237 seconds.
+◇ Test case passing 1 argument action → "stop" to stopsAndModelListsAreOrdinaryCalls(action:) started.
+◇ Test case passing 1 argument action → "models" to stopsAndModelListsAreOrdinaryCalls(action:) started.
+✔ Test anUnchangedRetryResendsTheWholeRequest() passed after 0.237 seconds.
+✔ Test aRequestForARoomWaitsOnlyForTheMachinesAnswer() passed after 0.238 seconds.
+✔ Test inputDuringTurnIsQueuedUntilDelivered() passed after 0.238 seconds.
+✔ Test aSettledRunBecomesLinesForTheModel() passed after 0.244 seconds.
+✔ Test anAnnouncementMustNameItsSender() passed after 0.243 seconds.
+✔ Test breadcrumbsKeepABoundedFew() passed after 0.243 seconds.
+✔ Test aRefusedLabelSaveIsSettled() passed after 0.243 seconds.
+✔ Test theWorkingModelCanSayAGoalIsDoneOrBlocked() passed after 0.243 seconds.
+✔ Test pipesUnderARuledHeaderAreATable() passed after 0.243 seconds.
+✔ Test aLabelConflictKeepsBothEdits() passed after 0.243 seconds.
+✔ Test aWriteCutShortIsCutAway() passed after 0.321 seconds.
+✔ Test handoffPreservesTerminalDispositionAgainstLateQueue() passed after 0.321 seconds.
+✔ Test aLogIsOnlyEverTheStartOfTheJournal() passed after 0.321 seconds.
+✔ Test githubPreviewFencesOnlyTheEditedOrRemovedInlineComment() passed after 0.321 seconds.
+✔ Test operationBodiesMatchTheWire() passed after 0.321 seconds.
+✔ Test githubDisclosuresHaveAnOptionalSummary() passed after 0.321 seconds.
+✔ Test turnSummaryTimesTheTurnAndCountsEdits() passed after 0.321 seconds.
+✔ Test sessionEntryDecodes() passed after 0.321 seconds.
+✔ Test aSpokenRequestShowsTheWordsSaidOnce() passed after 0.321 seconds.
+✔ Test aSessionLinkLeadsBackToItsQuestion() passed after 0.321 seconds.
+✔ Test aRenameSavesOnlyAChange() passed after 0.321 seconds.
+✔ Test aSessionCarriesItsLabels() passed after 0.321 seconds.
+✔ Test nothingIsAddedToALogWhoseEndIsNotKnown() passed after 0.321 seconds.
+✔ Test onlyConfirmedEditsCount() passed after 0.321 seconds.
+✔ Test tableOfPathsAndPatternsParsesAsWritten() passed after 0.321 seconds.
+◇ Test case passing 1 argument kind → .issue to aMetadataOnlyFirstPageUpdateKeepsTheCurrentPosition(_:) started.
+◇ Test case passing 1 argument kind → .pull to aMetadataOnlyFirstPageUpdateKeepsTheCurrentPosition(_:) started.
+✔ Test resumingAheadOfDiskRepairsASameLengthOverwrite() passed after 0.322 seconds.
+✔ Test aDiscardedHandoffRequiresANewIdentity() passed after 0.322 seconds.
+◇ Test case passing 1 argument kind → .issue to openingJoinsPrefetchAndRefreshDenialClearsThePairingsCache(_:) started.
+◇ Test case passing 1 argument kind → .pull to openingJoinsPrefetchAndRefreshDenialClearsThePairingsCache(_:) started.
+✔ Test aPhraseThatNamesNothingIsNotKept() passed after 0.323 seconds.
+✔ Test aRenameIsTheMetaChangeTheServerTakes() passed after 0.323 seconds.
+✔ Test aServerSaysWhetherItKeepsLabels() passed after 0.323 seconds.
+✔ Test commandBodiesMatchTheWire() passed after 0.324 seconds.
+✔ Test cachedParseMatchesParse() passed after 0.323 seconds.
+✔ Test anUncertainLabelSaveGoesAgainAsItWas() passed after 0.323 seconds.
+✔ Test cancellingAPendingPlanExitKeepsThePresentedRevision() passed after 0.323 seconds.
+✔ Test aModelIsChosenWithItsProvider() passed after 0.323 seconds.
+✔ Test finishedTodayIsATurnThatEndedWellToday() passed after 0.324 seconds.
+✔ Test onlyTheChangedCardIsTouched() passed after 0.324 seconds.
+✔ Test tableCellsKeepBackslashesThatAreNotThePipes() passed after 0.324 seconds.
+✔ Test aLogDeletedForRoomUnderAFollowerKeepsNoSuffix() passed after 0.324 seconds.
+✔ Test guardedUploadsRequireTwoPathComponents() passed after 0.324 seconds.
+✔ Test anAnsweredOrRemovedQuestionNoLongerWaits() passed after 0.324 seconds.
+✔ Test catalogReadsModelsAndEfforts() passed after 0.324 seconds.
+✔ Test sessionEntryNeedsAReplyToAWaitingQuestion(status:needs:) with 3 test cases passed after 0.324 seconds.
+✔ Test githubPreviewRecognizesOnlyCanonicalHTMLImageTokens() passed after 0.325 seconds.
+✔ Test aCutInDropsWhatWaits() passed after 0.325 seconds.
+✔ Test aSessionTakesAtMostThirtyTwoLabels() passed after 0.325 seconds.
+✔ Test aLogGivesBackWhatItWasGivenInOrder() passed after 0.325 seconds.
+✔ Test twoUnnamedRepliesInTheSameWordsAreTwoHistoricalRows() passed after 0.325 seconds.
+✔ Test aLinkIntoTheAppSaysWhere() passed after 0.325 seconds.
+✔ Test visualLocatorsUseRecordedUTF8Offsets() passed after 0.325 seconds.
+✔ Test onlyTheCurrentStretchOfPlaybackIsPlayed() passed after 0.325 seconds.
+✔ Test aPairingCodeIsAnExactAddress() passed after 0.325 seconds.
+✔ Test planSelectionWaitsForTheRunningTurnToEnd(enabled:) with 2 test cases passed after 0.325 seconds.
+✔ Test shortTextHasNoExcerpt() passed after 0.325 seconds.
+✔ Test theCatalogListsEveryProvidersModels() passed after 0.325 seconds.
+✔ Test aBlockingAnswerKeepsItsDelegatedJournalMarker() passed after 0.325 seconds.
+✔ Test aGrowingFenceStartsOverWhenTheSourceChanges() passed after 0.325 seconds.
+✔ Test aFailedTakingTurnLeavesDeliveryUncertain() passed after 0.325 seconds.
+✔ Test growingTextStartsOverWhenItIsNotAPrefix() passed after 0.325 seconds.
+✔ Test onlyTheServersOwnRefusalIsARefusal() passed after 0.325 seconds.
+✔ Test aPartIsNoLargerThanAsked() passed after 0.327 seconds.
+✔ Test aLineIsItselfByItsNameNotItsWords() passed after 0.325 seconds.
+✔ Test hashWithoutSpaceIsText() passed after 0.325 seconds.
+✔ Test toolOutcomeReadsAResultOnce() passed after 0.325 seconds.
+✔ Test markdownBlocks() passed after 0.325 seconds.
+✔ Test aPickIsCheckedAgainstTheMachinesCatalog() passed after 0.325 seconds.
+✔ Test githubDisclosuresReadAnAdjacentSummaryOnTheOpeningLine() passed after 0.325 seconds.
+✔ Test whatIsSaidInTheRoomIsPartOfTheThread() passed after 0.325 seconds.
+✔ Test githubPreviewSelectorsUseTheAttributedDiffExcerpt() passed after 0.325 seconds.
+✔ Test aBufferThatFoundTheLockTakenIsNotAnEmptyRing() passed after 0.325 seconds.
+✔ Test anImagesSizeIsReadFromItsHeader() passed after 0.325 seconds.
+✔ Test aSessionKeepsItsEffortOnlyWhereTheModelRunsAtIt() passed after 0.325 seconds.
+✔ Test linkedReceiptMustEchoTheWholeOrderedSelection() passed after 0.325 seconds.
+✔ Test setupCommandsKeepOptionalIncarnation() passed after 0.325 seconds.
+✔ Test unclosedFenceKeepsItsCode() passed after 0.325 seconds.
+✔ Test anImageTheServerWouldRefuseIsNotUploadedAsItIs() passed after 0.327 seconds.
+✔ Test theKeyNamesTheRecordThatFollowsTheRun() passed after 0.326 seconds.
+✔ Test aReplyQueuesThenIsJournaledWhenTaken() passed after 0.326 seconds.
+✔ Test anUnrelatedConflictOnRetryKeepsTheRenameIdentity() passed after 0.326 seconds.
+✔ Test aPacketIsWhatTheProtocolSays() passed after 0.326 seconds.
+✔ Test toolRunsFoldIntoOneSummary() passed after 0.326 seconds.
+✔ Test sessionEntryNeedsReviewOfAPresentedPlan() passed after 0.326 seconds.
+✔ Test aNoteOfBlanksAndNewlinesAnswersNothing() passed after 0.326 seconds.
+✔ Test aTypedAddressIsReadAsBefore() passed after 0.326 seconds.
+✔ Test streamedTextFollowsByteOffsets() passed after 0.326 seconds.
+✔ Test aTableIsWeighedUntilItIsRecords() passed after 0.326 seconds.
+✔ Test aPlanCallBecomesTheSessionsSteps() passed after 0.326 seconds.
+✔ Test theStatusOfEveryRecordedResultIsWhatItsDecodeSays() passed after 0.327 seconds.
+✔ Test shellVerbsClaimOnlyWhatTheResultShows() passed after 0.326 seconds.
+✔ Test afterACutNothingOfTheOldStretchIsPlayed() passed after 0.326 seconds.
+✔ Test durableLinkedMembershipIsIndependentOfFeedAndNeverReopensFinished(terminalStatus:) with 3 test cases passed after 0.326 seconds.
+✔ Test theLimitHoldsAsLogsGrow() passed after 0.326 seconds.
+✔ Test sharedFormattersReadJiraDatesAsBefore(_:) with 9 test cases passed after 0.326 seconds.
+✔ Test previewRejectsNonPNGAndOversizedDimensions() passed after 0.328 seconds.
+✔ Test aSparseTableHoldsOnlyTheCellsWritten() passed after 0.326 seconds.
+✔ Test aRoomIsOfferedWhereOneCanStart() passed after 0.326 seconds.
+✔ Test oneLongLineIsCutBySize() passed after 0.326 seconds.
+✔ Test aGoalFromAnAcceptedPlanStartsWithoutTheLastOnesSteps() passed after 0.327 seconds.
+✔ Test waitingCallStandsAlone() passed after 0.326 seconds.
+✔ Test aSessionOnAMachineWithoutANameSaysSo() passed after 0.327 seconds.
+✔ Test forgettingAServerRetiresAFollowerWithNoFileYet() passed after 0.330 seconds.
+✔ Test guardedImplementationEncodesThePinnedLife() passed after 0.437 seconds.
+◇ Test case passing 2 arguments error → EvError(status: 403, code: "forbidden", reason: nil, message: "", body: nil, cause: nil), loses → true to whatTakesAccessAway(error:loses:) started.
+◇ Test case passing 2 arguments error → EvError(status: 404, code: "not_found", reason: nil, message: "", body: nil, cause: nil), loses → true to whatTakesAccessAway(error:loses:) started.
+◇ Test case passing 2 arguments error → EvError(status: 401, code: "unauthorized", reason: nil, message: "", body: nil, cause: nil), loses → true to whatTakesAccessAway(error:loses:) started.
+◇ Test case passing 2 arguments error → EvError(status: 503, code: "unavailable", reason: nil, message: "", body: nil, cause: nil), loses → false to whatTakesAccessAway(error:loses:) started.
+◇ Test case passing 2 arguments error → EvError(status: 429, code: "", reason: nil, message: "", body: nil, cause: nil), loses → false to whatTakesAccessAway(error:loses:) started.
+◇ Test case passing 2 arguments error → EvError(status: 403, code: "", reason: nil, message: "", body: nil, cause: nil), loses → false to whatTakesAccessAway(error:loses:) started.
+◇ Test case passing 2 arguments error → EvError(status: 409, code: "conflict", reason: nil, message: "", body: nil, cause: nil), loses → false to whatTakesAccessAway(error:loses:) started.
+✔ Test githubDisclosuresIgnoreAnInlineHTMLGroupBeforeAStandaloneGroup() passed after 0.438 seconds.
+✔ Test aNewStreamNumberIsComparedAgain() passed after 0.438 seconds.
+◇ Test case passing 1 argument whileHeld → false to tailDemandOutlivesTheAutomaticCheck(whileHeld:) started.
+◇ Test case passing 1 argument whileHeld → true to tailDemandOutlivesTheAutomaticCheck(whileHeld:) started.
+◇ Test case passing 2 arguments stale → true, checking → false to staleOrCheckingStillChecksAtOnce(stale:checking:) started.
+◇ Test case passing 2 arguments stale → false, checking → true to staleOrCheckingStillChecksAtOnce(stale:checking:) started.
+✔ Test aRefusedRetryKeepsTheHandoffUnconfirmed() passed after 0.439 seconds.
+✔ Test aCheckFromAClosedPageChangesNothing(oldFirst:) with 2 test cases passed after 0.439 seconds.
+✔ Test onlyTheFailureASessionStoppedAtCanBeTriedAgain() passed after 0.439 seconds.
+◇ Test case passing 1 argument status → 403 to aDenialClearsTheWarmRows(status:) started.
+◇ Test case passing 1 argument status → 404 to aDenialClearsTheWarmRows(status:) started.
+◇ Test case passing 1 argument checking → true to aFailedCheckShowsStaleNotChecking(checking:) started.
+◇ Test case passing 1 argument checking → false to aFailedCheckShowsStaleNotChecking(checking:) started.
+✔ Test recordsAlreadyHeldAreNotDecodedAgain() passed after 0.444 seconds.
+✔ Test aForgottenLogStartsOver() passed after 0.441 seconds.
+✔ Test aMilestoneKeepsTheGoalWorkingAndShowsInTheFeed() passed after 0.442 seconds.
+✔ Test whatWasPresentedIsTakenBackAsTheServerTakesIt() passed after 0.442 seconds.
+◇ Test case passing 1 argument decision → .decide(approval: "a1", approved: true, reason: nil, takeControl: false) to aGuardedServerTakesControlOnlyWithTheDecision(_:) started.
+◇ Test case passing 1 argument decision → .answer(question: "q1", answers: [EvKit.Reply(options: [0], text: "")], reason: nil, takeControl: false) to aGuardedServerTakesControlOnlyWithTheDecision(_:) started.
+✔ Test githubPreviewRetryAfterUsesOwnerDelay() passed after 0.443 seconds.
+✔ Test githubPreviewTruncatedFenceStaysInert() passed after 0.443 seconds.
+✔ Test namedVoiceLinesAreCorrectedByRoomGenerationAndID() passed after 0.443 seconds.
+✔ Test aBriefStatusIsReadOnlyWhenItIsOne() passed after 0.443 seconds.
+✔ Test canonicalParentFieldsAreNotGuessedFromLegacyID() passed after 0.443 seconds.
+✔ Test aRequestIsItsLineOnlyRightAfterIt() passed after 0.443 seconds.
+✔ Test githubDisclosuresPreserveFollowingMarkdownAndFenceOffsets() passed after 0.443 seconds.
+✔ Test aServiceRefusedForWantOfRoomIsAskedAgain() passed after 0.443 seconds.
+✔ Test logsLongUnopenedAreDeleted() passed after 0.443 seconds.
+✔ Test aConvertedImageIsCheckedAgain() passed after 0.442 seconds.
+✔ Test aForkDoesNotShareItsSourcesPhrase() passed after 0.442 seconds.
+✔ Test inputsStayQueuedUntilDelivered() passed after 0.441 seconds.
+✔ Test githubDisclosuresShareTheFenceGrammar() passed after 0.441 seconds.
+✔ Test soundThatWaitedTooLongIsSkippedNotPlayedLate() passed after 0.443 seconds.
+✔ Test aMachineRemembersTheModelItLastStartedWith() passed after 0.443 seconds.
+✔ Test eachLineKeepsItsOwnDraft() passed after 0.441 seconds.
+✔ Test aLineCommentEncodesItsAnchor() passed after 0.441 seconds.
+✔ Test aDraftKeptBeforeAnchorsStillDecodes() passed after 0.441 seconds.
+✔ Test aFailedOrUnresolvedRunCannotReuseAFalseSuccess(name:) with 2 test cases passed after 0.441 seconds.
+✔ Test aDeniedOrSkippedCallKeepsTheTally() passed after 0.441 seconds.
+✔ Test anErrorTypeOfTheAppsOwnHasNoCodeToShow() passed after 0.441 seconds.
+✔ Test aWrittenMessageIsItsOwnSummary() passed after 0.441 seconds.
+✔ Test serverTextIsCapitalisedAsASentence() passed after 0.441 seconds.
+✔ Test growingTextParsesAsAWhole() passed after 0.445 seconds.
+✔ Test aCutBySizeIsWhereCharactersSayItIs() passed after 0.445 seconds.
+✔ Test aTransportErrorSaysWhatHappenedAndWhatToDo(code:opening:) with 10 test cases passed after 0.441 seconds.
+✔ Test aBridgedNSErrorMapsLikeAURLError() passed after 0.441 seconds.
+✔ Test anyOtherErrorReadsAsASentenceWithItsDomain() passed after 0.441 seconds.
+✔ Test aTransportFailureWrappedAsARefusalStillMaps() passed after 0.440 seconds.
+✔ Test aCancellationSaysNothing() passed after 0.440 seconds.
+✔ Test malformedOrUnsupportedGitHubDisclosuresKeepTheOrdinaryMarkdown(_:) with 7 test cases passed after 0.445 seconds.
+✔ Test nothingElseIsAFallback(error:) with 4 test cases passed after 0.432 seconds.
+✔ Test aDisabledWarmListFallsBackToTheUnflaggedList() passed after 0.432 seconds.
+✔ Test moreOnTheServerChecksOnReachingTheEnd() passed after 0.432 seconds.
+✔ Test noMoreOnTheServerMeansNoLoadMoreAndNoCheck() passed after 0.432 seconds.
+✔ Test anOlderServerOffersLoadMoreOnly() passed after 0.432 seconds.
+✔ Test onlyThePermittedDirectionIsOffered() passed after 0.432 seconds.
+✔ Test reopenEncodesExplicitFalseAndKeepsNumericRoot() passed after 0.432 seconds.
+✔ Test olderAndMalformedTargetsPreserveReplyIdentity() passed after 0.432 seconds.
+✔ Test invalidNodeIDsFailClosed() passed after 0.432 seconds.
+✔ Test sharedFormattersReadFromManyThreads() passed after 0.457 seconds.
+✔ Test aConfirmedArchiveReadsNothingFirst() passed after 0.457 seconds.
+✔ Test anIncarnationRefusalIsNotReadBack() passed after 0.456 seconds.
+✔ Test aLabelSaveReplacesTheSetThatWasSeen() passed after 0.456 seconds.
+✔ Test aGrowingTableSplitsEachLineOnce(step:) with 2 test cases passed after 0.442 seconds.
+✔ Test anOrdinaryRevalidationStillKeepsTheTail() passed after 0.371 seconds.
+✔ Test aWarmListRereadsItsRunAfterAWriteEvenUnderTheSameRevision() passed after 0.371 seconds.
+✔ Test aWriteRereadsTheTailBehindAnIdenticalFirstPageAndBeatsTheOldReply() passed after 0.371 seconds.
+✔ Test labelsSayFirstOutputNotThinking() passed after 0.370 seconds.
+✔ Test aReasoningRecordBecomesAThinkingItem() passed after 0.370 seconds.
+✔ Test aQuickProviderTitleAddsNothing() passed after 0.369 seconds.
+✔ Test onlyANoContentAnswerConfirmsARelease(status:confirmed:) with 5 test cases passed after 0.449 seconds.
+✔ Test aQuickRequestWithoutSummaryAddsNothing() passed after 0.370 seconds.
+✔ Test aMixedReplayKeepsJournalOrder() passed after 0.370 seconds.
+✔ Test cancellingTheQuestionSendsNoArchive() passed after 0.449 seconds.
+✔ Test aScheduledAgentIsItsRecordedChild() passed after 0.365 seconds.
+✔ Test inputLookupRejectsInvalidState(body:) with 7 test cases passed after 0.448 seconds.
+✔ Test aLocalChildIsLinkedFromItsWait() passed after 0.365 seconds.
+✔ Test stopsAndModelListsAreOrdinaryCalls(action:) with 2 test cases passed after 0.365 seconds.
+✔ Test aRemoteChildIsNotLinkedFromAWaitByID() passed after 0.365 seconds.
+✔ Test prosePointsAtNoChild() passed after 0.365 seconds.
+✔ Test otherToolsAreNotAgents() passed after 0.365 seconds.
+✔ Test aRunningWaitWaitsOnItsNamedChild() passed after 0.365 seconds.
+✔ Test aLogOfAnAttemptNotKnownYetIsShownWithItsAttempt() passed after 0.365 seconds.
+✔ Test aWaitSaysWhatItWaitsFor() passed after 0.365 seconds.
+✔ Test aFailureAboutAnAbandonedWriteLeavesTheNewOneAlone() passed after 0.364 seconds.
+✔ Test aResultCarriesItsRecordedChild() passed after 0.364 seconds.
+✔ Test skippedSearchesChangeNoCell() passed after 0.448 seconds.
+✔ Test blobReadsTheSessionsAttachment() passed after 0.451 seconds.
+✔ Test scheduleListReadsTimerAndTickerHistoryInOneResponse() passed after 0.451 seconds.
+✔ Test refusedUploadNeverFallsBackToAnUnguardedPost(status:) with 2 test cases passed after 0.451 seconds.
+✔ Test anUnaskedNotModifiedIsAnError() passed after 0.451 seconds.
+✔ Test anAnswerAboutAnotherNumberOrWithoutEligibilityOffersNothing() passed after 0.363 seconds.
+✔ Test aDraftReadsWhileEligibilityIsHeldAndALateAnswerNeverEnablesAnotherKey() passed after 0.363 seconds.
+✔ Test sectionsFollowHowWorkMoves() passed after 0.362 seconds.
+✔ Test aSavedPrefixCannotPageUntilTheFirstPageIsChecked() passed after 0.362 seconds.
+✔ Test aManualRefreshRechecksTheTailEvenWhenTheFirstPageIsUnchanged() passed after 0.362 seconds.
+✔ Test anEpicDecodesWithItsChildren() passed after 0.362 seconds.
+✔ Test aFailedFirstCheckRetainsRowsUntilAccessIsDenied() passed after 0.361 seconds.
+✔ Test aMetadataOnlyFirstPageUpdateKeepsTheCurrentPosition(_:) with 2 test cases passed after 0.361 seconds.
+✔ Test aMissingDescriptionAndChildrenAreEmpty() passed after 0.362 seconds.
+✔ Test sessionPageRejectsInvalidProgress(body:) with 4 test cases passed after 0.451 seconds.
+✔ Test aLatePageOfAnEarlierListIsDropped() passed after 0.361 seconds.
+✔ Test aFailedNextPageKeepsTheRowsAndItsCursor() passed after 0.361 seconds.
+✔ Test blobReportsAMissingAttachment() passed after 0.450 seconds.
+✔ Test aPageOfOnlyPullRequestsAsksForTheNext() passed after 0.361 seconds.
+✔ Test guardedInputReceipt() passed after 0.451 seconds.
+✔ Test aGitHubIssueKeepsItsTypedSourceBesideTheCheckout() passed after 0.361 seconds.
+✔ Test aDenialClearsWhatWasShown() passed after 0.361 seconds.
+✔ Test aMergedPullRequestIsNeverShownAsMerelyClosed() passed after 0.361 seconds.
+✔ Test rowsCarryTheirKindAndBothNumbers() passed after 0.361 seconds.
+✔ Test aHeaderWithoutCountsStillPlacesLines() passed after 0.361 seconds.
+✔ Test aSecondHunkRestartsTheNumbers() passed after 0.361 seconds.
+✔ Test aConfirmationClearsOnlyTheRevisionItConfirms() passed after 0.361 seconds.
+✔ Test pullLabelsSurviveADraftRelaunchAndCanBeCleared() passed after 0.361 seconds.
+✔ Test aPageDecodesItsRowsAndCursor() passed after 0.363 seconds.
+✔ Test aReceiptForAnotherEditIsNotTaken() passed after 0.451 seconds.
+✔ Test aRelaunchFindsTheWriteInFlight() passed after 0.361 seconds.
+✔ Test anUnknownWriteIsNeverResentUnderANewId() passed after 0.361 seconds.
+✔ Test partialPullLabelsKeepTheCreatedNumberAcrossRelaunch() passed after 0.361 seconds.
+✔ Test aPhotoRemovalKeepsTheOriginalSubmissionAndTheNewRevision() passed after 0.361 seconds.
+✔ Test severalPhotosAreNumberedInTheirAltText() passed after 0.361 seconds.
+✔ Test changedMarkdownStopsOwningTheNativePhotos() passed after 0.360 seconds.
+✔ Test aRefusedRetryCannotRejectThePreviousPost() passed after 0.361 seconds.
+✔ Test aSecondTapObservesTheFirstWrite() passed after 0.359 seconds.
+✔ Test nativePhotosKeepThePreviousClientBodyAndAuthoredMarkdown() passed after 0.359 seconds.
+✔ Test aConflictKeepsTheDraftBesideTheRemoteText() passed after 0.361 seconds.
+✔ Test laterPagesKeepSelectionsAndUseTheCurrentCatalog() passed after 0.363 seconds.
+✔ Test scheduleDetailSeparatesAdmissionDeliveryAndOutcome() passed after 0.451 seconds.
+✔ Test receiptsAreInThePastAndHideWhenThePullRequestReadsAsADraftAgain() passed after 0.354 seconds.
+✔ Test onlyAQueuedWriteResumesAndAMissingOneIsExplainedNotResent() passed after 0.354 seconds.
+✔ Test guardedReceiptRejectsInvalidEvidence(body:) with 7 test cases passed after 0.452 seconds.
+✔ Test aPastedAddressSelectsThePullRequest() passed after 0.341 seconds.
+✔ Test anAcknowledgedFileThatCannotBeRemovedIsNotOfferedAgain() passed after 0.339 seconds.
+✔ Test aShareIsWaitingUntilAcknowledgedOldestFirst() passed after 0.339 seconds.
+✔ Test aTransportErrorIsTransient() passed after 0.338 seconds.
+✔ Test greenThenHeldRefreshThen503ThenRetryThenAccessLossThenReopen() passed after 0.338 seconds.
+✔ Test aFirstReadThatFailsHasNothingToKeep() passed after 0.338 seconds.
+✔ Test aReadStartedBeforeALossCannotBringItBack() passed after 0.338 seconds.
+✔ Test aStaleReadKeepsWhenItWasLastChecked() passed after 0.338 seconds.
+✔ Test anEmptyShareIsNotPublished() passed after 0.339 seconds.
+✔ Test whatTakesAccessAway(error:loses:) with 7 test cases passed after 0.338 seconds.
+✔ Test aWarmPageShowsAtOnceAndPagesOnlyAfterRevalidation() passed after 0.338 seconds.
+✔ Test loadingTwiceThenLiveIsPaced() passed after 0.338 seconds.
+✔ Test anAbandonedStagingIsClearedLater() passed after 0.339 seconds.
+✔ Test tailDemandOutlivesTheAutomaticCheck(whileHeld:) with 2 test cases passed after 0.338 seconds.
+✔ Test onlyOpenPullRequestsAreWarm() passed after 0.338 seconds.
+✔ Test aLoadingBudgetEndsInAnExplicitRetry() passed after 0.338 seconds.
+✔ Test aPageThatRepeatsARowListsItOnce() passed after 0.338 seconds.
+✔ Test aFreshEmptyWarmOpenMakesOnlyTheWarmRead() passed after 0.338 seconds.
+✔ Test noTailDemandAsksNoPageTwo() passed after 0.338 seconds.
+✔ Test staleOrCheckingStillChecksAtOnce(stale:checking:) with 2 test cases passed after 0.338 seconds.
+✔ Test loadingIsNotEmpty() passed after 0.338 seconds.
+✔ Test aShortFreshWarmOpenMakesOnlyTheWarmReadAndOffersLoadMore() passed after 0.338 seconds.
+✔ Test omittedPicturesAreNamedAndTheRestPublished() passed after 0.339 seconds.
+✔ Test anUnchangedRevalidationOnlyUpdatesFreshness() passed after 0.338 seconds.
+✔ Test retryKeepsTheFailedWindowAndFencesOldReplies() passed after 0.338 seconds.
+✔ Test aChangedFirstPageRestoresTheTopSurvivingVisibleRow() passed after 0.338 seconds.
+✔ Test theEarlierLedgerIsStillHonoured() passed after 0.339 seconds.
+✔ Test anUnavailableRevalidationKeepsThePrefixAndRetriesPageOne() passed after 0.338 seconds.
+✔ Test aSupersededTailRestartsAtPageOne() passed after 0.338 seconds.
+✔ Test aPromotedPullRequestReseedsTheWalk() passed after 0.338 seconds.
+✔ Test openingAnOldWarmListChecksOnceWithoutClearingItsRows() passed after 0.338 seconds.
+✔ Test earlierPageRetainsTheVisibleAnchorAndRejectsAnUnanchoredReply() passed after 0.338 seconds.
+✔ Test invalidPageBoundsAreNotDisplayed() passed after 0.338 seconds.
+✔ Test aStaleWarmPageIsCheckedAtOnce() passed after 0.338 seconds.
+✔ Test anOldAttemptsLogCannotReplaceTheRerunOnScreen() passed after 0.338 seconds.
+✔ Test retracingSeveralWindowsReusesTheRecipesInBothDirections() passed after 0.338 seconds.
+✔ Test loadMoreRevalidatesOnceThenPages() passed after 0.338 seconds.
+✔ Test leavingTheFilterDropsAPacedRetry() passed after 0.338 seconds.
+✔ Test laterRetracesTheErrorCenteredWindowUsingTheDefaultRecipe() passed after 0.338 seconds.
+✔ Test retraceRejectsEitherWrongEdgeAndRetriesTheSameRecipe() passed after 0.338 seconds.
+✔ Test aNewHeadInvalidatesTheSelection() passed after 0.338 seconds.
+✔ Test aSelectionSwitchDropsAnInFlightRetraceAndItsHistory() passed after 0.338 seconds.
+✔ Test aHeldPageTwoCannotAppendAcrossAChangedRevision() passed after 0.338 seconds.
+✔ Test anAnswerAboutAnotherJobIsNotShown() passed after 0.338 seconds.
+✔ Test aDenialClearsTheWarmRows(status:) with 2 test cases passed after 0.338 seconds.
+✔ Test aColdListKeepsItsFirstPageWhileItRefreshes() passed after 0.338 seconds.
+✔ Test aNewRevisionWithTheSameRowOrderDoesNotScroll() passed after 0.338 seconds.
+✔ Test aFailedCheckShowsStaleNotChecking(checking:) with 2 test cases passed after 0.338 seconds.
+✔ Test aLabelIsNotTheTurnsAnswer() passed after 0.338 seconds.
+✔ Test aPreambleWithAQuestionIsNotCarriedPastIt() passed after 0.338 seconds.
+✔ Test anUnphasedOrBlankMessageGivesNoLabel() passed after 0.338 seconds.
+✔ Test groupingDoesNotCarryAPreambleIntoAnotherRequest() passed after 0.338 seconds.
+✔ Test aCommentaryMessageWithCallsLabelsItsOwnRun() passed after 0.338 seconds.
+✔ Test aNewerPreambleOrAnyOtherMessageDropsAnUnusedOne() passed after 0.338 seconds.
+✔ Test aLabelKeepsTheRealOutcomes() passed after 0.338 seconds.
+✔ Test theServersFixtureLabelsAsTheServerTestDoes() passed after 0.338 seconds.
+✔ Test aPreambleWithoutCallsLabelsTheNextCallsAcrossReasoning() passed after 0.338 seconds.
+✔ Test sharedWorkGroupingKeepsPollsAndPlanWithTheirNotes() passed after 0.338 seconds.
+✔ Test anInterruptedPreambleIsNotALabel() passed after 0.338 seconds.
+✔ Test aPreambleIsNotCarriedIntoAnotherTurn() passed after 0.338 seconds.
+✔ Test phaseIsDecodedLeniently() passed after 0.338 seconds.
+✔ Test queuedInputKeepsTheProgressNoteItSeparates() passed after 0.338 seconds.
+✔ Test goalHandoffKeepsOneDisclosureAcrossToolRequests() passed after 0.338 seconds.
+✔ Test commentaryPresentAbsentAndFailedCompare() passed after 0.338 seconds.
+✔ Test aLabelledRunIsNotPutIntoWords() passed after 0.338 seconds.
+✔ Test resolvedAttemptFencesRetracingEvenWhenSelectionStartedUnknown() passed after 0.327 seconds.
+✔ Test forgettingAServerLeavesTheMainActorFree() passed after 0.464 seconds.
+✔ Test logHistoryEvictsTheOppositeEdgeWhenItReachesItsBound() passed after 0.340 seconds.
+✔ Test aCleanupErrorAfterCloseChecksTheSelectedLife(status:life:) with 4 test cases passed after 0.467 seconds.
+✔ Test forkIncludesOptionalSourceIncarnation() passed after 0.467 seconds.
+✔ Test aReplacementIsNeverAskedAboutOrArchived() passed after 0.461 seconds.
+✔ Test inputLookupValidatesIdentity() passed after 0.464 seconds.
+✔ Test uploadsUseTheRequestedSessionRoute() passed after 0.467 seconds.
+✔ Test inputReceiptsMayBeAbsentButMustMatch() passed after 0.465 seconds.
+✔ Test fetchVisualPreviewChecksWireResponse() passed after 0.459 seconds.
+✔ Test theAssistantIsAskedForAndChecked() passed after 0.459 seconds.
+✔ Test sessionPageFiltersAndCursor() passed after 0.460 seconds.
+✔ Test scheduleListRejectsACursorThatDoesNotAdvance() passed after 0.460 seconds.
+✔ Test sessionResponseNamesRequestedSession(route:) with 3 test cases passed after 0.459 seconds.
+✔ Test scheduleListAcceptsPagedResponsesWithoutHistory() passed after 0.458 seconds.
+✔ Suite LineCommentTests passed after 0.472 seconds.
+✔ Suite ToolPhraseOutcomeTests passed after 0.472 seconds.
+✔ Suite ErrorTextTests passed after 0.472 seconds.
+✔ Test aGatewayErrorIsNotARefusal() passed after 0.344 seconds.
+✔ Test aKeptLineThatDoesNotDecodeEndsTheHandover() passed after 0.470 seconds.
+✔ Test aRefusedGuardedStopIsNotFollowedByAClaim() passed after 0.344 seconds.
+✔ Test anUnselectedArchivePinsTheLifeItRead() passed after 0.461 seconds.
+✔ Suite WarmListHintTests passed after 0.472 seconds.
+✔ Suite ThreadResolutionTests passed after 0.472 seconds.
+✔ Suite ReadyListTests passed after 0.472 seconds.
+✔ Suite ThinkingTests passed after 0.472 seconds.
+✔ Suite SubagentTests passed after 0.472 seconds.
+✔ Suite ReviewTests passed after 0.472 seconds.
+✔ Test aViewOfNoNamedLifeStartsOverFromANamedLog() passed after 0.472 seconds.
+✔ Suite ReadyGateTests passed after 0.473 seconds.
+✔ Suite JiraTests passed after 0.473 seconds.
+✔ Test aStatusIsAskedSinceTheRevisionRead() passed after 0.475 seconds.
+✔ Test aClosedReplacementIsNotThisArchive() passed after 0.475 seconds.
+✔ Test aReplacedSessionGetsNoConfirmationFromTheOldRefusal() passed after 0.475 seconds.
+✔ Test guardedSetupClaimsOnlyTheSameIncarnation() passed after 0.470 seconds.
+✔ Test linkedStatusUsesOnlyThePassiveScopedRouteAndRejectsWrongReceipts() passed after 0.475 seconds.
+✔ Suite DiffTests passed after 0.475 seconds.
+✔ Suite DraftTests passed after 0.475 seconds.
+✔ Suite GitHubLabelTests passed after 0.475 seconds.
+✔ Suite ReadyNoticeTests passed after 0.475 seconds.
+✔ Test conversationKeepsTheReviewedCommitAcrossAHeadChange() passed after 0.389 seconds.
+✔ Suite PullInputTests passed after 0.475 seconds.
+✔ Suite RetainedTests passed after 0.476 seconds.
+✔ Suite WarmListTests passed after 0.476 seconds.
+✔ Suite LogModelTests passed after 0.476 seconds.
+✔ Test repositoryDecodesKnownZeroAndLegacyMissingCounts() passed after 0.377 seconds.
+✔ Test aServerWithoutTagsAnswersInFull() passed after 0.466 seconds.
+✔ Suite PreambleTests passed after 0.476 seconds.
+✔ Test anArchiveDoesNotStopAnActiveTurnUnasked(status:) with 3 test cases passed after 0.466 seconds.
+✔ Test anIdleParentWithADelegatedApprovalReachesItsChildren() passed after 0.467 seconds.
+✔ Test aViewThatComesBackOverAnotherLifesLogStartsOver() passed after 0.469 seconds.
+✔ Test guardedPlanChecksLineageAndBlankInputCanBeNoOp() passed after 0.467 seconds.
+✔ Test aGuardedServerTakesControlOnlyWithTheStop() passed after 0.350 seconds.
+✔ Test aStaleGuardedDecisionChangesNoController() passed after 0.350 seconds.
+✔ Test aGuardedServerTakesControlOnlyWithTheDecision(_:) with 2 test cases passed after 0.350 seconds.
+✔ Test aStaleGuardedStopChangesNoController() passed after 0.350 seconds.
+✔ Test theChildrenComeBackWithTheAttemptsTurn() passed after 0.458 seconds.
+✔ Test aRefusedDelegatedDecisionIsNotClaimed() passed after 0.350 seconds.
+✔ Test aViewThatComesBackOverItsOwnLifesLogGoesOn() passed after 0.468 seconds.
+✔ Test aSearchSendsNoCredentials() passed after 0.468 seconds.
+✔ Test scheduleListDistinguishesAnUnsupportedServerFromAnEmptyList() passed after 0.472 seconds.
+✔ Test unicodeLineSeparatorsInsideAnEventDoNotSplitItsRecord() passed after 0.480 seconds.
+✔ Test aCanceledSearchFindsNothing() passed after 0.473 seconds.
+✔ Test guardedInputsNeverAutomaticallyClaim(takeControl:) with 2 test cases passed after 0.472 seconds.
+✔ Test aCheckRefusedForWantOfRoomDoesNotRun() passed after 0.471 seconds.
+✔ Test anArchiveNamesTheSelectedLife() passed after 0.471 seconds.
+✔ Test scheduleChangesSendObservedRevisionAndSurfaceConflicts() passed after 0.471 seconds.
+✔ Test inputReceiptDistinguishesMissingFromNullAndModernOmission() passed after 0.471 seconds.
+✔ Test anArchiveDoesNotStopATurnUnasked() passed after 0.479 seconds.
+✔ Test aLateCursorErrorDoesNotEraseAnotherFollowersLog() passed after 0.471 seconds.
+✔ Test runningSubagentsAreAskedAboutThenStoppedWithTheArchive() passed after 0.483 seconds.
+✔ Suite InterruptControlTests passed after 0.483 seconds.
+✔ Test aFailedArchiveSaysWhetherTheSessionClosed() passed after 0.487 seconds.
+✔ Test anUnreadableRecordLeavesTheBytesAndCursorAtTheLastGoodRecord() passed after 0.476 seconds.
+✔ Test aViewThatComesBackOverNoLogStartsOverOnAnotherLife() passed after 0.475 seconds.
+◇ Test formalReviewOwnerReportsThreeDispositionsAndRecoversUnknown() started.
+✔ Test overlappingAcknowledgementsAreAllRecorded() passed after 0.362 seconds.
+✔ Test openingJoinsPrefetchAndRefreshDenialClearsThePairingsCache(_:) with 2 test cases passed after 0.388 seconds.
+✔ Test aMachineWhoseSessionsFailIsNotPreferred() passed after 0.479 seconds.
+✔ Test anArchiveSendsTheTurnItMayStop() passed after 0.487 seconds.
+✔ Test aResumeOfTheSameLifeGoesOnFromTheKeptLog() passed after 0.479 seconds.
+✔ Test witnessedGoalsNeverClaimAfterAmbiguousOrMalformedRefusal() passed after 0.477 seconds.
+✔ Test aHandoffToACancelledWaiterGoesOn() passed after 0.479 seconds.
+✔ Suite ShareInboxTests passed after 0.488 seconds.
+✔ Test cancelledWaitersLeaveWhileTheTurnIsHeld() passed after 0.488 seconds.
+✔ Test aMachineThatWantsATokenIsNamedAtItsAddress() passed after 0.488 seconds.
+✔ Test theNewestWaiterGoesFirst() passed after 0.489 seconds.
+✔ Test anAnnouncementIsReadUpToItsLimit() passed after 0.480 seconds.
+✔ Test pullCacheFenceDiscardsSavedPageWithoutEvictingIssues() passed after 0.393 seconds.
+✔ Test aNewPairingAtTheSameAddressDoesNotReadTheOldOnesLog() passed after 0.494 seconds.
+✔ Test witnessedGoalsTakeControlOnlyWithTheSameCommand() passed after 0.486 seconds.
+✔ Test theChosenLifeJudgesTheReadBack() passed after 0.487 seconds.
+✔ Test persistentSequenceGapFailsWithoutSkipping() passed after 0.488 seconds.
+✔ Suite ListModelTests passed after 0.496 seconds.
+✔ Test aReplayThatEndsBehindTheViewStartsTheViewOver() passed after 0.489 seconds.
+✔ Test sequenceGapReconnectsFromLastGoodRecord() passed after 0.488 seconds.
+✔ Test aReplayFromNothingKeptThatEndsBehindTheViewStartsItOver() passed after 0.499 seconds.
+✔ Test aReplayThatReachesTheViewKeepsIt() passed after 0.488 seconds.
+✔ Test gapAfterPrefixEchoAndLiveReconnectsWithoutCachingSuffix() passed after 0.489 seconds.
+✔ Test keptRowsAreNamedBeforeTheServerAnswers() passed after 0.488 seconds.
+✔ Test theNoticeStreamReconnects() passed after 0.489 seconds.
+✔ Test anAnswerOfNoNamedLifeDoesNotContinueANamedOne() passed after 0.499 seconds.
+✔ Test aLogOfNoNamedLifeIsReadAgainOnce() passed after 0.491 seconds.
+✔ Test aReplacedJournalIsNeverMixedWithTheOldOne() passed after 0.493 seconds.
+✔ Test aKeptLineThatIsNoEventIsCutAndRepaired() passed after 0.491 seconds.
+✔ Test aLogDeletedUnderAFollowerIsAskedForFromItsStart() passed after 0.497 seconds.
+✔ Test formalReviewOwnerReportsThreeDispositionsAndRecoversUnknown() passed after 0.013 seconds.
+✔ Test aStartSendsTheLabelsItWasGiven() passed after 0.500 seconds.
+◇ Test aHeldOldLogArrivesAfterTheRerunWasSelectedAndIsDropped() started.
+✔ Test aHeldOldLogArrivesAfterTheRerunWasSelectedAndIsDropped() passed after 0.001 seconds.
+◇ Test imageUploadSendsRawBytesToTheSelectedRepository() started.
+✔ Test imageUploadSendsRawBytesToTheSelectedRepository() passed after 0.001 seconds.
+✔ Test anEmptyStreamDoesNotResetTheWait() passed after 0.502 seconds.
+◇ Test aLostReplyIsObservedUnderTheSameIdAfterARelaunch() started.
+✔ Test aLostReplyIsObservedUnderTheSameIdAfterARelaunch() passed after 0.011 seconds.
+◇ Test aRefusedLookupLeavesTheWriteUnknownUnderItsId() started.
+✔ Test aRefusedLookupLeavesTheWriteUnknownUnderItsId() passed after 0.002 seconds.
+◇ Test theHintOnTheWire(hasMore:) started.
+◇ Test case passing 1 argument hasMore → nil to theHintOnTheWire(hasMore:) started.
+◇ Test case passing 1 argument hasMore → false to theHintOnTheWire(hasMore:) started.
+◇ Test case passing 1 argument hasMore → true to theHintOnTheWire(hasMore:) started.
+✔ Test theHintOnTheWire(hasMore:) with 3 test cases passed after 0.006 seconds.
+◇ Test theOptOutOnTheWire(disabled:) started.
+◇ Test case passing 1 argument disabled → true to theOptOutOnTheWire(disabled:) started.
+◇ Test case passing 1 argument disabled → false to theOptOutOnTheWire(disabled:) started.
+✔ Test keptRecordsAreHandedOverInBoundedSlices() passed after 0.515 seconds.
+✔ Test theOptOutOnTheWire(disabled:) with 2 test cases passed after 0.002 seconds.
+◇ Test theWarmWalkAsksForWhatTheContractSays() started.
+✔ Test theNewestPhrasesAreTheLastWritten() passed after 0.516 seconds.
+✔ Test theWarmWalkAsksForWhatTheContractSays() passed after 0.001 seconds.
+◇ Test leavingTheListSendsNoPacedRetry() started.
+✔ Test leavingTheListSendsNoPacedRetry() passed after 0.004 seconds.
+✔ Suite GitHubClientTests passed after 0.531 seconds.
+✔ Test aKeptLogIsDecodedASliceAtATime() passed after 0.524 seconds.
+✔ Test anUnchangedListIsNotDecodedAgain() passed after 0.534 seconds.
+✔ Test anOfferIsProbedWithoutItsSessions() passed after 0.562 seconds.
+✔ Test anAnnouncementIsReadThroughItsNewline() passed after 0.583 seconds.
+✔ Test theRingKeepsTheOrderOfSoundAroundItsEnd() passed after 0.621 seconds.
+✔ Test aFollowerLeftMidReplayResumesFromWhatWasFolded() passed after 0.633 seconds.
+✔ Test aCheckFreesItsPlaceAndThePageCancelsTheOneHeld() passed after 0.671 seconds.
+linked_replay count=300000 membership=false elapsed=0.589354792 seconds
+✔ Test aSearchStopsAtItsDeadline() passed after 0.830 seconds.
+✔ Test theHandoffStaysBoundedInRecordsAndBytes() passed after 1.040 seconds.
+✔ Test aStoppedReaderHoldsTheDiskReadBack(count:) with 2 test cases passed after 1.079 seconds.
+linked_replay count=300000 membership=true elapsed=0.433185333 seconds
+✔ Test linkedProjectionDoesNotWalkUnrelatedReplay(count:) with 2 test cases passed after 1.119 seconds.
+✔ Test readsAndWritesOfOneLogDoNotCross() passed after 1.170 seconds.
+✔ Test aPausedReaderHoldsTheReplayBack() passed after 1.232 seconds.
+✔ Test run with 511 tests in 24 suites passed after 1.243 seconds.
