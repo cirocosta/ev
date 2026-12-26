@@ -232,7 +232,7 @@ impl Volumes {
 
     /// Like [`Volumes::import`], for a checkout sent from another machine:
     /// links that point outside it meant something only there, so they are
-    /// dropped, as a pod drops them, instead of failing the import.
+    /// dropped instead of failing the import.
     pub fn import_checkout(&self, spec: &Spec, archive: impl Read) -> Result<Volume> {
         self.import_with(spec, archive, true)
     }
@@ -245,42 +245,6 @@ impl Volumes {
                 staged.publish()
             }
         }
-    }
-
-    /// Unpack a tar stream of at most `limit` bytes that will replace a
-    /// live volume's files, as when a session's pod hands its workspace
-    /// back. Nothing changes until [`Replacement::commit`], so a caller can
-    /// first confirm that the stream's producer succeeded. Links that would
-    /// resolve outside the volume are dropped, not refused, since a workspace
-    /// may hold them legitimately.
-    pub fn prepare_replace(
-        &self,
-        handle: &str,
-        archive: impl Read,
-        limit: u64,
-    ) -> Result<Replacement> {
-        if self.get(handle)?.is_none() {
-            return Err(Error::NotFound("volume not found".into()));
-        }
-        let Stage::Staged(next) = self.stage(&Spec {
-            handle: Self::new_handle()?,
-            labels: BTreeMap::new(),
-        })?
-        else {
-            return Err(invalid("a new handle is already live"));
-        };
-        let mut bounded = Bounded {
-            inner: archive,
-            left: limit,
-        };
-        let dropped = unpack(&mut bounded, &next.data(), true)?;
-        sync_all(&next.data())?;
-        Ok(Replacement {
-            store: self.clone(),
-            handle: handle.to_owned(),
-            next,
-            dropped,
-        })
     }
 
     /// Prepare an empty volume without publishing it.
@@ -479,123 +443,6 @@ pub enum Stage {
     /// The handle was already published with the same spec.
     Live(Volume),
     Staged(Staged),
-}
-
-/// Files ready to replace a live volume's; dropping it discards them.
-pub struct Replacement {
-    store: Volumes,
-    handle: String,
-    next: Staged,
-    /// Links dropped because they resolved outside the volume.
-    pub dropped: usize,
-}
-
-/// Owns the displaced or rejected workspace until cleanup is safe.
-#[must_use = "drop the cleanup after releasing any caller locks"]
-pub struct ReplacementCleanup {
-    _stage: Staged,
-}
-
-impl Replacement {
-    /// Swap the files in with one exchange of directories: readers see the
-    /// old files or the new.
-    pub fn commit(self) -> Result<usize> {
-        self.exchange(None)
-    }
-
-    /// Try the volume lock only while caller admission holds. Do not keep the
-    /// admission guard across retries, and recheck it before each lock attempt.
-    /// `Ok(None)` means the caller withdrew admission before any exchange.
-    pub fn commit_deferred_cleanup_guarded<G>(
-        self,
-        mut admit: impl FnMut() -> Option<G>,
-        mut before_wait: impl FnMut(),
-    ) -> (Result<Option<usize>>, ReplacementCleanup) {
-        let result = (|| {
-            let Some(mut guard) = admit() else {
-                return Ok(None);
-            };
-            let file = self.store.lock_file(&self.handle)?;
-            let deadline = std::time::Instant::now() + LOCK_WAIT;
-            loop {
-                match file.try_lock() {
-                    Ok(()) => return self.exchange_locked(&Lock(file), None).map(Some),
-                    Err(stdfs::TryLockError::WouldBlock)
-                        if std::time::Instant::now() < deadline =>
-                    {
-                        drop(guard);
-                        before_wait();
-                        std::thread::sleep(LOCK_RETRY);
-                        let Some(next) = admit() else {
-                            return Ok(None);
-                        };
-                        guard = next;
-                    }
-                    Err(stdfs::TryLockError::WouldBlock) => {
-                        return Err(Error::Conflict(
-                            "the volume is being copied or exported; retry".into(),
-                        ));
-                    }
-                    Err(stdfs::TryLockError::Error(error)) => return Err(error.into()),
-                }
-            }
-        })();
-        (result, ReplacementCleanup { _stage: self.next })
-    }
-
-    /// Publish a generation's final workspace once. The witness moves with
-    /// the directory, so replay after exchange does not overwrite later edits.
-    #[cfg(target_os = "linux")]
-    pub fn commit_generation(self, generation: &str) -> Result<usize> {
-        self.exchange(Some(generation))
-    }
-
-    fn exchange(&self, generation: Option<&str>) -> Result<usize> {
-        let Some(lock) = self.store.try_lock(&self.handle)? else {
-            return Err(Error::Conflict(
-                "the volume is being copied or exported; retry".into(),
-            ));
-        };
-        self.exchange_locked(&lock, generation)
-    }
-
-    fn exchange_locked(&self, _lock: &Lock, generation: Option<&str>) -> Result<usize> {
-        #[cfg(not(target_os = "linux"))]
-        let _ = generation;
-        #[cfg(target_os = "linux")]
-        if let Some(generation) = generation {
-            const WITNESS: &str = "user.ev.final-generation";
-            let live = self.store.path(&self.handle);
-            let mut bytes = [0; 128];
-            match rustix::fs::getxattr(&live, WITNESS, &mut bytes[..]) {
-                Ok(n) if &bytes[..n] == generation.as_bytes() => {
-                    fs::sync(&self.store.root.join("live").join(&self.handle))?;
-                    return Ok(self.dropped);
-                }
-                Ok(_) | Err(rustix::io::Errno::NODATA) => {}
-                Err(error) => return Err(io::Error::from(error).into()),
-            }
-            rustix::fs::setxattr(
-                self.next.data(),
-                WITNESS,
-                generation.as_bytes(),
-                rustix::fs::XattrFlags::empty(),
-            )
-            .map_err(io::Error::from)?;
-            fs::sync(&self.next.data())?;
-        }
-        rustix::fs::renameat_with(
-            rustix::fs::CWD,
-            self.next.data(),
-            rustix::fs::CWD,
-            self.store.path(&self.handle),
-            rustix::fs::RenameFlags::EXCHANGE,
-        )
-        .map_err(io::Error::from)?;
-        fs::sync(&self.store.root.join("live").join(&self.handle))?;
-        // dropping the stage removes the old files, now in its place.
-        Ok(self.dropped)
-    }
 }
 
 /// A live volume under a shared lock.
