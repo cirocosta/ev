@@ -124,7 +124,11 @@ pub(crate) fn skips_description<'a, I: Iterator + Clone>(
 /// A `true` or `false` setting named `key` in the front matter or an
 /// `%%{init}%%` directive of `source`, wherever it nests: the few
 /// settings that change a layout are read; the rest only style.
+/// Returns `None` for an empty key.
 pub fn setting(source: &str, key: &str) -> Option<bool> {
+    if key.is_empty() {
+        return None;
+    }
     let mut front_matter = false;
     let mut found = None;
     for (i, raw) in source.lines().enumerate() {
@@ -137,9 +141,8 @@ pub fn setting(source: &str, key: &str) -> Option<bool> {
         if !front_matter && !directive {
             continue;
         }
-        let mut rest = text;
-        while let Some(at) = rest.find(key) {
-            let after = rest[at + key.len()..].trim_start_matches(['"', '\'']);
+        for (at, matched) in text.match_indices(key) {
+            let after = text[at + matched.len()..].trim_start_matches(['"', '\'']);
             let after = after.trim_start();
             if let Some(value) = after.strip_prefix(':') {
                 let value = value.trim_start();
@@ -149,7 +152,6 @@ pub fn setting(source: &str, key: &str) -> Option<bool> {
                     found = Some(false);
                 }
             }
-            rest = &rest[at + key.len()..];
         }
     }
     found
@@ -249,6 +251,17 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn reads_the_last_boolean_when_settings_repeat() {
+        let init = "%%{init: {'é': false, 'é': true, 'é': other}}%%";
+        assert_eq!(setting(init, "é"), Some(true));
+    }
+
+    #[test]
+    fn ignores_an_empty_setting_key() {
+        assert_eq!(setting("---\n: true\n---\nclassDiagram\n", ""), None);
     }
 
     #[test]
