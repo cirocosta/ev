@@ -593,7 +593,8 @@ impl Store {
         })
     }
 
-    /// Create a schedule only when no record exists.
+    /// Construct an ungranted historical schedule fixture for tests.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn create(&self, first_due: i64, interval: i64, revision: u64) -> Result<()> {
         let interval = Interval::new(first_due, interval, revision)
             .ok_or_else(|| invalid("invalid interval"))?;
@@ -746,7 +747,8 @@ impl Store {
         persist(&self.path, &record)
     }
 
-    /// Store consent after the caller has authenticated and authorized the user.
+    /// Populate consent separately in historical schedule fixtures.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn grant(
         &self,
         previous: &Record,
