@@ -604,54 +604,6 @@ pub struct Subscription {
     lag: Arc<Lag>,
     counted: Arc<timing::Counted>,
 }
-impl Subscription {
-    /// Decode and take the replayed records.
-    pub fn take_replay(&mut self) -> Result<Vec<Value>> {
-        std::mem::take(&mut self.replay)
-            .iter()
-            .map(|line| serde_json::from_slice(line).map_err(Into::into))
-            .collect()
-    }
-    /// If the session removed this subscription because its queue was
-    /// full, the transient frames the queue could not take. Call it once
-    /// the queue has ended: the frames it held arrive first.
-    pub fn behind(&self) -> Option<u64> {
-        // flume marks the end with a relaxed store, which orders nothing.
-        // read-modify-writes of one atomic are ordered, though: had this
-        // one come before the removal's, the removal's would read from it,
-        // and the end this subscription saw would happen after its own
-        // reading of it. So it reads the flag set, and the drops counted
-        // before it, without the session, which may be gone.
-        self.lag
-            .slow
-            .fetch_or(false, Ordering::AcqRel)
-            .then(|| self.lag.missed.load(Ordering::Relaxed))
-    }
-    /// Count this subscription as its stream's attach again after the
-    /// previous one ended, the stream's `count`th.
-    pub fn note_reattach(&self, count: u64) {
-        self.lag.reattached.store(count, Ordering::Relaxed);
-        self.counted
-            .fanout()
-            .reattached
-            .fetch_add(1, Ordering::Relaxed);
-    }
-}
-impl Drop for Subscription {
-    fn drop(&mut self) {
-        if let Some(session) = self.session.upgrade() {
-            let mut subscribers = lock(&session.subscribers);
-            subscribers.diagnostics.remove(&self.id);
-            if !self.passive {
-                subscribers.active = std::time::Instant::now();
-            }
-            // Fanout or unload may have removed the sender already.
-            if subscribers.senders.remove(&self.id).is_some() {
-                session.listing_changed();
-            }
-        }
-    }
-}
 impl Session {
     /// A session of `manager` on `journal`, with no state yet.
     fn new(manager: &Manager, journal: Journal, environment: Vec<String>) -> Arc<Self> {
