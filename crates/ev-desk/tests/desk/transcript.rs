@@ -791,6 +791,29 @@ fn request_navigation_jumps_to_endpoints_and_an_exact_number() {
 }
 
 #[test]
+fn a_request_bar_closes_the_number_editor_and_updates_the_header() {
+    let mut rig = transcript(&journal(), None);
+    rig.click_label("Request 4 of 4");
+    rig.nudge();
+    assert!(!shows(&rig, "Request 4 of 4"));
+    rig.click_label("Request 2 \u{b7} 100 input tokens");
+    assert_eq!(page(&mut rig).request(), Some(1));
+    assert!(shows(&rig, "Request 2 of 4"));
+}
+
+#[test]
+fn a_request_number_remains_single_line() {
+    let mut rig = transcript(&journal(), None);
+    rig.click_label("Request 4 of 4");
+    rig.nudge();
+    rig.type_text("0");
+    rig.enter(true);
+    rig.type_text("3");
+    rig.enter(false);
+    assert_eq!(page(&mut rig).request(), Some(2));
+}
+
+#[test]
 fn a_row_the_reader_chose_stays_through_a_step() {
     let mut rig = transcript(&two_requests(), Some(1));
     rig.click_label("You");

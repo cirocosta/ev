@@ -361,7 +361,7 @@ impl Page {
         self.upto = 0;
         self.doubt = None;
         self.request = None;
-        self.request_edit = None;
+        self.grab |= self.request_edit.take().is_some();
         self.follow = self.turn.is_none();
         self.bars = Bars::default();
         self.picked = None;
@@ -1197,11 +1197,9 @@ fn request_number(
         return None;
     };
     let id = Id::new("request-number");
-    let mut style = TextFieldStyle::from_theme(ui.theme());
+    let mut style = TextFieldStyle::from_theme(ui.theme()).single_line();
     controls::field_edge(&mut style);
     style.padding = Edges::xy(space::S8, space::S4);
-    style.min_lines = 1;
-    style.max_lines = 1;
     let room = Style::row().size(Sizing::Fixed(112.0), Sizing::FIT);
     let mut request = None;
     let mut close = false;
@@ -1303,6 +1301,7 @@ fn strip(ui: &mut Ui, page: &mut Page, room: f32) -> Option<usize> {
     });
     if let Some(at) = chosen {
         page.choose(at);
+        ui.request_frame();
     }
     tip
 }
@@ -1644,6 +1643,37 @@ mod tests {
         page.settle();
         page.make();
         (page, reader)
+    }
+
+    #[test]
+    fn a_restarted_page_follows_the_latest_request() {
+        let mut page = Page::new(SessionKey::new("m", "s"), None);
+        let mut reader = page.take_reader(10).unwrap();
+        let read = reader.read(&turns(1..=3));
+        page.read(reader, Ok(read), 10);
+        assert_eq!(page.request(), Some(2));
+        page.choose(0);
+        page.edit_request(0);
+        page.grab = false;
+        page.restart();
+        assert!(page.request_edit.is_none());
+        assert!(page.grab);
+        for (range, reached, want) in [(1..=1, 4, 0), (2..=3, 10, 2)] {
+            let mut reader = page.take_reader(10).unwrap();
+            let read = reader.read(&turns(range));
+            page.read(reader, Ok(read), reached);
+            assert_eq!(page.request(), Some(want));
+        }
+    }
+
+    #[test]
+    fn request_numbers_accept_only_valid_grouping_and_range() {
+        for text in ["1,234", "1234", " 1,234 "] {
+            assert_eq!(request_index(text, 1_234), Some(1233), "{text:?}");
+        }
+        for text in ["12,34", ",", "", "0", "1,235"] {
+            assert_eq!(request_index(text, 1_234), None, "{text:?}");
+        }
     }
 
     /// The journal of turns `turns`, three lines each, with one reply.
