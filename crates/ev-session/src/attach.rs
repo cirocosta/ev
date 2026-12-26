@@ -14,7 +14,7 @@ use crate::journal::Journal;
 use crate::{
     ErrorCode, Manager, Result, SessionError, Subscription, frame, json, lock, validate_id,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::os::unix::fs::MetadataExt as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -51,7 +51,7 @@ pub(crate) type Hook = Arc<dyn Fn(&str, &str) + Send + Sync>;
 /// What the manager keeps of unloaded sessions for their viewers.
 #[derive(Default)]
 pub(crate) struct Dormancy {
-    parked: Mutex<HashMap<String, Parked>>,
+    parked: Mutex<Parking>,
     next_watch: AtomicU64,
     /// Calls between the steps of a dormant attach or of mail to an
     /// unloaded session, to test the windows.
@@ -63,10 +63,18 @@ pub(crate) struct Dormancy {
     #[cfg(test)]
     pub(crate) read: AtomicU64,
 }
+type Watches = HashMap<u64, flume::Sender<()>>;
+
+#[derive(Default)]
+struct Parking {
+    history: HashMap<String, Parked>,
+    /// only IDs with registered watches; listing work follows viewers, not
+    /// the number of sessions ever parked or watched.
+    watching: BTreeMap<String, Watches>,
+}
+
 #[derive(Default)]
 struct Parked {
-    /// Viewers waiting for a change, by watch.
-    watches: HashMap<u64, flume::Sender<()>>,
     /// The controller when the session unloaded; a load restores it.
     controller: String,
     synced: Option<Synced>,
@@ -159,9 +167,17 @@ impl Drop for Watch {
         let Some(dormancy) = self.dormancy.upgrade() else {
             return;
         };
-        let removed = lock(&dormancy.parked)
-            .get_mut(&self.id)
-            .and_then(|parked| parked.watches.remove(&self.key));
+        let removed = {
+            let mut parked = lock(&dormancy.parked);
+            let Some(watches) = parked.watching.get_mut(&self.id) else {
+                return;
+            };
+            let removed = watches.remove(&self.key);
+            if watches.is_empty() {
+                parked.watching.remove(&self.id);
+            }
+            removed
+        };
         // listings count the viewers of an unloaded session.
         if removed.is_some()
             && let Some(generation) = self.generation.upgrade()
@@ -184,9 +200,8 @@ impl Dormancy {
     pub(crate) fn step(&self, _id: &str, _step: &str) {}
     /// Viewers waiting for `id`'s changes, connected or not yet dropped.
     pub(crate) fn watchers(&self, id: &str) -> usize {
-        lock(&self.parked).get(id).map_or(0, |parked| {
-            parked
-                .watches
+        lock(&self.parked).watching.get(id).map_or(0, |watches| {
+            watches
                 .values()
                 .filter(|sender| !sender.is_disconnected())
                 .count()
@@ -195,16 +210,15 @@ impl Dormancy {
     /// visit IDs that may have parked viewers; disconnected viewers are
     /// filtered when counting a row, not while gathering candidates.
     pub(super) fn visit_watched(&self, mut visit: impl FnMut(&str)) {
-        for (id, parked) in &*lock(&self.parked) {
-            if !parked.watches.is_empty() {
-                visit(id);
-            }
+        for id in lock(&self.parked).watching.keys() {
+            visit(id);
         }
     }
 
     /// The controller session `id` had when it unloaded.
     pub(crate) fn controller(&self, id: &str) -> String {
         lock(&self.parked)
+            .history
             .get(id)
             .map(|parked| parked.controller.clone())
             .unwrap_or_default()
@@ -219,7 +233,7 @@ impl Dormancy {
         metadata: &std::fs::Metadata,
     ) {
         let mut parked = lock(&self.parked);
-        let parked = parked.entry(id.to_owned()).or_default();
+        let parked = parked.history.entry(id.to_owned()).or_default();
         controller.clone_into(&mut parked.controller);
         let ends = journal.ends();
         let first = ends.len().saturating_sub(MARKS);
@@ -249,7 +263,7 @@ impl Manager {
         self.dormancy.step(id, "managed writer open");
         let (mut journal, state) = crate::open_journal(&self.path(id), || {
             // invalidate even if the sync after truncation fails.
-            if let Some(parked) = lock(&self.dormancy.parked).get_mut(id) {
+            if let Some(parked) = lock(&self.dormancy.parked).history.get_mut(id) {
                 parked.synced = None;
             }
             self.signal_changed(id);
@@ -262,7 +276,7 @@ impl Manager {
     fn reconcile_lineage(&self, id: &str, journal: &mut Journal) {
         let changed = {
             let mut parked = lock(&self.dormancy.parked);
-            let synced = &mut parked.entry(id.to_owned()).or_default().synced;
+            let synced = &mut parked.history.entry(id.to_owned()).or_default().synced;
             if let Some(previous) = synced
                 .as_ref()
                 .filter(|old| old.matches(journal.file, journal.size))
@@ -380,6 +394,7 @@ impl Manager {
         // taken, not copied: the reservation keeps other reads and parks
         // of the id out until it is back.
         let mut synced = lock(&self.dormancy.parked)
+            .history
             .get_mut(id)
             .and_then(|parked| parked.synced.take())
             .filter(|synced| synced.matches(identity, metadata.len()))
@@ -411,6 +426,7 @@ impl Manager {
             Ok((replay, next, synced.lineage.clone()))
         })();
         lock(&self.dormancy.parked)
+            .history
             .entry(id.to_owned())
             .or_default()
             .synced = Some(synced);
@@ -421,9 +437,9 @@ impl Manager {
         let (sender, receiver) = flume::bounded(1);
         let key = self.dormancy.next_watch.fetch_add(1, Ordering::Relaxed);
         lock(&self.dormancy.parked)
+            .watching
             .entry(id.to_owned())
             .or_default()
-            .watches
             .insert(key, sender);
         self.generation.fetch_add(1, Ordering::Release);
         let watch = Watch {
@@ -437,23 +453,71 @@ impl Manager {
     /// Signal the viewers waiting for `id`: it loaded, took mail, or went.
     /// Each attaches again from its cursor.
     pub(crate) fn signal_changed(&self, id: &str) {
-        let waiting = lock(&self.dormancy.parked)
-            .get_mut(id)
-            .map(|parked| std::mem::take(&mut parked.watches))
-            .unwrap_or_default();
-        if !waiting.is_empty() {
-            self.generation.fetch_add(1, Ordering::Release);
-        }
+        let waiting = lock(&self.dormancy.parked).watching.remove(id);
+        self.wake_parked(waiting);
+    }
+
+    fn wake_parked(&self, waiting: Option<Watches>) {
+        let Some(waiting) = waiting else { return };
+        self.generation.fetch_add(1, Ordering::Release);
         for sender in waiting.into_values() {
             let _ = sender.try_send(());
         }
     }
+
     /// Session `id` loaded or went: its viewers attach again, and what
     /// was parked for it goes.
     pub(crate) fn release_parked(&self, id: &str) {
-        self.signal_changed(id);
-        lock(&self.dormancy.parked).remove(id);
+        let (history, waiting) = {
+            let mut parked = lock(&self.dormancy.parked);
+            (parked.history.remove(id), parked.watching.remove(id))
+        };
+        self.wake_parked(waiting);
+        drop(history);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn parked_watches_outlive_stale_guards_but_not_the_last_viewer() {
+    let root = std::env::temp_dir().join(format!("ev-parked-watch-{}", crate::new_id()));
+    let manager = Manager::open(crate::tests::private_config(root.join("sessions"))).unwrap();
+    let id = crate::new_id();
+    let dormant = &manager.dormancy;
+    lock(&dormant.parked).history.insert(
+        id.clone(),
+        Parked {
+            controller: "owner".into(),
+            synced: None,
+        },
+    );
+    let watched = || {
+        let mut ids = Vec::new();
+        dormant.visit_watched(|id| ids.push(id.to_owned()));
+        ids
+    };
+    let (receiver, stale) = manager.watch(&id);
+    manager.signal_changed(&id);
+    assert_eq!(receiver.try_recv(), Ok(()));
+    assert_eq!(watched(), [] as [String; 0]);
+
+    let (_receiver, current) = manager.watch(&id);
+    let (disconnected, other) = manager.watch(&id);
+    drop(disconnected);
+    let generation = manager.listing_generation();
+    drop(stale);
+    assert_eq!(manager.listing_generation(), generation);
+    assert_eq!(dormant.watchers(&id), 1);
+    assert_eq!(watched(), std::slice::from_ref(&id));
+    drop(other);
+    assert_eq!(watched(), std::slice::from_ref(&id));
+    drop(current);
+    assert_eq!(watched(), [] as [String; 0]);
+    assert_eq!(dormant.controller(&id), "owner");
+    manager.release_parked(&id);
+    assert_eq!(dormant.controller(&id), "");
+    manager.shutdown().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// Why an attach does not read an unloaded session.
