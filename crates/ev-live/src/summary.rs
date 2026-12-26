@@ -167,7 +167,7 @@ pub struct CallAt {
 #[derive(Debug, Clone, Default)]
 pub struct ToolCalls {
     finished: Arc<Tree<Call>>,
-    open: Arc<Vec<Call>>,
+    open: Arc<[Call]>,
 }
 
 impl ToolCalls {
@@ -638,7 +638,7 @@ impl Summarizer {
         let children = published_children(memo, &open);
         let tools = ranked(&memo.acc.tools, &open.tools);
         let calls = if self.watching {
-            published_calls(&tools, &memo.acc, &open)
+            published_calls(&tools, &memo.acc, &mut open)
         } else {
             Arc::clone(&NO_CALLS)
         };
@@ -913,7 +913,7 @@ fn published_children(memo: &mut Finished, open: &Acc) -> Arc<[ChildLink]> {
 fn published_calls(
     tools: &[(Arc<str>, u32)],
     memo: &Acc,
-    open: &Acc,
+    open: &mut Acc,
 ) -> Arc<[(Arc<str>, ToolCalls)]> {
     tools
         .iter()
@@ -924,12 +924,12 @@ fn published_calls(
                     .and_then(|at| memo.calls.get(at))
                     .cloned()
                     .unwrap_or_default(),
-                open: Arc::new(
-                    place(open)
-                        .and_then(|at| open.tail.get(at))
-                        .cloned()
-                        .unwrap_or_default(),
-                ),
+                // Each ranked tool appears once. Move its calls into
+                // the snapshot without keeping the buffer's spare capacity.
+                open: place(open)
+                    .and_then(|at| open.tail.get_mut(at))
+                    .map(|calls| std::mem::take(calls).into())
+                    .unwrap_or_default(),
             };
             (Arc::clone(name), calls)
         })
