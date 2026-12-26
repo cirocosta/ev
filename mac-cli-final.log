@@ -1,0 +1,1665 @@
+   Compiling rustix v1.1.5
+   Compiling ev-mcp v0.1.0 (/private/tmp/dot-ev-lineage.22H512/src/crates/ev-mcp)
+   Compiling ev-remote v0.1.0 (/private/tmp/dot-ev-lineage.22H512/src/crates/ev-remote)
+   Compiling ev-provider v0.1.0 (/private/tmp/dot-ev-lineage.22H512/src/crates/ev-provider)
+   Compiling signal-hook v0.3.18
+   Compiling derive_more v2.1.1
+   Compiling filedescriptor v0.8.3
+   Compiling ev-cli v0.1.0 (/private/tmp/dot-ev-lineage.22H512/src/crates/ev-cli)
+   Compiling signal-hook-mio v0.2.5
+   Compiling tempfile v3.27.0
+   Compiling fs-set-times v0.20.3
+   Compiling ev-client v0.1.0 (/private/tmp/dot-ev-lineage.22H512/src/crates/ev-client)
+   Compiling crossterm v0.29.0
+   Compiling cap-primitives v4.0.3
+   Compiling ev-browser v0.1.0 (/private/tmp/dot-ev-lineage.22H512/src/crates/ev-browser)
+   Compiling ev-computer v0.1.0 (/private/tmp/dot-ev-lineage.22H512/src/crates/ev-computer)
+   Compiling ev-voice v0.1.0 (/private/tmp/dot-ev-lineage.22H512/src/crates/ev-voice)
+   Compiling cap-std v4.0.3
+   Compiling ev-store v0.1.0 (/private/tmp/dot-ev-lineage.22H512/src/crates/ev-store)
+   Compiling ev-tools v0.1.0 (/private/tmp/dot-ev-lineage.22H512/src/crates/ev-tools)
+   Compiling ev-session v0.1.0 (/private/tmp/dot-ev-lineage.22H512/src/crates/ev-session)
+   Compiling ev-server v0.1.0 (/private/tmp/dot-ev-lineage.22H512/src/crates/ev-server)
+    Finished `release` profile [optimized] target(s) in 47.72s
+     Running unittests src/main.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/ev-a88c6ef48a1a66e5)
+
+running 606 tests
+test app::environment_tests::a_resolved_path_replaces_the_one_a_session_would_get ... ok
+test app::environment_tests::local_open_resolves_aliases_and_rejects_missing_paths ... ok
+test app::environment_tests::return_commands_preserve_the_remote_as_one_shell_argument ... ok
+test app::locate_tests::ambiguous_prefix_shows_distinct_matches_in_machine_and_id_order ... ok
+test app::locate_tests::exact_disconnect_does_not_request_the_catalogue ... ok
+test app::locate_tests::exact_lookup_distinguishes_missing_row_from_missing_route ... ok
+test app::locate_tests::exact_uses_one_row_including_closed_child_sessions ... ok
+test app::locate_tests::an_ambiguous_peer_lists_matches_from_both_catalogues ... ok
+test app::locate_tests::exact_does_not_retry_real_errors_or_accept_mismatched_rows ... ok
+test app::prompt_tests::a_full_message_can_end_in_whitespace_split_across_reads ... ok
+test app::prompt_tests::an_implicit_prompt_requires_intent_only_without_a_terminal ... ok
+test app::prompt_tests::another_character_makes_trailing_padding_count_without_another_read ... ok
+test app::prompt_tests::only_likely_typos_are_taken_for_commands ... ok
+test app::prompt_tests::oversized_prompts_report_their_size_even_mid_character ... ok
+test app::prompt_tests::piped_context_charges_the_separator_and_leading_indentation ... ok
+test app::prompt_tests::session_prompt_counts_trimmed_utf8_bytes ... ok
+test app::tests::a_monitor_goes_to_launch_services_with_the_viewers_place ... ok
+test app::tests::an_app_bundle_is_the_cli_inside_contents_macos ... ok
+test app::turn_tests::a_connection_without_frames_does_not_restart_the_outage_bound ... ok
+test app::locate_tests::the_same_exact_id_on_two_peers_remains_ambiguous ... ok
+test app::locate_tests::prefix_and_last_keep_their_catalogue_semantics ... ok
+ev: lost the server: connection closed before the response ended; retrying for up to 10s
+test app::locate_tests::default_lookup_keeps_local_precedence_and_foreign_fallback ... ok
+ev: lost the server: connection closed before the response ended; retrying for up to 10s
+test app::turn_tests::a_plan_ask_that_finds_the_session_busy_changes_nothing ... ok
+test app::turn_tests::a_lost_response_cannot_turn_a_discard_or_id_collision_into_acceptance ... ok
+ev: lost the server: the event stream ended; retrying for up to 10s
+test app::turn_tests::a_refused_plan_mode_sends_no_input ... ok
+test app::turn_tests::a_replayed_answer_with_the_same_input_id_is_not_ours ... ok
+ev: lost the server: the event stream ended; retrying for up to 10s
+test app::turn_tests::a_reconnect_during_replay_must_confirm_input_support_before_sending ... ok
+ev: lost the server: the event stream ended; retrying for up to 0s
+test app::turn_tests::a_reset_history_ends_the_turn_instead_of_replaying_it ... ok
+test app::turn_tests::an_earlier_turn_is_not_the_inputs_own ... ok
+test app::turn_tests::changed_incarnation_in_replay_does_not_send_input ... ok
+test app::turn_tests::coded_gateway_failure_does_not_claim_after_settings_change ... ok
+ev: lost the server: connection closed before the response ended; retrying for up to 10s
+test app::turn_tests::a_later_refusal_does_not_clear_an_uncertain_submit ... ok
+ev: lost the server: the event stream ended; retrying for up to 3s
+ev: lost the server: connection closed before the response ended; retrying for up to 0s
+ev: reconnected
+test app::turn_tests::guarded_acceptance_after_failed_lookup_resolves_uncertainty ... ok
+ev: lost the server: the event stream ended; retrying for up to 3s
+test app::turn_tests::guarded_submit_resolves_lost_acceptance_only_on_original_incarnation ... ok
+ev: lost the server: the event stream ended; retrying for up to 0s
+test app::turn_tests::a_lost_submit_is_sent_again_until_its_bound ... ok
+test app::turn_tests::plan_mode_without_lineage_does_not_send_input ... ok
+test app::turn_tests::plan_status_must_match_both_incarnation_and_lineage ... ok
+test app::turn_tests::plan_submit_requires_the_lineage_from_planning_set ... ok
+ev: lost the server: the event stream ended; retrying for up to 10s
+test app::turn_tests::a_server_that_stays_gone_ends_the_turn_within_the_bound ... ok
+test app::turn_tests::server_lost_gives_up_only_with_a_bound ... ok
+test app::turn_tests::settings_retry_keeps_the_selected_incarnation_through_claim ... ok
+ev: reconnected
+ev: lost the server: the event stream ended; retrying for up to 3s
+test app::turn_tests::signal_interrupt_keeps_input_across_follow_up_and_stops_on_conflict ... ok
+test app::turn_tests::lost_after_submit_reports_uncertain_outcome ... ok
+ev: lost the server: connection closed before the response ended; retrying for up to 10s
+test app::turn_tests::unreadable_history_after_submit_reports_uncertain_outcome ... ok
+test app::turn_tests::unreadable_history_before_live_does_not_send_the_prompt ... ok
+test args::tests::inputs_repeat_and_exclude_other_workspaces ... ok
+test args::tests::interleaved_flags_keep_literal_prompt_and_last_status ... ok
+test args::tests::permissions_takes_each_mode_and_no_other ... ok
+test args::tests::the_literal_boundary_is_not_an_option_value ... ok
+test dictate::tests::cancelled_credential_refresh_does_not_read_login_files ... ok
+test dictate::tests::disabled_dictation_role_is_rejected_before_opening_capture_or_credentials ... ok
+test help::tests::every_documented_command_can_be_asked_about ... ok
+test judge::tests::a_failed_missing_or_invalid_answer_is_no_decision ... ok
+test judge::tests::a_second_answer_or_a_result_of_another_call_is_no_decision ... ok
+test judge::tests::an_answer_to_another_question_or_from_a_script_is_no_decision ... ok
+test judge::tests::long_questions_are_usage_errors_before_any_session ... ok
+test judge::tests::only_a_confident_yes_to_the_asked_question_is_yes ... ok
+ev: reconnected
+test app::turn_tests::reset_after_submit_reports_uncertain_outcome ... ok
+test login_path::tests::a_launch_goes_on_without_a_refresh_that_takes_longer ... ok
+ev: reconnected
+ev: lost the server: the event stream ended; retrying for up to 3s
+test app::turn_tests::status_lookup_failure_never_clears_uncertainty ... ok
+test login_path::tests::a_launch_with_a_cached_answer_still_starts_its_refresh ... ok
+test login_path::tests::a_launch_with_nothing_cached_takes_what_its_refresh_caches ... ok
+test login_path::tests::a_launch_never_reads_a_cache_in_the_middle_of_its_refresh ... ok
+test login_path::tests::a_profile_that_prints_does_not_change_the_answer ... ok
+ev: reconnected
+test app::turn_tests::guarded_restart_emits_each_answer_once_and_rejects_changed_history ... ok
+test login_path::tests::a_shell_that_stays_after_its_answer_does_not_hold_the_refresh ... ok
+test login_path::tests::a_job_in_a_group_of_its_own_dies_with_the_shell ... ok
+test login_path::tests::an_answer_that_is_not_valid_is_refused ... ok
+test login_path::tests::cleanup::a_finished_profile_needs_one_listing ... ok
+test login_path::tests::cleanup::a_stale_listing_cannot_signal_another_sessions_group ... ok
+
+running 1 test
+test login_path::tests::cleanup::a_profile_job_that_forks_after_the_listing_is_collected_is_stopped ... ok
+test login_path::tests::cleanup::stopped_helper_fixture ... ignored, runs in a private process group under a watchdog
+test login_path::tests::a_listing_that_stalls_is_cut_off_and_the_answer_kept ... ok
+test login_path::tests::each_line_of_the_listing_is_a_process_and_its_group ... ok
+test login_path::tests::login_entries_come_first_and_none_repeats ... ok
+test login_path::tests::only_a_valid_cached_answer_is_used ... ok
+test login_path::tests::only_absolute_entries_within_the_limit_are_valid ... ok
+test login_path::tests::only_an_absolute_known_shell_is_asked ... ok
+test login_path::tests::session_leader ... ignored, child process fixture invoked by in_session
+test login_path::tests::the_answer_is_what_the_markers_enclose ... ok
+test login_path::tests::the_listing_of_this_system_names_this_process ... ok
+test login_path::tests::cleanup::stopped_helper_fixture ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 605 filtered out; finished in 0.11s
+
+test login_path::tests::cleanup::a_stopped_signal_helper_is_reaped_at_the_cleanup_deadline ... ok
+test pair::tests::address_override_rejects_loopback_and_wildcard ... ok
+test pair::tests::address_override_requires_an_authority ... ok
+test pair::tests::renders_half_blocks_and_pads_the_odd_row ... ok
+test paths::tests::a_resolved_path_is_passed_to_what_is_started ... ok
+test paths::tests::a_shutdown_failure_other_than_an_exit_is_reported ... ok
+test login_path::tests::the_refresh_replaces_the_cache_with_the_new_answer ... ok
+test paths::tests::preparation_does_not_hold_the_server ... ok
+test paths::tests::raw_einval_is_shutdown_only_on_macos ... ok
+test paths::tests::shutdown_keeps_argument_protocol_permission_and_timeout_errors_visible ... ok
+test paths::tests::shutdown_not_connected_is_not_initial_absence ... ok
+test paths::tests::shutdown_whose_server_exits_before_answering_still_stops ... ok
+test login_path::tests::a_shell_that_hangs_dies_with_its_group_when_its_time_is_up ... ok
+test schedules::tests::a_timer_needs_only_a_session_an_instruction_and_a_time ... ok
+test schedules::tests::create_requires_explicit_consent_and_freezes_exact_times ... ok
+test schedules::tests::delete_names_one_schedule ... ok
+test schedules::tests::mutation_requires_observed_revision_and_exact_id ... ok
+test schedules::tests::revise_requires_consent_and_observed_revision ... ok
+test login_path::tests::cleanup::the_first_launch_can_return_while_profile_cleanup_is_held ... ok
+test selection::tests::a_held_middle_server_keeps_later_rows_in_order ... ok
+test paths::tests::viewer_connection_keeps_a_compatible_different_build ... ok
+test selection::tests::last_is_directory_specific_and_skips_closed_or_child_sessions ... ok
+test selection::tests::last_keeps_input_order_when_timestamps_tie ... ok
+test selection::tests::listing_cells_cannot_insert_rows_or_terminal_controls ... ok
+test selection::tests::listings_that_panic_are_left_out ... ok
+test selection::tests::lists_collects_every_listing_in_order ... ok
+test selection::tests::one_server_is_visited_alone ... ok
+test selection::tests::prefixes_are_unique_and_missing_sessions_are_distinct_from_errors ... ok
+test selection::tests::rows_show_while_a_later_server_is_held ... ok
+test show::tests::a_compaction_is_a_turn_but_has_no_answer ... ok
+test show::tests::a_completed_shell_call_reports_its_nonzero_process_exit ... ok
+test show::tests::a_direct_shell_run_does_not_replace_the_last_answer ... ok
+test show::tests::a_fork_of_a_hidden_result_keeps_its_place_in_the_answer_view ... ok
+test show::tests::a_legacy_shell_exit_belongs_to_its_observation_and_a_requested_stop_is_done ... ok
+test show::tests::a_nested_poll_releases_its_output_but_keeps_the_exit_and_source ... ok
+test show::tests::a_poll_that_observes_a_requested_signal_does_not_report_failure ... ok
+test show::tests::a_reader_that_leaves_midway_is_a_closed_pipe_in_both_formats ... ok
+test show::tests::a_running_turn_is_shown_as_far_as_it_went ... ok
+test show::tests::a_session_with_no_turn_has_an_empty_transcript ... ok
+test show::tests::a_turn_that_did_not_end_done_says_how ... ok
+test show::tests::a_yielded_shell_can_exit_without_a_final_poll ... ok
+test show::tests::a_yielded_shell_needs_a_confirmed_exit_and_reports_it_only_once ... ok
+test show::tests::an_event_the_fold_refuses_ends_the_reading ... ok
+test show::tests::both_views_release_tool_output_after_indexing_the_result ... ok
+test show::tests::delegation_replay_preserves_ordered_show_output ... ok
+test show::tests::delegation_status_uses_the_call_not_merely_a_child_link ... ok
+test show::tests::only_a_recorded_process_failure_changes_the_tool_row ... ok
+test show::tests::terminal::a_plan_update_shows_progress_without_reprinting_the_plan ... ok
+test show::tests::terminal::a_question_keeps_its_place_and_each_reply_state_only_in_the_terminal ... ok
+test show::tests::terminal::a_question_never_hides_an_interrupted_call_or_waits_after_turn_end ... ok
+test show::tests::terminal::a_recorded_shell_warning_survives_output_release_without_leaking_text ... ok
+test show::tests::terminal::a_redacted_command_does_not_add_a_placeholder_line_in_a_split_pane ... ok
+test show::tests::terminal::a_yield_takes_its_outcome_only_from_matching_evidence ... ok
+test show::tests::terminal::ambiguous_nested_ids_do_not_attach_another_calls_refusal ... ok
+test show::tests::terminal::approval_metadata_does_not_split_an_approved_process ... ok
+test show::tests::terminal::concurrent_children_keep_their_own_identity_and_status ... ok
+test show::tests::terminal::distinct_failed_and_skipped_operations_stay_visible ... ok
+test show::tests::terminal::group_only_the_contiguous_observations_of_the_run_in_view ... ok
+test show::tests::terminal::only_a_matching_reader_decision_makes_a_failure_a_refusal ... ok
+test show::tests::terminal::only_public_messages_and_summaries_appear_in_order ... ok
+test show::tests::terminal::recorded_test_outcomes_keep_commands_and_omit_arguments_and_messages ... ok
+test show::tests::terminal::scheduled_instruction_keeps_a_literal_schedule_prefix_in_history ... ok
+test show::tests::terminal::shell_labels_omit_arguments_and_keep_the_recorded_process ... ok
+test show::tests::terminal::split_panes_keep_the_command_and_id_before_padding_and_duration ... ok
+test show::tests::terminal::terminal_keeps_each_interruption_skip_and_missing_result ... ok
+test show::tests::terminal::terminal_replies_have_no_preview_limit_and_cannot_control_the_terminal ... ok
+test show::tests::the_input_is_what_was_sent_and_no_more ... ok
+test terminal::commands::tests::command_index_fits_a_split_pane_and_every_topic_has_help ... ok
+test terminal::commands::tests::each_command_can_explain_itself_in_an_eighty_column_pane ... ok
+test terminal::commands::tests::goal_edits_preserve_the_objective_or_budget_that_was_not_supplied ... ok
+test terminal::commands::tests::only_a_unique_missing_command_name_has_a_completion ... ok
+test terminal::commands::tests::the_catalog_warning_names_a_few_and_counts_the_rest ... ok
+test terminal::compact::tests::a_clipped_diagnostic_prefix_cannot_hide_a_different_error ... ok
+test terminal::compact::tests::a_long_name_with_nothing_to_report_is_one_row ... ok
+test terminal::compact::tests::a_long_test_command_keeps_its_counts_in_view ... ok
+test terminal::compact::tests::a_narrow_shell_preview_keeps_the_filename_grapheme ... ok
+test terminal::compact::tests::a_proposal_marks_every_omission_and_respects_the_row_budget ... ok
+test terminal::compact::tests::a_shell_warning_does_not_turn_a_program_call_into_a_failure ... ok
+test terminal::compact::tests::a_stop_row_preserves_the_observed_exit_without_assigning_cause ... ok
+test terminal::compact::tests::ambiguous_or_relayed_approvals_never_show_a_guess ... ok
+test terminal::compact::tests::an_open_direct_call_shows_in_the_status_until_its_row_prints ... ok
+test terminal::compact::tests::cache_bounds_and_reset_cannot_hide_unknown_failures ... ok
+test terminal::compact::tests::child_status_separates_normal_progress_from_attention ... ok
+test terminal::compact::tests::compact_test_failures_name_the_case_before_runner_output ... ok
+test terminal::compact::tests::diagnostics_move_below_a_command_without_shifting_its_column ... ok
+test terminal::compact::tests::direct_and_nested_calls_with_identical_ids_do_not_collide ... ok
+test terminal::compact::tests::direct_shell_runs_and_polls_preview_bounded_output_and_keep_the_exit ... ok
+test terminal::compact::tests::edit_previews_distinguish_a_final_newline_when_the_end_is_visible ... ok
+test terminal::compact::tests::exceptional_outcomes_and_errors_survive_payload_suppression ... ok
+test terminal::compact::tests::expanded_mode_keeps_headings_and_tool_output ... ok
+test terminal::compact::tests::facts_show_changes_tests_search_limits_and_child_status ... ok
+test terminal::compact::tests::failed_poll_prefers_a_diagnostic_to_the_build_banner ... ok
+test terminal::compact::tests::failed_program_row_gives_the_reason_and_counts_without_the_source ... ok
+test terminal::compact::tests::failed_running_observations_do_not_erase_failure_status ... ok
+test terminal::compact::tests::healthy_shell_status_is_informational ... ok
+test terminal::compact::tests::incomplete_edits_do_not_describe_a_deletion ... ok
+test terminal::compact::tests::long_dynamic_names_cannot_hide_failure_reasons ... ok
+test terminal::compact::tests::long_failures_keep_the_command_and_a_bounded_diagnostic ... ok
+test terminal::compact::tests::long_path_hints_keep_the_filename ... ok
+test terminal::compact::tests::narrow_test_failures_keep_the_exit_counts_and_diagnostic ... ok
+test terminal::compact::tests::old_logs_do_not_invent_timing_or_expose_successful_payloads ... ok
+test terminal::compact::tests::only_a_recorded_refusal_replaces_the_failure_diagnostic ... ok
+test terminal::compact::tests::only_direct_shell_output_from_a_valid_run_or_poll_envelope_expands_in_compact_mode ... ok
+test terminal::compact::tests::only_proven_empty_running_polls_are_silent ... ok
+test terminal::compact::tests::partial_shell_facts_do_not_establish_success ... ok
+test terminal::compact::tests::plan_current_step_prefers_in_progress_over_earlier_pending ... ok
+test terminal::compact::tests::plan_equal_title_updates_show_counts_and_current_step ... ok
+test terminal::compact::tests::plan_exceptional_outcomes_keep_title_reason_and_status_without_progress ... ok
+test terminal::compact::tests::plan_legacy_steps_do_not_invent_completion_or_a_current_step ... ok
+test terminal::compact::tests::plan_progress_survives_unicode_and_control_text_clipping ... ok
+test terminal::compact::tests::plan_without_structured_facts_keeps_the_existing_call_hint ... ok
+test terminal::compact::tests::program_opens_above_children_shows_the_live_child_and_closes_with_counts ... ok
+test terminal::compact::tests::program_without_calls_stays_bare_and_expanded_mode_keeps_the_source ... ok
+test terminal::compact::tests::proposals_follow_the_pending_call_in_both_layouts ... ok
+test terminal::compact::tests::row_fitting_escapes_controls_and_reserves_status ... ok
+test terminal::compact::tests::runs::a_successful_test_count_cannot_explain_a_failed_command_or_vice_versa ... ok
+test terminal::compact::tests::runs::agent_calls_stay_compact_and_expanded_views_keep_the_runner_log ... ok
+test terminal::compact::tests::runs::completed_test_runs_keep_outcomes_and_lookup_ahead_of_boilerplate ... ok
+test terminal::compact::tests::runs::failed_tests_show_the_first_recorded_case_and_assertion ... ok
+test terminal::compact::tests::runs::go_benchmarks_keep_the_preview_even_when_tests_pass ... ok
+test terminal::compact::tests::runs::incomplete_or_ambiguous_test_runs_keep_the_actual_output ... ok
+test terminal::compact::tests::runs::requested_pytest_output_survives_combined_flags ... ok
+test terminal::compact::tests::shell_actions_retain_their_meaning ... ok
+test terminal::compact::tests::shell_attention_remains_visible_with_informational_status ... ok
+test terminal::compact::tests::shell_exit_and_error_are_visible_even_without_failed_flag ... ok
+test terminal::compact::tests::shell_ids_are_deduplicated_only_for_exact_id_hints ... ok
+test terminal::compact::tests::shell_status_retains_one_process_id_in_narrow_rows ... ok
+test terminal::compact::tests::shell_warning_keeps_the_reported_exit_and_surfaces_a_late_diagnostic ... ok
+test terminal::compact::tests::starting_child_does_not_clear_exceptional_outcomes ... ok
+test terminal::compact::tests::structured_shell_failure_survives_evicted_provenance ... ok
+test terminal::compact::tests::successful_reads_hide_payloads_and_use_recorded_timing ... ok
+test terminal::compact::tests::successful_shell_keeps_its_lookup_id_when_the_command_clips ... ok
+test terminal::compact::tests::the_status_names_the_call_at_work_not_one_still_to_start ... ok
+test terminal::editor::tests::a_draft_that_fits_stays_whole_as_the_caret_moves ... ok
+test terminal::editor::tests::a_long_draft_fills_spare_cells_before_the_caret ... ok
+test terminal::editor::tests::a_long_prompt_shortens_before_it_crowds_the_draft ... ok
+test terminal::editor::tests::a_wide_pane_keeps_the_byte_bound_even_when_the_draft_fits ... ok
+test terminal::editor::tests::a_wide_pane_shows_a_fitting_plain_draft_through_both_edges ... ok
+test terminal::editor::tests::activity_has_blank_lines_above_and_below_but_idle_stays_compact ... ok
+test terminal::editor::tests::adjacent_clusters_can_join_across_an_edit ... ok
+test terminal::editor::tests::backspace_corrects_one_thai_mark_at_a_time ... ok
+test terminal::editor::tests::clipped_drafts_show_their_hidden_sides_even_with_a_hint_or_a_single_row ... ok
+test terminal::editor::tests::composer_lines_fit_even_at_degenerate_widths ... ok
+test terminal::editor::tests::contracted_sequences_are_indivisible_for_resize_clipping_and_cursor ... ok
+test terminal::editor::tests::ctrl_h_erases_alt_d_deletes_a_word_and_other_alt_letters_insert_nothing ... ok
+test terminal::editor::tests::cursor_and_delete_step_over_a_visible_character ... ok
+test terminal::editor::tests::cursor_local_windows_match_forward_segmentation ... ok
+test terminal::editor::tests::escape_preserves_control_literals_and_unicode ... ok
+test terminal::editor::tests::footprint_tracks_reflowed_status_and_cursor_in_middle_of_draft ... ok
+test terminal::editor::tests::huge_inputs_have_bounded_measurement_windows ... ok
+test terminal::editor::tests::idle_multiline_drafts_show_the_current_line_without_losing_the_clip_marker ... ok
+test terminal::editor::tests::joined_sequences_have_sequence_aware_cursor_offsets ... ok
+test terminal::editor::tests::line_and_word_cuts_restore_the_exact_removed_bytes ... ok
+test terminal::editor::tests::line_keys_edit_one_pasted_line_at_a_time ... ok
+test terminal::editor::tests::middle_editing_and_unicode_boundaries_preserve_the_unsent_text ... ok
+test terminal::editor::tests::motion_and_delete_follow_a_newly_inserted_joiner ... ok
+test terminal::editor::tests::narrow_view_keeps_flag_parity_on_both_sides_of_the_cursor ... ok
+test terminal::editor::tests::paste_normalizes_newlines_and_the_viewport_does_not_overflow ... ok
+test terminal::editor::tests::sequence_layout_keeps_home_middle_end_and_reflow_in_bounds ... ok
+test terminal::editor::tests::short_panes_keep_the_draft_and_fit_the_status_before_adding_blank_lines ... ok
+test terminal::editor::tests::vertical_motion_at_the_edges_keeps_the_column_until_an_edit_or_horizontal_move ... ok
+test terminal::editor::tests::vertical_motion_counts_escaped_cells_and_stops_between_graphemes ... ok
+test terminal::editor::tests::vertical_motion_keeps_the_column_through_a_short_line ... ok
+test terminal::editor::tests::width_units_match_generic_measurement ... ok
+test terminal::editor::tests::word_and_line_keys_apply_at_the_cursor ... ok
+test terminal::editor::tests::word_and_line_keys_keep_the_cursor_between_clusters ... ok
+test terminal::feed::tests::a_compact_shell_preview_bounds_even_zero_width_output ... ok
+test terminal::feed::tests::a_direct_shell_preview_escapes_direction_controls_before_measuring ... ok
+test terminal::feed::tests::a_wrapped_banner_does_not_dim_the_workspace ... ok
+test terminal::feed::tests::actions_are_readable_without_dumping_arguments ... ok
+test terminal::feed::tests::approval_wraps_before_a_path_and_never_interprets_markup ... ok
+test terminal::feed::tests::capabilities_and_untrusted_ansi ... ok
+test terminal::feed::tests::capped_replies_end_on_a_nearby_line_and_fit_the_notice ... ok
+test terminal::feed::tests::clipped_tool_output_preserves_whole_display_units ... ok
+test terminal::feed::tests::interleaved_empty_result_does_not_hide_process_identity ... ok
+test terminal::feed::tests::long_paths_wrap_between_components_outside_code ... ok
+test terminal::feed::tests::multiline_prose_and_commands_share_a_content_edge ... ok
+test terminal::feed::tests::narrow_banner_keeps_the_whole_id_on_a_continuation_line ... ok
+test terminal::feed::tests::non_shell_json_collisions_preserve_content_and_failure ... ok
+test terminal::feed::tests::only_the_submission_marker_uses_color ... ok
+test terminal::feed::tests::output_has_a_thin_guide_and_only_failures_need_a_label ... ok
+test terminal::feed::tests::patch_colors_belong_to_the_diff_and_never_the_filename_or_shell ... ok
+test terminal::feed::tests::previews_bound_lines_and_display_width_after_sanitizing ... ok
+test terminal::feed::tests::previews_clip_at_exact_cells_and_lines ... ok
+test terminal::feed::tests::programs_show_their_source_and_nested_calls_indent ... ok
+test terminal::feed::tests::provenance_is_bounded_consumed_and_rebuilt_on_replay ... ok
+test terminal::feed::tests::reply_boundaries_preserve_complete_crlf_lines_and_escape_bare_returns ... ok
+test terminal::feed::tests::report_wraps_literal_help_and_escapes_status_fields ... ok
+test terminal::feed::tests::shell_envelopes_are_incremental_and_empty_polls_are_silent ... ok
+test terminal::feed::tests::shell_truncation_names_output_only_when_its_existing_row_has_room ... ok
+test terminal::feed::tests::submissions_wrap_at_words_without_parsing_markdown ... ok
+test terminal::feed::tests::the_compact_byte_limit_keeps_only_complete_graphemes ... ok
+test terminal::feed::tests::untrusted_controls_never_escape_typed_styles ... ok
+test terminal::files::patch::tests::an_unavailable_or_damaged_patch_never_claims_a_revert ... ok
+test terminal::files::patch::tests::compact_and_all_rows_keep_local_and_server_omissions_distinct ... ok
+test terminal::files::patch::tests::copied_paths_round_trip_without_shell_parsing ... ok
+test terminal::files::patch::tests::larger_owner_previews_use_reader_bounds_and_report_what_was_omitted ... ok
+test terminal::files::tests::edit_rows_show_net_changes_and_the_servers_notes ... ok
+test terminal::files::tests::edits_limits_recorded_files_in_server_order ... ok
+test terminal::files::tests::empty_or_partial_listings_name_the_scope_of_the_search ... ok
+test terminal::files::tests::paths_stay_distinct_single_lines_with_visible_controls ... ok
+test terminal::files::tests::the_first_eight_paths_keep_their_order_and_full_names ... ok
+test terminal::markdown::table::tests::a_small_split_switches_to_labeled_records ... ok
+test terminal::markdown::table::tests::cramped_columns_do_not_split_words_that_fit_in_records ... ok
+test terminal::markdown::table::tests::grid_measures_cells_before_styling_and_aligns_numbers ... ok
+test terminal::markdown::table::tests::joined_emoji_use_the_same_cell_budget_for_wrapping_and_padding ... ok
+test terminal::markdown::table::tests::surplus_cells_never_disappear ... ok
+test terminal::markdown::table::tests::wrapped_grid_rows_stay_distinct_from_their_neighbors ... ok
+test terminal::markdown::table::tests::wrapping_a_table_in_a_quote_keeps_every_value_and_destination ... ok
+test terminal::markdown::tests::code_is_literal_even_when_the_fence_is_unclosed ... ok
+test terminal::markdown::tests::continued_code_retains_every_space_and_the_quote_margin ... ok
+test terminal::markdown::tests::hanging_indents_follow_nested_markers_and_quoted_tasks ... ok
+test terminal::markdown::tests::links_keep_destinations_visible_once_without_terminal_hyperlinks ... ok
+test terminal::markdown::tests::narrow_unicode_and_deep_nesting_never_drop_text ... ok
+test terminal::markdown::tests::plain_segments_are_borrowed_even_with_color_enabled ... ok
+test terminal::markdown::tests::prose_wraps_across_styles_and_resets_before_the_margin ... ok
+test terminal::markdown::tests::separate_answers_and_commands_keep_their_line_breaks ... ok
+test terminal::output::recent::tests::a_stop_observation_reports_what_was_requested_without_assigning_cause ... ok
+test terminal::output::recent::tests::direct_and_nested_calls_with_the_same_id_keep_distinct_processes_across_turns ... ok
+test terminal::output::recent::tests::eviction_caps_all_buffers_and_a_late_poll_reports_the_missing_start ... ok
+test terminal::output::recent::tests::lookup_hints_list_retained_processes_without_changing_the_selection ... ok
+test terminal::output::recent::tests::malformed_and_foreign_results_never_supply_recorded_output ... ok
+test terminal::output::recent::tests::stale_running_observations_never_replace_lifecycle_evidence ... ok
+test terminal::output::recent::tests::unconfirmed_observations_do_not_contribute_bytes ... ok
+test terminal::output::tests::a_log_wrap_prefers_a_nearby_space_but_keeps_every_character ... ok
+test terminal::output::tests::a_restarted_owner_cannot_confirm_a_process_exit_from_an_interrupted_turn ... ok
+test terminal::output::tests::distinct_poll_and_stop_calls_join_chunks_and_keep_empty_completion ... ok
+test terminal::output::tests::each_lookup_has_a_separate_heading_and_a_literal_body ... ok
+test terminal::output::tests::new_commands_and_unconfirmed_results_do_not_borrow_other_output ... ok
+test terminal::output::tests::ordinary_backslashes_and_spaces_survive_command_preview_and_wrapping ... ok
+test terminal::output::tests::output_and_feed_share_one_shell_decode_and_other_tools_need_none ... ok
+test terminal::output::tests::output_continuations_keep_spaces_empty_lines_and_wide_graphemes ... ok
+test terminal::output::tests::output_keeps_only_complete_graphemes_and_the_last_128_logical_lines ... ok
+test terminal::output::tests::oversized_ids_are_unconfirmed_without_retaining_them_or_their_output ... ok
+test terminal::queue::tests::a_legacy_voice_wrapper_and_a_blank_image_caption_get_labels ... ok
+test terminal::queue::tests::generated_inputs_show_their_purpose_or_human_transcript ... ok
+test terminal::queue::tests::queued_text_stays_on_one_line_and_ends_at_a_whole_grapheme ... ok
+test terminal::queue::tests::the_brief_queue_keeps_the_first_eight_in_delivery_order ... ok
+test terminal::replay::marks::labels_remain_plain_but_file_links_survive ... ok
+test terminal::replay::tests::another_reset_during_replay_keeps_the_displayed_prefix ... ok
+test terminal::replay::tests::history_hint_follows_the_remote_without_taking_control ... ok
+test terminal::replay::tests::incomplete_or_unreadable_prefix_never_proves_replay ... ok
+test terminal::replay::tests::replay_bounds_one_long_turn_to_its_latest_items ... ok
+test terminal::replay::tests::replay_preserves_kinds_and_reconstructs_grouping_after_eviction ... ok
+test terminal::replay::tests::replay_retains_recent_turns_without_growing_with_history ... ok
+test terminal::replay::tests::transcript_clipping_never_splits_a_utf8_character ... ok
+test terminal::replies::tests::a_command_is_no_reply_unless_a_space_says_it_is_text_but_a_path_is ... ok
+test terminal::replies::tests::a_question_shows_the_tradeoffs_the_model_wrote_and_nothing_for_blank_ones ... ok
+test terminal::replies::tests::ambiguous_approval_text_is_never_an_implicit_denial ... ok
+test terminal::replies::tests::literal_answers_distinguish_a_comma_from_a_skipped_question ... ok
+test terminal::replies::tests::literal_answers_keep_overflowing_option_numbers_for_correction ... ok
+test terminal::replies::tests::literal_answers_remove_one_leading_equals_and_keep_the_rest ... ok
+test terminal::replies::tests::long_choices_wrap_beneath_the_title_and_keep_literal_text ... ok
+test terminal::replies::tests::numbered_questions_show_one_literal_hint_after_the_options ... ok
+test terminal::replies::tests::numbers_inside_free_text_stay_text ... ok
+test terminal::replies::tests::replies_allow_blank_words_and_multiple_choices_but_reject_invalid_numbers ... ok
+test terminal::requests::tests::saturated_queue_returns_the_original_failed_input ... ok
+test terminal::requests::tests::urgent_actions_bypass_blocked_normal_lane_and_stale_actions_never_run ... ok
+test terminal::sessions::tests::a_narrow_current_session_spends_status_cells_on_the_match ... ok
+test terminal::sessions::tests::compact_search_handles_fold_expansions_graphemes_and_tiny_widths ... ok
+test terminal::sessions::tests::compact_search_shows_title_and_directory_matches ... ok
+test terminal::sessions::tests::directory_search_keeps_the_distinct_project_after_a_shared_match ... ok
+test terminal::sessions::tests::empty_and_all_closed_catalogues_explain_what_can_be_listed ... ok
+test terminal::sessions::tests::long_machine_names_do_not_wrap_into_the_next_row ... ok
+test terminal::sessions::tests::narrow_listings_preserve_ids_graphemes_and_each_row_as_one_line ... ok
+test terminal::sessions::tests::narrow_terminal_rows_distinguish_equal_titles_and_preserve_the_id ... ok
+test terminal::sessions::tests::nearby_suffixes_distinguish_matches_with_a_common_prefix ... ok
+test terminal::sessions::tests::oversized_graphemes_do_not_hide_the_following_match ... ok
+test terminal::sessions::tests::recent_ids_resolve_against_hidden_sessions_and_the_overflow ... ok
+test terminal::sessions::tests::search_counts_matches_before_truncation_and_disambiguates_against_every_session ... ok
+test terminal::sessions::tests::session_rows_keep_full_ids_and_distinguish_titles_from_directory_matches ... ok
+test terminal::sessions::tests::session_rows_keep_parent_context_and_sanitize_before_fitting ... ok
+test terminal::sessions::tests::tied_sessions_keep_the_same_order_and_current_marker_after_a_resize ... ok
+test terminal::skills::tests::filtering_does_not_make_an_ambiguous_name_selectable ... ok
+test terminal::skills::tests::list_limits_entries_and_searches_beyond_the_preview ... ok
+test terminal::stream::tests::a_cancelled_follow_stops_after_its_send ... ok
+test terminal::stream::tests::a_closed_loop_ends_a_send_to_a_full_queue ... ok
+test paths::tests::acknowledged_shutdown_tolerates_truncated_polls_but_waits_for_daemon_lock ... ok
+test selection::tests::a_failed_visit_returns_without_waiting_for_requests_in_flight ... ok
+test terminal::stream::tests::a_refused_or_unreadable_stream_is_reported ... ok
+test selection::tests::a_held_server_lets_a_bounded_number_of_listings_run_ahead ... ok
+test terminal::stream::tests::a_cursor_past_the_log_replays_from_the_start ... ok
+test terminal::stream::tests::a_switch_ends_the_old_follow_before_its_next_frame ... ok
+test terminal::stream::tests::unreadable_durable_event_is_reported_and_followed_past ... ok
+test terminal::tests::a_burst_of_updates_paints_once_and_a_flood_still_paints ... ok
+test terminal::tests::a_closed_session_leaves_the_unsent_draft_in_scrollback ... ok
+test terminal::tests::a_compaction_request_is_shown_as_compaction_not_a_discard ... ok
+test terminal::tests::a_compaction_request_that_never_ran_is_said_as_a_discard ... ok
+  ev: response lost
+  ev: response lost
+  ev: response lost
+  ev: response lost
+test terminal::tests::a_delayed_input_record_preserves_independently_typed_and_recalled_text ... ok
+  ev: discarded "send again": withdrawn
+  ev: discarded "/quit": withdrawn
+test terminal::tests::a_discarded_draft_accepts_only_keys_read_after_its_repaint ... ok
+  ev: discarded "words": the server restarted before this input ran
+  ev: discarded "words": the server restarted before this input ran
+  ev: discarded "words": the server restarted before this input ran
+  ev: discarded "words": the server restarted before this input ran
+test terminal::tests::a_discarded_input_is_said_and_only_its_sender_gets_it_back ... ok
+  ev: Connection refused
+  ev: Connection refused
+  ev: Connection refused
+  ev: Connection refused
+test terminal::tests::a_failed_submit_says_where_its_text_went_only_when_the_draft_does_not_show_it ... ok
+  ev: history cursor reset; replaying
+  ev: history cursor reset; replaying
+  ev: history cursor reset; replaying
+  ev: discarded "local input": server restarted
+  ev: history cursor reset; replaying
+  ev: discarded "local input": server restarted
+test terminal::tests::a_full_replay_never_restores_a_previous_journals_discard ... ok
+  ev: decision refused: closed
+  ev: decision refused: not_found
+  ev: not_controller
+test terminal::tests::a_gone_session_or_an_authority_refusal_keeps_the_new_draft_without_a_retry ... ok
+test terminal::stream::tests::a_dropped_stream_reconnects_after_its_last_event ... ok
+  ev  ·  access unknown  ·  model: unknown
+  cwd: /only/on/server
+  session: next-session
+  /help commands  ·  Ctrl-R history  ·  Ctrl-T files  ·  Ctrl-D detach
+test terminal::tests::a_held_edits_listing_cannot_print_in_the_next_session ... ok
+   requests approval: 
+test terminal::tests::a_history_search_reports_replay_before_a_historical_approval ... ok
+  ev  ·  access unknown  ·  model: unknown
+  cwd: /only/on/server
+  session: next-session
+  /help commands  ·  Ctrl-R history  ·  Ctrl-T files  ·  Ctrl-D detach
+test terminal::tests::a_held_file_search_cannot_print_in_the_next_session ... ok
+test terminal::tests::a_leading_space_keeps_a_fork_from_running_at_a_question ... ok
+test terminal::tests::a_leading_space_sends_slash_commands_as_ordinary_text ... ok
+  ev: unknown command; /help lists commands; double the first slash to send it literally; draft kept
+  ev: unknown command; /help lists commands; double the first slash to send it literally; draft kept
+  ev: usage: /files TEXT; draft kept
+  ev: usage: /plan [on|off|show|implement]; draft kept
+  ev: wait for a recorded message before creating a fork
+  ev: usage: /model [ID]; draft kept
+test terminal::tests::a_line_that_runs_no_command_stays_in_the_draft ... ok
+  ev: response lost
+  ev: response lost
+test terminal::tests::a_literal_retry_echo_leaves_a_new_slash_command_alone ... ok
+   requests approval: 
+test terminal::tests::a_loading_prompt_cannot_send_or_claim_after_the_session_goes_live ... ok
+test terminal::tests::a_long_command_leaves_what_is_pending_in_the_status ... ok
+test terminal::tests::a_late_settings_receipt_reports_supersession ... ok
+  ev: usage: /resume [ID | [--all] [--search TEXT]]; draft kept
+  usage: /resume [--all] --search TEXT; draft kept
+  usage: /resume [--all] --search TEXT; draft kept
+  ev: usage: /resume [ID | [--all] [--search TEXT]]; draft kept
+  ev: usage: /resume [ID | [--all] [--search TEXT]]; draft kept
+  usage: /resume [--all] --search TEXT; draft kept
+test terminal::tests::a_malformed_full_listing_keeps_an_observers_draft_and_sends_no_claim ... ok
+  ev: a message must fit within 1 MB; draft kept
+  ev: a message must fit within 1 MB; draft kept
+test terminal::tests::a_message_over_the_input_limit_stays_in_the_draft_unsent ... ok
+test terminal::tests::a_lost_server_leaves_no_claim_of_live_work_in_the_status ... ok
+  ev: turn interrupted
+  Which directory?
+test terminal::tests::a_new_question_cannot_take_enter_queued_for_the_ordinary_draft ... ok
+test terminal::tests::a_one_row_pane_keeps_an_unshown_slash_completion_out_of_the_draft ... ok
+  ev: turn interrupted
+test terminal::tests::a_pending_approval_explains_how_to_keep_an_unrelated_multiline_draft ... ok
+  ev: model: unknown (not yet known)
+test terminal::tests::a_new_turn_starts_without_activity_from_the_previous_turn_or_idle_children ... ok
+  ev: disconnected: cut
+  Retrying. Restart the server or resume in another terminal.
+  ev resume abc
+  ev: reconnected
+  Session  abc  ·  local
+  Place    /tmp
+  Model    codex / unknown (not yet known)  ·  effort provider default
+  Access   not reported
+  Reported tokens (ended turns)  0 input  ·  0 output
+  ev: usage: /status; draft kept
+
+  ev: input capability check failed: update the ev server to send input (requires session-inputs-v3)
+  ev: input capability is not confirmed after reconnect. Resume the session to retry; draft kept
+  ev: input capability is not confirmed after reconnect. Resume the session to retry; draft kept
+  ev: input capability is not confirmed after reconnect. Resume the session to retry; draft kept
+  ev: input capability is not confirmed after reconnect. Resume the session to retry; draft kept
+  ev: input capability is not confirmed after reconnect. Resume the session to retry. Fork not started
+  ev: input capability is not confirmed after reconnect. Resume the session to retry. Session not started
+test terminal::tests::a_reconnected_peer_must_advertise_guarded_input_before_writes_resume ... ok
+  Commands: /help NAME for details
+    Sessions /new /resume /fork /close
+    Client   /help /status /quit /exit
+    Settings /provider /model /effort
+    Work     /edits /plan /goal /compact
+    Input    /files /skills /queue /voice
+    Shell    /output /shell
+  
+  Keys:
+    Enter send/steer  Tab queue
+    Ctrl-J newline    ↑/↓ recall
+    Ctrl-P/N move between lines
+    Ctrl-R history    Ctrl-T files
+    Ctrl-X cut draft  Ctrl-Y yank
+    Ctrl-W cut word  Ctrl-Z suspend
+    Esc interrupts a turn.
+    Esc denies an approval.
+    Esc cancels a search.
+    Ctrl-C clears the draft.
+    Ctrl-C/D detach if empty.
+  Work keeps running.
+  Return with ev resume ID.
+  Type //quit for a literal /quit.
+  A leading space is sent as typed.
+  /exit
+  Detaches this terminal, just like /quit.
+test terminal::tests::a_recorded_direct_shell_command_shows_its_stdout_once_in_the_compact_feed ... ok
+  ev: fork failed
+  ev: fork target is unconfirmed; retry the original /fork, use /resume target to review it, or /fork --forget to start another
+  ev: fork failed
+test terminal::tests::a_refused_fork_frees_the_next_fork_and_an_uncertain_one_keeps_it ... ok
+
+  Which service?
+    1. web
+    2. api
+  =TEXT sends literal text.
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+
+  ev: No such file or directory (os error 2)
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+  ev: history cursor reset; replaying
+
+  Which service?
+    1. web
+    2. api
+  =TEXT sends literal text.
+test terminal::tests::a_replayed_replacement_question_releases_the_attempt_behind_a_parked_draft ... ok
+test terminal::tests::a_restarted_server_with_no_controller_takes_the_first_prompt ... ok
+  ev: no
+test terminal::tests::a_retried_or_refused_line_is_named_once_or_not_at_all ... ok
+test terminal::tests::a_second_escape_read_in_search_cannot_deny_the_newly_exposed_approval ... ok
+test terminal::tests::a_session_id_fits_status_in_the_same_split_as_the_banner ... ok
+  ev: this session has no incarnation. Use ev resume --observe to read it or start a new session; draft kept
+  ev: this session has no incarnation. Use ev resume --observe to read it or start a new session; draft kept
+test terminal::tests::a_session_without_an_incarnation_cannot_borrow_one_from_replay ... ok
+
+  ev: usage: /edits [--all] [--file PATH]; draft kept
+
+  ev: voice off; /voice starts it on this session
+  ev: /model is a command; answer first, or start the line with a space to send it as text; your draft is kept
+  ev: /quit is a command; answer first, or start the line with a space to send it as text; your draft is kept
+  ev: /close is a command; answer first, or start the line with a space to send it as text; your draft is kept
+test terminal::tests::a_skill_is_a_receipt_before_body_processing_including_empty_text ... ok
+
+  Which service?
+    1. web
+    2. api
+  =TEXT sends literal text.
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+
+  ev: No such file or directory (os error 2)
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+
+  Which service?
+    1. web
+    2. api
+  =TEXT sends literal text.
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+
+  ev: No such file or directory (os error 2)
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+test terminal::tests::a_withdrawn_question_keeps_free_text_and_retires_its_option_spelling ... ok
+  ev: no goal to change; draft kept. Use /goal OBJECTIVE to start one.
+  ev: no goal to change; draft kept. Use /goal OBJECTIVE to start one.
+  ev: no goal to clear
+test terminal::tests::absent_goal_actions_do_not_send_or_discard_a_pause_draft ... ok
+  ev: response lost
+  ev: response lost
+test terminal::tests::accepted_input_after_failure_clears_only_the_unchanged_recovered_draft ... ok
+  ev: response lost
+test terminal::tests::accepted_input_before_failure_does_not_restore_or_resend_the_input ... ok
+test terminal::tests::action_arguments_are_sanitized_after_layout ... ok
+  ev: decision unconfirmed: No such file or directory (os error 2)
+test terminal::tests::an_approval_failure_before_repaint_needs_a_fresh_retry_key ... ok
+  ev: decision unconfirmed: Connection refused
+test terminal::tests::an_approval_the_turn_withdrew_leaves_no_y_to_send_as_a_prompt ... ok
+  ev: response lost
+
+test terminal::tests::a_question_takes_paths_and_spaced_lines_runs_what_reads_and_keeps_other_commands ... ok
+  ev: decision unconfirmed: No such file or directory (os error 2)
+test terminal::tests::an_escape_denial_preserves_the_cursor_and_never_restores_decision_text ... ok
+  ev: discarded "same words": the server restarted before this input ran
+test terminal::tests::an_identical_message_from_another_client_stays_out_of_the_draft ... ok
+test terminal::tests::an_enter_read_for_a_cleared_search_hit_cannot_accept_its_replacement ... ok
+  /close
+  Closes this session and exits the terminal client.
+test terminal::tests::an_observer_can_look_up_close_without_claiming_or_closing ... ok
+test terminal::tests::an_observer_leaves_for_another_session_without_seizing_this_one ... ok
+test terminal::tests::an_observer_lists_all_sessions_without_switching ... ok
+  No recorded inputs waiting.
+  No recorded inputs waiting.
+test terminal::tests::an_observer_can_read_the_recorded_input_queue ... ok
+  ev: model: unknown (not yet known)
+  ev: model: unknown (not yet known)
+  ev: model: unknown (not yet known)
+  ev: provider: codex
+  ev: provider: codex
+  ev: provider: codex
+  Session  abc  ·  local
+  Place    /tmp
+  Model    codex / unknown (not yet known)  ·  effort provider default
+  Access   not reported
+  Reported tokens (ended turns)  0 input  ·  0 output
+  Session  abc  ·  local
+  Place    /tmp
+  Model    codex / unknown (not yet known)  ·  effort provider default
+  Access   not reported
+  Reported tokens (ended turns)  0 input  ·  0 output
+  Session  abc  ·  local
+  Place    /tmp
+  Model    codex / unknown (not yet known)  ·  effort provider default
+  Access   not reported
+  Reported tokens (ended turns)  0 input  ·  0 output
+  Recorded file edits
+  changed.rs  2 edits  +3 -1
+test terminal::tests::an_observer_lists_edits_without_taking_control ... ok
+  No skills recorded for this session.
+  No skills recorded for this session.
+  No skills recorded for this session.
+  No skills recorded for this session.
+  No skills recorded for this session.
+  Recorded net patch
+    --all & +.rs   1 edit  +1 -0
+  @@ -0,0 +0,0 @@
+  +chosen content
+  No skills recorded for this session.
+  ev: effort: provider default
+  ev: effort: provider default
+  ev: effort: provider default
+  Commands: /help NAME for details
+    Sessions /new /resume /fork /close
+    Client   /help /status /quit /exit
+    Settings /provider /model /effort
+    Work     /edits /plan /goal /compact
+    Input    /files /skills /queue /voice
+    Shell    /output /shell
+  
+  Keys:
+    Enter send/steer  Tab queue
+    Ctrl-J newline    ↑/↓ recall
+    Ctrl-P/N move between lines
+    Ctrl-R history    Ctrl-T files
+    Ctrl-X cut draft  Ctrl-Y yank
+    Ctrl-W cut word  Ctrl-Z suspend
+    Esc interrupts a turn.
+    Esc denies an approval.
+    Esc cancels a search.
+    Ctrl-C clears the draft.
+    Ctrl-C/D detach if empty.
+  Work keeps running.
+  Return with ev resume ID.
+  Type //quit for a literal /quit.
+  A leading space is sent as typed.
+  Commands: /help NAME for details
+    Sessions /new /resume /fork /close
+    Client   /help /status /quit /exit
+    Settings /provider /model /effort
+    Work     /edits /plan /goal /compact
+    Input    /files /skills /queue /voice
+    Shell    /output /shell
+  
+  Keys:
+    Enter send/steer  Tab queue
+    Ctrl-J newline    ↑/↓ recall
+    Ctrl-P/N move between lines
+    Ctrl-R history    Ctrl-T files
+    Ctrl-X cut draft  Ctrl-Y yank
+    Ctrl-W cut word  Ctrl-Z suspend
+    Esc interrupts a turn.
+    Esc denies an approval.
+    Esc cancels a search.
+    Ctrl-C clears the draft.
+    Ctrl-C/D detach if empty.
+  Work keeps running.
+  Return with ev resume ID.
+  Type //quit for a literal /quit.
+  A leading space is sent as typed.
+  Commands: /help NAME for details
+    Sessions /new /resume /fork /close
+    Client   /help /status /quit /exit
+    Settings /provider /model /effort
+    Work     /edits /plan /goal /compact
+    Input    /files /skills /queue /voice
+    Shell    /output /shell
+  
+  Keys:
+    Enter send/steer  Tab queue
+    Ctrl-J newline    ↑/↓ recall
+    Ctrl-P/N move between lines
+    Ctrl-R history    Ctrl-T files
+    Ctrl-X cut draft  Ctrl-Y yank
+    Ctrl-W cut word  Ctrl-Z suspend
+    Esc interrupts a turn.
+    Esc denies an approval.
+    Esc cancels a search.
+    Ctrl-C clears the draft.
+    Ctrl-C/D detach if empty.
+  Work keeps running.
+  Return with ev resume ID.
+  Type //quit for a literal /quit.
+  A leading space is sent as typed.
+  ev: voice off; /voice starts it on this session
+  ev: voice off; /voice starts it on this session
+  ev: voice off; /voice starts it on this session
+  ev: model: unknown (not yet known)
+  ev: model: unknown (not yet known)
+  ev: model: unknown (not yet known)
+test terminal::tests::an_observer_reads_locally_whatever_is_pending ... ok
+  ev  ·  access unknown  ·  model: unknown
+  cwd: /only/on/server
+  session: next-session
+  /help commands  ·  Ctrl-R history  ·  Ctrl-T files  ·  Ctrl-D detach
+test terminal::tests::an_observer_reads_one_exact_recorded_patch_and_ignores_a_late_answer ... ok
+  ev: response lost
+  ev: history cursor reset; replaying
+  ev: this draft may already have been accepted; retry it in its original mode, or edit the draft to send something else
+  ev: response lost
+  ev: history cursor reset; replaying
+  ev: that input ID is already recorded; check the feed before sending this draft again
+test terminal::tests::an_uncertain_input_keeps_its_id_across_a_full_reset ... ok
+  ev: Connection refused
+  ev: an earlier message may not have been sent; it is in the draft. /plan implement again goes on without it
+test terminal::tests::an_unconfirmed_message_warns_once_and_then_lets_the_plan_be_implemented ... ok
+  ev: fork retry forgotten; the earlier fork may still exist
+test terminal::tests::an_unresolved_fork_can_be_forgotten_explicitly ... ok
+test terminal::tests::an_unstarted_human_shell_and_an_ordinary_discard_remain_visible ... ok
+  Which service?
+    1. web
+    2. api
+  =TEXT sends literal text.
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+
+  ev: No such file or directory (os error 2)
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+  Which service?
+    1. web
+    2. api
+  =TEXT sends literal text.
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+test terminal::tests::another_clients_multipart_answer_preserves_the_recovered_draft ... ok
+  Files matching "BLUE ROADS"
+  server/blue roads.rs
+test terminal::tests::an_observer_searches_the_attached_workspace_and_keeps_a_new_draft ... ok
+  Goal  budget reached
+  Objective
+    First line
+    Second line
+  Tokens  2,501 / 2,500
+  Reason
+    Token budget reached
+  Latest milestone (1)
+    First phase done
+test terminal::tests::bare_goal_is_a_local_read_for_an_observer ... ok
+test terminal::tests::cancelling_an_exact_retry_requires_a_fresh_key_before_changing_the_choice ... ok
+  ev: gateway
+  ev: gateway
+  ev: gateway
+test terminal::tests::coded_gateway_failure_keeps_input_id_draft_and_controller ... ok
+  ev: decision unconfirmed: gateway
+  ev: decision unconfirmed: gateway
+  ev: decision unconfirmed: gateway
+test terminal::tests::coded_gateway_failure_keeps_the_approval_retry ... ok
+test terminal::tests::assistant_replay_formats_at_print_width_and_keeps_notices_outside_code ... ok
+test terminal::tests::compact_program_rows_read_parent_first_in_replay ... ok
+  ev: the conversation is too short to compact yet
+test terminal::tests::compact_sends_a_compaction_request_and_prints_a_refusal ... ok
+test terminal::tests::compact_replay_keeps_nested_results_attachments_and_attention ... ok
+test terminal::tests::detaching_names_lines_the_server_has_not_confirmed ... ok
+test terminal::tests::detaching_reports_running_work_only_from_a_live_snapshot ... ok
+
+  question
+  ev: history cursor reset; replaying
+test terminal::tests::direct_notices_update_grouping_without_composer_redraw_reset ... ok
+test terminal::tests::completion_keeps_word_motion_attention_and_history_edits_local ... ok
+test terminal::tests::escape_keeps_the_turn_it_saw_without_holding_message_input ... ok
+  ev: cannot safely interrupt: input capability is not confirmed after reconnect. Resume the session to retry
+
+test terminal::tests::each_question_part_accepts_only_keys_read_after_it_was_shown ... ok
+test terminal::tests::exceptional_turn_notice_has_one_gutter_in_replay_and_live_rendering ... ok
+  ev: usage: /quit; draft kept
+  ev: usage: /exit; draft kept
+test terminal::tests::exit_commands_with_extra_arguments_keep_controller_validation ... ok
+test terminal::tests::expanded_replay_preserves_tool_payloads ... ok
+test terminal::tests::failed_child_activity_warning_keeps_yellow_marker_at_column_zero ... ok
+  ev: response lost
+  ev: response lost
+test terminal::tests::failed_submit_restores_draft_and_keeps_the_same_retry_identity ... ok
+test terminal::tests::escape_sends_a_guarded_interrupt_only_with_confirmed_capability ... ok
+   requests approval: 
+test terminal::tests::file_picker::a_new_approval_drops_picker_keys_and_paste_until_the_next_paint ... ok
+test terminal::tests::file_picker::a_narrow_picker_can_reveal_which_directory_a_matching_name_belongs_to ... ok
+test terminal::tests::file_picker::a_one_row_picker_keeps_the_position_and_partial_listing_visible ... ok
+test terminal::tests::file_picker::cancelling_a_workspace_path_search_keeps_the_draft_and_caret ... ok
+test terminal::tests::file_picker::an_observer_inserts_only_the_painted_match_into_the_recalled_draft ... ok
+test terminal::tests::file_picker::partial_no_match_and_server_failure_stay_in_the_composer ... ok
+test terminal::tests::file_picker::late_workspace_success_or_error_cannot_change_a_reopened_picker ... ok
+test terminal::tests::file_picker::recovering_text_during_a_picker_keeps_late_query_paste_out_of_the_draft ... ok
+test terminal::tests::file_picker::revising_a_pending_query_discards_its_late_reply ... ok
+test terminal::tests::file_picker::refining_a_match_restores_the_query_and_caret_and_requires_a_new_enter ... ok
+  ev: refused
+  ev: implementation refused; review the saved plan and present it again before retrying
+  ev: refused
+test terminal::tests::first_definitive_implementation_refusal_releases_retry ... ok
+  ev: goal started
+  ev: goal started
+  ev: goal started
+  ev: the goal changed while you were editing; draft kept. Check /goal before retrying.
+test terminal::tests::first_definitive_plan_queue_refusal_drops_guard ... ok
+test terminal::tests::goal_action_rejects_a_key_read_before_replacement_and_keeps_history_target ... ok
+  ev: edit the objective and press Enter to save
+  ev: the goal changed while you were editing; draft kept. Check /goal before retrying.
+test terminal::tests::goal_edit_prefills_multiline_text_and_preserves_it_if_the_goal_changes ... ok
+  ev: the goal changed while you were editing; draft kept. Check /goal before retrying.
+  ev: the goal changed while you were editing; draft kept. Check /goal before retrying.
+test terminal::tests::goal_start_and_budget_history_keep_the_seen_target ... ok
+  ev: changed
+  ev: fork 9d5d6a1f84bb4070f4cbbdb6c7787a28 is unconfirmed; retry the original /fork, use /resume 9d5d6a1f84bb4070f4cbbdb6c7787a28 to review it, or /fork --forget to start another
+  ev: fork incarnation changed; input not sent
+  ev: fork 9d5d6a1f84bb4070f4cbbdb6c7787a28 is unconfirmed; retry the original /fork, use /resume 9d5d6a1f84bb4070f4cbbdb6c7787a28 to review it, or /fork --forget to start another
+test terminal::tests::guarded_fork_retry_refuses_a_replaced_target ... ok
+  ev: session changed
+test terminal::stream::tests::a_stream_cut_inside_an_event_reconnects_after_the_last_whole_one ... ok
+test terminal::tests::historical_control_changes_keep_local_loading_commands_available ... ok
+test terminal::tests::history_parks_the_recovered_draft_with_its_preferred_line_column ... ok
+  shell requests approval: 
+test terminal::tests::history_search_keys_in_the_same_batch_as_an_approval_stay_local ... ok
+test terminal::tests::history_search_traverses_edited_inputs_and_keeps_a_recovered_draft ... ok
+test terminal::tests::idle_escape_with_a_running_child_never_sends_an_unconditional_interrupt ... ok
+test terminal::tests::ignored_roles_and_whitespace_bodies_do_not_create_blocks_or_change_grouping ... ok
+  ev: session changed
+test terminal::tests::goal_changes_send_the_selected_incarnation ... ok
+  ev: unreadable event 2: bad record
+  ev: initial prompt was not sent; review it in the draft or history after checking the session and Plan mode
+test terminal::tests::guarded_input_retries_the_selected_incarnation_and_keeps_the_draft ... ok
+  ev: initial prompt was not sent; review it in the draft or history after checking the session and Plan mode
+  ev: initial prompt was not sent; review it in the draft or history after checking the session and Plan mode
+test terminal::tests::initial_prompt_waits_for_a_complete_matching_replay_and_lineage ... ok
+  ev: turn error: live overload
+  ev: turn interrupted
+test terminal::tests::live_turn_endings_do_not_enter_replay ... ok
+  ev: waiting for session replay; draft kept
+  ev: changing sessions; your draft is kept until the target is confirmed
+  ev: answer approval with y or n; your draft is kept
+  ev: waiting for session replay; draft kept
+  ev: changing sessions; your draft is kept until the target is confirmed
+  ev: waiting for session replay; draft kept
+  ev: changing sessions; your draft is kept until the target is confirmed
+  ev: answer approval with y or n; your draft is kept
+  ev: waiting for session replay; draft kept
+  ev: changing sessions; your draft is kept until the target is confirmed
+  ev: waiting for session replay; draft kept
+  ev: changing sessions; your draft is kept until the target is confirmed
+  ev: answer approval with y or n; your draft is kept
+  ev: waiting for session replay; draft kept
+  ev: changing sessions; your draft is kept until the target is confirmed
+  ev: replaying; full session status pending; draft kept
+  ev: changing sessions; your draft is kept until the target is confirmed
+  ev: answer approval with y or n; your draft is kept
+  ev: replaying; full session status pending; draft kept
+  ev: changing sessions; your draft is kept until the target is confirmed
+  ev: a message must fit within 1 MB; draft kept
+test terminal::tests::literal_slash_drafts_round_trip_through_recall_and_the_wire_limit ... ok
+  Commands: /help NAME for details
+    Sessions /new /resume /fork /close
+    Client   /help /status /quit /exit
+    Settings /provider /model /effort
+    Work     /edits /plan /goal /compact
+    Input    /files /skills /queue /voice
+    Shell    /output /shell
+  
+  Keys:
+    Enter send/steer  Tab queue
+    Ctrl-J newline    ↑/↓ recall
+    Ctrl-P/N move between lines
+    Ctrl-R history    Ctrl-T files
+    Ctrl-X cut draft  Ctrl-Y yank
+    Ctrl-W cut word  Ctrl-Z suspend
+    Esc interrupts a turn.
+    Esc denies an approval.
+    Esc cancels a search.
+    Ctrl-C clears the draft.
+    Ctrl-C/D detach if empty.
+  Work keeps running.
+  Return with ev resume ID.
+  Type //quit for a literal /quit.
+  A leading space is sent as typed.
+  ev: changing sessions; your draft is kept until the target is confirmed
+  ev: answer approval with y or n; your draft is kept
+  ev: unknown help topic; /help lists commands; draft kept
+  Commands: /help NAME for details
+    Sessions /new /resume /fork /close
+    Client   /help /status /quit /exit
+    Settings /provider /model /effort
+    Work     /edits /plan /goal /compact
+    Input    /files /skills /queue /voice
+    Shell    /output /shell
+  
+  Keys:
+    Enter send/steer  Tab queue
+    Ctrl-J newline    ↑/↓ recall
+    Ctrl-P/N move between lines
+    Ctrl-R history    Ctrl-T files
+    Ctrl-X cut draft  Ctrl-Y yank
+    Ctrl-W cut word  Ctrl-Z suspend
+    Esc interrupts a turn.
+    Esc denies an approval.
+    Esc cancels a search.
+    Ctrl-C clears the draft.
+    Ctrl-C/D detach if empty.
+  Work keeps running.
+  Return with ev resume ID.
+  Type //quit for a literal /quit.
+  A leading space is sent as typed.
+  ev: changing sessions; your draft is kept until the target is confirmed
+  ev: usage: /help [COMMAND]; draft kept
+  /close
+  Closes this session and exits the terminal client.
+  ev: changing sessions; your draft is kept until the target is confirmed
+  ev: answer approval with y or n; your draft is kept
+  ev: unknown help topic; /help lists commands; draft kept
+test terminal::tests::malformed_help_stays_in_the_draft_and_a_leading_space_sends_it_literally ... ok
+  /close
+  Closes this session and exits the terminal client.
+  ev: changing sessions; your draft is kept until the target is confirmed
+  ev: changing sessions; your draft is kept until the target is confirmed
+  ev: answer approval with y or n; your draft is kept
+  ev: changing sessions; your draft is kept until the target is confirmed
+  ev: changing sessions; your draft is kept until the target is confirmed
+  ev: answer approval with y or n; your draft is kept
+  ev: changing sessions; your draft is kept until the target is confirmed
+test terminal::tests::local_commands_preserve_replay_transition_and_attention_precedence ... ok
+  Which service?
+    1. web
+    2. api
+  =TEXT sends literal text.
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+test terminal::tests::matching_answer_before_a_worker_error_keeps_an_independent_draft ... ok
+  ev: decision unconfirmed: response lost
+  ev: decision unconfirmed: response lost
+  ev: decision unconfirmed: response lost
+test terminal::tests::matching_decision_after_failure_preserves_even_identical_new_text ... ok
+  ev: disconnected: fixture
+  Retrying. Restart the server or resume in another terminal.
+  ev resume abc
+  ev: reconnected
+  ev: discarded "recover me": server restarted
+  ev: disconnected: fixture
+  Retrying. Restart the server or resume in another terminal.
+  ev resume abc
+  ev: reconnected
+  ev: discarded "recover me": server restarted
+  ev: disconnected: fixture
+  Retrying. Restart the server or resume in another terminal.
+  ev resume abc
+  ev: reconnected
+  ev: discarded "recover me": server restarted
+test terminal::tests::missed_discards_wait_for_the_reconnected_controller ... ok
+test terminal::tests::moving_through_history_loses_neither_an_edit_nor_the_draft_before_it ... ok
+  Which service?
+    1. web
+    2. api
+  =TEXT sends literal text.
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+  ev: will queue this draft after Plan mode is confirmed
+
+  ev: No such file or directory (os error 2)
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+  ev: Plan mode starts next turn
+  ev: refused
+  ev: will queue this draft after Plan mode is confirmed
+  ev: Plan mode starts next turn
+  ev: reply lost
+  ev: will queue this draft after Plan mode is confirmed
+  ev: Plan mode starts next turn
+test terminal::tests::newer_plan_selection_cannot_release_draft_on_older_receipt ... ok
+  ev: no goal to change; draft kept. Use /goal OBJECTIVE to start one.
+  ev: no goal to change; draft kept. Use /goal OBJECTIVE to start one.
+  ev: no goal to clear
+  ev: the goal changed while you were editing; draft kept. Check /goal before retrying.
+test terminal::tests::observer_absent_or_stale_goal_actions_do_not_claim_control ... ok
+test terminal::tests::observer_exit_commands_detach_locally ... ok
+  ev: press Enter again to take control and change the goal
+  Which service?
+    1. web
+    2. api
+  =TEXT sends literal text.
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+
+  ev: No such file or directory (os error 2)
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+test terminal::tests::initial_prompt_uses_replayed_plan_selection_and_incarnation ... ok
+  Which service?
+    1. web
+    2. api
+  =TEXT sends literal text.
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+  ev: press Enter again to take control and change the goal
+  ev: press Enter again to take control and change the goal
+  ev: the goal changed while you were editing; draft kept. Check /goal before retrying.
+
+  ev: No such file or directory (os error 2)
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+test terminal::tests::observer_goal_confirmation_is_cancelled_by_edit_or_control_change ... ok
+  ev: taking control; press Enter again to send the draft
+  ev: taking control; press Enter again to send the draft
+  ev: taking control; press Enter again to send the draft
+  ev: taking control; press Enter again to send the draft
+  ev: taking control; press Enter again to send the draft
+  ev: taking control; press Enter again to send the draft
+  ev: taking control; press Enter again to send the draft
+  ev: taking control; press Enter again to send the draft
+test terminal::tests::observing_keeps_prompts_and_mutating_commands_on_the_control_path ... ok
+  ev: decision unconfirmed: response lost
+test terminal::tests::old_decision_failure_cannot_restore_a_draft_into_a_new_approval ... ok
+  ev: fork prompt kept for review in the draft or history
+  Which service?
+    1. web
+    2. api
+  =TEXT sends literal text.
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+
+  ev: No such file or directory (os error 2)
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+
+  ev  ·  access unknown  ·  model: unknown
+  cwd: /tmp
+  session: next
+  /help commands  ·  Ctrl-R history  ·  Ctrl-T files  ·  Ctrl-D detach
+  ev: fork prompt kept for review in the draft or history
+  Which service?
+    1. web
+    2. api
+  =TEXT sends literal text.
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+
+  ev: No such file or directory (os error 2)
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+test terminal::tests::matching_answer_clears_only_the_automatically_restored_draft ... ok
+
+  ev  ·  access unknown  ·  model: unknown
+  cwd: /tmp
+  session: next
+  /help commands  ·  Ctrl-R history  ·  Ctrl-T files  ·  Ctrl-D detach
+  ev: goal changed
+  ev: press Enter again to take control and change the goal
+  ev: press Enter again to take control and change the goal
+  ev  ·  access unknown  ·  model: unknown
+  cwd: /tmp
+  session: next
+  /help commands  ·  Ctrl-R history  ·  Ctrl-T files  ·  Ctrl-D detach
+test terminal::tests::only_a_successful_verified_fork_can_arm_the_first_prompt ... ok
+  ev: discarded "my words": server restarted
+test terminal::tests::only_recorded_input_events_change_local_recovery ... ok
+test terminal::tests::only_the_new_presentation_accepts_an_answer_after_a_change_of_target ... ok
+  ev: goal changed
+  ev: press Enter again to take control and change the goal
+  ev: press Enter again to take control and change the goal
+  ev: goal changed
+  ev: press Enter again to take control and change the goal
+test terminal::tests::ordinary_plan_send_uses_guarded_wire_command ... ok
+test terminal::tests::only_an_unknown_single_file_route_reports_an_older_owner ... ok
+  ev: press Enter again to take control and change the goal
+  ev: changing sessions; your draft is kept until the target is confirmed
+  ev: create refused
+test terminal::tests::pending_navigation_keeps_the_next_draft_out_of_the_old_session_queue ... ok
+  ev: resolve the implementation request with /plan implement before sending another message; draft kept
+  ev: input acceptance unknown: connection closed before the response ended
+  ev: implementation is unconfirmed; /plan implement retries the exact snapshot. /plan implement forget asks to abandon that retry
+  ev: resolve the implementation request with /plan implement before sending another message; draft kept
+test terminal::tests::peer_mail_is_not_shown_as_the_persons_input ... ok
+  ev: Plan mode starts next turn
+  ev: Plan mode starts next turn
+  ev: plan mode on
+  ev: will queue this draft after Plan mode is confirmed
+  ev: will queue this draft after Plan mode is confirmed
+  ev: Plan mode starts next turn
+  ev: plan mode on
+test terminal::tests::planning_receipt_orders_normal_send_and_explicit_steer ... ok
+test terminal::tests::public_progress_stays_with_tool_rows_and_the_answer_stands_apart ... ok
+  ev: history cursor reset; replaying
+  ev: another client controls this session; Enter on a draft takes control and keeps the draft
+test terminal::tests::queue_edit::a_held_queue_edit_is_cancelled_on_handoff_or_full_replay ... ok
+  ev: discarded "second message": discarded by user
+  ev: draft kept; /queue edit second restores the withdrawn message in this session
+  ev: discarded "second message": discarded by user
+  ev: draft kept; /queue edit second restores the withdrawn message in this session
+test terminal::tests::queue_edit::a_key_read_while_withdrawal_is_pending_cannot_withdraw_the_next_message ... ok
+  ev: withdrawal unconfirmed: {}; retry with /queue edit stable
+  ev: discarded "original words": discarded by user
+test terminal::tests::queue_edit::a_recalled_withdrawal_retry_preserves_the_parked_draft_and_caret ... ok
+  ev: withdrawal unconfirmed: gateway; retry with /queue edit stable
+  ev: withdrawal unconfirmed; retry with /queue edit stable
+  ev: discarded "same words": discarded by user
+  ev: draft kept; /queue edit stable restores the withdrawn message in this session
+test terminal::tests::queue_edit::an_uncertain_withdrawal_retries_only_its_original_input ... ok
+  ev: discarded "/quit": discarded by user
+test terminal::tests::queue_edit::editing_a_queued_message_waits_for_the_exact_journal_discard ... ok
+  ev: discarded "old session message": discarded by user
+  ev: draft kept; /queue edit stable restores the withdrawn message in this session
+  ev: goal changed
+  ev: press Enter again to take control and change the goal
+  ev: press Enter again to take control and change the goal
+  ev  ·  access unknown  ·  model: unknown
+  cwd: /tmp
+  session: next
+  /help commands  ·  Ctrl-R history  ·  Ctrl-T files  ·  Ctrl-D detach
+test terminal::tests::queue_edit::withdrawing_during_navigation_keeps_the_next_session_prompt_empty ... ok
+  ev: disconnected: fixture
+  Retrying. Restart the server or resume in another terminal.
+  ev resume abc
+test terminal::tests::queued_setup_does_not_run_after_connection_loss ... ok
+test terminal::tests::ready_workspace_skill_hints_follow_replay_and_escape_the_description ... ok
+test terminal::tests::repeated_approval_keys_schedule_one_decision_until_confirmation ... ok
+  ev: replace the unfinished goal? Enter confirms · Ctrl-C cancels
+  ev  ·  access unknown  ·  model: unknown
+  cwd: /tmp
+  session: next
+  /help commands  ·  Ctrl-R history  ·  Ctrl-T files  ·  Ctrl-D detach
+
+  ev: the goal changed while you were editing; draft kept. Check /goal before retrying.
+test terminal::tests::replacing_an_unfinished_goal_requires_a_second_submission ... ok
+  Which service?
+    1. web
+    2. api
+  =TEXT sends literal text.
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+  ev: history cursor reset; replaying
+  ev: No such file or directory (os error 2)
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+test terminal::tests::replay_of_the_pending_question_keeps_its_earlier_parts ... ok
+  ev: goal changed
+  ev: press Enter again to take control and change the goal
+  ev: press Enter again to take control and change the goal
+test terminal::tests::replay_progress_never_presents_a_historical_queue_as_current ... ok
+   requests approval: 
+  ev: decision unconfirmed: request failed during replay
+
+   requests approval: 
+   requests approval: 
+test terminal::tests::replay_reconciles_an_outstanding_decision_only_after_reaching_live ... ok
+test terminal::tests::replayed_turn_done_is_silent_even_with_error_text ... ok
+test terminal::tests::replayed_turn_failure_survives_a_later_success ... ok
+test terminal::tests::replayed_turn_outcome_eviction_keeps_the_normal_omission_hint ... ok
+> original
+  ev: history cursor reset; replaying
+> original
+  ev: history cursor reset; replaying
+test terminal::tests::reset_rebuilds_history_and_keeps_new_or_changed_display ... ok
+  ev: goal changed
+  ev: press Enter again to take control and change the goal
+  ev: press Enter again to take control and change the goal
+  ev: goal changed
+  ev: press Enter again to take control and change the goal
+test terminal::tests::observer_goal_confirmation_binds_the_write_and_rearms_after_refusal ... ok
+  ev: decision refused: please retry
+test terminal::tests::retrying_a_refused_choice_keeps_the_newer_draft ... ok
+test terminal::tests::right_completes_a_unique_command_without_running_it ... ok
+test terminal::tests::right_in_an_observers_private_search_or_a_new_approval_does_not_complete ... ok
+test terminal::tests::scheduled_instruction_keeps_a_literal_schedule_prefix_live ... ok
+test terminal::tests::search_edits_share_the_cut_but_a_blocked_search_keeps_it_private ... ok
+test terminal::tests::session_status_reports_the_selected_place_settings_and_ended_usage ... ok
+  ev: model bogus-model applies from the next turn; the catalog lists fixture-model, so that turn may fail
+test terminal::tests::settings_acknowledgement_waits_for_the_journal ... ok
+test terminal::tests::settings_notices_compare_the_requested_fields ... ok
+  Which service?
+    1. web
+    2. api
+  =TEXT sends literal text.
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+test terminal::tests::settling_a_reply_preserves_an_independent_history_search_selection ... ok
+  ev: response lost
+test terminal::tests::settling_an_input_preserves_the_selected_search_match ... ok
+  ev: taking control; press Enter again to send the draft
+test terminal::tests::setup_commands_use_the_selected_incarnation ... ok
+test terminal::tests::setup_target_claims_use_the_returned_incarnation ... ok
+  ev: shell request unconfirmed: connection closed before the response ended; press Enter on the same /shell command to retry it
+  ev: history cursor reset; replaying
+  ev: history reset; the previous shell command may already have run. Use bare /shell to forget its retry before submitting a new command
+  ev: forgot the local shell retry; the command may already have run
+test terminal::tests::resume_search::observer_search_lists_only_this_server_and_resume_claims_the_displayed_target ... ok
+  ev: request queue is full; shell command was not submitted; draft kept
+test terminal::tests::shell::a_full_worker_lane_preserves_the_shell_draft_and_caret ... ok
+  ev: this session is read-only; shell command kept in the draft
+  ev: plan mode on
+  ev: turn off Plan mode before running a shell command; draft kept
+  ev: plan mode off
+test terminal::tests::shell::a_mode_change_requires_a_new_shell_key_and_read_only_sends_nothing ... ok
+  ev: shell request unconfirmed: connection closed before the response ended; press Enter on the same /shell command to retry it
+  ev: history cursor reset; replaying
+  ev: history reset; the previous shell command may already have run. Use bare /shell to forget its retry before submitting a new command
+  ev: forgot the local shell retry; the command may already have run
+  ev: disconnected: fixture
+  Retrying. Restart the server or resume in another terminal.
+  ev resume abc
+  ev: reconnected
+  ev: input capability check failed: update the ev server to send input (requires session-inputs-v3)
+  ev: shell request unconfirmed: connection closed before the response ended; press Enter on the same /shell command to retry it
+  ev: history cursor reset; replaying
+  ev: history reset; the previous shell command may already have run. Use bare /shell to forget its retry before submitting a new command
+  ev: forgot the local shell retry; the command may already have run
+  ev: shell request unconfirmed: connection closed before the response ended; press Enter on the same /shell command to retry it
+  ev: history cursor reset; replaying
+  ev: history reset; the previous shell command may already have run. Use bare /shell to forget its retry before submitting a new command
+  ev: forgot the local shell retry; the command may already have run
+  ev: shell request unconfirmed: connection closed before the response ended; press Enter on the same /shell command to retry it
+  ev: history cursor reset; replaying
+  ev: history reset; the previous shell command may already have run. Use bare /shell to forget its retry before submitting a new command
+  ev: forgot the local shell retry; the command may already have run
+test terminal::tests::shell::a_full_reset_cannot_retry_the_previous_journals_uncertain_shell ... ok
+test terminal::tests::shell::a_replayed_shell_opening_settles_only_the_original_draft_after_losing_control ... ok
+  ev: answer approval with y or n; your draft is kept
+  ev: /shell is a command; answer first, or start the line with a space to send it as text; your draft is kept
+
+
+test terminal::tests::shell::a_watcher_reads_recorded_direct_shell_output_beyond_the_preview ... ok
+  No recent output for sh1 in this session.
+test terminal::tests::shell::an_output_lookup_entered_during_replay_needs_a_fresh_enter_once_live ... ok
+
+  ev: input acceptance unknown: unexpected response: missing input acceptance sequence
+test terminal::tests::shell::fresh_enter_on_shell_posts_the_literal_command ... ok
+test terminal::tests::shell::losing_control_before_the_worker_starts_cancels_the_shell_post ... ok
+  ev: input acceptance unknown: unexpected response: missing input acceptance sequence
+test terminal::tests::shell::an_attention_prompt_or_a_literal_message_never_schedules_a_shell_command ... ok
+  Last direct shell output
+  No direct shell command recorded.
+
+  No recent output for sh1 in this session.
+
+  ev: usage: /output [shID]; draft kept
+  ev: usage: /output [shID]; draft kept
+
+  Last direct shell output
+  No direct shell command recorded.
+
+
+
+  ev: usage: /output [shID]; draft kept
+test terminal::tests::shell::output_never_retries_an_approval_or_claims_control_and_answers_stay_literal ... ok
+  ev: shell request unconfirmed: connection closed before the response ended; press Enter on the same /shell command to retry it
+  ev: history cursor reset; replaying
+  ev: shell request unconfirmed: connection closed before the response ended; press Enter on the same /shell command to retry it
+  ev: history cursor reset; replaying
+  ev: input capability is not confirmed after reconnect. Resume the session to retry; draft kept
+  ev: shell request unconfirmed: connection closed before the response ended; press Enter on the same /shell command to retry it
+  ev: history cursor reset; replaying
+test terminal::tests::shell::only_a_retained_opening_in_the_original_journal_settles_an_uncertain_shell ... ok
+test terminal::tests::shell::shell_drafts_stay_identifiable_after_scrolling_past_the_command ... ok
+test terminal::tests::shell::resetting_to_the_same_session_record_cannot_execute_an_unconfirmed_command_twice ... ok
+  ev: Enter runs a shell command; draft kept
+  ev: wait for the session to be idle before running a shell command; draft kept
+  ev: shell needs confirmed control; /resume abc takes control; draft kept
+  ev: Enter runs a shell command; draft kept
+  ev: history cursor reset; replaying
+  ev: shell needs confirmed control; /resume abc takes control; draft kept
+test terminal::tests::shell::shell_needs_a_fresh_idle_paint_and_positive_control ... ok
+  ev: shell request unconfirmed: connection closed before the response ended; press Enter on the same /shell command to retry it
+  ev: shell request unconfirmed: connection closed before the response ended; press Enter on the same /shell command to retry it
+  ev: discarded "pwd": the shell command could not be started safely
+test terminal::tests::shell::shell_receipt_alone_never_acknowledges_the_opening ... ok
+  ev: input capability is not confirmed after reconnect. Resume the session to retry; draft kept
+test terminal::tests::shell::shell_requires_confirmed_input_capability ... ok
+  ev: shell request unconfirmed: connection closed before the response ended; press Enter on the same /shell command to retry it
+  ev: retry the previous /shell command, or use bare /shell to forget its retry
+test terminal::tests::shell::shell_enter_needs_the_painted_command_after_paste_recall_or_recovery ... ok
+test terminal::tests::shell::uncertain_shell_retries_only_its_original_command_and_keeps_newer_equal_draft ... ok
+test terminal::stream::tests::a_replay_after_a_reconnect_delivers_each_event_once ... ok
+test terminal::tests::skill_hints_complete_only_a_visible_unique_name_at_an_idle_prompt ... ok
+  ev: will queue this draft after Plan mode is confirmed
+test terminal::tests::slash_hints_follow_the_draft_only_at_an_idle_prompt ... ok
+  ev: response lost
+  ev: this draft may already have been accepted; retry it in its original mode, or edit the draft to send something else
+  ev: Plan selection changed
+  ev: the earlier input is still unconfirmed; retry the original or check the feed
+test terminal::tests::staged_plan_send_keeps_its_guard_after_a_lost_reply ... ok
+test terminal::tests::stale_enter_cannot_send_to_a_changed_turn ... ok
+  ev: refused
+test terminal::tests::stale_goal_key_fence_does_not_block_a_leading_space_message ... ok
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+  ev: refused
+test terminal::tests::stale_input_guards_are_pruned_but_uncertain_inputs_remain ... ok
+test terminal::tests::streamed_changes_paint_once_a_frame_and_input_paints_at_once ... ok
+test terminal::tests::streamed_preview_is_bounded_by_characters_and_last_line ... ok
+test terminal::tests::streamed_prose_starts_on_a_word_when_the_preview_scrolls ... ok
+test terminal::tests::status_distinguishes_reported_cache_counts_from_total_input ... ok
+  ev: the initial prompt was not sent
+  ev  ·  access unknown  ·  model: unknown
+  cwd: /tmp
+  session: next
+  /help commands  ·  Ctrl-R history  ·  Ctrl-T files  ·  Ctrl-D detach
+  ev: the initial prompt was not sent
+  ev  ·  access unknown  ·  model: unknown
+  cwd: /tmp
+  session: next
+  /help commands  ·  Ctrl-R history  ·  Ctrl-T files  ·  Ctrl-D detach
+test terminal::tests::switching_sessions_disarms_initial_prompt_and_keeps_both_drafts ... ok
+  /close
+  Closes this session and exits the terminal client.
+test terminal::tests::the_initial_prompt_keeps_a_followup_typed_during_replay ... ok
+test terminal::tests::the_last_cut_can_be_inserted_in_a_recalled_draft_at_its_caret ... ok
+  Which service?
+    1. web
+    2. api
+  =TEXT sends literal text.
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+
+  ev: No such file or directory (os error 2)
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+  Which service?
+    1. web
+    2. api
+  =TEXT sends literal text.
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+
+  ev: No such file or directory (os error 2)
+
+  Which port?
+    1. default
+    2. automatic
+  =TEXT sends literal text.
+test terminal::tests::the_recovered_reply_follows_its_history_row ... ok
+test terminal::tests::staged_plan_submission_keeps_incarnation_lineage_and_selection ... ok
+  ev: connection closed before the response ended
+  ev: fork 8f23b6a03c706fde505c258b805d49a3 is unconfirmed; retry the original /fork, use /resume 8f23b6a03c706fde505c258b805d49a3 to review it, or /fork --forget to start another
+  ev: fork creation is unconfirmed; review it explicitly with /resume 8f23b6a03c706fde505c258b805d49a3 before sending the prompt
+  ev: fork 8f23b6a03c706fde505c258b805d49a3 is unconfirmed; retry the original /fork, use /resume 8f23b6a03c706fde505c258b805d49a3 to review it, or /fork --forget to start another
+  ev: fork prompt kept for review in the draft or history
+
+  ev  ·  access unknown  ·  model: unknown
+  cwd: /tmp
+  session: 8f23b6a03c706fde505c258b805d49a3
+  /help commands  ·  Ctrl-R history  ·  Ctrl-T files  ·  Ctrl-D detach
+test terminal::tests::uncertain_fork_retry_keeps_prompt_for_review_on_returned_target ... ok
+  ev: reply lost
+  ev: this draft may already have been accepted; retry it in its original mode, or edit the draft to send something else
+  ev: later refusal
+  ev: the earlier input is still unconfirmed; retry the original or check the feed
+  ev: this draft may already have been accepted; retry it in its original mode, or edit the draft to send something else
+  ev: refused
+  ev: reply lost
+  ev: this draft may already have been accepted; retry it in its original mode, or edit the draft to send something else
+  ev: later refusal
+  ev: the earlier input is still unconfirmed; retry the original or check the feed
+  ev: this draft may already have been accepted; retry it in its original mode, or edit the draft to send something else
+  ev: refused
+test terminal::tests::uncertain_input_never_changes_intent_under_a_fresh_id ... ok
+  ev: reply lost
+  ev: this draft may already have been accepted without a Plan selection; retry its original request or check the feed
+test terminal::tests::uncertain_ordinary_input_is_not_retried_as_a_plan_selection ... ok
+  ev: answer approval with y or n; your draft is kept
+  ev: another client controls this session; Enter on a draft takes control and keeps the draft
+test terminal::tests::unrelated_approval_draft_stays_local_and_control_updates_do_not_change_it ... ok
+test terminal::tests::untrusted_output_cannot_insert_terminal_control_sequences ... ok
+test terminal::tests::withdrawing_or_replacing_a_request_keeps_its_queued_action_local ... ok
+test terminal::tests::working_hints_follow_input_ownership_and_leave_room_for_streamed_text ... ok
+  ev: request queue is full; draft kept
+  ev: request queue is full; draft kept
+  ev: usage: /edits [--all] [--file PATH]; draft kept
+test terminal::tests::workspace_reads_refused_by_the_normal_lane_keep_the_draft_and_caret ... ok
+test terminal::voice::tests::moved_voice_is_not_shown_as_attached_to_the_old_session ... ok
+test tests::a_path_that_is_not_utf8_is_refused_by_name ... ok
+test tests::a_refusal_with_no_text_still_says_something ... ok
+test time::tests::display_times_convert_offset_and_date ... ok
+test top::tests::a_busy_session_shows_its_shares_of_the_interval_and_an_idle_one_none ... ok
+test top::tests::a_frame_fits_eighty_columns ... ok
+test top::tests::a_frame_fits_the_screen_without_scrolling ... ok
+test top::tests::a_histogram_that_went_back_or_changed_edges_counts_from_zero ... ok
+test top::tests::a_mailbox_keeps_the_newest_reading_and_quit_comes_first ... ok
+test top::tests::a_server_without_worst_sync_leaves_its_column_empty ... ok
+test top::tests::a_session_before_its_first_record_sync_shows_a_dash ... ok
+test top::tests::a_session_whose_counts_went_back_counts_from_zero ... ok
+test top::tests::durations_read_in_three_digits ... ok
+test top::tests::the_interval_takes_seconds_within_bounds ... ok
+test top::tests::the_period_is_jittered_within_a_quarter_of_the_interval ... ok
+test top::tests::the_server_lines_show_tails_slow_routes_and_fanout_of_the_interval ... ok
+test top::tests::the_total_row_adds_the_session_rows_and_a_tiny_dip_is_no_restart ... ok
+test turn::tests::a_finished_turn_gives_its_answer_and_usage ... ok
+test turn::tests::a_turn_that_did_not_finish_says_why ... ok
+test turn::tests::an_ended_turn_that_said_nothing_has_an_empty_answer ... ok
+test terminal::tests::submission_style_requires_input_and_excludes_every_generated_provenance ... ok
+test turn::tests::the_answer_has_no_marks ... ok
+test turn::tests::replay_requires_the_same_submitted_span_and_incarnation ... ok
+test turn::tests::the_answer_is_each_final_message_on_its_own_line ... ok
+test turn::tests::the_printed_answer_is_what_plain_ask_wrote ... ok
+test view::tests::a_monitor_launch_is_a_window_not_a_directory ... ok
+test view::tests::a_log_that_cannot_open_discards_stderr ... ok
+test view::tests::flags_before_directory_and_literal_reserved_directory_are_supported ... ok
+test view::tests::only_valid_live_dump_forms_start_the_server ... ok
+test view::tests::only_window_launches_disable_opportunistic_upgrade ... ok
+test view::tests::reserved_viewer_commands_are_not_directory_paths ... ok
+test volumes::tests::listing_lines_survive_odd_labels ... ok
+test view::tests::a_spawned_viewers_stderr_appends_to_the_log ... ok
+test terminal::tests::the_terminal_reader_stops_while_the_queue_is_full ... ok
+  ev: input acceptance unknown: storage outcome unresolved (503)
+  ev: implementation is unconfirmed; /plan implement retries the exact snapshot. /plan implement forget asks to abandon that retry
+  ev: review again
+  ev: implementation is unconfirmed; /plan implement retries the exact snapshot. /plan implement forget asks to abandon that retry
+  ev: the earlier implementation may have been accepted. Run /plan implement forget again to abandon its retry
+
+  Session  abc  ·  local
+  Place    /tmp
+  Model    codex / unknown (not yet known)  ·  effort provider default
+  Access   not reported
+  Reported tokens (ended turns)  0 input  ·  0 output
+
+  ev: the earlier implementation may have been accepted. Run /plan implement forget again to abandon its retry
+  ev: implementation retry forgotten; the earlier request may still have been accepted
+  ev: resolve the implementation request with /plan implement before sending another message; draft kept
+  ev: input acceptance unknown: connection closed before the response ended
+  ev: implementation is unconfirmed; /plan implement retries the exact snapshot. /plan implement forget asks to abandon that retry
+  ev: resolve the implementation request with /plan implement before sending another message; draft kept
+  ev: input acceptance unknown: storage outcome unresolved (503)
+  ev: implementation is unconfirmed; /plan implement retries the exact snapshot. /plan implement forget asks to abandon that retry
+  ev: review again
+  ev: implementation is unconfirmed; /plan implement retries the exact snapshot. /plan implement forget asks to abandon that retry
+  ev: the earlier implementation may have been accepted. Run /plan implement forget again to abandon its retry
+
+  Session  abc  ·  local
+  Place    /tmp
+  Model    codex / unknown (not yet known)  ·  effort provider default
+  Access   not reported
+  Reported tokens (ended turns)  0 input  ·  0 output
+
+  ev: the earlier implementation may have been accepted. Run /plan implement forget again to abandon its retry
+  ev: implementation retry forgotten; the earlier request may still have been accepted
+test terminal::tests::planning_command_retries_exact_snapshot_then_releases_definitive_refusal ... ok
+
+test result: ok. 604 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 4.49s
+

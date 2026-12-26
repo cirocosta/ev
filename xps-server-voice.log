@@ -1,0 +1,19 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.16s
+     Running unittests src/lib.rs (/home/cirocosta/.cache/dot-ev2334.lSyMMY/target/debug/deps/ev_server-34b60ff3007dd998)
+
+running 12 tests
+test voice::tests::internal_relay_resynchronizes_after_lag_and_keeps_forwarding ... ok
+test voice::tests::cancellation_during_remote_startup_drops_the_pending_request ... ok
+test voice::tests::detaching_remote_voice_interrupts_idle_read_and_joins_watcher ... ok
+test voice::tests::legacy_dropped_replacement_keeps_sealed_relay_for_next_start ... ok
+test voice::tests::legacy_replacement_drains_final_frame_before_connecting ... ok
+test voice::tests::legacy_stop_clears_state_after_drain_timeout ... ok
+test voice::tests::remote_utterance_keeps_only_the_commands_fields ... ok
+test voice::tests::legacy_stop_supersedes_replacement_during_drain ... ok
+test voice::tests::voice_auth_respects_captured_connection_logout_before_reading_credentials ... ok
+test voice::tests::legacy_shutdown_joins_after_dropped_replacement ... ok
+test voice::tests::local_voice_replays_after_subscriber_overflow_without_skipping_durable_events ... ok
+test voice::tests::remote_voice_reconnects_preserving_cursor_and_delivers_final_once ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 420 filtered out; finished in 0.24s
+

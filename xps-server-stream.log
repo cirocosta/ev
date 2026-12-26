@@ -1,0 +1,57 @@
+   Compiling ev-protocol v0.1.0 (/home/cirocosta/.cache/dot-ev-lineage.ZoazaQ/src/crates/ev-protocol)
+   Compiling ev-visuals v0.1.0 (/home/cirocosta/.cache/dot-ev-lineage.ZoazaQ/src/crates/ev-visuals)
+   Compiling ev-mermaid v0.1.0 (/home/cirocosta/.cache/dot-ev-lineage.ZoazaQ/src/crates/ev-mermaid)
+   Compiling ev-browser v0.1.0 (/home/cirocosta/.cache/dot-ev-lineage.ZoazaQ/src/crates/ev-browser)
+   Compiling ev-computer v0.1.0 (/home/cirocosta/.cache/dot-ev-lineage.ZoazaQ/src/crates/ev-computer)
+   Compiling ev-mcp v0.1.0 (/home/cirocosta/.cache/dot-ev-lineage.ZoazaQ/src/crates/ev-mcp)
+   Compiling ev-remote v0.1.0 (/home/cirocosta/.cache/dot-ev-lineage.ZoazaQ/src/crates/ev-remote)
+   Compiling ev-validate v0.1.0 (/home/cirocosta/.cache/dot-ev-lineage.ZoazaQ/src/crates/ev-validate)
+   Compiling ev-raster v0.1.0 (/home/cirocosta/.cache/dot-ev-lineage.ZoazaQ/src/crates/ev-raster)
+   Compiling ev-client v0.1.0 (/home/cirocosta/.cache/dot-ev-lineage.ZoazaQ/src/crates/ev-client)
+   Compiling ev-provider v0.1.0 (/home/cirocosta/.cache/dot-ev-lineage.ZoazaQ/src/crates/ev-provider)
+   Compiling ev-store v0.1.0 (/home/cirocosta/.cache/dot-ev-lineage.ZoazaQ/src/crates/ev-store)
+   Compiling ev-tools v0.1.0 (/home/cirocosta/.cache/dot-ev-lineage.ZoazaQ/src/crates/ev-tools)
+   Compiling ev-voice v0.1.0 (/home/cirocosta/.cache/dot-ev-lineage.ZoazaQ/src/crates/ev-voice)
+   Compiling ev-session v0.1.0 (/home/cirocosta/.cache/dot-ev-lineage.ZoazaQ/src/crates/ev-session)
+   Compiling ev-server v0.1.0 (/home/cirocosta/.cache/dot-ev-lineage.ZoazaQ/src/crates/ev-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 49.06s
+     Running unittests src/lib.rs (/home/cirocosta/.cache/dot-ev2334.lSyMMY/target/debug/deps/ev_server-34b60ff3007dd998)
+
+running 34 tests
+test stream::tests::a_dormant_stream_ends_at_shutdown_and_leaves_no_watch ... ok
+test stream::tests::a_slow_viewer_recovers_a_missed_controller_change ... ok
+test stream::tests::a_slow_viewer_is_told_why_before_it_attaches_again ... ok
+test stream::tests::an_attachment_without_lineage_cannot_open_an_event_stream ... ok
+test stream::tests::a_client_that_knows_no_reason_follows_past_it ... ok
+test stream::tests::compact::compact_live_keeps_path_and_proposal_without_advancing_past_a_gap ... ok
+test stream::tests::an_events_response_names_its_lineage_before_the_replay ... ok
+test stream::tests::compact::compact_replay_reads_only_records_with_a_replay_or_an_edit ... ok
+test stream::tests::compact::compact_replay_keeps_order_and_redacts_full_replay ... ok
+test stream::tests::compact::kept_projections_follow_growth_and_lineage ... ok
+test stream::tests::compact::encrypted_reasoning_stays_in_the_journal ... ok
+test stream::tests::compact::reasoning_summary_and_time_are_journaled_and_compact ... ok
+test stream::tests::compact::records_a_decoded_record_reads_otherwise_take_the_decoded_path ... ok
+test stream::tests::compact::records_read_as_members_project_as_decoded_records_do ... ok
+test stream::tests::compact::replay_omits_encrypted_checkpoints_without_changing_other_lines ... ok
+test stream::tests::compact::tool_preambles_and_turn_boundaries_survive_both_replay_views ... ok
+test stream::tests::compact::reasoning_without_summary_still_has_time ... ok
+test stream::tests::a_viewer_dropped_for_a_full_queue_gets_each_record_once ... ok
+test stream::tests::forwarding_stops_at_a_record_out_of_order ... ok
+test stream::tests::heartbeats_carry_the_time_each_is_sent ... ok
+test stream::tests::disconnect::disconnect_does_not_park_workers_during_journal_sync ... ok
+test stream::tests::journal_lineage_changes_after_a_same_length_offline_restore ... ok
+test stream::tests::journal_lineage_survives_appends_and_unload_reload ... ok
+test stream::tests::a_viewer_follows_an_unloaded_session_across_loads_without_loading_it ... ok
+test stream::tests::journal_lineage_change_ends_an_existing_http_stream ... ok
+test stream::tests::prepared_work_stops_when_its_client_leaves ... ok
+test stream::tests::replay_pieces_make_the_chunks_of_their_concatenation ... ok
+test stream::tests::deleting_a_followed_session_ends_its_streams ... ok
+test stream::tests::streams_attached_together_ping_apart ... ok
+test stream::tests::streamed_bytes_match_per_subscriber_encoding_across_replay_and_reconnect ... ok
+test stream::tests::prepared_work_keeps_success_after_deadline ... ok
+test stream::tests::waiting_live_frames_leave_in_fewer_writes ... ok
+test stream::tests::prepared_work_out_of_time_stops_before_its_error ... ok
+test stream::tests::text_recovery::a_dropped_final_delta_recovers_on_the_same_response ... ok
+
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 398 filtered out; finished in 0.92s
+

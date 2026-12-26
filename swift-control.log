@@ -1,0 +1,23 @@
+Building for debugging...
+[2 / 11] EvKit
+[4 / 13] EvKit
+/private/tmp/dot-ev-lineage.22H512/src/apps/ios/EvKit/Package.swift: EvKit: ld: warning: search path '/Library/Developer/CommandLineTools/Developer/Library/Frameworks' not found
+[11 / 15] EvKitTests-product
+[13 / 17] EvKitTests-product
+[18 / 22] EvKitTests-product
+[24 / 26] EvKitTests-product/private/tmp/dot-ev-lineage.22H512/src/apps/ios/EvKit/Package.swift: EvKitTests-product: ld: warning: search path '/Library/Developer/CommandLineTools/Developer/usr/lib' not found
+/private/tmp/dot-ev-lineage.22H512/src/apps/ios/EvKit/Package.swift: EvKitTests-product: ld: warning: search path '/Library/Developer/CommandLineTools/Developer/Library/Frameworks' not found
+
+Build complete! (4.65 secs.)
+◇ Test run started.
+↳ Testing Library Version: 2503
+↳ Target Platform: arm64e-apple-macos14.0
+◇ Test anUnnamedSuccessCannotPinANewNetworkCursor() started.
+✘ Test anUnnamedSuccessCannotPinANewNetworkCursor() recorded an issue at FollowReplayTests.swift:339:5: Expectation failed: an error was expected but none was thrown
+↳ EvError.self → false
+↳   EvError → <not evaluated>
+↳   self → <not evaluated>
+✘ Test anUnnamedSuccessCannotPinANewNetworkCursor() failed after 0.001 seconds with 1 issue.
+✘ Test run with 1 test in 0 suites failed after 0.001 seconds with 1 issue.
+Note: Some test targets reported failures:
+  - EvKitTests (Swift Testing)

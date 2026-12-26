@@ -1,0 +1,15 @@
+Mac client/Swift baseline 8ebd85bff059f6ea2efad487c3135235007f76ce; Mac server/CLI/live baseline 2a82adaad766bf849180457a6657205a0761dbd5
+XPS tested integration b958dff090151ecde5fe3e3e68a1e338d8dd56f5
+ crates/ev-server/src/stream/tests.rs | 2 +-
+ crates/ev-server/src/voice/tests.rs  | 4 ++--
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+ crates/ev-live/tests/client.rs      |   8 +-
+ crates/ev-protocol/src/event.rs     |   1 -
+ crates/ev-store/src/volume.rs       | 212 +++---------------------------------
+ crates/ev-store/src/volume/tests.rs | 177 ++++++++++--------------------
+ 4 files changed, 76 insertions(+), 322 deletions(-)
+apps/ios/EvKit dde0701b63b1c1e6e8767dccbf19f1f8940e5fa3 dde0701b63b1c1e6e8767dccbf19f1f8940e5fa3 
+crates/ev-client 07ad339b8671b37a33c822267170a5a266179661 07ad339b8671b37a33c822267170a5a266179661 
+crates/ev-cli 3b9596dffc15ca973119bf5d7000dafb6b2971ef 3b9596dffc15ca973119bf5d7000dafb6b2971ef 
+crates/ev-live/src b801e21eab2fd660334e81ea1e509f645894fbd8 b801e21eab2fd660334e81ea1e509f645894fbd8 
+crates/ev-server/src caa8eac016d472f406a41583e63ce0d7bc20824d caa8eac016d472f406a41583e63ce0d7bc20824d 

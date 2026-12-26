@@ -1,0 +1,87 @@
+   Compiling ev-live v0.1.0 (/private/tmp/dot-ev-lineage.22H512/src/crates/ev-live)
+    Finished `release` profile [optimized] target(s) in 3.29s
+     Running tests/client.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/client-01c5f1dae9272e55)
+
+running 64 tests
+test a_bound_submit_never_follows_a_machine_to_another_endpoint ... ok
+test a_command_refused_for_control_fails_without_claiming_or_retrying ... ok
+test a_command_the_server_refuses_shows_in_requests_with_its_message ... ok
+test a_follow_of_an_unknown_machine_says_so_after_ten_seconds_and_keeps_waiting ... ok
+test a_claim_then_the_command_succeeds_and_only_the_claim_takes_control ... ok
+test a_held_decline_probe_does_not_invalidate_another_sessions_submit ... ok
+test a_live_stream_delivers_pushed_records_and_ends_at_close ... ok
+test a_long_replay_decodes_off_the_workers_and_arrives_whole ... ok
+test a_closed_session_still_answers_what_is_asked_of_it ... ok
+test a_held_verification_cannot_authorize_after_journal_reset ... ok
+test a_dropped_connection_resumes_from_the_cursor_without_a_gap_or_a_repeat ... ok
+test a_machine_that_stops_answering_keeps_its_rows_and_comes_back ... ok
+test a_moved_follow_replays_from_zero_when_neither_endpoint_reports_lineage ... FAILED
+test a_pull_write_names_its_viewer_only_to_a_server_that_takes_it ... ok
+test a_queued_folder_completion_cannot_be_adopted_after_retarget ... ok
+test a_refresh_while_waiting_for_the_file_lane_is_covered_by_the_first_get ... ok
+test a_machine_that_is_not_known_waits_for_discovery ... ok
+test a_refused_submit_can_retry_after_an_in_place_upgrade ... ok
+test a_retargeted_catalogue_wakes_and_disarms_the_old_listing ... ok
+test a_machine_that_discovery_drops_is_lost_and_then_forgotten ... ok
+test a_refused_cursor_restarts_from_zero_and_ends_with_the_right_rows ... ok
+test a_machine_that_goes_and_returns_at_the_same_endpoint_does_not_restart_its_follows ... ok
+test a_submit_binding_cannot_be_reused_for_another_session ... ok
+test an_api_mismatch_is_the_local_machines_lost_reason ... ok
+test an_outstanding_folder_read_follows_a_same_name_endpoint_replacement ... ok
+test an_undecodable_event_is_unreadable_and_the_follow_goes_on ... ok
+test an_unreadable_info_of_the_same_api_is_its_own_reason_and_recovers ... ok
+test bound_interrupt_sends_turn_incarnation_and_explicit_control ... ok
+test bound_interrupt_with_no_turn_sends_nothing ... ok
+test bound_plan_commands_keep_receipt_and_both_input_guards ... ok
+test bound_setup_fences_the_observed_session_without_marking_input_accepted ... ok
+test commands_reach_the_server_with_their_bodies ... ok
+test deferred_status_never_retargets_or_outlives_its_listing_route ... ok
+test a_session_that_is_missing_and_then_present_recovers_through_the_supervisor ... ok
+test every_fixture_reaches_live_with_the_journals_last_sequence ... ok
+test failed_capability_discovery_does_not_send_the_input ... ok
+test failed_setup_does_not_change_prior_input_uncertainty ... ok
+test a_session_that_goes_missing_and_returns_with_a_replaced_journal_resets_once ... ok
+test fifty_thousand_sessions_do_not_stall_a_follow ... ok
+test file_watch_and_fresh_drafts_share_one_check_until_the_route_changes ... ok
+test file_watch_refuses_an_unmarked_first_read_without_a_route_token ... ok
+test a_session_that_was_live_and_goes_missing_resumes_from_its_cursor ... ok
+test fork_creation_does_not_follow_a_replaced_source_route ... ok
+test fork_creation_requires_and_sends_the_selected_source_incarnation ... ok
+test fork_reports_uncertain_first_input_and_retries_once_with_the_frozen_identity ... ok
+test fork_retry_rejects_missing_or_replaced_target_incarnation ... ok
+test fork_routes_to_source_machine_and_can_create_an_idle_target ... ok
+test guarded_plan_handoff_uses_the_frozen_incarnation ... ok
+test guarded_submit_keeps_its_original_incarnation_when_retried ... ok
+test hub_request_refuses_input_on_an_older_peer ... ok
+test hub_request_retries_a_lost_modern_submit_with_the_observed_incarnation ... ok
+test invalid_fork_input_posts_nothing_even_when_the_target_is_already_confirmed ... ok
+test lost_bound_plan_queue_remains_uncertain_after_a_refused_retry ... ok
+test missing_incarnation_refuses_setup_before_network_work ... ok
+test phone_pairing_uses_only_the_selected_machines_route ... ok
+test refresh_lists_now ... ok
+test document_images_refuse_unverified_or_obsolete_routes ... ok
+test takeover_input_without_binding_is_not_sent ... ok
+test same_endpoint_journal_reset_rechecks_support_before_setup ... ok
+test uncertain_submit_keeps_its_row_and_refusal_removes_only_the_refused_row ... ok
+test unsupported_server_refuses_bound_setup ... ok
+test the_directory_lists_machines_and_costs_nothing_while_nothing_changes ... ok
+test file_watch_refuses_an_old_server_on_the_same_endpoint ... ok
+test file_watch_stops_on_old_route_and_resumes_on_a_current_route ... ok
+
+failures:
+
+---- a_moved_follow_replays_from_zero_when_neither_endpoint_reports_lineage stdout ----
+
+thread 'a_moved_follow_replays_from_zero_when_neither_endpoint_reports_lineage' (12481793) panicked at crates/ev-live/tests/client.rs:1343:5:
+assertion `left == right` failed: a new route needs proof of lineage
+  left: 0
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_moved_follow_replays_from_zero_when_neither_endpoint_reports_lineage
+
+test result: FAILED. 63 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.67s
+
+error: test failed, to rerun pass `-p ev-live --test client`
