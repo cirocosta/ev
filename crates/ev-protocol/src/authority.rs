@@ -970,18 +970,17 @@ impl AuthoritativeState {
                 self.view.check_project_association(e)
             }
             "message" => {
-                let check = |fields: &MessageFields<'_>| -> Result<()> {
-                    self.check_nested_ids(fields)?;
-                    self.check_human_shell_message(fields)
-                };
-                match &message {
-                    Some(fields) => check(fields)?,
-                    None => check(&MessageFields::of(&raw["message"]))?,
+                let check_payload = message.is_none();
+                let fields = message.unwrap_or_else(|| MessageFields::of(&raw["message"]));
+                self.check_nested_ids(&fields)?;
+                self.check_human_shell_message(&fields)?;
+                // The line decoder already checked the shape and excludes mail.
+                if check_payload {
+                    let message = payload(raw, "message")?;
+                    check_message(message)?;
+                    self.check_mail_delivery(message)?;
                 }
-                return match message {
-                    Some(message) => Ok(Some(message)),
-                    None => self.admit_message(payload(raw, "message")?).map(Some),
-                };
+                return Ok(Some(fields));
             }
             crate::async_question::EVENT if self.archive.is_some() || self.workspace_pending() => {
                 Err("async questions need a live, ready session".into())
@@ -1864,14 +1863,6 @@ impl AuthoritativeState {
             "turn.end" => Err("a turn cannot end while a code-mode nested call is open".into()),
             _ => Ok(()),
         }
-    }
-
-    /// Checks a message's shape once for admission and retention, then
-    /// checks mail.
-    fn admit_message<'a>(&self, message: &'a Value) -> Result<MessageFields<'a>> {
-        check_message(message)?;
-        self.check_mail_delivery(message)?;
-        Ok(MessageFields::of(message))
     }
 
     fn check_mail_delivery(&self, m: &Value) -> Result<()> {
