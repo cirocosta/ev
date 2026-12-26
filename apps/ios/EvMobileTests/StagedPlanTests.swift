@@ -73,6 +73,22 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         read(connection, Request())
     }
 
+    private func openFeed(_ connection: NWConnection) {
+        lock.withLock { self.feed = connection }
+        let initial = [
+            #"{"seq":1,"type":"session","session":{"id":"s","incarnation":"fixture"}}"#,
+            #"{"seq":2,"type":"planning","planning":{"enabled":\#(!selection)}}"#,
+            #"{"seq":3,"type":"turn.start","turn_start":{"id":"turn-a"}}"#,
+            #"{"type":"live","live":{"text":"","controller":""}}"#,
+        ].joined(separator: "\n") + "\n"
+        var response = Data(
+            ("HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n"
+                + "Transfer-Encoding: chunked\r\nX-Ev-Lineage: held\r\n\r\n").utf8
+        )
+        response.append(chunk(initial))
+        connection.send(content: response, completion: .contentProcessed { _ in })
+    }
+
     private func read(_ connection: NWConnection, _ request: Request) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, error in
             guard let self else { connection.cancel(); return }
@@ -98,19 +114,7 @@ private final class HeldPlanningFeed: @unchecked Sendable {
             let body = request.data[split.upperBound...]
             guard body.count >= length else { read(connection, request); return }
             if headers.hasPrefix("GET /v1/sessions/s/events") {
-                lock.withLock { self.feed = connection }
-                let initial = [
-                    #"{"seq":1,"type":"session","session":{"id":"s","incarnation":"fixture"}}"#,
-                    #"{"seq":2,"type":"planning","planning":{"enabled":\#(!selection)}}"#,
-                    #"{"seq":3,"type":"turn.start","turn_start":{"id":"turn-a"}}"#,
-                    #"{"type":"live","live":{"text":"","controller":""}}"#,
-                ].joined(separator: "\n") + "\n"
-                var response = Data(
-                    ("HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n"
-                        + "Transfer-Encoding: chunked\r\nX-Ev-Lineage: held\r\n\r\n").utf8
-                )
-                response.append(chunk(initial))
-                connection.send(content: response, completion: .contentProcessed { _ in })
+                openFeed(connection)
                 return
             }
             let command = (try? JSONSerialization.jsonObject(with: Data(body.prefix(length)))) as? [String: Any] ?? [:]
