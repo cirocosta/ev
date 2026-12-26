@@ -893,12 +893,6 @@ impl Session {
         let summary = SummaryProjection::new(owner);
         *lock(&self.summary) = Some((version, summary));
     }
-    /// End delivery; the draining streams remove their diagnostics on drop.
-    fn end_subscriptions(&self, _owner: &Inner) {
-        let mut subscribers = lock(&self.subscribers);
-        subscribers.senders.clear();
-        self.listing_changed();
-    }
     /// Note a state change under `inner`, after the change.
     fn summary_changed(&self) {
         self.state_version.fetch_add(1, Ordering::Release);
@@ -960,75 +954,6 @@ impl Session {
             frame("control", "control", json!({"client":client})),
             changed,
         );
-    }
-    pub fn subscribe(self: &Arc<Self>, after: u64) -> Result<Subscription> {
-        self.subscribe_as(after, false)
-    }
-    /// Subscribe without keeping the session loaded or counting as
-    /// activity: an unload ends the subscription, after its queued frames.
-    pub fn subscribe_passive(self: &Arc<Self>, after: u64) -> Result<Subscription> {
-        self.subscribe_as(after, true)
-    }
-    fn subscribe_as(self: &Arc<Self>, after: u64, passive: bool) -> Result<Subscription> {
-        let mut owner = lock(&self.inner);
-        // a passive subscriber of a stopping session attaches again once
-        // it unloads; a closed session still replays.
-        if owner.unloaded || (passive && owner.stopping && !owner.state.closed) {
-            return Err(SessionError::closed());
-        }
-        if !passive {
-            lock(&self.subscribers).active = std::time::Instant::now();
-        }
-        if after > owner.journal.len() as u64 {
-            return Err(SessionError::new(
-                ErrorCode::Cursor,
-                "the session log is shorter than the client's; attach again",
-            ));
-        }
-        // the retained lines share their buffers, so cloning them is cheap.
-        let replay = owner.journal.lines()
-            [usize::try_from(after).expect("validated replay cursor")..]
-            .to_vec();
-        let (sender, receiver) = flume::bounded(1024);
-        owner.next_subscriber += 1;
-        let id = owner.next_subscriber;
-        let lag = Arc::new(Lag {
-            id,
-            passive,
-            ..Lag::default()
-        });
-        // Keep `inner` from the replay snapshot through registration so no
-        // publish can slip between them.
-        {
-            let mut subscribers = lock(&self.subscribers);
-            subscribers.diagnostics.insert(id, lag.clone());
-            subscribers.senders.insert(
-                id,
-                Subscriber {
-                    sender,
-                    lag: lag.clone(),
-                },
-            );
-            self.listing_changed();
-        }
-        let live = frame(
-            "live",
-            "live",
-            json!({"lineage":owner.journal.lineage,"controller":owner.controller,"status":{"activity":owner.activity},"text":owner.partial}),
-        );
-        let next = owner.journal.len() as u64;
-        drop(owner);
-        Ok(Subscription {
-            replay,
-            next,
-            live,
-            receiver,
-            id,
-            passive,
-            session: Arc::downgrade(self),
-            lag,
-            counted: self.counted.clone(),
-        })
     }
     pub fn configure(&self, client: &str, change: Change) -> Result<()> {
         self.configure_checked(client, None, |_| Ok(change))
