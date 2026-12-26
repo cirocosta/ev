@@ -1,0 +1,36 @@
+pair=1 mode=phase
+{"case":"session_400_turns","events":4001,"iterations":20,"median_ns":4166666,"min_ns":4051667}
+{"case":"provider_replay","events":66,"iterations":20,"median_ns":1225709,"min_ns":1127750}
+pair=1 mode=reuse
+{"case":"session_400_turns","events":4001,"iterations":20,"median_ns":3962583,"min_ns":3863166}
+{"case":"provider_replay","events":66,"iterations":20,"median_ns":1160542,"min_ns":1125875}
+pair=2 mode=reuse
+{"case":"session_400_turns","events":4001,"iterations":20,"median_ns":3960166,"min_ns":3825792}
+{"case":"provider_replay","events":66,"iterations":20,"median_ns":1162833,"min_ns":1124416}
+pair=2 mode=phase
+{"case":"session_400_turns","events":4001,"iterations":20,"median_ns":4155000,"min_ns":4034583}
+{"case":"provider_replay","events":66,"iterations":20,"median_ns":1142959,"min_ns":1099042}
+pair=3 mode=phase
+{"case":"session_400_turns","events":4001,"iterations":20,"median_ns":4113125,"min_ns":4032750}
+{"case":"provider_replay","events":66,"iterations":20,"median_ns":1215834,"min_ns":1130917}
+pair=3 mode=reuse
+{"case":"session_400_turns","events":4001,"iterations":20,"median_ns":4000084,"min_ns":3886458}
+{"case":"provider_replay","events":66,"iterations":20,"median_ns":1157875,"min_ns":1116417}
+pair=4 mode=reuse
+{"case":"session_400_turns","events":4001,"iterations":20,"median_ns":4034792,"min_ns":3907375}
+{"case":"provider_replay","events":66,"iterations":20,"median_ns":1189875,"min_ns":1121584}
+pair=4 mode=phase
+{"case":"session_400_turns","events":4001,"iterations":20,"median_ns":4130000,"min_ns":3999333}
+{"case":"provider_replay","events":66,"iterations":20,"median_ns":1151333,"min_ns":1083000}
+pair=5 mode=phase
+{"case":"session_400_turns","events":4001,"iterations":20,"median_ns":4186458,"min_ns":3997250}
+{"case":"provider_replay","events":66,"iterations":20,"median_ns":1154791,"min_ns":1089584}
+pair=5 mode=reuse
+{"case":"session_400_turns","events":4001,"iterations":20,"median_ns":4041083,"min_ns":3965167}
+{"case":"provider_replay","events":66,"iterations":20,"median_ns":1160250,"min_ns":1080083}
+pair=6 mode=reuse
+{"case":"session_400_turns","events":4001,"iterations":20,"median_ns":4009708,"min_ns":3886750}
+{"case":"provider_replay","events":66,"iterations":20,"median_ns":1176417,"min_ns":1129125}
+pair=6 mode=phase
+{"case":"session_400_turns","events":4001,"iterations":20,"median_ns":4154042,"min_ns":4025834}
+{"case":"provider_replay","events":66,"iterations":20,"median_ns":1166333,"min_ns":1123542}

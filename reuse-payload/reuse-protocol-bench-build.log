@@ -1,0 +1,3 @@
+   Compiling ev-protocol v0.1.0 (/private/tmp/dot-ev2333-review.j2XJVu/reuse/crates/ev-protocol)
+    Finished `bench` profile [optimized] target(s) in 8.90s
+  Executable benches/message_fold.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/message_fold-695e508aa1f4c53f)

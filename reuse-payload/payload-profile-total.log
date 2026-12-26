@@ -1,0 +1,52 @@
+/tmp/dot-ev2333-review.j2XJVu/payload-profile: instruments, 4.02 s recorded, 2 tracks, 113 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        4  4.00 ms  Main Thread (0xbbd9d4) (payload-bin, pid: 1369)
+  >  2  points  time     4010   4.01 s  session_perf::bench_server_provider_payload (0xbbdbc6) (payload-bin, pid: 1369)
+
+Selection: track 2, all of it: 4010 samples, 4.01 s
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (40 of 74)
+        own    own%      total   total%  function
+       0 ns   0.00%     4.01 s  100.00%  ev_session::session_perf::bench_server_provider_payload  payload-bin
+       0 ns   0.00%     4.01 s  100.00%  <ev_session::session_perf::bench_server_provider_payload::{closure#0} as core::ops::function::FnOnce<()>>::call_once  payload-bin
+       0 ns   0.00%     4.01 s  100.00%  test::__rust_begin_short_backtrace::<core::result::Result<(), alloc::string::String>, fn() -> core::result::Result<(), alloc::string::String>>  payload-bin
+       0 ns   0.00%     4.01 s  100.00%  test::run_test::{closure#0}  payload-bin
+       0 ns   0.00%     4.01 s  100.00%  std::sys::backtrace::__rust_begin_short_backtrace::<test::run_test::{closure#1}, ()>  payload-bin
+       0 ns   0.00%     4.01 s  100.00%  <std::thread::lifecycle::spawn_unchecked<test::run_test::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}  payload-bin
+       0 ns   0.00%     4.01 s  100.00%  <std::sys::thread::unix::Thread>::new::thread_start  payload-bin
+       0 ns   0.00%     4.01 s  100.00%  _pthread_start  libsystem_pthread.dylib
+       0 ns   0.00%     4.01 s  100.00%  thread_start  libsystem_pthread.dylib
+       0 ns   0.00%     2.45 s   61.00%  <ev_provider::images::Budget>::parts  payload-bin
+       0 ns   0.00%     2.03 s   50.50%  base64::engine::Engine::encode::inner::<base64::engine::general_purpose::GeneralPurpose>  payload-bin
+       0 ns   0.00%     2.00 s   49.98%  ev_session::perf::repeat::<ev_session::session_perf::bench_server_provider_payload::{closure#2}>  payload-bin
+    1.00 ms   0.02%     2.00 s   49.95%  <ev_provider::codex::Codex>::encode  payload-bin
+    1.00 ms   0.02%     2.00 s   49.95%  ev_session::session_perf::bench_server_provider_payload::{closure#2}  payload-bin
+       0 ns   0.00%     2.00 s   49.95%  <ev_provider::chat::Chat>::body_marked  payload-bin
+       0 ns   0.00%     2.00 s   49.95%  ev_session::session_perf::bench_server_provider_payload::{closure#3}  payload-bin
+       0 ns   0.00%     2.00 s   49.95%  ev_session::perf::repeat::<ev_session::session_perf::bench_server_provider_payload::{closure#3}>  payload-bin
+    1.00 ms   0.02%     1.95 s   48.50%  <ev_provider::codex::Codex>::encode_with_envelope  payload-bin
+     1.68 s  41.97%     1.68 s   41.97%  <base64::engine::general_purpose::GeneralPurpose as base64::engine::Engine>::internal_encode  payload-bin
+       0 ns   0.00%     1.06 s   26.46%  <serde_json::value::Value as serde_core::ser::Serialize>::serialize::<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>>>  payload-bin
+       0 ns   0.00%     1.06 s   26.43%  serde_json::ser::to_writer::<&mut alloc::vec::Vec<u8>, serde_json::value::Value>  payload-bin
+       0 ns   0.00%     1.06 s   26.41%  <serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter> as serde_core::ser::SerializeMap>::serialize_entry::<alloc::string::String, serde_json::value::Value>  payload-bin
+  960.00 ms  23.94%     1.02 s   25.46%  serde_json::ser::format_escaped_str::<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter>  payload-bin
+  871.00 ms  21.72%  871.00 ms   21.72%  _platform_memmove  libsystem_platform.dylib
+       0 ns   0.00%  838.00 ms   20.90%  ev_provider::codex::items  payload-bin
+       0 ns   0.00%  389.00 ms    9.70%  <&serde_json::value::Value as serde_core::ser::Serialize>::serialize::<serde_json::value::ser::Serializer>  payload-bin
+       0 ns   0.00%  389.00 ms    9.70%  <serde_json::value::ser::SerializeMap as serde_core::ser::SerializeMap>::serialize_entry::<alloc::string::String, serde_json::value::Value>  payload-bin
+       0 ns   0.00%  389.00 ms    9.70%  <serde_json::value::ser::Serializer as serde_core::ser::Serializer>::collect_seq::<&alloc::vec::Vec<serde_json::value::Value>>  payload-bin
+  186.00 ms   4.64%  186.00 ms    4.64%  core::str::converts::from_utf8  payload-bin
+       0 ns   0.00%  180.00 ms    4.49%  core::fmt::write  payload-bin
+       0 ns   0.00%  180.00 ms    4.49%  alloc::fmt::format::format_inner  payload-bin
+       0 ns   0.00%  176.00 ms    4.39%  mi_theap_malloc_zero_aligned_at_overalloc  payload-bin
+  150.00 ms   3.74%  150.00 ms    3.74%  __bzero  libsystem_platform.dylib
+       0 ns   0.00%  138.00 ms    3.44%  <alloc::string::String as core::fmt::Write>::write_str  payload-bin
+       0 ns   0.00%  134.00 ms    3.34%  _mi_malloc_generic  payload-bin
+       0 ns   0.00%  104.00 ms    2.59%  <alloc::raw_vec::RawVecInner>::finish_grow  payload-bin
+   98.00 ms   2.44%   98.00 ms    2.44%  _platform_memset  libsystem_platform.dylib
+       0 ns   0.00%   70.00 ms    1.75%  <ev_session::session_perf::bench_server_provider_payload::{closure#1} as ev_provider::BlobReader>::read  payload-bin
+       0 ns   0.00%   69.00 ms    1.72%  _mi_theap_realloc_zero  payload-bin
+    1.00 ms   0.02%   67.00 ms    1.67%  <alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>  payload-bin

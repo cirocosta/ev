@@ -1,0 +1,35 @@
+/tmp/dot-ev2333-review.j2XJVu/payload-profile: instruments, 4.02 s recorded, 2 tracks, 113 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        4  4.00 ms  Main Thread (0xbbd9d4) (payload-bin, pid: 1369)
+  >  2  points  time     4010   4.01 s  session_perf::bench_server_provider_payload (0xbbdbc6) (payload-bin, pid: 1369)
+
+Selection: track 2, all of it: 4010 samples, 4.01 s
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 25)
+        own    own%      total  total%  function
+     1.68 s  41.97%     1.68 s  41.97%  <base64::engine::general_purpose::GeneralPurpose as base64::engine::Engine>::internal_encode  payload-bin
+  960.00 ms  23.94%     1.02 s  25.46%  serde_json::ser::format_escaped_str::<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter>  payload-bin
+  871.00 ms  21.72%  871.00 ms  21.72%  _platform_memmove  libsystem_platform.dylib
+  186.00 ms   4.64%  186.00 ms   4.64%  core::str::converts::from_utf8  payload-bin
+  150.00 ms   3.74%  150.00 ms   3.74%  __bzero  libsystem_platform.dylib
+   98.00 ms   2.44%   98.00 ms   2.44%  _platform_memset  libsystem_platform.dylib
+   26.00 ms   0.65%   26.00 ms   0.65%  madvise  libsystem_kernel.dylib
+   11.00 ms   0.27%   11.00 ms   0.27%  mach_absolute_time  libsystem_kernel.dylib
+    3.00 ms   0.07%    3.00 ms   0.07%  mi_malloc_aligned  payload-bin
+    3.00 ms   0.07%    3.00 ms   0.07%  __rustc::__rust_alloc  payload-bin
+    2.00 ms   0.05%   33.00 ms   0.82%  mi_arenas_page_alloc_fresh  payload-bin
+    2.00 ms   0.05%    5.00 ms   0.12%  <alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value>>::insert  payload-bin
+    2.00 ms   0.05%    2.00 ms   0.05%  mi_bitmap_setN  payload-bin
+    2.00 ms   0.05%    2.00 ms   0.05%  mi_bbitmap_try_find_and_clear_generic  payload-bin
+    1.00 ms   0.02%     2.00 s  49.95%  <ev_provider::codex::Codex>::encode  payload-bin
+    1.00 ms   0.02%     2.00 s  49.95%  ev_session::session_perf::bench_server_provider_payload::{closure#2}  payload-bin
+    1.00 ms   0.02%     1.95 s  48.50%  <ev_provider::codex::Codex>::encode_with_envelope  payload-bin
+    1.00 ms   0.02%   67.00 ms   1.67%  <alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>  payload-bin
+    1.00 ms   0.02%   31.00 ms   0.77%  mi_arena_try_alloc_at  payload-bin
+    1.00 ms   0.02%    9.00 ms   0.22%  _mi_arenas_page_free  payload-bin
+
+Note: Time Profiler assigns a statistical weight to each point sample.
+Note: Samples without a backtrace appear as [no stack] (1).

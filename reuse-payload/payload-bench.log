@@ -1,0 +1,18 @@
+
+running 1 test
+test session_perf::bench_server_provider_payload ... 
+== short provider requests with and without an image
+   scratch /var/folders/qr/p5mn6_y161972111p0kqt0sm0000gn/T/ (unknown)
+workload                           case                           n  events     bytes       min    median       p90 per-event      MB/s allocs/ev allocB/ev syncs/ev   rd/ev   wr/ev  csw/ev
+request.payload                    text codex encode          10000       1      302B     750ns     917ns    1.08us     917ns     325.3     15.0     66439        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":66439.0,"allocs_per_event":15.0,"bytes":302,"case":"text codex encode","events":1,"mb_per_s":325.34237167478824,"ns_median":917,"ns_min":750,"ns_p90":1083,"ns_per_event":917.0,"samples":10000,"workload":"request.payload"}
+request.payload                    text chat body             10000       1      136B     458ns     583ns     667ns     583ns     229.3     22.0      2812        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":2812.0,"allocs_per_event":22.0,"bytes":136,"case":"text chat body","events":1,"mb_per_s":229.2939936775553,"ns_median":583,"ns_min":458,"ns_p90":667,"ns_per_event":583.0,"samples":10000,"workload":"request.payload"}
+request.payload                    1 MiB image codex encode    3081       1   1365.7K  608.88us  645.83us  653.67us  645.83us    2154.0     57.0  15100803        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":15100803.0,"allocs_per_event":57.0,"bytes":1398466,"case":"1 MiB image codex encode","events":1,"mb_per_s":2153.973750720169,"ns_median":645833,"ns_min":608875,"ns_p90":653667,"ns_per_event":645833.0,"samples":3081,"workload":"request.payload"}
+request.payload                    1 MiB image chat body       6418       1   1365.6K  286.50us  310.38us  319.33us  310.38us    4487.8     75.0   9448213        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":9448213.0,"allocs_per_event":75.0,"bytes":1398331,"case":"1 MiB image chat body","events":1,"mb_per_s":4487.77120041092,"ns_median":310375,"ns_min":286500,"ns_p90":319333,"ns_per_event":310375.0,"samples":6418,"workload":"request.payload"}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1294 filtered out; finished in 4.03s
+

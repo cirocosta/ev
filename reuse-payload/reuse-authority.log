@@ -1,0 +1,83 @@
+   Compiling ev-protocol v0.1.0 (/private/tmp/dot-ev2333-review.j2XJVu/reuse/crates/ev-protocol)
+    Finished `release` profile [optimized] target(s) in 11.85s
+     Running unittests src/lib.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/ev_protocol-c2bec6e772aea329)
+
+running 75 tests
+test authority::message::tests::message_lines_fold_as_their_values_do ... ok
+test authority::message::tests::proposal_lines_preserve_identity_facts_and_result_flags ... ok
+test authority::message::tests::written_messages_decode ... ok
+test authority::requests::tests::a_checkpoint_stands_for_the_records_before_it_only_for_its_own_model ... ok
+test authority::requests::tests::a_reply_names_the_records_and_the_prompt_of_its_request ... ok
+test authority::requests::tests::a_reply_without_its_record_count_ends_where_it_was_recorded ... ok
+test authority::requests::tests::every_fixture_folds_with_one_answer_for_each_line ... ok
+test authority::shape::tests::any_accepts_exactly_what_value_accepts ... ok
+test authority::shape::tests::every_field_takes_the_types_the_model_takes ... ok
+test authority::shape::tests::fixture_messages_take_the_same_verdict ... ok
+test authority::shape::tests::the_shape_keeps_the_role_it_borrowed ... ok
+test authority::tests::a_compaction_request_clears_a_pause_and_retires_by_discard ... ok
+test authority::tests::a_delegation_result_is_retained_clipped_for_the_model ... ok
+test authority::tests::a_delegation_result_names_the_owned_items_its_report_skips ... ok
+test authority::tests::a_missing_credential_end_closes_the_turn_without_a_pause ... ok
+test authority::tests::a_pod_records_its_pool ... ok
+test authority::tests::a_pods_maps_are_objects_when_present_as_typed_pods_read_them ... ok
+test authority::tests::a_retry_clears_the_recorded_failure ... ok
+test authority::tests::admission_tests::deferred_admission_rejects_mixing_and_invalid_metadata_without_mutation ... ok
+test authority::tests::admission_tests::deferred_closure_matches_both_ids_and_keeps_admission_order ... ok
+test authority::tests::admission_tests::deferred_execution_facts_require_a_known_worker_lifetime ... ok
+test authority::tests::admission_tests::deferred_open_hard_cap_allows_32_and_blocks_another_call ... ok
+test authority::tests::admission_tests::deferred_stages_and_ordinals_survive_closure ... ok
+test authority::tests::admission_tests::marked_reads_admit_and_complete_in_reverse_order ... ok
+test authority::tests::admission_tests::mcp_selection_projection_keeps_success_order_without_model_messages ... ok
+test authority::tests::admission_tests::nested_call_admission_follows_the_turns_calls_and_answers ... ok
+test authority::tests::admission_tests::nested_call_admission_rejects_orphans_duplicates_and_forbidden_tools ... ok
+test authority::tests::admission_tests::nested_calls_stay_out_of_context_and_close_in_order ... ok
+test authority::tests::admission_tests::not_started_execution_rejects_timestamp_extras ... ok
+test authority::tests::admission_tests::prepared_message_is_retained_without_redecoding_or_early_mutation ... ok
+test authority::tests::admission_tests::strict_server_payloads_reject_malformed_types_without_mutation ... ok
+test authority::tests::admission_tests::unrelated_payloads_cannot_replace_the_waiting_control_operation ... ok
+test authority::tests::admission_tests::workspace_and_archive_probes_treat_only_json_true_as_set ... ok
+test authority::tests::an_early_session_queues_input_but_runs_no_turn_before_its_sources ... ok
+test authority::tests::close_archive_and_delete_enforce_immutable_review_and_terminal_gate ... ok
+test authority::tests::compaction_started_admits_explicit_zero_usage_without_changing_history ... ok
+test authority::tests::compaction_started_rejects_nonzero_or_malformed_usage_without_advancing ... ok
+test authority::tests::companion_cannot_gain_execution_capabilities ... ok
+test authority::tests::delivered_attachment_lookup_survives_a_long_suffix_and_compaction ... ok
+test authority::tests::diagram_repair_checks_original_hash_and_replaces_active_instruction_with_history ... ok
+test authority::tests::docker_pods_have_no_namespace_or_spec ... ok
+test authority::tests::go_reference::retained_go_authority_fixtures_match_acceptance_and_projection ... ok
+test authority::tests::human_notices_follow_all_pending_tool_results_and_replay_identically ... ok
+test authority::tests::legacy_turns_do_not_insert_notices_or_shift_compaction_indices ... ok
+test authority::tests::message_indices_match_a_scan_of_the_records ... ok
+test authority::tests::meta_revisions_fold_from_record_seqs_and_requests_are_unique ... ok
+test authority::tests::microvm_history_requires_exact_pins_and_v1_worker ... ok
+test authority::tests::model_history_retains_phase_and_opaque_replay ... ok
+test authority::tests::native_checkpoint_falls_back_to_original_history_after_model_switch ... ok
+test authority::tests::only_an_ssh_pod_keeps_its_workspace_under_a_home_of_its_own ... ok
+test authority::tests::open_calls_keep_positional_calls_and_their_arguments ... ok
+test authority::tests::open_calls_use_answers_from_the_retained_model_messages ... ok
+test authority::tests::pod_mounts_and_variables_are_checked ... ok
+test authority::tests::project_association_projects_without_rewriting_header_and_rejects_identity_reuse ... ok
+test authority::tests::project_association_rejects_stale_revision ... ok
+test authority::tests::reclaim_fence_is_private_and_cannot_be_replaced_or_deleted ... ok
+test authority::tests::rejected_input_delivery_preserves_queue_and_full_history ... ok
+test authority::tests::repeated_skills_share_only_exact_messages_within_the_selected_history ... ok
+test authority::tests::reused_decodes_match_fresh_ones ... ok
+test authority::tests::session_update_noop_receipts_index_on_both_replay_paths ... ok
+test authority::tests::skill_lookup_matches_the_latest_record_in_value_and_text_folds ... ok
+test authority::tests::skill_matches_do_not_pin_synthetic_values_or_decoded_bodies ... ok
+test authority::tests::strict_voice_rejects_viewer_tolerated_corruption ... ok
+test authority::tests::the_final_answer_is_the_last_assistant_message_of_a_done_turn ... ok
+test authority::tests::turn_notices_are_explicit_durable_boundaries ... ok
+test authority::tests::unknown_future_events_advance_but_live_pings_do_not ... ok
+test authority::tests::volume_sessions_are_fenced_until_their_volume_is_ready ... ok
+test authority::tests::volume_sessions_require_current_input_fields ... ok
+test authority::tests::workspace_is_fenced_until_pinned_binding_is_ready ... ok
+test authority::text::tests::a_record_ending_in_its_type_reads_as_a_value_does ... ok
+test authority::text::tests::canonical_json_is_what_serde_json_writes ... ok
+test authority::text::tests::text_and_values_fold_alike ... ok
+test authority::voice_handoff::tests::handoff_bounds_unicode_without_dropping_session_identity ... ok
+test authority::voice_handoff::tests::handoff_keeps_work_state_and_excludes_nonconversation_context ... ok
+test authority::wire::tests::admission_refuses_only_malformed_known_kinds ... ok
+
+test result: ok. 75 passed; 0 failed; 0 ignored; 0 measured; 107 filtered out; finished in 1.91s
+
