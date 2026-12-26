@@ -236,11 +236,14 @@ struct ItemPage: View {
                 client: client, repository: repository, target: target, base: base(for: target)
             ) { _ in written() }
         }
-        .sheet(item: $merging, onDismiss: { Task { await load() } }) { offer in
-            WriteSheet(client: client, repository: repository, target: target("merge"), merge: offer) { _ in
-                written()
+        .sheet(
+            item: $merging, onDismiss: { Task { await load() } },
+            content: { offer in
+                WriteSheet(client: client, repository: repository, target: target("merge"), merge: offer) { _ in
+                    written()
+                }
             }
-        }
+        )
     }
 
     private func written() {

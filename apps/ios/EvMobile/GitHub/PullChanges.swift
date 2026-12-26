@@ -101,14 +101,15 @@ struct PullChangesPage: View {
                         } header: {
                             DiffFileHeader(
                                 file: file, folded: folded.contains(file.id), compact: compactFileHeader,
-                                showDetails: { inspectedFile = file }
-                            ) {
-                                if folded.contains(file.id) {
-                                    folded.remove(file.id)
-                                } else {
-                                    folded.insert(file.id)
+                                showDetails: { inspectedFile = file },
+                                toggle: {
+                                    if folded.contains(file.id) {
+                                        folded.remove(file.id)
+                                    } else {
+                                        folded.insert(file.id)
+                                    }
                                 }
-                            }
+                            )
                             .id(file.id)
                         }
                     }

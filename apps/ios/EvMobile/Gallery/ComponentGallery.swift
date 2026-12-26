@@ -295,7 +295,10 @@
         @ViewBuilder private var diffStates: some View {
             state("A file with a review thread") {
                 VStack(spacing: 0) {
-                    DiffFileHeader(file: Fixture.file, folded: false, showDetails: { inspectedDiff = Fixture.file }) {}
+                    DiffFileHeader(
+                        file: Fixture.file, folded: false,
+                        showDetails: { inspectedDiff = Fixture.file }, toggle: {}
+                    )
                     DiffFileBody(
                         file: Fixture.file, rows: Diff.rows(Fixture.patch),
                         threads: diffThreads[Fixture.file.path] ?? [:]
@@ -310,8 +313,11 @@
                 }
             }
             state("Folded, renamed") {
-                DiffFileHeader(file: Fixture.renamed, folded: true, showDetails: { inspectedDiff = Fixture.renamed }) {}
-                    .padding(.horizontal, -(Space.block + 4))
+                DiffFileHeader(
+                    file: Fixture.renamed, folded: true,
+                    showDetails: { inspectedDiff = Fixture.renamed }, toggle: {}
+                )
+                .padding(.horizontal, -(Space.block + 4))
             }
             state("No diff to show") {
                 DiffFileBody(file: Fixture.binary, rows: nil, threads: [:])

@@ -164,11 +164,16 @@ struct Board: View {
                 .navigationDestination(for: SessionRef.self) { ref in
                     on(ref.server) { client in
                         ChapterPage(
-                            client: client, id: ref.id, initial: model.session(ref), visit: { path.append($0) }
-                        ) { id, initial, draft in
-                            // a start the app ended before it sent: sent now (#1566).
-                            page(SessionRef(server: ref.server, id: id), client: client, initial: initial, draft: draft)
-                        }
+                            client: client, id: ref.id, initial: model.session(ref),
+                            visit: { path.append($0) },
+                            page: { id, initial, draft in
+                                // a start the app ended before it sent: sent now (#1566).
+                                page(
+                                    SessionRef(server: ref.server, id: id), client: client, initial: initial,
+                                    draft: draft
+                                )
+                            }
+                        )
                     }
                 }
         }
@@ -282,13 +287,14 @@ struct Board: View {
             client: client,
             known: known,
             visiting: visiting,
-            visit: { path.append($0) }
-        ) { id, initial, draft in
-            page(
-                SessionRef(server: client.endpoint.baseURL, id: id), client: client, initial: initial,
-                draft: draft
-            )
-        }
+            visit: { path.append($0) },
+            page: { id, initial, draft in
+                page(
+                    SessionRef(server: client.endpoint.baseURL, id: id), client: client, initial: initial,
+                    draft: draft
+                )
+            }
+        )
     }
 
     private func opened(_ ref: SessionRef) {
