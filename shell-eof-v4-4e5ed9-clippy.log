@@ -1,0 +1,4 @@
+    Blocking waiting for file lock on build directory
+    Checking ev-tools v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-context-identity.lK7Npb/shell-eof-red/crates/ev-tools)
+    Checking ev-session v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-context-identity.lK7Npb/shell-eof-red/crates/ev-session)
+    Finished `release` profile [optimized] target(s) in 2m 45s

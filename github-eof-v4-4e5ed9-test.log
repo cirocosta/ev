@@ -1,0 +1,41 @@
+
+running 32 tests
+test bugs::github::tests::machine_json_can_cancel_while_waiting_for_eof ... returned before gate=false, result=Err(SessionError { code: Unavailable, message: "GitHub request cancelled or timed out; its mutation outcome may be unknown", reason: None, children: None })
+ok
+test bugs::github::tests::machine_json_does_not_parse_a_valid_prefix_before_eof_at_deadline ... ok
+test bugs::github::tests::machine_json_rejects_a_complete_valid_response_from_failed_command ... ok
+test bugs::github::tests::machine_json_rejects_invalid_utf8_in_a_json_string ... ok
+test bugs::github::tests::machine_json_waits_for_stdout_after_parent_exit ... returned before gate=false, result=Ok(Object {"text": String("café")})
+ok
+test bugs::github::tests::report_marker_listing_walks_issues_and_rejects_partial_pages ... ok
+test bugs::github::tests::report_marker_retries_large_pages_at_the_same_cursor ... ok
+test bugs::tests::cancellation_leaves_recoverable_queue_and_joins_worker ... ok
+test bugs::tests::closed_history_restart_reuses_durable_finding_before_source_transition ... ok
+test bugs::tests::confirmed_report_receipt_fits_after_normal_journal_fills ... ok
+test bugs::tests::confirmed_report_url_is_canonical_and_bounded ... ok
+test bugs::tests::deleting_source_removes_its_private_investigation_receipt ... ok
+test bugs::tests::deletion_joins_blocked_investigator_before_removing_history ... ok
+test bugs::tests::dismissals_and_fetched_duplicates_do_not_create_issues ... ok
+test bugs::tests::evidence_rejects_fabricated_quotes_and_unfetched_duplicate ... ok
+test bugs::tests::exhausted_publication_stays_unknown_without_another_mutation ... ok
+test bugs::tests::failed_id_remains_a_receipt_while_a_distinct_report_can_queue ... ok
+test bugs::tests::full_normal_journal_can_finish_a_report_without_starting_work ... ok
+test bugs::tests::github_transport_uses_fixed_host_private_payload_and_redacted_errors ... ok
+test bugs::tests::hourly_budget_survives_completed_report_pruning_and_pending_work_resumes ... ok
+test bugs::tests::journal_lookup_denied_by_an_ancestor_is_not_not_found ... ok
+test bugs::tests::last_prepublication_attempt_can_reconcile_its_lost_reply ... ok
+test bugs::tests::permanent_bug_failure_stops_retrying_across_restart ... ok
+test bugs::tests::ready_report_with_existing_marker_reconciles_without_another_post ... ok
+test bugs::tests::report_is_durable_then_investigated_sanitized_and_published_once ... ok
+test bugs::tests::restart_loads_only_sessions_with_pending_reports ... ev: saving the session catalog: No such file or directory (os error 2)
+ok
+test bugs::tests::restart_retries_a_pending_source_when_its_summary_becomes_readable ... ok
+test bugs::tests::restart_retries_a_pending_source_when_its_writer_releases_the_journal ... ok
+test bugs::tests::restart_settles_an_exhausted_attempt_without_starting_backend_work ... ok
+test bugs::tests::status_is_bound_to_source_session_and_validation_precedes_queue ... ok
+test bugs::tests::terminal_reports_release_tracking_and_malformed_history_does_not_block_startup ... ev: session 2ef413c3b751d372fcec22ebfff29f24 has a damaged journal: line 1: expected ident at line 1 column 2
+ok
+test bugs::tests::uncertain_publication_reconciles_without_another_mutation ... ok
+
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 1263 filtered out; finished in 3.63s
+
