@@ -580,8 +580,11 @@ while IFS=$'\t' read -r kind id title journal opened size themes after manual st
     } >>"$INDEX_BODY"
     for theme in "$APPEARANCE"; do
         case ,$themes, in
-            *,$theme,*) ;;
-            *) echo "- $theme: not requested by this scenario" >>"$INDEX_BODY"; continue ;;
+        *,$theme,*) ;;
+        *)
+            echo "- $theme: not requested by this scenario" >>"$INDEX_BODY"
+            continue
+            ;;
         esac
         if [ "$(system_theme)" != "$theme" ]; then
             log "system appearance changed; rerun with Light or Dark selected"
