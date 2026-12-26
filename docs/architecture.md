@@ -78,8 +78,10 @@ checks its journal's file identity instead of waiting for listing expiry.
 [Fork history](../crates/ev-session/src/lifecycle/fork_history.rs) copies
 the selected journal prefix into an independent branch. It keeps conversation
 history without transferring authority over open work.
-[Lifecycle](../crates/ev-session/src/lifecycle.rs) still owns source
-revalidation, attachment staging, publication, and retry receipts.
+[Fork staging](../crates/ev-session/src/lifecycle/branch_stage.rs) owns the
+private directory, attachment copy, and disk publication. [Lifecycle](../crates/ev-session/src/lifecycle.rs)
+controls when staging and publication can run, revalidates the source, and
+records retry receipts.
 
 ### Event types
 
