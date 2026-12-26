@@ -276,24 +276,15 @@ pub(crate) fn values(app: &App, mut subscription: ev_store::notify::Subscription
 fn follow(
     app: App,
     id: String,
-    attached: ev_session::Attached,
+    mut attached: ev_session::Attached,
     view: EventView,
 ) -> Result<Response, ServerError> {
+    let header = lineage_header(&attached)?;
+    let lineage = header.clone();
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(8);
-    // the first attachment's lineage, sent as a header before any replay so
-    // a client can tell before it reads a record whether they continue the
-    // history it holds. later attachments must keep it, as below.
-    let header = lineage_of(&attached)
-        .filter(|lineage| {
-            !lineage.is_empty() && lineage.bytes().all(|b| b.is_ascii_graphic() && b != b',')
-        })
-        .and_then(|lineage| HeaderValue::from_str(&lineage).ok())
-        .ok_or_else(|| ServerError::internal("session event stream has no valid lineage"))?;
     tokio::spawn(async move {
         let mut shutdown = app.shutdown.subscribe();
         let mut heartbeat = heartbeat(&mut Jitter::new());
-        let mut attached = attached;
-        let mut lineage = lineage_of(&attached);
         let mut first = true;
         let mut reattaches = 0;
         loop {
@@ -312,7 +303,7 @@ fn follow(
             let Some(current) = live["live"]["lineage"].as_str() else {
                 return;
             };
-            if lineage.get_or_insert_with(|| current.to_owned()) != current {
+            if lineage.as_bytes() != current.as_bytes() {
                 // the cursor belongs to another history. Let the client reconnect.
                 return;
             }
@@ -398,13 +389,20 @@ fn follow(
     response.headers_mut().insert(LINEAGE_HEADER, header);
     Ok(response)
 }
-/// The lineage `attached`'s `live` frame names.
-fn lineage_of(attached: &ev_session::Attached) -> Option<String> {
+/// Name the first attachment's lineage before replay. Later attachments
+/// must match the exact bytes sent to the client.
+fn lineage_header(attached: &ev_session::Attached) -> Result<HeaderValue, ServerError> {
     let live = match attached {
         ev_session::Attached::Live(subscription) => &subscription.live,
         ev_session::Attached::Dormant(dormant) => &dormant.live,
     };
-    live["live"]["lineage"].as_str().map(str::to_owned)
+    live["live"]["lineage"]
+        .as_str()
+        .filter(|lineage| {
+            !lineage.is_empty() && lineage.bytes().all(|b| b.is_ascii_graphic() && b != b',')
+        })
+        .and_then(|lineage| HeaderValue::from_str(lineage).ok())
+        .ok_or_else(|| ServerError::internal("session event stream has no valid lineage"))
 }
 /// The journal lineage of an events response's first replay (#1562).
 pub(crate) const LINEAGE_HEADER: &str = "x-ev-lineage";
