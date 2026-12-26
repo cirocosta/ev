@@ -40,6 +40,9 @@ pub struct AuthoritativeState {
     /// The model messages are decoded from them when asked for, rather than
     /// kept a second time.
     pub message_records: Vec<MessageRecord>,
+    /// Journal sequences worth checking for the next assistant's chat.
+    /// These are candidates only. The reader still checks origin and content.
+    pub assistant_chat: Vec<u64>,
     delivered_attachment_mimes: HashMap<String, String>,
     reasoning_updates: Vec<(usize, model::ReasoningEffort)>,
     compacted_reasoning_updates: usize,
@@ -1585,6 +1588,12 @@ impl AuthoritativeState {
         // null for a message folded from its line. no-op receipts, like
         // mail, use the Value path.
         let record = &raw["message"];
+        if self.view.session.assistant.is_some()
+            && ((message.role == "user" && !message.input.is_empty())
+                || (message.role == "assistant" && message.tool_calls.iter().next().is_none()))
+        {
+            self.assistant_chat.push(e.seq);
+        }
         if message.role == "tool"
             && !message.failed
             && let Some(receipt) = record.get("session_update_noop")

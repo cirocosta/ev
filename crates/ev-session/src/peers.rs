@@ -126,6 +126,29 @@ impl Manager {
         })
     }
 
+    /// Copy handles for the header and possible chat messages together.
+    /// The caller decodes them after releasing the loaded session's lock.
+    pub(crate) fn closed_assistant_chat(&self, id: &str) -> Result<Option<(Bytes, Vec<Bytes>)>> {
+        self.passive_project(id, |projection| {
+            let (lines, sequences) = match projection {
+                PassiveProjection::Loaded(owner) if owner.state.closed => {
+                    (owner.journal.lines(), &owner.state.assistant_chat)
+                }
+                PassiveProjection::Folded(folded) if folded.identity.closed => {
+                    (folded.lines.as_slice(), &folded.assistant_chat)
+                }
+                _ => return None,
+            };
+            let header = lines.first()?.clone();
+            let mut messages = Vec::with_capacity(sequences.len());
+            for &seq in sequences {
+                let index = usize::try_from(seq.checked_sub(1)?).ok()?;
+                messages.push(lines.get(index)?.clone());
+            }
+            Some((header, messages))
+        })
+    }
+
     fn passive_project<T>(
         &self,
         id: &str,

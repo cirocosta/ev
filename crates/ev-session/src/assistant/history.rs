@@ -21,35 +21,25 @@ impl Session {
         // Release each passive read before looking up the next session.
         for _ in 0..9 {
             chapter = chapter.checked_sub(1).filter(|&n| n > 0)?;
-            if previous == self.id() {
+            if previous == text(session, "id") {
                 return None;
             }
-            let (lines, next) = manager
-                .passive(&previous, |summary, lines| {
-                    if summary.status != "closed" {
-                        return None;
-                    }
-                    let header = &decode(lines.first()?)["session"];
-                    if text(header, "id") != previous
-                        || super::owner(header)? != owner
-                        || header["assistant_project"] != session["assistant_project"]
-                        || header["assistant"]["chapter"].as_u64()? != chapter
-                    {
-                        return None;
-                    }
-                    Some((
-                        lines.to_vec(),
-                        header["assistant"]["previous"].as_str().map(str::to_owned),
-                    ))
-                })
-                .ok()??;
-            // The loaded case holds the session lock inside passive. Only
-            // copy Bytes handles there, then decode the chat after release.
+            let (first, lines) = manager.closed_assistant_chat(&previous).ok()??;
+            let header = &decode(&first)["session"];
+            if text(header, "id") != previous
+                || super::owner(header)? != owner
+                || header["assistant_project"] != session["assistant_project"]
+                || header["assistant"]["chapter"].as_u64()? != chapter
+            {
+                return None;
+            }
             let messages = recent_chat(&lines);
             if !messages.is_empty() {
                 return Some(messages);
             }
-            previous = next?;
+            header["assistant"]["previous"]
+                .as_str()?
+                .clone_into(&mut previous);
         }
         None
     }
