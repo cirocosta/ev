@@ -1742,43 +1742,6 @@ impl Session {
             self.listing_changed();
         }
     }
-    fn discard_pending(&self, owner: &mut Inner, reason: &str) -> Result<()> {
-        self.discard_queue(owner, reason, false)
-    }
-    fn discard_interrupted(&self, owner: &mut Inner, reason: &str) -> Result<()> {
-        self.discard_queue(owner, reason, true)
-    }
-    fn discard_queue(&self, owner: &mut Inner, reason: &str, interrupted: bool) -> Result<()> {
-        for input in owner.state.queue().to_vec() {
-            if interrupted && owner.state.view.async_attempt(&input.id).is_some() {
-                use ev_protocol::async_question::{EVENT, Record};
-                self.append(
-                    owner,
-                    EVENT,
-                    async_questions::KEY,
-                    json!(Record::Interrupted {
-                        input: input.id,
-                        reason: reason.into(),
-                    }),
-                    AppendClass::Finalization,
-                )?;
-                continue;
-            }
-            let reason = if input.from == ev_protocol::INPUT_FROM_HUMAN_SHELL {
-                ev_protocol::HUMAN_SHELL_UNSTARTED
-            } else {
-                reason
-            };
-            self.append(
-                owner,
-                "discard",
-                "discard",
-                json!({"input":input.id,"reason":reason}),
-                AppendClass::ArchiveReplayableFinalization,
-            )?;
-        }
-        Ok(())
-    }
 }
 
 /// What the open turn's records say it spent: a lower bound, since a call

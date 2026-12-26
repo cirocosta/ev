@@ -1,12 +1,50 @@
-//! Session input admission and durable retry identity.
+//! Session input admission, durable retry identity, and queue settlement.
 use crate::journal::AppendClass;
 use crate::{
-    Arc, ErrorCode, Inner, Input, Result, Session, SessionError, Value, check_loaded, json, lock,
-    remote_children, text, validate_id, voice,
+    Arc, ErrorCode, Inner, Input, Result, Session, SessionError, Value, async_questions,
+    check_loaded, json, lock, remote_children, text, validate_id, voice,
 };
 use ev_protocol::command::{InputStatus, SubmitOptions};
 
 impl Session {
+    pub(super) fn discard_pending(&self, owner: &mut Inner, reason: &str) -> Result<()> {
+        self.discard_queue(owner, reason, false)
+    }
+    pub(super) fn discard_interrupted(&self, owner: &mut Inner, reason: &str) -> Result<()> {
+        self.discard_queue(owner, reason, true)
+    }
+    fn discard_queue(&self, owner: &mut Inner, reason: &str, interrupted: bool) -> Result<()> {
+        for input in owner.state.queue().to_vec() {
+            if interrupted && owner.state.view.async_attempt(&input.id).is_some() {
+                use ev_protocol::async_question::{EVENT, Record};
+                self.append(
+                    owner,
+                    EVENT,
+                    async_questions::KEY,
+                    json!(Record::Interrupted {
+                        input: input.id,
+                        reason: reason.into(),
+                    }),
+                    AppendClass::Finalization,
+                )?;
+                continue;
+            }
+            let reason = if input.from == ev_protocol::INPUT_FROM_HUMAN_SHELL {
+                ev_protocol::HUMAN_SHELL_UNSTARTED
+            } else {
+                reason
+            };
+            self.append(
+                owner,
+                "discard",
+                "discard",
+                json!({"input":input.id,"reason":reason}),
+                AppendClass::ArchiveReplayableFinalization,
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn submit(self: &Arc<Self>, client: &str, input: Input) -> Result<()> {
         self.submit_receipt(client, input, None).map(drop)
     }
