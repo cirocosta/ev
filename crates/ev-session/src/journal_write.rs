@@ -381,22 +381,22 @@ impl Session {
                 .retain(|_, subscriber| !subscriber.lag.passive);
             self.listing_changed();
         }
-        let retried = owner.journal.retry()?;
+        let mut retried = owner.journal.retry()?.peekable();
         // a shell receipt is not model work, even when it is the only
         // admitted record of a refused opening.
-        let queued_input = match (mode, retried.as_slice()) {
-            (ReplayMode::SettleWork, [(event, _)])
+        let queued_input = match (mode, retried.len()) {
+            (ReplayMode::SettleWork, 1) => retried.peek().and_then(|(event, _)| {
                 if text(event, "type") == "input"
-                    && text(&event["input"], "from") != ev_protocol::INPUT_FROM_HUMAN_SHELL =>
-            {
-                Some(text(&event["input"], "id").to_owned())
-            }
-            (ReplayMode::SettleWork, [(event, _)]) => {
-                async_questions::as_operation(event).and_then(|op| op.input)
-            }
+                    && text(&event["input"], "from") != ev_protocol::INPUT_FROM_HUMAN_SHELL
+                {
+                    Some(text(&event["input"], "id").to_owned())
+                } else {
+                    async_questions::as_operation(event).and_then(|op| op.input)
+                }
+            }),
             _ => None,
         };
-        let changed = !retried.is_empty();
+        let changed = retried.len() != 0;
         let mut callbacks = self
             .config
             .changed
@@ -404,7 +404,7 @@ impl Session {
             .map(|_| Vec::with_capacity(retried.len()));
         let mut opens_turn = false;
         let mut has_delegation = false;
-        for (index, (event, line)) in retried.into_iter().enumerate() {
+        for (index, (event, line)) in retried.enumerate() {
             owner.state.apply_line(&event, &line)?;
             let kind = text(&event, "type");
             if kind == "message" && text(&event["message"], "role") == "assistant" {
