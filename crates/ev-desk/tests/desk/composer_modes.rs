@@ -45,7 +45,7 @@ fn an_active_goal_adds_no_row_but_a_paused_goal_is_named() {
 }
 
 #[test]
-fn an_active_goal_names_the_field_even_with_a_draft() {
+fn an_active_goal_names_the_field_without_a_badge_on_the_draft() {
     for (journal, label) in [
         (
             format!("{}\n{GOAL}", calm()),
@@ -62,10 +62,7 @@ fn an_active_goal_names_the_field_even_with_a_draft() {
             if !draft.is_empty() {
                 rig.type_text(draft);
                 rig.nudge();
-                let (x, y, w, h) = rig.rect_of("Goal active").expect("visible mode");
-                let field = rig.composer_rect();
-                assert!(x >= field.x && x + w <= field.x + field.w);
-                assert!(y >= field.y && y + h <= field.y + field.h);
+                assert!(rig.rect_of("Goal active").is_none());
             }
             let geometry = rig.script.handler().geometry();
             assert!(
