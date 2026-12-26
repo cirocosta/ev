@@ -3,6 +3,7 @@
 //! Reads fold committed records without loading, recovering, or claiming a
 //! session. Receipt appends one `mail` event and never schedules a turn; an
 //! already running turn delivers mail at its next steering boundary.
+use crate::catalog::FileKey;
 use crate::journal::{AppendClass, Journal, decode};
 use crate::{
     ErrorCode, Inner, Manager, Result, Session, SessionError, Value, json, lock, now,
@@ -78,7 +79,7 @@ pub(crate) struct Passive {
 }
 #[derive(Default)]
 struct Folds {
-    by_id: std::collections::HashMap<String, (String, std::sync::Arc<Folded>)>,
+    by_id: std::collections::HashMap<String, (FileKey, std::sync::Arc<Folded>)>,
     /// Ids in the order they were folded, oldest first.
     order: std::collections::VecDeque<String>,
     bytes: usize,
@@ -102,12 +103,12 @@ const PASSIVE_BYTES: usize = 66 << 20;
 const _: () =
     assert!(PASSIVE_BYTES as u64 > crate::journal::MAX_LOG_BYTES + crate::journal::ENDING_HEADROOM);
 impl Passive {
-    fn get(&self, id: &str, stamp: &str) -> Option<std::sync::Arc<Folded>> {
+    fn get(&self, id: &str, stamp: FileKey) -> Option<std::sync::Arc<Folded>> {
         let folds = lock(&self.state);
         let (kept, folded) = folds.by_id.get(id)?;
-        (kept == stamp).then(|| folded.clone())
+        (*kept == stamp).then(|| folded.clone())
     }
-    fn insert(&self, id: &str, stamp: String, folded: std::sync::Arc<Folded>) {
+    fn insert(&self, id: &str, stamp: FileKey, folded: std::sync::Arc<Folded>) {
         let mut folds = lock(&self.state);
         folds.count += 1;
         if folded.bytes > PASSIVE_BYTES {
@@ -220,8 +221,8 @@ impl Manager {
         }
         // taken before the fold: a write during it changes the stamp, so a
         // later read folds again rather than reuse what this one saw.
-        let stamp = crate::stamp(&metadata);
-        if let Some(folded) = self.passive.get(id, &stamp) {
+        let stamp = FileKey::of(&metadata);
+        if let Some(folded) = self.passive.get(id, stamp) {
             return Ok(folded);
         }
         let mut lines = Vec::new();

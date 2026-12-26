@@ -3095,17 +3095,25 @@ fn passive_folds_keep_a_bounded_number_of_bytes() {
             bytes,
         })
     };
+    let key = FileKey {
+        device: 1,
+        inode: 1,
+        size: 1,
+        mtime_seconds: 1,
+        mtime_nanoseconds: 0,
+    };
     for id in ["a", "b", "c"] {
-        passive.insert(id, "1".into(), folded(PASSIVE_BYTES / 3 + 1));
+        passive.insert(id, key, folded(PASSIVE_BYTES / 3 + 1));
     }
     let (kept, bytes) = passive.kept();
     assert_eq!(kept, 2);
     assert!(bytes <= PASSIVE_BYTES);
-    assert!(passive.get("a", "1").is_none());
-    assert!(passive.get("c", "1").is_some());
-    assert!(passive.get("c", "2").is_none());
-    passive.insert("huge", "1".into(), folded(PASSIVE_BYTES + 1));
-    assert!(passive.get("huge", "1").is_none());
+    assert!(passive.get("a", key).is_none());
+    assert!(passive.get("c", key).is_some());
+    let changed = FileKey { size: 2, ..key };
+    assert!(passive.get("c", changed).is_none());
+    passive.insert("huge", key, folded(PASSIVE_BYTES + 1));
+    assert!(passive.get("huge", key).is_none());
 }
 
 #[test]
