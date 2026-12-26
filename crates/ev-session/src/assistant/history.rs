@@ -24,7 +24,7 @@ impl Session {
             if previous == self.id() {
                 return None;
             }
-            let (messages, next) = manager
+            let (lines, next) = manager
                 .passive(&previous, |summary, lines| {
                     if summary.status != "closed" {
                         return None;
@@ -38,11 +38,14 @@ impl Session {
                         return None;
                     }
                     Some((
-                        recent_chat(lines),
+                        lines.to_vec(),
                         header["assistant"]["previous"].as_str().map(str::to_owned),
                     ))
                 })
                 .ok()??;
+            // The loaded case holds the session lock inside passive. Only
+            // copy Bytes handles there, then decode the chat after release.
+            let messages = recent_chat(&lines);
             if !messages.is_empty() {
                 return Some(messages);
             }
