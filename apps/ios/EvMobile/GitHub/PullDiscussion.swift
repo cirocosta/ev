@@ -213,8 +213,11 @@ final class PullDiscussion {
         /// no suspension inside the transaction: a sibling cannot read a partial update.
         func update(_ change: @Sendable (inout [Pending]) -> Bool) throws -> JournalSnapshot {
             var records: [Pending]
-            do { records = try JSONDecoder().decode([Pending].self, from: Data(contentsOf: file)) }
-            catch let error as CocoaError where error.code == .fileReadNoSuchFile { records = [] }
+            do {
+                records = try JSONDecoder().decode([Pending].self, from: Data(contentsOf: file))
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                records = []
+            }
             if change(&records) {
                 try FileManager.default.createDirectory(
                     at: file.deletingLastPathComponent(),
@@ -386,8 +389,11 @@ final class PullDiscussion {
             while isOwner() {
                 let journalAtStart = journalRevision?.value
                 let result: Result<GitHub.Detail, Error>
-                do { result = try await .success(fetch()) }
-                catch { result = .failure(error) }
+                do {
+                    result = try await .success(fetch())
+                } catch {
+                    result = .failure(error)
+                }
                 let snapshot = await journalRevision?.read()
                 guard isOwner() else { break }
                 if let next = followUp {

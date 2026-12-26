@@ -207,8 +207,8 @@ private struct GitHubPhotoTile: View {
         .onChange(of: key) { _, _ in
             result = nil; selected = false; temporary = nil; retried = nil; finishedRetry = nil
         }
-        .onChange(of: visible) {
-            _, visible in if !visible, !selected {
+        .onChange(of: visible) { _, visible in
+            if !visible, !selected {
                 result = nil
             }
         }

@@ -97,8 +97,8 @@ struct Composer: View {
         }
         .onChange(of: focused) { _, now in typing = now }
         .onChange(of: model.state.planningPending) { _, _ in mode = .queue }
-        .onChange(of: model.state.runningTurn) {
-            _, turn in if turn == nil {
+        .onChange(of: model.state.runningTurn) { _, turn in
+            if turn == nil {
                 mode = .queue
             }
         }
