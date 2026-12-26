@@ -1,0 +1,180 @@
+pair=1 filler=262144
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=126155307 request_us=9530.042 max_reader_lock_wait_us=19.708 observer_acquisitions=123
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.04s
+
+
+running 1 test
+test assistant::tests::dot_history_density ... handles=488 handle_array_bytes=15616 clone_p50_ns=750 clone_p95_ns=792
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.03s
+
+pair=1 filler=900
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=125893293 request_us=57617.500 max_reader_lock_wait_us=308.917 observer_acquisitions=736
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.15s
+
+
+running 1 test
+test assistant::tests::dot_history_density ... handles=121867 handle_array_bytes=3899744 clone_p50_ns=207666 clone_p95_ns=230250
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.10s
+
+pair=2 filler=900
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=125893293 request_us=57603.125 max_reader_lock_wait_us=304.084 observer_acquisitions=737
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.15s
+
+
+running 1 test
+test assistant::tests::dot_history_density ... handles=121867 handle_array_bytes=3899744 clone_p50_ns=230541 clone_p95_ns=235000
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.10s
+
+pair=2 filler=262144
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=126155307 request_us=9357.875 max_reader_lock_wait_us=0.042 observer_acquisitions=121
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.04s
+
+
+running 1 test
+test assistant::tests::dot_history_density ... handles=488 handle_array_bytes=15616 clone_p50_ns=750 clone_p95_ns=792
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.03s
+
+pair=3 filler=262144
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=126155307 request_us=9368.917 max_reader_lock_wait_us=0.084 observer_acquisitions=121
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.04s
+
+
+running 1 test
+test assistant::tests::dot_history_density ... handles=488 handle_array_bytes=15616 clone_p50_ns=750 clone_p95_ns=792
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.03s
+
+pair=3 filler=900
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=125893293 request_us=57319.375 max_reader_lock_wait_us=304.958 observer_acquisitions=733
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.15s
+
+
+running 1 test
+test assistant::tests::dot_history_density ... handles=121867 handle_array_bytes=3899744 clone_p50_ns=230166 clone_p95_ns=232958
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.10s
+
+pair=4 filler=900
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=125893293 request_us=57003.291 max_reader_lock_wait_us=312.292 observer_acquisitions=729
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.15s
+
+
+running 1 test
+test assistant::tests::dot_history_density ... handles=121867 handle_array_bytes=3899744 clone_p50_ns=211208 clone_p95_ns=235250
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.10s
+
+pair=4 filler=262144
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=126155307 request_us=9392.750 max_reader_lock_wait_us=0.084 observer_acquisitions=121
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.04s
+
+
+running 1 test
+test assistant::tests::dot_history_density ... handles=488 handle_array_bytes=15616 clone_p50_ns=750 clone_p95_ns=791
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.03s
+
+pair=5 filler=262144
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=126155307 request_us=9234.084 max_reader_lock_wait_us=0.084 observer_acquisitions=119
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.04s
+
+
+running 1 test
+test assistant::tests::dot_history_density ... handles=488 handle_array_bytes=15616 clone_p50_ns=750 clone_p95_ns=792
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.03s
+
+pair=5 filler=900
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=125893293 request_us=57383.125 max_reader_lock_wait_us=318.000 observer_acquisitions=734
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.15s
+
+
+running 1 test
+test assistant::tests::dot_history_density ... handles=121867 handle_array_bytes=3899744 clone_p50_ns=191459 clone_p95_ns=249083
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.10s
+
+pair=6 filler=900
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=125893293 request_us=58452.334 max_reader_lock_wait_us=301.000 observer_acquisitions=748
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.15s
+
+
+running 1 test
+test assistant::tests::dot_history_density ... handles=121867 handle_array_bytes=3899744 clone_p50_ns=213875 clone_p95_ns=232833
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.10s
+
+pair=6 filler=262144
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=126155307 request_us=9178.875 max_reader_lock_wait_us=0.042 observer_acquisitions=119
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.04s
+
+
+running 1 test
+test assistant::tests::dot_history_density ... handles=488 handle_array_bytes=15616 clone_p50_ns=750 clone_p95_ns=792
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.03s
+

@@ -1,0 +1,7 @@
+
+running 1 test
+test assistant::tests::dot_history_density ... filler_size=262144 commentary_count=481 actual_bytes=126155307
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.14s
+

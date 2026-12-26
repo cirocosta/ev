@@ -1,0 +1,4 @@
+   Compiling ev-validate v0.1.0 (/private/tmp/dot-ev2332-landed.QyPQDP/head/crates/ev-validate)
+   Compiling ev-session v0.1.0 (/private/tmp/dot-ev2332-landed.QyPQDP/head/crates/ev-session)
+    Finished `release` profile [optimized] target(s) in 29.90s
+  Executable unittests src/lib.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/ev_session-547cf05f573d59f4)

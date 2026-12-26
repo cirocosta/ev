@@ -1,0 +1,96 @@
+pair=1 mode=old
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=125893293 request_us=53064.958 max_reader_lock_wait_us=52883.667 observer_acquisitions=3
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1265 filtered out; finished in 0.15s
+
+pair=1 mode=landed
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=125893293 request_us=56236.750 max_reader_lock_wait_us=321.083 observer_acquisitions=720
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.15s
+
+pair=2 mode=landed
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=125893293 request_us=57243.084 max_reader_lock_wait_us=328.375 observer_acquisitions=733
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.15s
+
+pair=2 mode=old
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=125893293 request_us=53110.333 max_reader_lock_wait_us=53015.875 observer_acquisitions=2
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1265 filtered out; finished in 0.14s
+
+pair=3 mode=old
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=125893293 request_us=52592.500 max_reader_lock_wait_us=52495.833 observer_acquisitions=2
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1265 filtered out; finished in 0.14s
+
+pair=3 mode=landed
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=125893293 request_us=57487.208 max_reader_lock_wait_us=314.584 observer_acquisitions=736
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.15s
+
+pair=4 mode=landed
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=125893293 request_us=57421.375 max_reader_lock_wait_us=310.333 observer_acquisitions=736
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.15s
+
+pair=4 mode=old
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=125893293 request_us=53263.000 max_reader_lock_wait_us=53165.042 observer_acquisitions=2
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1265 filtered out; finished in 0.14s
+
+pair=5 mode=old
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=125893293 request_us=53047.625 max_reader_lock_wait_us=52950.709 observer_acquisitions=2
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1265 filtered out; finished in 0.14s
+
+pair=5 mode=landed
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=125893293 request_us=56747.666 max_reader_lock_wait_us=341.875 observer_acquisitions=726
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.15s
+
+pair=6 mode=landed
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=125893293 request_us=57120.417 max_reader_lock_wait_us=311.833 observer_acquisitions=731
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.15s
+
+pair=6 mode=old
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... actual_bytes=125893293 request_us=53497.334 max_reader_lock_wait_us=53396.333 observer_acquisitions=2
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1265 filtered out; finished in 0.14s
+
