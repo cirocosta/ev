@@ -1,5 +1,5 @@
 .PHONY: fmt check check-modules docs-check shell-fmt shell-check swift-fmt swift-check swift-format-version \
-	test test-short test-install view view-check view-test view-perf view-perf-baseline \
+	test test-short test-install test-scripts view view-check view-test view-perf view-perf-baseline \
 	desk desk-check desk-test desk-perf desk-perf-baseline \
 	install dev-install local-app-install signing-setup workers server-perf server-perf-compare server-scale \
 	macos-app macos-icon macos-test
@@ -85,6 +85,9 @@ DOCS_CHECK_PYTHON := uv run --with markdown-it-py==4.0.0 python -B
 docs-check:
 	$(DOCS_CHECK_PYTHON) -m unittest discover -s scripts -p test_check_docs.py
 	$(DOCS_CHECK_PYTHON) scripts/check_docs.py
+
+test-scripts:
+	$(DOCS_CHECK_PYTHON) -m unittest discover -v -s scripts -p 'test_*.py'
 
 # deterministic tests use fake providers and scratch paths. Live integrations opt in.
 test: test-install

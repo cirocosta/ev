@@ -45,7 +45,8 @@ def parse_bench(text):
     """Returns the EV_BENCH objects in text, ignoring other output."""
     prefix = "EV_BENCH "
     rows = []
-    for line in text.splitlines():
+    # splitlines would also split Unicode separators inside JSON strings.
+    for line in text.split("\n"):
         if line.startswith(prefix):
             rows.append(json.loads(line[len(prefix) :]))
     return rows
@@ -226,24 +227,27 @@ def wait_quiet(load, wait):
     start = time.monotonic()
     while True:
         busy = os.getloadavg()[0] >= load
-        try:
-            text = Path("/proc/meminfo").read_text()
-        except OSError:
-            text = ""
-        mem = {}
-        for line in text.splitlines():
-            name, _, rest = line.partition(":")
-            fields = rest.split(maxsplit=1)
-            if fields:
-                mem[name] = int(fields[0])
-        busy = busy or mem.get("Dirty", 0) + mem.get("Writeback", 0) >= 16 * 1024
+        if not busy:
+            try:
+                text = Path("/proc/meminfo").read_text()
+            except OSError:
+                text = ""
+            mem = {}
+            for line in text.splitlines():
+                name, _, rest = line.partition(":")
+                if name not in ("Dirty", "Writeback"):
+                    continue
+                fields = rest.split(maxsplit=1)
+                if fields:
+                    mem[name] = int(fields[0])
+            busy = mem.get("Dirty", 0) + mem.get("Writeback", 0) >= 16 * 1024
         waited = time.monotonic() - start
         if not busy:
             break
         if waited >= wait:
             print(f"warning: host still busy after {waited:.0f}s, running anyway")
             return
-        time.sleep(1)
+        time.sleep(min(1, wait - waited))
     if waited >= 1:
         print(f"waited {waited:.0f}s for a quiet host")
 

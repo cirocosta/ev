@@ -4,6 +4,7 @@ import shlex
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from json import JSONDecodeError
 from subprocess import CompletedProcess
 from unittest.mock import Mock, patch
 
@@ -92,13 +93,33 @@ class PerfCompare(unittest.TestCase):
             redirect_stdout(log),
         ):
             path.return_value.read_text.side_effect = [
-                "Dirty: 8192 kB\nWriteback: 8192 kB\n",
+                "Unrelated: unavailable\nDirty: 8192 kB\nWriteback: 8192 kB\n",
                 FileNotFoundError,
             ]
             clock.monotonic.side_effect = [0, 0, 1]
             wait_quiet(load=2, wait=5)
         clock.sleep.assert_called_once_with(1)
         self.assertEqual(log.getvalue(), "waited 1s for a quiet host\n")
+
+    def test_wait_quiet_does_not_sleep_below_the_memory_threshold(self):
+        for meminfo in (
+            "Dirty: 8191 kB\nWriteback: 8192 kB\n",
+            "Dirty: 16383 kB\n",
+            "Writeback: 16383 kB\n",
+        ):
+            log = StringIO()
+            with (
+                self.subTest(meminfo=meminfo),
+                patch("perf_compare.os.getloadavg", return_value=(0, 0, 0)),
+                patch("perf_compare.Path") as path,
+                patch("perf_compare.time") as clock,
+                redirect_stdout(log),
+            ):
+                path.return_value.read_text.return_value = meminfo
+                clock.monotonic.side_effect = [0, 0, 5]
+                wait_quiet(load=2, wait=5)
+                clock.sleep.assert_not_called()
+                self.assertEqual(log.getvalue(), "")
 
     def test_wait_quiet_warns_and_proceeds_at_the_deadline(self):
         log = StringIO()
@@ -108,10 +129,10 @@ class PerfCompare(unittest.TestCase):
             patch("perf_compare.time") as clock,
             redirect_stdout(log),
         ):
-            path.return_value.read_text.return_value = ""
-            clock.monotonic.side_effect = [10, 10, 11]
-            wait_quiet(load=2, wait=1)
-        clock.sleep.assert_called_once_with(1)
+            clock.monotonic.side_effect = [10, 10, 10.75]
+            wait_quiet(load=2, wait=0.75)
+        path.assert_not_called()
+        clock.sleep.assert_called_once_with(0.75)
         self.assertEqual(
             log.getvalue(), "warning: host still busy after 1s, running anyway\n"
         )
@@ -123,6 +144,17 @@ class PerfCompare(unittest.TestCase):
             'EV_BENCH {"a": 2}\n'
         )
         self.assertEqual(parse_bench(text), [{"a": 1}, {"a": 2}])
+
+    def test_parse_preserves_unicode_separators_inside_records(self):
+        text = 'EV_BENCH {"case": "a\u2028b\u2029c"}\r\nEV_BENCH {"case": "next"}'
+        self.assertEqual(
+            parse_bench(text), [{"case": "a\u2028b\u2029c"}, {"case": "next"}]
+        )
+
+    def test_parse_rejects_malformed_benchmark_records(self):
+        text = 'EV_BENCH {"a": 1}\nEV_BENCH {"a":\nEV_BENCH {"a": 2}\n'
+        with self.assertRaises(JSONDecodeError):
+            parse_bench(text)
 
     def test_rounds_take_min_time_and_median_counts(self):
         rounds = [
@@ -151,6 +183,16 @@ class PerfCompare(unittest.TestCase):
         self.assertEqual(got, ["allocs_per_event 31.6 -> 32.6"])
         jitter = row(100, allocs_per_event=31.604)
         self.assertEqual(flags(row(100, allocs_per_event=31.6), jitter), [])
+
+    def test_allocation_bytes_use_a_relative_threshold(self):
+        more = row(100, alloc_bytes_per_event=10000)
+        at_threshold = row(100, alloc_bytes_per_event=9900)
+        above_threshold = row(100, alloc_bytes_per_event=9899)
+        self.assertEqual(flags(at_threshold, more), [])
+        self.assertEqual(flags(more, at_threshold), [])
+        self.assertEqual(
+            flags(above_threshold, more), ["alloc_bytes_per_event 9899 -> 10000"]
+        )
 
     def test_switches_alone_do_not_mark_a_row(self):
         base = combine([[row(100)]], [row(1, switches_per_event=1.0)])

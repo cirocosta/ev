@@ -134,6 +134,31 @@ test_worker_job_validation() {
     echo 'PASS positive worker jobs with leading zeros reach Docker preflight'
 }
 
+test_worker_output_allocation_failure() {
+    local status=0
+    mkdir "$work/worker-commands"
+    cat >"$work/worker-commands/mktemp" <<'EOF'
+#!/bin/sh
+set -eu
+case "$2" in
+    */source.XXXXXX)
+        stage=${2%XXXXXX}fixture
+        mkdir "$stage"
+        printf '%s\n' "$stage" ;;
+    */workers.XXXXXX) exit 73 ;;
+    *) exit 74 ;;
+esac
+EOF
+    chmod +x "$work/worker-commands/mktemp"
+    PATH="$work/worker-commands:$PATH" INSTALL_TEST_DOCKER_READY=1 WORKER_JOBS=4 \
+        EV_WORKER_CACHE="$work/worker-cache" WORKER_OUTPUT="$work/worker-output" \
+        bash "$root/scripts/build-workers.sh" >"$work/stdout" 2>"$work/stderr" || status=$?
+    [ "$status" -eq 73 ] || fail 'worker build did not preserve the output allocation error'
+    [ ! -e "$work/worker-cache/source.fixture" ] || fail 'output allocation failure left worker source staging behind'
+    [ "$(cat "$work/docker.log")" = info ] || fail 'output allocation failure ran Docker beyond preflight'
+    echo 'PASS worker output allocation failure removes source staging'
+}
+
 test_conflicting_workers() {
     if run_make install INSTALL_WORKERS=0 "WORKER_ARTIFACTS=$work/prebuilt workers"; then fail 'explicit disabled bundles accepted artifacts'; fi
     [ ! -e "$BINDIR" ] && [ ! -e "$work/cargo.log" ] || fail 'conflicting options caused installation effects'
@@ -203,7 +228,8 @@ main() {
     # test-local-app-install.sh covers the app that macOS adds by default.
     export INSTALL_VIEW=
     for test in test_dev_install test_plain_install test_direct_installer test_prebuilt_workers \
-        test_docker_preflight test_worker_job_validation test_conflicting_workers test_worker_production test_cli_profiles test_package_profiles; do
+        test_docker_preflight test_worker_job_validation test_worker_output_allocation_failure \
+        test_conflicting_workers test_worker_production test_cli_profiles test_package_profiles; do
         reset
         "$test"
     done
