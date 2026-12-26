@@ -391,6 +391,8 @@ impl Manager {
 enum ResourceCleanup {
     Pending,
     Running,
+    /// only the closed chapter's local shells still need cleanup.
+    DrainingShells,
     Complete,
 }
 
@@ -491,6 +493,7 @@ pub struct Session {
     subscriber_walk: session_perf::SubscriberWalk,
     config: Arc<Config>,
     tools: OnceLock<Arc<ev_tools::ToolSet>>,
+    shell_chapter: OnceLock<(ev_protocol::assistants::AssistantId, u64)>,
     attachment_root: OnceLock<save_attachment::WorkspaceRoot>,
     /// Optional decoder help, used only after releasing the owner lock.
     skill_matches: Mutex<ev_protocol::authority::SkillMatches>,
@@ -689,6 +692,7 @@ impl Session {
             subscriber_walk: session_perf::SubscriberWalk::default(),
             config: manager.config.clone(),
             tools: OnceLock::new(),
+            shell_chapter: OnceLock::new(),
             attachment_root: OnceLock::new(),
             skill_matches: Mutex::default(),
             blob_lock: Mutex::new(()),

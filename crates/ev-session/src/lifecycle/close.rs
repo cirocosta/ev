@@ -154,7 +154,15 @@ impl Session {
         Ok(owner)
     }
 
-    pub(crate) fn close_resources(&self, mut owner: MutexGuard<'_, Inner>) -> Result<()> {
+    pub(crate) fn close_resources(&self, owner: MutexGuard<'_, Inner>) -> Result<()> {
+        self.clean_up(owner, ResourceCleanup::Complete)
+    }
+
+    pub(crate) fn drain_chapter_shells(&self, owner: MutexGuard<'_, Inner>) -> Result<()> {
+        self.clean_up(owner, ResourceCleanup::DrainingShells)
+    }
+
+    fn clean_up(&self, mut owner: MutexGuard<'_, Inner>, target: ResourceCleanup) -> Result<()> {
         while owner.resource_cleanup == ResourceCleanup::Running {
             owner = self
                 .changed
@@ -164,16 +172,23 @@ impl Session {
         if owner.resource_cleanup == ResourceCleanup::Complete {
             return Ok(());
         }
+        let draining = owner.resource_cleanup == ResourceCleanup::DrainingShells;
         owner.resource_cleanup = ResourceCleanup::Running;
         drop(owner);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if let Some(tools) = self.tools.get() {
-                tools.close();
+                if draining {
+                    tools.close_shells();
+                } else if target == ResourceCleanup::DrainingShells {
+                    tools.close_extensions();
+                } else {
+                    tools.close();
+                }
             }
         }));
         let mut owner = lock(&self.inner);
         owner.resource_cleanup = if result.is_ok() {
-            ResourceCleanup::Complete
+            target
         } else {
             ResourceCleanup::Pending
         };
