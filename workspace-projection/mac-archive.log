@@ -1,0 +1,15 @@
+   Compiling ev-protocol v0.1.0 (/private/tmp/dot-ev2338-c.JBCweJ/repo/crates/ev-protocol)
+   Compiling ev-client v0.1.0 (/private/tmp/dot-ev2338-c.JBCweJ/repo/crates/ev-client)
+   Compiling ev-live v0.1.0 (/private/tmp/dot-ev2338-c.JBCweJ/repo/crates/ev-live)
+    Finished `release` profile [optimized] target(s) in 44.34s
+     Running tests/live/main.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/live-d7a8731502fca993)
+
+running 5 tests
+test archives::a_closed_library_builds_nothing_and_drops_what_it_held ... ok
+test archives::a_new_snapshot_names_the_one_region_that_changed ... ok
+test archives::records_are_closed_reviewed_or_owned_by_a_closed_session_and_newest_first ... ok
+test archives::the_listing_says_how_far_an_archive_got ... ok
+test archives::the_search_matches_title_summary_label_machine_and_repository ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 398 filtered out; finished in 0.16s
+

@@ -1,0 +1,28 @@
+   Compiling ev-protocol v0.1.0 (/private/tmp/dot-ev2338-c.JBCweJ/repo/crates/ev-protocol)
+   Compiling ev-client v0.1.0 (/private/tmp/dot-ev2338-c.JBCweJ/repo/crates/ev-client)
+   Compiling ev-provider v0.1.0 (/private/tmp/dot-ev2338-c.JBCweJ/repo/crates/ev-provider)
+   Compiling ev-voice v0.1.0 (/private/tmp/dot-ev2338-c.JBCweJ/repo/crates/ev-voice)
+   Compiling ev-tools v0.1.0 (/private/tmp/dot-ev2338-c.JBCweJ/repo/crates/ev-tools)
+   Compiling ev-store v0.1.0 (/private/tmp/dot-ev2338-c.JBCweJ/repo/crates/ev-store)
+   Compiling ev-dictation v0.1.0 (/private/tmp/dot-ev2338-c.JBCweJ/repo/crates/ev-dictation)
+   Compiling ev-live v0.1.0 (/private/tmp/dot-ev2338-c.JBCweJ/repo/crates/ev-live)
+   Compiling ev-session v0.1.0 (/private/tmp/dot-ev2338-c.JBCweJ/repo/crates/ev-session)
+   Compiling ev-remote v0.1.0 (/private/tmp/dot-ev2338-c.JBCweJ/repo/crates/ev-remote)
+   Compiling ev-desk v0.1.0 (/private/tmp/dot-ev2338-c.JBCweJ/repo/crates/ev-desk)
+   Compiling ev-server v0.1.0 (/private/tmp/dot-ev2338-c.JBCweJ/repo/crates/ev-server)
+    Finished `release` profile [optimized] target(s) in 1m 35s
+     Running tests/desk/main.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/desk-a542b6119918ca25)
+
+running 9 tests
+test feed_turn_rows::a_finished_turns_line_shows_while_the_pointer_is_on_its_answer ... ok
+test feed_turn_rows::a_turn_that_shows_nothing_yet_says_thinking_where_its_first_row_comes ... ok
+test feed_turn_rows::a_turn_with_no_api_key_ends_with_the_connection_and_a_compact_the_same_way ... ok
+test feed_turn_rows::a_turns_end_says_how_long_it_worked_its_tokens_its_cost_or_its_error ... ok
+test feed_turn_rows::editing_sources_leaves_a_put_away_draft_alone ... ok
+test feed_turn_rows::long_content_is_painted_as_rows_of_at_most_40_lines ... ok
+test feed_turn_rows::notes_between_turns_say_what_happened_in_the_products_words ... ok
+test feed_turn_rows::review_changes_uses_the_clicked_turn_not_the_session_checkout ... ok
+test feed_turn_rows::the_workspace_line_comes_before_the_first_turn ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 1978 filtered out; finished in 0.03s
+
