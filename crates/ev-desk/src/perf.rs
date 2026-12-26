@@ -61,6 +61,7 @@ pub const CASES: &[Case] = &[
     Case::new("desk.palette_files_50k", 4000, palette_files_50k),
     Case::new("desk.palette_steady", 1500, palette_steady).zero_alloc(),
     Case::new("desk.palette_keystroke", 2000, palette_keystroke),
+    Case::new("desk.palette_type", 2000, palette_type),
     Case::new("desk.mention_dir_keystroke", 1000, mention_dir_keystroke),
     Case::new("desk.terminal_busy", 1000, terminal_busy),
     // the editor's own budgets (`edit.type`, `edit.scroll`): measured with the
@@ -1520,6 +1521,65 @@ fn palette_keystroke(run: &mut Run) {
             frames as f64 / PALETTE_SAMPLES as f64,
         );
         note_retired(bench, run);
+    });
+}
+
+/// `desk.palette_type`: a query typed one character at a time and
+/// deleted again, as a reader does. A sample is what the window's thread
+/// spends on a character: the frame that takes it and the frame that
+/// shows its rows, without the wait for the worker between the two.
+fn palette_type(run: &mut Run) {
+    let spec = palette_spec(10_000, false);
+    with_world(spec, run, |bench, run| {
+        palette_world(spec, Over::Empty, bench);
+        let mut sums = Sums::default();
+        let (mut shaped, mut typed) = (0, String::new());
+        for n in 0..PALETTE_SAMPLES {
+            // up the query and down again
+            let step = n % (2 * QUERY.len());
+            if let Some(next) = QUERY.get(step..=step) {
+                typed.push_str(next);
+                bench.text(next);
+            } else {
+                typed.pop();
+                bench.send(Event::Key(
+                    ev_host::KeyEvent::new(ev_host::KeyState::Down, ev_host::Key::Backspace)
+                        .with_code(ev_host::code::BACKSPACE),
+                ));
+            }
+            let edit = bench.measured();
+            let started = Instant::now();
+            while !bench
+                .desk()
+                .palette()
+                .is_some_and(|p| p.current() || p.ready())
+            {
+                assert!(started.elapsed() < Duration::from_secs(5), "rank timed out");
+                std::thread::yield_now();
+            }
+            bench.nudge();
+            let rows = bench.measured();
+            assert!(
+                palette_result(bench.desk().palette(), &typed, spec.sessions),
+                "the second frame shows the rows for {typed:?}"
+            );
+            let mut sample = edit.sample;
+            sample.nanos += rows.sample.nanos;
+            sample.allocs += rows.sample.allocs;
+            sample.alloc_bytes += rows.sample.alloc_bytes;
+            sample.instructions += rows.sample.instructions;
+            for frame in [&edit, &rows] {
+                let stats = frame.stats.as_ref().expect("each frame is built");
+                sums.add(stats, frame.sample.allocs);
+                shaped += stats.texts_shaped;
+            }
+            run.record(sample);
+        }
+        run.note(
+            "texts_shaped_per_key",
+            f64::from(shaped) / PALETTE_SAMPLES as f64,
+        );
+        finish(bench, run, &sums);
     });
 }
 
