@@ -26,6 +26,9 @@ pub(crate) const CASES: &[Case] = &[
     Case::new("desk.review_split_50", 0, split::<50>).report_only(),
     Case::new("desk.review_split_500", 0, split::<500>).report_only(),
     Case::new("desk.review_split_5000", 0, split::<5000>).report_only(),
+    Case::new("desk.review_arrivals_5000.1", 0, arrivals::<1>).report_only(),
+    Case::new("desk.review_arrivals_5000.50", 0, arrivals::<50>).report_only(),
+    Case::new("desk.review_arrivals_5000.500", 0, arrivals::<500>).report_only(),
     Case::new("desk.review_relist_5000", 0, relist::<5000>).report_only(),
     Case::new("desk.review_retired_payload", 0, retired_payload).report_only(),
     Case::new("desk.review_worker_adopt", 0, worker_adopt).report_only(),
@@ -189,6 +192,26 @@ fn split<const N: usize>(run: &mut Run) {
         surface.set_external_offset(surface.row_content_top(heading).unwrap());
         run.sample(|| diff.show_stack(&files, &patches, true, true));
         assert_eq!(diff.view.surface().len(), 50_001 - N * edits);
+    }
+}
+
+/// Patches of `K` files, spread over 5,000, that one frame takes in.
+fn arrivals<const K: usize>(run: &mut Run) {
+    const FILES: usize = 5000;
+    let cx = context();
+    let files: Vec<_> = (0..FILES).map(|at| file(at, 4)).collect();
+    let all = files.iter().map(|file| patch_rows(file, 10));
+    let all: super::StackPatches = all.enumerate().collect();
+    let late = |at: &usize| at % (FILES / K) == FILES / K / 2;
+    let mut read = all.clone();
+    read.retain(|at, _| !late(at));
+    let changed = (K == 1).then_some(FILES / 2);
+    for _ in 0..41 {
+        let mut diff = Diff::new(&cx);
+        diff.show_stack(&files, &read, false, true);
+        assert_eq!(diff.view.surface().len(), 50_000 - 9 * K);
+        run.sample(|| diff.show_stack_observed(&files, &all, false, false, changed, || {}));
+        assert_eq!(diff.view.surface().len(), 50_000);
     }
 }
 
