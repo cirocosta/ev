@@ -141,6 +141,11 @@ impl Edit {
         }
     }
 
+    /// A save, a changed draft or an active composition may not be lost on quit.
+    fn blocks_close(&self) -> bool {
+        self.saving || self.state.text() != self.original || self.state.composition().is_some()
+    }
+
     fn awaits_title(&self) -> bool {
         self.field == Field::Title && self.title_base.is_none()
     }
@@ -330,6 +335,20 @@ pub struct Details {
 }
 
 impl Details {
+    /// Brings the editor back into reach, including a folded goal section.
+    pub(crate) fn reveal_edit(&mut self) {
+        if let Some(edit) = &mut self.edit.open {
+            edit.focus = true;
+            if matches!(edit.field, Field::Description | Field::Goal) {
+                self.sections.closed.remove("Goal");
+            }
+        }
+    }
+
+    pub(crate) fn blocks_close(&self) -> bool {
+        self.edit.open.as_ref().is_some_and(Edit::blocks_close)
+    }
+
     /// Opens or refocuses the title editor without replacing a title draft.
     /// `named` is a title the reader typed; false when an open editor
     /// could not take it, because it holds other words of theirs.

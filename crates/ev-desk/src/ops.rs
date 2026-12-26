@@ -840,6 +840,21 @@ impl Desk {
             self.notify(QUIT_BLOCKED.to_owned());
             return true;
         }
+        // Details drafts belong to the session, even after its tab closes.
+        if let Some(key) = self
+            .details
+            .iter()
+            .find(|(_, details)| details.blocks_close())
+            .map(|(key, _)| key.clone())
+        {
+            self.show_session(&key);
+            self.open_details_view();
+            if let Some(details) = self.details.get_mut(&key) {
+                details.reveal_edit();
+            }
+            self.notify("Finish the current Details edit before quitting.".to_owned());
+            return true;
+        }
         // unsaved Settings edits too: the page shows with its question,
         // as the old viewer's settings window did
         if self.settings.blocks_close() {

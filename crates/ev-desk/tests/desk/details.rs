@@ -1863,3 +1863,281 @@ fn a_long_word_in_the_state_line_wraps_inside_the_column() {
     );
     assert!(detail.h > 30.0, "{detail:?} does not wrap");
 }
+
+const QUIT_DETAILS: &str = "Finish the current Details edit before quitting.";
+const UNSENT: &str = "Keep this unsent Details text";
+
+fn type_quit_draft(rig: &mut Rig, caption: &str) {
+    press(rig, caption);
+    rig.cmd('a', ev_host::code::A);
+    rig.type_text(UNSENT);
+    assert_quit_draft(rig);
+}
+
+fn assert_quit_draft(rig: &Rig) {
+    assert_eq!(
+        rig.script
+            .window(rig.window)
+            .and_then(|w| w.text_input())
+            .map(|i| i.text.as_str()),
+        Some(UNSENT)
+    );
+}
+
+fn refuse_details_quit(rig: &mut Rig, placeholder: &str) {
+    rig.script.command(ev_host::Command::QuitRequested);
+    rig.settle("quit decision", |desk| {
+        desk.quit_requested() || desk.notice() == Some(QUIT_DETAILS)
+    });
+    assert!(!rig.script.host().quit_called, "Quit lost a Details draft");
+    rig.nudge();
+    assert_eq!(rig.desk().active_key(), Some(&session()));
+    assert!(labelled(rig, placeholder), "reveal the editor");
+    assert_quit_draft(rig);
+}
+
+fn cancel_details_then_quit(rig: &mut Rig, bus: &common::Bus) {
+    escape(rig);
+    rig.nudge();
+    // A fake-source marker establishes no preceding save/submit, including
+    // a command that has not yet reached the source at the instant of Escape.
+    common::barrier::nothing_was_sent(rig, bus);
+    rig.script.command(ev_host::Command::QuitRequested);
+    rig.settle("quit accepted after Escape", |desk| desk.quit_requested());
+    assert!(rig.script.host().quit_called);
+}
+
+fn hidden_details_quit(journal: &str, caption: &str, placeholder: &str, fold: bool, close: bool) {
+    let (mut rig, bus) = details_bus(Rig::with_bus(journal));
+    type_quit_draft(&mut rig, caption);
+    if fold {
+        press(&mut rig, "Goal");
+        assert!(!labelled(&rig, placeholder));
+    }
+    rig.desk().toggle_details();
+    if close {
+        rig.desk().close_tab(0);
+    }
+    rig.nudge();
+    refuse_details_quit(&mut rig, placeholder);
+    cancel_details_then_quit(&mut rig, &bus);
+}
+
+#[test]
+fn quit_details_hidden_title() {
+    hidden_details_quit(
+        &session_with_title(),
+        "hi",
+        "Name this session",
+        false,
+        false,
+    );
+}
+
+#[test]
+fn quit_details_hidden_labels() {
+    hidden_details_quit(
+        &session_with_title(),
+        "Add labels",
+        "Labels separated by commas",
+        false,
+        false,
+    );
+}
+
+#[test]
+fn quit_details_hidden_folded_description() {
+    hidden_details_quit(
+        &session_with_title(),
+        "Set a goal",
+        "What is this session for?",
+        true,
+        false,
+    );
+}
+
+#[test]
+fn quit_details_hidden_folded_goal() {
+    hidden_details_quit(
+        &session_with_goal(),
+        "Edit",
+        "What should the session reach?",
+        true,
+        false,
+    );
+}
+
+#[test]
+fn quit_details_closed_owner_tab() {
+    hidden_details_quit(
+        &session_with_goal(),
+        "Edit",
+        "What should the session reach?",
+        true,
+        true,
+    );
+}
+
+#[test]
+fn quit_details_clean_editor_does_not_block() {
+    let mut rig = details(Rig::with_journal(&session_with_goal()));
+    press(&mut rig, "Edit");
+    rig.desk().toggle_details();
+    rig.nudge();
+    rig.script.command(ev_host::Command::QuitRequested);
+    rig.settle("clean editor quits", |desk| desk.quit_requested());
+    assert!(rig.script.host().quit_called);
+}
+
+#[test]
+fn quit_details_replaced_goal_keeps_draft() {
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_goal()));
+    type_quit_draft(&mut rig, "Edit");
+    press(&mut rig, "Goal");
+    rig.desk().toggle_details();
+    bus.append(r#"{"seq":8,"time":"2026-10-18T10:00:06Z","type":"goal","goal":{"id":"g2","action":"set","objective":"A replacement"}}"#);
+    rig.settle("replacement goal", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.facts().facts.goal.as_ref().is_some_and(|g| g.id == "g2"))
+    });
+    refuse_details_quit(&mut rig, "What should the session reach?");
+    cancel_details_then_quit(&mut rig, &bus);
+}
+
+#[test]
+fn quit_details_owner_archived_or_missing() {
+    use ev_live::{DirectoryUpdate, SessionStatus};
+    use std::sync::Arc;
+    for archived in [true, false] {
+        let listed = common::listed::summary("fixture", None, 0);
+        let other = common::listed::summary("other", None, 1);
+        let source =
+            common::listed::Listed::new(vec![listed.clone(), other.clone()], &session_with_goal());
+        let later = Arc::clone(&source.later);
+        let bus = source.bus();
+        let mut setup = ev_desk::app::Setup::new(Arc::new(source));
+        setup.open = vec![listed.key.clone()];
+        let firehose = Arc::new(ev_live::Firehose::new(common::calm()));
+        firehose.pause_live();
+        let mut rig = details(Rig::with_setup(setup, firehose));
+        rig.settle("listed live session", |desk| {
+            desk.sidebar()
+                .snapshot()
+                .rows
+                .iter()
+                .any(|row| row.key == session())
+                && desk
+                    .feed()
+                    .is_some_and(|f| matches!(f.snapshot().status, ev_live::Status::Live))
+        });
+        rig.nudge();
+        type_quit_draft(&mut rig, "Edit");
+        rig.desk().toggle_details();
+        rig.desk().close_tab(0);
+        let mut archived_summary = listed;
+        archived_summary.status = SessionStatus::Closed;
+        later.lock().expect("later").push(DirectoryUpdate::Listing {
+            machine: "alpha".into(),
+            sessions: if archived {
+                vec![archived_summary, other]
+            } else {
+                vec![other]
+            },
+        });
+        rig.settle(
+            if archived {
+                "owner archived in complete listing"
+            } else {
+                "owner absent in complete listing"
+            },
+            |desk| {
+                let snap = desk.hub().directory().load();
+                if archived {
+                    snap.rows
+                        .iter()
+                        .any(|row| row.key == session() && row.status == SessionStatus::Closed)
+                } else {
+                    !snap.rows.iter().any(|row| row.key == session())
+                }
+            },
+        );
+        refuse_details_quit(&mut rig, "What should the session reach?");
+        cancel_details_then_quit(&mut rig, &bus);
+    }
+}
+
+#[test]
+fn quit_details_saving_then_failed_edit_can_cancel() {
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_goal()));
+    type_quit_draft(&mut rig, "Edit");
+    bus.hold(true);
+    rig.enter(false);
+    bus.await_entered(1);
+    assert!(labelled(&rig, "Saving"));
+    press(&mut rig, "Goal");
+    rig.desk().toggle_details();
+    refuse_details_quit(&mut rig, "What should the session reach?");
+    assert!(labelled(&rig, "Saving"));
+    bus.refuse("fixture save was refused");
+    bus.hold(false);
+    wait_for_text(&mut rig, "fixture save was refused");
+    rig.desk().toggle_details();
+    refuse_details_quit(&mut rig, "What should the session reach?");
+    escape(&mut rig);
+    rig.nudge();
+    assert_eq!(goal_commands(&bus), 1, "no second save");
+    rig.script.command(ev_host::Command::QuitRequested);
+    rig.settle("quit after cancelling failed save", |desk| {
+        desk.quit_requested()
+    });
+    assert!(rig.script.host().quit_called);
+}
+
+#[test]
+fn quit_details_disconnected_owner_can_cancel() {
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_goal()));
+    type_quit_draft(&mut rig, "Edit");
+    press(&mut rig, "Goal");
+    rig.desk().toggle_details();
+    bus.retire_follow();
+    bus.connection(false);
+    rig.settle("the session lost its route", |desk| {
+        let snap = desk.tabs().active_tab().unwrap().data.slot().load();
+        matches!(snap.status, ev_live::Status::Lost(_)) && snap.transcript_owner().is_none()
+    });
+    refuse_details_quit(&mut rig, "What should the session reach?");
+    escape(&mut rig);
+    rig.nudge();
+    // The owner is still disconnected: a marker write would not be a
+    // valid control. Escape must not even enqueue a new request.
+    assert_eq!(rig.desk().hub().requests().load().pending(&session()), 0);
+    assert!(bus.sent().is_empty());
+    rig.script.command(ev_host::Command::QuitRequested);
+    rig.settle("disconnected editor cancels and quits", |desk| {
+        desk.quit_requested()
+    });
+    assert!(rig.script.host().quit_called);
+    assert!(bus.sent().is_empty());
+}
+
+#[test]
+fn quit_details_replaced_follow_owner_keeps_draft() {
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_goal()));
+    let original = rig.desk().tabs().active_tab().unwrap().data.slot().load();
+    assert!(original.transcript_owner().is_some());
+    type_quit_draft(&mut rig, "Edit");
+    rig.desk().toggle_details();
+    bus.replace_follow_owner();
+    // A new route accompanies a reconnect lineage, which publishes the
+    // new snapshot; a bare FollowOrigin alone does not publish.
+    bus.later
+        .lock()
+        .expect("later")
+        .push(ev_live::Signal::Lineage("replacement-lineage".into()));
+    rig.settle("the same session has another follow owner", |desk| {
+        let snap = desk.tabs().active_tab().unwrap().data.slot().load();
+        snap.transcript_owner().is_some() && !snap.same_source(&original)
+    });
+    refuse_details_quit(&mut rig, "What should the session reach?");
+    cancel_details_then_quit(&mut rig, &bus);
+}
