@@ -1,0 +1,26 @@
+
+running 22 tests
+test assistant::tests::a_binding_in_an_unloaded_open_chapter_is_settled ... ok
+test assistant::tests::a_bound_run_survives_a_restart_and_a_cancel_counts_it_once ... ok
+test assistant::tests::a_full_chapter_gives_way_to_the_next_once_it_is_idle ... ok
+test assistant::tests::a_message_that_comes_as_a_chapter_ends_keeps_it_open ... ok
+test assistant::tests::a_question_that_waits_keeps_its_chapter_only_so_long ... ok
+test assistant::tests::a_short_follow_up_has_the_previous_exchange_even_after_restart ... ok
+test assistant::tests::an_active_assistant_has_room_to_finish_across_the_ordinary_limit ... ok
+test assistant::tests::background_shells_survive_rollover_and_remain_controllable ... ok
+test assistant::tests::clients_that_ask_together_get_the_same_next_chapter ... ok
+test assistant::tests::cold_readers_grant_headroom_only_to_assistant_journals ... ok
+test assistant::tests::current_chapter_selection_does_not_create_and_stale_selection_cannot_grant ... ok
+test assistant::tests::dot_loaded_predecessor_read_wait ... ignored, manual owned journal benchmark
+test assistant::tests::everyone_who_asks_gets_one_conversation_and_each_server_has_its_own ... ok
+test assistant::tests::granted_interval_requires_the_open_exact_assistant_chapter ... ok
+test assistant::tests::interval_rollover_reconciles_the_exact_old_binding_after_restart ... ok
+test assistant::tests::it_cannot_be_closed_archived_or_deleted ... ok
+test assistant::tests::it_reads_changed_instructions_when_it_loads_again ... ok
+test assistant::tests::named::a_deleted_or_repaired_assistant_leaves_no_logged_reason ... ok
+test assistant::tests::named::an_unreadable_assistant_does_not_hide_the_others ... ok
+test assistant::tests::named::named_assistants_freeze_prompt_sources_from_execution_until_completion ... ok
+test assistant::tests::named::named_assistants_keep_identity_cwd_and_chapter_ownership_over_restart ... ok
+test assistant::tests::named::only_the_same_named_assistant_can_reach_earlier_shells ... ok
+
+test result: ok. 21 passed; 0 failed; 1 ignored; 0 measured; 1244 filtered out; finished in 1.05s

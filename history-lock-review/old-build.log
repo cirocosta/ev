@@ -1,0 +1,4 @@
+    Blocking waiting for file lock on build directory
+   Compiling ev-session v0.1.0 (/private/tmp/dot-ev2332-rollover-review.K2NRwK/head/crates/ev-session)
+    Finished `release` profile [optimized] target(s) in 1m 03s
+  Executable unittests src/lib.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/ev_session-547cf05f573d59f4)

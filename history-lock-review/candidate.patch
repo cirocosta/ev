@@ -1,0 +1,29 @@
+diff --git a/crates/ev-session/src/assistant/history.rs b/crates/ev-session/src/assistant/history.rs
+index e0afd77e3..e501225ba 100644
+--- a/crates/ev-session/src/assistant/history.rs
++++ b/crates/ev-session/src/assistant/history.rs
+@@ -24,7 +24,7 @@ impl Session {
+             if previous == self.id() {
+                 return None;
+             }
+-            let (messages, next) = manager
++            let (lines, next) = manager
+                 .passive(&previous, |summary, lines| {
+                     if summary.status != "closed" {
+                         return None;
+@@ -38,11 +38,14 @@ impl Session {
+                         return None;
+                     }
+                     Some((
+-                        recent_chat(lines),
++                        lines.to_vec(),
+                         header["assistant"]["previous"].as_str().map(str::to_owned),
+                     ))
+                 })
+                 .ok()??;
++            // The passive callback holds a loaded predecessor's lock.
++            // Decode the borrowed-byte snapshot after releasing it.
++            let messages = recent_chat(&lines);
+             if !messages.is_empty() {
+                 return Some(messages);
+             }
