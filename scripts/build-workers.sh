@@ -20,9 +20,9 @@ check_prerequisites() {
 }
 
 cleanup() {
-    docker rm -f "$container" >/dev/null 2>&1 || true
+    if [ -n "$container" ]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi
     rm -rf "$source_stage"
-    if [ "$keep" = 0 ]; then rm -rf "$artifacts"; fi
+    if [ "$keep" = 0 ] && [ -n "$artifacts" ]; then rm -rf "$artifacts"; fi
 }
 
 # include tracked and new Rust inputs, omit ignored scratch state and deleted files.
@@ -93,13 +93,13 @@ main() {
     cache=$(CDPATH= cd -- "$cache" && pwd)
     output=$(CDPATH= cd -- "$output" && pwd)
     source_stage=$(mktemp -d "$cache/source.XXXXXX")
-    artifacts=$(mktemp -d "$output/workers.XXXXXX")
-    container="ev-workers-$$-$(basename "$source_stage")"
-    keep=0
+    artifacts= container= keep=0
     trap cleanup EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
+    artifacts=$(mktemp -d "$output/workers.XXXXXX")
+    container="ev-workers-$$-$(basename "$source_stage")"
     mkdir -p "$source_stage/source" "$cache"/{cargo,rustup,home,target,xdg,zig-global,zig-local,zigbuild}
     list_sources >"$source_stage/files"
     tar --null -T "$source_stage/files" -cf "$source_stage/source.tar"
