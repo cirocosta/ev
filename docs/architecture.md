@@ -57,6 +57,10 @@ command promises, not that a later worker started. A timeout or generic
 gateway conflict is not proof of refusal. Retries that need same-journal
 deduplication keep their original identity and content. See [HTTP API](http-api.md).
 
+[Ordinary session creation](../crates/ev-session/src/lifecycle/creation.rs)
+checks retry identity for directory and general sessions. Manager reserves
+the ID before preparing and publishing a new journal.
+
 The [session catalog](../crates/ev-session/src/catalog/mod.rs) projects
 listing rows from loaded owners or folds dormant journals without loading,
 repairing, or locking them for writing. A durable deletion hides the row
