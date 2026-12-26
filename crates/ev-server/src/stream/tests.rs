@@ -340,6 +340,21 @@ async fn an_events_response_names_its_lineage_before_the_replay() {
     app.sessions.shutdown().unwrap();
 }
 
+/// A successful response never relies on a missing or invalid identity.
+#[tokio::test]
+async fn an_attachment_without_lineage_cannot_open_an_event_stream() {
+    let (_root, app, session) = fixture();
+    let mut attached = app.sessions.attach(&session_id(), 0).unwrap();
+    let live = match &mut attached {
+        ev_session::Attached::Live(subscription) => &mut subscription.live,
+        ev_session::Attached::Dormant(dormant) => &mut dormant.live,
+    };
+    live["live"].as_object_mut().unwrap().remove("lineage");
+    assert!(follow(app.clone(), session_id(), attached, EventView::Full).is_err());
+    drop(session);
+    app.sessions.shutdown().unwrap();
+}
+
 #[tokio::test]
 async fn journal_lineage_survives_appends_and_unload_reload() {
     let (root, app, session) = fixture();
