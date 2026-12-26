@@ -100,6 +100,26 @@ class PerfCompare(unittest.TestCase):
         clock.sleep.assert_called_once_with(1)
         self.assertEqual(log.getvalue(), "waited 1s for a quiet host\n")
 
+    def test_wait_quiet_does_not_sleep_below_the_memory_threshold(self):
+        for meminfo in (
+            "Dirty: 8191 kB\nWriteback: 8192 kB\n",
+            "Dirty: 16383 kB\n",
+            "Writeback: 16383 kB\n",
+        ):
+            log = StringIO()
+            with (
+                self.subTest(meminfo=meminfo),
+                patch("perf_compare.os.getloadavg", return_value=(0, 0, 0)),
+                patch("perf_compare.Path") as path,
+                patch("perf_compare.time") as clock,
+                redirect_stdout(log),
+            ):
+                path.return_value.read_text.return_value = meminfo
+                clock.monotonic.side_effect = [0, 0, 5]
+                wait_quiet(load=2, wait=5)
+                clock.sleep.assert_not_called()
+                self.assertEqual(log.getvalue(), "")
+
     def test_wait_quiet_warns_and_proceeds_at_the_deadline(self):
         log = StringIO()
         with (
