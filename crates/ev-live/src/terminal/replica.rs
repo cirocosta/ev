@@ -77,7 +77,7 @@ impl Replica {
 
     /// Takes in `state`. False means it did not fit and nothing changed.
     #[allow(clippy::too_many_lines)] // check, then change: one pass each
-    pub(crate) fn apply(&mut self, state: wire::State) -> bool {
+    pub(crate) fn apply(&mut self, mut state: wire::State) -> bool {
         let reset = state.base == 0;
         if (!reset && (self.revision != state.base || self.epoch != state.epoch))
             || (reset && state.colors.is_empty())
@@ -93,9 +93,11 @@ impl Replica {
         if drop > self.len || self.len - drop + state.history_add.len() > self.limit {
             return false;
         }
-        let mut changed: FxHashMap<u64, wire::Row> =
+        // Index the decoded rows in place. Only their runs need to move,
+        // and only after the whole state has passed validation.
+        let mut changed =
             FxHashMap::with_capacity_and_hasher(state.rows.len(), rustc_hash::FxBuildHasher);
-        for row in state.rows {
+        for row in &mut state.rows {
             if row.id == 0 || changed.insert(row.id, row).is_some() {
                 return false;
             }
@@ -209,14 +211,14 @@ impl Replica {
         false
     }
 
-    fn build(&mut self, row: wire::Row) -> Arc<Line> {
+    fn build(&mut self, row: &mut wire::Row) -> Arc<Line> {
         self.built += 1;
         let revision = self.next_revision;
         self.next_revision += 1;
         let total: usize = row.runs.iter().map(|r| r.text.len()).sum();
         let mut text = String::with_capacity(total);
         let mut runs = Vec::with_capacity(row.runs.len());
-        for run in row.runs {
+        for run in std::mem::take(&mut row.runs) {
             text.push_str(&run.text);
             runs.push(Run {
                 col: run.x,
