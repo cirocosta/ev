@@ -164,6 +164,78 @@ fn a_stack_changed_in_steps_is_one_made_afresh() {
     }
 }
 
+/// The changes name the rows that went and the ones that came, each in
+/// its own list, and every other row is the same one in both.
+#[test]
+fn the_changes_of_arrivals_turn_the_old_rows_into_the_new() {
+    let ids = |rows: &Rows| -> Vec<u64> {
+        let ids = (0..rows.len()).map(|at| rows.get(at).unwrap().id);
+        ids.collect()
+    };
+    for seed in 0..300 {
+        let rng = &mut Rng(seed);
+        let files: Vec<File> = (0..=rng.below(9)).map(|at| file(rng, at)).collect();
+        let mut stack = diff();
+        let mut patches = super::super::StackPatches::new();
+        for round in 0..3 {
+            let mut arrived = Vec::new();
+            for (at, file) in files.iter().enumerate() {
+                if rng.below(2) == 0 {
+                    let rows = stack.rows.files.get(at).cloned();
+                    let patch = patch(rng);
+                    if let Some(rows) = rows {
+                        arrived.push((at, stack.with_patch(rows, file, &patch, round == 1)));
+                    }
+                    patches.insert(at, patch);
+                }
+            }
+            if round == 0 {
+                stack.show_stack_observed(&files, &patches, false, true, None, || {});
+                continue;
+            }
+            let old = ids(&stack.rows);
+            let changes = stack.rows.replace(arrived);
+            let new = ids(&stack.rows);
+            let mut rebuilt = Vec::new();
+            let mut read = 0;
+            for change in &changes {
+                rebuilt.extend_from_slice(&old[read..change.old.start]);
+                assert_eq!(rebuilt.len(), change.new.start, "seed {seed}");
+                rebuilt.extend_from_slice(&new[change.new.clone()]);
+                read = change.old.end;
+            }
+            rebuilt.extend_from_slice(&old[read..]);
+            assert_eq!(rebuilt, new, "seed {seed} round {round}");
+        }
+    }
+}
+
+/// Labels are not lines of the patch: a size without them is too small,
+/// and the text doubles for the last few.
+#[test]
+fn a_patch_keeps_no_more_than_it_reads() {
+    let line = format!("+{}", "x".repeat(4096));
+    let hunks = (1..20_u64).map(|at| Hunk {
+        old_start: at * 100,
+        old_lines: 0,
+        new_start: at * 100,
+        new_lines: 1,
+        section: "fn main()".into(),
+        lines: vec![line.clone()],
+    });
+    let patch = PreparedPatch::new(&Patch {
+        diff: DiffFacts {
+            path: "a.rs".into(),
+            hunks: hunks.collect(),
+            more: 1,
+        },
+        ..Patch::default()
+    });
+    let rows = &patch.unified;
+    assert!(rows.text.capacity() < rows.text.len() + 1024);
+    assert!(rows.rows.capacity() < rows.rows.len() + 8);
+}
+
 #[test]
 fn the_split_format_pairs_the_unified_rows_in_order() {
     fn flush<'a>(out: &mut Vec<Content<'a>>, sides: &mut [Vec<Line<'a>>; 2]) {

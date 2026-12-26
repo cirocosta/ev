@@ -233,18 +233,30 @@ impl Rows {
         self.starts[file]..self.starts[file + 1]
     }
 
-    /// Puts `rows` in the place of file `file` and returns the change.
-    fn replace(&mut self, file: usize, rows: FileRows) -> Change {
-        let old = self.span(file);
-        let new = old.start..old.start + 1 + rows.body();
-        self.files.set(file, rows);
-        for start in &mut Arc::make_mut(&mut self.starts)[file + 1..] {
-            *start = *start - old.end + new.end;
+    /// Puts other rows below the headings of some files, in ascending
+    /// order, and returns the changes. The starts move once for all.
+    fn replace(&mut self, files: Vec<(usize, FileRows)>) -> Vec<Change> {
+        let starts = Arc::make_mut(&mut self.starts);
+        let mut changes = Vec::with_capacity(files.len());
+        let (mut moved, mut added, mut cut) = (0, 0, 0);
+        for (file, rows) in files {
+            for start in &mut starts[moved..=file] {
+                *start = *start + added - cut;
+            }
+            moved = file + 1;
+            let new = starts[file] + 1..starts[file] + 1 + rows.body();
+            let old = new.start + cut - added..starts[moved];
+            added += new.len();
+            cut += old.len();
+            self.files.set(file, rows);
+            if !(old.is_empty() && new.is_empty()) {
+                changes.push(Change { old, new });
+            }
         }
-        Change {
-            old: old.start + 1..old.end,
-            new: new.start + 1..new.end,
+        for start in &mut starts[moved..] {
+            *start = *start + added - cut;
         }
+        changes
     }
 }
 
@@ -1221,8 +1233,7 @@ impl Diff {
         groups: impl IntoIterator<Item = (usize, &'a Arc<PreparedPatch>)>,
         mut visit: impl FnMut(),
     ) {
-        let mut changes = Vec::new();
-        let mut inserted = 0;
+        let mut arrived = Vec::new();
         for (index, patch) in groups {
             visit();
             if self.patch_ready(index) {
@@ -1232,17 +1243,12 @@ impl Diff {
                 continue;
             };
             let rows = rows.clone();
-            // the files are in order: each change is before the next one,
-            // in the new rows and moved by the ones before it in the old
-            let moved = self.with_patch(rows, file, patch, split);
-            let mut change = self.rows.replace(index, moved);
-            change.old.start -= inserted;
-            change.old.end -= inserted;
-            inserted += change.new.len();
-            if !change.new.is_empty() {
-                changes.push(change);
-            }
+            arrived.push((index, self.with_patch(rows, file, patch, split)));
         }
+        if arrived.is_empty() {
+            return;
+        }
+        let changes = self.rows.replace(arrived);
         if !changes.is_empty() {
             self.view
                 .surface_mut()
@@ -1261,10 +1267,10 @@ impl Diff {
             return;
         };
         let rows = self.with_patch(rows, file, patch, split);
-        let change = self.rows.replace(index, rows);
+        let changes = self.rows.replace(vec![(index, rows)]);
         self.view
             .surface_mut()
-            .set_rows(self.rows.clone(), &[change]);
+            .set_rows(self.rows.clone(), &changes);
     }
 
     fn stack_rows(&mut self, files: &[File], patches: &super::StackPatches, split: bool) -> Rows {
@@ -1499,10 +1505,17 @@ fn unified_rows(patch: &Patch) -> PatchRows {
         "No final newline after this change.",
         "No final newline on either side.",
     ];
+    const LABEL: usize = "18446744073709551615 unmodified lines · ".len();
     let mut items = PatchRows::new(&patch.diff.path);
-    let lines = || patch.diff.hunks.iter().flat_map(|hunk| &hunk.lines);
-    items.rows.reserve(lines().count() + patch.diff.hunks.len());
-    items.text.reserve(lines().map(String::len).sum());
+    // room for the labels too: a text that outgrows its size doubles, and
+    // stays so for as long as the review lasts
+    let hunks = &patch.diff.hunks;
+    let lines = || hunks.iter().flat_map(|hunk| &hunk.lines);
+    let sections: usize = hunks.iter().map(|hunk| hunk.section.len() + LABEL).sum();
+    items.rows.reserve(lines().count() + hunks.len() + 2);
+    items
+        .text
+        .reserve(lines().map(String::len).sum::<usize>() + sections + 2 * LABEL);
     if patch.no_newline_before || patch.no_newline_after {
         let index =
             usize::from(patch.no_newline_before) + 2 * usize::from(patch.no_newline_after) - 1;
