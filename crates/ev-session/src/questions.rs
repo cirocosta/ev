@@ -1,6 +1,124 @@
-use crate::{Result, SessionError};
+//! Validate questions and settle blocking answers.
+
+use crate::{AppendClass, Inner, Result, Session, SessionError, Value, input, lock, text};
 use ev_protocol::{Answer, Query};
 use std::collections::BTreeSet;
+
+impl Session {
+    pub fn answer(&self, client: &str, answer: ev_protocol::Answer) -> Result<()> {
+        self.answer_with_control(client, answer, false)
+    }
+    pub fn answer_with_control(
+        &self,
+        client: &str,
+        answer: ev_protocol::Answer,
+        take_control: bool,
+    ) -> Result<()> {
+        self.answer_raw(client, serde_json::to_value(answer)?, take_control)
+    }
+    pub(super) fn answer_raw(&self, client: &str, answer: Value, take_control: bool) -> Result<()> {
+        let mut owner = lock(&self.inner);
+        self.answer_locked(&mut owner, client, answer, take_control)
+    }
+
+    pub fn answer_guarded(
+        &self,
+        client: &str,
+        answer: ev_protocol::Answer,
+        guard: &ev_protocol::command::AnswerGuard,
+    ) -> Result<()> {
+        self.answer_blocking_locked(
+            &mut lock(&self.inner),
+            client,
+            &guard.expected_incarnation,
+            &guard.turn,
+            serde_json::to_value(answer)?,
+        )
+    }
+
+    /// Answer only the blocking question observed on the named turn and incarnation.
+    pub(super) fn answer_blocking_locked(
+        &self,
+        owner: &mut Inner,
+        client: &str,
+        expected_incarnation: &str,
+        turn: &str,
+        answer: Value,
+    ) -> Result<()> {
+        input::check_incarnation(
+            owner,
+            Some(expected_incarnation),
+            "session_incarnation_mismatch",
+        )?;
+        if turn.is_empty() || owner.state.turn.as_deref() != Some(turn) {
+            return Err(SessionError::conflict(
+                "the turn changed; reload before answering",
+            ));
+        }
+        let question = text(&answer, "question");
+        if question.is_empty()
+            || owner.state.question.as_ref().map(|q| text(q, "id")) != Some(question)
+        {
+            return Err(SessionError::conflict(
+                "answer for a question that does not wait",
+            ));
+        }
+        self.answer_locked(owner, client, answer, false)
+    }
+
+    fn answer_locked(
+        &self,
+        owner: &mut Inner,
+        client: &str,
+        answer: Value,
+        take_control: bool,
+    ) -> Result<()> {
+        let transfer = self.admit_with_control(owner, client, take_control)?;
+        let question = text(&answer, "question");
+        let matches = |e: &Value| {
+            text(e, "type") == "answer"
+                && text(&e["answer"], "question") == question
+                && e["answer"]["answers"] == answer["answers"]
+        };
+        if owner.state.question.as_ref().map(|q| text(q, "id")) != Some(question) {
+            // a retry of a recorded answer succeeds; question ids are random,
+            // so few records mention one.
+            if !question.is_empty() && owner.journal.mentioning(question).any(|e| matches(&e)) {
+                return Ok(());
+            }
+            return Err(SessionError::conflict(
+                "answer for a question that does not wait",
+            ));
+        }
+        if take_control && owner.broken.is_some() {
+            let other_pending = owner.state.approval.is_some();
+            return self.repair_decision(owner, other_pending, matches);
+        }
+        let queries: Vec<ev_protocol::Query> = serde_json::from_value(
+            owner
+                .state
+                .question
+                .as_ref()
+                .expect("checked pending question")["questions"]
+                .clone(),
+        )?;
+        let typed: ev_protocol::Answer = serde_json::from_value(answer.clone())?;
+        validate_answer(&queries, &typed)?;
+        self.append(
+            owner,
+            "answer",
+            "answer",
+            answer.clone(),
+            AppendClass::Normal,
+        )?;
+        owner.answer = Some(answer);
+        if transfer {
+            self.claim_locked(owner, client);
+        }
+        self.changed.notify_all();
+        Ok(())
+    }
+}
 
 pub(crate) fn validate_queries(queries: &[Query]) -> Result<()> {
     if !(1..=4).contains(&queries.len()) {
