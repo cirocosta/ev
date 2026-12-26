@@ -1201,6 +1201,46 @@ fn archive_cleanup_is_retryable_after_volume_reader_finishes() {
     fixture.manager.delete(&id).unwrap();
 }
 
+#[test]
+fn archive_cleanup_confirm_replays_the_interrupted_retirement_receipt() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let session = fixture.create(&id, &json!([])).unwrap();
+    let path = cwd(&session);
+    let incarnation = text(&session.info(), "incarnation").to_owned();
+    fs::write(path.join("root.txt"), "scratch").unwrap();
+    lock(&session.inner).journal.fail_sync_for("archive");
+    let error = fixture
+        .manager
+        .archive_session(
+            &session,
+            "client",
+            ev_protocol::ArchiveRequest {
+                discard_owned_volume: true,
+                expected_incarnation: Some(incarnation.clone()),
+                ..Default::default()
+            },
+            |_| {},
+        )
+        .unwrap_err();
+    assert_eq!(error.reason, Some("archive_closed"));
+    assert!(session.is_closed());
+    assert!(!path.exists());
+    assert_eq!(
+        lock(&session.inner).state.archive_volume_cleanup(),
+        Some("pending")
+    );
+    fixture
+        .manager
+        .confirm_archive_cleanup_loaded(&session)
+        .unwrap();
+    assert_eq!(
+        lock(&session.inner).state.archive_volume_cleanup(),
+        Some("reclaimed")
+    );
+    assert!(fixture.manager.read_transcript(&id, &incarnation).is_ok());
+}
+
 // A held volume reader is not an excuse to block all session admission.
 #[test]
 fn busy_session_volume_fork_does_not_stall_unrelated_loads() {

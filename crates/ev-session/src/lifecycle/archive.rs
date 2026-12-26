@@ -27,8 +27,34 @@ impl Manager {
         {
             return Err(SessionError::not_found());
         }
-        let owner = lock(&session.inner);
+        let mut owner = lock(&session.inner);
         crate::refuse_disabled_reclaim(&owner.state)?;
+        // Only a pending receipt from a previously acknowledged archive is
+        // eligible for a journal-only retry here. Never replay other work.
+        if owner.broken.is_some()
+            && owner.state.closed
+            && matches!(
+                owner.state.archive_volume_cleanup(),
+                Some("pending" | "retired")
+            )
+        {
+            let retry = {
+                let mut records = owner.journal.pending_records();
+                let one = records.next().is_some_and(|event| {
+                    let phase = event["archive"]["volume_cleanup"].as_str();
+                    text(&event, "type") == "archive"
+                        && matches!(
+                            (owner.state.archive_volume_cleanup(), phase),
+                            (Some("pending"), Some("retired" | "absent"))
+                                | (Some("retired"), Some("reclaimed"))
+                        )
+                });
+                one && records.next().is_none()
+            };
+            if retry {
+                session.replay_journal_only(&mut owner)?;
+            }
+        }
         let reclaim = matches!(
             owner.state.archive_volume_cleanup(),
             Some("pending" | "retired")
