@@ -179,33 +179,11 @@
 
         @ViewBuilder private func content(_ section: Section) -> some View {
             switch section {
-            case .tokens: Tokens()
+            case .tokens: GalleryTokens()
             case .browseRows: BrowseRowsGallery().frame(height: 460)
             case .archiveBlocked, .archiveMoved, .archiveLegacy:
                 ArchiveGallery.Part(rawValue: section.rawValue).map(ArchiveGallery.init)
-            case .tools:
-                state("Narrow run with a failure") {
-                    ToolGroupRow(tools: [Fixture.shell(done: true), Fixture.failed], scope: "gallery")
-                        .frame(width: 205, alignment: .leading)
-                }
-                state("Collapsed, one call") { ToolGroupRow(tools: [Fixture.shell(done: true)], scope: "gallery") }
-                state("Collapsed, a run that peeks") {
-                    ToolGroupRow(tools: [Fixture.read, Fixture.grep, Fixture.shell(done: true)], scope: "gallery")
-                }
-                state("Running") { ToolGroupRow(tools: [Fixture.read, Fixture.shell(done: false)], scope: "gallery") }
-                state("With a failure") { ToolGroupRow(tools: [Fixture.read, Fixture.failed], scope: "gallery") }
-                // the same run, labelled by the working model's preamble
-                // and not: the label is intent, the badge the outcome.
-                state("Labelled, with a failure") { ToolGroupRow(tools: Fixture.labelled, scope: "gallery") }
-                // a waiting call stands alone, and says what it is for.
-                state("Waiting, labelled by the model") { ApprovalCard(tool: Fixture.waiting, model: model) }
-                state("Calls, one by one") {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ToolLine(tool: Fixture.shell(done: true))
-                        ToolLine(tool: Fixture.shell(done: false))
-                        ToolLine(tool: Fixture.failed)
-                    }
-                }
+            case .tools: toolStates
             case .plan: planStates
             case .planReview: PlanReviewGallery(client: model.client)
             case .toolDetails: toolDetailStates
@@ -352,56 +330,28 @@
         }
     }
 
-    /// The design's tokens: colours, type and spacing.
-    private struct Tokens: View {
-        @ScaledMetric(relativeTo: .caption2) private var swatchWidth = 72.0
-
-        var body: some View {
-            let colors: [(String, Color)] = [
-                ("background", Theme.background), ("raised", Theme.raised), ("ink", Theme.ink),
-                ("inkDim", Theme.inkDim), ("faint", Theme.faint), ("border", Theme.border), ("fill", Theme.fill),
-                ("fillStrong", Theme.fillStrong), ("running", Theme.running), ("waiting", Theme.waiting),
-                ("failed", Theme.failed), ("accent", .accentColor),
-                ("planMode", Theme.planMode), ("goalMode", Theme.goalMode), ("onAccent", Theme.onAccent),
-            ]
-            VStack(alignment: .leading, spacing: Space.block) {
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: swatchWidth), spacing: Space.close)],
-                    spacing: Space.close
-                ) {
-                    ForEach(colors, id: \.0) { name, color in
-                        VStack(spacing: Space.tight) {
-                            RoundedRectangle(cornerRadius: Radius.card)
-                                .fill(color)
-                                .frame(height: 40)
-                                .overlay(RoundedRectangle(cornerRadius: Radius.card).stroke(Theme.border))
-                            Text(name).font(.caption2).foregroundStyle(Theme.inkDim)
-                        }
-                    }
-                }
-                VStack(alignment: .leading, spacing: Space.tight) {
-                    Text("Document title").font(.detailTitle)
-                    Text("Summary row title").font(.summaryTitle)
-                    Text("Body prose and composer").font(.body)
-                    Text("Preview and activity summary").font(.subheadline).foregroundStyle(Theme.inkDim)
-                    Text("Metadata and timestamps").font(.footnote).foregroundStyle(Theme.inkDim)
-                    Text("src/layout.swift").font(.footnote.monospaced())
-                    Text("Status label").font(.caption.weight(.semibold)).foregroundStyle(Theme.inkDim)
-                }
-                .foregroundStyle(Theme.ink)
-                HStack(alignment: .bottom, spacing: Space.close) {
-                    ForEach([
-                        ("hair", Space.hair),
-                        ("tight", Space.tight),
-                        ("item", Space.item),
-                        ("close", Space.close),
-                        ("block", Space.block),
-                    ], id: \.0) { name, size in
-                        VStack(spacing: Space.tight) {
-                            Rectangle().fill(.tint).frame(width: size, height: 24)
-                            Text(name).font(.caption2).foregroundStyle(Theme.inkDim)
-                        }
-                    }
+    extension ComponentGallery {
+        @ViewBuilder private var toolStates: some View {
+            state("Narrow run with a failure") {
+                ToolGroupRow(tools: [Fixture.shell(done: true), Fixture.failed], scope: "gallery")
+                    .frame(width: 205, alignment: .leading)
+            }
+            state("Collapsed, one call") { ToolGroupRow(tools: [Fixture.shell(done: true)], scope: "gallery") }
+            state("Collapsed, a run that peeks") {
+                ToolGroupRow(tools: [Fixture.read, Fixture.grep, Fixture.shell(done: true)], scope: "gallery")
+            }
+            state("Running") { ToolGroupRow(tools: [Fixture.read, Fixture.shell(done: false)], scope: "gallery") }
+            state("With a failure") { ToolGroupRow(tools: [Fixture.read, Fixture.failed], scope: "gallery") }
+            // the same run, labelled by the working model's preamble
+            // and not: the label is intent, the badge the outcome.
+            state("Labelled, with a failure") { ToolGroupRow(tools: Fixture.labelled, scope: "gallery") }
+            // a waiting call stands alone, and says what it is for.
+            state("Waiting, labelled by the model") { ApprovalCard(tool: Fixture.waiting, model: model) }
+            state("Calls, one by one") {
+                VStack(alignment: .leading, spacing: 2) {
+                    ToolLine(tool: Fixture.shell(done: true))
+                    ToolLine(tool: Fixture.shell(done: false))
+                    ToolLine(tool: Fixture.failed)
                 }
             }
         }

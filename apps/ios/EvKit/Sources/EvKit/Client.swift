@@ -267,7 +267,11 @@ public final class EvClient: Sendable {
         let receipt = try await send(r, as: CommandReceipt.self)
         let details = command.inputDetails
         if details != nil, receipt.seq.map({ $0 > 0 }) != true {
-            throw EvError(status: 502, code: "invalid_result", message: "The server omitted the input acceptance sequence")
+            throw EvError(
+                status: 502,
+                code: "invalid_result",
+                message: "The server omitted the input acceptance sequence"
+            )
         }
         if let input = receipt.input {
             guard input.id == details?.id, input.seq > 0,
