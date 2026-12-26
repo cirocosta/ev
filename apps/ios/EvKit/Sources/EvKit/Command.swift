@@ -425,32 +425,24 @@ extension KeyedEncodingContainer {
 extension Command {
     struct InputDetails {
         let id: String
-        let nonblank: Bool
-        let guarded: Bool
+        let requiresReceipt: Bool
         var lineage: String?
     }
 
     var inputDetails: InputDetails? {
-        func nonblank(_ text: String, _ attachments: [Attachment] = []) -> Bool {
+        func nonblank(_ text: String, _ attachments: [Attachment]) -> Bool {
             !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
         }
         return switch self {
-        case let .submit(id, text, _, attachments, _):
-            InputDetails(id: id, nonblank: nonblank(text, attachments), guarded: false)
-        case let .submitGuarded(id, text, _, attachments, _, _, _):
-            InputDetails(id: id, nonblank: nonblank(text, attachments), guarded: true)
-        case let .submitPlan(id, text, _, attachments, _, lineage):
-            InputDetails(id: id, nonblank: nonblank(text, attachments), guarded: false, lineage: lineage)
-        case let .submitPlanGuarded(id, text, _, attachments, _, lineage, _, _, _):
-            InputDetails(id: id, nonblank: nonblank(text, attachments), guarded: true, lineage: lineage)
-        case let .revisePlan(id, _, text):
-            InputDetails(id: id, nonblank: nonblank(text), guarded: false)
-        case let .revisePlanGuarded(id, _, text, _):
-            InputDetails(id: id, nonblank: nonblank(text), guarded: true)
-        case let .implementPlan(id, _, _):
-            InputDetails(id: id, nonblank: true, guarded: false)
-        case let .implementPlanGuarded(id, _, _, _):
-            InputDetails(id: id, nonblank: true, guarded: true)
+        case let .submit(id, text, _, attachments, _),
+             let .submitGuarded(id, text, _, attachments, _, _, _):
+            InputDetails(id: id, requiresReceipt: nonblank(text, attachments))
+        case let .submitPlan(id, _, _, _, _, lineage),
+             let .submitPlanGuarded(id, _, _, _, _, lineage, _, _, _):
+            InputDetails(id: id, requiresReceipt: true, lineage: lineage)
+        case let .revisePlan(id, _, _), let .revisePlanGuarded(id, _, _, _),
+             let .implementPlan(id, _, _), let .implementPlanGuarded(id, _, _, _):
+            InputDetails(id: id, requiresReceipt: true)
         default: nil
         }
     }

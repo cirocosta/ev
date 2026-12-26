@@ -295,7 +295,7 @@ impl Transport {
         command: &Command,
     ) -> Result<command::Accepted, Error> {
         let answer = self.post_answer(session, encode(command)?.into()).await?;
-        crate::inputs::accepted(&answer, command, false)
+        crate::inputs::accepted(&answer, command)
     }
 
     /// Sets a session's title or description, once, as
@@ -521,7 +521,7 @@ impl Transport {
             match self
                 .post_answer(session, body.clone())
                 .await
-                .and_then(|answer| crate::inputs::accepted(&answer, &command, true))
+                .and_then(|answer| crate::inputs::accepted(&answer, &command))
             {
                 Ok(answer) => return Ok(answer),
                 Err(error) => {

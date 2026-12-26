@@ -98,36 +98,31 @@ pub(crate) fn status(
     Ok(value)
 }
 
-pub(crate) fn accepted(
-    body: &[u8],
+pub(crate) fn accepted(body: &[u8], command: &Command) -> Result<command::Accepted, Error> {
+    match command {
+        Command::Input(_) | Command::PlanInput(_) => {
+            accepted_value(crate::decode("command acceptance", body)?, command)
+        }
+        _ => crate::decode("command acceptance", body),
+    }
+}
+
+pub(crate) fn accepted_value(
+    json: serde_json::Value,
     command: &Command,
-    legacy_empty: bool,
 ) -> Result<command::Accepted, Error> {
     let (input, plan_lineage) = match command {
         Command::Input(input) => (input, None),
         Command::PlanInput(plan) => (&plan.input, Some(plan.lineage.as_str())),
-        _ => return crate::decode("command acceptance", body),
+        _ => {
+            return serde_json::from_value(json)
+                .map_err(|e| Error::Decode(format!("command acceptance: {e}")));
+        }
     };
-    if legacy_empty
-        && body.is_empty()
-        && input.expected_incarnation.is_none()
-        && plan_lineage.is_none()
-    {
-        return Ok(command::Accepted::default());
-    }
-    let json: serde_json::Value = crate::decode("command acceptance", body)?;
     let Some(object) = json.as_object() else {
         return Err(Error::Decode("invalid command acceptance".into()));
     };
-    if !object.is_empty()
-        && !object
-            .keys()
-            .any(|key| matches!(key.as_str(), "seq" | "input" | "lineage"))
-    {
-        return Err(Error::Decode("unknown input acceptance".into()));
-    }
     let null_receipt = object.get("input").is_some_and(serde_json::Value::is_null);
-    let has_lineage = object.contains_key("lineage");
     let answer: command::Accepted = serde_json::from_value(json)
         .map_err(|e| Error::Decode(format!("command acceptance: {e}")))?;
     let blank = plan_lineage.is_none()
@@ -140,11 +135,10 @@ pub(crate) fn accepted(
         && input.voice.is_none()
         && input.resume.is_none()
         && input.turn.is_none();
-    if null_receipt
-        || (!blank
-            && answer.input.is_none()
-            && (input.expected_incarnation.is_some() || has_lineage || plan_lineage.is_some()))
-    {
+    if answer.seq == 0 {
+        return Err(Error::Decode("missing input acceptance sequence".into()));
+    }
+    if null_receipt || (!blank && answer.input.is_none()) {
         return Err(Error::Decode("missing input receipt".into()));
     }
     if let (Some(expected), Some(actual)) = (plan_lineage, answer.lineage.as_deref())
