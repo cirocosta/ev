@@ -801,6 +801,7 @@ fn bench_server_assistant_history() {
         }));
         let bytes = perf::encode(&records);
         let size = bytes.len() as u64;
+        println!("-- {case}: {} records, {size} bytes", records.len());
         perf::write(&root.join("sessions"), &previous, &bytes);
         drop(records);
         drop(bytes);
