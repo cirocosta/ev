@@ -1,0 +1,49 @@
+Building for debugging...
+[Pre-planning 1 / 98]
+[Planning deferred tasks]
+[28 / 52]
+[29 / 53] EvKit
+[39 / 125]
+[42 / 125]
+[48 / 125]
+[50 / 125]
+[54 / 125]
+[56 / 125]
+[59 / 125]
+[63 / 125]
+[64 / 125]
+[65 / 125]
+[66 / 125]
+[67 / 125]
+[74 / 125]
+[76 / 125]
+[81 / 125]
+[82 / 125]
+[84 / 125]
+[86 / 125]
+[88 / 125]
+[101 / 125] EvKit
+[109 / 125] EvKit
+/private/tmp/dot-ev-main-legacy.J0Kogz/ios-contract/apps/ios/EvKit/Package.swift: EvKit: ld: warning: search path '/Library/Developer/CommandLineTools/Developer/Library/Frameworks' not found
+[115 / 126] EvKitTests-product
+[116 / 141]
+[130 / 141] EvKitTests-product
+[135 / 141] EvKitTests-product
+[137 / 141] EvKitTests-product/private/tmp/dot-ev-main-legacy.J0Kogz/ios-contract/apps/ios/EvKit/Package.swift: EvKitTests-product: ld: warning: search path '/Library/Developer/CommandLineTools/Developer/usr/lib' not found
+/private/tmp/dot-ev-main-legacy.J0Kogz/ios-contract/apps/ios/EvKit/Package.swift: EvKitTests-product: ld: warning: search path '/Library/Developer/CommandLineTools/Developer/Library/Frameworks' not found
+
+Build complete! (32.09 secs.)
+◇ Test run started.
+↳ Testing Library Version: 2503
+↳ Target Platform: arm64e-apple-macos14.0
+◇ Test provisioningRejectsRetiredErrorShape() started.
+✘ Test provisioningRejectsRetiredErrorShape() recorded an issue at SetupErrorTests.swift:47:5: Expectation failed: an error was expected but none was thrown and "SessionInfo(id: "s", cwd: "", title: "", status: "provisioning", created: "", updated: "", updatedDate: nil, createdDate: nil, controller: "", repo: "", provider: "", model: "", effort: "", permissions: "", turn: "", incarnation: "", activity: "", lastSeq: 0, queued: 0, meta: nil, label: nil, ended: nil, parent: nil, archived: false, approval: nil, question: nil, waitingQuestion: nil, proposal: "", inputs: [], hasVolume: false, isProvisioned: false, setupError: Optional(EvKit.SessionInfo.SetupError(code: nil, message: "no space")), general: false, assistant: nil, goal: "", labels: [], labelRevision: 0, server: nil, machine: "")" was returned
+↳ DecodingError.self → false
+↳   DecodingError → <not evaluated>
+↳   self → <not evaluated>
+✘ Test provisioningRejectsRetiredErrorShape() failed after 0.001 seconds with 1 issue.
+↳ /// API 10 provisioning errors are objects, not bare strings. Reject an
+↳ /// invalid row rather than mistaking an unrecognized failure for active setup.
+✘ Test run with 1 test in 0 suites failed after 0.001 seconds with 1 issue.
+Note: Some test targets reported failures:
+  - EvKitTests (Swift Testing)
