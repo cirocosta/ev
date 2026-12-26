@@ -116,7 +116,7 @@ mod tests {
             );
             write!(
                 stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 200 OK\r\nX-Ev-Lineage: same\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             )
             .unwrap();
@@ -140,6 +140,7 @@ mod tests {
                 signals.as_slice(),
                 [
                     Signal::Connected,
+                    Signal::Lineage(_),
                     Signal::KeepAlive,
                     Signal::Unreadable(1, _),
                     Signal::Event(close),
@@ -175,7 +176,7 @@ mod tests {
     fn open(stream: &mut std::net::TcpStream, lines: &str) {
         write!(
             stream,
-            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{lines}\r\n",
+            "HTTP/1.1 200 OK\r\nX-Ev-Lineage: same\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{lines}\r\n",
             lines.len()
         )
         .unwrap();
@@ -225,6 +226,7 @@ mod tests {
         assert_eq!(path, "/v1/sessions/a/events?after=0");
         open(&mut old, MESSAGE);
         assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 Lineage(\"same\")");
         assert_eq!(next(&received), "1 event 1 message");
 
         stream.set(client, "b".into(), 2);
@@ -238,6 +240,7 @@ mod tests {
         assert_eq!(path, "/v1/sessions/b/events?after=0");
         open(&mut new, MESSAGE);
         assert_eq!(next(&received), "2 Connected");
+        assert_eq!(next(&received), "2 Lineage(\"same\")");
         assert_eq!(next(&received), "2 event 1 message");
     }
 
@@ -253,6 +256,7 @@ mod tests {
         let (_, mut dropped) = accept(&listener);
         open(&mut dropped, MESSAGE);
         assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 Lineage(\"same\")");
         assert_eq!(next(&received), "1 event 1 message");
         drop(dropped);
         assert_eq!(next(&received), "1 lost");
@@ -260,12 +264,14 @@ mod tests {
         assert_eq!(path, "/v1/sessions/a/events?after=1");
         open(&mut again, &format!("{MESSAGE}{CLOSE}"));
         assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 Lineage(\"same\")");
         assert_eq!(next(&received), "1 event 2 close");
 
         stream.set(client, "b".into(), 2);
         let (_, mut dropped) = accept(&listener);
         open(&mut dropped, MESSAGE);
         assert_eq!(next(&received), "2 Connected");
+        assert_eq!(next(&received), "2 Lineage(\"same\")");
         assert_eq!(next(&received), "2 event 1 message");
         drop(dropped);
         assert_eq!(next(&received), "2 lost");
@@ -273,6 +279,7 @@ mod tests {
         let gap = "{\"seq\":3,\"type\":\"close\",\"time\":\"2026-01-01T00:00:00Z\"}\n";
         open(&mut past, gap);
         assert_eq!(next(&received), "2 Connected");
+        assert_eq!(next(&received), "2 Lineage(\"same\")");
         assert_eq!(
             next(&received),
             "2 failed: unexpected response: event 3 after 1"
@@ -291,17 +298,19 @@ mod tests {
         let body = format!("{MESSAGE}{{\"seq\":2,\"type\":");
         write!(
             cut,
-            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nX-Ev-Lineage: same\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
             body.len()
         )
         .unwrap();
         assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 Lineage(\"same\")");
         assert_eq!(next(&received), "1 event 1 message");
         assert_eq!(next(&received), "1 lost");
         let (path, mut again) = accept(&listener);
         assert_eq!(path, "/v1/sessions/a/events?after=1");
         open(&mut again, CLOSE);
         assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 Lineage(\"same\")");
         assert_eq!(next(&received), "1 event 2 close");
     }
 
@@ -318,6 +327,7 @@ mod tests {
         assert_eq!(path, "/v1/sessions/a/events?after=0");
         open(&mut dropped, MESSAGE);
         assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 Lineage(\"same\")");
         assert_eq!(next(&received), "1 event 1 message");
         drop(dropped);
         assert_eq!(next(&received), "1 lost");
@@ -326,6 +336,7 @@ mod tests {
         assert_eq!(path, "/v1/sessions/a/events?after=1");
         open(&mut again, CLOSE);
         assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 Lineage(\"same\")");
         assert_eq!(next(&received), "1 event 2 close");
 
         stream.set(client, "b".into(), 2);
@@ -333,6 +344,7 @@ mod tests {
         assert_eq!(path, "/v1/sessions/b/events?after=0");
         open(&mut following, MESSAGE);
         assert_eq!(next(&received), "2 Connected");
+        assert_eq!(next(&received), "2 Lineage(\"same\")");
     }
 
     /// A cursor past the end of the log resets what was followed and
@@ -346,6 +358,7 @@ mod tests {
         let (_, mut dropped) = accept(&listener);
         open(&mut dropped, MESSAGE);
         assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 Lineage(\"same\")");
         assert_eq!(next(&received), "1 event 1 message");
         drop(dropped);
         assert_eq!(next(&received), "1 lost");
@@ -358,6 +371,7 @@ mod tests {
         assert_eq!(path, "/v1/sessions/a/events?after=0");
         open(&mut replay, &format!("{MESSAGE}{CLOSE}"));
         assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 Lineage(\"same\")");
         assert_eq!(next(&received), "1 event 1 message");
         assert_eq!(next(&received), "1 event 2 close");
     }
@@ -378,6 +392,7 @@ mod tests {
         let (_, mut skipped) = accept(&listener);
         open(&mut skipped, CLOSE);
         assert_eq!(next(&received), "2 Connected");
+        assert_eq!(next(&received), "2 Lineage(\"same\")");
         assert_eq!(
             next(&received),
             "2 failed: unexpected response: event 2 after 0"

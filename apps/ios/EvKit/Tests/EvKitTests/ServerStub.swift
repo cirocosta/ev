@@ -8,6 +8,8 @@ final class ServerStub: URLProtocol, @unchecked Sendable {
         var status = 200
         var headers: [String: String] = [:]
         var body = Data()
+        /// Successful session-event answers normally follow the current contract.
+        var namesSessionEvents = true
 
         static func lines(_ lines: [String]) -> Answer {
             Answer(body: Data(lines.map { $0 + "\n" }.joined().utf8))
@@ -62,8 +64,13 @@ final class ServerStub: URLProtocol, @unchecked Sendable {
             Self.clients[name] = asked
             return answer
         }
+        var headers = answer.headers
+        if answer.status == 200, answer.namesSessionEvents, url.path.hasPrefix("/v1/sessions/"), url.path.hasSuffix("/events"),
+           !headers.keys.contains(where: { $0.caseInsensitiveCompare("X-Ev-Lineage") == .orderedSame }) {
+            headers["X-Ev-Lineage"] = "fixture-life"
+        }
         let response = HTTPURLResponse(
-            url: url, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: answer.headers
+            url: url, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: headers
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: answer.body)

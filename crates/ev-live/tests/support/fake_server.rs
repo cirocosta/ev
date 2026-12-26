@@ -1574,7 +1574,7 @@ async fn events(
     }
     stream
         .write_all(
-            b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nCache-Control: no-store\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nX-Ev-Lineage: fixture-life\r\nContent-Type: application/x-ndjson\r\nCache-Control: no-store\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
         )
         .await?;
     // the replay, in chunks of at most 64 KiB.

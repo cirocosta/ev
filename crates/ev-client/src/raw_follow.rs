@@ -92,8 +92,8 @@ fn signal_frame(line: &[u8]) -> Result<(Signal, Head), Error> {
 impl Client {
     /// Follow complete raw events, reconnecting from the last accepted sequence.
     /// A rejected cursor or changed lineage is fatal: authoritative consumers
-    /// cannot reset history. The first cursor is unpinned, and two streams
-    /// without lineage retain legacy cursor behavior.
+    /// cannot reset history. The first cursor is unpinned; a successful stream
+    /// must name its lineage.
     /// Cancellation drops pending reads and callback admission before returning.
     pub async fn follow_raw<F, Fut>(
         &self,
@@ -381,7 +381,7 @@ mod tests {
         sync::mpsc,
     };
     fn response(body: &str) -> Vec<u8> {
-        format!("HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).into_bytes()
+        format!("HTTP/1.1 200 OK\r\nX-Ev-Lineage: same\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).into_bytes()
     }
     async fn scripted(
         responses: Vec<Vec<u8>>,
@@ -415,15 +415,30 @@ mod tests {
         )
     }
     #[tokio::test]
+    async fn missing_lineage_refuses_before_raw_follow_delivery() {
+        let reply =
+            String::from_utf8(response(""))
+                .unwrap()
+                .replacen("X-Ev-Lineage: same\r\n", "", 1);
+        let (client, _requests, server) = scripted(vec![reply.into_bytes()]).await;
+        let mut delivered = false;
+        let result = client
+            .follow_raw("s", 0, CancellationToken::new(), |_| {
+                delivered = true;
+                std::future::ready(Ok(ControlFlow::Break(())))
+            })
+            .await;
+        assert!(matches!(result, Err(Error::Invalid(_))));
+        assert!(!delivered);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn changed_lineage_stops_authoritative_follow_before_replay() {
         let named = |body: &str, lineage: &str| {
             let reply = String::from_utf8(response(body)).unwrap();
             reply
-                .replacen(
-                    "Content-Type:",
-                    &format!("X-Ev-Lineage: {lineage}\r\nContent-Type:"),
-                    1,
-                )
+                .replacen("X-Ev-Lineage: same", &format!("X-Ev-Lineage: {lineage}"), 1)
                 .into_bytes()
         };
         let (client, mut requests, server) = scripted(vec![
@@ -648,7 +663,9 @@ mod tests {
                 bytes.push(byte[0]);
             }
             stream
-                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nX-Ev-Lineage: same\r\nTransfer-Encoding: chunked\r\n\r\n",
+                )
                 .await
                 .unwrap();
             let _ = ready.send(());
@@ -752,7 +769,9 @@ mod frame_tests {
                 bytes.push(byte[0]);
             }
             stream
-                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nX-Ev-Lineage: same\r\nTransfer-Encoding: chunked\r\n\r\n",
+                )
                 .await
                 .unwrap();
             let large = format!(

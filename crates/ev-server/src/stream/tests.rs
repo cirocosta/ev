@@ -318,24 +318,48 @@ async fn an_events_response_names_its_lineage_before_the_replay() {
     let (root, app, session) = fixture();
     title(&session, "first");
     let cursor = records(&journal(&root)).len() as u64;
-    // from the start, and from a cursor with a suffix still to replay.
-    for after in [0, cursor - 1] {
-        let response = events(app.clone(), session_id(), after, EventView::Full)
-            .await
-            .unwrap();
-        let header = response.headers()["x-ev-lineage"]
-            .to_str()
-            .unwrap()
-            .to_owned();
-        let mut body = response.into_body();
-        let (replay, live) = read_live(&mut body).await;
-        assert_ne!(
-            replay,
-            Vec::<Value>::new(),
-            "a replay before live from {after}"
-        );
-        assert_eq!(live["live"]["lineage"], json!(header));
+    let mut session = Some(session);
+    for dormant in [false, true] {
+        if dormant {
+            drop(session.take());
+            unload(&app);
+        }
+        // Both views, from the start and from a nonzero cursor.
+        for view in [EventView::Full, EventView::Compact] {
+            for after in [0, cursor - 1] {
+                let response = events(app.clone(), session_id(), after, view)
+                    .await
+                    .unwrap();
+                let header = response.headers()["x-ev-lineage"]
+                    .to_str()
+                    .unwrap()
+                    .to_owned();
+                assert!(!header.is_empty());
+                let mut body = response.into_body();
+                let (replay, live) = read_live(&mut body).await;
+                assert_ne!(
+                    replay,
+                    Vec::<Value>::new(),
+                    "a replay before live from {after}"
+                );
+                assert_eq!(live["live"]["lineage"], json!(header));
+            }
+        }
     }
+    app.sessions.shutdown().unwrap();
+}
+
+/// A successful response never relies on a missing or invalid identity.
+#[tokio::test]
+async fn an_attachment_without_lineage_cannot_open_an_event_stream() {
+    let (_root, app, session) = fixture();
+    let mut attached = app.sessions.attach(&session_id(), 0).unwrap();
+    let live = match &mut attached {
+        ev_session::Attached::Live(subscription) => &mut subscription.live,
+        ev_session::Attached::Dormant(dormant) => &mut dormant.live,
+    };
+    live["live"].as_object_mut().unwrap().remove("lineage");
+    assert!(follow(app.clone(), session_id(), attached, EventView::Full).is_err());
     drop(session);
     app.sessions.shutdown().unwrap();
 }
@@ -456,7 +480,9 @@ async fn a_slow_viewer_recovers_a_missed_controller_change() {
     assert_eq!(removed(), 0, "repeat claims must not retire the viewer");
     session.claim("second").unwrap();
 
-    let mut body = follow(app.clone(), session_id(), attached, EventView::Full).into_body();
+    let mut body = follow(app.clone(), session_id(), attached, EventView::Full)
+        .unwrap()
+        .into_body();
     let mut controllers = Vec::new();
     tokio::time::timeout(Duration::from_secs(5), async {
         while let Some(frame) = body.frame().await {
@@ -504,7 +530,9 @@ async fn slow_viewer(app: &App, root: &tempfile::TempDir) -> (Vec<u8>, u64, Vec<
     session.set_meta("client", change).unwrap();
     let mut journaled = records(&journal(root));
     assert_eq!(journaled.len() as u64, after + 1);
-    let mut body = follow(app.clone(), session_id(), attached, EventView::Full).into_body();
+    let mut body = follow(app.clone(), session_id(), attached, EventView::Full)
+        .unwrap()
+        .into_body();
     let mut received = Vec::new();
     read_records(&mut body, &mut received, 1).await;
     (received, after, journaled.pop().unwrap(), body)
@@ -577,7 +605,7 @@ async fn a_client_that_knows_no_reason_follows_past_it() {
         }
         write!(
             stream,
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nX-Ev-Lineage: fixture-life\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             received.len()
         )
         .unwrap();

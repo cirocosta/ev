@@ -1288,7 +1288,7 @@ fn a_session_that_is_missing_and_then_present_recovers_through_the_supervisor() 
 }
 
 #[test]
-fn a_moved_follow_replays_from_zero_when_neither_endpoint_reports_lineage() {
+fn a_moved_follow_retains_cursor_when_both_endpoints_name_the_same_lineage() {
     let alpha = FakeServer::start("alpha");
     let old = FakeServer::start("ssh:beta");
     let new = FakeServer::start("ssh:beta");
@@ -1340,7 +1340,7 @@ fn a_moved_follow_replays_from_zero_when_neither_endpoint_reports_lineage() {
     );
     let reference = rig.hub.open(key("alpha", &id(2)));
     assert_replayed_file_route(&snap, &live(&reference), &session);
-    assert_eq!(snap.reset_epoch, 1, "a new route needs proof of lineage");
+    assert_eq!(snap.reset_epoch, 0, "the named journal is unchanged");
     assert_eq!(error_notes(&snap), 0, "no gap or repeat");
     let afters: Vec<String> = new
         .seen_where("GET", &format!("/v1/sessions/{}/events", id(1)))
@@ -1349,8 +1349,8 @@ fn a_moved_follow_replays_from_zero_when_neither_endpoint_reports_lineage() {
         .collect();
     assert_eq!(afters.len(), 1, "{afters:?}");
     assert!(
-        afters[0].ends_with("after=0"),
-        "full replay on a new endpoint: {afters:?}"
+        afters[0].ends_with(&format!("after={}", last_seq(&lines[..9]))),
+        "continue the same named journal on a new endpoint: {afters:?}"
     );
     // the old endpoint is not asked again: its stream is gone and its
     // connections stop counting.
