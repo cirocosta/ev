@@ -333,14 +333,31 @@ fn open_stage(parent: &OwnedFd, server_state: &Path, after_create: impl FnOnce()
 }
 
 #[cfg(target_os = "macos")]
-fn clone_stage(file: &File, root: &OwnedFd, path: &str) -> Result<()> {
-    use rustix::fs::{CloneFlags, fclonefileat};
+fn clone_flags(release: &std::ffi::CStr) -> rustix::fs::CloneFlags {
+    use rustix::fs::CloneFlags;
 
-    // macOS 15 rejects CLONE_RESOLVE_BENEATH. components() already rejects
-    // absolute paths and "..". forbid symlinks throughout the root-relative
-    // lookup with CLONE_NOFOLLOW_ANY from <sys/clonefile.h>.
+    // Darwin <sys/clonefile.h>. Before Darwin 25 the kernel rejects
+    // RESOLVE_BENEATH. The lookup still starts at the pinned root,
+    // components() excludes absolute paths and "..", and NOFOLLOW_ANY
+    // forbids redirecting any component. Never retry a rejected lookup.
     const NOFOLLOW_ANY: CloneFlags = CloneFlags::from_bits_retain(0x0008);
-    fclonefileat(file, root, path, CloneFlags::NOOWNERCOPY | NOFOLLOW_ANY)
+    const RESOLVE_BENEATH: CloneFlags = CloneFlags::from_bits_retain(0x0010);
+    let flags = CloneFlags::NOOWNERCOPY | NOFOLLOW_ANY;
+    let major = release
+        .to_str()
+        .ok()
+        .and_then(|s| s.split_once('.'))
+        .and_then(|(major, _)| major.parse::<u32>().ok());
+    match major {
+        Some(1..=24) => flags,
+        _ => flags | RESOLVE_BENEATH,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn clone_stage(file: &File, root: &OwnedFd, path: &str) -> Result<()> {
+    let flags = clone_flags(rustix::system::uname().release());
+    rustix::fs::fclonefileat(file, root, path, flags)
         .map_err(|error| operation_error("publish attachment with fclonefileat", io_error(error)))
 }
 
@@ -516,6 +533,14 @@ mod tests {
         assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
         assert_eq!(fs::read_dir(&scratch).unwrap().count(), 1);
         fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn save_attachment_keeps_both_lookup_guards_on_new_or_unknown_kernels() {
+        assert_eq!(clone_flags(c"24.6.0").bits(), 0x000a);
+        assert_eq!(clone_flags(c"25.0.0").bits(), 0x001a);
+        assert_eq!(clone_flags(c"unknown").bits(), 0x001a);
     }
 
     #[cfg(target_os = "macos")]

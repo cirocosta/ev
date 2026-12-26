@@ -29,7 +29,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 libc = "0.2"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "process", "sync"] }
 tokio-util = "0.7"
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "process", "system"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 mimalloc = { version = "0.1", default-features = false, optional = true }
 
