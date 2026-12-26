@@ -779,20 +779,6 @@ impl Drop for SocketGuard {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-fn setting(config: &Config, name: &str) -> Option<Value> {
-    let file = std::fs::File::open(config.config_dir.join("settings.json")).ok()?;
-    let mut bytes = Vec::new();
-    file.take((4 << 20) + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() > 4 << 20 {
-        return None;
-    }
-    serde_json::from_slice::<Value>(&bytes)
-        .ok()?
-        .get(name)
-        .cloned()
-}
-
 // manual performance tests count allocations in their own test executable,
 // around the allocator the ev binary installs.
 #[cfg(all(test, feature = "perf"))]

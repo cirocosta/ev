@@ -274,6 +274,73 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn upgrading_a_v10_catalog_refolds_retired_ownership_without_writing_journals() {
+        let directory =
+            std::env::temp_dir().join(format!("ev-catalog-upgrade-{}", crate::new_id()));
+        fs::create_dir(&directory).unwrap();
+        let old = Catalog::open(
+            Source {
+                directory: directory.clone(),
+                sessions: Arc::default(),
+                dormancy: Arc::default(),
+            },
+            Box::new(FsDirectory(directory.clone())),
+            Box::new(SystemClock),
+            Some(Cache {
+                directory: directory.clone(),
+                projection_version: 10,
+            }),
+        );
+        let retired = crate::new_id();
+        let plain = crate::new_id();
+        let volume = crate::new_id();
+        let handle = crate::new_id();
+        let time = "2026-01-01T00:00:00Z";
+        let descriptions = [
+            json!({"id":retired,"cwd":"/old","pod":{"provider":"docker"}}),
+            json!({"id":plain,"cwd":"/plain"}),
+            json!({"id":volume,"cwd":format!("/volumes/live/{handle}/data"),
+                "volume":{"handle":handle,"request_hash":"0".repeat(64),"inputs":[]}}),
+        ];
+        let mut journals = Vec::new();
+        for description in descriptions {
+            let id = text(&description, "id");
+            let path = directory.join(format!("{id}.jsonl"));
+            let header = json!({"seq":1,"type":"session","time":time,"session":description});
+            let bytes = format!("{header}\n");
+            fs::write(&path, &bytes).unwrap();
+            old.retired(
+                SessionId::parse(id).unwrap(),
+                FileKey::of(&fs::metadata(&path).unwrap()),
+                Some(json!({"id":id,"cwd":description["cwd"],"status":"idle","updated":time})),
+            );
+            journals.push((path, bytes));
+        }
+        old.flush().unwrap();
+        assert!(
+            old.list()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == retired && row["status"] == "idle")
+        );
+        drop(old);
+
+        let upgraded = open(directory.clone(), Arc::default(), Arc::default());
+        let rows = upgraded.list().unwrap();
+        let row = |id: &str| rows.iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(row(&plain)["status"], "idle");
+        assert_eq!(row(&volume)["volume"]["handle"], handle);
+        let refused = row(&retired);
+        assert_eq!(refused["status"], "closed");
+        assert_eq!(refused["title"], "Damaged journal");
+        assert!(text(refused, "damaged").contains("retired session ownership field: pod"));
+        for (path, expected) in journals {
+            assert_eq!(fs::read_to_string(path).unwrap(), expected);
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn durable_projection_matches_the_recorded_fixtures() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut paths: Vec<_> = fs::read_dir(root.join("../ev-protocol/tests/fixtures"))

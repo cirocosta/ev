@@ -5,6 +5,28 @@ The session, provider calls, journal, and tools all run on that server. The
 session uses the server's files, settings, environment, and credentials. The
 client does not forward its shell environment.
 
+## Before upgrading from pod or VM execution
+
+On the previous build, finish any remaining Docker, Kubernetes, SSH pod,
+MicroVM, standalone VM, or legacy managed checkout work. Archive the
+sessions you still need to read, and export transcripts and copy working
+files or VM results you still need. Open those copies and confirm they
+contain your changes before upgrading. Keep a backup of the original
+state and workspace files.
+
+The new server supports sessions in ordinary directories and ev-owned
+volumes, including on full remote servers connected over SSH. It does not
+load, archive, or delete journals that use retired ownership. Those
+journals may appear as **Damaged journal** with a retired workspace error
+in diagnostic or archive listings instead of appearing as usable sessions.
+That does not mean the server deleted their journals or workspaces.
+
+If you missed the export, use the previous build with a separate copy of
+the old state and workspaces to recover the data. Do not start two servers
+on the same state directory or edit the journals to attach them to the
+new server. Bring the recovered files into a new directory or volume
+session.
+
 ## Run and connect to a server
 
 The first command that needs a local server starts it. Run `ev serve`

@@ -49,24 +49,22 @@ fn a_single_patch_only_probes_reads_and_diffs_the_selected_record() {
         file["content"] = json!(format!("selected {n}\n"));
         session.save_file("editor", file).unwrap();
     }
-    // Exercise the extra per-record confinement probe used by pod snapshots.
-    lock(&session.inner).state.session["pod"] = json!({"provider":"fixture"});
     let measure = |read: &dyn Fn() -> Value| {
         crate::files::CHANGE_WORK.set(Some(Vec::new()));
         let response = read();
         let steps = crate::files::CHANGE_WORK.take().unwrap();
-        let counts = ["confine", "exists", "read", "hunks"]
+        let counts = ["exists", "read", "hunks"]
             .map(|step| steps.iter().filter(|(kind, _)| *kind == step).count());
         (response, steps, counts)
     };
     let (all, _, counts) = measure(&|| session.changes().unwrap());
     assert_eq!(all["files"].as_array().unwrap().len(), 34);
-    assert_eq!(counts, [34, 68, 34, 34]);
+    assert_eq!(counts, [68, 34, 34]);
     let relative = "dir 12/same name.rs";
     let absolute = root.join(relative);
     let (single, steps, counts) = measure(&|| session.file_change(relative));
     assert_eq!(single["files"], json!([all["files"][12]]));
-    assert_eq!(counts, [1, 2, 1, 1]);
+    assert_eq!(counts, [2, 1, 1]);
     assert!(
         steps
             .iter()
@@ -74,7 +72,7 @@ fn a_single_patch_only_probes_reads_and_diffs_the_selected_record() {
     );
     let (missing, _, counts) = measure(&|| session.file_change("unrecorded/same name.rs"));
     assert_eq!(missing, json!({"files":[]}));
-    assert_eq!(counts, [0; 4]);
+    assert_eq!(counts, [0; 3]);
     // Older records may give the same file a different spelling.
     let alias = root.join("dir 12/./same name.rs");
     let edit = ev_tools::files::edit_summary(&alias, "selected 12\n", "latest\n", false);
@@ -111,12 +109,6 @@ fn a_single_patch_only_probes_reads_and_diffs_the_selected_record() {
         json!(["-before", "+latest"])
     );
     assert_eq!(row["note"], "");
-    lock(&session.inner)
-        .state
-        .session
-        .as_object_mut()
-        .unwrap()
-        .remove("pod");
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
@@ -3594,31 +3586,6 @@ fn native_accessible_save_preserves_symlink_and_invalidates_alias_tools() {
     );
     assert!(result.failed, "{}", result.text);
     assert!(result.text.contains("native human editor"));
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn native_reads_keep_pod_snapshots_confined() {
-    let script = Script::new(vec![]);
-    let (root, manager, session) = fixture(&script);
-    fs::create_dir(root.join("snapshot")).unwrap();
-    fs::write(root.join("snapshot/note"), "snapshot").unwrap();
-    fs::write(root.join("outside"), "host fixture").unwrap();
-    {
-        let mut owner = lock(&session.inner);
-        owner.state.session["pod"] = json!({});
-        owner.state.session["cwd"] = json!(root.join("snapshot"));
-    }
-    assert_eq!(session.read_file("note").unwrap().0["content"], "snapshot");
-    for path in [
-        "../outside".to_owned(),
-        root.join("outside").to_string_lossy().into_owned(),
-    ] {
-        assert!(session.read_file(&path).is_err());
-    }
-    let save = json!({"path":"note","version":"x","content":"x"});
-    assert!(session.save_file("editor", save).is_err());
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
