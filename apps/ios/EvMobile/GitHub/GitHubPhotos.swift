@@ -275,7 +275,7 @@ private actor TileFlights {
             flight = Flight(id: UUID(), task: Task {
                 do {
                     let batch = try await client.githubImagePreviews(
-                        key.repository, kind: key.kind, number: key.number, source: key.target, assets: [key.asset],
+                        key.repository, item: (key.kind, key.number), source: key.target, assets: [key.asset],
                         proof: key.proof
                     )
                     guard !Task.isCancelled, batch.matches(key.proof),

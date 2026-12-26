@@ -54,21 +54,7 @@ private func logJSON(attempt: Int, job: Int, text: String) -> Data {
             operation.body = event == "APPROVE" ? "" : "Summary"
             let id = operation.id
             StubProtocol.answer = { request in
-                if request.httpMethod == "POST" {
-                    #expect(request.url?.path == "/v1/github/repos/o/r/operations")
-                    if event == "APPROVE" {
-                        return (200, Data("""
-                        {"id":"\(id)","phase":"unknown"}
-                        """.utf8))
-                    }
-                } else {
-                    #expect(request.httpMethod == "GET")
-                    #expect(request.url?.path == "/v1/github/operations/\(id)")
-                }
-                return (200, Data("""
-                {"id":"\(id)","phase":"applied","receipt":{"id":17,"number":3,"repository":"O/R",
-                "user_id":42,"commit_id":"\(sha)","state":"\(state)"}}
-                """.utf8))
+                Self.formalReviewResponse(to: request, id: id, event: event, state: state, sha: sha)
             }
             let client = stubClient()
             let target = GitHub.DraftTarget(
@@ -99,6 +85,26 @@ private func logJSON(attempt: Int, job: Int, text: String) -> Data {
                 #expect(cleared)
             }
         }
+    }
+
+    private static func formalReviewResponse(
+        to request: URLRequest, id: String, event: String, state: String, sha: String
+    ) -> (Int, Data) {
+        if request.httpMethod == "POST" {
+            #expect(request.url?.path == "/v1/github/repos/o/r/operations")
+            if event == "APPROVE" {
+                return (200, Data("""
+                {"id":"\(id)","phase":"unknown"}
+                """.utf8))
+            }
+        } else {
+            #expect(request.httpMethod == "GET")
+            #expect(request.url?.path == "/v1/github/operations/\(id)")
+        }
+        return (200, Data("""
+        {"id":"\(id)","phase":"applied","receipt":{"id":17,"number":3,"repository":"O/R",
+        "user_id":42,"commit_id":"\(sha)","state":"\(state)"}}
+        """.utf8))
     }
 
     @Test func aHeldOldLogArrivesAfterTheRerunWasSelectedAndIsDropped() async throws {
