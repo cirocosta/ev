@@ -74,7 +74,11 @@ pub(super) fn read(
             .cloned()
             .zip(cells.into_iter().map(Value::String))
             .collect();
-        rows.push(json!({"start_line":start,"end_line":last,"value":Value::Object(value)}));
+        rows.push(Value::Object(serde_json::Map::from_iter([
+            ("start_line".into(), start.into()),
+            ("end_line".into(), last.into()),
+            ("value".into(), Value::Object(value)),
+        ])));
         rest = tail;
         end = last;
     }
