@@ -226,6 +226,7 @@ mod tests {
         assert_eq!(path, "/v1/sessions/a/events?after=0");
         open(&mut old, MESSAGE);
         assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 Lineage(\"same\")");
         assert_eq!(next(&received), "1 event 1 message");
 
         stream.set(client, "b".into(), 2);
@@ -239,6 +240,7 @@ mod tests {
         assert_eq!(path, "/v1/sessions/b/events?after=0");
         open(&mut new, MESSAGE);
         assert_eq!(next(&received), "2 Connected");
+        assert_eq!(next(&received), "2 Lineage(\"same\")");
         assert_eq!(next(&received), "2 event 1 message");
     }
 
@@ -254,6 +256,7 @@ mod tests {
         let (_, mut dropped) = accept(&listener);
         open(&mut dropped, MESSAGE);
         assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 Lineage(\"same\")");
         assert_eq!(next(&received), "1 event 1 message");
         drop(dropped);
         assert_eq!(next(&received), "1 lost");
@@ -261,12 +264,14 @@ mod tests {
         assert_eq!(path, "/v1/sessions/a/events?after=1");
         open(&mut again, &format!("{MESSAGE}{CLOSE}"));
         assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 Lineage(\"same\")");
         assert_eq!(next(&received), "1 event 2 close");
 
         stream.set(client, "b".into(), 2);
         let (_, mut dropped) = accept(&listener);
         open(&mut dropped, MESSAGE);
         assert_eq!(next(&received), "2 Connected");
+        assert_eq!(next(&received), "2 Lineage(\"same\")");
         assert_eq!(next(&received), "2 event 1 message");
         drop(dropped);
         assert_eq!(next(&received), "2 lost");
@@ -274,6 +279,7 @@ mod tests {
         let gap = "{\"seq\":3,\"type\":\"close\",\"time\":\"2026-01-01T00:00:00Z\"}\n";
         open(&mut past, gap);
         assert_eq!(next(&received), "2 Connected");
+        assert_eq!(next(&received), "2 Lineage(\"same\")");
         assert_eq!(
             next(&received),
             "2 failed: unexpected response: event 3 after 1"
@@ -297,12 +303,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 Lineage(\"same\")");
         assert_eq!(next(&received), "1 event 1 message");
         assert_eq!(next(&received), "1 lost");
         let (path, mut again) = accept(&listener);
         assert_eq!(path, "/v1/sessions/a/events?after=1");
         open(&mut again, CLOSE);
         assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 Lineage(\"same\")");
         assert_eq!(next(&received), "1 event 2 close");
     }
 
@@ -319,6 +327,7 @@ mod tests {
         assert_eq!(path, "/v1/sessions/a/events?after=0");
         open(&mut dropped, MESSAGE);
         assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 Lineage(\"same\")");
         assert_eq!(next(&received), "1 event 1 message");
         drop(dropped);
         assert_eq!(next(&received), "1 lost");
@@ -327,6 +336,7 @@ mod tests {
         assert_eq!(path, "/v1/sessions/a/events?after=1");
         open(&mut again, CLOSE);
         assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 Lineage(\"same\")");
         assert_eq!(next(&received), "1 event 2 close");
 
         stream.set(client, "b".into(), 2);
@@ -334,6 +344,7 @@ mod tests {
         assert_eq!(path, "/v1/sessions/b/events?after=0");
         open(&mut following, MESSAGE);
         assert_eq!(next(&received), "2 Connected");
+        assert_eq!(next(&received), "2 Lineage(\"same\")");
     }
 
     /// A cursor past the end of the log resets what was followed and
@@ -347,6 +358,7 @@ mod tests {
         let (_, mut dropped) = accept(&listener);
         open(&mut dropped, MESSAGE);
         assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 Lineage(\"same\")");
         assert_eq!(next(&received), "1 event 1 message");
         drop(dropped);
         assert_eq!(next(&received), "1 lost");
@@ -359,6 +371,7 @@ mod tests {
         assert_eq!(path, "/v1/sessions/a/events?after=0");
         open(&mut replay, &format!("{MESSAGE}{CLOSE}"));
         assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 Lineage(\"same\")");
         assert_eq!(next(&received), "1 event 1 message");
         assert_eq!(next(&received), "1 event 2 close");
     }
@@ -379,6 +392,7 @@ mod tests {
         let (_, mut skipped) = accept(&listener);
         open(&mut skipped, CLOSE);
         assert_eq!(next(&received), "2 Connected");
+        assert_eq!(next(&received), "2 Lineage(\"same\")");
         assert_eq!(
             next(&received),
             "2 failed: unexpected response: event 2 after 0"
