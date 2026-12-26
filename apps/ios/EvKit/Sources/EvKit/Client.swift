@@ -241,7 +241,6 @@ public final class EvClient: Sendable {
         public let seq: UInt64?
         public let lineage: String?
         public let input: InputReceipt?
-        let hasLineage: Bool
 
         enum CodingKeys: String, CodingKey { case seq, lineage, input }
 
@@ -249,7 +248,6 @@ public final class EvClient: Sendable {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             seq = try c.decodeIfPresent(UInt64.self, forKey: .seq)
             lineage = try c.decodeIfPresent(String.self, forKey: .lineage)
-            hasLineage = c.contains(.lineage)
             if c.contains(.input) {
                 input = try c.decode(InputReceipt.self, forKey: .input)
             } else {
@@ -268,15 +266,8 @@ public final class EvClient: Sendable {
         let r = request("/v1/sessions/\(session)/commands", method: "POST", body: data)
         let receipt = try await send(r, as: CommandReceipt.self)
         let details = command.inputDetails
-        if details?.nonblank == true, receipt.hasLineage,
-           receipt.lineage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false
-        {
-            throw EvError(status: 502, code: "invalid_result", message: "The server omitted the lineage")
-        }
-        if details?.nonblank == true, let expected = details?.lineage,
-           let lineage = receipt.lineage, lineage != expected
-        {
-            throw EvError(status: 502, code: "invalid_result", message: "The server answered with another lineage")
+        if details != nil, receipt.seq.map({ $0 > 0 }) != true {
+            throw EvError(status: 502, code: "invalid_result", message: "The server omitted the input acceptance sequence")
         }
         if let input = receipt.input {
             guard input.id == details?.id, input.seq > 0,
@@ -290,7 +281,7 @@ public final class EvClient: Sendable {
                     message: "The server answered with an invalid input receipt"
                 )
             }
-        } else if details?.nonblank == true, details?.guarded == true || receipt.hasLineage {
+        } else if details?.requiresReceipt == true {
             throw EvError(status: 502, code: "invalid_result", message: "The server omitted the input receipt")
         }
         return receipt
