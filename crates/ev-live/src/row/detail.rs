@@ -55,11 +55,6 @@ fn text_piece(key: u64, depth: u8, body: RowBody) -> Piece {
     }
 }
 
-#[allow(clippy::naive_bytecount)] // a fixed block: a loop the compiler vectorizes
-fn count_newlines(bytes: &[u8]) -> usize {
-    bytes.iter().filter(|&&b| b == b'\n').count()
-}
-
 /// The newlines of a block of 64 bytes.
 fn count_block(block: &[u8; 64]) -> usize {
     block.iter().map(|&b| usize::from(b == b'\n')).sum()
@@ -205,8 +200,8 @@ pub fn terminal(surface: &Surface<'_>, depth: u8, out: &mut Vec<Piece>) -> u64 {
     }
     let source: Arc<str> = body.into();
     let bytes = source.as_bytes();
-    let end = process::preview_end(raw).min(body.len());
-    let first = count_newlines(&bytes[..end]) + 1;
+    let cap = body.floor_char_boundary(process::PREVIEW_BYTES);
+    let (end, first) = chunk_end(&bytes[..cap], 0, process::PREVIEW_LINES);
     // the rest starts after the newline that ended the preview, or in
     // the middle of the line a long one was cut in.
     let mut from = end;
@@ -218,7 +213,7 @@ pub fn terminal(surface: &Surface<'_>, depth: u8, out: &mut Vec<Piece>) -> u64 {
     let hidden = if from >= body.len() {
         0
     } else {
-        raw.len() - process::preview_end(raw)
+        raw.len() - end
     };
     out.push(text_piece(
         TERMINAL,
@@ -251,14 +246,16 @@ pub fn terminal(surface: &Surface<'_>, depth: u8, out: &mut Vec<Piece>) -> u64 {
                 remaining: 0,
             }),
         ));
+        // A newline advances to the next line, even when it is empty.
+        // Without a newline the chunk ends on its last counted line.
+        if stop == bytes.len() {
+            return (line + lines - 1) as u64;
+        }
         line += lines;
         index += 1;
-        if stop == bytes.len() {
-            break;
-        }
         from = stop + 1;
     }
-    count_newlines(bytes) as u64 + 1
+    line as u64
 }
 
 /// The attachments of a message or a result as rows of at most 40 each.
@@ -675,6 +672,44 @@ mod tests {
     use ev_protocol::Hunk;
 
     use super::*;
+
+    #[test]
+    fn terminal_counts_a_split_line_once_and_keeps_empty_final_lines() {
+        use std::borrow::Cow;
+
+        use super::super::model::ProcessStatus;
+
+        for (text, end, first, hidden, next) in [
+            ("x".repeat(1599) + "文", 1599, 1, 3, Some(1)),
+            ("x".repeat(1599) + "\ny", 1600, 2, 1, Some(2)),
+            ("x".repeat(1600) + "\ny", 1600, 1, 2, Some(2)),
+            ("x\n".repeat(12), 23, 12, 0, None),
+            ("x\n".repeat(12) + "\n", 23, 12, 0, None),
+            ("x\n".repeat(52), 23, 12, 81, Some(13)),
+            ("x\n".repeat(52) + "\n", 23, 12, 82, Some(13)),
+        ] {
+            let surface = Surface {
+                status: ProcessStatus::Completed,
+                tail: Cow::Borrowed(&text),
+                omitted: false,
+                originals: false,
+                warning: None,
+                line: None,
+            };
+            let body = text.strip_suffix('\n').unwrap_or(&text);
+            let mut pieces = Vec::new();
+            let lines = terminal(&surface, 1, &mut pieces);
+            assert_eq!(lines, body.split('\n').count() as u64);
+            let mut chunks = pieces.iter().map(|piece| match &piece.body {
+                RowBody::Output(chunk) => chunk,
+                _ => panic!("expected terminal output"),
+            });
+            let preview = chunks.next().unwrap();
+            assert_eq!(preview.range, 0..end);
+            assert_eq!((preview.lines, preview.remaining), (first, hidden));
+            assert_eq!(chunks.next().map(|chunk| chunk.first_line), next);
+        }
+    }
 
     #[test]
     fn output_chunk_boundaries_match_a_line_scan() {
