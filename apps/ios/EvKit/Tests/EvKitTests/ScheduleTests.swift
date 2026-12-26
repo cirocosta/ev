@@ -25,7 +25,8 @@ private let statusFields = #"""
         }
         #expect(request.url?.query() == "session=\(sessionID)&after=\(scheduleID)")
         let page = #"""
-        {"schedules":[{"id":"\#(unreadableID)","state":"unreadable","error":"this schedule cannot be read: invalid JSON"},
+        {"schedules":[{"id":"\#(unreadableID)","state":"unreadable",
+         "error":"this schedule cannot be read: invalid JSON"},
         {"id":"dddddddddddddddddddddddddddddddd","state":"future-state"}],"next_after":null}
         """#
         return .init(body: Data(page.utf8))

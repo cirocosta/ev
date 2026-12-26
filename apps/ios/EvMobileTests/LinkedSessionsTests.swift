@@ -13,16 +13,20 @@ import Testing
         let scope = LinkedScope(endpoint: endpoint, parent: parent, incarnation: life, lineage: lineage, epoch: 1)
         let request = try #require(scope.request([id]))
         let data = Data(
-            #"{"parent":"\#(parent)","incarnation":"\#(life)","lineage":"\#(lineage)","children":[{"session":"\#(id)","status":"observed_running"}]}"#
-                .utf8
+            #"""
+            {"parent":"\#(parent)","incarnation":"\#(life)","lineage":"\#(lineage)",
+             "children":[{"session":"\#(id)","status":"observed_running"}]}
+            """#.utf8
         )
         let reply = try JSONDecoder().decode(LinkedStatusResponse.self, from: data)
         var transcript = Transcript()
         let start = try JSONDecoder().decode(
             Event.self,
             from: Data(
-                #"{"seq":1,"type":"delegation","delegation":{"action":"start","child":"\#(id)","call":"c","machine":"","status":"starting","task":"Check"}}"#
-                    .utf8
+                #"""
+                {"seq":1,"type":"delegation","delegation":{"action":"start","child":"\#(id)",
+                 "call":"c","machine":"","status":"starting","task":"Check"}}
+                """#.utf8
             )
         )
         transcript.apply(start)
@@ -99,8 +103,10 @@ import Testing
         let wrong = try JSONDecoder().decode(
             SessionInfo.self,
             from: Data(
-                #"{"id":"\#(id)","incarnation":"\#(life)","parent":{"session":"\#(parent)","machine":"","call":"other"}}"#
-                    .utf8
+                #"""
+                {"id":"\#(id)","incarnation":"\#(life)",
+                 "parent":{"session":"\#(parent)","machine":"","call":"other"}}
+                """#.utf8
             )
         )
         #expect(LinkedNavigation.verified(wrong, scope: scope, binding: child, started: began, now: began) == nil)
@@ -144,7 +150,8 @@ import Testing
             .receive(
                 .event(
                     decode(
-                        #"{"seq":2,"type":"delegation","delegation":{"action":"start","child":"\#(child)","call":"c","machine":"","status":"starting"}}"#
+                        #"{"seq":2,"type":"delegation","delegation":{"action":"start","child":"\#(child)","#
+                            + #""call":"c","machine":"","status":"starting"}}"#
                     )
                 )
             )
@@ -163,7 +170,8 @@ import Testing
             .receive(
                 .event(
                     decode(
-                        #"{"seq":1001,"type":"delegation","delegation":{"action":"update","child":"\#(child)","status":"done"}}"#
+                        #"{"seq":1001,"type":"delegation","delegation":{"action":"update","child":"\#(child)","#
+                            + #""status":"done"}}"#
                     )
                 )
             )
@@ -182,8 +190,10 @@ import Testing
             let record = try JSONDecoder().decode(
                 Event.self,
                 from: Data(
-                    #"{"seq":\#(index),"type":"delegation","delegation":{"action":"start","child":"\#(child)","machine":"\#(machine)","call":"call","status":"\#(status)"}}"#
-                        .utf8
+                    #"""
+                    {"seq":\#(index),"type":"delegation","delegation":{"action":"start","child":"\#(child)",
+                     "machine":"\#(machine)","call":"call","status":"\#(status)"}}
+                    """#.utf8
                 )
             )
             transcript.apply(record)
