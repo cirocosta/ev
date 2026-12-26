@@ -25,7 +25,7 @@ impl Client {
         input: &ev_protocol::Input,
         timeout: std::time::Duration,
     ) -> Result<(), Error> {
-        self.command_within(session, &Command::Input(input.into()), timeout)
+        self.submit_once_with_timeout(session, input, None, timeout)
     }
 
     /// Admit voice input with at most one write. If the response was lost,
@@ -53,7 +53,7 @@ impl Client {
         Err(crate::SubmitError { error, uncertain })
     }
 
-    /// Sends one guarded input and validates its receipt. The caller must
+    /// Sends one input (optionally guarded) and validates its receipt. The caller must
     /// reconcile uncertain writes; this method never replays the mutation.
     fn submit_once_with_timeout(
         &self,
@@ -69,9 +69,7 @@ impl Client {
             serde_json::to_value(&command).map_err(|error| Error::Invalid(error.to_string()))?;
         let answer =
             self.request_json_with_timeout("POST", &commands(session), Some(&body), timeout)?;
-        let bytes =
-            serde_json::to_vec(&answer).map_err(|error| Error::Decode(error.to_string()))?;
-        crate::inputs::accepted(&bytes, &command, false).map(drop)
+        crate::inputs::accepted_value(answer, &command).map(drop)
     }
 
     /// Reads an input receipt without allowing an unresponsive owner to block

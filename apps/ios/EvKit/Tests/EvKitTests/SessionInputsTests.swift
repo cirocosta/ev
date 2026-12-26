@@ -65,15 +65,26 @@ func guardedCapabilityRequiresBothVersionAndExactName(api: Int, capability: Stri
     }
 }
 
-@Test func inputReceiptsMayBeAbsentButMustMatch() async throws {
+@Test func allNonblankInputsRequireCanonicalReceipts() async throws {
     let id = String(repeating: "a", count: 32)
     let client = ServerStub.client { n, _ in
-        .init(body: Data((n == 0 ? #"{"seq":1}"# : #"{"seq":1,"input":{"id":"other","seq":1}}"#).utf8))
+        let bodies = [
+            #"{"seq":1}"#,
+            #"{"seq":1,"lineage":"l","input":{"id":"other","seq":1}}"#,
+            #"{"seq":1,"lineage":"l","input":{"id":"%ID%","seq":1}}"#,
+            #"{"seq":1}"#,
+            #"{}"#,
+        ]
+        return .init(body: Data(bodies[n].replacingOccurrences(of: "%ID%", with: id).utf8))
     }
     let command = Command.submit(id: id, text: "hi", mode: .queue)
-    #expect(try await client.commandReceipt("s", command).input == nil)
     await #expect(throws: EvError.self) { try await client.commandReceipt("s", command) }
-    #expect(ServerStub.requests(of: client).count == 2)
+    await #expect(throws: EvError.self) { try await client.commandReceipt("s", command) }
+    #expect(try await client.commandReceipt("s", command).input?.id == id)
+    let blank = Command.submit(id: String(repeating: "b", count: 32), text: " \n", mode: .queue)
+    #expect(try await client.commandReceipt("s", blank).input == nil)
+    await #expect(throws: EvError.self) { try await client.commandReceipt("s", blank) }
+    #expect(ServerStub.requests(of: client).count == 5)
 }
 
 @Test func inputLookupValidatesIdentity() async throws {
@@ -235,7 +246,7 @@ func sessionPageRejectsInvalidProgress(body: String) async {
         return .init(body: Data(bodies[n].utf8))
     }
     let plain = Command.submit(id: id, text: "hi", mode: .queue)
-    #expect(try await client.commandReceipt("s", plain).input == nil)
+    await #expect(throws: EvError.self) { try await client.commandReceipt("s", plain) }
     await #expect(throws: (any Error).self) { try await client.commandReceipt("s", plain) }
     await #expect(throws: EvError.self) { try await client.commandReceipt("s", plain) }
     await #expect(throws: EvError.self) {

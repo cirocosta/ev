@@ -1560,6 +1560,10 @@ pub(crate) mod tests {
         assert_eq!(error.code, ErrorCode::Invalid);
         server.join().unwrap();
     }
+    fn input_acceptance(id: &str, seq: u64) -> String {
+        json!({"seq":seq,"input":{"id":id,"seq":seq},"lineage":"fixture"}).to_string()
+    }
+
     #[test]
     fn outbound_child_supervision_resumes_cursor_and_forwards_approval() {
         let id = "a".repeat(32);
@@ -1571,7 +1575,7 @@ pub(crate) mod tests {
         let completed = completed_events();
         let replies = vec![
             json!({"id":id,"parent":remote_parent}).to_string(),
-            "{}".into(),
+            input_acceptance(&input, 2),
             stream(events),
             "{}".into(),
             stream(completed),
@@ -1653,6 +1657,11 @@ pub(crate) mod tests {
     }
     #[test]
     fn lost_launch_responses_are_confirmed_from_remote_durable_events() {
+        launch_response_recovery(None);
+        launch_response_recovery(Some(r#"{"seq":2}"#.into()));
+    }
+
+    fn launch_response_recovery(input_reply: Option<String>) {
         let id = "d".repeat(32);
         let parent = "e".repeat(32);
         let input_id = "f".repeat(32);
@@ -1672,7 +1681,7 @@ pub(crate) mod tests {
         let replies = vec![
             None,
             Some(stream(vec![first])),
-            None,
+            input_reply,
             Some(stream(vec![accepted])),
         ];
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1841,7 +1850,10 @@ pub(crate) mod tests {
     fn a_stop_request_is_steering_input_bound_to_the_turn_that_runs() {
         let (handle, events) = running_child();
         let cancel = AtomicBool::new(false);
-        let accepted = (200, "{}".to_owned());
+        let accepted = (
+            200,
+            input_acceptance(&stop_request(&handle.session, "turn").id, 7),
+        );
         let (endpoint, server) = serve(vec![(200, stream(events.clone())), accepted]);
         assert!(pool(endpoint).request_stop(&handle, &cancel).unwrap());
         let (head, sent) = &server.join().unwrap()[1];
@@ -2228,7 +2240,7 @@ pub(crate) mod tests {
         ));
         let (endpoint, server) = serve(vec![
             (200, json!({"id":child,"parent":parent}).to_string()),
-            (200, "{}".into()),
+            (200, input_acceptance(&task_id(&child), 2)),
             (200, stream(events)),
         ]);
         let remote = Arc::new(pool(endpoint));

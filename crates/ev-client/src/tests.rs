@@ -1198,7 +1198,9 @@ fn archive_puts_optional_review_without_claiming_control() {
 
 #[test]
 fn session_changes_are_commands() {
-    let (client, task) = server(vec!["{}".into(); 9]);
+    let mut responses = vec!["{}".into(); 9];
+    responses[6] = r#"{"seq":1}"#.into(); // blank input no-op
+    let (client, task) = server(responses);
     let s = "s";
     client
         .configure(
@@ -1393,9 +1395,15 @@ fn answer_in_turn(
             reader.read_exact(&mut body).unwrap();
             seen.push((request.trim_end().to_owned(), body));
             if let Some(status) = status {
+                let body = if status.starts_with("200 ") {
+                    r#"{"seq":1}"#
+                } else {
+                    "{}"
+                };
                 write!(
                     conn,
-                    "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
                 )
                 .unwrap();
             }
@@ -2056,28 +2064,26 @@ fn input_receipts_require_consistent_identity_and_guarded_acceptance() {
         ..Default::default()
     });
     let good = br#"{"seq":8,"input":{"id":"input","seq":3},"lineage":"journal"}"#;
-    assert!(crate::inputs::accepted(good, &command, false).is_ok());
+    assert!(crate::inputs::accepted(good, &command).is_ok());
     let blank = Command::Input(command::InputCommand {
         expected_incarnation: Some("inc".into()),
         ..Default::default()
     });
-    assert!(crate::inputs::accepted(b"{}", &blank, false).is_ok());
+    assert!(crate::inputs::accepted(br#"{"seq":8}"#, &blank).is_ok());
+    assert!(crate::inputs::accepted(b"{}", &blank).is_err());
     let structured = Command::Input(command::InputCommand {
         compact: true,
         expected_incarnation: Some("inc".into()),
         ..Default::default()
     });
-    assert!(crate::inputs::accepted(b"{}", &structured, false).is_err());
+    assert!(crate::inputs::accepted(b"{}", &structured).is_err());
     for bad in [
         &b"{}"[..],
         br#"{"seq":8,"input":{"id":"other","seq":3},"lineage":"journal"}"#,
         br#"{"seq":8,"input":{"id":"input","seq":0},"lineage":"journal"}"#,
         br#"{"seq":8,"input":{"id":"input","seq":3},"lineage":""}"#,
     ] {
-        assert!(
-            crate::inputs::accepted(bad, &command, false).is_err(),
-            "{bad:?}"
-        );
+        assert!(crate::inputs::accepted(bad, &command).is_err(), "{bad:?}");
     }
 }
 
@@ -2365,7 +2371,7 @@ fn command_validates_receipts_for_input_and_plan_input_on_both_transports() {
 }
 
 #[test]
-fn strict_input_rejects_partial_modern_receipts_but_accepts_legacy() {
+fn strict_input_requires_a_receipt_for_every_nonblank_input() {
     let input = command::InputCommand {
         id: "input".into(),
         text: "work".into(),
@@ -2377,16 +2383,97 @@ fn strict_input_rejects_partial_modern_receipts_but_accepts_legacy() {
         lineage: "journal".into(),
         expected_planning: None,
     });
-    assert!(crate::inputs::accepted(br#"{"seq":4}"#, &ordinary, false).is_ok());
-    assert!(crate::inputs::accepted(br#"{"seq":4}"#, &plan, false).is_err());
+    assert!(crate::inputs::accepted(br#"{"seq":4}"#, &ordinary).is_err());
+    assert!(crate::inputs::accepted(br#"{"seq":4}"#, &plan).is_err());
     for command in [&ordinary, &plan] {
+        assert!(crate::inputs::accepted(br#"{"seq":4,"lineage":"journal"}"#, command).is_err());
+        assert!(crate::inputs::accepted(br#"{"seq":4,"lineage":"other"}"#, command).is_err());
+    }
+}
+
+#[test]
+fn nonblank_input_requires_the_same_receipt_on_every_transport() {
+    let session = "a".repeat(32);
+    let input = Input {
+        id: "b".repeat(32),
+        text: "work".into(),
+        mode: ev_protocol::QUEUE.into(),
+        ..Default::default()
+    };
+    for body in ["", "{}", r#"{"seq":4}"#, r#"{"seq":4,"lineage":"j"}"#] {
+        let (client, server) = raw_server(vec![(200, body.into()); 3]);
+        assert!(client.submit(&session, &input, None).unwrap_err().uncertain);
+        let transport = client.transport().unwrap();
         assert!(
-            crate::inputs::accepted(br#"{"seq":4,"lineage":"journal"}"#, command, false).is_err()
+            block_on(transport.submit(&session, &input, None))
+                .unwrap_err()
+                .uncertain
         );
-        assert!(
-            crate::inputs::accepted(br#"{"seq":4,"lineage":"other"}"#, command, false).is_err()
+        let timed = client
+            .submit_with_timeout(&session, &input, Duration::from_secs(3))
+            .unwrap_err();
+        assert!(timed.write_may_have_succeeded());
+        assert_eq!(
+            server.join().unwrap().len(),
+            3,
+            "no malformed success is resent"
         );
     }
+    let canonical = format!(
+        r#"{{"seq":4,"lineage":"j","input":{{"id":"{}","seq":3}}}}"#,
+        input.id
+    );
+    let blank = Input {
+        id: "c".repeat(32),
+        text: " \t\n".into(),
+        ..input.clone()
+    };
+    let (client, server) = raw_server(vec![
+        (200, canonical.clone()),
+        (200, canonical.clone()),
+        (200, canonical),
+        (200, r#"{"seq":4}"#.into()),
+        (200, r#"{"seq":4}"#.into()),
+        (200, r#"{"seq":4}"#.into()),
+    ]);
+    assert_eq!(
+        client
+            .submit(&session, &input, None)
+            .unwrap()
+            .input
+            .unwrap()
+            .seq,
+        3
+    );
+    let transport = client.transport().unwrap();
+    assert_eq!(
+        block_on(transport.submit(&session, &input, None))
+            .unwrap()
+            .input
+            .unwrap()
+            .seq,
+        3
+    );
+    client
+        .submit_with_timeout(&session, &input, Duration::from_secs(3))
+        .unwrap();
+    assert!(
+        client
+            .submit(&session, &blank, None)
+            .unwrap()
+            .input
+            .is_none()
+    );
+    assert!(
+        block_on(transport.submit(&session, &blank, None))
+            .unwrap()
+            .input
+            .is_none()
+    );
+    client
+        .submit_with_timeout(&session, &blank, Duration::from_secs(3))
+        .unwrap();
+    assert_eq!(server.join().unwrap().len(), 6);
 }
 
 #[test]

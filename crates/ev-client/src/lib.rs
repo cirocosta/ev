@@ -319,7 +319,7 @@ impl Client {
         loop {
             match self
                 .post_bytes(&path, &body)
-                .and_then(|body| inputs::accepted(&body, &command, true))
+                .and_then(|body| inputs::accepted(&body, &command))
             {
                 Ok(answer) => return Ok(answer),
                 Err(error) => {
@@ -343,7 +343,7 @@ impl Client {
     /// such as a `goal.*` one, goes through this.
     pub fn command(&self, session: &str, command: &Command) -> Result<command::Accepted, Error> {
         let path = commands(session);
-        inputs::accepted(&self.exchange("POST", &path, command)?, command, false)
+        inputs::accepted(&self.exchange("POST", &path, command)?, command)
     }
 
     /// Sends `command` like [`Self::command`], for a caller that needs
