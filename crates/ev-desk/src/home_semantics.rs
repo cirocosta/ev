@@ -214,14 +214,14 @@ impl HomeSemantics {
                 if let Some(range) = refs.pill(id).map(|p| p.range.clone()) {
                     // as a click on the pill does: select it, open its editor
                     message.select(range.start, range.end);
-                    refs.open_pill(id);
                 }
+                refs.open_pill(id);
             }
             (key, SemanticAction::Remove) if key & PILL != 0 => {
                 let id = key & !PILL;
-                if refs.pill(id).is_some() {
+                refs.open_pill(id);
+                if refs.open == Some(id) {
                     // as the editor's Remove does
-                    refs.open_pill(id);
                     refs.remove_open(message);
                     *focus = true;
                 }
@@ -269,14 +269,14 @@ impl HomeSemantics {
         for node in &mut semantics.nodes {
             node.key |= self.draft << DRAFT_SHIFT;
         }
-        let newest = frame.refs.pills.iter().map(|p| p.id).max();
+        let newest = frame.refs.sources().map(|(id, ..)| id).max();
         if let Some(why) = self.announce.take() {
             semantics.announcement = why;
         } else if !std::mem::take(&mut self.returning)
             && newest > self.newest
-            && let Some(pill) = frame.refs.pills.iter().find(|p| Some(p.id) == newest)
+            && let Some((_, source, _)) = frame.refs.sources().find(|(id, ..)| Some(*id) == newest)
         {
-            semantics.announcement = format!("Attached {}", pill.source.label);
+            semantics.announcement = format!("Attached {}", source.label);
         }
         self.newest = newest;
         self.home = Some(Arc::new(semantics));
@@ -322,8 +322,7 @@ fn snapshot(frame: &Frame<'_>, broken: &[Range<usize>]) -> Semantics {
     }];
     let list = nodes.len();
     let mut items: Vec<(usize, SemanticNode)> = Vec::new();
-    for pill in &frame.refs.pills {
-        let source = &pill.source;
+    for (id, source, range) in frame.refs.sources() {
         let mut value = format!("attached {}", kind_name(source.kind));
         if !source.url.is_empty() {
             value.push_str(", ");
@@ -341,16 +340,16 @@ fn snapshot(frame: &Frame<'_>, broken: &[Range<usize>]) -> Semantics {
             value.push_str(&source.name);
         }
         items.push((
-            pill.range.start,
+            range.map_or(0, |r| r.start),
             SemanticNode {
-                key: pill_key(pill.id),
+                key: pill_key(id),
                 role: SemanticRole::Item,
                 parent: Some(list),
                 label: source.label.clone(),
                 value,
                 rect: field,
                 actions: vec![SemanticAction::Edit, SemanticAction::Remove],
-                focused: frame.refs.open == Some(pill.id),
+                focused: frame.refs.open == Some(id),
                 enabled: true,
             },
         ));

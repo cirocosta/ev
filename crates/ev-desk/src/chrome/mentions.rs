@@ -53,6 +53,7 @@ pub fn chips(
     styles: &Styles,
     words: &Line,
     live: bool,
+    allow_add: bool,
     marks: &mut Vec<Mark>,
 ) -> ChipsOut {
     let mut out = ChipsOut::default();
@@ -167,7 +168,7 @@ pub fn chips(
                 out.change = Some(kind);
             }
         }
-        if live {
+        if live && allow_add {
             let add = Style::row()
                 .size(Sizing::Fixed(height::SMALL), Sizing::Fixed(height::SMALL))
                 .radius(radius::CONTROL)
