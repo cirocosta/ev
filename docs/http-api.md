@@ -84,6 +84,11 @@ reconnect.
 | `service_providers`, `service_defaults` | The configured providers and the effective role assignments; see [provider configuration source](../crates/ev-server/src/providers.rs). |
 | `host` | A report of the machine: `os`, `arch`, `cpus`, `dir`, `checkouts`, `sessions` (counts of loaded sessions), `shells`, and load, memory, and disk figures. |
 
+`host.checkouts` is the last completed scan of the server's working directory.
+It is empty until the first scan finishes. A report requests a
+background refresh if the snapshot is at least 60 seconds old; it does not
+wait for discovery to return health or version information.
+
 ## A complete exchange
 
 Save this as a script and run it from the directory you want the **local**

@@ -1,24 +1,55 @@
 //! Cheap host health and bounded, cached checkout discovery for machine choice.
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sysinfo::System;
 
-#[derive(Default)]
-pub(crate) struct Cache(Mutex<State>);
+pub(crate) struct Cache {
+    state: Arc<Mutex<State>>,
+    refresh: mpsc::SyncSender<PathBuf>,
+}
+impl Default for Cache {
+    fn default() -> Self {
+        Self::with_scanner(find_checkouts)
+    }
+}
 #[derive(Default)]
 struct State {
     system: System,
     health: Option<(Instant, Value)>,
     checkouts: Option<(Instant, Value)>,
+    scanning: bool,
 }
 impl Cache {
+    fn with_scanner(mut scan: impl FnMut(&Path) -> Vec<Value> + Send + 'static) -> Self {
+        let state = Arc::new(Mutex::new(State::default()));
+        let publish = Arc::clone(&state);
+        let (refresh, requests) = mpsc::sync_channel::<PathBuf>(1);
+        // don't join a worker stuck in filesystem I/O on shutdown. it owns
+        // no server handle and exits on channel close once the scan returns.
+        if let Err(error) = std::thread::Builder::new()
+            .name("ev-checkouts".into())
+            .spawn(move || {
+                for root in requests {
+                    let result = json!(scan(&root));
+                    let mut state = publish
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    state.checkouts = Some((Instant::now(), result));
+                    state.scanning = false;
+                }
+            })
+        {
+            eprintln!("ev: checkout discovery unavailable: {error}");
+        }
+        Self { state, refresh }
+    }
     pub fn report(&self, cwd: &Path, state_dir: &Path, loaded: ev_session::Loaded) -> Value {
         let mut state = self
-            .0
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if state
@@ -33,12 +64,13 @@ impl Cache {
             }
             state.health = Some((Instant::now(), health));
         }
-        if state
-            .checkouts
-            .as_ref()
-            .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(60))
+        if !state.scanning
+            && state
+                .checkouts
+                .as_ref()
+                .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(60))
         {
-            state.checkouts = Some((Instant::now(), json!(find_checkouts(cwd))));
+            state.scanning = self.refresh.try_send(cwd.to_owned()).is_ok();
         }
         let mut report = state
             .health
@@ -254,6 +286,63 @@ mod tests {
         assert!(!json!(values).to_string().contains("secret"));
     }
     #[test]
+    fn reports_while_checkout_scanner_is_held() {
+        use std::sync::mpsc;
+        let root = tempfile::tempdir().unwrap();
+        origin(
+            &root.path().join("repo/.git/config"),
+            "https://user:secret@example.org/group/repo.git",
+        );
+        let (started, scans) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let timeout = Duration::from_secs(3);
+        let cache = Cache::with_scanner(move |cwd| {
+            started.send(std::thread::current().id()).unwrap();
+            held.recv_timeout(timeout)
+                .expect("report must return before scan is released");
+            find_checkouts(cwd)
+        });
+        let state = tempfile::tempdir().unwrap();
+        let state_path = state.path().to_owned();
+        let report = || cache.report(root.path(), &state_path, ev_session::Loaded::default());
+        assert_eq!(report()["checkouts"], json!([]));
+        let worker = scans.recv_timeout(timeout).unwrap();
+        for _ in 0..32 {
+            let value = report();
+            assert_eq!(value["checkouts"], json!([]));
+            assert_eq!(value["disk"]["path"], json!(state_path));
+        }
+        release.send(()).unwrap();
+        let expected = json!([{"dir":root.path().join("repo"),"repo":"example.org/group/repo"}]);
+        let until = Instant::now() + timeout;
+        while report()["checkouts"] != expected {
+            assert!(Instant::now() < until, "completed scan not published");
+            std::thread::yield_now();
+        }
+        // expire the completed snapshot without sleeping for its TTL.
+        cache.state.lock().unwrap().checkouts.as_mut().unwrap().0 -= Duration::from_secs(60);
+        std::fs::remove_dir_all(root.path().join("repo")).unwrap();
+        assert_eq!(report()["checkouts"], expected);
+        assert_eq!(scans.recv_timeout(timeout).unwrap(), worker);
+        drop(state);
+        cache.state.lock().unwrap().health = None;
+        let stale = report();
+        assert!(stale.get("disk").is_none());
+        assert_eq!(stale["checkouts"], expected);
+        release.send(()).unwrap();
+        let until = Instant::now() + timeout;
+        while report()["checkouts"] != json!([]) {
+            assert!(Instant::now() < until, "refresh not published");
+            std::thread::yield_now();
+        }
+        drop(cache);
+        // disconnect means the worker exited without taking another job.
+        assert_eq!(
+            scans.recv_timeout(timeout),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+    #[test]
     fn reports_native_health_and_loaded_counts() {
         let root = tempfile::tempdir().unwrap();
         let cache = Cache::default();
@@ -303,7 +392,7 @@ mod tests {
         drop(state);
         let cached = cache.report(cwd.path(), &state_path, ev_session::Loaded::default());
         assert_eq!(cached["disk"], first["disk"]);
-        cache.0.lock().unwrap().health = None;
+        cache.state.lock().unwrap().health = None;
         let failed = cache.report(cwd.path(), &state_path, ev_session::Loaded::default());
         assert!(failed.get("disk").is_none());
         let host: ev_client::Host = serde_json::from_value(failed).unwrap();
