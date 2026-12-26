@@ -525,10 +525,7 @@ fn finish_archive_cleanup_is_offered_to_a_closed_session_only() {
     rig.settle("cleanup completion without a tab", |desk| {
         desk.notice() == Some("Archived \u{201c}Finished\u{201d}")
     });
-    assert_eq!(
-        world.calls(),
-        ["archive done-one claim=false force=false owner=true"]
-    );
+    assert_eq!(world.calls(), ["archive done-one claim=false owner=true"]);
 }
 
 #[test]

@@ -326,35 +326,15 @@ fn archiving_starts_at_once_and_another_clients_control_arms_the_next_click() {
     rig.settle("the refusal", |desk| {
         desk.notice() == Some(ev_desk::archives_words::CONTROL)
     });
-    assert_eq!(
-        world.calls(),
-        ["archive owner claim=false force=false owner=true"]
-    );
+    assert_eq!(world.calls(), ["archive owner claim=false owner=true"]);
     // the second click takes control and archives, with no dialog between
     rig.desk().open_session(&key);
     rig.settle("the tab", |desk| !desk.tabs().is_empty());
     rig.desk().archive(&key);
     rig.settle("the archive", |desk| desk.tabs().is_empty());
     assert_ne!(rig.desk().notice(), Some("Archived owner"));
-    assert_eq!(
-        world.calls()[1],
-        "archive owner claim=true force=false owner=true"
-    );
+    assert_eq!(world.calls()[1], "archive owner claim=true owner=true");
     assert_eq!(rig.desk().archive_dialog(), None);
-}
-
-#[test]
-fn a_workspace_that_could_not_be_removed_is_told_and_the_library_opens() {
-    let (mut rig, world) = rig(vec![session("owner", "Owner", SessionStatus::Idle, 900)]);
-    rig.settle("the sidebar", |desk| !desk.sidebar().is_empty());
-    world.fail_archive("owner", ArchiveError::WorkspaceDirty("dirty".into()));
-    rig.desk()
-        .archive(&ev_live::SessionKey::new("alpha", "owner"));
-    rig.settle("the page", |desk| desk.archives_open());
-    assert_eq!(
-        rig.desk().notice(),
-        Some("Workspace kept: uncommitted files or unpushed commits prevent cleanup.")
-    );
 }
 
 #[test]

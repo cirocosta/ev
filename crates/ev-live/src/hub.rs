@@ -666,11 +666,12 @@ impl Hub {
     /// yet, leaves first, one after another, and calls `done` from a
     /// runtime thread with how far it got. It starts at once and returns
     /// at once; the first step that fails stops the rest. The tree is
-    /// read from the directory when the call is made.
+    /// read from the directory when the call is made. Set `claim` only
+    /// after the user confirms taking control.
     pub fn archive_session(
         &self,
         key: &SessionKey,
-        mode: crate::ArchiveMode,
+        claim: bool,
         done: impl FnOnce(crate::ArchiveReport) + Send + 'static,
     ) {
         let inner = Arc::clone(&self.inner);
@@ -681,16 +682,6 @@ impl Hub {
                 stopped: None,
                 subagents: 0,
             };
-            if mode.discard.is_some() {
-                report.stopped = Some((
-                    key,
-                    crate::ArchiveError::Failed(RequestError::new(
-                        "Archive always keeps workspace files",
-                    )),
-                ));
-                done(report);
-                return;
-            }
             let Some(tree) = crate::archive_ops::archive_tree(
                 &crate::archive_ops::View::of(&inner.directory.load()),
                 &key,
@@ -706,8 +697,7 @@ impl Hub {
             let owner = tree.last().cloned();
             for step_key in tree {
                 let step = crate::ArchiveStep {
-                    claim: mode.claim,
-                    force: false,
+                    claim,
                     owner: owner.as_ref() == Some(&step_key),
                 };
                 match inner.source.archive(step_key.clone(), step).await {
