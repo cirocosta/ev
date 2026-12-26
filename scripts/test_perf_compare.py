@@ -119,6 +119,19 @@ class PerfCompare(unittest.TestCase):
         self.assertEqual(result[5], "")
         self.assertIn(" 0 with count changes", summary([result]))
 
+    def test_quiet_rows_only_show_in_the_table_with_show_all(self):
+        timed = combine([[row(100)]])
+        rows = compare(timed, timed)
+        hidden = render(rows, False)
+        header, detail, totals = render(rows, True).splitlines()
+        self.assertEqual(
+            header.split(), ["workload", "case", "base", "head", "change", "flags"]
+        )
+        self.assertEqual(
+            detail.split(), ["w", "c", "100.00", "ns", "100.00", "ns", "+0.0%"]
+        )
+        self.assertEqual(hidden, totals)
+
     def test_summary_counts_marked_count_changes(self):
         base, head = row(100, allocs_per_event=1.0), row(100, allocs_per_event=2.0)
         rows = compare(combine([[base]]), combine([[head]]))

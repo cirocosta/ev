@@ -153,14 +153,15 @@ def fmt_ns(ns):
 
 def render(rows, show_all):
     shown = [r for r in rows if show_all or r[5]]
-    table = [("workload", "case", "base", "head", "change", "flags")]
-    for (workload, case), b, h, change, flags, _, _ in shown:
-        pct = "" if change is None else f"{change:+.1f}%"
-        table.append((workload, case, fmt_ns(b), fmt_ns(h), pct, "; ".join(flags)))
-    widths = [max(len(r[i]) for r in table) for i in range(5)]
     lines = []
-    for r in table if len(table) > 1 else []:
-        lines.append("  ".join(c.ljust(w) for c, w in zip(r, widths)) + "  " + r[5])
+    if shown:
+        table = [("workload", "case", "base", "head", "change", "flags")]
+        for (workload, case), b, h, change, flags, _, _ in shown:
+            pct = "" if change is None else f"{change:+.1f}%"
+            table.append((workload, case, fmt_ns(b), fmt_ns(h), pct, "; ".join(flags)))
+        widths = [max(len(r[i]) for r in table) for i in range(5)]
+        for r in table:
+            lines.append("  ".join(c.ljust(w) for c, w in zip(r, widths)) + "  " + r[5])
     kinds = [r[5] for r in rows]
     compared = len(rows) - kinds.count("only")
     lines.append(
