@@ -178,6 +178,9 @@ fn a_label_choice_takes_a_name_over_a_project_id() {
     directory.relist(&m(), &[listed("a", &project), listed("b", "Research")]);
     let named = directory.snapshot();
     assert_eq!(&*named.label_choices[0].name, "Research");
+    // A name that sorts before the project ID also wins.
+    directory.relist(&m(), &[listed("a", &project), listed("b", "0")]);
+    assert_eq!(&*directory.snapshot().label_choices[0].name, "0");
     directory.apply(&[SummaryChange::Remove(SessionKey::new("m", "b"))]);
     assert_eq!(&*directory.snapshot().label_choices[0].name, &project);
     directory.relist(
@@ -213,6 +216,16 @@ fn label_choices_share_across_activity_and_unlabeled_membership_changes() {
     directory.relist(&m(), &[labeled.clone(), plain.clone()]);
     let kept = directory.snapshot().label_choices.clone();
     assert_eq!(&*kept, std::slice::from_ref(&label));
+
+    // A second machine can list the same labels and later drop them.
+    let machine: Arc<str> = "other".into();
+    let mut other = summary("a", None, Idle, 1);
+    other.key.machine = Arc::clone(&machine);
+    other.extra = Some(extra());
+    directory.relist(&machine, &[other]);
+    assert!(Arc::ptr_eq(&kept, &directory.snapshot().label_choices));
+    directory.relist(&machine, &[]);
+    assert!(Arc::ptr_eq(&kept, &directory.snapshot().label_choices));
 
     // The source may allocate an equal new set along with other facts.
     labeled.extra = Some(extra());
@@ -339,11 +352,20 @@ fn apply_matches_a_fresh_build_under_random_changes() {
                 i64::try_from(next(40)).expect("small"),
             );
             if step % 3 != 0 {
+                use ev_protocol::session_labels::Label;
+
+                let mut labels = vec![Label {
+                    id: format!("{:032x}", step % 11),
+                    name: format!("Label {}", step % 7),
+                }];
+                if step % 2 == 0 {
+                    labels.push(Label {
+                        id: "project:p".into(),
+                        name: if step % 4 == 0 { "p" } else { "Team" }.into(),
+                    });
+                }
                 s.extra = Some(Arc::new(Extra {
-                    organization_labels: Some(Arc::from([ev_protocol::session_labels::Label {
-                        id: format!("{:032x}", step % 11),
-                        name: format!("Label {}", step % 7),
-                    }])),
+                    organization_labels: Some(labels.into()),
                     ..Extra::default()
                 }));
             }
@@ -359,11 +381,21 @@ fn apply_matches_a_fresh_build_under_random_changes() {
             assert_eq!(directory.running, fresh.running);
             assert_eq!(directory.waiting, fresh.waiting);
             assert_eq!(directory.len(), model.len());
-            assert_eq!(
-                directory.snapshot().label_choices,
-                fresh.snapshot().label_choices,
-                "step {step}"
-            );
+            // Check both the incremental and bulk paths against the sessions
+            // themselves, independently of the directory's label index.
+            let mut expected: Vec<_> = listing
+                .iter()
+                .filter_map(Summary::labels)
+                .flatten()
+                .cloned()
+                .collect();
+            expected.sort_unstable_by_key(|l| {
+                (l.id.clone(), l.unnamed_project().is_some(), l.name.clone())
+            });
+            expected.dedup_by(|a, b| a.id == b.id);
+            for snap in [directory.snapshot(), fresh.snapshot()] {
+                assert_eq!(&*snap.label_choices, expected, "step {step}");
+            }
         }
     }
 }
