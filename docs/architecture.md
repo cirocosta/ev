@@ -108,9 +108,15 @@ receipts.
 
 [Session archive](../crates/ev-session/src/lifecycle/archive.rs) checks the
 request and its approved review before replaying pending writes, then checks
-admission again against the replayed state. It coordinates workspace retention
-or removal after [shared close settlement](../crates/ev-session/src/lifecycle/close.rs)
+admission again against the replayed state. An explicit owned-volume discard
+is durable in the close receipt. It coordinates retirement and removal only
+after [shared close settlement](../crates/ev-session/src/lifecycle/close.rs)
 fences new work, settles the turn, and records close under the owner lock.
+The manager verifies generation-specific creation ownership and other
+workspace consumers under admission fencing; physical removal runs outside
+that fence. Retried cleanup uses the recorded generation, not a live handle
+that might now name a different volume. Journal/attachment history remains
+readable independently of the workspace.
 [Child cascade coordination](../crates/ev-session/src/lifecycle/cascade.rs)
 validates the confirmed child set and fences new parent work while an
 interrupt or archive stops owned children.

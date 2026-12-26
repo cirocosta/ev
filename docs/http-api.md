@@ -371,8 +371,11 @@ A transport failure or `503` does not prove a write never ran. The official clie
 ## Conditional archive
 
 Send the entry's `expected_incarnation` and the turn you actually confirmed
-as `expected_turn` (`""` for idle). Both checks apply even with `force`.
-Include the same guards when retrying cleanup. See
+as `expected_turn` (`""` for idle). For an EV-owned workspace also send
+`discard_owned_volume:true`. Publish or copy work before archiving.
+For a cleanup retry after the selected life is confirmed closed, send its
+`expected_incarnation` and original discard intent; omit a new turn guard.
+See
 [Archiving a session](http-api-routes.md#archiving-a-session).
 
 ## Warm GitHub pull requests
