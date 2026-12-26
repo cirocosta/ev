@@ -278,22 +278,15 @@ Use **Cmd-Shift-C** outside Terminal, `/changes`, or **+ > Changes** from a host
 review [DIRECTORY]` from a shell. Changes reads Git on that machine. Click the repository name to choose
 a different checkout there.
 
-**History** opens the current branch (or detached `HEAD`), newest first. **Search commit messages**
-matches literal text without regard to case and hides uncommitted changes until you clear it.
-**Staged changes** compares HEAD to the index; **Unstaged changes** compares the index to the
-worktree and includes untracked files. A partly staged file can appear twice. **Unresolved
-conflicts** appear separately without a two-tree patch. History selects uncommitted work and lists
-its files beside the commits. Click a file or click the selected row again to open the tab. A
-narrow window opens the tab on the first click. Open a commit or group as a read-only diff tab.
-Use **Jump to file** and choose **Unified** when **Split** is too narrow. A diff counts the
-unmodified lines it skips and highlights changed words. A merge commit shows its first-parent
-patch. History refreshes while visible, less often for large lists. Use **Refresh Changes** to retry
-or refresh immediately. If a read fails, History keeps any prior counts and an open Changes tab
-keeps its last file list, even if empty. An unavailable notice marks the data as not current.
+**History** opens the current branch (or detached `HEAD`), newest first. It selects uncommitted work and lists its files beside the commits. **Search commit messages** matches literal text regardless of case and hides uncommitted changes until cleared.
 
-Use matching builds and update Desk first if upgrading separately. If the server cannot report
-conflicts, the History summary and Changes list stay unavailable; update the server rather than
-retrying. An older Desk may reject a newer server's file list if it contains a `conflicted` entry.
+**Staged changes** compares HEAD to the index. **Unstaged changes** compares the index to the worktree and includes untracked files. Partly staged files can appear twice. **Unresolved conflicts** are separate and have no two-tree patch.
+
+Click a file or the selected row again to open its tab; in a narrow window, the first click opens it. Open a commit or group as a read-only diff. **Jump to file** navigates the diff; use **Unified** if **Split** is too narrow. Diffs count skipped lines and highlight changed words. Merge commits show the first-parent patch.
+
+History refreshes while visible, less often for large lists. **Refresh Changes** refreshes immediately or retries a failed read. If a read fails, History keeps prior counts and the tab keeps its last file list, even if empty. An unavailable notice marks the data as stale.
+
+Use matching builds and update Desk first if upgrading separately. A server that cannot report conflicts leaves History counts and Changes unavailable; update the server. Older Desk builds may reject file lists with a `conflicted` entry.
 
 **Pull Requests** uses the selected checkout's GitHub origin and the owning server's access. Each row
 has the title, number, author, state and the age of the last update. Select a PR to open its tab;
