@@ -5,7 +5,7 @@ use std::{
     time::Instant,
 };
 fn response(body: &str) -> Vec<u8> {
-    format!("HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).into_bytes()
+    format!("HTTP/1.1 200 OK\r\nX-Ev-Lineage: fixture-life\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).into_bytes()
 }
 fn request(stream: &mut std::net::TcpStream) -> String {
     stream
@@ -65,7 +65,7 @@ fn detaching_remote_voice_interrupts_idle_read_and_joins_watcher() {
         stream
             .write_all(
                 format!(
-                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n",
+                    "HTTP/1.1 200 OK\r\nX-Ev-Lineage: fixture-life\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n",
                     body.len()
                 )
                 .as_bytes(),
