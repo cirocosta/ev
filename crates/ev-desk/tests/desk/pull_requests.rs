@@ -1808,6 +1808,41 @@ fn pull_on_beta() -> (FakeServer, FakeServer, Rig) {
 }
 
 #[test]
+fn held_plain_home_cannot_be_replaced_by_start_session_on_a_pull() {
+    let (local, beta, mut rig) = pull_on_beta();
+    let pull = shown(&mut rig);
+    let path = "/v1/sessions";
+    local.set_route("POST", path, 403, json!({"error":"held fixture refusal"}));
+    let mut held = local.hold_next_route(path);
+    rig.cmd('n', code::N);
+    rig.type_text("original plain draft");
+    rig.enter(false);
+    rig.settle("alpha received the plain create", |_| {
+        held.entered.try_recv().is_ok()
+    });
+    show_view(&mut rig, pull);
+    wait_ready(&mut rig);
+    rig.click_label("Start session");
+    assert_eq!(rig.desk().start_message(), Some("original plain draft"));
+    assert_eq!(rig.desk().start_page(), Some("starting"));
+    held.release.send(()).unwrap();
+    rig.click_label("Continue setup");
+    rig.settle("original refusal reaches Home", |desk| {
+        desk.start_failure().is_some()
+    });
+    let first = local.seen_where("POST", path);
+    assert_eq!(first.len(), 1);
+    rig.click_label("Retry");
+    rig.settle("explicit retry reaches alpha", |_| {
+        local.seen_where("POST", path).len() == 2
+    });
+    assert_eq!(first[0].body, local.seen_where("POST", path)[1].body);
+    assert!(beta.seen_where("POST", path).is_empty());
+    assert!(local.seen_where("POST", CREATE).is_empty());
+    assert!(beta.seen_where("POST", CREATE).is_empty());
+}
+
+#[test]
 fn a_pull_session_keeps_its_machine_while_home_is_away() {
     let (local, beta, mut rig) = pull_on_beta();
     rig.click_label("Start session");

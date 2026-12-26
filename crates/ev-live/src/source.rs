@@ -492,9 +492,10 @@ pub trait Source: Send + Sync + 'static {
     fn create_session(
         &self,
         machine: Arc<str>,
+        route: Option<DirectoryRoute>,
         create: Create,
     ) -> BoxFuture<'static, Result<CreatedSession, RequestError>> {
-        let _ = (machine, create);
+        let _ = (machine, route, create);
         Box::pin(async { Err(RequestError::new("this source starts no sessions")) })
     }
 

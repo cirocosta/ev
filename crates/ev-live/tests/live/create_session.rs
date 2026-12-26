@@ -37,7 +37,7 @@ fn create(
 ) -> Result<ev_live::CreatedSession, RequestError> {
     let (tx, rx) = mpsc::channel();
     let caller = std::thread::current().id();
-    hub.create_session(machine, create, move |answer| {
+    hub.create_session(machine, None, create, move |answer| {
         assert_ne!(std::thread::current().id(), caller, "never the caller's");
         let _ = tx.send(answer);
     });

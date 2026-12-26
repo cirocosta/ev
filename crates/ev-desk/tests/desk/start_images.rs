@@ -92,6 +92,7 @@ impl Source for Starter {
     fn create_session(
         &self,
         machine: Arc<str>,
+        _route: Option<ev_live::DirectoryRoute>,
         create: Create,
     ) -> ev_live::BoxFuture<'static, Result<ev_live::CreatedSession, RequestError>> {
         self.0.creates.lock().unwrap().push(create);
@@ -1018,7 +1019,11 @@ fn a_creation_callback_for_a_closed_home_tab_preserves_local_images_without_uplo
     rig.settle("create entered", |_| {
         ledger.creates.lock().unwrap().len() == 1
     });
-    // Home is a tab: closing it while its session is made drops the answer
+    // Only an explicit discard releases the request; its photo stays local.
+    rig.desk().run(Action::CloseTab);
+    rig.pump();
+    assert_eq!(rig.desk().start_page(), Some("starting"));
+    rig.click_label("Discard setup");
     rig.desk().run(Action::CloseTab);
     rig.pump();
     assert!(rig.desk().start_page().is_none());
@@ -1051,6 +1056,9 @@ fn a_late_creation_answer_does_not_take_a_reopened_homes_draft() {
     rig.settle("create entered", |_| {
         ledger.creates.lock().unwrap().len() == 1
     });
+    rig.desk().run(Action::CloseTab);
+    rig.pump();
+    rig.click_label("Discard setup");
     rig.desk().run(Action::CloseTab);
     rig.pump();
     ledger.create_hold.store(false, Ordering::SeqCst);

@@ -345,11 +345,13 @@ impl Source for ClientSource {
     fn create_session(
         &self,
         machine: Arc<str>,
+        route: Option<crate::DirectoryRoute>,
         create: ev_client::Create,
     ) -> BoxFuture<'static, Result<crate::CreatedSession, RequestError>> {
         Box::pin(requests::create_session(
             Arc::clone(&self.inner),
             machine,
+            route,
             create,
         ))
     }

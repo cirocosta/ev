@@ -80,6 +80,11 @@ A second `#` after a Git branch pins a commit. Pull requests add a pinned head c
 discussion. Jira adds `issue.json`, not comments or attachments. The selected server uses its own
 credentials. Capture only what session readers should see: captures persist after upstream access changes.
 
+If you try to replace or close Home, or quit Desk, while a plain session create is unresolved,
+Desk shows the original setup. **Continue setup** resumes it without creating another session.
+After a lost reply, **Retry** uses the original request and connection. **Discard setup** keeps
+the draft on Home without sending it; it does not cancel a session already created on the server.
+
 A source-backed start opens the conversation with your first message and setup progress. Network-source sessions
 are recorded before fetching; local-only sessions are recorded when ready. Enter queues ordered turns even in hidden tabs.
 Unsubmitted text stays a draft; shell and slash commands wait. On refusal or uncertain create, unsent text returns.
