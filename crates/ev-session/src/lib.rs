@@ -1,4 +1,9 @@
 //! Durable session ownership, execution, recovery, and cursor subscriptions.
+//!
+//! [`Manager`] owns loaded sessions and provides passive reads of dormant
+//! journals. A loaded [`Session`] serializes admission and publication under
+//! its owner lock. Journal writes establish the committed history; the session
+//! catalog projects that history for discovery, not for admission.
 mod assistant;
 pub use assistant::{
     CatalogEntry as AssistantCatalogEntry, legacy_visible as legacy_session_discoverable,
@@ -1291,6 +1296,11 @@ impl Drop for Subscription {
         }
     }
 }
+enum GroupRefusal {
+    KeepAdmittedPrefix,
+    RejectGroup,
+}
+
 impl Session {
     /// A session of `manager` on `journal`, with no state yet.
     fn new(manager: &Manager, journal: Journal, environment: Vec<String>) -> Arc<Self> {
@@ -2387,22 +2397,35 @@ impl Session {
     /// state the ones before it leave, and nothing is published or acted
     /// on before the whole group is durable. A record that is refused ends
     /// the group: the ones before it are still written, and its error is
-    /// returned. If the write fails, the session holds the whole group as
-    /// its uncertain write and its state is that of the durable records.
+    /// returned. If the write is uncertain, the session holds the admitted
+    /// records for repair and restores state to the durable records.
     pub(crate) fn append_group(
         &self,
         owner: &mut Inner,
         records: Vec<(&str, &str, Value)>,
         class: AppendClass,
     ) -> Result<()> {
-        self.append_group_with_policy(owner, records, class, true)
+        self.append_group_with_policy(owner, records, class, GroupRefusal::KeepAdmittedPrefix)
     }
+
+    /// Require admission of the whole group before starting its write.
+    /// An admission refusal retains none of the group. An uncertain write
+    /// still requires journal repair; this is not a crash-atomic transaction.
+    fn append_group_all(
+        &self,
+        owner: &mut Inner,
+        records: Vec<(&str, &str, Value)>,
+        class: AppendClass,
+    ) -> Result<()> {
+        self.append_group_with_policy(owner, records, class, GroupRefusal::RejectGroup)
+    }
+
     fn append_group_with_policy(
         &self,
         owner: &mut Inner,
         records: Vec<(&str, &str, Value)>,
         class: AppendClass,
-        keep_prefix: bool,
+        on_refusal: GroupRefusal,
     ) -> Result<()> {
         if records.len() < 2 {
             for (kind, payload, value) in records {
@@ -2455,7 +2478,9 @@ impl Session {
             encoded.push(line);
             admitted.push((kind, event));
         }
-        if !keep_prefix && let Some(error) = refused.take() {
+        if matches!(on_refusal, GroupRefusal::RejectGroup)
+            && let Some(error) = refused.take()
+        {
             if damaged || !admitted.is_empty() {
                 Self::restore_durable(owner, &error);
             }
