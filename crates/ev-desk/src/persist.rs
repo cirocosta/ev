@@ -476,6 +476,7 @@ impl Persist {
         let drafts = Arc::new(Mutex::new(DraftState {
             committed: std::mem::take(&mut file.content.drafts),
             saved: BTreeMap::new(),
+            home: None,
             set_aside,
             #[cfg(test)]
             before_publish: None,
@@ -1007,20 +1008,18 @@ fn write_now(
             )
         });
     let outcome = recorder.transact(&path, move || {
+        use atomic::sync_directory;
         #[cfg(test)]
         let started = probe.as_ref().map(|_| std::time::Instant::now());
-        if let Some(text) = home_draft {
-            save_home(&destination, &mut file.content, &text)?;
-        }
         for (key, saved) in folds {
             saved.apply(file.content.state.sessions.entry(&key));
         }
         #[cfg(test)]
         if let Some((submitted, measured)) = probe {
             let mut sync_elapsed = Duration::ZERO;
-            let result = lock(&drafts).save(&destination, file, updates, |path| {
+            let result = lock(&drafts).save(&destination, file, updates, home_draft, |path| {
                 let start = std::time::Instant::now();
-                let result = atomic::sync_directory(path);
+                let result = sync_directory(path);
                 sync_elapsed = start.elapsed();
                 result
             });
@@ -1032,7 +1031,7 @@ fn write_now(
             ));
             return result;
         }
-        lock(&drafts).save(&destination, file, updates, atomic::sync_directory)
+        lock(&drafts).save(&destination, file, updates, home_draft, sync_directory)
     });
     #[cfg(all(target_os = "macos", feature = "perf"))]
     if let (Some(trace), Some(mut timing), true) = (trace, timing, outcome.is_ok()) {
@@ -1068,6 +1067,8 @@ fn draft_updates(model: &Model) -> Vec<(String, Arc<str>)> {
 struct DraftState {
     committed: BTreeMap<String, Draft>,
     saved: BTreeMap<String, (Arc<str>, Draft)>,
+    // Only an acknowledged manifest proves these bytes are durable here.
+    home: Option<(Arc<String>, serde_json::Value)>,
     set_aside: bool,
     #[cfg(test)]
     before_publish: Option<Box<dyn FnOnce() + Send>>,
@@ -1079,8 +1080,22 @@ impl DraftState {
         records: &Records,
         mut file: WorkbenchFile,
         updates: Vec<(String, Arc<str>)>,
+        home: Option<Arc<String>>,
         sync: impl FnOnce(&std::path::Path) -> io::Result<()>,
     ) -> io::Result<()> {
+        let acknowledged = self.home.take();
+        let home = if let Some(text) = home {
+            let reference = match acknowledged {
+                Some((saved, reference)) if Arc::ptr_eq(&saved, &text) => reference,
+                _ => save_home(records, &text)?,
+            };
+            file.content
+                .extra
+                .insert(HOME_DRAFT.into(), reference.clone());
+            Some((text, reference))
+        } else {
+            None
+        };
         file.content.drafts.clone_from(&self.committed);
         let mut failure = None;
         for (key, text) in updates {
@@ -1116,6 +1131,7 @@ impl DraftState {
             self.saved.clear();
             return Err(error);
         }
+        self.home = home;
         failure.map_or(Ok(()), Err)
     }
 
@@ -1473,19 +1489,11 @@ fn restore_folds(state: Option<&SessionState>) -> Restore {
 // unrelated commits, even when this viewer cannot open Home.
 const HOME_DRAFT: &str = "home_draft";
 
-fn save_home(
-    destination: &Records,
-    content: &mut workbench::Content,
-    text: &str,
-) -> io::Result<()> {
+fn save_home(destination: &Records, text: &str) -> io::Result<serde_json::Value> {
     let Draft::Payload(digest) = draft_payload::save(destination, text)? else {
         unreachable!("immutable payload")
     };
-    content.extra.insert(
-        HOME_DRAFT.into(),
-        serde_json::json!({"version":1,"digest":digest}),
-    );
-    Ok(())
+    Ok(serde_json::json!({"version":1,"digest":digest}))
 }
 
 fn load_home(
@@ -1902,6 +1910,51 @@ mod tests {
         assert_eq!(
             draft_payload::load(&records, &Draft::Payload(digest.into())).unwrap(),
             "latest"
+        );
+    }
+
+    #[test]
+    fn unchanged_home_after_a_failed_quit_is_not_rewritten_by_layout() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let records = Records::new(dir.path()).isolated();
+        let (persist, _) = Persist::open(records.clone()).unwrap();
+        let text = "h".repeat(draft_payload::LIMIT - 256);
+        persist.home_draft(Some(text.clone()));
+        persist.draft(&key(1), &"s".repeat(draft_payload::LIMIT + 1));
+        persist.flush().expect_err("session draft refuses Quit");
+        let file = published(&records);
+        let reference = &file.content.extra[HOME_DRAFT];
+        let digest = reference["digest"].as_str().unwrap();
+        let path = records
+            .workbench_directory()
+            .join("draft-payloads")
+            .join(digest);
+        // Keep each inode live: an atomic replacement cannot reuse its number.
+        let mut replacements = 0;
+        for width in [301., 302., 303.] {
+            let before = std::fs::File::open(&path).unwrap();
+            persist.layout(width, true);
+            persist.flush().expect_err("session still unsaved");
+            assert_eq!(&published(&records).content.extra[HOME_DRAFT], reference);
+            replacements +=
+                usize::from(before.metadata().unwrap().ino() != path.metadata().unwrap().ino());
+        }
+        assert_eq!(
+            draft_payload::load(&records, &Draft::Payload(digest.into())).unwrap(),
+            text
+        );
+        assert_eq!(replacements, 0, "unchanged Home payload replacements");
+        persist.draft(&key(1), "");
+        persist.home_draft(None);
+        persist.flush().unwrap();
+        assert!(!published(&records).content.extra.contains_key(HOME_DRAFT));
+        std::fs::write(&path, "not the original bytes").unwrap();
+        persist.home_draft(Some(text.clone()));
+        persist.flush().unwrap();
+        assert_eq!(
+            draft_payload::load(&records, &Draft::Payload(digest.into())).unwrap(),
+            text
         );
     }
 
@@ -2883,16 +2936,19 @@ mod tests {
         let mut state = DraftState {
             committed: BTreeMap::new(),
             saved: BTreeMap::new(),
+            home: None,
             set_aside: false,
             before_publish: None,
         };
         let name = "alpha/s1";
+        let home = Arc::new(String::from("Home"));
         let save =
             |state: &mut DraftState, text: &str, sync: fn(&std::path::Path) -> io::Result<()>| {
                 state.save(
                     &records,
                     WorkbenchFile::default(),
                     vec![(name.into(), Arc::from(text))],
+                    Some(home.clone()),
                     sync,
                 )
             };
@@ -2908,6 +2964,10 @@ mod tests {
             Err(io::Error::other("sync failed"))
         })
         .expect_err("manifest not acknowledged");
+        assert!(
+            state.home.is_none(),
+            "directory sync did not acknowledge Home"
+        );
         save(
             &mut state,
             &"x".repeat(1024 * 1024 + 1),
@@ -2929,10 +2989,17 @@ mod tests {
         std::fs::create_dir_all(records.workbench()).expect("block manifest");
         persist.tabs([key(1)].iter(), Some(0));
         persist.draft(&key(1), "latest draft");
+        persist.home_draft(Some("latest Home".into()));
         persist.flush().expect_err("blocked manifest");
         std::fs::rename(records.workbench_directory(), dir.path().join("backup"))
             .expect("move blocked workbench and staged payloads");
         persist.flush().expect("retry the same draft");
+        let file = published(&records);
+        let digest = file.content.extra[HOME_DRAFT]["digest"].as_str().unwrap();
+        assert_eq!(
+            draft_payload::load(&records, &Draft::Payload(digest.into())).unwrap(),
+            "latest Home"
+        );
         let (_, restored) = Persist::open(records).expect("reopen after repair");
         assert_eq!(restored.session(&key(1)).draft, "latest draft");
     }
