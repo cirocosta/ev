@@ -49,8 +49,7 @@ fn reasoning_and_response_share_an_uncertain_write() {
     let mut owner = lock(&fixture.session.inner);
     let repaired = owner.journal.retry().unwrap();
     let kinds: Vec<_> = repaired
-        .iter()
-        .map(|(event, _)| text(event, "type"))
+        .map(|(event, _)| text(&event, "type").to_owned())
         .collect();
     assert_eq!(kinds, ["reasoning", "message"]);
 }

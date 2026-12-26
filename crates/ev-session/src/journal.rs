@@ -556,9 +556,11 @@ impl Journal {
     /// Replace an uncertain write with the exact pending bytes, one record
     /// or a whole group; returns each record now durable with its line, in
     /// order, and none when nothing was pending.
-    pub(crate) fn retry(&mut self) -> Result<Vec<(Arc<Value>, Bytes)>> {
+    pub(crate) fn retry(
+        &mut self,
+    ) -> Result<impl ExactSizeIterator<Item = (Arc<Value>, Bytes)> + use<>> {
         let Some(pending) = &self.pending else {
-            return Ok(Vec::new());
+            return Ok(Vec::new().into_iter().zip(Vec::new()));
         };
         let events = pending
             .records
@@ -568,7 +570,7 @@ impl Journal {
         self.storage.truncate(self.size)?;
         self.lineage = crate::new_id();
         let lines = self.write_pending()?;
-        Ok(events.into_iter().zip(lines).collect())
+        Ok(events.into_iter().zip(lines))
     }
     /// Each record's journaled line, newline included.
     pub(crate) fn lines(&self) -> &[Bytes] {
@@ -1078,7 +1080,9 @@ mod tests {
                 std::slice::from_ref(&encoded_bytes)
             );
             Arc::make_mut(&mut event)["text"] = serde_json::json!("changed after failed write");
-            let [(retried, written)]: [_; 1] = journal.retry().unwrap().try_into().unwrap();
+            let mut repaired = journal.retry().unwrap();
+            assert_eq!(repaired.len(), 1);
+            let (retried, written) = repaired.next().unwrap();
             assert_eq!(*retried, expected);
             // the retried bytes, not a new encoding of the changed value.
             assert_eq!(written, encoded_bytes);
@@ -1159,21 +1163,16 @@ mod tests {
                     .code,
                 ErrorCode::Unavailable
             );
-            let retried = journal.retry().unwrap();
+            let (retried, lines): (Vec<_>, Vec<_>) = journal
+                .retry()
+                .unwrap()
+                .map(|(event, line)| (Arc::unwrap_or_clone(event), line))
+                .unzip();
             assert_eq!(
-                retried
-                    .iter()
-                    .map(|(event, _)| Value::clone(event))
-                    .collect::<Vec<_>>(),
+                retried,
                 next.iter().map(|line| decode(line)).collect::<Vec<_>>()
             );
-            assert_eq!(
-                retried
-                    .iter()
-                    .map(|(_, line)| line.clone())
-                    .collect::<Vec<_>>(),
-                next
-            );
+            assert_eq!(lines, next);
             let mut expected = durable.clone();
             expected.extend_from_slice(&next.concat());
             assert_eq!(*bytes.lock().unwrap(), expected);
@@ -1330,7 +1329,9 @@ mod tests {
         assert_eq!(journal.len(), 0);
         assert!(journal.pending());
         assert!(journal.append(&event, AppendClass::Normal).is_err());
-        let [(retried, written)]: [_; 1] = journal.retry().unwrap().try_into().unwrap();
+        let mut repaired = journal.retry().unwrap();
+        assert_eq!(repaired.len(), 1);
+        let (retried, written) = repaired.next().unwrap();
         assert_eq!(retried, event);
         assert_eq!(written, encode(&event).unwrap());
         assert_eq!(
