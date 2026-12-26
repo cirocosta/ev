@@ -41,6 +41,31 @@ fn pages(manager: &Manager, id: &str, incarnation: &str) -> (Vec<u8>, usize) {
 }
 
 #[test]
+fn concurrent_passive_reads_share_the_cold_fold() {
+    let (root, manager, id, _) = unloaded(8 << 20, 64 << 10);
+    let lined_up = std::sync::Barrier::new(4);
+    let before = manager.passive.folds();
+    let folds = thread::scope(|scope| {
+        let readers: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    lined_up.wait();
+                    manager.folded(&id).unwrap()
+                })
+            })
+            .collect();
+        readers
+            .into_iter()
+            .map(|r| r.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(manager.passive.folds(), before + 1);
+    assert!(folds.iter().all(|fold| Arc::ptr_eq(fold, &folds[0])));
+}
+
+#[test]
 fn paging_an_unloaded_journal_folds_each_version_once() {
     let (root, manager, id, incarnation) = unloaded(20 << 20, 1 << 20);
     let path = manager.path(&id);

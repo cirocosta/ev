@@ -76,12 +76,32 @@ impl Tree {
 #[derive(Default)]
 pub(crate) struct Passive {
     state: std::sync::Mutex<Folds>,
+    landed: std::sync::Condvar,
+}
+
+enum FoldLookup<'a> {
+    Kept(std::sync::Arc<Folded>),
+    Read(FoldFlight<'a>),
+    Restat,
+}
+
+struct FoldFlight<'a> {
+    passive: &'a Passive,
+    id: &'a str,
+}
+
+impl Drop for FoldFlight<'_> {
+    fn drop(&mut self) {
+        lock(&self.passive.state).flights.remove(self.id);
+        self.passive.landed.notify_all();
+    }
 }
 #[derive(Default)]
 struct Folds {
     by_id: std::collections::HashMap<String, (FileKey, std::sync::Arc<Folded>)>,
     /// Ids in the order they were folded, oldest first.
     order: std::collections::VecDeque<String>,
+    flights: std::collections::HashSet<String>,
     bytes: usize,
     /// Journals folded, for tests.
     count: u64,
@@ -109,11 +129,33 @@ impl Folded {
 const PASSIVE_BYTES: usize = 66 << 20;
 const _: () =
     assert!(PASSIVE_BYTES as u64 > crate::journal::MAX_LOG_BYTES + crate::journal::ENDING_HEADROOM);
-impl Passive {
+impl Folds {
     fn get(&self, id: &str, stamp: FileKey) -> Option<std::sync::Arc<Folded>> {
-        let folds = lock(&self.state);
-        let (kept, folded) = folds.by_id.get(id)?;
+        let (kept, folded) = self.by_id.get(id)?;
         (*kept == stamp).then(|| folded.clone())
+    }
+}
+
+impl Passive {
+    fn look<'a>(&'a self, id: &'a str, stamp: FileKey) -> FoldLookup<'a> {
+        let mut folds = lock(&self.state);
+        if let Some(kept) = folds.get(id, stamp) {
+            return FoldLookup::Kept(kept);
+        }
+        if folds.flights.contains(id) {
+            drop(
+                self.landed
+                    .wait_while(folds, |folds| folds.flights.contains(id)),
+            );
+            return FoldLookup::Restat;
+        }
+        folds.flights.insert(id.to_owned());
+        FoldLookup::Read(FoldFlight { passive: self, id })
+    }
+
+    #[cfg(test)]
+    fn get(&self, id: &str, stamp: FileKey) -> Option<std::sync::Arc<Folded>> {
+        lock(&self.state).get(id, stamp)
     }
     fn insert(&self, id: &str, stamp: FileKey, folded: std::sync::Arc<Folded>) {
         let mut folds = lock(&self.state);
@@ -223,16 +265,22 @@ impl Manager {
     /// the file. A deleted session is not found.
     pub(crate) fn folded(&self, id: &str) -> Result<std::sync::Arc<Folded>> {
         let path = self.path(id);
-        let metadata = std::fs::symlink_metadata(&path).map_err(|_| SessionError::not_found())?;
-        if !metadata.is_file() {
-            return Err(SessionError::not_found());
-        }
-        // taken before the fold: a write during it changes the stamp, so a
-        // later read folds again rather than reuse what this one saw.
-        let stamp = FileKey::of(&metadata);
-        if let Some(folded) = self.passive.get(id, stamp) {
-            return Ok(folded);
-        }
+        // the flight must not acquire a session reservation: a transcript
+        // reader may already hold it while waiting for this fold.
+        let (stamp, _flight) = loop {
+            let metadata =
+                std::fs::symlink_metadata(&path).map_err(|_| SessionError::not_found())?;
+            if !metadata.is_file() {
+                return Err(SessionError::not_found());
+            }
+            // sample before the fold, and again after any wait.
+            let stamp = FileKey::of(&metadata);
+            match self.passive.look(id, stamp) {
+                FoldLookup::Kept(folded) => return Ok(folded),
+                FoldLookup::Read(flight) => break (stamp, flight),
+                FoldLookup::Restat => {}
+            }
+        };
         let mut lines = Vec::new();
         let mut state = AuthoritativeState::default();
         Journal::fold(&path, |text, line| {
