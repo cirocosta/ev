@@ -3396,6 +3396,14 @@ fn close_fixture(
     })
 }
 
+fn expected_close_message(id: &str, disposition: &str) -> String {
+    if disposition.is_empty() {
+        format!("ev: closed {id}\n")
+    } else {
+        format!("ev: closed {id}\nev: {disposition}\n")
+    }
+}
+
 #[test]
 fn close_reports_only_the_exact_archived_workspace_disposition() {
     const GONE: &str = "archive retains conversation history, not the owned workspace";
@@ -3491,11 +3499,7 @@ fn close_reports_only_the_exact_archived_workspace_disposition() {
             assert!(!stderr.contains("ev: closed"));
         } else {
             assert!(output.status.success(), "{case}: {stderr}");
-            let mut message = format!("ev: closed {id}\n");
-            if owned {
-                message.push_str(&format!("ev: {expected}\n"));
-            }
-            assert_eq!(stderr, message, "{case}");
+            assert_eq!(stderr, expected_close_message(id, expected), "{case}");
         }
         assert_eq!(remaining, 0, "{case}");
     }
