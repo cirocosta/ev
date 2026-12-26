@@ -288,6 +288,7 @@ impl FeedRow {
     }
 
     /// The same row after a row of another kind, for painters' tests.
+    #[cfg(any(test, feature = "probe"))]
     #[must_use]
     pub fn with_before(mut self, before: Before) -> Self {
         self.before = before;
@@ -311,6 +312,7 @@ impl FeedRow {
     }
 
     /// The same row with the pointer on its turn, for painters' tests.
+    #[cfg(any(test, feature = "probe"))]
     #[must_use]
     pub fn with_pointer(mut self) -> Self {
         self.pointed = true;
@@ -323,6 +325,7 @@ impl FeedRow {
     }
 
     /// A row with a note under its buttons, for painters' tests.
+    #[cfg(any(test, feature = "probe"))]
     #[must_use]
     pub fn with_note(mut self, note: &str) -> Self {
         self.note = Some(note.into());
@@ -401,6 +404,7 @@ impl FeedRow {
 
     /// A row that shows its source instead of its drawing, for painters'
     /// tests.
+    #[cfg(any(test, feature = "probe"))]
     #[must_use]
     pub fn showing_source(mut self) -> Self {
         self.source = true;
@@ -431,6 +435,7 @@ impl FeedRow {
     }
 
     /// A row with search matches, for painters' tests.
+    #[cfg(any(test, feature = "probe"))]
     #[must_use]
     pub fn found_in(mut self, look: &Look) -> Self {
         self.found = Found::of(look, self.row.id.0);
