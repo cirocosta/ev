@@ -1054,38 +1054,11 @@ fn idle(run: &mut Run) {
     });
 }
 
-/// `desk.fetch_after_fold`: the rows in view, which follow a closed call
-/// with 100,000 result rows under it, are fetched and prepared again at a
-/// new width every frame. Fetching a row finds the row shown above it,
-/// which for the first of them is the call: the frame must not depend on
-/// how many rows the call hides. The painter is a stub, so a sample is the
-/// feed's own fetch and the surface's.
-fn fetch_after_fold(run: &mut Run) {
-    use ev_draw::geom::{Rect, Scale, Size};
+fn folded_call_fixture(hidden_rows: u64) -> (crate::feed::FeedList, u64) {
     use ev_live::row::model::{OutputChunk, OutputKind, Role, ToolLine, ToolState};
     use ev_live::{Fold, Row, RowBody, RowId, Tree};
-    use ev_ui::surface::{Anchor, Change, Prepare, PrepareCx, Prepared, RowList, Surface};
 
-    use crate::feed::{FeedList, FeedRow, Folds};
-
-    struct Stub;
-
-    impl Prepare for Stub {
-        type Row = FeedRow;
-
-        fn estimate(&self, _: &FeedRow, _: f32) -> f32 {
-            100.0
-        }
-
-        fn prepare(&self, _: &FeedRow, cx: &mut PrepareCx<'_>) -> Prepared {
-            Prepared {
-                height: 100.0,
-                chunk: cx.builder.finish(Size::new(cx.width, 100.0), cx.arena),
-            }
-        }
-    }
-
-    const NESTED: u64 = 100_000;
+    use crate::feed::{FeedList, Folds};
     let answer = |id: u64| {
         let parsed = ev_live::row::internals::parse("An answer.", Role::Answer);
         Row {
@@ -1139,13 +1112,48 @@ fn fetch_after_fold(run: &mut Run) {
             remaining: 0,
         })),
     };
-    let after = 3 + NESTED;
+    let first_visible_after_call = 3 + hidden_rows;
     let mut rows = vec![answer(1), call];
-    rows.extend((0..NESTED).map(|k| result(3 + k)));
-    rows.extend((0..40).map(|k| answer(after + k)));
+    rows.extend((0..hidden_rows).map(|k| result(3 + k)));
+    rows.extend((0..40).map(|k| answer(first_visible_after_call + k)));
     let tree: Tree<Row> = rows.into_iter().collect();
-    let list = FeedList::new(tree, Arc::new(Folds::default()));
+    (
+        FeedList::new(tree, Arc::new(Folds::default())),
+        first_visible_after_call,
+    )
+}
 
+/// `desk.fetch_after_fold`: the rows in view, which follow a closed call
+/// with 100,000 result rows under it, are fetched and prepared again at a
+/// new width every frame. Fetching a row finds the row shown above it,
+/// which for the first of them is the call: the frame must not depend on
+/// how many rows the call hides. The painter is a stub, so a sample is the
+/// feed's own fetch and the surface's.
+fn fetch_after_fold(run: &mut Run) {
+    use ev_draw::geom::{Rect, Scale, Size};
+    use ev_ui::surface::{Anchor, Change, Prepare, PrepareCx, Prepared, RowList, Surface};
+
+    use crate::feed::FeedRow;
+
+    struct Stub;
+
+    impl Prepare for Stub {
+        type Row = FeedRow;
+
+        fn estimate(&self, _: &FeedRow, _: f32) -> f32 {
+            100.0
+        }
+
+        fn prepare(&self, _: &FeedRow, cx: &mut PrepareCx<'_>) -> Prepared {
+            Prepared {
+                height: 100.0,
+                chunk: cx.builder.finish(Size::new(cx.width, 100.0), cx.arena),
+            }
+        }
+    }
+
+    const HIDDEN_ROWS: u64 = 100_000;
+    let (list, first_visible_after_call) = folded_call_fixture(HIDDEN_ROWS);
     let heap = Arc::new(HeapBlocks::new());
     let arena = Arena::new(heap, 1 << 16);
     let pool = Pool::inline(Arc::new(FixedShaper), Atlas::default(), arena);
@@ -1160,7 +1168,7 @@ fn fetch_after_fold(run: &mut Run) {
     // the tab mirrors the folds into the surface
     surface.set_folded(2, true);
     surface.scroll_to(Anchor::Row {
-        id: after,
+        id: first_visible_after_call,
         offset: 0.0,
     });
     let budget = Duration::from_millis(10);
@@ -1169,7 +1177,7 @@ fn fetch_after_fold(run: &mut Run) {
         let view = Rect::new(0.0, 0.0, 600.0 + (n % 200) as f32, 800.0);
         run.sample(|| surface.layout(view, Scale(1.0), budget));
     }
-    run.note("hidden_rows", NESTED as f64);
+    run.note("hidden_rows", HIDDEN_ROWS as f64);
     run.note("reads", list.reads() as f64);
 }
 
