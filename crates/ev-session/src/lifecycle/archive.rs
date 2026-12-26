@@ -205,12 +205,12 @@ impl Manager {
         let complete = owner.state.archive_complete();
         let released = session.release_closed(owner);
         drain();
-        released.map_err(archive_cleanup_incomplete)?;
+        released.map_err(|error| archive_cleanup_incomplete(&error))?;
         if complete {
             return Ok(());
         }
         self.reclaim_archived_volume(session)
-            .map_err(archive_cleanup_incomplete)
+            .map_err(|error| archive_cleanup_incomplete(&error))
     }
 
     /// Caller holds the session lifecycle lock and has drained its resources.
@@ -307,7 +307,7 @@ impl Manager {
     }
 }
 
-fn archive_cleanup_incomplete(error: SessionError) -> SessionError {
+fn archive_cleanup_incomplete(error: &SessionError) -> SessionError {
     SessionError {
         reason: Some("archive_closed"),
         ..SessionError::unavailable(format!(
