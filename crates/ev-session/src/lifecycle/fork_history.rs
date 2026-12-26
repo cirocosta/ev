@@ -33,7 +33,6 @@ pub(super) fn fork_events(
     let mut removed = std::collections::HashSet::new();
     let mut references = HashMap::new();
     for raw in &source[..boundary] {
-        let mut event = raw.clone();
         let kind = text(raw, "type");
         if matches!(
             kind,
@@ -64,21 +63,22 @@ pub(super) fn fork_events(
         ) {
             continue;
         }
-        if kind == "approval" && !text(&event["approval"], "delegation").is_empty() {
-            removed.insert(text(&event["approval"], "id").to_owned());
+        if kind == "approval" && !text(&raw["approval"], "delegation").is_empty() {
+            removed.insert(text(&raw["approval"], "id"));
             continue;
         }
-        if kind == "decision" && removed.contains(text(&event["decision"], "approval")) {
+        if kind == "decision" && removed.contains(text(&raw["decision"], "approval")) {
             continue;
         }
         if kind == "discard"
             && original
                 .view
-                .async_attempt(text(&event["discard"], "input"))
+                .async_attempt(text(&raw["discard"], "input"))
                 .is_some()
         {
             continue;
         }
+        let mut event = raw.clone();
         if kind == "message" && event["message"]["async_answer"].is_object() {
             // Keep delivered history without the source's answer or queue authority.
             let message = event["message"].as_object_mut().expect("validated message");
@@ -89,7 +89,7 @@ pub(super) fn fork_events(
             rewrite_fork_header(&mut event, &original, &source_id, target, seq)?;
         }
         references.insert(raw["seq"].as_u64().unwrap_or(0), events.len() as u64 + 1);
-        if text(&event, "type") == "diagram.repair" {
+        if kind == "diagram.repair" {
             for field in ["message_seq", "replacement_seq"] {
                 if let Some(old) = event["diagram_repair"][field].as_u64() {
                     event["diagram_repair"][field] =
