@@ -684,6 +684,7 @@ fn a_short_follow_up_has_the_previous_exchange_even_after_restart() {
     );
     for message in [
         json!({"role":"assistant","phase":"commentary","text":"checking"}),
+        json!({"role":"assistant","interrupted":true,"text":"unfinished"}),
         json!({"role":"assistant","text":"running","tool_calls":[
             {"id":"c1","name":"shell","arguments":{"command":"cat colors.txt"}}
         ]}),
@@ -710,7 +711,7 @@ fn a_short_follow_up_has_the_previous_exchange_even_after_restart() {
             .iter()
             .map(|line| crate::journal::decode(line)["message"]["text"].take())
             .collect::<Vec<_>>();
-        assert_eq!(texts, ["which color?", "checking", "blue"]);
+        assert_eq!(texts, ["which color?", "blue"]);
     };
     candidates(&fixture.manager);
     let check = |session: &Arc<Session>| {
