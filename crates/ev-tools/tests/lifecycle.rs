@@ -61,6 +61,39 @@ fn named_csv_keeps_strings_and_physical_spans() {
     assert!(plain.text.starts_with("1: name,note"));
 }
 
+fn check_bom_header(source: &str, key: &str) {
+    let directory = tempfile::tempdir().unwrap();
+    let tools = tools(directory.path());
+    std::fs::write(
+        directory.path().join("cells.csv"),
+        format!("{source},\"\u{feff}two\r\nlines\"\r\n\u{feff}01,\"a\r\nb\"\r\n"),
+    )
+    .unwrap();
+    let named = call(
+        "read_file",
+        json!({"path":"cells.csv","format":"csv_header"}),
+    );
+    let result = tools.execute(&named, &AtomicBool::new(false));
+    assert!(!result.failed, "{}", result.text);
+    let data: Value = serde_json::from_str(&result.text).unwrap();
+    assert_eq!(data["total_lines"], 4);
+    assert_eq!(
+        data["rows"],
+        json!([{"start_line":3,"end_line":4,"value":{(key):"\u{feff}01","\u{feff}two\r\nlines":"a\r\nb"}}])
+    );
+}
+
+#[test]
+fn named_csv_strips_one_initial_bom_before_unquoted_header() {
+    check_bom_header("\u{feff}id", "id");
+    check_bom_header("\u{feff}\u{feff}id", "\u{feff}id");
+}
+
+#[test]
+fn named_csv_accepts_initial_bom_before_quoted_header() {
+    check_bom_header("\u{feff}\"id\"", "id");
+}
+
 #[test]
 fn named_csv_rejects_bad_headers_and_records_without_partial_rows() {
     let directory = tempfile::tempdir().unwrap();
@@ -74,6 +107,8 @@ fn named_csv_rejects_bad_headers_and_records_without_partial_rows() {
     for (source, diagnostic) in [
         ("", "missing header"),
         ("one,one\n1,2\n", "duplicate header"),
+        ("\u{feff}one,one\n1,2\n", "duplicate header"),
+        ("\u{feff},two\n1,2\n", "blank header"),
         ("one, \n1,2\n", "blank header"),
         ("one,two\n1,2\n3\n", "physical line 3"),
         ("one\n\"incomplete\n", "unterminated quoted field"),

@@ -127,7 +127,8 @@ with an `amount` column containing numeric strings:
 ```
 
 Each row has `start_line` and `end_line` (inclusive physical line numbers)
-plus a `value` object keyed by the exact header names. Cells remain strings,
+plus a `value` object keyed by the exact header names. A single UTF-8 BOM
+at the start of the file is skipped before parsing the header. Cells remain strings,
 including empty cells and numbers with leading zeroes. This format reads the
 whole file: omit `line_count` and leave `start_line` unset or set to `1`.
 The input and encoded result are each capped at 2 MiB inside code mode,

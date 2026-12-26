@@ -37,7 +37,7 @@ pub(super) fn read(
         "end_line":total, "total_lines":total, "truncated":false, "rows":[],
     });
     let mut remaining = limit - encoded_size(&data, limit).map_err(|_| too_large())?;
-    let (mut rest, mut end, header) = record(&text, 1)?;
+    let (mut rest, mut end, header) = record(text.strip_prefix('\u{feff}').unwrap_or(&text), 1)?;
     let mut names = HashSet::with_capacity(header.len());
     for name in &header {
         if name.trim().is_empty() {
