@@ -52,10 +52,8 @@ def anchors(tokens: list[Token]) -> set[str]:
         candidate = base
         if candidate in used:
             suffix = next_suffix.get(base, 1)
-            candidate = f"{base}-{suffix}"
-            while candidate in used:
+            while (candidate := f"{base}-{suffix}") in used:
                 suffix += 1
-                candidate = f"{base}-{suffix}"
             next_suffix[base] = suffix + 1
         used.add(candidate)
     return used
