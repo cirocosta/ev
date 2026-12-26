@@ -1,0 +1,18 @@
+
+running 14 tests
+test fold_keys::a_focused_commentary_group_keeps_its_fold_when_a_call_fails ... ok
+test fold_keys::a_heading_a_closed_fold_hides_hands_the_keyboard_to_that_fold ... ok
+test fold_keys::a_heading_scrolled_out_of_view_lets_the_keyboard_go ... ok
+test fold_keys::an_expanded_plain_note_wraps_once_and_folds_to_a_preview ... ok
+test fold_keys::answered_question_heading_announces_the_displayed_words ... ok
+test fold_keys::commentary_titles_the_group_both_open_and_closed ... ok
+test fold_keys::commentary_with_no_displayable_title_uses_the_activity_summary ... ok
+test fold_keys::copying_a_group_without_commentary_uses_its_activity_title ... ok
+test fold_keys::copying_an_expanded_group_header_uses_its_commentary_title ... ok
+test fold_keys::enter_then_a_letter_in_one_frame_toggles_then_types ... ok
+test fold_keys::escape_takes_the_keyboard_off_the_heading_back_to_the_feed ... ok
+test fold_keys::expansion_keeps_notes_the_title_cannot_show_in_full ... ok
+test fold_keys::keys_in_one_frame_act_in_the_order_pressed ... ok
+test fold_keys::tab_reaches_a_group_and_enter_opens_it_with_focus_kept ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 1973 filtered out; finished in 0.04s

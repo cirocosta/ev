@@ -1,0 +1,38 @@
+
+running 34 tests
+test assistants::a_blank_feed_can_reach_chat_beyond_the_automatic_history_budget ... ok
+test assistants::a_chapter_another_client_ended_is_followed ... ok
+test assistants::a_click_opens_the_assistant_and_its_row_says_it_works ... ok
+test assistants::a_click_opens_the_chapter_the_list_does_not_show_yet ... ok
+test assistants::a_draft_left_in_an_ended_chapter_comes_along ... ok
+test assistants::a_failed_capability_request_is_asked_again ... ok
+test assistants::a_failed_follow_is_asked_again ... ok
+test assistants::a_late_answer_does_not_take_the_conversation_back ... ok
+test assistants::a_long_title_leaves_the_state_word_on_the_sidebar ... ok
+test assistants::a_pick_in_the_next_chapter_stays_when_the_conversation_moves_there ... ok
+test assistants::a_refused_message_is_a_draft_in_the_next_chapter ... ok
+test assistants::a_server_without_the_capability_has_no_assistant_row ... ok
+test assistants::an_answer_from_before_the_window_opened_stays_to_be_read ... ok
+test assistants::an_answer_stays_until_it_was_read_and_left ... ok
+test assistants::an_assistant_offers_no_archive ... ok
+test assistants::an_assistant_with_no_messages_says_what_it_is ... ok
+test assistants::an_empty_session_has_no_assistants_words ... ok
+test assistants::an_idle_assistant_can_roll_without_leaving_the_page ... ok
+test assistants::another_client_can_roll_while_the_answer_is_on_screen ... ok
+test assistants::named::a_relaunch_keeps_what_was_read_of_a_named_assistant ... ok
+test assistants::named::a_visible_named_assistant_follows_the_same_owner_without_a_click ... ok
+test assistants::named::a_visible_named_chapter_checks_once_after_replay ... ok
+test assistants::named::an_offline_machine_can_be_changed_without_retyping_the_draft ... ok
+test assistants::named::late_open_and_rollover_do_not_steal_the_other_assistants_draft ... ok
+test assistants::named::supported_empty_create_rename_and_retry_rejected_instructions ... ok
+test assistants::named::using_the_latest_revision_keeps_edited_instructions ... ok
+test assistants::next_needing_you_goes_to_an_assistant_that_waits ... ok
+test assistants::only_the_chapter_in_use_moves_on ... ok
+test assistants::restoring_a_closed_assistant_without_a_draft_resumes_the_conversation ... ok
+test assistants::scrollback_skips_an_empty_predecessor ... ok
+test assistants::the_headers_rows_do_not_touch ... ok
+test assistants::the_next_chapter_takes_the_draft_and_its_images_with_it ... ok
+test assistants::the_start_page_leaves_no_assistant_selected ... ok
+test assistants::the_tabs_of_two_assistants_say_whose_they_are ... ok
+
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 1953 filtered out; finished in 4.77s

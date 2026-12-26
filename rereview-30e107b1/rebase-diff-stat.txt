@@ -1,0 +1,8 @@
+ .gitignore                     |   1 +
+ Makefile                       |   6 ++-
+ scripts/check_docs.py          |  10 ++--
+ scripts/perf_compare.py        |  31 +++++++-----
+ scripts/test_check_docs.py     |  47 ++++++++++++++++--
+ scripts/test_github_fixture.py |  10 +++-
+ scripts/test_perf_compare.py   | 105 +++++++++++++++++++++++++++++++++++++++--
+ 7 files changed, 182 insertions(+), 28 deletions(-)

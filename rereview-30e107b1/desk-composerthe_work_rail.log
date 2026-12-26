@@ -1,0 +1,8 @@
+
+running 4 tests
+test composer::the_work_rail_has_room_below_the_feed ... ok
+test composer::the_work_rail_ticks_at_a_deadline_without_advancing_input_time ... ok
+test composer::the_work_rail_ticks_without_running_the_display_clock ... ok
+test composer::the_work_rail_yields_to_an_approval_then_leaves_at_turn_end ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 1983 filtered out; finished in 0.04s
