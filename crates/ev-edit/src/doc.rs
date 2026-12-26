@@ -961,15 +961,22 @@ impl Document {
     /// The text a copy would take.
     pub fn selected_text(&self) -> Option<String> {
         let ranges = self.selection_ranges();
-        if ranges.is_empty() {
-            return None;
+        match ranges.as_slice() {
+            [] => None,
+            [range] => Some(self.buf.slice(range.clone()).into_owned()),
+            _ => {
+                // block rows join with LF, with no padding and no trailing LF
+                let bytes = ranges.iter().map(Range::len).sum::<usize>() + ranges.len() - 1;
+                let mut text = String::with_capacity(bytes);
+                for (row, range) in ranges.into_iter().enumerate() {
+                    if row != 0 {
+                        text.push('\n');
+                    }
+                    text.push_str(&self.buf.slice(range));
+                }
+                Some(text)
+            }
         }
-        // block rows join with LF, with no padding and no trailing LF
-        let parts: Vec<String> = ranges
-            .into_iter()
-            .map(|r| self.buf.slice(r).into_owned())
-            .collect();
-        Some(parts.join("\n"))
     }
 
     fn copy_selection(&mut self) {
