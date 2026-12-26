@@ -929,22 +929,33 @@ fn the_changed_callback_runs_once_per_record_after_the_group_is_published() {
     let before = lock(&session.inner).state.last_seq;
     let subscription = session.subscribe(before).unwrap();
     *lock(&receiver) = Some(subscription.receiver.clone());
-    lock(&calls).clear();
-    {
-        let mut owner = lock(&session.inner);
-        session
-            .append_group(
+    for (turn, fail_sync) in [("cb", false), ("replay", true)] {
+        lock(&calls).clear();
+        {
+            let mut owner = lock(&session.inner);
+            if fail_sync {
+                owner.journal.fail_next_sync();
+            }
+            let append = session.append_group(
                 &mut owner,
-                vec![start("cb"), user("cb"), end("cb")],
+                vec![start(turn), user(turn), end(turn)],
                 AppendClass::Normal,
-            )
-            .unwrap();
+            );
+            if fail_sync {
+                append.unwrap_err();
+                assert_eq!(lock(&calls).len(), 0);
+                session.replay_journal_only(&mut owner).unwrap();
+            } else {
+                append.unwrap();
+            }
+        }
+        let batch = lock(&calls).clone();
+        let kinds: Vec<_> = batch.iter().map(|(kind, _)| kind.as_str()).collect();
+        assert_eq!(kinds, ["turn.start", "message", "turn.end"]);
+        // every record was published before the first callback.
+        assert!(batch.iter().all(|(_, queued)| *queued >= 3), "{batch:?}");
+        for _ in subscription.receiver.try_iter() {}
     }
-    let calls = lock(&calls).clone();
-    let kinds: Vec<_> = calls.iter().map(|(kind, _)| kind.as_str()).collect();
-    assert_eq!(kinds, ["turn.start", "message", "turn.end"]);
-    // every record was published before the first callback.
-    assert!(calls.iter().all(|(_, queued)| *queued >= 3), "{calls:?}");
     drop(subscription);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();

@@ -12,7 +12,8 @@ enum ReplayMode {
 }
 
 struct ReplayedRecords {
-    kinds: Vec<String>,
+    opens_turn: bool,
+    has_delegation: bool,
     queued_input: Option<String>,
 }
 
@@ -303,10 +304,11 @@ impl Session {
         let cause = owner.broken.clone();
         let interrupted_turn = owner.state.turn.is_some();
         let ReplayedRecords {
-            kinds,
+            opens_turn,
+            has_delegation,
             queued_input,
         } = self.replay_records(owner, ReplayMode::SettleWork)?;
-        if cause.is_some() || kinds.iter().any(|kind| kind == "delegation") {
+        if cause.is_some() || has_delegation {
             self.enable_remote_refill();
         }
         if let Some(refusal) = &owner.opening_refusal {
@@ -324,7 +326,7 @@ impl Session {
         }
         // a fully admitted opening never ran before repair: run it now.
         if !interrupted_turn
-            && kinds.first().is_some_and(|kind| kind == "turn.start")
+            && opens_turn
             && let Some(id) = owner.state.turn.clone()
             && !owner.ending()
             && !owner.cascading
@@ -394,26 +396,41 @@ impl Session {
             }
             _ => None,
         };
-        let mut kinds = Vec::with_capacity(retried.len());
-        for (event, line) in retried {
+        let changed = !retried.is_empty();
+        let mut callbacks = self
+            .config
+            .changed
+            .as_ref()
+            .map(|_| Vec::with_capacity(retried.len()));
+        let mut opens_turn = false;
+        let mut has_delegation = false;
+        for (index, (event, line)) in retried.into_iter().enumerate() {
             owner.state.apply_line(&event, &line)?;
-            if text(&event, "type") == "message" && text(&event["message"], "role") == "assistant" {
+            let kind = text(&event, "type");
+            if kind == "message" && text(&event["message"], "role") == "assistant" {
                 owner.partial.clear();
             }
-            kinds.push(text(&event, "type").to_owned());
+            opens_turn |= index == 0 && kind == "turn.start";
+            has_delegation |= kind == "delegation";
+            if let Some(callbacks) = &mut callbacks {
+                callbacks.push(Arc::clone(&event));
+            }
             self.publish(owner, event, line);
         }
-        if !kinds.is_empty() {
+        if changed {
             self.summary_changed();
             self.changed.notify_all();
             self.touch_follower();
-            for kind in &kinds {
-                self.notify_changed(owner, kind);
+            if let Some(callbacks) = callbacks {
+                for event in callbacks {
+                    self.notify_changed(owner, text(&event, "type"));
+                }
             }
         }
         owner.broken = None;
         Ok(ReplayedRecords {
-            kinds,
+            opens_turn,
+            has_delegation,
             queued_input,
         })
     }
