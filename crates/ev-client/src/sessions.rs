@@ -1,5 +1,7 @@
 //! Bounded pages of session listings.
 
+use std::fmt::{self, Write as _};
+
 use ev_protocol::{DEFAULT_SESSION_PAGE_SIZE, MAX_SESSION_PAGE_SIZE};
 use serde::Deserialize;
 
@@ -40,23 +42,23 @@ impl SessionPageRequest<'_> {
                 "session page limit must be between 1 and {MAX_SESSION_PAGE_SIZE}"
             )));
         }
-        let mut params = Vec::new();
+        let mut path = "/v1/session-page".to_string();
+        let mut separator = '?';
+        let mut add = |param: fmt::Arguments<'_>| {
+            write!(path, "{separator}{param}").expect("writing a String cannot fail");
+            separator = '&';
+        };
         if let Some(limit) = self.limit {
-            params.push(format!("limit={limit}"));
+            add(format_args!("limit={limit}"));
         }
         if let Some(status) = self.status {
-            params.push(format!("status={}", escape(status)));
+            add(format_args!("status={}", escape(status)));
         }
         if let Some(top_level) = self.top_level {
-            params.push(format!("top_level={top_level}"));
+            add(format_args!("top_level={top_level}"));
         }
         if let Some(cursor) = self.cursor {
-            params.push(format!("cursor={}", escape(cursor)));
-        }
-        let mut path = "/v1/session-page".to_string();
-        if !params.is_empty() {
-            path.push('?');
-            path.push_str(&params.join("&"));
+            add(format_args!("cursor={}", escape(cursor)));
         }
         Ok(path)
     }
@@ -191,6 +193,23 @@ mod tests {
     use crate::scripted::{ok, refused, serve};
 
     const ROW: &str = r#"{"id":"a","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}"#;
+
+    #[test]
+    fn page_path_distinguishes_omitted_and_explicit_filters() {
+        assert_eq!(
+            SessionPageRequest::default().path().unwrap(),
+            "/v1/session-page"
+        );
+        let request = SessionPageRequest {
+            status: Some(""),
+            top_level: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(
+            request.path().unwrap(),
+            "/v1/session-page?status=&top_level=false"
+        );
+    }
 
     #[test]
     fn blocking_page_encodes_filters_and_checks_responses() {
