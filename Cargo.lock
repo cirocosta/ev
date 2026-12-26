@@ -1641,7 +1641,9 @@ dependencies = [
  "objc2",
  "objc2-metal",
  "rustc-hash",
+ "rustix",
  "unicode-segmentation",
+ "x11rb",
 ]
 
 [[package]]

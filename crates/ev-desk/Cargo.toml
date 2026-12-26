@@ -15,7 +15,7 @@ name = "ev-view"
 path = "src/main.rs"
 
 [features]
-linux-preview = ["ev-draw/linux-preview"]
+linux-preview = ["ev-ui/linux-preview"]
 # the other crates' cases join this list; `ev-desk perf` runs them all.
 perf = ["probe", "ev-draw/perf", "ev-host/perf", "ev-live/perf", "ev-ui/perf"]
 # counters that tests and the perf cases read, on paths that run per

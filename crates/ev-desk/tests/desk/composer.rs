@@ -59,6 +59,23 @@ fn settle_sent(rig: &mut Rig, bus: &Bus, count: usize) {
     );
 }
 
+#[cfg(all(target_os = "linux", feature = "linux-preview"))]
+#[test]
+fn linux_control_undo_and_redo_in_the_composer() {
+    let mut rig = Rig::with_journal(&calm_session());
+    rig.cmd('l', code::L);
+    rig.type_text("undo control");
+    // Start a separate undo group without sleeping.
+    rig.script.advance(std::time::Duration::from_secs(1));
+    rig.type_text(" EXTRA");
+    assert_eq!(rig.composer_text(), "undo control EXTRA");
+
+    rig.key(Key::char('z'), Modifiers::CTRL, code::Z);
+    assert_eq!(rig.composer_text(), "undo control");
+    rig.key(Key::char('z'), Modifiers::CTRL | Modifiers::SHIFT, code::Z);
+    assert_eq!(rig.composer_text(), "undo control EXTRA");
+}
+
 #[test]
 fn shell_enter_sends_only_the_literal_script_and_keeps_the_staged_effort() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
