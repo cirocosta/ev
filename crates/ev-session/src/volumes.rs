@@ -18,7 +18,7 @@ use crate::{
 };
 use ev_protocol::{SessionVolume, VolumeInput, valid_input_name};
 use ev_store::project::{Definition, cached_version, normalize_repository, switch_branch};
-use ev_store::volume::{Retired, Spec, Stage, Volume, Volumes};
+use ev_store::volume::{Reader, Retired, Spec, Stage, Volume, Volumes};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader, Read};
@@ -590,8 +590,7 @@ impl Manager {
                 continue;
             }
             if request.repository.is_empty() {
-                let reader = volumes.reader(&request.volume).map_err(dirty_as_conflict)?;
-                self.check_settled(reader.volume())?;
+                let reader = self.settled_reader(&volumes, &request.volume)?;
                 reader
                     .directory(Path::new(&request.path))
                     .map_err(dirty_as_conflict)?;
@@ -664,6 +663,14 @@ impl Manager {
             });
         }
         Ok(inputs)
+    }
+
+    fn settled_reader(&self, volumes: &Volumes, handle: &str) -> Result<Reader> {
+        // load persisted workspace links before taking the volume lease.
+        self.catalog.load_cache();
+        let reader = volumes.reader(handle).map_err(dirty_as_conflict)?;
+        self.check_settled(reader.volume())?;
+        Ok(reader)
     }
 
     /// A volume is an output only once no open session works in it: copying
@@ -925,8 +932,7 @@ impl Manager {
                     continue;
                 }
                 if input.repository.is_empty() {
-                    let reader = volumes.reader(&input.volume).map_err(dirty_as_conflict)?;
-                    self.check_settled(reader.volume())?;
+                    let reader = self.settled_reader(&volumes, &input.volume)?;
                     staged
                         .copy_in(&reader, Path::new(&input.path), to, &cancelled)
                         .map_err(dirty_as_conflict)?;
@@ -1210,17 +1216,13 @@ impl Manager {
 
     /// Whether the volume can be exported now.
     pub fn exportable(&self, handle: &str) -> Result<()> {
-        let reader = self
-            .volume_store()?
-            .reader(handle)
-            .map_err(dirty_as_conflict)?;
-        self.check_settled(reader.volume())
+        self.settled_reader(&self.volume_store()?, handle)?;
+        Ok(())
     }
 
     pub fn export_volume(&self, handle: &str, out: impl std::io::Write) -> Result<()> {
         let volumes = self.volume_store()?;
-        let reader = volumes.reader(handle).map_err(dirty_as_conflict)?;
-        self.check_settled(reader.volume())?;
+        let reader = self.settled_reader(&volumes, handle)?;
         volumes.export(&reader, out).map_err(dirty_as_conflict)
     }
 
