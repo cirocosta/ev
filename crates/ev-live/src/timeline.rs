@@ -282,10 +282,10 @@ impl TimelineLog {
             .turns
             .partition_point(|turn| (turn.entry as usize) < from);
         self.turns.truncate(keep);
-        let cwd = t.state.session.cwd.as_str();
+        let mut label = String::new();
         for (at, entry) in t.entries.iter().enumerate().skip(from) {
             if let Entry::Turn(turn) = entry {
-                let spans = turn_spans(t, turn, at, now, cwd, &mut self.shell_calls);
+                let spans = turn_spans(t, turn, at, now, &mut label, &mut self.shell_calls);
                 self.turns.push(Arc::new(spans));
             }
         }
@@ -353,7 +353,7 @@ fn turn_spans(
     turn: &Turn,
     entry: usize,
     now: Time,
-    cwd: &str,
+    label: &mut String,
     shell_calls: &mut FxHashMap<Arc<str>, Option<i64>>,
 ) -> TurnSpans {
     let key = turn_key(&turn.id, entry);
@@ -422,8 +422,12 @@ fn turn_spans(
             }
             StepKind::Queued | StepKind::Tool => {
                 if let Some(tool) = tool_at(turn, step.item) {
-                    (node.span.label, node.graph) =
-                        tool_label(tool, cwd, step.kind == StepKind::Tool);
+                    (node.span.label, node.graph) = tool_label(
+                        tool,
+                        &t.state.session.cwd,
+                        step.kind == StepKind::Tool,
+                        label,
+                    );
                     node.span.target = Some(tool_id(key, &tool.call.id));
                     node.span.kind = if step.kind == StepKind::Queued {
                         Kind::Queued
@@ -575,21 +579,27 @@ fn tool_at(turn: &Turn, item: Option<usize>) -> Option<&ToolCallItem> {
 }
 
 /// A call's label: its tool and its hint, as the call's line has them.
-fn tool_label(tool: &ToolCallItem, cwd: &str, graph: bool) -> (Arc<str>, graph::GraphMeta) {
-    let name = row::tool_label(&tool.call.name);
+fn tool_label(
+    tool: &ToolCallItem,
+    cwd: &str,
+    graph: bool,
+    label: &mut String,
+) -> (Arc<str>, graph::GraphMeta) {
+    let name = row::hints::display_name(&tool.call.name);
     let hint = row::hints::shared_hint(tool, cwd);
     let graph = if graph {
         graph::GraphMeta::tool(&tool.call, &name, &hint)
     } else {
         graph::GraphMeta::Span
     };
-    let mut label = if hint.is_empty() || *hint == *name {
-        name
-    } else {
-        format!("{name} {hint}")
-    };
-    cut(&mut label);
-    (label.into(), graph)
+    label.clear();
+    label.push_str(&name);
+    if !hint.is_empty() && *hint != *name {
+        label.push(' ');
+        label.push_str(&hint);
+    }
+    cut(label);
+    (label.as_str().into(), graph)
 }
 
 /// The turn's prompt as its title, cut for a label.
@@ -600,7 +610,9 @@ fn prompt(turn: &Turn) -> String {
 }
 
 fn cut(text: &mut String) {
-    if let Some((at, _)) = text.char_indices().nth(LABEL_CHARS) {
+    if text.len() > LABEL_CHARS
+        && let Some((at, _)) = text.char_indices().nth(LABEL_CHARS)
+    {
         text.truncate(at);
     }
 }
