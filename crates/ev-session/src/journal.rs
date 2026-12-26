@@ -662,15 +662,28 @@ impl Journal {
 /// Write `lines` in order with as few system calls as the storage takes:
 /// one for a group of lines, unless the storage writes part of it.
 fn write_lines(storage: &mut dyn Storage, lines: &[Bytes]) -> std::io::Result<()> {
+    use std::io::IoSlice;
+
     // most appends are one record: written whole, with no slice list
     if let [line] = lines {
         return storage.write_all(line);
     }
-    let mut slices: Vec<_> = lines
-        .iter()
-        .map(|line| std::io::IoSlice::new(line))
-        .collect();
-    let mut slices = slices.as_mut_slice();
+    // opening and finalization commonly write only a few records together.
+    let mut inline = [IoSlice::new(&[]); 4];
+    let mut heap;
+    let mut slices = if lines.len() <= inline.len() {
+        let slots = &mut inline[..lines.len()];
+        for (slot, line) in slots.iter_mut().zip(lines) {
+            *slot = IoSlice::new(line);
+        }
+        slots
+    } else {
+        heap = lines
+            .iter()
+            .map(|line| IoSlice::new(line))
+            .collect::<Vec<_>>();
+        heap.as_mut_slice()
+    };
     std::io::IoSlice::advance_slices(&mut slices, 0);
     while !slices.is_empty() {
         match storage.write_vectored(slices) {
