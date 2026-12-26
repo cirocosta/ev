@@ -1,0 +1,5 @@
+   Compiling ev-protocol v0.1.0 (/private/tmp/dot-history-spans-perf.m2XZiM/head/crates/ev-protocol)
+   Compiling ev-client v0.1.0 (/private/tmp/dot-history-spans-perf.m2XZiM/head/crates/ev-client)
+   Compiling ev-live v0.1.0 (/private/tmp/dot-history-spans-perf.m2XZiM/head/crates/ev-live)
+    Finished `release` profile [optimized] target(s) in 33.72s
+  Executable unittests src/lib.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/ev_live-e522c046e95e47fe)

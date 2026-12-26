@@ -1,0 +1,37 @@
+/tmp/dot-history-spans-perf.m2XZiM/profile-base: instruments, 4.27 s recorded, 2 tracks, 99 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        4  4.00 ms  Main Thread (0xb99a85) (base-bin, pid: 76914)
+  >  2  points  time     4260   4.26 s  session::history::dot_projection_probe::history_projection_cost (0xb99c85) (base-bin, pid: 76914)
+
+Selection: track 2, all of it: 4260 samples, 4.26 s
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (25 of 65)
+        own    own%      total   total%  function
+       0 ns   0.00%     4.26 s  100.00%  ev_live::session::history::dot_projection_probe::history_projection_cost  base-bin
+       0 ns   0.00%     4.26 s  100.00%  <ev_live::session::history::dot_projection_probe::history_projection_cost::{closure#0} as core::ops::function::FnOnce<()>>::call_once  base-bin
+       0 ns   0.00%     4.26 s  100.00%  test::__rust_begin_short_backtrace::<core::result::Result<(), alloc::string::String>, fn() -> core::result::Result<(), alloc::string::String>>  base-bin
+       0 ns   0.00%     4.26 s  100.00%  test::run_test::{closure#0}  base-bin
+       0 ns   0.00%     4.26 s  100.00%  std::sys::backtrace::__rust_begin_short_backtrace::<test::run_test::{closure#1}, ()>  base-bin
+       0 ns   0.00%     4.26 s  100.00%  <std::thread::lifecycle::spawn_unchecked<test::run_test::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}  base-bin
+       0 ns   0.00%     4.26 s  100.00%  <std::sys::thread::unix::Thread>::new::thread_start  base-bin
+       0 ns   0.00%     4.26 s  100.00%  _pthread_start  libsystem_pthread.dylib
+       0 ns   0.00%     4.26 s  100.00%  thread_start  libsystem_pthread.dylib
+       0 ns   0.00%     3.22 s   75.66%  <ev_live::session::history::History>::prepend  base-bin
+   38.00 ms   0.89%     3.21 s   75.26%  <ev_live::tree::Tree<ev_live::row::model::Row>>::splice::<core::iter::adapters::filter_map::FilterMap<ev_live::tree::iter::Iter<ev_live::row::model::Row>, <ev_live::session::history::History>::prepend::{closure#0}>>  base-bin
+   34.00 ms   0.80%     2.46 s   57.75%  <alloc::vec::Vec<ev_live::row::model::Row> as alloc::vec::spec_from_iter::SpecFromIter<ev_live::row::model::Row, core::iter::adapters::filter_map::FilterMap<ev_live::tree::iter::Iter<ev_live::row::model::Row>, <ev_live::session::history::History>::prepend::{closure#0}>>>::from_iter  base-bin
+     1.18 s  27.72%     2.23 s   52.30%  <&mut <ev_live::session::history::History>::prepend::{closure#0} as core::ops::function::FnMut<(&ev_live::row::model::Row,)>>::call_mut  base-bin
+   36.00 ms   0.85%     1.04 s   24.32%  <alloc::sync::Arc<ev_live::tree::Node<ev_live::row::model::Row>>>::drop_slow  base-bin
+       0 ns   0.00%     1.04 s   24.30%  core::ptr::drop_glue::<ev_live::session::history::History>  base-bin
+   79.00 ms   1.85%  659.00 ms   15.47%  <ev_live::tree::Tree<ev_live::row::model::Row>>::push_unrecorded  base-bin
+   13.00 ms   0.31%  584.00 ms   13.71%  <alloc::sync::Arc<ev_live::row::model::RowBody>>::drop_slow  base-bin
+  182.00 ms   4.27%  567.00 ms   13.31%  ev_live::tree::push_node::<ev_live::row::model::Row>  base-bin
+  542.00 ms  12.72%  542.00 ms   12.72%  _xzm_free_main  libsystem_malloc.dylib
+  141.00 ms   3.31%  542.00 ms   12.72%  core::ptr::drop_glue::<ev_live::row::model::RowBody>  base-bin
+  129.00 ms   3.03%  483.00 ms   11.34%  <alloc::sync::Arc<[ev_live::row::model::Span]>>::clone_from_ref_in  base-bin
+  432.00 ms  10.14%  432.00 ms   10.14%  _xzm_xzone_malloc_tiny  libsystem_malloc.dylib
+  388.00 ms   9.11%  388.00 ms    9.11%  ev_live::tree::unshared_for::<ev_live::row::model::Row>  base-bin
+  157.00 ms   3.69%  208.00 ms    4.88%  <ev_gauge::alloc::Counting as core::alloc::global::GlobalAlloc>::alloc  base-bin
+  159.00 ms   3.73%  159.00 ms    3.73%  <deduplicated_symbol>  libsystem_malloc.dylib

@@ -1,0 +1,35 @@
+/tmp/dot-history-spans-perf.m2XZiM/profile-base: instruments, 4.27 s recorded, 2 tracks, 99 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        4  4.00 ms  Main Thread (0xb99a85) (base-bin, pid: 76914)
+  >  2  points  time     4260   4.26 s  session::history::dot_projection_probe::history_projection_cost (0xb99c85) (base-bin, pid: 76914)
+
+Selection: track 2, all of it: 4260 samples, 4.26 s
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 40)
+        own    own%      total  total%  function
+     1.18 s  27.72%     2.23 s  52.30%  <&mut <ev_live::session::history::History>::prepend::{closure#0} as core::ops::function::FnMut<(&ev_live::row::model::Row,)>>::call_mut  base-bin
+  542.00 ms  12.72%  542.00 ms  12.72%  _xzm_free_main  libsystem_malloc.dylib
+  432.00 ms  10.14%  432.00 ms  10.14%  _xzm_xzone_malloc_tiny  libsystem_malloc.dylib
+  388.00 ms   9.11%  388.00 ms   9.11%  ev_live::tree::unshared_for::<ev_live::row::model::Row>  base-bin
+  182.00 ms   4.27%  567.00 ms  13.31%  ev_live::tree::push_node::<ev_live::row::model::Row>  base-bin
+  159.00 ms   3.73%  159.00 ms   3.73%  <deduplicated_symbol>  libsystem_malloc.dylib
+  157.00 ms   3.69%  208.00 ms   4.88%  <ev_gauge::alloc::Counting as core::alloc::global::GlobalAlloc>::alloc  base-bin
+  141.00 ms   3.31%  542.00 ms  12.72%  core::ptr::drop_glue::<ev_live::row::model::RowBody>  base-bin
+  129.00 ms   3.03%  483.00 ms  11.34%  <alloc::sync::Arc<[ev_live::row::model::Span]>>::clone_from_ref_in  base-bin
+  127.00 ms   2.98%  127.00 ms   2.98%  _malloc_zone_malloc  libsystem_malloc.dylib
+  110.00 ms   2.58%  110.00 ms   2.58%  core::ptr::drop_glue::<[ev_live::row::model::Span]>  base-bin
+  106.00 ms   2.49%  106.00 ms   2.49%  _tlv_get_addr  libdyld.dylib
+   80.00 ms   1.88%   80.00 ms   1.88%  DYLD-STUB$$free  base-bin
+   79.00 ms   1.85%  659.00 ms  15.47%  <ev_live::tree::Tree<ev_live::row::model::Row>>::push_unrecorded  base-bin
+   62.00 ms   1.46%   62.00 ms   1.46%  <ev_live::tree::iter::Iter<ev_live::row::model::Row> as core::iter::traits::iterator::Iterator>::next  base-bin
+   54.00 ms   1.27%   54.00 ms   1.27%  __rustc::__rust_no_alloc_shim_is_unstable_v2  base-bin
+   54.00 ms   1.27%   54.00 ms   1.27%  _free  libsystem_malloc.dylib
+   41.00 ms   0.96%   41.00 ms   0.96%  mach_absolute_time  libsystem_kernel.dylib
+   39.00 ms   0.92%  134.00 ms   3.15%  <alloc::sync::Arc<[ev_live::row::model::Span]>>::drop_slow  base-bin
+   38.00 ms   0.89%     3.21 s  75.26%  <ev_live::tree::Tree<ev_live::row::model::Row>>::splice::<core::iter::adapters::filter_map::FilterMap<ev_live::tree::iter::Iter<ev_live::row::model::Row>, <ev_live::session::history::History>::prepend::{closure#0}>>  base-bin
+
+Note: Time Profiler assigns a statistical weight to each point sample.
+Note: Samples without a backtrace appear as [no stack] (1).

@@ -1,0 +1,37 @@
+/tmp/dot-history-spans-perf.m2XZiM/profile-position: instruments, 2.44 s recorded, 2 tracks, 107 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        4  4.00 ms  Main Thread (0xb99d8d) (position-bin, pid: 76947)
+  >  2  points  time     2435   2.44 s  session::history::dot_projection_probe::history_projection_cost (0xb99d99) (position-bin, pid: 76947)
+
+Selection: track 2, all of it: 2435 samples, 2.44 s
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (25 of 59)
+        own    own%      total   total%  function
+       0 ns   0.00%     2.44 s  100.00%  ev_live::session::history::dot_projection_probe::history_projection_cost  position-bin
+       0 ns   0.00%     2.44 s  100.00%  <ev_live::session::history::dot_projection_probe::history_projection_cost::{closure#0} as core::ops::function::FnOnce<()>>::call_once  position-bin
+       0 ns   0.00%     2.44 s  100.00%  test::__rust_begin_short_backtrace::<core::result::Result<(), alloc::string::String>, fn() -> core::result::Result<(), alloc::string::String>>  position-bin
+       0 ns   0.00%     2.44 s  100.00%  test::run_test::{closure#0}  position-bin
+       0 ns   0.00%     2.44 s  100.00%  std::sys::backtrace::__rust_begin_short_backtrace::<test::run_test::{closure#1}, ()>  position-bin
+       0 ns   0.00%     2.44 s  100.00%  <std::thread::lifecycle::spawn_unchecked<test::run_test::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}  position-bin
+       0 ns   0.00%     2.44 s  100.00%  <std::sys::thread::unix::Thread>::new::thread_start  position-bin
+       0 ns   0.00%     2.44 s  100.00%  _pthread_start  libsystem_pthread.dylib
+       0 ns   0.00%     2.44 s  100.00%  thread_start  libsystem_pthread.dylib
+       0 ns   0.00%     1.80 s   74.00%  <ev_live::session::history::History>::prepend  position-bin
+   28.00 ms   1.15%     1.79 s   73.43%  <ev_live::tree::Tree<ev_live::row::model::Row>>::splice::<core::iter::adapters::filter_map::FilterMap<ev_live::tree::iter::Iter<ev_live::row::model::Row>, <ev_live::session::history::History>::prepend::{closure#0}>>  position-bin
+   42.00 ms   1.72%     1.03 s   42.26%  <alloc::vec::Vec<ev_live::row::model::Row> as alloc::vec::spec_from_iter::SpecFromIter<ev_live::row::model::Row, core::iter::adapters::filter_map::FilterMap<ev_live::tree::iter::Iter<ev_live::row::model::Row>, <ev_live::session::history::History>::prepend::{closure#0}>>>::from_iter  position-bin
+  414.00 ms  17.00%  960.00 ms   39.43%  <&mut <ev_live::session::history::History>::prepend::{closure#0} as core::ops::function::FnMut<(&ev_live::row::model::Row,)>>::call_mut  position-bin
+   80.00 ms   3.29%  685.00 ms   28.13%  <ev_live::tree::Tree<ev_live::row::model::Row>>::push_unrecorded  position-bin
+   48.00 ms   1.97%  633.00 ms   26.00%  <alloc::sync::Arc<ev_live::tree::Node<ev_live::row::model::Row>>>::drop_slow  position-bin
+       0 ns   0.00%  633.00 ms   26.00%  core::ptr::drop_glue::<ev_live::session::history::History>  position-bin
+  170.00 ms   6.98%  580.00 ms   23.82%  ev_live::tree::push_node::<ev_live::row::model::Row>  position-bin
+  417.00 ms  17.13%  417.00 ms   17.13%  ev_live::tree::unshared_for::<ev_live::row::model::Row>  position-bin
+  380.00 ms  15.61%  380.00 ms   15.61%  _xzm_free_main  libsystem_malloc.dylib
+  199.00 ms   8.17%  199.00 ms    8.17%  _xzm_xzone_malloc_tiny  libsystem_malloc.dylib
+   88.00 ms   3.61%  133.00 ms    5.46%  <ev_gauge::alloc::Counting as core::alloc::global::GlobalAlloc>::alloc  position-bin
+   31.00 ms   1.27%  130.00 ms    5.34%  <alloc::sync::Arc<ev_live::row::model::RowBody>>::drop_slow  position-bin
+  101.00 ms   4.15%  109.00 ms    4.48%  core::ptr::drop_glue::<ev_live::row::model::RowBody>  position-bin
+   97.00 ms   3.98%   97.00 ms    3.98%  <deduplicated_symbol>  libsystem_malloc.dylib
+   65.00 ms   2.67%   65.00 ms    2.67%  <ev_live::tree::iter::Iter<ev_live::row::model::Row> as core::iter::traits::iterator::Iterator>::next  position-bin

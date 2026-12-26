@@ -1,0 +1,287 @@
+pair=1 ratio=100 mode=base
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=100 rows=10000 rounds=100 p50_ns=541500 p95_ns=573833 p99_ns=604291 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=1 ratio=100 mode=position
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=100 rows=10000 rounds=100 p50_ns=458583 p95_ns=990792 p99_ns=1128792 allocs=10772 bytes=3301240 shared=9900 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=2 ratio=100 mode=position
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=100 rows=10000 rounds=100 p50_ns=297792 p95_ns=308458 p99_ns=321291 allocs=10772 bytes=3301240 shared=9900 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.04s
+
+pair=2 ratio=100 mode=base
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=100 rows=10000 rounds=100 p50_ns=540208 p95_ns=587625 p99_ns=613500 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=3 ratio=100 mode=base
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=100 rows=10000 rounds=100 p50_ns=529083 p95_ns=571708 p99_ns=597875 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=3 ratio=100 mode=position
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=100 rows=10000 rounds=100 p50_ns=298083 p95_ns=306417 p99_ns=387667 allocs=10772 bytes=3301240 shared=9900 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.04s
+
+pair=4 ratio=100 mode=position
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=100 rows=10000 rounds=100 p50_ns=298375 p95_ns=308625 p99_ns=325292 allocs=10772 bytes=3301240 shared=9900 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.04s
+
+pair=4 ratio=100 mode=base
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=100 rows=10000 rounds=100 p50_ns=538833 p95_ns=578250 p99_ns=607292 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=5 ratio=100 mode=base
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=100 rows=10000 rounds=100 p50_ns=529625 p95_ns=575500 p99_ns=580500 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=5 ratio=100 mode=position
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=100 rows=10000 rounds=100 p50_ns=298875 p95_ns=308166 p99_ns=318958 allocs=10772 bytes=3301240 shared=9900 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.04s
+
+pair=6 ratio=100 mode=position
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=100 rows=10000 rounds=100 p50_ns=298875 p95_ns=308417 p99_ns=318667 allocs=10772 bytes=3301240 shared=9900 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.04s
+
+pair=6 ratio=100 mode=base
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=100 rows=10000 rounds=100 p50_ns=560625 p95_ns=628042 p99_ns=636750 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.08s
+
+pair=1 ratio=1 mode=base
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=1 rows=10000 rounds=100 p50_ns=493208 p95_ns=537625 p99_ns=552583 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=1 ratio=1 mode=position
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=1 rows=10000 rounds=100 p50_ns=480959 p95_ns=529584 p99_ns=614458 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=2 ratio=1 mode=position
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=1 rows=10000 rounds=100 p50_ns=480167 p95_ns=510958 p99_ns=529167 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=2 ratio=1 mode=base
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=1 rows=10000 rounds=100 p50_ns=502500 p95_ns=538625 p99_ns=563875 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=3 ratio=1 mode=base
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=1 rows=10000 rounds=100 p50_ns=500042 p95_ns=533334 p99_ns=551541 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=3 ratio=1 mode=position
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=1 rows=10000 rounds=100 p50_ns=481709 p95_ns=530208 p99_ns=543750 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=4 ratio=1 mode=position
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=1 rows=10000 rounds=100 p50_ns=480417 p95_ns=507042 p99_ns=529083 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=4 ratio=1 mode=base
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=1 rows=10000 rounds=100 p50_ns=509000 p95_ns=554625 p99_ns=580250 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=5 ratio=1 mode=base
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=1 rows=10000 rounds=100 p50_ns=502166 p95_ns=535250 p99_ns=601042 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=5 ratio=1 mode=position
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=1 rows=10000 rounds=100 p50_ns=481125 p95_ns=522916 p99_ns=532625 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=6 ratio=1 mode=position
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=1 rows=10000 rounds=100 p50_ns=484250 p95_ns=508583 p99_ns=518459 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=6 ratio=1 mode=base
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=1 rows=10000 rounds=100 p50_ns=491875 p95_ns=525459 p99_ns=542834 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=1 ratio=0 mode=base
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=0 rows=10000 rounds=100 p50_ns=502584 p95_ns=575292 p99_ns=590209 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=1 ratio=0 mode=position
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=0 rows=10000 rounds=100 p50_ns=290750 p95_ns=300167 p99_ns=309500 allocs=10672 bytes=3291640 shared=10000 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.04s
+
+pair=2 ratio=0 mode=position
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=0 rows=10000 rounds=100 p50_ns=290208 p95_ns=302208 p99_ns=307708 allocs=10672 bytes=3291640 shared=10000 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.04s
+
+pair=2 ratio=0 mode=base
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=0 rows=10000 rounds=100 p50_ns=493042 p95_ns=550709 p99_ns=598542 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=3 ratio=0 mode=base
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=0 rows=10000 rounds=100 p50_ns=495083 p95_ns=573583 p99_ns=676000 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=3 ratio=0 mode=position
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=0 rows=10000 rounds=100 p50_ns=289916 p95_ns=298208 p99_ns=306958 allocs=10672 bytes=3291640 shared=10000 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.04s
+
+pair=4 ratio=0 mode=position
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=0 rows=10000 rounds=100 p50_ns=291584 p95_ns=301750 p99_ns=337875 allocs=10672 bytes=3291640 shared=10000 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.04s
+
+pair=4 ratio=0 mode=base
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=0 rows=10000 rounds=100 p50_ns=495667 p95_ns=541375 p99_ns=571792 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=5 ratio=0 mode=base
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=0 rows=10000 rounds=100 p50_ns=520333 p95_ns=583625 p99_ns=613416 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
+
+pair=5 ratio=0 mode=position
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=0 rows=10000 rounds=100 p50_ns=290584 p95_ns=300042 p99_ns=315083 allocs=10672 bytes=3291640 shared=10000 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.04s
+
+pair=6 ratio=0 mode=position
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=0 rows=10000 rounds=100 p50_ns=292083 p95_ns=299458 p99_ns=311125 allocs=10672 bytes=3291640 shared=10000 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.04s
+
+pair=6 ratio=0 mode=base
+
+running 1 test
+test session::history::dot_projection_probe::history_projection_cost ... ratio=0 rows=10000 rounds=100 p50_ns=526500 p95_ns=602167 p99_ns=622125 allocs=20672 bytes=4251640 shared=0 exact_semantics=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.07s
