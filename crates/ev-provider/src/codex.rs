@@ -780,13 +780,19 @@ fn encode(
     compact: bool,
     sent: &mut Vec<Option<Encoded>>,
 ) -> Result<Vec<u8>, Error> {
-    let mut json = Vec::with_capacity(
-        sent.iter()
-            .flatten()
-            .map(|e| e.items.len() + 1)
-            .sum::<usize>()
-            + (64 << 10),
-    );
+    // allow for the fixed fields and roughly a KiB of schema per tool.
+    // counting the exact JSON here would serialize the envelope twice.
+    let tools = request
+        .tools
+        .iter()
+        .map(|tool| tool.description.len() + 1024)
+        .sum::<usize>();
+    let cached = sent
+        .iter()
+        .flatten()
+        .map(|e| e.items.len() + 1)
+        .sum::<usize>();
+    let mut json = Vec::with_capacity(512 + request.instructions.len() + tools + cached);
     let mut first = true;
     json.push(b'{');
     for (key, value) in envelope.as_object().expect("the body is an object") {
@@ -813,17 +819,21 @@ fn encode(
             } else {
                 let mut values = Vec::new();
                 items(model, typed, &message, &mut images, &mut values)?;
-                let mut encoded = Vec::new();
-                for value in &values {
-                    if !encoded.is_empty() {
-                        encoded.push(b',');
-                    }
-                    serde_json::to_writer(&mut encoded, value)?;
+                // write straight into the request. cache just the item's
+                // bytes, excluding any comma after the preceding message.
+                if !values.is_empty() && json.len() > start {
+                    json.push(b',');
                 }
-                join(&mut json, start, &encoded);
+                let offset = json.len();
+                for value in &values {
+                    if json.len() > offset {
+                        json.push(b',');
+                    }
+                    serde_json::to_writer(&mut json, value)?;
+                }
                 let entry = message.attachments.is_empty().then(|| Encoded {
-                    message: Arc::clone(&message),
-                    items: encoded,
+                    message,
+                    items: json[offset..].to_vec(),
                 });
                 if index < sent.len() {
                     sent[index] = entry;
@@ -1493,6 +1503,14 @@ mod tests {
         request.instructions = "be terse".into();
         check(&request, false);
         request.messages.clear();
+        check(&request, false);
+        // empty projections between cached and new items add no separators.
+        for item in ["", "one", "", "two\n\"é\"", ""] {
+            request.messages.push(Arc::new(text("assistant", item)));
+        }
+        check(&request, false);
+        check(&request, true);
+        Arc::make_mut(&mut request.messages[1]).text.clear();
         check(&request, false);
     }
 
