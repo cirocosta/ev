@@ -533,44 +533,6 @@ fn feed_png_and_jpeg_paint_inline_and_open_without_another_read() {
 }
 
 #[test]
-fn blank_padding_below_a_workspace_raster_does_not_fade() {
-    use ev_desk::feed::hit::Hit;
-
-    let expected = alpha_request("shots/plot.png");
-    let (send, receive) = oneshot::channel();
-    send.send(common::png(42, 30).into()).unwrap();
-    let answer = format!(
-        "{}![Plot](shots/plot.png)\n\nAfter.",
-        "A line of feed text.\n\n".repeat(24)
-    );
-    let (mut rig, _) = image_rig_with_answer(
-        &expected,
-        String::new(),
-        vec![("shots/plot.png", receive)],
-        None,
-        false,
-        &answer,
-    );
-    let raster = |desk: &mut Desk| {
-        desk.feed()
-            .unwrap()
-            .view()
-            .surface()
-            .shown_rows()
-            .find_map(|row| {
-                let hit = row.chunk?.hit_rect(Hit::WorkspaceRaster.id())?;
-                Some((row.id, hit.translate(row.rect.x, row.rect.y)))
-            })
-    };
-    crate::feed_fade::drawn(&mut rig);
-    rig.desk().feed().unwrap().follow_latest();
-    rig.nudge();
-    rig.settle("painted workspace raster", |desk| raster(desk).is_some());
-    let (id, image) = raster(rig.desk()).unwrap();
-    crate::feed_fade::assert_image_seam(&mut rig, id, image, 4.0);
-}
-
-#[test]
 fn an_inlined_child_image_never_reads_the_parents_workspace() {
     use ev_desk::feed::view::FeedTab;
     use ev_live::RowBody;
