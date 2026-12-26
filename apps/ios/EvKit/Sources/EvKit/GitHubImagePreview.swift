@@ -4,8 +4,8 @@ public enum GitHubImageAsset {
     private static let prefix = "https://github.com/user-attachments/assets/"
 
     private static let htmlTag =
-        try! NSRegularExpression(pattern: #"\A<img((?:[ \t]+[a-z]+="[^"<>\r\n]*")+)[ \t]*/?>\z"#)
-    private static let htmlAttribute = try! NSRegularExpression(pattern: #"([a-z]+)="([^"<>\r\n]*)""#)
+        try? NSRegularExpression(pattern: #"\A<img((?:[ \t]+[a-z]+="[^"<>\r\n]*")+)[ \t]*/?>\z"#)
+    private static let htmlAttribute = try? NSRegularExpression(pattern: #"([a-z]+)="([^"<>\r\n]*)""#)
 
     /// Convert only Markdown-classified HTML image tokens, never code or escaped text.
     public static func recognizingHTML(in text: AttributedString) -> AttributedString {
@@ -58,7 +58,7 @@ public enum GitHubImageAsset {
     }
 
     private static func htmlImage(_ tag: String) -> AttributedString? {
-        guard tag.hasPrefix("<img"), tag.utf8.count <= 1024,
+        guard tag.hasPrefix("<img"), tag.utf8.count <= 1024, let htmlTag, let htmlAttribute,
               let match = htmlTag.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)) else { return nil }
         var attrs: [String: String] = [:]
         for attr in htmlAttribute.matches(in: tag, range: match.range(at: 1)) {

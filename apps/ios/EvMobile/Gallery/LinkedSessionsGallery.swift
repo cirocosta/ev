@@ -13,8 +13,13 @@
         @State private var showing = false
         @State private var opened = ""
 
-        private static func decode(_ json: String) -> Event {
-            try! JSONDecoder().decode(Event.self, from: Data(json.utf8))
+        private static func receive(_ json: String, in model: SessionModel) {
+            do {
+                let event = try JSONDecoder().decode(Event.self, from: Data(json.utf8))
+                model.receive(.event(event))
+            } catch {
+                assertionFailure("invalid linked sessions gallery event: \(error)")
+            }
         }
 
         private static func makeModel() -> SessionModel {
@@ -23,29 +28,22 @@
                 id: parent, info: nil, submit: { _ in }
             )
             model.receive(.named(lineage))
-            model
-                .receive(
-                    .event(
-                        decode(
-                            #"{"seq":1,"type":"session","session":{"id":"\#(parent)","incarnation":"\#(life)","cwd":"/fixture"}}"#
-                        )
-                    )
-                )
+            receive(#"""
+            {"seq":1,"type":"session",
+             "session":{"id":"\#(parent)","incarnation":"\#(life)","cwd":"/fixture"}}
+            """#, in: model)
             let tasks = ["Verify the Desk PR", "Check replay behavior", "Unreachable worker", "Finished review"]
             for (index, task) in tasks.enumerated() {
                 let child = String(format: "%032x", index + 1)
                 let machine = index == 2 ? "remote-machine" : ""
                 let status = index == 3 ? "done" : "running"
-                model
-                    .receive(
-                        .event(
-                            decode(
-                                #"{"seq":\#(index + 2),"type":"delegation","delegation":{"action":"start","child":"\#(child)","call":"call-\#(index + 1)","machine":"\#(machine)","task":"\#(task)","status":"\#(status)"}}"#
-                            )
-                        )
-                    )
+                receive(#"""
+                {"seq":\#(index + 2),"type":"delegation",
+                 "delegation":{"action":"start","child":"\#(child)","call":"call-\#(index + 1)",
+                 "machine":"\#(machine)","task":"\#(task)","status":"\#(status)"}}
+                """#, in: model)
             }
-            model.receive(.event(decode(#"{"type":"live","live":{"status":{},"controller":""}}"#)))
+            receive(#"{"type":"live","live":{"status":{},"controller":""}}"#, in: model)
             return model
         }
 
@@ -82,8 +80,10 @@
                         return try JSONDecoder().decode(
                             SessionInfo.self,
                             from: Data(
-                                #"{"id":"\#(id)","incarnation":"\#(Self.life)","parent":{"session":"\#(Self.parent)","call":"call-2","machine":""}}"#
-                                    .utf8
+                                #"""
+                                {"id":"\#(id)","incarnation":"\#(Self.life)",
+                                 "parent":{"session":"\#(Self.parent)","call":"call-2","machine":""}}
+                                """#.utf8
                             )
                         )
                     }
@@ -97,11 +97,10 @@
                     if ProcessInfo.processInfo.environment["EV_GALLERY_APPEARANCE"] == nil {
                         Button("Finish running child") {
                             let child = String(format: "%032x", 1)
-                            model
-                                .receive(.event(Self
-                                        .decode(
-                                            #"{"seq":6,"type":"delegation","delegation":{"action":"update","child":"\#(child)","status":"done"}}"#
-                                        )))
+                            Self.receive(#"""
+                            {"seq":6,"type":"delegation",
+                             "delegation":{"action":"update","child":"\#(child)","status":"done"}}
+                            """#, in: model)
                         }
                         .padding()
                     }
