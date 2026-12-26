@@ -4,9 +4,11 @@ import shlex
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
-from unittest.mock import patch
+from subprocess import CompletedProcess
+from unittest.mock import Mock, patch
 
 from perf_compare import (
+    bench,
     combine,
     compare,
     parse_bench,
@@ -45,6 +47,26 @@ class PerfCompare(unittest.TestCase):
         execute.assert_called_once_with(cmd, check=False, text=True)
         self.assertTrue(log.getvalue().startswith("+ "))
         self.assertEqual(shlex.split(log.getvalue()[2:]), cmd)
+
+    def test_bench_failure_reports_the_last_twenty_lines_of_each_stream(self):
+        stdout = [f"out {i}" for i in range(22)]
+        stderr = [f"err {i}" for i in range(22)]
+        failed = CompletedProcess(
+            ["bench-bin"], 7, "\n".join(stdout) + "\n", "\n".join(stderr) + "\n"
+        )
+        with patch("perf_compare.run", return_value=failed):
+            with self.assertRaises(SystemExit) as exit:
+                bench("head", ["bench-bin"], Mock(), "case", "", 2, 0, counts=True)
+        self.assertEqual(
+            str(exit.exception).splitlines(),
+            [
+                "head bench bench-bin exited 7:",
+                "stdout:",
+                *stdout[2:],
+                "stderr:",
+                *stderr[2:],
+            ],
+        )
 
     def test_wait_quiet_counts_dirty_and_writeback_at_the_threshold(self):
         log = StringIO()
