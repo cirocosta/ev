@@ -92,8 +92,11 @@ import Testing
             case .owner: ownsDiscussion = false
             case .admissionFailure:
                 // A file at the directory path makes the durable write fail.
-                do { try Data().write(to: directory) }
-                catch { Issue.record("Could not set up journal failure: \(error)") }
+                do {
+                    try Data().write(to: directory)
+                } catch {
+                    Issue.record("Could not set up journal failure: \(error)")
+                }
             case .placement:
                 await changes.more()
                 #expect(changes.stale)

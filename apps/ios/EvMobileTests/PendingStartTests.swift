@@ -89,8 +89,9 @@ struct PendingStartTests {
         let firsts = FirstInputs(directory: firstsDirectory)
         let starts = PendingStarts(directory: directory)
         try await starts.save(#require(PendingStart(attempt)))
-        let written = try #require(try await StartPairing.keep(
-            #require(attempt.prompt?.message), photos: attempt.photos.map(\.staged), for: ref,
+        let message = try #require(attempt.prompt?.message)
+        let written = try #require(await StartPairing.keep(
+            message, photos: attempt.photos.map(\.staged), for: ref,
             after: attempt, in: firsts, current: { pairing }
         ))
         let other = Endpoint(baseURL: server, token: "other", pairing: "other")

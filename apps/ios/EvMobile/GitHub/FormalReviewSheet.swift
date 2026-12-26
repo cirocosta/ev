@@ -221,8 +221,11 @@ struct FormalReviewSheet: View {
                     notice = failure.message
                     return
                 }
-                do { try await settle(target, client.githubSubmit(repository, operation)) }
-                catch { uncertain(target, operation.id, error) }
+                do {
+                    try await settle(target, client.githubSubmit(repository, operation))
+                } catch {
+                    uncertain(target, operation.id, error)
+                }
             })
         } catch {
             notice = "The draft could not be saved. Nothing was sent."
@@ -233,16 +236,22 @@ struct FormalReviewSheet: View {
         guard !busy, isOwner() else { return }
         busy = true
         defer { busy = false }
-        do { try await settle(target, client.githubOperation(id)) }
-        catch let error as EvError where error.status == 404 && error.code == "not_found" {
+        do {
+            try await settle(target, client.githubOperation(id))
+        } catch let error as EvError where error.status == 404 && error.code == "not_found" {
             // the owner keeps every admitted write, so it never admitted this
             // one. The same id is the safe retry: the owner admits it once and
             // checks the account and head again before its one POST.
             guard let operation = drafts.all[target]?.submission?.operation,
                   operation.id.caseInsensitiveCompare(id) == .orderedSame, isOwner() else { return }
-            do { try await settle(target, client.githubSubmit(repository, operation)) }
-            catch { uncertain(target, id, error) }
-        } catch { uncertain(target, id, error) }
+            do {
+                try await settle(target, client.githubSubmit(repository, operation))
+            } catch {
+                uncertain(target, id, error)
+            }
+        } catch {
+            uncertain(target, id, error)
+        }
     }
 
     private func settle(_ target: GitHub.DraftTarget, _ status: GitHub.OperationStatus) {
