@@ -1107,7 +1107,7 @@ impl Session {
             // do not commit the advisory prefix unless the response fits too.
             self.append_group_all(
                 &mut owner,
-                vec![advisory, ("message", "message", message.clone())],
+                [advisory, ("message", "message", message.clone())],
                 class,
             )
         } else {
@@ -1529,7 +1529,7 @@ impl Session {
                     .iter()
                     .zip(results)
                     .map(|(call, result)| ("message", "message", tool_message(call, result)))
-                    .collect();
+                    .collect::<Vec<_>>();
                 self.append_group(&mut lock(&self.inner), messages, AppendClass::Normal)?;
                 first = end;
                 continue;
