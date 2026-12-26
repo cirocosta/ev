@@ -1030,13 +1030,14 @@ impl Desk {
             .map(|goal| crate::slash::Stand::of(goal));
         let state = self.voice.state();
         let replying = tab.data.composer.replying.clone();
-        let view = View {
+        let mut view = View {
             pane_width,
             mode: composer::Mode::of(planning, stand),
             machine: Some(&tab.key.machine),
             question: snap.question.as_deref().or(replying.as_deref()),
             running: snap.running,
             shell_running: snap.human_shell_running,
+            work_above: false,
             closed: snap.closed,
             goes_on,
             inset,
@@ -1080,14 +1081,8 @@ impl Desk {
                     self.window_active.then_some(&self.voice),
                 );
             }
-            composer_work(
-                ui,
-                styles,
-                &snap,
-                inset,
-                self.window_active,
-                &mut self.work_pulses,
-            );
+            view.work_above =
+                composer_work(ui, &snap, inset, self.window_active, &mut self.work_pulses);
             out = show(ui, styles, composer, &view, marks, Some(slot), copy_feed);
         });
         if let Some(action) = voice_act.or(out.voice.then_some(crate::voice_ops::Act::Start)) {

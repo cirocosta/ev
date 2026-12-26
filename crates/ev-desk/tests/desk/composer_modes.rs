@@ -1,7 +1,5 @@
-//! The box says which mode the session is in
-//! (`docs/desk.md`, "While the goal runs"): the footer names
-//! a goal that works or is paused; Plan mode wins over a goal and is
-//! named by the box's color alone.
+//! A working goal tints the composer without adding a footer row.
+//! A paused goal is named; Plan mode takes precedence.
 
 use crate::common;
 
@@ -27,13 +25,29 @@ fn nodes_labelled(rig: &Rig, label: &str) -> Vec<f32> {
 }
 
 #[test]
-fn a_goal_that_works_and_then_pauses_is_named_in_the_footer() {
+fn an_active_goal_adds_no_row_but_a_paused_goal_is_named() {
     let (mut rig, bus) = Rig::with_bus(&format!("{}\n{GOAL}", calm()));
-    rig.until_shown("Goal mode");
+    assert!(rig.rect_of("Goal mode").is_none());
+    assert!(rig.rect_of("Send a message, or / for commands").is_some());
     assert!(rig.rect_of("Goal paused").is_none());
     bus.append(PAUSE);
     rig.until_shown("Goal paused");
-    assert!(rig.rect_of("Goal mode").is_none());
+}
+
+#[test]
+fn enter_steers_the_observed_turn_while_a_goal_runs() {
+    let idle = calm();
+    let running = idle.lines().take(4).collect::<Vec<_>>().join("\n");
+    let (mut rig, bus) = Rig::with_bus(&format!("{running}\n{GOAL}"));
+    rig.until_shown("Steer the running turn, or / for commands");
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("Try the smaller change");
+    rig.enter(false);
+    rig.settle("steer sent", |_| !bus.sent().is_empty());
+    assert!(matches!(bus.sent().as_slice(),
+        [ev_live::Command::Steer { text, turn, .. }]
+            if text == "Try the smaller change" && turn == "t1"
+    ));
 }
 
 #[test]

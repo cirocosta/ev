@@ -2259,6 +2259,7 @@ impl Desk {
             question: None,
             running: false,
             shell_running: false,
+            work_above: false,
             closed: false,
             pending: 0,
             waiting: &[],

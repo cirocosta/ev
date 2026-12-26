@@ -1,8 +1,5 @@
-//! What the box's footer says of its mode (`docs/desk.md`,
-//! "While the goal runs"): the old indicator always named the mode, also
-//! while the footer says who has control or what a command does. A
-//! `/plan` or `/goal` typed into the box turns it into the mode with no
-//! words at all: its color and placeholder say it.
+//! Compose modes that need no footer row, even while the composer
+//! identifies the session's controller.
 
 use crate::common;
 
@@ -12,10 +9,10 @@ use common::plan::calm;
 const GOAL: &str = r#"{"seq":18,"time":"2026-10-18T10:07:00Z","type":"goal","goal":{"id":"g1","action":"set","objective":"ship it"}}"#;
 
 #[test]
-fn another_clients_control_does_not_hide_the_mode() {
+fn another_clients_control_remains_visible_during_a_goal() {
     let (mut rig, _bus) = Rig::with_control(&format!("{}\n{GOAL}", calm()), "terminal-1");
-    rig.until_shown("Goal mode");
     rig.until_shown("A terminal controls this session");
+    assert!(rig.rect_of("Goal mode").is_none());
 }
 
 #[test]

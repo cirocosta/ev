@@ -470,6 +470,55 @@ fn the_work_rail_has_room_below_the_feed() {
 }
 
 #[test]
+fn thinking_and_queued_share_the_composer_row_metrics() {
+    let running = head("idle", 4);
+    let queued = r#"{"seq":5,"time":"2026-10-18T10:00:01Z","type":"input","input":{"id":"i2","text":"later","mode":"queue"}}"#;
+    let (mut rig, bus) = Rig::with_bus(&format!("{running}\n{queued}"));
+    bus.append(r#"{"seq":0,"time":"2026-10-18T10:00:02Z","type":"status","status":{"activity":"thinking"}}"#);
+    rig.until_shown("Thinking");
+    rig.until_shown("Queued");
+    for width in [800.0, 420.0] {
+        rig.resize(width, 700.0);
+        let (work_x, work_y, _, work_h) = rig.rect_of("Thinking").unwrap();
+        let (queue_x, queue_y, _, queue_h) = rig.rect_of("Queued").unwrap();
+        assert_eq!(work_x, queue_x, "text inset at {width}");
+        assert_eq!(work_h, queue_h, "caption height at {width}");
+        assert_eq!(
+            queue_y - work_y,
+            ev_desk::theme::height::SMALL,
+            "row pitch at {width}"
+        );
+    }
+}
+
+#[test]
+fn the_work_rail_ticks_without_running_the_display_clock() {
+    use std::time::Duration;
+
+    let (mut rig, _) = Rig::with_bus(&head("idle", 4));
+    rig.send(Event::Focus(true));
+    let drawn = rig.nudge();
+    assert!(rig.center_of("Working").is_some());
+    assert!(
+        !rig.script.window(rig.window).unwrap().frame_requested(),
+        "the work rail still wants an immediate frame after drawing {drawn} frames"
+    );
+
+    let before = rig.frames();
+    for _ in 0..200 {
+        rig.script.advance(Duration::from_millis(10));
+        rig.pump();
+    }
+    #[cfg(target_os = "macos")]
+    let reduce_motion =
+        objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    #[cfg(not(target_os = "macos"))]
+    let reduce_motion = false;
+    // A 33 ms deadline is observed on the fourth 10 ms step.
+    assert_eq!(rig.frames() - before, if reduce_motion { 0 } else { 50 });
+}
+
+#[test]
 fn the_work_rail_yields_to_an_approval_then_leaves_at_turn_end() {
     let running = head("idle", 4);
     let (mut rig, bus) = Rig::with_bus(&running);

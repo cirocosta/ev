@@ -137,16 +137,18 @@ fn pulse(at: Duration) -> u8 {
 }
 
 /// A quiet turn cue above the input, in the same reading column as the feed.
-/// The label stays still; only the dot pulses, and a human wait never pulses.
+/// Only the dot pulses, and a human wait never pulses. Returns whether
+/// this rail supplied the composer's top inset.
 pub(crate) fn composer_work(
     ui: &mut Ui,
-    styles: &Styles,
     snap: &SessionSnap,
     inset: f32,
     active_window: bool,
     pulses: &mut Vec<Id>,
-) {
-    let Some(work) = Work::of(snap) else { return };
+) -> bool {
+    let Some(work) = Work::of(snap) else {
+        return false;
+    };
     let moving = work.moves(
         active_window,
         ui.presentation_visible(),
@@ -166,11 +168,7 @@ pub(crate) fn composer_work(
     });
     ui.container(Id::new("composer-work"), &outer, |ui| {
         ui.container(Id::new("column"), &composer::conversation_column(), |ui| {
-            let row = Style::row()
-                .size(Sizing::GROW, Sizing::Fixed(height::SMALL))
-                .padding(Edges::xy(bleed::READING, 0.0))
-                .gap(space::S8)
-                .align(Align::Start, Align::Center);
+            let row = super::pending::row_style().gap(space::S8);
             ui.container(Id::new("rail"), &row, |ui| {
                 let id = Id::new("dot");
                 let mut dot = Style::row().size(Sizing::Fixed(DOT), Sizing::Fixed(DOT));
@@ -180,10 +178,12 @@ pub(crate) fn composer_work(
                     dot = dot.radius(DOT / 2.0).fill(Paint::indexed(ink));
                 }
                 ui.container(id, &dot, |_| {});
-                ui.label_truncated(Id::new("activity"), work.words(), &styles.caption);
+                let caption = ui.theme().caption;
+                ui.label_truncated(Id::new("activity"), work.words(), &caption);
             });
         });
     });
+    true
 }
 
 /// Draw only the visible dot, then let the host pace the next frame. The

@@ -908,14 +908,15 @@ fn plan_line(version: &str) -> Rig {
     rig
 }
 
-/// A goal that works: the box takes its color and its footer says so.
+/// An active goal tints the box without adding a footer row.
 fn goal_mode() -> Rig {
     let goal = r#"{"seq":11,"time":"2026-10-18T11:00:00Z","type":"goal","goal":{"id":"g1","action":"set","objective":"ship it"}}"#;
     let rig = warmed(Rig::with_journal_at(
         &format!("{}\n{goal}", calm_session()),
         NOW_MS,
     ));
-    assert!(rig.center_of("Goal mode").is_some());
+    assert!(rig.center_of("Goal mode").is_none());
+    assert!(rig.center_of("Send a message, or / for commands").is_some());
     rig
 }
 
@@ -1620,7 +1621,7 @@ states! {
     home_with_sources_for_a_screen_reader_allocates_nothing => home_sources();
     home_with_the_permission_picker_open_allocates_nothing => home_permission_picker();
     home_after_a_refused_start_allocates_nothing => home_refused();
-    a_goal_mode_footer_allocates_nothing => goal_mode();
+    a_composer_with_an_active_goal_allocates_nothing => goal_mode();
     a_ready_plan_line_allocates_nothing => plan_line("v1");
     a_changed_plan_line_allocates_nothing => plan_line("v2");
     the_transcript_page_allocates_nothing => transcript_page();
