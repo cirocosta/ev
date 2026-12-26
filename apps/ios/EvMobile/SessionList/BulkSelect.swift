@@ -76,7 +76,6 @@ struct BulkSelect: ViewModifier {
     }
 
     /// What archiving does, said before it is done.
-    static let explanation = "Each one closes and leaves these lists; its conversation is kept. "
-        + "A workspace ev made for a session is removed, unless it has changes, which keep that session open. "
-        + "Folders you chose are not touched."
+    static let explanation = "Each session closes and leaves these lists; its conversation is kept. "
+        + "Workspace files, including uncommitted changes, are retained."
 }

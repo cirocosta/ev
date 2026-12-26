@@ -22,7 +22,7 @@ public enum Archived: Equatable, Sendable {
     /// asked about it, as no stop of its turn was ever the person's to give.
     case replaced
     /// The session is archived, but the server reported a problem after
-    /// closing it, such as a workspace it could not remove. Not a refusal:
+    /// closing it, such as shell or tool resources it could not release. Not a refusal:
     /// asking again would not archive it any more than it is.
     case doneWith(problem: String)
 }
@@ -36,7 +36,7 @@ public extension EvClient {
     /// The turn seen goes with the archive (none, for a session seen
     /// idle), so one that starts or takes the agreed one's place meanwhile
     /// is not stopped: the server refuses, and the answer is `turnMoved`.
-    /// Nothing is forced past a conflict or a workspace safeguard.
+    /// Nothing is forced past a conflict. Workspace files are retained.
     ///
     /// Throws when the server refused for another reason and the session
     /// is still open.
