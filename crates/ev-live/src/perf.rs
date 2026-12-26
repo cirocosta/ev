@@ -34,6 +34,14 @@ pub const CASES: &[Case] = &[
     Case::new("live.slot.load", 1, slot_load).zero_alloc(),
     Case::new("live.tree.push", 200, tree_push),
     Case::new("live.tree.edit_tail", 50, tree_edit_tail),
+    Case::new("live.tree.recorded_set_asc", 100, |run| {
+        recorded_set(run, false);
+    })
+    .report_only(),
+    Case::new("live.tree.recorded_set_desc", 100, |run| {
+        recorded_set(run, true);
+    })
+    .report_only(),
     Case::new("live.tree.diff", 20, tree_diff).zero_alloc(),
     Case::new("live.tree.diff_unshared", 5, tree_diff_unshared).zero_alloc(),
     Case::new("live.fold.batch", 2000, stream::fold_batch),
@@ -339,6 +347,31 @@ fn tree_edit_tail(run: &mut Run) {
         "depth",
         f64::from(u32::try_from(tree.depth()).unwrap_or(u32::MAX)),
     );
+}
+
+/// A full edit record of disjoint same-length replacements, built either
+/// from the front or from the back. Both orders must record the same ranges.
+fn recorded_set(run: &mut Run, reverse: bool) {
+    const EDITS: usize = crate::tree::MAX_REGIONS;
+    let mut changes = Vec::with_capacity(EDITS);
+    for _ in 0..300 {
+        let mut tree: Tree<usize> = (0..EDITS * 8).collect();
+        assert!(!tree.take_changes(&mut changes));
+        run.sample(|| {
+            for n in 0..EDITS {
+                let n = if reverse { EDITS - 1 - n } else { n };
+                tree.set(n * 8, usize::MAX);
+            }
+        });
+        assert!(tree.take_changes(&mut changes));
+        assert_eq!(changes.len(), EDITS);
+        for (n, change) in changes.iter().enumerate() {
+            let at = n * 8;
+            assert_eq!(change.old, at..at + 1);
+            assert_eq!(change.new, change.old);
+        }
+        black_box(tree);
+    }
 }
 
 /// The diff of two 300,000-row snapshots that differ in 3 tail rows.
