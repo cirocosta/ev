@@ -1,0 +1,114 @@
+pair=1 mode=bench
+
+running 1 test
+test assistant::tests::bench_server_assistant_history ... 
+== assistant history: previous exchange before the first model request
+   scratch /var/folders/qr/p5mn6_y161972111p0kqt0sm0000gn/T/ (unknown)
+workload                           case                           n  events     bytes       min    median       p90 per-event      MB/s allocs/ev allocB/ev syncs/ev   rd/ev   wr/ev  csw/ev
+assistant.history                  many turns cold               44       1     41.8M   45.68ms   45.90ms   46.08ms   45.90ms     953.4 192840.0  80528896        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":80528896.0,"allocs_per_event":192840.0,"bytes":43783496,"case":"many turns cold","events":1,"mb_per_s":953.3954082894159,"ns_median":45899084,"ns_min":45676334,"ns_p90":46080250,"ns_per_event":45899084.0,"samples":44,"workload":"assistant.history"}
+assistant.history                  many turns loaded             44       1     41.8M    1.58ms    1.61ms    1.63ms    1.61ms   27139.7  37241.0   9272864        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":9272864.0,"allocs_per_event":37241.0,"bytes":43783496,"case":"many turns loaded","events":1,"mb_per_s":27139.66250226496,"ns_median":1609292,"ns_min":1577417,"ns_p90":1634500,"ns_per_event":1609292.0,"samples":44,"workload":"assistant.history"}
+assistant.history                  one long turn cold            28       1     43.3M   72.53ms   72.90ms   74.40ms   72.90ms     618.1 817285.0 224423899        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":224423899.0,"allocs_per_event":817285.0,"bytes":45401456,"case":"one long turn cold","events":1,"mb_per_s":618.1433969162251,"ns_median":72902125,"ns_min":72534208,"ns_p90":74401792,"ns_per_event":72902125.0,"samples":28,"workload":"assistant.history"}
+assistant.history                  one long turn loaded          28       1     43.3M   28.10ms   28.35ms   28.56ms   28.35ms    1599.0 672600.0 168566029        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":168566029.0,"allocs_per_event":672600.0,"bytes":45401456,"case":"one long turn loaded","events":1,"mb_per_s":1598.9792077824543,"ns_median":28345500,"ns_min":28101917,"ns_p90":28561291,"ns_per_event":28345500.0,"samples":28,"workload":"assistant.history"}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1292 filtered out; finished in 8.67s
+
+pair=1 mode=index
+
+running 1 test
+test assistant::tests::bench_server_assistant_history ... 
+== assistant history: previous exchange before the first model request
+   scratch /var/folders/qr/p5mn6_y161972111p0kqt0sm0000gn/T/ (unknown)
+workload                           case                           n  events     bytes       min    median       p90 per-event      MB/s allocs/ev allocB/ev syncs/ev   rd/ev   wr/ev  csw/ev
+assistant.history                  many turns cold               47       1     41.8M   42.16ms   42.46ms   42.84ms   42.46ms    1029.5 156443.0  71470343        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":71470343.0,"allocs_per_event":156443.0,"bytes":43783496,"case":"many turns cold","events":1,"mb_per_s":1029.4943335013536,"ns_median":42463500,"ns_min":42160750,"ns_p90":42840208,"ns_per_event":42463500.0,"samples":47,"workload":"assistant.history"}
+assistant.history                  many turns loaded             46       1     41.8M   37.04us   38.79us   40.79us   38.79us 1117331.2    739.0    199326        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":199326.0,"allocs_per_event":739.0,"bytes":43783496,"case":"many turns loaded","events":1,"mb_per_s":1117331.1615903284,"ns_median":38791,"ns_min":37041,"ns_p90":40792,"ns_per_event":38791.0,"samples":46,"workload":"assistant.history"}
+assistant.history                  one long turn cold            46       1     43.3M   43.12ms   43.52ms   43.71ms   43.52ms    1042.8 144895.0  55892040        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":55892040.0,"allocs_per_event":144895.0,"bytes":45401456,"case":"one long turn cold","events":1,"mb_per_s":1042.763386100969,"ns_median":43523375,"ns_min":43115083,"ns_p90":43712667,"ns_per_event":43523375.0,"samples":46,"workload":"assistant.history"}
+assistant.history                  one long turn loaded          46       1     43.3M    7.54us    8.12us    9.17us    8.12us 5441096.6    112.0     27275        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":27275.0,"allocs_per_event":112.0,"bytes":45401456,"case":"one long turn loaded","events":1,"mb_per_s":5441096.56307968,"ns_median":8125,"ns_min":7542,"ns_p90":9166,"ns_per_event":8124.999999999999,"samples":46,"workload":"assistant.history"}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1292 filtered out; finished in 8.45s
+
+pair=2 mode=index
+
+running 1 test
+test assistant::tests::bench_server_assistant_history ... 
+== assistant history: previous exchange before the first model request
+   scratch /var/folders/qr/p5mn6_y161972111p0kqt0sm0000gn/T/ (unknown)
+workload                           case                           n  events     bytes       min    median       p90 per-event      MB/s allocs/ev allocB/ev syncs/ev   rd/ev   wr/ev  csw/ev
+assistant.history                  many turns cold               46       1     41.8M   43.14ms   43.46ms   43.73ms   43.46ms    1006.7 156443.0  71470343        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":71470343.0,"allocs_per_event":156443.0,"bytes":43783496,"case":"many turns cold","events":1,"mb_per_s":1006.6644046566186,"ns_median":43455959,"ns_min":43143208,"ns_p90":43726333,"ns_per_event":43455959.0,"samples":46,"workload":"assistant.history"}
+assistant.history                  many turns loaded             46       1     41.8M   36.29us   38.46us   39.83us   38.46us 1135180.0    739.0    199326        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":199326.0,"allocs_per_event":739.0,"bytes":43783496,"case":"many turns loaded","events":1,"mb_per_s":1135179.9545035409,"ns_median":38459,"ns_min":36292,"ns_p90":39833,"ns_per_event":38459.0,"samples":46,"workload":"assistant.history"}
+assistant.history                  one long turn cold            46       1     43.3M   43.62ms   43.87ms   44.05ms   43.87ms    1034.0 144895.0  55892040        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":55892040.0,"allocs_per_event":144895.0,"bytes":45401456,"case":"one long turn cold","events":1,"mb_per_s":1034.030725956555,"ns_median":43866709,"ns_min":43621042,"ns_p90":44051542,"ns_per_event":43866709.0,"samples":46,"workload":"assistant.history"}
+assistant.history                  one long turn loaded          45       1     43.3M    7.29us    8.04us    8.58us    8.04us 5521828.6    112.0     27275        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":27275.0,"allocs_per_event":112.0,"bytes":45401456,"case":"one long turn loaded","events":1,"mb_per_s":5521828.550424596,"ns_median":8042,"ns_min":7291,"ns_p90":8584,"ns_per_event":8042.0,"samples":45,"workload":"assistant.history"}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1292 filtered out; finished in 8.45s
+
+pair=2 mode=bench
+
+running 1 test
+test assistant::tests::bench_server_assistant_history ... 
+== assistant history: previous exchange before the first model request
+   scratch /var/folders/qr/p5mn6_y161972111p0kqt0sm0000gn/T/ (unknown)
+workload                           case                           n  events     bytes       min    median       p90 per-event      MB/s allocs/ev allocB/ev syncs/ev   rd/ev   wr/ev  csw/ev
+assistant.history                  many turns cold               44       1     41.8M   45.00ms   45.25ms   45.44ms   45.25ms     966.9 192840.0  80528896        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":80528896.0,"allocs_per_event":192840.0,"bytes":43783496,"case":"many turns cold","events":1,"mb_per_s":966.8958858221306,"ns_median":45251333,"ns_min":45000292,"ns_p90":45438458,"ns_per_event":45251333.0,"samples":44,"workload":"assistant.history"}
+assistant.history                  many turns loaded             44       1     41.8M    1.58ms    1.61ms    1.63ms    1.61ms   27194.3  37241.0   9272864        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":9272864.0,"allocs_per_event":37241.0,"bytes":43783496,"case":"many turns loaded","events":1,"mb_per_s":27194.34986756743,"ns_median":1605166,"ns_min":1583667,"ns_p90":1633167,"ns_per_event":1605166.0,"samples":44,"workload":"assistant.history"}
+assistant.history                  one long turn cold            28       1     43.3M   72.03ms   72.34ms   72.81ms   72.34ms     626.7 817285.0 224423899        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":224423899.0,"allocs_per_event":817285.0,"bytes":45401456,"case":"one long turn cold","events":1,"mb_per_s":626.6533523991399,"ns_median":72339042,"ns_min":72034458,"ns_p90":72811709,"ns_per_event":72339042.0,"samples":28,"workload":"assistant.history"}
+assistant.history                  one long turn loaded          28       1     43.3M   28.14ms   28.35ms   28.45ms   28.35ms    1600.3 672600.0 168566029        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":168566029.0,"allocs_per_event":672600.0,"bytes":45401456,"case":"one long turn loaded","events":1,"mb_per_s":1600.3049344189017,"ns_median":28353208,"ns_min":28138958,"ns_p90":28454000,"ns_per_event":28353208.0,"samples":28,"workload":"assistant.history"}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1292 filtered out; finished in 8.53s
+
+pair=3 mode=bench
+
+running 1 test
+test assistant::tests::bench_server_assistant_history ... 
+== assistant history: previous exchange before the first model request
+   scratch /var/folders/qr/p5mn6_y161972111p0kqt0sm0000gn/T/ (unknown)
+workload                           case                           n  events     bytes       min    median       p90 per-event      MB/s allocs/ev allocB/ev syncs/ev   rd/ev   wr/ev  csw/ev
+assistant.history                  many turns cold               44       1     41.8M   45.64ms   45.85ms   46.02ms   45.85ms     953.7 192840.0  80528896        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":80528896.0,"allocs_per_event":192840.0,"bytes":43783496,"case":"many turns cold","events":1,"mb_per_s":953.7288495711546,"ns_median":45851250,"ns_min":45636292,"ns_p90":46024750,"ns_per_event":45851250.0,"samples":44,"workload":"assistant.history"}
+assistant.history                  many turns loaded             44       1     41.8M    1.58ms    1.61ms    1.63ms    1.61ms   27166.3  37241.0   9272864        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":9272864.0,"allocs_per_event":37241.0,"bytes":43783496,"case":"many turns loaded","events":1,"mb_per_s":27166.324524734457,"ns_median":1607792,"ns_min":1583958,"ns_p90":1633500,"ns_per_event":1607792.0,"samples":44,"workload":"assistant.history"}
+assistant.history                  one long turn cold            27       1     43.3M   72.64ms   73.06ms   74.76ms   73.06ms     616.9 817285.0 224423899        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":224423899.0,"allocs_per_event":817285.0,"bytes":45401456,"case":"one long turn cold","events":1,"mb_per_s":616.9156257919044,"ns_median":73059458,"ns_min":72638416,"ns_p90":74756791,"ns_per_event":73059458.0,"samples":27,"workload":"assistant.history"}
+assistant.history                  one long turn loaded          28       1     43.3M   28.20ms   28.49ms   28.77ms   28.49ms    1591.4 672600.0 168566029        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":168566029.0,"allocs_per_event":672600.0,"bytes":45401456,"case":"one long turn loaded","events":1,"mb_per_s":1591.4302337388149,"ns_median":28491708,"ns_min":28197791,"ns_p90":28769500,"ns_per_event":28491708.0,"samples":28,"workload":"assistant.history"}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1292 filtered out; finished in 8.56s
+
+pair=3 mode=index
+
+running 1 test
+test assistant::tests::bench_server_assistant_history ... 
+== assistant history: previous exchange before the first model request
+   scratch /var/folders/qr/p5mn6_y161972111p0kqt0sm0000gn/T/ (unknown)
+workload                           case                           n  events     bytes       min    median       p90 per-event      MB/s allocs/ev allocB/ev syncs/ev   rd/ev   wr/ev  csw/ev
+assistant.history                  many turns cold               47       1     41.8M   42.54ms   42.75ms   42.90ms   42.75ms    1023.6 156443.0  71470343        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":71470343.0,"allocs_per_event":156443.0,"bytes":43783496,"case":"many turns cold","events":1,"mb_per_s":1023.6023920916301,"ns_median":42753791,"ns_min":42544000,"ns_p90":42901417,"ns_per_event":42753791.0,"samples":47,"workload":"assistant.history"}
+assistant.history                  many turns loaded             46       1     41.8M   37.04us   38.33us   39.21us   38.33us 1140025.5    739.0    199326        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":199326.0,"allocs_per_event":739.0,"bytes":43783496,"case":"many turns loaded","events":1,"mb_per_s":1140025.4694868235,"ns_median":38334,"ns_min":37042,"ns_p90":39208,"ns_per_event":38334.0,"samples":46,"workload":"assistant.history"}
+assistant.history                  one long turn cold            46       1     43.3M   43.18ms   43.39ms   43.51ms   43.39ms    1045.9 144895.0  55892040        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":55892040.0,"allocs_per_event":144895.0,"bytes":45401456,"case":"one long turn cold","events":1,"mb_per_s":1045.8651458746072,"ns_median":43390125,"ns_min":43175625,"ns_p90":43510208,"ns_per_event":43390125.0,"samples":46,"workload":"assistant.history"}
+assistant.history                  one long turn loaded          46       1     43.3M    7.25us    7.96us    8.46us    7.96us 5677110.4    112.0     27275        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":27275.0,"allocs_per_event":112.0,"bytes":45401456,"case":"one long turn loaded","events":1,"mb_per_s":5677110.3662928995,"ns_median":7959,"ns_min":7250,"ns_p90":8459,"ns_per_event":7958.999999999999,"samples":46,"workload":"assistant.history"}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1292 filtered out; finished in 8.45s
+

@@ -1,0 +1,35 @@
+/tmp/dot-ev2333-review.j2XJVu/index-profile: instruments, 8.44 s recorded, 2 tracks, 496 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        5  5.00 ms  Main Thread (0xbabdfa) (index-bin, pid: 89845)
+  >  2  points  time     8368   8.37 s  assistant::tests::bench_server_assistant_history (0xbabfe5) (index-bin, pid: 89845)
+
+Selection: track 2, all of it: 8368 samples, 8.37 s
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 244)
+        own    own%      total  total%  function
+     3.22 s  38.43%     3.22 s  38.43%  <serde_json::read::SliceRead>::skip_to_escape  index-bin
+  824.00 ms   9.85%  824.00 ms   9.85%  _platform_memmove  libsystem_platform.dylib
+  712.00 ms   8.51%     3.24 s  38.72%  <serde_json::read::StrRead as serde_json::read::Read>::parse_str  index-bin
+  386.00 ms   4.61%  386.00 ms   4.61%  <&str as core::str::pattern::Pattern>::is_contained_in  index-bin
+  298.00 ms   3.56%  302.00 ms   3.61%  serde_json::read::parse_escape::<serde_json::read::SliceRead>  index-bin
+  219.00 ms   2.62%     1.68 s  20.08%  <serde_json::read::SliceRead as serde_json::read::Read>::ignore_str  index-bin
+  193.00 ms   2.31%  193.00 ms   2.31%  core::str::converts::from_utf8  index-bin
+  192.00 ms   2.29%     3.27 s  39.11%  <ev_protocol::authority::shape::Any as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>  index-bin
+  189.00 ms   2.26%  189.00 ms   2.26%  read  libsystem_kernel.dylib
+  172.00 ms   2.06%  172.00 ms   2.06%  <serde_json::de::MapAccess<_> as serde_core::de::MapAccess>::next_key_seed::has_next_key::<serde_json::read::StrRead>  index-bin
+  145.00 ms   1.73%  145.00 ms   1.73%  [no stack]
+   98.00 ms   1.17%     3.73 s  44.54%  ev_protocol::authority::text::decode  index-bin
+   86.00 ms   1.03%  141.00 ms   1.68%  <alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::collections::btree::set_val::SetValZST>>::insert  index-bin
+   62.00 ms   0.74%     3.97 s  47.48%  <ev_session::journal::Journal>::fold::<<ev_session::Manager>::folded::{closure#1}>  index-bin
+   59.00 ms   0.71%   59.00 ms   0.71%  DYLD-STUB$$memcpy  index-bin
+   56.00 ms   0.67%     4.00 s  47.75%  <ev_session::journal::Journal>::open_with_lines::<ev_session::replay::open_journal<<ev_session::Manager>::open_managed_journal::{closure#0}>::{closure#0}, <ev_session::Manager>::open_managed_journal::{closure#0}>  index-bin
+   51.00 ms   0.61%   51.00 ms   0.61%  _platform_memcmp  libsystem_platform.dylib
+   50.00 ms   0.60%     2.58 s  30.88%  <<ev_protocol::authority::message::Map<_> as serde_core::de::Deserialize>::deserialize::Object<ev_protocol::authority::message::MessageLine> as serde_core::de::Visitor>::visit_map::<serde_json::de::MapAccess<serde_json::read::StrRead>>  index-bin
+   49.00 ms   0.59%   49.00 ms   0.59%  <serde_json::de::Deserializer<serde_json::read::StrRead>>::scan_integer  index-bin
+   48.00 ms   0.57%  125.00 ms   1.49%  <serde_json::de::Deserializer<serde_json::read::StrRead>>::parse_any_number  index-bin
+
+Note: Time Profiler assigns a statistical weight to each point sample.
+Note: Samples without a backtrace appear as [no stack] (146).

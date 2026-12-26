@@ -1,0 +1,272 @@
+/tmp/dot-ev2333-review.j2XJVu/index-profile: instruments, 8.44 s recorded, 2 tracks, 496 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        5  5.00 ms  Main Thread (0xbabdfa) (index-bin, pid: 89845)
+  >  2  points  time     8368   8.37 s  assistant::tests::bench_server_assistant_history (0xbabfe5) (index-bin, pid: 89845)
+
+Selection: track 2, all of it: 3983 samples, 3.98 s
+Filter: focus "previous_exchange": 3983 of 8368 samples, 47.60% of the weight
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (259 of 259)
+        own    own%      total   total%  function
+       0 ns   0.00%     3.98 s  100.00%  ev_session::assistant::tests::bench_server_assistant_history  index-bin
+       0 ns   0.00%     3.98 s  100.00%  <ev_session::assistant::tests::bench_server_assistant_history::{closure#0} as core::ops::function::FnOnce<()>>::call_once  index-bin
+       0 ns   0.00%     3.98 s  100.00%  test::__rust_begin_short_backtrace::<core::result::Result<(), alloc::string::String>, fn() -> core::result::Result<(), alloc::string::String>>  index-bin
+       0 ns   0.00%     3.98 s  100.00%  test::run_test::{closure#0}  index-bin
+       0 ns   0.00%     3.98 s  100.00%  std::sys::backtrace::__rust_begin_short_backtrace::<test::run_test::{closure#1}, ()>  index-bin
+       0 ns   0.00%     3.98 s  100.00%  <std::thread::lifecycle::spawn_unchecked<test::run_test::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}  index-bin
+       0 ns   0.00%     3.98 s  100.00%  <std::sys::thread::unix::Thread>::new::thread_start  index-bin
+       0 ns   0.00%     3.98 s  100.00%  _pthread_start  libsystem_pthread.dylib
+       0 ns   0.00%     3.98 s  100.00%  thread_start  libsystem_pthread.dylib
+       0 ns   0.00%     3.98 s  100.00%  ev_session::assistant::tests::bench_server_assistant_history::{closure#1}  index-bin
+       0 ns   0.00%     3.98 s  100.00%  ev_session::perf::repeat::<ev_session::assistant::tests::bench_server_assistant_history::{closure#1}>  index-bin
+       0 ns   0.00%     3.98 s  100.00%  <ev_session::Session>::previous_exchange  index-bin
+       0 ns   0.00%     3.98 s   99.92%  <ev_session::Manager>::folded  index-bin
+       0 ns   0.00%     3.98 s   99.92%  <ev_session::Manager>::closed_assistant_chat  index-bin
+   62.00 ms   1.56%     3.97 s   99.75%  <ev_session::journal::Journal>::fold::<<ev_session::Manager>::folded::{closure#1}>  index-bin
+    2.00 ms   0.05%     2.21 s   55.46%  <ev_session::Manager>::folded::{closure#1}  index-bin
+    2.00 ms   0.05%     2.20 s   55.31%  <ev_protocol::authority::AuthoritativeState>::apply_text  index-bin
+   47.00 ms   1.18%     1.91 s   47.93%  ev_protocol::authority::text::decode  index-bin
+   98.00 ms   2.46%     1.61 s   40.50%  <ev_protocol::authority::shape::Any as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>  index-bin
+  353.00 ms   8.86%     1.60 s   40.15%  <serde_json::read::StrRead as serde_json::read::Read>::parse_str  index-bin
+     1.59 s  39.89%     1.59 s   39.89%  <serde_json::read::SliceRead>::skip_to_escape  index-bin
+    2.00 ms   0.05%     1.50 s   37.69%  <serde_json::de::StreamDeserializer<serde_json::read::StrRead, ev_protocol::authority::shape::Any> as core::iter::traits::iterator::Iterator>::next  index-bin
+   12.00 ms   0.30%     1.47 s   36.81%  ev_protocol::authority::message::decode  index-bin
+    4.00 ms   0.10%     1.43 s   35.83%  serde_json::de::from_trait::<serde_json::read::StrRead, ev_protocol::authority::message::Map<ev_protocol::authority::message::RecordLine>>  index-bin
+       0 ns   0.00%     1.42 s   35.70%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_map::<<ev_protocol::authority::message::Map<_> as serde_core::de::Deserialize>::deserialize::Object<ev_protocol::authority::message::RecordLine>>  index-bin
+   10.00 ms   0.25%     1.41 s   35.48%  <<ev_protocol::authority::message::Map<_> as serde_core::de::Deserialize>::deserialize::Object<ev_protocol::authority::message::RecordLine> as serde_core::de::Visitor>::visit_map::<serde_json::de::MapAccess<serde_json::read::StrRead>>  index-bin
+    2.00 ms   0.05%     1.34 s   33.52%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_map::<<ev_protocol::authority::message::Map<_> as serde_core::de::Deserialize>::deserialize::Object<ev_protocol::authority::message::MessageLine>>  index-bin
+   28.00 ms   0.70%     1.32 s   33.12%  <<ev_protocol::authority::message::Map<_> as serde_core::de::Deserialize>::deserialize::Object<ev_protocol::authority::message::MessageLine> as serde_core::de::Visitor>::visit_map::<serde_json::de::MapAccess<serde_json::read::StrRead>>  index-bin
+   24.00 ms   0.60%  860.00 ms   21.59%  <serde_json::de::Deserializer<serde_json::read::StrRead>>::ignore_value  index-bin
+  111.00 ms   2.79%  830.00 ms   20.84%  <serde_json::read::SliceRead as serde_json::read::Read>::ignore_str  index-bin
+       0 ns   0.00%  771.00 ms   19.36%  <ev_protocol::authority::message::Quoted as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>  index-bin
+  386.00 ms   9.69%  386.00 ms    9.69%  _platform_memmove  libsystem_platform.dylib
+    9.00 ms   0.23%  227.00 ms    5.70%  <ev_protocol::authority::AuthoritativeState>::apply_prepared  index-bin
+  210.00 ms   5.27%  210.00 ms    5.27%  <&str as core::str::pattern::Pattern>::is_contained_in  index-bin
+    1.00 ms   0.03%  156.00 ms    3.92%  <core::option::Option<ev_protocol::authority::shape::ReplayShape> as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>  index-bin
+       0 ns   0.00%  156.00 ms    3.92%  ev_protocol::model::deserialize_default::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>, core::option::Option<ev_protocol::authority::shape::ReplayShape>>  index-bin
+    5.00 ms   0.13%  153.00 ms    3.84%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<ev_protocol::authority::shape::ReplayShape as serde_core::de::Deserialize>::deserialize::__Visitor>  index-bin
+    1.00 ms   0.03%  148.00 ms    3.72%  serde_json::de::from_trait::<serde_json::read::StrRead, ev_protocol::event::Event>  index-bin
+  143.00 ms   3.59%  145.00 ms    3.64%  serde_json::read::parse_escape::<serde_json::read::SliceRead>  index-bin
+    1.00 ms   0.03%  145.00 ms    3.64%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<ev_protocol::event::Event as serde_core::de::Deserialize>::deserialize::__Visitor>  index-bin
+    3.00 ms   0.08%  141.00 ms    3.54%  <<ev_protocol::event::Event as serde_core::de::Deserialize>::deserialize::__Visitor as serde_core::de::Visitor>::visit_map::<serde_json::de::MapAccess<serde_json::read::StrRead>>  index-bin
+    5.00 ms   0.13%  129.00 ms    3.24%  <ev_protocol::authority::AuthoritativeState>::retain  index-bin
+       0 ns   0.00%  122.00 ms    3.06%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_seq::<<ev_protocol::authority::shape::Each<_> as serde_core::de::Deserialize>::deserialize::Check<ev_protocol::authority::shape::Any>>  index-bin
+    1.00 ms   0.03%  111.00 ms    2.79%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_map::<<ev_protocol::authority::message::Map<_> as serde_core::de::Deserialize>::deserialize::Object<ev_protocol::authority::message::FactsLine>>  index-bin
+    1.00 ms   0.03%  111.00 ms    2.79%  <core::option::Option<ev_protocol::authority::message::Map<ev_protocol::authority::message::FactsLine>> as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>  index-bin
+   10.00 ms   0.25%  110.00 ms    2.76%  <ev_protocol::authority::AuthoritativeState>::track_calls  index-bin
+   14.00 ms   0.35%  108.00 ms    2.71%  <<ev_protocol::authority::message::Map<_> as serde_core::de::Deserialize>::deserialize::Object<ev_protocol::authority::message::FactsLine> as serde_core::de::Visitor>::visit_map::<serde_json::de::MapAccess<serde_json::read::StrRead>>  index-bin
+  103.00 ms   2.59%  103.00 ms    2.59%  core::str::converts::from_utf8  index-bin
+       0 ns   0.00%  103.00 ms    2.59%  <core::option::Option<ev_protocol::authority::message::CallShape> as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>  index-bin
+       0 ns   0.00%  102.00 ms    2.56%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<ev_protocol::authority::message::CallShape as serde_core::de::Deserialize>::deserialize::__Visitor>  index-bin
+       0 ns   0.00%   98.00 ms    2.46%  <&std::fs::File as alloc::io::read::Read>::read_to_end  index-bin
+   97.00 ms   2.44%   97.00 ms    2.44%  <serde_json::de::MapAccess<_> as serde_core::de::MapAccess>::next_key_seed::has_next_key::<serde_json::read::StrRead>  index-bin
+   93.00 ms   2.33%   93.00 ms    2.33%  read  libsystem_kernel.dylib
+       0 ns   0.00%   93.00 ms    2.33%  alloc::io::read::default_read_to_end::<&std::fs::File>  index-bin
+    1.00 ms   0.03%   91.00 ms    2.28%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<ev_protocol::event::Prompt as serde_core::de::Deserialize>::deserialize::__Visitor>  index-bin
+       0 ns   0.00%   91.00 ms    2.28%  <alloc::boxed::Box<ev_protocol::event::Prompt> as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>  index-bin
+   46.00 ms   1.15%   74.00 ms    1.86%  <alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::collections::btree::set_val::SetValZST>>::insert  index-bin
+    1.00 ms   0.03%   62.00 ms    1.56%  <<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<ev_protocol::authority::message::Map<ev_protocol::authority::message::CallLine>> as serde_core::de::Visitor>::visit_seq::<serde_json::de::SeqAccess<serde_json::read::StrRead>>  index-bin
+    1.00 ms   0.03%   62.00 ms    1.56%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_seq::<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<ev_protocol::authority::message::Map<ev_protocol::authority::message::CallLine>>>  index-bin
+   21.00 ms   0.53%   59.00 ms    1.48%  <serde_json::de::Deserializer<serde_json::read::StrRead>>::parse_any_number  index-bin
+    1.00 ms   0.03%   55.00 ms    1.38%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_map::<<ev_protocol::authority::message::Map<_> as serde_core::de::Deserialize>::deserialize::Object<ev_protocol::authority::message::CallLine>>  index-bin
+       0 ns   0.00%   54.00 ms    1.36%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_string::<serde_core::de::impls::StringVisitor>  index-bin
+       0 ns   0.00%   54.00 ms    1.36%  <<ev_protocol::authority::message::Map<_> as serde_core::de::Deserialize>::deserialize::Object<ev_protocol::authority::message::CallLine> as serde_core::de::Visitor>::visit_map::<serde_json::de::MapAccess<serde_json::read::StrRead>>  index-bin
+    2.00 ms   0.05%   53.00 ms    1.33%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_str::<chrono::datetime::serde::DateTimeVisitor>  index-bin
+    2.00 ms   0.05%   52.00 ms    1.31%  <<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<ev_protocol::event::Opaque> as serde_core::de::Visitor>::visit_seq::<serde_json::de::SeqAccess<serde_json::read::StrRead>>  index-bin
+       0 ns   0.00%   52.00 ms    1.31%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_seq::<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<ev_protocol::event::Opaque>>  index-bin
+       0 ns   0.00%   52.00 ms    1.31%  <core::option::Option<ev_protocol::authority::message::ShellShape> as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>  index-bin
+   12.00 ms   0.30%   51.00 ms    1.28%  <ev_protocol::authority::AuthoritativeState>::prepare_event  index-bin
+    5.00 ms   0.13%   50.00 ms    1.26%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<ev_protocol::authority::message::ShellShape as serde_core::de::Deserialize>::deserialize::__Visitor>  index-bin
+    5.00 ms   0.13%   47.00 ms    1.18%  <ev_protocol::authority::shape::Key as serde_core::de::Deserialize>::deserialize::<serde_json::de::MapKey<serde_json::read::StrRead>>  index-bin
+    2.00 ms   0.05%   45.00 ms    1.13%  <ev_protocol::state::State>::apply_with  index-bin
+    9.00 ms   0.23%   44.00 ms    1.10%  <chrono::datetime::DateTime<chrono::offset::fixed::FixedOffset> as core::str::traits::FromStr>::from_str  index-bin
+   10.00 ms   0.25%   41.00 ms    1.03%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_str::<ev_protocol::event::server_time::Visitor>  index-bin
+       0 ns   0.00%   38.00 ms    0.95%  <alloc::sync::Arc<str> as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>  index-bin
+       0 ns   0.00%   33.00 ms    0.83%  <alloc::boxed::Box<ev_protocol::event::Observation> as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>  index-bin
+    4.00 ms   0.10%   32.00 ms    0.80%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<ev_protocol::event::Observation as serde_core::de::Deserialize>::deserialize::__Visitor>  index-bin
+    1.00 ms   0.03%   28.00 ms    0.70%  chrono::format::parse::parse_rfc3339_relaxed  index-bin
+   14.00 ms   0.35%   27.00 ms    0.68%  chrono::format::parse::parse_internal::<core::slice::iter::Iter<chrono::format::Item>, &chrono::format::Item>  index-bin
+    1.00 ms   0.03%   27.00 ms    0.68%  <alloc::raw_vec::RawVecInner>::finish_grow  index-bin
+   26.00 ms   0.65%   26.00 ms    0.65%  DYLD-STUB$$memcpy  index-bin
+    9.00 ms   0.23%   26.00 ms    0.65%  core::ptr::drop_glue::<ev_protocol::event::Event>  index-bin
+    3.00 ms   0.08%   25.00 ms    0.63%  <ev_protocol::state::State>::check_observation_event  index-bin
+    3.00 ms   0.08%   25.00 ms    0.63%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_str::<serde::private::de::borrow_cow_str::CowStrVisitor>  index-bin
+   24.00 ms   0.60%   24.00 ms    0.60%  _platform_memcmp  libsystem_platform.dylib
+   24.00 ms   0.60%   24.00 ms    0.60%  <serde_json::de::Deserializer<serde_json::read::StrRead>>::scan_integer  index-bin
+    3.00 ms   0.08%   24.00 ms    0.60%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<ev_protocol::authority::message::UsageShape as serde_core::de::Deserialize>::deserialize::__Visitor>  index-bin
+   15.00 ms   0.38%   20.00 ms    0.50%  mi_free  index-bin
+   19.00 ms   0.48%   19.00 ms    0.48%  <serde_json::de::Deserializer<serde_json::read::StrRead>>::parse_integer  index-bin
+   14.00 ms   0.35%   19.00 ms    0.48%  ev_protocol::event::parse_server_time  index-bin
+   12.00 ms   0.30%   18.00 ms    0.45%  __rustc::__rust_alloc  index-bin
+   17.00 ms   0.43%   17.00 ms    0.43%  sha2::sha256::compress256  index-bin
+    3.00 ms   0.08%   17.00 ms    0.43%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<ev_protocol::event::Label as serde_core::de::Deserialize>::deserialize::__Visitor>  index-bin
+       0 ns   0.00%   17.00 ms    0.43%  _mi_malloc_generic  index-bin
+    1.00 ms   0.03%   16.00 ms    0.40%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_string::<<ev_protocol::authority::shape::Str as serde_core::de::Deserialize>::deserialize::Check>  index-bin
+   10.00 ms   0.25%   14.00 ms    0.35%  mi_malloc_aligned  index-bin
+    4.00 ms   0.10%   14.00 ms    0.35%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_i64::<<i64 as serde_core::de::Deserialize>::deserialize::PrimitiveVisitor>  index-bin
+    1.00 ms   0.03%   14.00 ms    0.35%  <ev_protocol::event::Label as core::clone::Clone>::clone  index-bin
+    1.00 ms   0.03%   14.00 ms    0.35%  <core::option::Option<ev_protocol::event::Run> as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>  index-bin
+       0 ns   0.00%   14.00 ms    0.35%  _mi_theap_realloc_zero  index-bin
+       0 ns   0.00%   14.00 ms    0.35%  <ev_protocol::state::State>::validate_event  index-bin
+   13.00 ms   0.33%   13.00 ms    0.33%  _tlv_get_addr  libdyld.dylib
+    3.00 ms   0.08%   13.00 ms    0.33%  <alloc::string::String as core::clone::Clone>::clone  index-bin
+    2.00 ms   0.05%   13.00 ms    0.33%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<ev_protocol::event::Run as serde_core::de::Deserialize>::deserialize::__Visitor>  index-bin
+   11.00 ms   0.28%   11.00 ms    0.28%  madvise  libsystem_kernel.dylib
+    2.00 ms   0.05%   11.00 ms    0.28%  <alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut, alloc::string::String, alloc::collections::btree::set_val::SetValZST, alloc::collections::btree::node::marker::Leaf>, alloc::collections::btree::node::marker::Edge>>::insert_recursing::<alloc::alloc::Global, <alloc::collections::btree::map::entry::VacantEntry<alloc::string::String, alloc::collections::btree::set_val::SetValZST>>::insert_entry::{closure#0}>  index-bin
+       0 ns   0.00%   11.00 ms    0.28%  mi_page_queue_find_free_ex  index-bin
+       0 ns   0.00%   10.00 ms    0.25%  <alloc::collections::btree::map::entry::VacantEntry<alloc::string::String, alloc::collections::btree::set_val::SetValZST>>::insert_entry  index-bin
+       0 ns   0.00%   10.00 ms    0.25%  mi_page_fresh_alloc  index-bin
+    9.00 ms   0.23%    9.00 ms    0.23%  <serde_json::de::Deserializer<serde_json::read::StrRead>>::end_map  index-bin
+    8.00 ms   0.20%    9.00 ms    0.23%  __rustc::__rust_dealloc  index-bin
+    2.00 ms   0.05%    9.00 ms    0.23%  <ev_protocol::state::State>::apply_message  index-bin
+       0 ns   0.00%    9.00 ms    0.23%  mi_arena_try_alloc_at  index-bin
+       0 ns   0.00%    9.00 ms    0.23%  mi_arenas_try_find_free  index-bin
+       0 ns   0.00%    9.00 ms    0.23%  mi_arenas_try_alloc  index-bin
+       0 ns   0.00%    9.00 ms    0.23%  mi_arenas_page_alloc_fresh  index-bin
+    8.00 ms   0.20%    8.00 ms    0.20%  <<ev_protocol::authority::message::MessageLine as serde_core::de::Deserialize>::deserialize::__FieldVisitor as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>  index-bin
+    8.00 ms   0.20%    8.00 ms    0.20%  <serde_json::de::SeqAccess<_> as serde_core::de::SeqAccess>::next_element_seed::has_next_element::<serde_json::read::StrRead>  index-bin
+    2.00 ms   0.05%    8.00 ms    0.20%  <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&alloc::string::String>  index-bin
+    1.00 ms   0.03%    8.00 ms    0.20%  mi_theap_malloc_zero_aligned_at_overalloc  index-bin
+    1.00 ms   0.03%    8.00 ms    0.20%  <alloc::collections::btree::set::BTreeSet<(alloc::string::String, alloc::string::String)>>::retain::<<ev_protocol::authority::AuthoritativeState>::track_calls::{closure#0}>  index-bin
+       0 ns   0.00%    8.00 ms    0.20%  <ev_protocol::event::Observation as core::clone::Clone>::clone  index-bin
+    7.00 ms   0.18%    7.00 ms    0.18%  <str>::trim_start_matches::<<char>::is_whitespace>  index-bin
+    7.00 ms   0.18%    7.00 ms    0.18%  <core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write  index-bin
+    3.00 ms   0.08%    7.00 ms    0.18%  <str as serde_json::value::index::Index>::index_into  index-bin
+    3.00 ms   0.08%    7.00 ms    0.18%  <serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_key_seed::<core::marker::PhantomData<<ev_protocol::authority::message::CallLine as serde_core::de::Deserialize>::deserialize::__Field>>  index-bin
+    1.00 ms   0.03%    7.00 ms    0.18%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_u64::<<u64 as serde_core::de::Deserialize>::deserialize::PrimitiveVisitor>  index-bin
+       0 ns   0.00%    7.00 ms    0.18%  <alloc::vec::Vec<ev_protocol::event::ToolCall> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<ev_protocol::event::ToolCall, core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<core::iter::adapters::chain::Chain<core::iter::adapters::map::Map<core::slice::iter::Iter<serde_json::value::Value>, <ev_protocol::authority::message::Calls>::iter::{closure#0}>, core::iter::adapters::map::Map<core::slice::iter::Iter<ev_protocol::authority::message::CallLine>, <ev_protocol::authority::message::Calls>::iter::{closure#1}>>, ev_protocol::authority::message::view_message::{closure#0}>, ev_protocol::authority::message::view_message::{closure#1}>>>::from_iter  index-bin
+    3.00 ms   0.08%    6.00 ms    0.15%  <alloc::collections::btree::map::BTreeMap<u64, usize>>::insert  index-bin
+    2.00 ms   0.05%    6.00 ms    0.15%  <ev_protocol::authority::AuthoritativeState>::validate::{closure#1}  index-bin
+    2.00 ms   0.05%    6.00 ms    0.15%  <hashbrown::map::HashMap<alloc::string::String, ev_protocol::event::Observation, std::hash::random::RandomState>>::insert  index-bin
+    1.00 ms   0.03%    6.00 ms    0.15%  _mi_theap_collect_retired  index-bin
+       0 ns   0.00%    6.00 ms    0.15%  <alloc::raw_vec::RawVec<ev_protocol::authority::message::Map<ev_protocol::authority::message::CallLine>>>::grow_one  index-bin
+    5.00 ms   0.13%    5.00 ms    0.13%  OUTLINED_FUNCTION_41  index-bin
+    5.00 ms   0.13%    5.00 ms    0.13%  <core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<core::iter::adapters::chain::Chain<core::iter::adapters::map::Map<core::slice::iter::Iter<serde_json::value::Value>, <ev_protocol::authority::message::Calls>::iter::{closure#0}>, core::iter::adapters::map::Map<core::slice::iter::Iter<ev_protocol::authority::message::CallLine>, <ev_protocol::authority::message::Calls>::iter::{closure#1}>>, ev_protocol::authority::message::view_message::{closure#0}>, ev_protocol::authority::message::view_message::{closure#1}> as core::iter::traits::iterator::Iterator>::next  index-bin
+    5.00 ms   0.13%    5.00 ms    0.13%  <serde_json::de::Deserializer<serde_json::read::StrRead>>::scan_number  index-bin
+    5.00 ms   0.13%    5.00 ms    0.13%  core::slice::memchr::memrchr_aligned  index-bin
+    5.00 ms   0.13%    5.00 ms    0.13%  <serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_value_seed::<core::marker::PhantomData<ev_protocol::authority::shape::Any>>  index-bin
+    3.00 ms   0.08%    5.00 ms    0.13%  <alloc::collections::btree::map::ExtractIfInner<(alloc::string::String, alloc::string::String), alloc::collections::btree::set_val::SetValZST, core::ops::range::RangeFull>>::next::<<alloc::collections::btree::set::ExtractIf<(alloc::string::String, alloc::string::String), core::ops::range::RangeFull, <alloc::collections::btree::set::BTreeSet<(alloc::string::String, alloc::string::String)>>::retain<<ev_protocol::authority::AuthoritativeState>::track_calls::{closure#0}>::{closure#0}> as core::iter::traits::iterator::Iterator>::next::{closure#0}, alloc::alloc::Global>  index-bin
+    2.00 ms   0.05%    5.00 ms    0.13%  ev_protocol::event::derived_id  index-bin
+       0 ns   0.00%    5.00 ms    0.13%  <alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>  index-bin
+       0 ns   0.00%    5.00 ms    0.13%  _mi_theap_collect_retired.cold.1  index-bin
+       0 ns   0.00%    5.00 ms    0.13%  _mi_arenas_page_alloc  index-bin
+       0 ns   0.00%    5.00 ms    0.13%  mi_huge_page_alloc  index-bin
+       0 ns   0.00%    5.00 ms    0.13%  <hashbrown::map::HashMap<alloc::string::String, (), std::hash::random::RandomState>>::remove::<alloc::string::String>  index-bin
+    4.00 ms   0.10%    4.00 ms    0.10%  OUTLINED_FUNCTION_18  index-bin
+    4.00 ms   0.10%    4.00 ms    0.10%  <core::iter::adapters::chain::Chain<core::iter::adapters::map::Map<core::slice::iter::Iter<serde_json::value::Value>, <ev_protocol::authority::message::Calls>::iter::{closure#0}>, core::iter::adapters::map::Map<core::slice::iter::Iter<ev_protocol::authority::message::CallLine>, <ev_protocol::authority::message::Calls>::iter::{closure#1}>> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::any::check<(&str, &str), <ev_protocol::authority::AuthoritativeState>::check_nested_ids::{closure#0}>::{closure#0}, core::ops::control_flow::ControlFlow<()>>  index-bin
+    4.00 ms   0.10%    4.00 ms    0.10%  DYLD-STUB$$memcmp  index-bin
+    4.00 ms   0.10%    4.00 ms    0.10%  __rustc::__rust_no_alloc_shim_is_unstable_v2  index-bin
+    4.00 ms   0.10%    4.00 ms    0.10%  <<ev_protocol::authority::message::ShellShape as serde_core::de::Deserialize>::deserialize::__FieldVisitor as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>  index-bin
+    3.00 ms   0.08%    4.00 ms    0.10%  core::ptr::drop_glue::<core::option::Option<ev_protocol::event::Message>>  index-bin
+    3.00 ms   0.08%    4.00 ms    0.10%  <chrono::format::parsed::Parsed>::to_naive_date  index-bin
+    1.00 ms   0.03%    4.00 ms    0.10%  <deduplicated_symbol>  index-bin
+       0 ns   0.00%    4.00 ms    0.10%  mi_theap_malloc_zero_aligned_at_generic  index-bin
+       0 ns   0.00%    4.00 ms    0.10%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<ev_protocol::event::Input as serde_core::de::Deserialize>::deserialize::__Visitor>  index-bin
+       0 ns   0.00%    4.00 ms    0.10%  <alloc::boxed::Box<ev_protocol::event::Input> as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>  index-bin
+       0 ns   0.00%    4.00 ms    0.10%  <serde_json::read::StrRead as serde_json::read::Read>::end_raw_buffering::<<alloc::boxed::Box<serde_json::raw::RawValue> as serde_core::de::Deserialize>::deserialize::BoxedVisitor>  index-bin
+       0 ns   0.00%    4.00 ms    0.10%  <serde_json::value::Value as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>  index-bin
+       0 ns   0.00%    4.00 ms    0.10%  <<serde_json::value::Value as serde_core::de::Deserialize>::deserialize::ValueVisitor as serde_core::de::Visitor>::visit_map::<serde_json::de::MapAccess<serde_json::read::StrRead>>  index-bin
+       0 ns   0.00%    4.00 ms    0.10%  serde_json::de::from_trait::<serde_json::read::StrRead, serde_json::value::Value>  index-bin
+       0 ns   0.00%    4.00 ms    0.10%  <chrono::format::parsed::Parsed>::to_naive_datetime_with_offset  index-bin
+       0 ns   0.00%    4.00 ms    0.10%  <alloc::raw_vec::RawVec<ev_protocol::authority::McpSelection>>::grow_one  index-bin
+       0 ns   0.00%    4.00 ms    0.10%  mi_arenas_page_regular_alloc  index-bin
+    3.00 ms   0.08%    3.00 ms    0.08%  <serde_json::de::Deserializer<serde_json::read::StrRead>>::ignore_integer  index-bin
+    3.00 ms   0.08%    3.00 ms    0.08%  <chrono::naive::date::NaiveDate>::from_ymd_opt  index-bin
+    3.00 ms   0.08%    3.00 ms    0.08%  mach_absolute_time  libsystem_kernel.dylib
+    3.00 ms   0.08%    3.00 ms    0.08%  core::ptr::drop_glue::<core::option::Option<alloc::boxed::Box<ev_protocol::goal::GoalChange>>>  index-bin
+    3.00 ms   0.08%    3.00 ms    0.08%  <chrono::naive::datetime::NaiveDateTime>::checked_sub_offset  index-bin
+    3.00 ms   0.08%    3.00 ms    0.08%  <<ev_protocol::authority::message::FactsLine as serde_core::de::Deserialize>::deserialize::__FieldVisitor as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>  index-bin
+    3.00 ms   0.08%    3.00 ms    0.08%  <serde_json::de::Deserializer<serde_json::read::StrRead>>::end_seq  index-bin
+    2.00 ms   0.05%    3.00 ms    0.08%  <alloc::collections::btree::map::entry::VacantEntry<u64, usize>>::insert_entry  index-bin
+    1.00 ms   0.03%    3.00 ms    0.08%  <serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_key_seed::<core::marker::PhantomData<alloc::string::String>>  index-bin
+       0 ns   0.00%    3.00 ms    0.08%  <alloc::sync::Arc<str>>::from_box_in  index-bin
+       0 ns   0.00%    3.00 ms    0.08%  __commpage_gettimeofday_internal  libsystem_kernel.dylib
+       0 ns   0.00%    3.00 ms    0.08%  gettimeofday  libsystem_c.dylib
+       0 ns   0.00%    3.00 ms    0.08%  _mach_boottime_usec  libsystem_c.dylib
+       0 ns   0.00%    3.00 ms    0.08%  clock_gettime  libsystem_c.dylib
+       0 ns   0.00%    3.00 ms    0.08%  mi_arena_schedule_purge  index-bin
+       0 ns   0.00%    3.00 ms    0.08%  _mi_arenas_free  index-bin
+       0 ns   0.00%    3.00 ms    0.08%  _mi_arenas_page_free  index-bin
+       0 ns   0.00%    3.00 ms    0.08%  <hashbrown::raw::RawTable<(alloc::string::String, ev_protocol::event::Observation)>>::reserve_rehash::<hashbrown::map::make_hasher<alloc::string::String, ev_protocol::event::Observation, std::hash::random::RandomState>::{closure#0}>  index-bin
+    2.00 ms   0.05%    2.00 ms    0.05%  bytes::bytes::shared_drop  index-bin
+    2.00 ms   0.05%    2.00 ms    0.05%  <core::iter::adapters::map::Map<core::slice::iter::Iter<serde_json::value::Value>, <ev_protocol::authority::message::Calls>::iter::{closure#0}> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::find::check<(&str, &str), &mut &mut ev_protocol::authority::message::view_message::{closure#0}>::{closure#0}, core::ops::control_flow::ControlFlow<(&str, &str)>>  index-bin
+    2.00 ms   0.05%    2.00 ms    0.05%  core::ptr::drop_glue::<core::option::Option<alloc::boxed::Box<ev_protocol::event::FileEdit>>>  index-bin
+    2.00 ms   0.05%    2.00 ms    0.05%  mi_bin  index-bin
+    2.00 ms   0.05%    2.00 ms    0.05%  <core::option::Option<ev_protocol::event::Plan> as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>  index-bin
+    2.00 ms   0.05%    2.00 ms    0.05%  core::ptr::drop_glue::<core::option::Option<ev_protocol::event::Plan>>  index-bin
+    1.00 ms   0.03%    2.00 ms    0.05%  ev_session::assistant::history::recent_chat  index-bin
+    1.00 ms   0.03%    2.00 ms    0.05%  <alloc::collections::btree::map::BTreeMap<(alloc::string::String, alloc::string::String), alloc::collections::btree::set_val::SetValZST>>::insert  index-bin
+    1.00 ms   0.03%    2.00 ms    0.05%  chrono::format::scan::timezone_offset::<chrono::format::scan::colon_or_space>  index-bin
+    1.00 ms   0.03%    2.00 ms    0.05%  <ev_protocol::event::Prompt>::shared::ends::<std::hash::random::DefaultHasher>  index-bin
+    1.00 ms   0.03%    2.00 ms    0.05%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_seq::<<ev_protocol::authority::shape::Each<_> as serde_core::de::Deserialize>::deserialize::Check<ev_protocol::authority::shape::AttachmentShape>>  index-bin
+       0 ns   0.00%    2.00 ms    0.05%  core::ptr::drop_glue::<alloc::vec::Vec<ev_protocol::authority::MessageRecord>>  index-bin
+       0 ns   0.00%    2.00 ms    0.05%  <serde_json::read::SliceRead as serde_json::read::Read>::parse_str  index-bin
+       0 ns   0.00%    2.00 ms    0.05%  <serde_json::value::Value as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::SliceRead>>  index-bin
+       0 ns   0.00%    2.00 ms    0.05%  <<serde_json::value::Value as serde_core::de::Deserialize>::deserialize::ValueVisitor as serde_core::de::Visitor>::visit_map::<serde_json::de::MapAccess<serde_json::read::SliceRead>>  index-bin
+       0 ns   0.00%    2.00 ms    0.05%  serde_json::de::from_trait::<serde_json::read::SliceRead, serde_json::value::Value>  index-bin
+       0 ns   0.00%    2.00 ms    0.05%  mi_os_decommit_ex  index-bin
+       0 ns   0.00%    2.00 ms    0.05%  _mi_os_purge_ex  index-bin
+       0 ns   0.00%    2.00 ms    0.05%  mi_arena_try_purge_range  index-bin
+       0 ns   0.00%    2.00 ms    0.05%  mi_arena_try_purge_visitor  index-bin
+       0 ns   0.00%    2.00 ms    0.05%  _mi_bitmap_forall_setc_ranges  index-bin
+       0 ns   0.00%    2.00 ms    0.05%  _mi_arenas_collect  index-bin
+       0 ns   0.00%    2.00 ms    0.05%  <chrono::offset::LocalResult<chrono::offset::fixed::FixedOffset>>::and_then::<chrono::datetime::DateTime<chrono::offset::fixed::FixedOffset>, <chrono::offset::fixed::FixedOffset as chrono::offset::TimeZone>::from_local_datetime::{closure#0}>  index-bin
+       0 ns   0.00%    2.00 ms    0.05%  <ev_protocol::event::Prompt>::shared  index-bin
+       0 ns   0.00%    2.00 ms    0.05%  <ev_protocol::state::State>::apply_prompt  index-bin
+       0 ns   0.00%    2.00 ms    0.05%  core::ptr::drop_glue::<ev_protocol::event::Label>  index-bin
+       0 ns   0.00%    2.00 ms    0.05%  <core::option::Option<i64> as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>  index-bin
+       0 ns   0.00%    2.00 ms    0.05%  <alloc::raw_vec::RawVec<alloc::sync::Arc<ev_protocol::model::Message>>>::grow_one  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  <alloc::collections::btree::map::BTreeMap<_, _, _> as core::clone::Clone>::clone::clone_subtree::<alloc::string::String, serde_json::value::Value, alloc::alloc::Global>  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  __open  libsystem_kernel.dylib
+    1.00 ms   0.03%    1.00 ms    0.03%  ev_protocol::model::deserialize_default::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>, ev_protocol::authority::shape::Str>  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  <alloc::raw_vec::RawVec<u8>>::grow_one  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  <<ev_protocol::event::Label as serde_core::de::Deserialize>::deserialize::__FieldVisitor as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  <alloc::collections::btree::map::entry::VacantEntry<(alloc::string::String, alloc::string::String), alloc::collections::btree::set_val::SetValZST>>::insert_entry  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  core::ptr::drop_glue::<ev_protocol::authority::message::MessageFields>  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  <<ev_protocol::event::Event as serde_core::de::Deserialize>::deserialize::__FieldVisitor as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  core::ptr::drop_glue::<core::option::Option<alloc::boxed::Box<ev_protocol::shell_lifecycle::ShellLifecycle>>>  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  <chrono::format::parsed::Parsed>::set_hour  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  <core::iter::adapters::chain::Chain<core::iter::adapters::map::Map<core::slice::iter::Iter<serde_json::value::Value>, <ev_protocol::authority::message::Calls>::iter::{closure#0}>, core::iter::adapters::map::Map<core::slice::iter::Iter<ev_protocol::authority::message::CallLine>, <ev_protocol::authority::message::Calls>::iter::{closure#1}>> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::any::check<(&str, &str), <ev_protocol::authority::AuthoritativeState>::retain_message_record::{closure#2}>::{closure#0}, core::ops::control_flow::ControlFlow<()>>  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  <ev_protocol::state::State>::check_message_event  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  <<ev_protocol::event::Observation as serde_core::de::Deserialize>::deserialize::__FieldVisitor as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  <core::option::Option<ev_protocol::authority::message::ReadShape> as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  <alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut, (alloc::string::String, alloc::string::String), alloc::collections::btree::set_val::SetValZST, alloc::collections::btree::node::marker::Leaf>, alloc::collections::btree::node::marker::KV>>::remove_leaf_kv::<<alloc::collections::btree::map::ExtractIfInner<(alloc::string::String, alloc::string::String), alloc::collections::btree::set_val::SetValZST, core::ops::range::RangeFull>>::next<<alloc::collections::btree::set::ExtractIf<(alloc::string::String, alloc::string::String), core::ops::range::RangeFull, <alloc::collections::btree::set::BTreeSet<(alloc::string::String, alloc::string::String)>>::retain<<ev_protocol::authority::AuthoritativeState>::track_calls::{closure#0}>::{closure#0}> as core::iter::traits::iterator::Iterator>::next::{closure#0}, alloc::alloc::Global>::{closure#0}, alloc::alloc::Global>  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  <chrono::format::parsed::Parsed>::set_year  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  <alloc::collections::btree::map::IntoIter<alloc::string::String, alloc::collections::btree::set_val::SetValZST> as core::ops::drop::Drop>::drop  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  <alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::sync::Arc<ev_protocol::model::ToolCall>>>::remove::<str>  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  core::ptr::drop_glue::<core::option::Option<alloc::boxed::Box<ev_protocol::subagent_budget::SubagentReservation>>>  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  chrono::format::scan::nanosecond  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  <chrono::format::parsed::Parsed>::to_naive_date::{closure#2}  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  <alloc::collections::btree::map::BTreeMap<u64, usize> as core::ops::drop::Drop>::drop  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  _mi_page_retire  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  <str>::trim_start_matches::<chrono::format::scan::colon_or_space::{closure#0}>  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  <core::option::Option<ev_protocol::event::SubagentFacts> as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  OUTLINED_FUNCTION_17  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  core::ptr::drop_glue::<core::option::Option<alloc::boxed::Box<ev_protocol::event::DelegationChange>>>  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  <core::option::Option<ev_protocol::event::SearchFacts> as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  <<ev_protocol::authority::message::CallShape as serde_core::de::Deserialize>::deserialize::__FieldVisitor as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>  index-bin
+    1.00 ms   0.03%    1.00 ms    0.03%  core::ptr::drop_glue::<core::option::Option<alloc::boxed::Box<ev_protocol::event::Question>>>  index-bin
+       0 ns   0.00%    1.00 ms    0.03%  core::ptr::drop_glue::<serde_json::value::Value>  index-bin
+       0 ns   0.00%    1.00 ms    0.03%  open  libsystem_kernel.dylib
+       0 ns   0.00%    1.00 ms    0.03%  <std::sys::fs::unix::File>::open_c  index-bin
+       0 ns   0.00%    1.00 ms    0.03%  <std::fs::OpenOptions>::_open  index-bin
+       0 ns   0.00%    1.00 ms    0.03%  <ev_protocol::authority::AuthoritativeState>::prepare  index-bin
+       0 ns   0.00%    1.00 ms    0.03%  <alloc::raw_vec::RawVec<ev_protocol::transcript::Touched>>::grow_one  index-bin
+       0 ns   0.00%    1.00 ms    0.03%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<ev_protocol::event::TurnStart as serde_core::de::Deserialize>::deserialize::__Visitor>  index-bin
+       0 ns   0.00%    1.00 ms    0.03%  <core::option::Option<ev_protocol::event::TurnStart> as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>  index-bin
+       0 ns   0.00%    1.00 ms    0.03%  core::ptr::drop_glue::<ev_protocol::event::Observation>  index-bin
+       0 ns   0.00%    1.00 ms    0.03%  <hashbrown::raw::RawTable<(alloc::string::String, ev_protocol::event::Observation)> as core::ops::drop::Drop>::drop  index-bin
+       0 ns   0.00%    1.00 ms    0.03%  <alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value> as core::ops::drop::Drop>::drop  index-bin
+       0 ns   0.00%    1.00 ms    0.03%  ev_session::journal::open_bounded_with_metadata  index-bin
+       0 ns   0.00%    1.00 ms    0.03%  <ev_protocol::authority::AuthoritativeState>::retain_turn_end  index-bin
+       0 ns   0.00%    1.00 ms    0.03%  <alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut, (alloc::string::String, alloc::string::String), alloc::collections::btree::set_val::SetValZST, alloc::collections::btree::node::marker::LeafOrInternal>, alloc::collections::btree::node::marker::KV>>::remove_kv_tracking::<<alloc::collections::btree::map::ExtractIfInner<(alloc::string::String, alloc::string::String), alloc::collections::btree::set_val::SetValZST, core::ops::range::RangeFull>>::next<<alloc::collections::btree::set::ExtractIf<(alloc::string::String, alloc::string::String), core::ops::range::RangeFull, <alloc::collections::btree::set::BTreeSet<(alloc::string::String, alloc::string::String)>>::retain<<ev_protocol::authority::AuthoritativeState>::track_calls::{closure#0}>::{closure#0}> as core::iter::traits::iterator::Iterator>::next::{closure#0}, alloc::alloc::Global>::{closure#0}, alloc::alloc::Global>  index-bin
+       0 ns   0.00%    1.00 ms    0.03%  <&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_seq::<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<ev_protocol::event::Milestone>>  index-bin
+       0 ns   0.00%    1.00 ms    0.03%  <alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::collections::btree::set_val::SetValZST> as core::ops::drop::Drop>::drop  index-bin
+       0 ns   0.00%    1.00 ms    0.03%  mi_page_queue_push  index-bin
+       0 ns   0.00%    1.00 ms    0.03%  <alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut, u64, usize, alloc::collections::btree::node::marker::Leaf>, alloc::collections::btree::node::marker::Edge>>::insert_recursing::<alloc::alloc::Global, <alloc::collections::btree::map::entry::VacantEntry<u64, usize>>::insert_entry::{closure#0}>  index-bin
+       0 ns   0.00%    1.00 ms    0.03%  ev_session::summary::summarize  index-bin
+       0 ns   0.00%    1.00 ms    0.03%  ev_session::peers::summary  index-bin
+       0 ns   0.00%    1.00 ms    0.03%  _mi_page_abandon  index-bin
