@@ -87,7 +87,6 @@ fn parse_server_time(s: &[u8]) -> Option<Time> {
 // persisted event types, in the order a log uses them.
 pub const TYPE_DELEGATION: &str = "delegation";
 pub const TYPE_SESSION: &str = "session";
-pub const TYPE_WORKSPACE_BASE: &str = "workspace_base";
 /// The sources a session was started with, once every one is resolved.
 pub const TYPE_WORKSPACE_SOURCES: &str = "workspace_sources";
 pub const TYPE_WORKSPACE_READY: &str = "workspace_ready";

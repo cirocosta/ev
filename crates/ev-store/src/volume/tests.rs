@@ -1007,41 +1007,61 @@ async fn exports_leave_out_what_git_ignores() {
 }
 
 #[test]
-fn snapshots_hold_a_prefix_of_files_that_keep_growing() {
-    let dir = tempfile::tempdir().unwrap();
-    let work = dir.path().join("work");
-    stdfs::create_dir(&work).unwrap();
-    let log = work.join("server.log");
-    stdfs::write(&log, "start\n").unwrap();
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let writer = {
-        let (log, stop) = (log.clone(), stop.clone());
-        std::thread::spawn(move || {
-            let mut file = stdfs::OpenOptions::new().append(true).open(log).unwrap();
-            // a log's pace, bounded so a slow export cannot fill the disk.
-            for _ in 0..4096 {
-                if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    break;
-                }
-                file.write_all(&[b'x'; 4096]).unwrap();
-                std::thread::sleep(std::time::Duration::from_micros(200));
-            }
-        })
-    };
-    for n in 0..20 {
-        let mut archive = Vec::new();
-        snapshot_dir(&work, &BTreeSet::new(), &mut archive).unwrap();
-        let back = dir.path().join(format!("back-{n}"));
-        stdfs::create_dir(&back).unwrap();
-        import_dir(archive.as_slice(), &back, false).unwrap();
-        assert!(
-            stdfs::read(back.join("server.log"))
-                .unwrap()
-                .starts_with(b"start\n")
-        );
+fn a_strict_export_rejects_growth_or_disappearance_without_a_trailer() {
+    struct ChangeOnFirstWrite<F> {
+        bytes: Vec<u8>,
+        change: Option<F>,
     }
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    writer.join().unwrap();
+    impl<F: FnOnce() -> io::Result<()>> Write for ChangeOnFirstWrite<F> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            // The first file has been opened and its header prepared, and
+            // the directory entries have been collected before this write.
+            if let Some(change) = self.change.take() {
+                change()?;
+            }
+            self.bytes.write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    for grow in [true, false] {
+        let work = tempfile::tempdir().unwrap();
+        let first = work.path().join("a");
+        let second = work.path().join("b");
+        stdfs::write(&first, "first").unwrap();
+        stdfs::write(&second, "second").unwrap();
+        let mut out = ChangeOnFirstWrite {
+            bytes: Vec::new(),
+            change: Some(|| {
+                if grow {
+                    stdfs::OpenOptions::new()
+                        .append(true)
+                        .open(&first)?
+                        .write_all(b" more")
+                } else {
+                    stdfs::remove_file(&second)
+                }
+            }),
+        };
+        let result = export_dir(work.path(), &BTreeSet::new(), &mut out);
+        assert!(
+            out.change.is_none(),
+            "fixture changed after the first header was prepared"
+        );
+        assert!(
+            result.is_err(),
+            "growth={grow}: an incomplete export succeeded"
+        );
+        assert!(!out.bytes.ends_with(END));
+        assert!(!out.bytes.ends_with(&[0; 1024]));
+        if grow {
+            assert_eq!(stdfs::read_to_string(&first).unwrap(), "first more");
+        } else {
+            assert!(!second.exists());
+        }
+    }
 }
 
 #[test]
@@ -1055,7 +1075,7 @@ fn git_objects_are_archived_after_the_refs_that_name_them() {
     stdfs::write(work.join(".git/refs/heads/main"), "abcdef\n").unwrap();
     stdfs::write(work.join(".git/packed-refs"), "").unwrap();
     let mut archive = Vec::new();
-    snapshot_dir(&work, &BTreeSet::new(), &mut archive).unwrap();
+    export_dir(&work, &BTreeSet::new(), &mut archive).unwrap();
     let names: Vec<String> = tar::Archive::new(archive.as_slice())
         .entries()
         .unwrap()
