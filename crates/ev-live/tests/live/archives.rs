@@ -177,7 +177,9 @@ fn the_search_matches_title_summary_label_machine_and_repository() {
         ("reliab", vec!["a"]),
         ("acme billing", vec!["a"]),
         ("alpha", vec!["a", "b"]),
+        ("  ", vec!["a", "b"]),
         ("docs retries", vec![]),
+        ("", vec!["a", "b"]),
     ] {
         hub.set_archives(true, query);
         let snap = until(&hub, &woken, query, |s| &*s.query == query);
