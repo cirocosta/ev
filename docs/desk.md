@@ -183,8 +183,8 @@ blocks changing Plan mode. Presenting a plan isn't approval, and the `plan` tool
 separate. The Claude Code adapter cannot present a plan for this handoff.
 
 To run a goal without a plan, type `/goal ` and an objective, then press Enter. Goals need server and
-provider support and can't include photos. The composer shows **Goal active** even as you type. Enter still
-steers a running model turn. Under **Goal** in Details, see usage and objective or choose
+provider support and can't include photos. When the composer is empty, its prompt starts with
+**Goal active**. Enter still steers a running model turn. Under **Goal** in Details, see usage and objective or choose
 **Pause**, **Resume**, **Edit**, or **Clear**. A stop, failure, or restart pauses the goal.
 Resuming preserves usage. Set an optional token cap with [goal commands](http-api-routes.md#goals).
 
