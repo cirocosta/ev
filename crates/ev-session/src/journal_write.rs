@@ -11,6 +11,11 @@ enum ReplayMode {
     SettleWork,
 }
 
+struct ReplayedRecords {
+    kinds: Vec<String>,
+    queued_input: Option<String>,
+}
+
 fn check_storage_replay(owner: &Inner, mode: ReplayMode) -> Result<()> {
     if owner.unloaded {
         return Err(SessionError::closed());
@@ -276,65 +281,13 @@ impl Session {
     }
 
     pub(super) fn repair_storage_pending(&self, owner: &mut Inner) -> Result<()> {
-        self.replay_storage(owner, ReplayMode::SettleWork)
-    }
-
-    /// Publish the repaired journal without settling turns, inputs, or launches.
-    /// Callers must check whether the pending records belong to their operation.
-    pub(super) fn replay_journal_only(&self, owner: &mut Inner) -> Result<()> {
-        self.replay_storage(owner, ReplayMode::JournalOnly)
-    }
-
-    fn replay_storage(&self, owner: &mut Inner, mode: ReplayMode) -> Result<()> {
-        check_storage_replay(owner, mode)?;
+        check_storage_replay(owner, ReplayMode::SettleWork)?;
         let cause = owner.broken.clone();
         let interrupted_turn = owner.state.turn.is_some();
-        // a group repairs as a unit: all of its records, then each applied
-        // and published in order.
-        if owner.journal.pending() {
-            // HTTP followers must reconnect before receiving the repaired suffix.
-            lock(&self.subscribers)
-                .senders
-                .retain(|_, subscriber| !subscriber.lag.passive);
-            self.listing_changed();
-        }
-        let retried = owner.journal.retry()?;
-        // a shell receipt is not model work, even when it is the only
-        // admitted record of a refused opening.
-        let queued_input = match retried.as_slice() {
-            [(event, _)]
-                if text(event, "type") == "input"
-                    && text(&event["input"], "from") != ev_protocol::INPUT_FROM_HUMAN_SHELL =>
-            {
-                Some(text(&event["input"], "id").to_owned())
-            }
-            [(event, _)] => async_questions::as_operation(event).and_then(|op| op.input),
-            _ => None,
-        };
-        let mut kinds = Vec::with_capacity(retried.len());
-        for (event, line) in retried {
-            owner.state.apply_line(&event, &line)?;
-            if text(&event, "type") == "message" && text(&event["message"], "role") == "assistant" {
-                owner.partial.clear();
-            }
-            kinds.push(text(&event, "type").to_owned());
-            self.publish(owner, event, line);
-        }
-        if !kinds.is_empty() {
-            self.summary_changed();
-            self.changed.notify_all();
-            self.touch_follower();
-            for kind in &kinds {
-                self.notify_changed(owner, kind);
-            }
-        }
-        owner.broken = None;
-        if mode == ReplayMode::JournalOnly {
-            if owner.state.turn.is_none() {
-                owner.recovery_usage = ev_protocol::model::Usage::default();
-            }
-            return Ok(());
-        }
+        let ReplayedRecords {
+            kinds,
+            queued_input,
+        } = self.replay_records(owner)?;
         if cause.is_some() || kinds.iter().any(|kind| kind == "delegation") {
             self.enable_remote_refill();
         }
@@ -385,6 +338,64 @@ impl Session {
             session.start_turn_locked(owner);
         }
         Ok(())
+    }
+
+    /// Publish the repaired journal without settling turns, inputs, or launches.
+    /// Callers must check whether the pending records belong to their operation.
+    pub(super) fn replay_journal_only(&self, owner: &mut Inner) -> Result<()> {
+        check_storage_replay(owner, ReplayMode::JournalOnly)?;
+        self.replay_records(owner)?;
+        if owner.state.turn.is_none() {
+            owner.recovery_usage = ev_protocol::model::Usage::default();
+        }
+        Ok(())
+    }
+
+    fn replay_records(&self, owner: &mut Inner) -> Result<ReplayedRecords> {
+        // a group repairs as a unit: all of its records, then each applied
+        // and published in order.
+        if owner.journal.pending() {
+            // HTTP followers must reconnect before receiving the repaired suffix.
+            lock(&self.subscribers)
+                .senders
+                .retain(|_, subscriber| !subscriber.lag.passive);
+            self.listing_changed();
+        }
+        let retried = owner.journal.retry()?;
+        // a shell receipt is not model work, even when it is the only
+        // admitted record of a refused opening.
+        let queued_input = match retried.as_slice() {
+            [(event, _)]
+                if text(event, "type") == "input"
+                    && text(&event["input"], "from") != ev_protocol::INPUT_FROM_HUMAN_SHELL =>
+            {
+                Some(text(&event["input"], "id").to_owned())
+            }
+            [(event, _)] => async_questions::as_operation(event).and_then(|op| op.input),
+            _ => None,
+        };
+        let mut kinds = Vec::with_capacity(retried.len());
+        for (event, line) in retried {
+            owner.state.apply_line(&event, &line)?;
+            if text(&event, "type") == "message" && text(&event["message"], "role") == "assistant" {
+                owner.partial.clear();
+            }
+            kinds.push(text(&event, "type").to_owned());
+            self.publish(owner, event, line);
+        }
+        if !kinds.is_empty() {
+            self.summary_changed();
+            self.changed.notify_all();
+            self.touch_follower();
+            for kind in &kinds {
+                self.notify_changed(owner, kind);
+            }
+        }
+        owner.broken = None;
+        Ok(ReplayedRecords {
+            kinds,
+            queued_input,
+        })
     }
 
     fn notify_changed(&self, owner: &Inner, kind: &str) {
