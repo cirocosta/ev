@@ -916,7 +916,10 @@ fn goal_mode() -> Rig {
         NOW_MS,
     ));
     assert!(rig.center_of("Goal mode").is_none());
-    assert!(rig.center_of("Send a message, or / for commands").is_some());
+    assert!(
+        rig.center_of("Goal active · Send a message, or / for commands")
+            .is_some()
+    );
     rig
 }
 
