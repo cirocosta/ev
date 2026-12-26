@@ -1588,10 +1588,7 @@ impl AuthoritativeState {
         // null for a message folded from its line. no-op receipts, like
         // mail, use the Value path.
         let record = &raw["message"];
-        if self.view.session.assistant.is_some()
-            && ((message.role == "user" && !message.input.is_empty())
-                || (message.role == "assistant" && message.tool_calls.iter().next().is_none()))
-        {
+        if self.view.session.assistant.is_some() && message.chat_candidate() {
             self.assistant_chat.push(e.seq);
         }
         if message.role == "tool"
