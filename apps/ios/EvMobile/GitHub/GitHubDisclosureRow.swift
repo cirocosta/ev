@@ -44,7 +44,10 @@ struct GitHubDisclosureRow: View {
             if let prepared, prepared.page == request.page {
                 Group {
                     if let photos {
-                        gitHub.photos(prepared.source, source: photos.target, revision: photos.revision, enabled: photos.enabled && prepared == request) {
+                        gitHub.photos(
+                            prepared.source, source: photos.target, revision: photos.revision,
+                            enabled: photos.enabled && prepared == request
+                        ) {
                             MarkdownText(source: prepared.source, gitHub: gitHub)
                         }
                     } else {
