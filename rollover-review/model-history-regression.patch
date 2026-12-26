@@ -1,0 +1,60 @@
+diff --git a/crates/ev-session/src/assistant/tests.rs b/crates/ev-session/src/assistant/tests.rs
+index 392359c8d..5e4d9ed06 100644
+--- a/crates/ev-session/src/assistant/tests.rs
++++ b/crates/ev-session/src/assistant/tests.rs
+@@ -765,3 +765,55 @@ fn cold_readers_grant_headroom_only_to_assistant_journals() {
+         assert!(Journal::reader_metadata(&path).is_err());
+     }
+ }
++
++#[test]
++fn a_short_follow_up_keeps_recent_exchange_across_an_empty_chapter() {
++    use ev_protocol::authority::ReplayTarget;
++    let fixture = fixture();
++    let first = get(&fixture.manager, CHAPTER_BYTES);
++    let input = "a".repeat(32);
++    record(
++        &first,
++        "input",
++        "input",
++        json!({"id":input,"text":"which color?","mode":"queue"}),
++    );
++    record(&first, "turn.start", "turn_start", json!({"id":"t1"}));
++    record(
++        &first,
++        "message",
++        "message",
++        json!({"input":input,"role":"user","text":"which color?"}),
++    );
++    record(
++        &first,
++        "message",
++        "message",
++        json!({"role":"assistant","text":"blue"}),
++    );
++    record(
++        &first,
++        "turn.end",
++        "turn_end",
++        json!({"id":"t1","status":"done"}),
++    );
++    let second = get(&fixture.manager, 1);
++    let check = |session: &Arc<Session>| {
++        let (request, count) = session.request_without_tools(ReplayTarget::Text);
++        assert_eq!(count, 0);
++        assert_eq!(
++            request
++                .messages
++                .iter()
++                .map(|m| (m.role.as_str(), m.text.as_str()))
++                .collect::<Vec<_>>(),
++            [("user", "which color?"), ("assistant", "blue")]
++        );
++    };
++    check(&second);
++    // Roll an idle chapter without any new message; the original exchange
++    // is still the most recent user/assistant conversation.
++    let third = get(&fixture.manager, 1);
++    assert_ne!(second.id(), third.id());
++    check(&third);
++}

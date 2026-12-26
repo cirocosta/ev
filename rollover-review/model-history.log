@@ -1,0 +1,36 @@
+   Compiling ev-protocol v0.1.0 (/private/tmp/dot-ev2332-rollover-review.K2NRwK/head/crates/ev-protocol)
+   Compiling ev-browser v0.1.0 (/private/tmp/dot-ev2332-rollover-review.K2NRwK/head/crates/ev-browser)
+   Compiling ev-computer v0.1.0 (/private/tmp/dot-ev2332-rollover-review.K2NRwK/head/crates/ev-computer)
+   Compiling ev-visuals v0.1.0 (/private/tmp/dot-ev2332-rollover-review.K2NRwK/head/crates/ev-visuals)
+   Compiling ev-mcp v0.1.0 (/private/tmp/dot-ev2332-rollover-review.K2NRwK/head/crates/ev-mcp)
+   Compiling ev-validate v0.1.0 (/private/tmp/dot-ev2332-rollover-review.K2NRwK/head/crates/ev-validate)
+   Compiling ev-client v0.1.0 (/private/tmp/dot-ev2332-rollover-review.K2NRwK/head/crates/ev-client)
+   Compiling ev-tools v0.1.0 (/private/tmp/dot-ev2332-rollover-review.K2NRwK/head/crates/ev-tools)
+   Compiling ev-store v0.1.0 (/private/tmp/dot-ev2332-rollover-review.K2NRwK/head/crates/ev-store)
+   Compiling ev-provider v0.1.0 (/private/tmp/dot-ev2332-rollover-review.K2NRwK/head/crates/ev-provider)
+   Compiling ev-remote v0.1.0 (/private/tmp/dot-ev2332-rollover-review.K2NRwK/head/crates/ev-remote)
+   Compiling ev-session v0.1.0 (/private/tmp/dot-ev2332-rollover-review.K2NRwK/head/crates/ev-session)
+    Finished `release` profile [optimized] target(s) in 50.73s
+     Running unittests src/lib.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/ev_session-547cf05f573d59f4)
+
+running 2 tests
+test assistant::tests::a_short_follow_up_has_the_previous_exchange_even_after_restart ... ok
+test assistant::tests::a_short_follow_up_keeps_recent_exchange_across_an_empty_chapter ... FAILED
+
+failures:
+
+---- assistant::tests::a_short_follow_up_keeps_recent_exchange_across_an_empty_chapter stdout ----
+
+thread 'assistant::tests::a_short_follow_up_keeps_recent_exchange_across_an_empty_chapter' (12154645) panicked at crates/ev-session/src/assistant/tests.rs:804:9:
+assertion `left == right` failed
+  left: []
+ right: [("user", "which color?"), ("assistant", "blue")]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    assistant::tests::a_short_follow_up_keeps_recent_exchange_across_an_empty_chapter
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 1264 filtered out; finished in 0.08s
+
+error: test failed, to rerun pass `-p ev-session --lib`
