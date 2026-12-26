@@ -1,4 +1,5 @@
 use ev_protocol::ArchiveRequest;
+use sha2::{Digest as _, Sha256};
 use std::os::unix::fs::PermissionsExt as _;
 use tokio_util::sync::CancellationToken;
 
@@ -9,7 +10,8 @@ use crate::error::dirty_as_conflict;
 use crate::journal::AppendClass;
 use crate::{
     Arc, AtomicBool, BTreeMap, Config, Duration, ErrorCode, Manager, Ordering, Parent, PathBuf,
-    ResourceCleanup, Session, SessionError, Settings, fs, json, lock, new_id, now, text,
+    ResourceCleanup, Result, Session, SessionError, Settings, Value, fs, json, lock, new_id, now,
+    text,
 };
 
 pub(super) struct Fixture {

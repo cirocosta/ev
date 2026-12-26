@@ -12,7 +12,7 @@ use crate::catalog::FileKey;
 use crate::error::dirty_as_conflict;
 use crate::github;
 use crate::journal::AppendClass;
-use crate::lifecycle::{hash_json, run_project, validate_history};
+use crate::lifecycle::{run_project, validate_history};
 use crate::{
     Arc, Duration, ErrorCode, Manager, Path, PathBuf, Result, Session, SessionError, Settings,
     Value, fs, json, lock, now, text, valid_id, validate_id,
@@ -21,6 +21,7 @@ use ev_protocol::{SessionVolume, VolumeInput, valid_input_name};
 use ev_store::project::{Definition, cached_version, normalize_repository, switch_branch};
 use ev_store::volume::{Reader, Retired, Spec, Stage, Volume, Volumes};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader, Read};
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -75,6 +76,10 @@ struct IdentityPod<'a> {
     image: &'a str,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     on: &'a BTreeMap<String, String>,
+}
+
+fn hash_json(value: &impl Serialize) -> Result<String> {
+    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
 }
 
 impl Request {
