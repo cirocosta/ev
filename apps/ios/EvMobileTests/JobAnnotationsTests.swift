@@ -55,20 +55,20 @@ struct JobAnnotationsTests {
         let annotations = JobAnnotations()
         let held = HeldJobDetail()
         let old = Task {
-            await annotations.load(for: a, currentKey: { selected }) { _ in
-                await held.fetch()
-            } alongside: {}
+            await annotations.load(
+                for: a, currentKey: { selected }, fetch: { _ in await held.fetch() }, alongside: {}
+            )
         }
         await held.waitUntilHeld()
 
         selected = b
         annotations.clear()
-        await annotations.load(for: b, currentKey: { selected }) { _ in notesB } alongside: {}
+        await annotations.load(for: b, currentKey: { selected }, fetch: { _ in notesB }, alongside: {})
         #expect(annotations.value.map(\.message) == ["B"])
 
         selected = a
         annotations.clear()
-        await annotations.load(for: a, currentKey: { selected }) { _ in newA } alongside: {}
+        await annotations.load(for: a, currentKey: { selected }, fetch: { _ in newA }, alongside: {})
         #expect(annotations.value.map(\.message) == ["new A"])
 
         held.release(oldA)
@@ -88,9 +88,9 @@ struct JobAnnotationsTests {
         )))
         let held = HeldJobDetail()
         let pending = Task {
-            await annotations.load(for: a, currentKey: { a }) { _ in
-                await held.fetch()
-            } alongside: {}
+            await annotations.load(
+                for: a, currentKey: { a }, fetch: { _ in await held.fetch() }, alongside: {}
+            )
         }
         await held.waitUntilHeld()
 
