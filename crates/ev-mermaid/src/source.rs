@@ -145,6 +145,13 @@ pub fn setting(source: &str, key: &str) -> Option<bool> {
             continue;
         }
         for (at, matched) in text.match_indices(key) {
+            if text[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+            {
+                continue;
+            }
             let after = text[at + matched.len()..].trim_start_matches(['"', '\'']);
             let after = after.trim_start();
             if let Some(value) = after.strip_prefix(':') {
@@ -270,6 +277,15 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn ignores_longer_layout_setting_keys() {
+        let front = "---\npréhideEmptyMembersBox: true\ncustom-hideEmptyMembersBox: true\n---\nclassDiagram\n";
+        assert_eq!(setting(front, "hideEmptyMembersBox"), None);
+        let init =
+            "%%{init: {\"hideEmptyMembersBox\": false, \"custom_hideEmptyMembersBox\": true}}%%";
+        assert_eq!(setting(init, "hideEmptyMembersBox"), Some(false));
     }
 
     #[test]
