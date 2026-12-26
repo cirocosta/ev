@@ -551,7 +551,7 @@ impl Desk {
     fn shared_file_root(&self, session: &SessionKey, cwd: &Arc<str>) -> Option<Arc<str>> {
         // With identical native cwd and path inputs the same server resolves
         // the same target. Do not infer equivalence from display roots,
-        // aliases, or managed and pod workspaces.
+        // aliases, or ev-owned volume workspaces.
         self.tabs
             .find(session)
             .and_then(|at| self.tabs.get(at))

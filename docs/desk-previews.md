@@ -23,7 +23,6 @@ the edge of the editor's pane.
 A visible companion checks the saved file on the server. If the saved
 contents change, the preview shows those contents even if the editor
 has unsaved edits. If a read fails, the preview keeps its last rendering.
-Pod files appear after sync-back.
 
 If Desk says **Update the server to follow file changes**, update the
 session's server. You can still open and save the file without the update.
