@@ -66,6 +66,13 @@ reply says a command is still running, use that process ID to poll or stop
 it rather than start it again. Stopping a turn and knowing which external
 effects happened are separate questions.
 
+When an assistant moves to a new chapter, a running local shell stays
+with the chapter that started it. Use `shell` with `action: "list"` to find
+the handles available in the new chapter. For example, `1:sh2` identifies
+chapter 1's `sh2`. Use that full handle to poll or stop it. These processes
+count toward the same eight running shells. Archiving the original chapter
+or shutting down the server stops them.
+
 If the initial shell call finishes without truncating the output, EV can
 show test counts and named failures for Cargo, Go, pytest, Jest, and Vitest.
 Use `go test -v` or `go test -json` for Go and `jest --verbose` for Jest to

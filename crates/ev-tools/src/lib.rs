@@ -243,6 +243,10 @@ impl ToolSet {
             None => self.shells.reserve_id(id),
         }
     }
+    /// make an earlier chapter's running local shells available to the shell tool.
+    pub fn inherit_shells(&mut self, chapter: u64, previous: &Self) {
+        self.shells.inherit(chapter, &previous.shells);
+    }
     /// The background processes, wherever the core tools run.
     pub fn shells(&self) -> Vec<shell::Info> {
         match &self.runner {
@@ -301,13 +305,21 @@ impl ToolSet {
         self.shells.wake();
     }
     pub fn close(&self) {
+        self.close_extensions();
+        self.close_shells();
+    }
+    /// finish cleanup after the last local shell exits.
+    pub fn close_shells(&self) {
+        self.shells.close();
+    }
+    /// a closed assistant chapter can still own local background shells.
+    pub fn close_extensions(&self) {
         for extension in &self.extensions {
             extension.close();
         }
         if let Some(runner) = &self.runner {
             runner.close();
         }
-        self.shells.close();
     }
 
     /// Every tool: the fixed ones, then the added ones.
@@ -633,7 +645,7 @@ impl ToolSet {
         let wait = std::time::Duration::from_millis(requested.min(MAX_YIELD_MS));
         let observation = match action {
             ShellAction::List => {
-                let mut shells = self.shells.list();
+                let mut shells = self.shells.list_for_tool();
                 // the text cap would cut handles; a program reads commands whole.
                 if returns == Returns::Text {
                     for shell in &mut shells {
