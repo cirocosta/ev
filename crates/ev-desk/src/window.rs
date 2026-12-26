@@ -16,6 +16,10 @@ use crate::meter::{Script, Sink};
 /// The window's size at start, in logical pixels.
 pub const SIZE: (f32, f32) = (1400.0, 900.0);
 
+/// How long before the refresh a frame starts: fresh input, and a frame
+/// takes far less (measured on the M4 Pro at 120 Hz by ev-host).
+pub(crate) const LEAD: Duration = Duration::from_millis(3);
+
 /// The window's options.
 fn options() -> WindowOptions {
     WindowOptions {
@@ -26,9 +30,7 @@ fn options() -> WindowOptions {
         // the toolbar is the title bar: the content runs under it and the
         // traffic lights sit on it (old `main.rs`)
         transparent_titlebar: true,
-        // latch input 3 ms before the refresh: fresh input, and a frame
-        // takes far less (measured on the M4 Pro at 120 Hz by ev-host)
-        frame_lead: Some(Duration::from_millis(3)),
+        frame_lead: Some(LEAD),
         ..WindowOptions::default()
     }
 }

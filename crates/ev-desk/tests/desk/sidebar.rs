@@ -414,6 +414,33 @@ fn a_restarted_window_takes_the_new_worlds_directory_whose_generation_repeats_th
     }
 }
 
+#[test]
+fn a_restarted_window_shows_its_session_and_not_a_home_that_waits_for_the_old_world() {
+    let (first, key) = ev_desk::staged::messages();
+    let mut setup = Setup::new(Arc::new(first));
+    setup.open = vec![key];
+    let idle = || {
+        Arc::new(Firehose::new(Params {
+            sessions: 1,
+            ..calm()
+        }))
+    };
+    let mut rig = Rig::with_setup(setup, idle());
+    rig.settle("the first world lists its sessions", |desk| {
+        !desk.sidebar().snapshot().rows.is_empty()
+    });
+    rig.desk().stage_home(Vec::new(), "start this");
+    rig.desk().stage_home_prep(None);
+    let (next, key) = ev_desk::staged::messages();
+    rig.desk().restart(Arc::new(next), idle(), &[key]);
+    assert_eq!(rig.desk().start_page(), None);
+    rig.settle("the new world draws its session", |desk| {
+        desk.feed()
+            .and_then(|feed| feed.view().layout().map(|l| !l.rows_in_view.is_empty()))
+            .unwrap_or(false)
+    });
+}
+
 fn child_of(parent: &str, id: &str, updated_ms: i64) -> Summary {
     let mut child = summary("alpha", id, SessionStatus::Idle, updated_ms);
     child.parent = Some(SessionKey::new("alpha", parent));
