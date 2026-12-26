@@ -1359,9 +1359,12 @@ impl Session {
                     None
                 }
                 "archive.review" if records.next().is_none() => {
-                    if text(&first["review"], "client") != client
-                        || archive.review.as_ref().map(review_content)
-                            != Some(review_content(&first["review"]))
+                    let pending = &first["review"];
+                    if text(pending, "client") != client
+                        || !archive
+                            .review
+                            .as_ref()
+                            .is_some_and(|review| same_review_content(review, pending))
                     {
                         return Err(SessionError::invalid(
                             "pending archive review requires the original client and approved record",
@@ -1452,7 +1455,7 @@ impl Session {
         }
         check_workspace_choice(&owner.state, archive.keep_workspace)?;
         if let (Some(review), Some(previous)) = (&archive.review, &owner.state.review)
-            && review_content(previous) != review_content(review)
+            && !same_review_content(previous, review)
         {
             return Err(SessionError::invalid(
                 "archive review is immutable; retry with the approved record",
@@ -1635,8 +1638,11 @@ fn normalize_review(review: Value) -> Result<Value> {
     Ok(json!({"summary":review.summary,"draft":review.draft,"labels":labels}))
 }
 
-fn review_content(review: &Value) -> Value {
-    json!({"summary":text(review,"summary"),"draft":text(review,"draft"),"labels":review["labels"]})
+// compare only the approved content, not journal metadata such as client and time.
+fn same_review_content(left: &Value, right: &Value) -> bool {
+    text(left, "summary") == text(right, "summary")
+        && text(left, "draft") == text(right, "draft")
+        && left["labels"] == right["labels"]
 }
 
 pub(crate) fn run_project<T>(
