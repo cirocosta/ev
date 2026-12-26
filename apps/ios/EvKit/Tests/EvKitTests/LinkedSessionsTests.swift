@@ -13,7 +13,8 @@ private func record(_ seq: UInt64, _ payload: String) throws -> Event {
         """.utf8))
 }
 
-@Test func durableLinkedMembershipIsIndependentOfFeedAndNeverReopensFinished() throws {
+@Test(arguments: ["done", "error", "interrupted"])
+func durableLinkedMembershipIsIndependentOfFeedAndNeverReopensFinished(terminalStatus: String) throws {
     var transcript = Transcript()
     let start = #"{"action":"start","child":"\#(child)","call":"c","machine":"","task":"Check","status":"starting"}"#
     #expect(try transcript.apply(record(1, start)).isEmpty)
@@ -31,12 +32,12 @@ private func record(_ seq: UInt64, _ payload: String) throws -> Event {
     #expect(!transcript.linked.rows[0].finished)
     #expect(try transcript.apply(record(3, #"{"action":"pause"}"#)).isEmpty)
     #expect(transcript.linked.revision == 2)
-    let terminal = #"{"action":"update","child":"\#(child)","status":"done"}"#
+    let terminal = #"{"action":"update","child":"\#(child)","status":"\#(terminalStatus)"}"#
     #expect(try transcript.apply(record(4, terminal)).isEmpty)
     #expect(transcript.linked.rows[0].finished)
     #expect(try transcript.apply(record(5, move)).isEmpty)
     #expect(transcript.linked.revision == 4)
-    #expect(transcript.linked.rows[0].status == "done")
+    #expect(transcript.linked.rows[0].status == terminalStatus)
     #expect(Transcript().linked.rows.isEmpty)
 }
 

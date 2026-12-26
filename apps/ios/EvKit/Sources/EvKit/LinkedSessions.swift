@@ -18,7 +18,12 @@ public struct LinkedChild: Equatable, Identifiable, Sendable {
     public var status: String
     public var revision: UInt64
 
-    public var finished: Bool { ["done", "error", "interrupted"].contains(status) }
+    public var finished: Bool {
+        switch status {
+        case "done", "error", "interrupted": true
+        default: false
+        }
+    }
     public var local: Bool { machine == "" }
 }
 
