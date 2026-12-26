@@ -1241,6 +1241,57 @@ fn archive_cleanup_confirm_replays_the_interrupted_retirement_receipt() {
     assert!(fixture.manager.read_transcript(&id, &incarnation).is_ok());
 }
 
+#[test]
+fn archive_reclamation_waits_for_other_session_using_the_workspace() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let session = fixture.create(&id, &json!([])).unwrap();
+    let path = cwd(&session);
+    let incarnation = text(&session.info(), "incarnation").to_owned();
+    let dependent_id = new_id();
+    let dependent = fixture
+        .manager
+        .create(
+            &dependent_id,
+            path.to_str().unwrap(),
+            Vec::new(),
+            crate::Settings {
+                provider: "codex".into(),
+                model: "test-model".into(),
+                permissions: "ask".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    fs::write(path.join("root.txt"), "shared until dependent closes").unwrap();
+    let error = fixture
+        .manager
+        .archive_session(
+            &session,
+            "client",
+            ev_protocol::ArchiveRequest {
+                discard_owned_volume: true,
+                expected_incarnation: Some(incarnation),
+                ..Default::default()
+            },
+            |_| {},
+        )
+        .unwrap_err();
+    assert_eq!(error.reason, Some("archive_closed"));
+    assert!(path.join("root.txt").is_file());
+    assert!(!dependent.is_closed());
+    fixture
+        .manager
+        .archive(&dependent_id, "client", false)
+        .unwrap();
+    fixture
+        .manager
+        .confirm_archive_cleanup_loaded(&session)
+        .unwrap();
+    assert!(!path.exists());
+}
+
 // A held volume reader is not an excuse to block all session admission.
 #[test]
 fn busy_session_volume_fork_does_not_stall_unrelated_loads() {

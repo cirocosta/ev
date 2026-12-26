@@ -1251,7 +1251,21 @@ impl Manager {
                 continue;
             }
             let uses = |closed: bool, links: &Value| !closed && may_use(text(links, "cwd"));
-            let active = if let Some(active) = self.with_links(other, uses) {
+            let loaded = self.loaded(other);
+            let active = if let Some(other) = loaded.as_ref() {
+                let owner = lock(&other.inner);
+                if owner.broken.is_some() || other.inner.is_poisoned() {
+                    // Retain on a failed live fold; the caller can retry.
+                    return Err(SessionError::conflict(
+                        "another session's workspace use is uncertain",
+                    ));
+                }
+                may_use(text(&owner.state.session, "cwd"))
+                    && (!owner.state.closed
+                        || (other.tools.get().is_some()
+                            && owner.resource_cleanup != crate::ResourceCleanup::Complete)
+                        || other.lifecycle.try_lock().is_err())
+            } else if let Some(active) = self.with_links(other, uses) {
                 active
             } else {
                 match self.capture_lifecycle_state(other) {
