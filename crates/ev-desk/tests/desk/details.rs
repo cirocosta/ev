@@ -2111,13 +2111,13 @@ fn quit_details_disconnected_owner_can_cancel() {
     // The owner is still disconnected: a marker write would not be a
     // valid control. Escape must not even enqueue a new request.
     assert_eq!(rig.desk().hub().requests().load().pending(&session()), 0);
-    assert!(bus.sent().is_empty());
+    assert_eq!(bus.sent(), [] as [ev_live::Command; 0]);
     rig.script.command(ev_host::Command::QuitRequested);
     rig.settle("disconnected editor cancels and quits", |desk| {
         desk.quit_requested()
     });
     assert!(rig.script.host().quit_called);
-    assert!(bus.sent().is_empty());
+    assert_eq!(bus.sent(), [] as [ev_live::Command; 0]);
 }
 
 #[test]
