@@ -172,13 +172,28 @@ fn measured_model(turn: &Turn, out: &mut Vec<Step>) {
 fn inferred_model(turn: &Turn, end: Time, out: &mut Vec<Step>) {
     let mut busy: Vec<(Time, Time)> = out.iter().map(|s| (s.start, s.end)).collect();
     busy.sort();
+    let mut responses = turn.calls.as_slice();
+    let chronological = responses.is_sorted_by_key(|response| response.time);
     let mut emit_gap = |start, finish| {
         // the answer recorded at, or just after, the end of the gap.
-        let item = turn
-            .calls
-            .iter()
-            .find(|r| r.time >= start && r.time <= finish + chrono::Duration::seconds(1))
-            .and_then(|r| r.item);
+        let response = if chronological {
+            // gaps start in order; an earlier response cannot match again.
+            while let [first, rest @ ..] = responses {
+                if first.time >= start {
+                    break;
+                }
+                responses = rest;
+            }
+            responses
+                .first()
+                .filter(|r| r.time <= finish + chrono::Duration::seconds(1))
+        } else {
+            // preserve the first matching record when timestamps go backward.
+            responses
+                .iter()
+                .find(|r| r.time >= start && r.time <= finish + chrono::Duration::seconds(1))
+        };
+        let item = response.and_then(|r| r.item);
         out.push(Step {
             kind: StepKind::Model,
             start,
@@ -300,6 +315,15 @@ mod tests {
         for (responses, expected) in [
             (vec![(3000, None), (3000, Some(2))], [None, None]),
             (vec![(3000, Some(7))], [Some(7), Some(7)]),
+            (
+                vec![
+                    (-1, Some(9)),
+                    (1000, None),
+                    (3000, Some(8)),
+                    (3000, Some(7)),
+                ],
+                [None, Some(8)],
+            ),
             (vec![(3001, Some(8)), (0, Some(9))], [Some(9), Some(8)]),
             (vec![(-1, Some(1)), (11_001, Some(2))], [None, None]),
         ] {
