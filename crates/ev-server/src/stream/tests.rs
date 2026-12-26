@@ -334,7 +334,7 @@ async fn an_events_response_names_its_lineage_before_the_replay() {
                     .to_str()
                     .unwrap()
                     .to_owned();
-                assert!(!header.is_empty());
+                assert_ne!(header, "");
                 let mut body = response.into_body();
                 let (replay, live) = read_live(&mut body).await;
                 assert_ne!(
