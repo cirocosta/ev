@@ -443,6 +443,59 @@ fn durable_source_only_restores_typed_input_and_does_not_resurrect_after_start()
 }
 
 #[test]
+fn durable_editor_extended_literal_survives_quit() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(dir.path());
+    let (mut rig, ledger) = rig_with_records(Some(records.clone()));
+    rig.type_text("@types/node");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.type_text("s");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert_eq!(rig.desk().start_message(), Some("@types/nodes"));
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records));
+    assert_eq!(rig.desk().start_message(), Some("@types/nodes"));
+    rig.click_label("Start");
+    rig.settle("literal plain create", |_| !created(&ledger).is_empty());
+    assert!(ledger.volumes.lock().unwrap().is_empty());
+}
+
+#[test]
+fn durable_editor_branch_with_hash_survives_quit() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(dir.path());
+    let (mut rig, ledger) = rig_with_records(Some(records.clone()));
+    rig.type_text("@git:git@gitlab.com:team/tool.git ");
+    rig.key(Key::Left, Modifiers::NONE, code::ARROW_LEFT);
+    rig.key(Key::Left, Modifiers::NONE, code::ARROW_LEFT);
+    rig.enter(false);
+    rig.click_label("default branch");
+    rig.type_text("fix/#42");
+    rig.enter(false);
+    assert_eq!(rig.desk().start_message(), Some("tool "));
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records));
+    assert_eq!(rig.desk().start_message(), Some("tool "));
+    rig.click_label("Start");
+    rig.settle("explicit volume create", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    let volumes = ledger.volumes.lock().unwrap();
+    let [input] = volumes[0].1.inputs.as_slice() else {
+        panic!("one source")
+    };
+    assert_eq!(
+        (
+            &*input.repository,
+            &*input.name,
+            &*input.branch,
+            &*input.commit
+        ),
+        ("git@gitlab.com:team/tool.git", "tool", "fix/#42", "")
+    );
+}
+
+#[test]
 fn durable_label_only_survives_relaunch() {
     let scratch = tempfile::tempdir().unwrap();
     let records = ev_desk::record::Records::new(scratch.path());

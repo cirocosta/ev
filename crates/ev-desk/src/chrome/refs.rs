@@ -152,6 +152,47 @@ impl Source {
         }
     }
 
+    /// A saved pill has separate fields: `#` in an edited branch is data,
+    /// not a delimiter in the mention grammar.
+    fn valid_saved(&self) -> bool {
+        if !valid_name(&self.name)
+            || self
+                .url
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+            || [&self.label, &self.detail, &self.branch]
+                .iter()
+                .any(|s| s.chars().any(char::is_control))
+        {
+            return false;
+        }
+        if self.kind != Kind::Git && !(self.branch.is_empty() && self.commit.is_empty()) {
+            return false;
+        }
+        match self.kind {
+            Kind::Git => {
+                self.branch.trim() == self.branch
+                    && valid_pin(&self.commit)
+                    && !self.url.contains('#')
+                    && git_url(&self.url).is_some_and(|(_, shown, label)| {
+                        shown == self.detail && label == self.label
+                    })
+                    && github_page(&self.url).is_none()
+            }
+            Kind::Pull => matches!(pull_url(&self.url, Some(&self.name)),
+                Some(Reading::Ready { source, .. }) if source == *self),
+            Kind::Jira => {
+                !self.detail.is_empty()
+                    && ev_protocol::valid_jira_issue_key(&self.label)
+                    && self
+                        .url
+                        .strip_prefix("https://")
+                        .and_then(|s| s.split_once("/browse/"))
+                        == Some((&self.detail, &self.label))
+            }
+        }
+    }
+
     /// The input the server copies into the session, for a source.
     fn input(&self) -> ev_protocol::VolumeInput {
         let mut input = ev_protocol::VolumeInput {
@@ -227,6 +268,10 @@ fn valid_name(name: &str) -> bool {
     ev_protocol::valid_input_name(name, false)
 }
 
+fn valid_pin(commit: &str) -> bool {
+    commit.is_empty() || (commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// The repository part of a Git URL: its transport, host/path for
 /// display, and the folder it would be cloned as.
 fn git_url(url: &str) -> Option<(&'static str, String, String)> {
@@ -268,6 +313,12 @@ fn github_path(url: &str) -> Option<&str> {
         .or_else(|| url.strip_prefix("http://"))?
         .split_once('/')?;
     is_github(host).then_some(path)
+}
+
+fn github_page(url: &str) -> Option<(&str, &str, &str)> {
+    let (owner, rest) = github_path(url)?.split_once('/')?;
+    let (repo, page) = rest.split_once('/')?;
+    (!page.is_empty()).then_some((owner, repo, page))
 }
 
 /// A pull request by its web address on GitHub or any other host:
@@ -438,11 +489,7 @@ fn read_grammar(token: &str) -> Reading {
                 Some((url, _)) if github_path(url).is_some() => (url, "", ""),
                 _ => (url, branch, commit),
             };
-            if let Some((owner, repo, page)) = github_path(url).and_then(|path| {
-                let (owner, rest) = path.split_once('/')?;
-                let (repo, page) = rest.split_once('/')?;
-                (!page.is_empty()).then_some((owner, repo, page))
-            }) {
+            if let Some((owner, repo, page)) = github_page(url) {
                 return Reading::Wrong(format!(
                     "\u{201c}{page}\u{201d} is a page of {owner}/{repo}: use {owner}/{repo}, \
                      then #branch if not the default"
@@ -489,9 +536,7 @@ fn read_grammar(token: &str) -> Reading {
                     ))
                 };
             };
-            if !commit.is_empty()
-                && (commit.len() != 40 || !commit.chars().all(|c| c.is_ascii_hexdigit()))
-            {
+            if !valid_pin(commit) {
                 return Reading::Wrong("A commit is its full 40-character hash".into());
             }
             let folder = folder(&inferred);
@@ -841,7 +886,9 @@ impl ev_ui::TextFieldHook for StripKeys<'_> {
             (Key::Tab | Key::Enter, Reading::Ready { .. }) => end_token(state),
             (Key::Escape, _) => {
                 let token = token_at(state.text(), state.selection().1);
-                self.refs.literal.extend(token.map(|(s, e)| s..e));
+                if let Some((start, end)) = token {
+                    self.refs.keep_literal(start..end);
+                }
             }
             _ => return false,
         }
@@ -904,9 +951,17 @@ fn pill_range(pill: &mut Pill) -> &mut Range<usize> {
     &mut pill.range
 }
 
-/// A bare range, for [`shift`].
-fn bare(range: &mut Range<usize>) -> &mut Range<usize> {
-    range
+/// Extending or joining a word changes the token even when none of its
+/// old bytes were replaced. Escape applies only to the complete word.
+fn shift_literals(ranges: &mut Vec<Range<usize>>, text: &str, edit: (usize, usize, usize)) {
+    shift(ranges, |r| r, edit);
+    ranges.retain(|r| {
+        text.get(..r.start)
+            .is_some_and(|s| s.chars().next_back().is_none_or(char::is_whitespace))
+            && text
+                .get(r.end..)
+                .is_some_and(|s| s.chars().next().is_none_or(char::is_whitespace))
+    });
 }
 
 /// The one edit between `old` and `new`: where it starts, where it ends
@@ -986,6 +1041,14 @@ pub(crate) struct Refs {
 }
 
 impl Refs {
+    pub(crate) fn keep_literal(&mut self, token: Range<usize>) {
+        self.literal
+            .retain(|r| r.end <= token.start || r.start >= token.end);
+        self.literal.push(token);
+        self.scan = None;
+        self.caret_read = None;
+    }
+
     pub(crate) fn from_saved(
         text: &str,
         mut pills: Vec<Pill>,
@@ -1006,9 +1069,7 @@ impl Refs {
         pills.sort_by_key(|p| p.range.start);
         for (id, pill) in pills.iter_mut().enumerate() {
             let s = &pill.source;
-            if text[pill.range.clone()] != s.label
-                || !matches!(read(&s.token()), Reading::Ready { source, .. } if source.same_as(s) && source.name == s.name)
-            {
+            if text[pill.range.clone()] != s.label || !s.valid_saved() {
                 return None;
             }
             pill.id = id as u64;
@@ -1051,7 +1112,7 @@ impl Refs {
         message.insert(with);
         let edit = (range.start, range.end, with.len());
         shift(&mut self.pills, pill_range, edit);
-        shift(&mut self.literal, bare, edit);
+        shift_literals(&mut self.literal, message.text(), edit);
         message.text().clone_into(&mut self.known);
     }
 
@@ -1131,7 +1192,7 @@ impl Refs {
         } else {
             shift(&mut self.pills, pill_range, (from, old_end, new_len));
         }
-        shift(&mut self.literal, bare, (from, old_end, new_len));
+        shift_literals(&mut self.literal, new, (from, old_end, new_len));
         // a redo: a token kept above is its label again, in its place;
         // an ordinary edit that reads the same is only words
         let redone = message.redone();
@@ -1871,9 +1932,50 @@ mod tests {
         assert!(
             Refs::from_saved(text, vec![pill.clone(), pill.clone()], literal.clone()).is_none()
         );
-        let mut invalid = pill;
-        invalid.source.name = "../escape".into();
-        assert!(Refs::from_saved(text, vec![invalid], literal).is_none());
+        assert!(Refs::from_saved("@types/nodes", vec![], vec![0..11, 0..12]).is_none());
+        for token in [
+            "folder=git:https://github.com/acme/répo",
+            "gh-pr:acme/app#32",
+            "jira:https://example.test/jira/browse/APP-4",
+        ] {
+            let Reading::Ready { mut source, .. } = read(token) else {
+                panic!("{token}")
+            };
+            assert!(source.valid_saved(), "{token}");
+            if source.kind != Kind::Git {
+                source.branch = "unexpected".into();
+                assert!(!source.valid_saved());
+            }
+        }
+        let source = &pill.source;
+        for invalid in [
+            Source {
+                name: "../escape".into(),
+                ..source.clone()
+            },
+            Source {
+                url: "no-endpoint".into(),
+                ..source.clone()
+            },
+            Source {
+                commit: "short".into(),
+                ..source.clone()
+            },
+            Source {
+                branch: "foo\nbar".into(),
+                ..source.clone()
+            },
+            Source {
+                detail: "misleading".into(),
+                ..source.clone()
+            },
+            Source {
+                kind: Kind::Pull,
+                ..source.clone()
+            },
+        ] {
+            assert!(!invalid.valid_saved());
+        }
     }
 
     #[test]
