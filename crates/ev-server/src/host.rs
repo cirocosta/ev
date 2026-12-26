@@ -20,7 +20,8 @@ impl Default for Cache {
 struct State {
     system: System,
     health: Option<(Instant, Value)>,
-    checkouts: Option<(Instant, Value)>,
+    checkouts: Vec<Value>,
+    last_scan: Option<Instant>,
     scanning: bool,
 }
 impl Cache {
@@ -34,11 +35,17 @@ impl Cache {
             .name("ev-checkouts".into())
             .spawn(move || {
                 for root in requests {
-                    let result = json!(scan(&root));
+                    // each production scan builds a fresh result without holding cache locks.
+                    let result =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scan(&root)));
                     let mut state = publish
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    state.checkouts = Some((Instant::now(), result));
+                    if let Ok(checkouts) = result {
+                        state.checkouts = checkouts;
+                    }
+                    // keep the last good list on unwind and rate-limit retries like successes.
+                    state.last_scan = Some(Instant::now());
                     state.scanning = false;
                 }
             })
@@ -66,9 +73,8 @@ impl Cache {
         }
         if !state.scanning
             && state
-                .checkouts
-                .as_ref()
-                .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(60))
+                .last_scan
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(60))
         {
             state.scanning = self.refresh.try_send(cwd.to_owned()).is_ok();
         }
@@ -79,11 +85,8 @@ impl Cache {
         report["os"] = json!(std::env::consts::OS);
         report["arch"] = json!(std::env::consts::ARCH);
         report["cpus"] = json!(std::thread::available_parallelism().map_or(1, usize::from));
-        report["dir"] = json!(cwd);
-        report["checkouts"] = state
-            .checkouts
-            .as_ref()
-            .map_or_else(|| json!([]), |(_, value)| value.clone());
+        report["dir"] = json!(cwd.to_str().unwrap_or_default());
+        report["checkouts"] = Value::Array(state.checkouts.clone());
         report["sessions"] =
             json!({"running":loaded.running,"approval":loaded.waiting,"idle":loaded.idle});
         report["shells"] = json!(loaded.shells);
@@ -147,9 +150,7 @@ fn scan(path: &Path, depth: usize, scanned: &mut usize, result: &mut Vec<Value>)
     }
     *scanned += 1;
     if let Some(repository) = repository_at(path) {
-        if !repository.is_empty() {
-            result.push(json!({"dir":path,"repo":repository}));
-        }
+        record_checkout(path, &repository, result);
         return;
     }
     if depth == 2 {
@@ -167,6 +168,13 @@ fn scan(path: &Path, depth: usize, scanned: &mut usize, result: &mut Vec<Value>)
         {
             scan(&entry.path(), depth + 1, scanned, result);
         }
+    }
+}
+fn record_checkout(path: &Path, repository: &str, result: &mut Vec<Value>) {
+    if !repository.is_empty()
+        && let Some(dir) = path.to_str()
+    {
+        result.push(json!({"dir":dir,"repo":repository}));
     }
 }
 fn repository_at(path: &Path) -> Option<String> {
@@ -286,6 +294,91 @@ mod tests {
         assert!(!json!(values).to_string().contains("secret"));
     }
     #[test]
+    fn skips_only_non_utf8_checkouts() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let invalid = root.path().join(OsString::from_vec(b"repo-\xff".to_vec()));
+        let valid = root.path().join("repo-\u{fffd}");
+        let other = root.path().join("a");
+        let url = "https://user:secret@example.org/group/repo.git?secret";
+        origin(&valid.join(".git/config"), url);
+        origin(&other.join(".git/config"), "https://example.org/a.git");
+        let values = match std::fs::create_dir(&invalid) {
+            Ok(()) => {
+                origin(&invalid.join(".git/config"), url);
+                find_checkouts(root.path())
+            }
+            // some filesystems reject the name before we can enumerate it.
+            // feed the same bytes and parsed origin to the reporting step.
+            Err(e) if e.raw_os_error() == Some(rustix::io::Errno::ILSEQ.raw_os_error()) => {
+                let mut values = find_checkouts(root.path());
+                record_checkout(&invalid, &repository_at(&valid).unwrap(), &mut values);
+                values
+            }
+            Err(e) => panic!("create fixture: {e}"),
+        };
+        assert_eq!(
+            json!(values),
+            json!([
+                {"dir":other,"repo":"example.org/a"},
+                {"dir":valid,"repo":"example.org/group/repo"}
+            ])
+        );
+    }
+
+    #[test]
+    fn reports_health_without_aliasing_a_non_utf8_cwd() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join(OsStr::from_bytes(b"cwd-\xff"));
+        let report = Cache::default().report(&cwd, root.path(), ev_session::Loaded::default());
+        let host: ev_client::Host = serde_json::from_value(report).unwrap();
+        assert!(host.dir.is_empty());
+        assert!(host.cpus > 0);
+    }
+
+    fn expire_scan(cache: &Cache) {
+        *cache.state.lock().unwrap().last_scan.as_mut().unwrap() -= Duration::from_secs(60);
+    }
+
+    fn wait_for_scan(cache: &Cache) {
+        let until = Instant::now() + Duration::from_secs(3);
+        while cache.state.lock().unwrap().scanning {
+            assert!(Instant::now() < until, "scan still in flight");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn failed_scan_keeps_snapshot_and_allows_later_refresh() {
+        let root = tempfile::tempdir().unwrap();
+        let mut attempt = 0;
+        let cache = Cache::with_scanner(move |_| {
+            attempt += 1;
+            assert_ne!(attempt, 2, "injected scanner panic");
+            vec![json!(attempt)]
+        });
+        let report = || cache.report(root.path(), root.path(), ev_session::Loaded::default());
+        assert_eq!(report()["checkouts"], json!([]));
+        wait_for_scan(&cache);
+        assert_eq!(report()["checkouts"], json!([1]));
+        expire_scan(&cache);
+        assert_eq!(report()["checkouts"], json!([1]));
+        wait_for_scan(&cache);
+        for _ in 0..8 {
+            assert_eq!(report()["checkouts"], json!([1]));
+            wait_for_scan(&cache);
+        }
+        expire_scan(&cache);
+        assert_eq!(report()["checkouts"], json!([1]));
+        wait_for_scan(&cache);
+        assert_eq!(report()["checkouts"], json!([3]));
+    }
+
+    #[test]
     fn reports_while_checkout_scanner_is_held() {
         use std::sync::mpsc;
         let root = tempfile::tempdir().unwrap();
@@ -320,7 +413,7 @@ mod tests {
             std::thread::yield_now();
         }
         // expire the completed snapshot without sleeping for its TTL.
-        cache.state.lock().unwrap().checkouts.as_mut().unwrap().0 -= Duration::from_secs(60);
+        expire_scan(&cache);
         std::fs::remove_dir_all(root.path().join("repo")).unwrap();
         assert_eq!(report()["checkouts"], expected);
         assert_eq!(scans.recv_timeout(timeout).unwrap(), worker);

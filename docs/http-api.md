@@ -85,9 +85,11 @@ reconnect.
 | `host` | A report of the machine: `os`, `arch`, `cpus`, `dir`, `checkouts`, `sessions` (counts of loaded sessions), `shells`, and load, memory, and disk figures. |
 
 `host.checkouts` is the last completed scan of the server's working directory.
-It is empty until the first scan finishes. A report requests a
-background refresh if the snapshot is at least 60 seconds old; it does not
-wait for discovery to return health or version information.
+It is empty until the first successful scan. A report requests a background
+refresh if at least 60 seconds have passed since the last attempt finished.
+It does not wait for discovery to return health or version information.
+Checkout paths that cannot be represented as UTF-8 are omitted, not renamed.
+If the working directory itself is not UTF-8, `host.dir` is an empty string.
 
 ## A complete exchange
 
