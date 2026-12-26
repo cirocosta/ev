@@ -882,19 +882,6 @@ impl Session {
         }
         check_loaded(owner)
     }
-    /// Authorize an action without changing control. Apply the transfer
-    /// only after a fresh durable append, still under the owner lock.
-    fn admit_with_control(&self, owner: &Inner, client: &str, take_control: bool) -> Result<bool> {
-        if !take_control {
-            self.action(owner, client)?;
-            return Ok(false);
-        }
-        Self::admit_action(owner, client)?;
-        if owner.unloaded {
-            return Err(SessionError::closed());
-        }
-        Ok(owner.controller != client)
-    }
     pub fn planning(&self, client: &str, enabled: bool) -> Result<()> {
         self.planning_receipt(client, enabled, None).map(drop)
     }
@@ -948,33 +935,6 @@ impl Session {
             AppendClass::Normal,
         )?;
         Ok((owner.state.last_seq, owner.journal.lineage.clone()))
-    }
-    #[expect(
-        clippy::unused_self,
-        reason = "command admission is kept on the owning session interface"
-    )]
-    fn action(&self, owner: &Inner, client: &str) -> Result<()> {
-        check_controller(owner, client)?;
-        Self::admit_action(owner, client)
-    }
-    fn admit_action(owner: &Inner, client: &str) -> Result<()> {
-        if owner.cascading {
-            return Err(SessionError::conflict("a child stop is in progress"));
-        }
-        if owner.state.closed || owner.stopping {
-            return Err(SessionError::closed());
-        }
-        if client.is_empty() {
-            return Err(SessionError::invalid("a client identity is required"));
-        }
-        // a volume session's input waits for readiness in the authority;
-        // closing an unready one must stay possible.
-        if owner.state.session["workspace"].is_object() && !owner.state.workspace_ready() {
-            return Err(SessionError::unavailable(
-                "the managed workspace is not ready",
-            ));
-        }
-        Ok(())
     }
 }
 
@@ -1103,17 +1063,6 @@ fn frame(kind: &str, key: &str, value: Value) -> Value {
     let mut frame = json!({"time":now(),"type":kind});
     frame[key] = value;
     frame
-}
-
-/// Refuse a client other than the one controlling the session, if one does.
-fn check_controller(owner: &Inner, client: &str) -> Result<()> {
-    if !owner.controller.is_empty() && owner.controller != client {
-        return Err(SessionError::new(
-            ErrorCode::NotController,
-            "another client controls this session",
-        ));
-    }
-    Ok(())
 }
 
 /// Refuse a session whose journal failed or that has unloaded.

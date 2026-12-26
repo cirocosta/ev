@@ -2,9 +2,8 @@
 
 use ev_protocol::ArchiveRequest;
 
-use crate::{
-    Arc, Duration, Inner, Ordering, Result, Session, SessionError, check_controller, lock, text,
-};
+use crate::control::check_controller;
+use crate::{Arc, Duration, Inner, Ordering, Result, Session, SessionError, lock, text};
 
 pub(super) struct CascadeFence<'a> {
     session: &'a Arc<Session>,
