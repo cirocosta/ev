@@ -136,6 +136,11 @@ impl Folds {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static PASSIVE_WAIT: std::cell::Cell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::Cell::new(None) };
+}
+
 impl Passive {
     fn look<'a>(&'a self, id: &'a str, stamp: FileKey) -> FoldLookup<'a> {
         let mut folds = lock(&self.state);
@@ -143,6 +148,10 @@ impl Passive {
             return FoldLookup::Kept(kept);
         }
         if folds.flights.contains(id) {
+            #[cfg(test)]
+            if let Some(ready) = PASSIVE_WAIT.take() {
+                let _ = ready.send(());
+            }
             drop(
                 self.landed
                     .wait_while(folds, |folds| folds.flights.contains(id)),
