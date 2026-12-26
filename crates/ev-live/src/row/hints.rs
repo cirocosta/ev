@@ -2,6 +2,8 @@
 //! the verb. The wording follows the product's; a hint is one short line
 //! and never holds a control or bidi character.
 
+use std::borrow::Cow;
+
 use ev_protocol::{DiffFacts, ToolCall, ToolCallItem};
 
 use super::shell;
@@ -42,6 +44,11 @@ fn on_server(tool: &str, server: &str) -> Option<String> {
 
 /// A tool's name as people read it: a remote MCP tool is `TOOL on SERVER`.
 pub fn tool_label(name: &str) -> String {
+    display_name(name).into_owned()
+}
+
+/// Most tools already carry their display name.
+pub(crate) fn display_name(name: &str) -> Cow<'_, str> {
     match name {
         "mcp_search" => "MCP search".into(),
         "mcp_select_tool" => "MCP selection".into(),
@@ -49,7 +56,7 @@ pub fn tool_label(name: &str) -> String {
             .strip_prefix("mcp__")
             .and_then(|rest| rest.split_once("__"))
             .and_then(|(server, tool)| on_server(tool, server))
-            .unwrap_or_else(|| name.to_string()),
+            .map_or(Cow::Borrowed(name), Cow::Owned),
     }
 }
 

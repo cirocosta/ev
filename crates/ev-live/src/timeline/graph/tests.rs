@@ -343,6 +343,7 @@ fn historical_model_is_not_replaced_by_next_turn_settings() {
 
 #[test]
 fn long_hints_have_eighty_characters_without_the_chart_prefix() {
+    let mut label = String::new();
     for (name, arguments, category) in [
         (
             "shell",
@@ -371,7 +372,7 @@ fn long_hints_have_eighty_characters_without_the_chart_prefix() {
             result: None,
             child: None,
         };
-        let (chart, meta) = crate::timeline::tool_label(&tool, "/w", true);
+        let (chart, meta) = crate::timeline::tool_label(&tool, "/w", true, &mut label);
         let hint = crate::row::hints::shared_hint(&tool, "/w");
         let graph_hint = if name == "shell" {
             crate::row::tools::argument(&tool.call, "command")
