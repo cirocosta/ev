@@ -33,6 +33,9 @@ rustix = { version = "1", features = ["fs", "process"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 mimalloc = { version = "0.1", default-features = false, optional = true }
 
+[dev-dependencies]
+ev-store = { path = "../ev-store", features = ["test-support"] }
+
 [features]
 test-support = []
 # fixtures, timing and allocation counts for `make server-perf`.
