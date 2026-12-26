@@ -140,7 +140,7 @@ fn decodes_alike(e: &Event) -> bool {
         delegation_budget: _,
         file_edit,
         shell_lifecycle,
-        retired_workspace_base: _,
+        retired_workspace_base: (),
         workspace_sources,
         workspace_ready,
         workspace_error,
