@@ -580,7 +580,11 @@ mod tests {
     fn route_index_matches_dispatcher() {
         use std::collections::BTreeMap;
 
-        let docs = include_str!("../../../docs/http-api-routes.md");
+        let docs = concat!(
+            include_str!("../../../docs/http-api-routes.md"),
+            "\n",
+            include_str!("../../../docs/http-api-integrations.md"),
+        );
         let mut indexed = BTreeMap::new();
         let mut problems = Vec::new();
         // only endpoint index tables, not access legends or stream summaries.
