@@ -309,13 +309,18 @@ fn open_fence_rows(src: &str, before: u32) -> Option<Parsed> {
         return None;
     }
     let indent = opener.len() - opener.trim_start_matches(' ').len();
-    let mut text = String::with_capacity(body.len());
-    for line in body.split_inclusive('\n') {
-        let strip = line.len() - line.trim_start_matches(' ').len();
-        text.push_str(&line[strip.min(indent)..]);
-    }
+    let mut text = if indent == 0 {
+        Cow::Borrowed(body)
+    } else {
+        let mut text = String::with_capacity(body.len());
+        for line in body.split_inclusive('\n') {
+            let strip = line.len() - line.trim_start_matches(' ').len();
+            text.push_str(&line[strip.min(indent)..]);
+        }
+        Cow::Owned(text)
+    };
     if text.contains('\r') {
-        text = text.replace("\r\n", "\n");
+        text = Cow::Owned(text.replace("\r\n", "\n"));
     }
     let text = text.strip_suffix('\n').unwrap_or(&text);
     let mut parsed = Parsed::default();
@@ -440,6 +445,8 @@ mod tests {
             "a\nb\n",
             "a\n\nb",
             "  indented\n    more\n",
+            "  α🦀",
+            "  α🦀\n",
             "tab\tsep\n",
             "crlf\r\nlines\r\n",
             "trailing   \n   \n",
