@@ -89,6 +89,11 @@ request and its approved review before replaying pending writes, then checks
 admission again against the replayed state. Lifecycle owns the close fence and
 workspace cleanup.
 
+[Session deletion](../crates/ev-session/src/lifecycle/deletion.rs) writes a
+tombstone before retiring files and unlinks the journal after removing blobs
+and the companion file. A retry checks under the manager fence that it still
+owns the same loaded session or tombstoned journal before removing anything.
+
 ### Event types
 
 These are the main journal event types. The payload field usually has
