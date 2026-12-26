@@ -22,6 +22,7 @@ use rustc_hash::FxHasher;
 
 mod blocks;
 mod candidates;
+mod columns;
 mod derive;
 mod detail;
 pub mod document;

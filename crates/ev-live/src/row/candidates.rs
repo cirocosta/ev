@@ -29,7 +29,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::model::{Candidate, Span, SpanStyle};
+use super::model::{Candidate, Span, SpanStyle, TextBlock};
 
 /// Cells kept by display columns.
 pub const TOP: usize = 4;
@@ -40,98 +40,127 @@ pub const FRONT: usize = 6;
 /// cut frontier is judged at.
 const RATIOS: [f32; 6] = [0.7, 0.85, 1.0, 1.2, 1.4, 1.7];
 
-/// One body cell, as offered.
+/// One cell, as offered.
 #[derive(Clone, Copy)]
 pub(super) struct Offer<'a> {
-    pub text: &'a str,
-    /// The spans of the row, over the row's text.
-    pub spans: &'a [Span],
+    pub row: &'a TextBlock,
     /// The cell's bytes in the row's text.
     pub cell: (u32, u32),
     pub width: u32,
 }
 
 impl Offer<'_> {
+    pub fn text(&self) -> &str {
+        cell_text(&self.row.text, self.cell)
+    }
+
     /// Display columns of the cell inside inline code.
     fn code(&self) -> u32 {
         let (start, end) = (self.cell.0 as usize, self.cell.1 as usize);
-        self.spans
+        self.row
+            .spans
             .iter()
             .filter(|span| span.style.has(SpanStyle::CODE))
             .filter_map(|span| {
                 let from = (span.range.start as usize).max(start);
                 let to = (span.range.end as usize).min(end);
-                (from < to).then(|| self.text.get(from - start..to - start))?
+                (from < to).then(|| self.text().get(from - start..to - start))?
             })
             .map(super::markdown::display_width)
             .sum()
     }
 }
 
-/// A cell kept, with its columns of prose and of code.
+fn cell_text(row: &str, (start, end): (u32, u32)) -> &str {
+    row.get(start as usize..end as usize).unwrap_or_default()
+}
+
+/// A cell kept, with its columns of prose and of code. It shares the text
+/// and the spans of its row.
 #[derive(Clone)]
-struct Kept<'a> {
-    offer: Offer<'a>,
+struct Kept {
+    text: Arc<str>,
+    spans: Arc<[Span]>,
+    cell: (u32, u32),
     plain: u32,
     code: u32,
 }
 
-impl Kept<'_> {
+impl Kept {
+    fn new(offer: &Offer, plain: u32, code: u32) -> Self {
+        Self {
+            text: Arc::clone(&offer.row.text),
+            spans: Arc::clone(&offer.row.spans),
+            cell: offer.cell,
+            plain,
+            code,
+        }
+    }
+
     fn total(&self) -> u32 {
         self.plain + self.code
+    }
+
+    fn is(&self, text: &str, code: u32) -> bool {
+        self.code == code && cell_text(&self.text, self.cell) == text
     }
 }
 
 /// The candidates of one column, as its cells are offered.
-#[derive(Default)]
-pub(super) struct Picker<'a> {
-    top: Vec<Kept<'a>>,
-    front: Vec<Kept<'a>>,
+#[derive(Clone, Default)]
+pub(super) struct Picker {
+    top: Vec<Kept>,
+    front: Vec<Kept>,
 }
 
-impl<'a> Picker<'a> {
-    pub fn offer(&mut self, offer: Offer<'a>) {
-        let code = if offer.spans.is_empty() {
+impl Picker {
+    /// Offers the column's next cell. Returns whether it was kept: when
+    /// not, the candidates are what they were.
+    pub fn offer(&mut self, offer: &Offer) -> bool {
+        let code = if offer.row.spans.is_empty() {
             0
         } else {
             offer.code()
         };
-        let kept = Kept {
-            offer,
-            plain: offer.width.saturating_sub(code),
-            code,
-        };
-        self.offer_top(&kept);
-        self.offer_front(kept);
+        let plain = offer.width.saturating_sub(code);
+        let top = self.offer_top(offer, plain, code);
+        let front = self.offer_front(offer, plain, code);
+        top || front
     }
 
-    fn offer_top(&mut self, kept: &Kept<'a>) {
+    fn offer_top(&mut self, offer: &Offer, plain: u32, code: u32) -> bool {
+        let total = plain + code;
         let full = self.top.len() == TOP;
         // ties keep the first, so a cell must beat the last to enter
-        if full && self.top[TOP - 1].total() >= kept.total() {
-            return;
+        if full && self.top[TOP - 1].total() >= total {
+            return false;
         }
         // the same text set in code is another cell
-        if self.top.iter().any(|k| same(k, kept)) {
-            return;
+        let text = offer.text();
+        if self.top.iter().any(|k| k.is(text, code)) {
+            return false;
         }
-        let at = self.top.partition_point(|k| k.total() >= kept.total());
-        self.top.insert(at, kept.clone());
+        let at = self.top.partition_point(|k| k.total() >= total);
+        self.top.insert(at, Kept::new(offer, plain, code));
         self.top.truncate(TOP);
+        true
     }
 
-    fn offer_front(&mut self, kept: Kept<'a>) {
-        let dominated = |k: &Kept| k.plain >= kept.plain && k.code >= kept.code;
-        if self.front.iter().any(dominated) {
-            return;
+    fn offer_front(&mut self, offer: &Offer, plain: u32, code: u32) -> bool {
+        if self
+            .front
+            .iter()
+            .any(|k| k.plain >= plain && k.code >= code)
+        {
+            return false;
         }
-        self.front
-            .retain(|k| !(kept.plain >= k.plain && kept.code >= k.code));
-        self.front.push(kept);
+        self.front.retain(|k| !(plain >= k.plain && code >= k.code));
+        self.front.push(Kept::new(offer, plain, code));
         if self.front.len() > FRONT {
             let least = self.least_competitive();
             self.front.remove(least);
         }
+        true
     }
 
     /// The frontier cell that comes closest to the best at no ratio.
@@ -156,27 +185,26 @@ impl<'a> Picker<'a> {
     }
 
     /// The kept cells, the widest in display columns first, each once.
-    pub fn finish(self) -> Arc<[Candidate]> {
-        let mut all = self.top;
-        for kept in self.front {
-            if !all.iter().any(|k| same(k, &kept)) {
+    pub fn finish(&self) -> Arc<[Candidate]> {
+        let mut all: Vec<&Kept> = self.top.iter().collect();
+        for kept in &self.front {
+            let text = cell_text(&kept.text, kept.cell);
+            if !all.iter().any(|k| k.is(text, kept.code)) {
                 all.push(kept);
             }
         }
         all.sort_by_key(|k| std::cmp::Reverse(k.total()));
-        all.iter().map(|k| candidate(&k.offer)).collect()
+        all.iter()
+            .map(|k| candidate(&k.text, &k.spans, k.cell))
+            .collect()
     }
 }
 
-fn same(a: &Kept, b: &Kept) -> bool {
-    a.code == b.code && a.offer.text == b.offer.text
-}
-
-/// The cell as a text of its own, with its spans moved to it.
-pub(super) fn candidate(offer: &Offer) -> Candidate {
-    let (start, end) = offer.cell;
-    let spans: Vec<Span> = offer
-        .spans
+/// The cell of a row of `text` and `spans` as a text of its own, with its
+/// spans moved to it.
+pub(super) fn candidate(text: &str, spans: &[Span], cell: (u32, u32)) -> Candidate {
+    let (start, end) = cell;
+    let spans: Vec<Span> = spans
         .iter()
         .filter(|span| span.range.start < end && span.range.end > start)
         .map(|span| Span {
@@ -185,7 +213,7 @@ pub(super) fn candidate(offer: &Offer) -> Candidate {
         })
         .collect();
     Candidate {
-        text: offer.text.into(),
+        text: cell_text(text, cell).into(),
         spans: spans.into(),
     }
 }

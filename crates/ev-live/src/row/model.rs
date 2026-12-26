@@ -266,6 +266,20 @@ pub struct TableShape {
     pub last: bool,
 }
 
+impl TableShape {
+    /// This shape as the last of `rows` rows has it.
+    pub(super) fn ending(&self, rows: u32) -> Self {
+        Self {
+            columns: self.columns.clone(),
+            widest: self.widest.clone(),
+            heads: self.heads.clone(),
+            candidates: self.candidates.clone(),
+            rows,
+            last: true,
+        }
+    }
+}
+
 impl PartialEq for TableShape {
     fn eq(&self, other: &Self) -> bool {
         self.columns == other.columns
