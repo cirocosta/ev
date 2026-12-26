@@ -183,15 +183,15 @@ fn describe_sources(inputs: &[crate::VolumeInput]) -> String {
         } else if !input.directory.is_empty() {
             format!("{}=dir:{}", input.name, input.directory)
         } else if !input.repository.is_empty() {
-            format!("{}=git:{}#{}", input.name, input.repository, input.branch)
-                .trim_end_matches('#')
-                .to_owned()
+            let mut source = format!("{}=git:{}#{}", input.name, input.repository, input.branch);
+            source.truncate(source.trim_end_matches('#').len());
+            source
         } else if !input.pull_request.is_empty() {
             format!("{}=github-pr:{}", input.name, input.pull_request)
         } else {
-            format!("{}=volume:{}/{}", input.name, input.volume, input.path)
-                .trim_end_matches('/')
-                .to_owned()
+            let mut source = format!("{}=volume:{}/{}", input.name, input.volume, input.path);
+            source.truncate(source.trim_end_matches('/').len());
+            source
         }
     };
     inputs.iter().map(describe).collect::<Vec<_>>().join(", ")
@@ -2227,6 +2227,27 @@ mod tests {
     thread_local! {
         /// How many times a delegation was shown on a call.
         pub(super) static VISITS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn source_labels_trim_only_their_trailing_separators() {
+        let inputs = [
+            crate::VolumeInput {
+                name: "code".into(),
+                repository: "/repo#".into(),
+                ..Default::default()
+            },
+            crate::VolumeInput {
+                name: "notes".into(),
+                volume: "v".into(),
+                path: "docs/案//".into(),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            describe_sources(&inputs),
+            "code=git:/repo, notes=volume:v/docs/案"
+        );
     }
 
     /// Overlays the delegations on every tool call, as before.
