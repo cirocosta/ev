@@ -8,6 +8,34 @@ const LIVE: &str = r#"{"time":"2026-10-18T10:00:00Z","type":"live"}"#;
 const CLOSE: &str = r#"{"seq":4,"time":"2026-10-18T10:00:00Z","type":"close"}"#;
 const BAD: &str = r#"{"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":7}"#;
 
+#[tokio::test]
+async fn small_prefixes_reuse_the_buffer_and_keep_the_partial_tail() {
+    let line = format!("{LIVE}\n");
+    let mut pending = Vec::new();
+    for _ in 0..256 {
+        pending.extend_from_slice(line.as_bytes());
+        let capacity = pending.capacity();
+        assert_eq!(
+            decode_prefix(&mut pending, line.len()).await.unwrap().len(),
+            1
+        );
+        assert_eq!(pending, [] as [u8; 0]);
+        assert_eq!(pending.capacity(), capacity);
+    }
+
+    let split = line.len() / 2;
+    pending.extend_from_slice(line.as_bytes());
+    pending.extend_from_slice(&line.as_bytes()[..split]);
+    decode_prefix(&mut pending, line.len()).await.unwrap();
+    assert_eq!(pending, &line.as_bytes()[..split]);
+    pending.extend_from_slice(&line.as_bytes()[split..]);
+    let decoded = decode_prefix(&mut pending, line.len()).await.unwrap();
+    let mut signals = Vec::new();
+    deliver_block(decoded, &mut 0, &mut true, &mut signals, &mut false).unwrap();
+    assert!(matches!(signals.as_slice(), [Signal::Event(event)] if event.kind == TYPE_LIVE));
+    assert_eq!(pending, [] as [u8; 0]);
+}
+
 fn named(body: &str, lineage: &str) -> String {
     ok(body).replacen(
         "Content-Type:",

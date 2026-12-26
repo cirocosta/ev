@@ -258,9 +258,7 @@ where
             }
             continue;
         };
-        let tail = pending.split_off(cut + 1);
-        let block = std::mem::replace(&mut pending, tail);
-        let decoded = decode_block(block).await?;
+        let decoded = decode_prefix(&mut pending, cut + 1).await?;
         let mut signals = Vec::with_capacity(decoded.len());
         let mut next_after = *after;
         let outcome = deliver_block(
@@ -333,14 +331,17 @@ pub fn decode_chunk(block: &[u8], after: &mut u64) -> Result<Vec<Signal>, Error>
     Ok(signals)
 }
 
-/// Decodes a block of whole lines: where it lies when it is small, on the
-/// blocking pool when it is large.
-async fn decode_block(block: Vec<u8>) -> Result<Vec<Decoded>, Error> {
-    if block.len() < PARALLEL_BYTES {
+/// Consumes the complete lines, retaining the buffer for small live reads.
+/// Large replay blocks transfer ownership to the blocking pool.
+async fn decode_prefix(pending: &mut Vec<u8>, end: usize) -> Result<Vec<Decoded>, Error> {
+    if end < PARALLEL_BYTES {
         let mut out = Vec::new();
-        decode_lines(&block, &mut out);
+        decode_lines(&pending[..end], &mut out);
+        drop(pending.drain(..end));
         return Ok(out);
     }
+    let tail = pending.split_off(end);
+    let block = std::mem::replace(pending, tail);
     tokio::task::spawn_blocking(move || {
         let mut out = Vec::new();
         decode_lines(&block, &mut out);
