@@ -349,6 +349,8 @@ fn profile_walk(
                 target: head.span.target,
             });
             frame.aggregate_ms = frame.child_sum(walk)?;
+            // Turns stay separate even when their labels match. The
+            // session root never merges siblings in this grouping.
             output.children.push(frame);
         } else {
             let unobserved = duration(clip).saturating_sub(covered_ms);
@@ -576,8 +578,18 @@ impl Builder {
     }
 
     fn merge(&mut self, other: Self, walk: &mut Walk<'_>) -> Result<()> {
+        const LINEAR: usize = 4;
         walk.visit()?;
-        if let Some(&at) = self.index.get(&other.key) {
+        // Most operation groups have only a handful of children. Build
+        // their index once, when a fifth distinct key arrives.
+        let at = if self.index.is_empty() {
+            self.children
+                .iter()
+                .position(|child| child.key == other.key)
+        } else {
+            self.index.get(&other.key).copied()
+        };
+        if let Some(at) = at {
             let same = &mut self.children[at];
             same.aggregate_ms = same.aggregate_ms.saturating_add(other.aggregate_ms);
             same.inclusive_ms = same.inclusive_ms.saturating_add(other.inclusive_ms);
@@ -586,7 +598,18 @@ impl Builder {
                 same.merge(child, walk)?;
             }
         } else {
-            self.index.insert(other.key.clone(), self.children.len());
+            if self.children.len() == LINEAR {
+                self.index.reserve(LINEAR + 1);
+                self.index.extend(
+                    self.children
+                        .iter()
+                        .enumerate()
+                        .map(|(i, child)| (child.key.clone(), i)),
+                );
+            }
+            if !self.index.is_empty() {
+                self.index.insert(other.key.clone(), self.children.len());
+            }
             self.children.push(other);
         }
         Ok(())

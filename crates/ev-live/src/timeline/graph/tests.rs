@@ -54,6 +54,48 @@ fn node(kind: Kind, label: &str, start: i64, end: i64, depth: u8) -> Node {
     }
 }
 
+#[test]
+fn small_groups_keep_exact_command_identity_as_the_index_grows() {
+    let command = |n: u64, target| {
+        let mut frame = Builder::new(GraphKey {
+            kind: Some(Kind::Shell),
+            label: "shared preview".into(),
+            identity: Some(format!("script {n}").into()),
+        });
+        frame.aggregate_ms = 1;
+        frame.inclusive_ms = 1;
+        frame.target = Some(RowId(target));
+        frame
+    };
+    let mut parent = Builder::new(GraphKey {
+        kind: None,
+        label: "root".into(),
+        identity: None,
+    });
+    let mut walk = Walk::new(None);
+    for n in 0..6 {
+        parent.merge(command(n, n), &mut walk).unwrap();
+        parent.merge(command(0, 9), &mut walk).unwrap();
+        parent.merge(command(n, n), &mut walk).unwrap();
+        assert_eq!(parent.children.len(), usize::try_from(n).unwrap() + 1);
+        assert_eq!(parent.children[0].target, None);
+        if n < 4 {
+            assert_eq!(parent.index.capacity(), 0);
+        }
+    }
+    for n in 0..6 {
+        parent.merge(command(n, n), &mut walk).unwrap();
+    }
+    let frame = parent.finish(&mut walk).unwrap();
+    assert_eq!(frame.children.len(), 6);
+    assert_eq!(frame.children[0].aggregate_ms, 9);
+    assert_eq!(frame.children[0].target, None);
+    for (n, child) in frame.children.iter().enumerate().skip(1) {
+        assert_eq!(child.target, Some(RowId(u64::try_from(n).unwrap())));
+        assert_eq!(child.aggregate_ms, 3);
+    }
+}
+
 fn shell_history(commands: &[&str]) -> Arc<SessionTimeline> {
     let mut events = vec![
         (0, "session", json!({"id": "shell-identity", "cwd": "/w"})),
