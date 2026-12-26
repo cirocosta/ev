@@ -34,7 +34,11 @@ impl Label {
 /// Lays out Markdown `text`, whose `*` and `_` emphasis markers do not
 /// show, as Pele reads labels that Mermaid treats as Markdown.
 pub fn layout_markdown(text: &str, font: Font, measure: &dyn Measure, wrap: f64) -> Label {
-    layout(&strip_emphasis(text), font, measure, wrap)
+    if text.contains(['*', '_']) {
+        layout(&strip_emphasis(text), font, measure, wrap)
+    } else {
+        layout(text, font, measure, wrap)
+    }
 }
 
 /// Removes Markdown emphasis markers by the rules of Pele's `label.ts`: a
@@ -246,6 +250,15 @@ mod tests {
             strip_emphasis("snake_case and a * b"),
             "snake_case and a * b"
         );
+    }
+
+    #[test]
+    fn lays_out_plain_and_emphasized_markdown_labels_the_same() {
+        let measure = FixedWidth(1.);
+        let plain = layout_markdown("café<br>tea", FONT, &measure, 100.);
+        let emphasized = layout_markdown("_café_<br>**tea**", FONT, &measure, 100.);
+        assert_eq!(plain.lines, ["café", "tea"]);
+        assert_eq!(plain, emphasized);
     }
 
     #[test]
