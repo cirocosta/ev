@@ -267,14 +267,13 @@ impl View {
 }
 
 /// The children of each session, by key, for a walk of subagent trees.
-fn children_of(dir: &View) -> FxHashMap<SessionKey, Vec<Arc<Summary>>> {
-    let mut children: FxHashMap<SessionKey, Vec<Arc<Summary>>> = FxHashMap::default();
+type Children<'a> = FxHashMap<&'a SessionKey, Vec<&'a Summary>>;
+
+fn children_of(dir: &View) -> Children<'_> {
+    let mut children = Children::default();
     for summary in &dir.rows {
         if let Parent::Found(parent) = dir.parent(summary) {
-            children
-                .entry(parent.key.clone())
-                .or_default()
-                .push(Arc::clone(summary));
+            children.entry(&parent.key).or_default().push(summary);
         }
     }
     children
@@ -296,9 +295,9 @@ pub(crate) fn archive_tree(dir: &View, key: &SessionKey) -> Option<Vec<SessionKe
     let mut at = 0;
     while at < order.len() {
         let parent = order[at];
-        for child in children.get(&parent.key).into_iter().flatten() {
+        for &child in children.get(&parent.key).into_iter().flatten() {
             if child.status != SessionStatus::Closed && seen.insert(&child.key) {
-                order.push(child.as_ref());
+                order.push(child);
             }
         }
         at += 1;
@@ -455,7 +454,7 @@ fn damaged(summary: &Summary) -> bool {
 fn visit(
     key: &SessionKey,
     dir: &View,
-    children: &FxHashMap<SessionKey, Vec<Arc<Summary>>>,
+    children: &Children<'_>,
     active: &mut FxHashSet<SessionKey>,
     done: &mut FxHashSet<SessionKey>,
     out: &mut Vec<Arc<Summary>>,
