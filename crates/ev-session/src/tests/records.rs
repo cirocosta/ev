@@ -90,6 +90,54 @@ fn paging_an_unloaded_journal_folds_each_version_once() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn dormant_transcript_preserves_whitespace_but_rejects_an_incomplete_tail() {
+    let (root, manager, id, incarnation) = unloaded(2048, 200);
+    let path = manager.path(&id);
+    let stored = fs::read(&path).unwrap();
+    let mut spaced = Vec::new();
+    for line in stored.split_inclusive(|&byte| byte == b'\n') {
+        spaced.extend_from_slice(b"  ");
+        spaced.extend_from_slice(&line[..line.len() - 1]);
+        spaced.extend_from_slice(b" \t\r\n");
+    }
+    fs::write(&path, &spaced).unwrap();
+    assert_eq!(manager.read_transcript(&id, &incarnation).unwrap(), spaced);
+    spaced.pop();
+    fs::write(&path, &spaced).unwrap();
+    let error = manager.read_transcript(&id, &incarnation).unwrap_err();
+    assert_eq!(error.message, "session transcript is incomplete");
+    assert!(manager.loaded(&id).is_none());
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(feature = "perf")]
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn dormant_transcript_benchmark() {
+    use crate::perf::{Timer, repeat, report};
+
+    let (root, manager, id, incarnation) = unloaded(2400 << 10, 2048);
+    let stored = fs::read(manager.path(&id)).unwrap();
+    let samples = repeat(2, 20, Duration::from_secs(2), || {
+        let timer = Timer::start();
+        let read = manager.read_transcript(&id, &incarnation).unwrap();
+        let sample = timer.stop();
+        assert!(read == stored, "a dormant transcript is the original file");
+        sample
+    });
+    report(
+        "transcript.read",
+        "dormant",
+        1,
+        stored.len() as u64,
+        &samples,
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// Reproduce with `cargo test -p ev-session --release records_benchmark -- --ignored --nocapture`.
 #[test]
 #[ignore = "bounded journal paging performance experiment"]
