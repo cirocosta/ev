@@ -1,0 +1,47 @@
+/tmp/dot-archive-perf.AwxqsU/profile-walk-base: instruments, 1.94 s recorded, 2 tracks, 102 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        4  4.00 ms  Main Thread (0xb8bf7e) (base-bin, pid: 71054)
+  >  2  points  time     1930   1.93 s  archive_ops::dot_tree_perf::dot_archive_walk_probe (0xb8bf87) (base-bin, pid: 71054)
+
+Selection: track 2, all of it: 1930 samples, 1.93 s
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (35 of 51)
+        own    own%      total   total%  function
+       0 ns   0.00%     1.93 s  100.00%  <ev_live::archive_ops::dot_tree_perf::dot_archive_walk_probe::{closure#0} as core::ops::function::FnOnce<()>>::call_once  base-bin
+       0 ns   0.00%     1.93 s  100.00%  test::__rust_begin_short_backtrace::<core::result::Result<(), alloc::string::String>, fn() -> core::result::Result<(), alloc::string::String>>  base-bin
+       0 ns   0.00%     1.93 s  100.00%  test::run_test::{closure#0}  base-bin
+       0 ns   0.00%     1.93 s  100.00%  std::sys::backtrace::__rust_begin_short_backtrace::<test::run_test::{closure#1}, ()>  base-bin
+       0 ns   0.00%     1.93 s  100.00%  <std::thread::lifecycle::spawn_unchecked<test::run_test::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}  base-bin
+       0 ns   0.00%     1.93 s  100.00%  <std::sys::thread::unix::Thread>::new::thread_start  base-bin
+       0 ns   0.00%     1.93 s  100.00%  _pthread_start  libsystem_pthread.dylib
+       0 ns   0.00%     1.93 s  100.00%  thread_start  libsystem_pthread.dylib
+  431.00 ms  22.33%     1.85 s   95.96%  ev_live::archive_ops::dot_tree_perf::dot_archive_walk_probe  base-bin
+  237.00 ms  12.28%  642.00 ms   33.26%  <hashbrown::map::HashMap<ev_live::directory::SessionKey, (), rustc_hash::FxBuildHasher>>::insert  base-bin
+  384.00 ms  19.90%  392.00 ms   20.31%  <hashbrown::raw::RawTable<(ev_live::directory::SessionKey, ())>>::reserve_rehash::<hashbrown::map::make_hasher<ev_live::directory::SessionKey, (), rustc_hash::FxBuildHasher>::{closure#0}>  base-bin
+  127.00 ms   6.58%  257.00 ms   13.32%  <ev_live::archive_ops::View>::parent  base-bin
+  189.00 ms   9.79%  190.00 ms    9.84%  <core::iter::adapters::rev::Rev<alloc::vec::into_iter::IntoIter<alloc::sync::Arc<ev_live::directory::Summary>>> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::adapters::map::map_fold<alloc::sync::Arc<ev_live::directory::Summary>, ev_live::directory::SessionKey, (), ev_live::archive_ops::archive_tree::{closure#0}, core::iter::traits::iterator::Iterator::for_each::call<ev_live::directory::SessionKey, <alloc::vec::Vec<ev_live::directory::SessionKey>>::extend_trusted<core::iter::adapters::map::Map<core::iter::adapters::rev::Rev<alloc::vec::into_iter::IntoIter<alloc::sync::Arc<ev_live::directory::Summary>>>, ev_live::archive_ops::archive_tree::{closure#0}>>::{closure#0}>::{closure#0}>::{closure#0}>  base-bin
+       0 ns   0.00%  190.00 ms    9.84%  <alloc::vec::Vec<ev_live::directory::SessionKey> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<ev_live::directory::SessionKey, core::iter::adapters::map::Map<core::iter::adapters::rev::Rev<alloc::vec::into_iter::IntoIter<alloc::sync::Arc<ev_live::directory::Summary>>>, ev_live::archive_ops::archive_tree::{closure#0}>>>::from_iter  base-bin
+  180.00 ms   9.33%  180.00 ms    9.33%  <hashbrown::map::HashMap<ev_live::directory::SessionKey, alloc::vec::Vec<alloc::sync::Arc<ev_live::directory::Summary>>, rustc_hash::FxBuildHasher>>::rustc_entry  base-bin
+  148.00 ms   7.67%  148.00 ms    7.67%  <ev_live::archive_ops::View>::session  base-bin
+   86.00 ms   4.46%   86.00 ms    4.46%  <hashbrown::raw::RawTableInner>::drop_elements::<(ev_live::directory::SessionKey, ())>  base-bin
+   54.00 ms   2.80%   54.00 ms    2.80%  core::ptr::drop_glue::<[ev_live::directory::SessionKey]>  base-bin
+   47.00 ms   2.44%   47.00 ms    2.44%  core::ptr::drop_glue::<(ev_live::directory::SessionKey, alloc::vec::Vec<alloc::sync::Arc<ev_live::directory::Summary>>)>  base-bin
+    1.00 ms   0.05%   21.00 ms    1.09%  <alloc::raw_vec::RawVecInner>::finish_grow  base-bin
+       0 ns   0.00%   21.00 ms    1.09%  <deduplicated_symbol>  base-bin
+       0 ns   0.00%   20.00 ms    1.04%  _realloc  libsystem_malloc.dylib
+       0 ns   0.00%   18.00 ms    0.93%  xzm_malloc_zone_malloc_type_realloc  libsystem_malloc.dylib
+       0 ns   0.00%   18.00 ms    0.93%  _malloc_zone_realloc  libsystem_malloc.dylib
+   11.00 ms   0.57%   11.00 ms    0.57%  mach_absolute_time  libsystem_kernel.dylib
+   10.00 ms   0.52%   10.00 ms    0.52%  _platform_memmove  libsystem_platform.dylib
+    9.00 ms   0.47%    9.00 ms    0.47%  _platform_memcmp  libsystem_platform.dylib
+    1.00 ms   0.05%    6.00 ms    0.31%  <hashbrown::raw::RawTableInner>::fallible_with_capacity::<alloc::alloc::Global>  base-bin
+       0 ns   0.00%    6.00 ms    0.31%  mach_vm_reclaim_try_cancel  libsystem_kernel.dylib
+       0 ns   0.00%    6.00 ms    0.31%  _xzm_reclaim_mark_used_locked  libsystem_malloc.dylib
+    4.00 ms   0.21%    4.00 ms    0.21%  DYLD-STUB$$memcmp  base-bin
+    2.00 ms   0.10%    4.00 ms    0.21%  _xzm_free  libsystem_malloc.dylib
+       0 ns   0.00%    4.00 ms    0.21%  _xzm_segment_group_span_mark_smaller  libsystem_malloc.dylib
+    3.00 ms   0.16%    3.00 ms    0.16%  _platform_memset  libsystem_platform.dylib
+       0 ns   0.00%    3.00 ms    0.16%  _xzm_segment_group_span_mark_used  libsystem_malloc.dylib

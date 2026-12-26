@@ -1,0 +1,9 @@
+
+running 1 test
+
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=same rows=10000 rounds=100000 p50_ns=3209 p95_ns=3459 p99_ns=4084 allocations=1 requested_bytes=2
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.34s
+
+ev-profiler: 341 samples on all tracks in /tmp/dot-archive-perf.AwxqsU/profile-same-head (the capture is /tmp/dot-archive-perf.AwxqsU/profile-same-head/recording.trace)

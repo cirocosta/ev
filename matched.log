@@ -1,0 +1,480 @@
+side=base
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=same rows=10000 rounds=100 p50_ns=33667 p95_ns=34667 p99_ns=39375 allocations=2 requested_bytes=160002
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=head
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=same rows=10000 rounds=100 p50_ns=5208 p95_ns=5291 p99_ns=5417 allocations=1 requested_bytes=2
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.00s
+
+side=head
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=same rows=10000 rounds=100 p50_ns=4375 p95_ns=4417 p99_ns=4500 allocations=1 requested_bytes=2
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.00s
+
+side=base
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=same rows=10000 rounds=100 p50_ns=30250 p95_ns=30709 p99_ns=31000 allocations=2 requested_bytes=160002
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=base
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=same rows=10000 rounds=100 p50_ns=22791 p95_ns=23041 p99_ns=26125 allocations=2 requested_bytes=160002
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.00s
+
+side=head
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=same rows=10000 rounds=100 p50_ns=3583 p95_ns=3625 p99_ns=3708 allocations=1 requested_bytes=2
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.00s
+
+side=head
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=same rows=10000 rounds=100 p50_ns=3333 p95_ns=3375 p99_ns=3417 allocations=1 requested_bytes=2
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.00s
+
+side=base
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=same rows=10000 rounds=100 p50_ns=19167 p95_ns=24292 p99_ns=24459 allocations=2 requested_bytes=160002
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.00s
+
+side=base
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=same rows=10000 rounds=100 p50_ns=19375 p95_ns=19917 p99_ns=26709 allocations=2 requested_bytes=160002
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.00s
+
+side=head
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=same rows=10000 rounds=100 p50_ns=3209 p95_ns=3333 p99_ns=3334 allocations=1 requested_bytes=2
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.00s
+
+side=head
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=same rows=10000 rounds=100 p50_ns=3292 p95_ns=3334 p99_ns=3375 allocations=1 requested_bytes=2
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.00s
+
+side=base
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=same rows=10000 rounds=100 p50_ns=24209 p95_ns=24500 p99_ns=24875 allocations=2 requested_bytes=160002
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.00s
+
+side=base
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=changed rows=10000 rounds=100 p50_ns=105625 p95_ns=107125 p99_ns=114458 allocations=6 requested_bytes=1520034
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=head
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=changed rows=10000 rounds=100 p50_ns=102041 p95_ns=103042 p99_ns=107292 allocations=5 requested_bytes=1360034
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=head
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=changed rows=10000 rounds=100 p50_ns=96291 p95_ns=104417 p99_ns=118709 allocations=5 requested_bytes=1360034
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=base
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=changed rows=10000 rounds=100 p50_ns=102833 p95_ns=108583 p99_ns=122917 allocations=6 requested_bytes=1520034
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=base
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=changed rows=10000 rounds=100 p50_ns=99542 p95_ns=106667 p99_ns=119125 allocations=6 requested_bytes=1520034
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=head
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=changed rows=10000 rounds=100 p50_ns=96167 p95_ns=102875 p99_ns=108417 allocations=5 requested_bytes=1360034
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=head
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=changed rows=10000 rounds=100 p50_ns=96083 p95_ns=103000 p99_ns=126917 allocations=5 requested_bytes=1360034
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=base
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=changed rows=10000 rounds=100 p50_ns=103958 p95_ns=108333 p99_ns=113042 allocations=6 requested_bytes=1520034
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=base
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=changed rows=10000 rounds=100 p50_ns=103750 p95_ns=109375 p99_ns=124417 allocations=6 requested_bytes=1520034
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=head
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=changed rows=10000 rounds=100 p50_ns=102416 p95_ns=108125 p99_ns=114292 allocations=5 requested_bytes=1360034
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=head
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=changed rows=10000 rounds=100 p50_ns=97708 p95_ns=106209 p99_ns=118416 allocations=5 requested_bytes=1360034
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=base
+
+running 1 test
+test archives::dot_archive_perf::dot_archive_snapshot_probe ... mode=changed rows=10000 rounds=100 p50_ns=103000 p95_ns=104958 p99_ns=125042 allocations=6 requested_bytes=1520034
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=base
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_walk_probe ... mode=walk rows=10000 rounds=100 p50_ns=315917 p95_ns=472542 p99_ns=509333 allocations=42 requested_bytes=1925784
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.04s
+
+side=head
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_walk_probe ... mode=walk rows=10000 rounds=100 p50_ns=230750 p95_ns=246834 p99_ns=265834 allocations=42 requested_bytes=1139352
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.03s
+
+side=head
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_walk_probe ... mode=walk rows=10000 rounds=100 p50_ns=224542 p95_ns=229583 p99_ns=247833 allocations=42 requested_bytes=1139352
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.03s
+
+side=base
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_walk_probe ... mode=walk rows=10000 rounds=100 p50_ns=324792 p95_ns=422708 p99_ns=525333 allocations=42 requested_bytes=1925784
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.04s
+
+side=base
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_walk_probe ... mode=walk rows=10000 rounds=100 p50_ns=315709 p95_ns=345125 p99_ns=405875 allocations=42 requested_bytes=1925784
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.04s
+
+side=head
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_walk_probe ... mode=walk rows=10000 rounds=100 p50_ns=224916 p95_ns=228417 p99_ns=248041 allocations=42 requested_bytes=1139352
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.03s
+
+side=head
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_walk_probe ... mode=walk rows=10000 rounds=100 p50_ns=224583 p95_ns=228167 p99_ns=241875 allocations=42 requested_bytes=1139352
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.03s
+
+side=base
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_walk_probe ... mode=walk rows=10000 rounds=100 p50_ns=315750 p95_ns=481541 p99_ns=489208 allocations=42 requested_bytes=1925784
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.04s
+
+side=base
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_walk_probe ... mode=walk rows=10000 rounds=100 p50_ns=318084 p95_ns=488584 p99_ns=554833 allocations=42 requested_bytes=1925784
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.04s
+
+side=head
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_walk_probe ... mode=walk rows=10000 rounds=100 p50_ns=232542 p95_ns=238583 p99_ns=260208 allocations=42 requested_bytes=1139352
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.03s
+
+side=head
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_walk_probe ... mode=walk rows=10000 rounds=100 p50_ns=225625 p95_ns=229458 p99_ns=248500 allocations=42 requested_bytes=1139352
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.03s
+
+side=base
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_walk_probe ... mode=walk rows=10000 rounds=100 p50_ns=356291 p95_ns=492583 p99_ns=506792 allocations=42 requested_bytes=1925784
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.04s
+
+side=base
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=unlisted rows=10000 targets=1000 rounds=100 p50_ns=4011125 p95_ns=4035917 p99_ns=4047291 allocations=19001 requested_bytes=304440
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.41s
+
+side=head
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=unlisted rows=10000 targets=1000 rounds=100 p50_ns=434167 p95_ns=443625 p99_ns=451583 allocations=19002 requested_bytes=339264
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.05s
+
+side=head
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=unlisted rows=10000 targets=1000 rounds=100 p50_ns=428625 p95_ns=441708 p99_ns=450666 allocations=19002 requested_bytes=339264
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.05s
+
+side=base
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=unlisted rows=10000 targets=1000 rounds=100 p50_ns=4019416 p95_ns=4051584 p99_ns=4254500 allocations=19001 requested_bytes=304440
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.41s
+
+side=base
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=unlisted rows=10000 targets=1000 rounds=100 p50_ns=4017791 p95_ns=4039042 p99_ns=4057084 allocations=19001 requested_bytes=304440
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.41s
+
+side=head
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=unlisted rows=10000 targets=1000 rounds=100 p50_ns=440792 p95_ns=447375 p99_ns=462083 allocations=19002 requested_bytes=339264
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.05s
+
+side=head
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=unlisted rows=10000 targets=1000 rounds=100 p50_ns=438625 p95_ns=450041 p99_ns=456833 allocations=19002 requested_bytes=339264
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.05s
+
+side=base
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=unlisted rows=10000 targets=1000 rounds=100 p50_ns=4019500 p95_ns=4044083 p99_ns=4057875 allocations=19001 requested_bytes=304440
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.41s
+
+side=base
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=unlisted rows=10000 targets=1000 rounds=100 p50_ns=4011416 p95_ns=4052959 p99_ns=4058625 allocations=19001 requested_bytes=304440
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.41s
+
+side=head
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=unlisted rows=10000 targets=1000 rounds=100 p50_ns=429292 p95_ns=440958 p99_ns=445292 allocations=19002 requested_bytes=339264
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.05s
+
+side=head
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=unlisted rows=10000 targets=1000 rounds=100 p50_ns=439250 p95_ns=453750 p99_ns=460417 allocations=19002 requested_bytes=339264
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.05s
+
+side=base
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=unlisted rows=10000 targets=1000 rounds=100 p50_ns=4009583 p95_ns=4043291 p99_ns=4051416 allocations=19001 requested_bytes=304440
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.41s
+
+side=base
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=none rows=10000 targets=1000 rounds=100 p50_ns=48833 p95_ns=49750 p99_ns=51708 allocations=1001 requested_bytes=34440
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=head
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=none rows=10000 targets=1000 rounds=100 p50_ns=42958 p95_ns=50041 p99_ns=60125 allocations=1001 requested_bytes=34440
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=head
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=none rows=10000 targets=1000 rounds=100 p50_ns=49625 p95_ns=51417 p99_ns=61042 allocations=1001 requested_bytes=34440
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=base
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=none rows=10000 targets=1000 rounds=100 p50_ns=40667 p95_ns=43375 p99_ns=48583 allocations=1001 requested_bytes=34440
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=base
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=none rows=10000 targets=1000 rounds=100 p50_ns=49250 p95_ns=51291 p99_ns=57000 allocations=1001 requested_bytes=34440
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=head
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=none rows=10000 targets=1000 rounds=100 p50_ns=49375 p95_ns=50042 p99_ns=52583 allocations=1001 requested_bytes=34440
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=head
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=none rows=10000 targets=1000 rounds=100 p50_ns=48792 p95_ns=49166 p99_ns=51750 allocations=1001 requested_bytes=34440
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=base
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=none rows=10000 targets=1000 rounds=100 p50_ns=49583 p95_ns=50792 p99_ns=54875 allocations=1001 requested_bytes=34440
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=base
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=none rows=10000 targets=1000 rounds=100 p50_ns=49333 p95_ns=51875 p99_ns=58041 allocations=1001 requested_bytes=34440
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=head
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=none rows=10000 targets=1000 rounds=100 p50_ns=50000 p95_ns=71375 p99_ns=102042 allocations=1001 requested_bytes=34440
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=head
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=none rows=10000 targets=1000 rounds=100 p50_ns=49750 p95_ns=50250 p99_ns=52875 allocations=1001 requested_bytes=34440
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+
+side=base
+
+running 1 test
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=none rows=10000 targets=1000 rounds=100 p50_ns=49542 p95_ns=50375 p99_ns=50708 allocations=1001 requested_bytes=34440
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.01s
+

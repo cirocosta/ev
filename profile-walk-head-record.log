@@ -1,0 +1,9 @@
+
+running 1 test
+
+test archive_ops::dot_tree_perf::dot_archive_walk_probe ... mode=walk rows=10000 rounds=6000 p50_ns=224833 p95_ns=233000 p99_ns=246833 allocations=42 requested_bytes=1139352
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 1.45s
+
+ev-profiler: 1451 samples on all tracks in /tmp/dot-archive-perf.AwxqsU/profile-walk-head (the capture is /tmp/dot-archive-perf.AwxqsU/profile-walk-head/recording.trace)

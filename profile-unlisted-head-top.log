@@ -1,0 +1,46 @@
+/tmp/dot-archive-perf.AwxqsU/profile-unlisted-head: instruments, 437.00 ms recorded, 2 tracks, 75 functions
+
+     #  kind    unit  samples     weight  name
+     1  points  time        5    5.00 ms  Main Thread (0xb8c154) (head-bin, pid: 71105)
+  >  2  points  time      429  429.00 ms  archive_ops::dot_tree_perf::dot_archive_recheck_probe (0xb8c15f) (head-bin, pid: 71105)
+
+Selection: track 2, all of it: 429 samples, 429.00 ms
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (34 of 34)
+       own    own%      total   total%  function
+      0 ns   0.00%  429.00 ms  100.00%  <ev_live::archive_ops::dot_tree_perf::dot_archive_recheck_probe::{closure#0} as core::ops::function::FnOnce<()>>::call_once  head-bin
+      0 ns   0.00%  429.00 ms  100.00%  test::__rust_begin_short_backtrace::<core::result::Result<(), alloc::string::String>, fn() -> core::result::Result<(), alloc::string::String>>  head-bin
+      0 ns   0.00%  429.00 ms  100.00%  test::run_test::{closure#0}  head-bin
+      0 ns   0.00%  429.00 ms  100.00%  std::sys::backtrace::__rust_begin_short_backtrace::<test::run_test::{closure#1}, ()>  head-bin
+      0 ns   0.00%  429.00 ms  100.00%  <std::thread::lifecycle::spawn_unchecked<test::run_test::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}  head-bin
+      0 ns   0.00%  429.00 ms  100.00%  <std::sys::thread::unix::Thread>::new::thread_start  head-bin
+      0 ns   0.00%  429.00 ms  100.00%  _pthread_start  libsystem_pthread.dylib
+      0 ns   0.00%  429.00 ms  100.00%  thread_start  libsystem_pthread.dylib
+   7.00 ms   1.63%  423.00 ms   98.60%  ev_live::archive_ops::dot_tree_perf::dot_archive_recheck_probe  head-bin
+  33.00 ms   7.69%  341.00 ms   79.49%  <ev_live::archive_ops::View>::parent  head-bin
+  89.00 ms  20.75%  208.00 ms   48.48%  <ev_live::archive_ops::View>::session  head-bin
+  69.00 ms  16.08%   69.00 ms   16.08%  _xzm_xzone_malloc_tiny  libsystem_malloc.dylib
+  47.00 ms  10.96%   47.00 ms   10.96%  _xzm_free_main  libsystem_malloc.dylib
+  15.00 ms   3.50%   39.00 ms    9.09%  <ev_gauge::alloc::Counting as core::alloc::global::GlobalAlloc>::alloc  head-bin
+  28.00 ms   6.53%   28.00 ms    6.53%  <hashbrown::map::HashMap<&str, (), rustc_hash::FxBuildHasher>>::contains_key::<str>  head-bin
+  27.00 ms   6.29%   27.00 ms    6.29%  <deduplicated_symbol>  libsystem_malloc.dylib
+  24.00 ms   5.59%   24.00 ms    5.59%  _tlv_get_addr  libdyld.dylib
+   4.00 ms   0.93%   22.00 ms    5.13%  <ev_live::archive_ops::Frozen>::of  head-bin
+  20.00 ms   4.66%   20.00 ms    4.66%  <rustc_hash::FxBuildHasher as core::hash::BuildHasher>::hash_one::<&(alloc::string::String, alloc::sync::Arc<str>)>  head-bin
+  19.00 ms   4.43%   19.00 ms    4.43%  _malloc_zone_malloc  libsystem_malloc.dylib
+  17.00 ms   3.96%   17.00 ms    3.96%  <hashbrown::map::HashMap<alloc::string::String, (), rustc_hash::FxBuildHasher>>::contains_key::<alloc::string::String>  head-bin
+  11.00 ms   2.56%   11.00 ms    2.56%  _free  libsystem_malloc.dylib
+   7.00 ms   1.63%    7.00 ms    1.63%  __rustc::__rust_no_alloc_shim_is_unstable_v2  head-bin
+   4.00 ms   0.93%    4.00 ms    0.93%  <hashbrown::map::HashMap<&ev_live::directory::SessionKey, (), rustc_hash::FxBuildHasher>>::insert  head-bin
+   3.00 ms   0.70%    3.00 ms    0.70%  DYLD-STUB$$free  head-bin
+   2.00 ms   0.47%    2.00 ms    0.47%  <hashbrown::map::HashMap<&str, (), rustc_hash::FxBuildHasher>>::insert  head-bin
+   1.00 ms   0.23%    2.00 ms    0.47%  <core::iter::adapters::map::Map<core::ops::range::Range<usize>, ev_live::archive_ops::dot_tree_perf::dot_archive_recheck_probe::{closure#5}> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<alloc::sync::Arc<ev_live::directory::Summary>, <alloc::vec::Vec<alloc::sync::Arc<ev_live::directory::Summary>>>::extend_trusted<core::iter::adapters::map::Map<core::ops::range::Range<usize>, ev_live::archive_ops::dot_tree_perf::dot_archive_recheck_probe::{closure#5}>>::{closure#0}>::{closure#0}>  head-bin
+   1.00 ms   0.23%    1.00 ms    0.23%  DYLD-STUB$$malloc  head-bin
+   1.00 ms   0.23%    1.00 ms    0.23%  DYLD-STUB$$memcmp  head-bin
+      0 ns   0.00%    1.00 ms    0.23%  <ev_live::directory::SessionKey>::new  head-bin
+      0 ns   0.00%    1.00 ms    0.23%  ev_live::archive_ops::dot_tree_perf::entry  head-bin
+      0 ns   0.00%    1.00 ms    0.23%  <ev_live::archive_ops::View>::new  head-bin
+      0 ns   0.00%    1.00 ms    0.23%  <alloc::sync::Arc<ev_live::directory::Summary>>::drop_slow  head-bin
+      0 ns   0.00%    1.00 ms    0.23%  core::ptr::drop_glue::<ev_live::archive_ops::View>  head-bin

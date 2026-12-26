@@ -1,0 +1,47 @@
+/tmp/dot-archive-perf.AwxqsU/profile-same-base: instruments, 1.99 s recorded, 2 tracks, 83 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        3  3.00 ms  Main Thread (0xb8b96a) (base-bin, pid: 70921)
+  >  2  points  time     1977   1.98 s  archives::dot_archive_perf::dot_archive_snapshot_probe (0xb8bb59) (base-bin, pid: 70921)
+
+Selection: track 2, all of it: 1977 samples, 1.98 s
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (35 of 49)
+       own    own%     total   total%  function
+      0 ns   0.00%    1.98 s  100.00%  ev_live::archives::dot_archive_perf::dot_archive_snapshot_probe  base-bin
+      0 ns   0.00%    1.98 s  100.00%  <ev_live::archives::dot_archive_perf::dot_archive_snapshot_probe::{closure#0} as core::ops::function::FnOnce<()>>::call_once  base-bin
+      0 ns   0.00%    1.98 s  100.00%  test::__rust_begin_short_backtrace::<core::result::Result<(), alloc::string::String>, fn() -> core::result::Result<(), alloc::string::String>>  base-bin
+      0 ns   0.00%    1.98 s  100.00%  test::run_test::{closure#0}  base-bin
+      0 ns   0.00%    1.98 s  100.00%  std::sys::backtrace::__rust_begin_short_backtrace::<test::run_test::{closure#1}, ()>  base-bin
+      0 ns   0.00%    1.98 s  100.00%  <std::thread::lifecycle::spawn_unchecked<test::run_test::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}  base-bin
+      0 ns   0.00%    1.98 s  100.00%  <std::sys::thread::unix::Thread>::new::thread_start  base-bin
+      0 ns   0.00%    1.98 s  100.00%  _pthread_start  libsystem_pthread.dylib
+      0 ns   0.00%    1.98 s  100.00%  thread_start  libsystem_pthread.dylib
+    1.95 s  98.63%    1.96 s   99.14%  ev_live::archives::snapshot  base-bin
+  13.00 ms   0.66%  13.00 ms    0.66%  mach_absolute_time  libsystem_kernel.dylib
+      0 ns   0.00%   7.00 ms    0.35%  clock_gettime  libsystem_c.dylib
+      0 ns   0.00%   7.00 ms    0.35%  <std::sys::pal::unix::time::Timespec>::now  base-bin
+   3.00 ms   0.15%   6.00 ms    0.30%  <[(ev_live::directory::SessionKey, u32)]>::partition_point::<<ev_live::archives::ArchiveSnap>::position::{closure#0}>  base-bin
+      0 ns   0.00%   6.00 ms    0.30%  clock_gettime_nsec_np  libsystem_c.dylib
+   1.00 ms   0.05%   5.00 ms    0.25%  _xzm_malloc_large_huge  libsystem_malloc.dylib
+   1.00 ms   0.05%   4.00 ms    0.20%  xzm_segment_group_free_chunk  libsystem_malloc.dylib
+      0 ns   0.00%   4.00 ms    0.20%  mach_vm_reclaim_try_enter  libsystem_kernel.dylib
+      0 ns   0.00%   4.00 ms    0.20%  xzm_reclaim_mark_free_locked  libsystem_malloc.dylib
+      0 ns   0.00%   4.00 ms    0.20%  _xzm_segment_group_span_mark_smaller  libsystem_malloc.dylib
+      0 ns   0.00%   4.00 ms    0.20%  _xzm_segment_group_find_and_allocate_chunk  libsystem_malloc.dylib
+      0 ns   0.00%   4.00 ms    0.20%  xzm_segment_group_alloc_chunk  libsystem_malloc.dylib
+      0 ns   0.00%   3.00 ms    0.15%  mach_vm_reclaim_try_cancel  libsystem_kernel.dylib
+      0 ns   0.00%   3.00 ms    0.15%  _xzm_reclaim_mark_used_locked  libsystem_malloc.dylib
+   2.00 ms   0.10%   2.00 ms    0.10%  _platform_memcmp  libsystem_platform.dylib
+      0 ns   0.00%   2.00 ms    0.10%  <alloc::vec::Vec<ev_live::archives::ArchiveRecord> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<ev_live::archives::ArchiveRecord, core::iter::adapters::map::Map<core::ops::range::Range<usize>, ev_live::archives::dot_archive_perf::row>>>::from_iter  base-bin
+      0 ns   0.00%   2.00 ms    0.10%  _xzm_reclaim_mark_used  libsystem_malloc.dylib
+      0 ns   0.00%   2.00 ms    0.10%  _xzm_segment_group_span_mark_used  libsystem_malloc.dylib
+      0 ns   0.00%   2.00 ms    0.10%  _xzm_segment_group_segment_span_free_coalesce  libsystem_malloc.dylib
+   1.00 ms   0.05%   1.00 ms    0.05%  <ev_gauge::alloc::Counting as core::alloc::global::GlobalAlloc>::realloc  base-bin
+   1.00 ms   0.05%   1.00 ms    0.05%  _xzm_xzone_malloc_tiny  libsystem_malloc.dylib
+   1.00 ms   0.05%   1.00 ms    0.05%  DYLD-STUB$$memcmp  base-bin
+   1.00 ms   0.05%   1.00 ms    0.05%  core::ptr::drop_glue::<ev_live::archives::ArchiveSnap>  base-bin
+   1.00 ms   0.05%   1.00 ms    0.05%  0x19d8b1ded
+   1.00 ms   0.05%   1.00 ms    0.05%  _tlv_get_addr  libdyld.dylib

@@ -1,0 +1,40 @@
+/tmp/dot-archive-perf.AwxqsU/profile-same-head: instruments, 340.00 ms recorded, 2 tracks, 59 functions
+
+     #  kind    unit  samples     weight  name
+     1  points  time        3    3.00 ms  Main Thread (0xb8bc66) (head-bin, pid: 70966)
+  >  2  points  time      338  338.00 ms  archives::dot_archive_perf::dot_archive_snapshot_probe (0xb8be58) (head-bin, pid: 70966)
+
+Selection: track 2, all of it: 338 samples, 338.00 ms
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (28 of 28)
+        own    own%      total   total%  function
+    1.00 ms   0.30%  338.00 ms  100.00%  ev_live::archives::dot_archive_perf::dot_archive_snapshot_probe  head-bin
+       0 ns   0.00%  338.00 ms  100.00%  <ev_live::archives::dot_archive_perf::dot_archive_snapshot_probe::{closure#0} as core::ops::function::FnOnce<()>>::call_once  head-bin
+       0 ns   0.00%  338.00 ms  100.00%  test::__rust_begin_short_backtrace::<core::result::Result<(), alloc::string::String>, fn() -> core::result::Result<(), alloc::string::String>>  head-bin
+       0 ns   0.00%  338.00 ms  100.00%  test::run_test::{closure#0}  head-bin
+       0 ns   0.00%  338.00 ms  100.00%  std::sys::backtrace::__rust_begin_short_backtrace::<test::run_test::{closure#1}, ()>  head-bin
+       0 ns   0.00%  338.00 ms  100.00%  <std::thread::lifecycle::spawn_unchecked<test::run_test::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}  head-bin
+       0 ns   0.00%  338.00 ms  100.00%  <std::sys::thread::unix::Thread>::new::thread_start  head-bin
+       0 ns   0.00%  338.00 ms  100.00%  _pthread_start  libsystem_pthread.dylib
+       0 ns   0.00%  338.00 ms  100.00%  thread_start  libsystem_pthread.dylib
+  321.00 ms  94.97%  323.00 ms   95.56%  ev_live::archives::snapshot  head-bin
+    6.00 ms   1.78%    6.00 ms    1.78%  mach_absolute_time  libsystem_kernel.dylib
+    2.00 ms   0.59%    5.00 ms    1.48%  <[(ev_live::directory::SessionKey, u32)]>::partition_point::<<ev_live::archives::ArchiveSnap>::position::{closure#0}>  head-bin
+       0 ns   0.00%    5.00 ms    1.48%  clock_gettime  libsystem_c.dylib
+       0 ns   0.00%    5.00 ms    1.48%  <std::sys::pal::unix::time::Timespec>::now  head-bin
+    2.00 ms   0.59%    2.00 ms    0.59%  _platform_memmove  libsystem_platform.dylib
+    2.00 ms   0.59%    2.00 ms    0.59%  _platform_memcmp  libsystem_platform.dylib
+       0 ns   0.00%    2.00 ms    0.59%  <std::time::Instant>::elapsed  head-bin
+    1.00 ms   0.30%    1.00 ms    0.30%  DYLD-STUB$$memcmp  head-bin
+    1.00 ms   0.30%    1.00 ms    0.30%  _tlv_get_addr  libdyld.dylib
+    1.00 ms   0.30%    1.00 ms    0.30%  _xzm_xzone_malloc_tiny  libsystem_malloc.dylib
+    1.00 ms   0.30%    1.00 ms    0.30%  _free  libsystem_malloc.dylib
+       0 ns   0.00%    1.00 ms    0.30%  ev_live::archives::dot_archive_perf::row  head-bin
+       0 ns   0.00%    1.00 ms    0.30%  <alloc::vec::Vec<ev_live::archives::ArchiveRecord> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<ev_live::archives::ArchiveRecord, core::iter::adapters::map::Map<core::ops::range::Range<usize>, ev_live::archives::dot_archive_perf::row>>>::from_iter  head-bin
+       0 ns   0.00%    1.00 ms    0.30%  ev_gauge::alloc::thread_counts  head-bin
+       0 ns   0.00%    1.00 ms    0.30%  <str>::to_lowercase  head-bin
+       0 ns   0.00%    1.00 ms    0.30%  core::slice::sort::stable::quicksort::quicksort::<(u128, u64, u64), <[(u128, u64, u64)]>::sort_by_key<u128, ev_live::archives::dot_archive_perf::dot_archive_snapshot_probe::{closure#2}>::{closure#0}>  head-bin
+       0 ns   0.00%    1.00 ms    0.30%  core::slice::sort::stable::drift::sort::<(u128, u64, u64), <[(u128, u64, u64)]>::sort_by_key<u128, ev_live::archives::dot_archive_perf::dot_archive_snapshot_probe::{closure#2}>::{closure#0}>  head-bin
+       0 ns   0.00%    1.00 ms    0.30%  core::slice::sort::stable::driftsort_main::<(u128, u64, u64), <[(u128, u64, u64)]>::sort_by_key<u128, ev_live::archives::dot_archive_perf::dot_archive_snapshot_probe::{closure#2}>::{closure#0}, alloc::vec::Vec<(u128, u64, u64)>>  head-bin

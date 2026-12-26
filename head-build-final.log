@@ -1,0 +1,3 @@
+   Compiling ev-live v0.1.0 (/private/tmp/dot-archive-perf.AwxqsU/head/crates/ev-live)
+    Finished `release` profile [optimized] target(s) in 23.77s
+  Executable unittests src/lib.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/ev_live-07420e1ab84c9396)

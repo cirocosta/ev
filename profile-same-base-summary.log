@@ -1,0 +1,28 @@
+/tmp/dot-archive-perf.AwxqsU/profile-same-base: instruments, 1.99 s recorded, 2 tracks, 83 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        3  3.00 ms  Main Thread (0xb8b96a) (base-bin, pid: 70921)
+  >  2  points  time     1977   1.98 s  archives::dot_archive_perf::dot_archive_snapshot_probe (0xb8bb59) (base-bin, pid: 70921)
+
+Selection: track 2, all of it: 1977 samples, 1.98 s
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (13 of 13)
+       own    own%     total  total%  function
+    1.95 s  98.63%    1.96 s  99.14%  ev_live::archives::snapshot  base-bin
+  13.00 ms   0.66%  13.00 ms   0.66%  mach_absolute_time  libsystem_kernel.dylib
+   3.00 ms   0.15%   6.00 ms   0.30%  <[(ev_live::directory::SessionKey, u32)]>::partition_point::<<ev_live::archives::ArchiveSnap>::position::{closure#0}>  base-bin
+   2.00 ms   0.10%   2.00 ms   0.10%  _platform_memcmp  libsystem_platform.dylib
+   1.00 ms   0.05%   5.00 ms   0.25%  _xzm_malloc_large_huge  libsystem_malloc.dylib
+   1.00 ms   0.05%   4.00 ms   0.20%  xzm_segment_group_free_chunk  libsystem_malloc.dylib
+   1.00 ms   0.05%   1.00 ms   0.05%  <ev_gauge::alloc::Counting as core::alloc::global::GlobalAlloc>::realloc  base-bin
+   1.00 ms   0.05%   1.00 ms   0.05%  _xzm_xzone_malloc_tiny  libsystem_malloc.dylib
+   1.00 ms   0.05%   1.00 ms   0.05%  DYLD-STUB$$memcmp  base-bin
+   1.00 ms   0.05%   1.00 ms   0.05%  core::ptr::drop_glue::<ev_live::archives::ArchiveSnap>  base-bin
+   1.00 ms   0.05%   1.00 ms   0.05%  0x19d8b1ded
+   1.00 ms   0.05%   1.00 ms   0.05%  _tlv_get_addr  libdyld.dylib
+   1.00 ms   0.05%   1.00 ms   0.05%  DYLD-STUB$$free  base-bin
+
+Note: Time Profiler assigns a statistical weight to each point sample.
+Note: Samples without a backtrace appear as [no stack] (1).

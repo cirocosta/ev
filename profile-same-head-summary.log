@@ -1,0 +1,24 @@
+/tmp/dot-archive-perf.AwxqsU/profile-same-head: instruments, 340.00 ms recorded, 2 tracks, 59 functions
+
+     #  kind    unit  samples     weight  name
+     1  points  time        3    3.00 ms  Main Thread (0xb8bc66) (head-bin, pid: 70966)
+  >  2  points  time      338  338.00 ms  archives::dot_archive_perf::dot_archive_snapshot_probe (0xb8be58) (head-bin, pid: 70966)
+
+Selection: track 2, all of it: 338 samples, 338.00 ms
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (10 of 10)
+        own    own%      total   total%  function
+  321.00 ms  94.97%  323.00 ms   95.56%  ev_live::archives::snapshot  head-bin
+    6.00 ms   1.78%    6.00 ms    1.78%  mach_absolute_time  libsystem_kernel.dylib
+    2.00 ms   0.59%    5.00 ms    1.48%  <[(ev_live::directory::SessionKey, u32)]>::partition_point::<<ev_live::archives::ArchiveSnap>::position::{closure#0}>  head-bin
+    2.00 ms   0.59%    2.00 ms    0.59%  _platform_memmove  libsystem_platform.dylib
+    2.00 ms   0.59%    2.00 ms    0.59%  _platform_memcmp  libsystem_platform.dylib
+    1.00 ms   0.30%  338.00 ms  100.00%  ev_live::archives::dot_archive_perf::dot_archive_snapshot_probe  head-bin
+    1.00 ms   0.30%    1.00 ms    0.30%  DYLD-STUB$$memcmp  head-bin
+    1.00 ms   0.30%    1.00 ms    0.30%  _tlv_get_addr  libdyld.dylib
+    1.00 ms   0.30%    1.00 ms    0.30%  _xzm_xzone_malloc_tiny  libsystem_malloc.dylib
+    1.00 ms   0.30%    1.00 ms    0.30%  _free  libsystem_malloc.dylib
+
+Note: Time Profiler assigns a statistical weight to each point sample.

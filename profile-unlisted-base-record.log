@@ -1,0 +1,9 @@
+
+running 1 test
+
+test archive_ops::dot_tree_perf::dot_archive_recheck_probe ... mode=unlisted rows=10000 targets=1000 rounds=1000 p50_ns=3819875 p95_ns=3882916 p99_ns=3937375 allocations=19001 requested_bytes=304440
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 3.84s
+
+ev-profiler: 3838 samples on all tracks in /tmp/dot-archive-perf.AwxqsU/profile-unlisted-base (the capture is /tmp/dot-archive-perf.AwxqsU/profile-unlisted-base/recording.trace)

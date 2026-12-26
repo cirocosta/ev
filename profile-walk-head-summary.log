@@ -1,0 +1,34 @@
+/tmp/dot-archive-perf.AwxqsU/profile-walk-head: instruments, 1.45 s recorded, 2 tracks, 92 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        3  3.00 ms  Main Thread (0xb8c013) (head-bin, pid: 71066)
+  >  2  points  time     1448   1.45 s  archive_ops::dot_tree_perf::dot_archive_walk_probe (0xb8c01b) (head-bin, pid: 71066)
+
+Selection: track 2, all of it: 1448 samples, 1.45 s
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 24)
+        own    own%      total  total%  function
+  372.00 ms  25.69%  391.00 ms  27.00%  <hashbrown::raw::RawTable<(&ev_live::directory::SessionKey, ())>>::reserve_rehash::<hashbrown::map::make_hasher<&ev_live::directory::SessionKey, (), rustc_hash::FxBuildHasher>::{closure#0}>  head-bin
+  199.00 ms  13.74%  602.00 ms  41.57%  <hashbrown::map::HashMap<&ev_live::directory::SessionKey, (), rustc_hash::FxBuildHasher>>::insert  head-bin
+  183.00 ms  12.64%     1.39 s  95.79%  ev_live::archive_ops::dot_tree_perf::dot_archive_walk_probe  head-bin
+  174.00 ms  12.02%  174.00 ms  12.02%  <hashbrown::map::HashMap<&ev_live::directory::SessionKey, alloc::vec::Vec<&ev_live::directory::Summary>, rustc_hash::FxBuildHasher>>::rustc_entry  head-bin
+  140.00 ms   9.67%  140.00 ms   9.67%  <ev_live::archive_ops::View>::session  head-bin
+  131.00 ms   9.05%  132.00 ms   9.12%  <alloc::vec::Vec<ev_live::directory::SessionKey> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<ev_live::directory::SessionKey, core::iter::adapters::map::Map<core::iter::adapters::rev::Rev<alloc::vec::into_iter::IntoIter<&ev_live::directory::Summary>>, ev_live::archive_ops::archive_tree::{closure#0}>>>::from_iter  head-bin
+  123.00 ms   8.49%  255.00 ms  17.61%  <ev_live::archive_ops::View>::parent  head-bin
+   71.00 ms   4.90%   71.00 ms   4.90%  core::ptr::drop_glue::<[ev_live::directory::SessionKey]>  head-bin
+   12.00 ms   0.83%   12.00 ms   0.83%  mach_absolute_time  libsystem_kernel.dylib
+   10.00 ms   0.69%   10.00 ms   0.69%  _platform_memmove  libsystem_platform.dylib
+    9.00 ms   0.62%    9.00 ms   0.62%  _platform_memcmp  libsystem_platform.dylib
+    5.00 ms   0.35%    5.00 ms   0.35%  _platform_memset  libsystem_platform.dylib
+    3.00 ms   0.21%    3.00 ms   0.21%  _xzm_xzone_malloc_tiny  libsystem_malloc.dylib
+    3.00 ms   0.21%    3.00 ms   0.21%  DYLD-STUB$$memcmp  head-bin
+    2.00 ms   0.14%    6.00 ms   0.41%  _xzm_free_main  libsystem_malloc.dylib
+    2.00 ms   0.14%    5.00 ms   0.35%  _xzm_segment_group_find_and_allocate_chunk  libsystem_malloc.dylib
+    2.00 ms   0.14%    4.00 ms   0.28%  mach_vm_reclaim_try_enter  libsystem_kernel.dylib
+    1.00 ms   0.07%   18.00 ms   1.24%  <alloc::raw_vec::RawVecInner>::finish_grow  head-bin
+    1.00 ms   0.07%   17.00 ms   1.17%  _realloc  libsystem_malloc.dylib
+    1.00 ms   0.07%   16.00 ms   1.10%  _malloc_zone_realloc  libsystem_malloc.dylib
+
+Note: Time Profiler assigns a statistical weight to each point sample.
