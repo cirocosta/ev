@@ -147,7 +147,7 @@ fn missing_cwd_disjoint(cwd: &Path, workspace: &Path) -> bool {
     {
         return false;
     }
-    let Ok(workspace) = workspace.canonicalize() else {
+    let Some(workspace) = canonical_workspace_location(workspace) else {
         return false;
     };
     let mut ancestor = cwd;
@@ -168,6 +168,36 @@ fn missing_cwd_disjoint(cwd: &Path, workspace: &Path) -> bool {
                 ancestor = parent;
             }
             Err(_) => return false,
+        }
+    }
+}
+
+// A retired workspace can be absent before its receipt is durable. Resolve
+// only normal missing components under a verified existing directory; the
+// store still verifies the exact creation generation before retirement.
+fn canonical_workspace_location(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
+    {
+        return None;
+    }
+    let mut ancestor = path;
+    loop {
+        match fs::symlink_metadata(ancestor) {
+            Ok(metadata) => {
+                if !metadata.is_dir() {
+                    return None;
+                }
+                let resolved = ancestor.canonicalize().ok()?;
+                return Some(resolved.join(path.strip_prefix(ancestor).ok()?));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                ancestor = ancestor.parent()?;
+            }
+            Err(_) => return None,
         }
     }
 }
