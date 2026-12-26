@@ -250,7 +250,7 @@ impl Snapshot {
         self.rope.byte(at)
     }
 
-    /// Literal matches of `query` that start in `from..to`, in order, not
+    /// Literal matches of `query` starting at or after `from`, in order, not
     /// overlapping, never across a line end. `cancelled` is polled between
     /// chunks of text.
     pub fn find_all(
@@ -259,8 +259,18 @@ impl Snapshot {
         from: usize,
         cancelled: &dyn Fn() -> bool,
     ) -> Vec<Range<usize>> {
+        self.find_up_to(query, from, usize::MAX, cancelled)
+    }
+
+    pub(crate) fn find_up_to(
+        &self,
+        query: &str,
+        from: usize,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Vec<Range<usize>> {
         let mut out = Vec::new();
-        if query.is_empty() || query.contains(['\n', '\r']) {
+        if limit == 0 || query.is_empty() || query.contains(['\n', '\r']) {
             return out;
         }
         let len = self.len();
@@ -285,6 +295,9 @@ impl Snapshot {
                     break;
                 }
                 out.push(found..found + query.len());
+                if out.len() == limit {
+                    return out;
+                }
                 next = next.max(found + query.len());
             }
             at = next.max(at + 1);
@@ -1169,6 +1182,24 @@ mod tests {
         assert_eq!(hits, vec![4..6, 7..9, 11..13]);
         assert!(s.find_all("a\nb", 0, &|| false).is_empty());
         assert_eq!(s.find_all("aa", 0, &|| false), vec![0..2]);
+    }
+
+    #[test]
+    fn bounded_find_keeps_the_first_matches_without_scanning_the_rest() {
+        let buffer = Buffer::new(&"é".repeat(100_000));
+        let snapshot = buffer.snapshot();
+        let polls = std::cell::Cell::new(0);
+        let matches = snapshot.find_up_to("é", 0, 3, &|| {
+            polls.set(polls.get() + 1);
+            false
+        });
+        assert_eq!(matches, vec![0..2, 2..4, 4..6]);
+        assert_eq!(polls.get(), 1);
+        assert!(
+            snapshot
+                .find_up_to("é", 0, 0, &|| unreachable!())
+                .is_empty()
+        );
     }
 
     /// A keystroke in a 50 MiB text must cost a tree path, not a copy.
