@@ -623,18 +623,6 @@ impl Drop for Staged {
 /// Write a directory's files as a tar stream, as a volume exports. A failure
 /// never ends the stream with a valid trailer.
 pub fn export_dir(directory: &Path, skip: &BTreeSet<PathBuf>, out: impl Write) -> Result<()> {
-    export(directory, skip, false, out)
-}
-
-/// Like [`export_dir`], for a directory that programs may still change: a
-/// file that grows while it is read is cut at the size it had, as a log
-/// keeps growing, and entries removed meanwhile are left out. A file that
-/// shrinks still fails the export.
-pub fn snapshot_dir(directory: &Path, skip: &BTreeSet<PathBuf>, out: impl Write) -> Result<()> {
-    export(directory, skip, true, out)
-}
-
-fn export(directory: &Path, skip: &BTreeSet<PathBuf>, live: bool, out: impl Write) -> Result<()> {
     let failed = std::rc::Rc::new(std::cell::Cell::new(false));
     let mut builder = tar::Builder::new(Fused {
         inner: out,
@@ -644,7 +632,7 @@ fn export(directory: &Path, skip: &BTreeSet<PathBuf>, live: bool, out: impl Writ
     // keep modification times: Git's index and build tools rely on them.
     builder.mode(tar::HeaderMode::Complete);
     let root = stdfs::canonicalize(directory)?;
-    if let Err(error) = append_tree(&mut builder, &root, directory, Path::new(""), skip, live) {
+    if let Err(error) = append_tree(&mut builder, &root, directory, Path::new(""), skip) {
         // dropping the builder writes a trailer; refuse it.
         failed.set(true);
         return Err(error);
@@ -1145,15 +1133,9 @@ fn append_tree<W: Write>(
     source: &Path,
     name: &Path,
     skip: &BTreeSet<PathBuf>,
-    live: bool,
 ) -> Result<()> {
-    let mut entries = match stdfs::read_dir(source) {
-        Err(error) if live && error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        entries => entries?.collect::<io::Result<Vec<_>>>()?,
-    };
-    // Git only adds objects, and refs name them: reading a repository's
-    // objects last keeps every ref read earlier whole, even while commits
-    // are made during a snapshot.
+    let mut entries = stdfs::read_dir(source)?.collect::<io::Result<Vec<_>>>()?;
+    // Git refs name objects: read the object directory last.
     let git = source.file_name().is_some_and(|name| name == ".git");
     entries.sort_by_key(|entry| (git && entry.file_name() == "objects", entry.file_name()));
     for entry in entries {
@@ -1163,22 +1145,13 @@ fn append_tree<W: Write>(
         if skip.contains(&path) {
             continue;
         }
-        let appended = if kind.is_dir() {
-            builder
-                .append_dir(&path, &from)
-                .map_err(Error::from)
-                .and_then(|()| append_tree(builder, root, &from, &path, skip, live))
+        if kind.is_dir() {
+            builder.append_dir(&path, &from)?;
+            append_tree(builder, root, &from, &path, skip)?;
         } else if kind.is_symlink() {
-            append_symlink(builder, root, &from, &path)
+            append_symlink(builder, root, &from, &path)?;
         } else if kind.is_file() {
-            append_file(builder, &from, &path, live)
-        } else {
-            Ok(())
-        };
-        match appended {
-            // a live directory loses entries while it is read; skip them.
-            Err(Error::Io(error)) if live && error.kind() == io::ErrorKind::NotFound => {}
-            appended => appended?,
+            append_file(builder, &from, &path)?;
         }
     }
     Ok(())
@@ -1218,14 +1191,8 @@ fn append_symlink<W: Write>(
 
 /// Append a file with exactly the size its header records, so a file that
 /// shrinks while it is read fails the export instead of misframing the
-/// archive. One that grows fails too, unless `live` copies it as far as it
-/// was when opened.
-fn append_file<W: Write>(
-    builder: &mut tar::Builder<W>,
-    from: &Path,
-    path: &Path,
-    live: bool,
-) -> Result<()> {
+/// archive. One that grows fails too.
+fn append_file<W: Write>(builder: &mut tar::Builder<W>, from: &Path, path: &Path) -> Result<()> {
     let file = stdfs::OpenOptions::new()
         .read(true)
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
@@ -1239,8 +1206,8 @@ fn append_file<W: Write>(
         left: size,
     };
     builder.append_data(&mut header, path, &mut exact)?;
-    let grew = !live && exact.inner.into_inner().metadata()?.len() != size;
-    if exact.left != 0 || grew {
+    let changed_size = exact.inner.into_inner().metadata()?.len() != size;
+    if exact.left != 0 || changed_size {
         return Err(invalid(format!(
             "{} changed while it was read",
             from.display()
