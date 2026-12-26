@@ -951,6 +951,8 @@ mod tests {
         bytes: Arc<Mutex<Vec<u8>>>,
         fail_sync: bool,
         fail_write_after: Option<usize>,
+        interrupt_next_write: bool,
+        short_next_write: Option<usize>,
         /// Each write and sync asked of the storage, in order.
         calls: Arc<Mutex<Vec<&'static str>>>,
     }
@@ -966,6 +968,13 @@ mod tests {
         }
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             self.calls.lock().unwrap().push("write");
+            if std::mem::take(&mut self.interrupt_next_write) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let bytes = match self.short_next_write.take() {
+                Some(limit) => &bytes[..limit.min(bytes.len())],
+                None => bytes,
+            };
             let length = match self.fail_write_after {
                 Some(0) => {
                     self.fail_write_after = None;
@@ -1018,9 +1027,7 @@ mod tests {
             MAX_LOG_BYTES - record_size,
             FaultFile {
                 bytes: bytes.clone(),
-                fail_sync: false,
-                fail_write_after: None,
-                calls: Arc::default(),
+                ..FaultFile::default()
             },
         );
         let encoded = journal.encode_checked(&event, AppendClass::Normal).unwrap();
@@ -1149,6 +1156,30 @@ mod tests {
         .collect()
     }
     #[test]
+    fn a_group_continues_after_interruption_and_a_short_write() {
+        // exercise both inline and heap-backed write descriptors.
+        for count in [4, 5] {
+            let lines = group(1..=count);
+            let storage = FaultFile {
+                interrupt_next_write: true,
+                // stop inside the second line, not at a descriptor boundary.
+                short_next_write: Some(lines[0].len() + 1),
+                ..FaultFile::default()
+            };
+            let (bytes, calls) = (storage.bytes.clone(), storage.calls.clone());
+            let mut journal = memory_journal(0, storage);
+            let written = journal
+                .append_lines(lines.clone(), AppendClass::Normal)
+                .unwrap();
+            assert_eq!(written, lines);
+            assert_eq!(journal.lines(), lines);
+            assert_eq!(*bytes.lock().unwrap(), lines.concat());
+            assert_eq!(*calls.lock().unwrap(), ["write", "write", "write", "sync"]);
+            assert!(!journal.pending());
+        }
+    }
+
+    #[test]
     fn a_group_is_one_write_and_one_sync_and_retries_as_a_unit() {
         let lines = group(2..=4);
         let whole: Vec<u8> = lines.concat();
@@ -1195,6 +1226,7 @@ mod tests {
                 fail_sync,
                 fail_write_after,
                 calls: calls.clone(),
+                ..FaultFile::default()
             });
             assert!(
                 journal
@@ -1368,8 +1400,7 @@ mod tests {
             FaultFile {
                 bytes: bytes.clone(),
                 fail_sync: true,
-                fail_write_after: None,
-                calls: Arc::default(),
+                ..FaultFile::default()
             },
         );
         let event =
