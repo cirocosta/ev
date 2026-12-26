@@ -113,17 +113,20 @@ fn shown(batches: &[Vec<Signal>]) -> Vec<String> {
 async fn reconnects_from_the_cursor_and_ends_at_close() {
     let first = format!("{SESSION}\n{INPUT}\n{{\"seq\":3,\"ty");
     let second = format!("{INPUT}\n{MESSAGE}\n{LIVE}\n{CLOSE}\n");
-    let (transport, mut seen, server) = serve(vec![ok(&first), ok(&second)]).await;
+    let (transport, mut seen, server) =
+        serve(vec![named(&first, "same"), named(&second, "same")]).await;
     let (batches, result) = run(&transport, 0).await;
     result.unwrap();
     assert_eq!(
         shown(&batches),
         [
             "Connected",
+            "Lineage(\"same\")",
             "1:session",
             "2:input",
             "Lost",
             "Connected",
+            "Lineage(\"same\")",
             "3:message",
             "0:live",
             "4:close",
@@ -146,7 +149,7 @@ async fn a_refused_cursor_resets_and_restarts_from_zero() {
     let body = format!("{SESSION}\n{INPUT}\n{MESSAGE}\n{CLOSE}\n");
     let (transport, mut seen, server) = serve(vec![
         refused("409 Conflict", r#"{"error":"no","code":"cursor"}"#),
-        ok(&body),
+        named(&body, "same"),
     ])
     .await;
     let (batches, result) = run(&transport, 9).await;
@@ -156,6 +159,7 @@ async fn a_refused_cursor_resets_and_restarts_from_zero() {
         [
             "Reset",
             "Connected",
+            "Lineage(\"same\")",
             "1:session",
             "2:input",
             "3:message",
@@ -188,13 +192,14 @@ async fn an_unknown_session_ends_the_follow_with_the_refusal() {
 #[tokio::test]
 async fn an_unreadable_event_is_reported_and_passed() {
     let body = format!("{SESSION}\n{INPUT}\n{BAD}\n{CLOSE}\n");
-    let (transport, _seen, server) = serve(vec![ok(&body)]).await;
+    let (transport, _seen, server) = serve(vec![named(&body, "same")]).await;
     let (batches, result) = run(&transport, 0).await;
     result.unwrap();
     assert_eq!(
         shown(&batches),
         [
             "Connected",
+            "Lineage(\"same\")",
             "1:session",
             "2:input",
             "Unreadable(3)",
@@ -208,13 +213,14 @@ async fn an_unreadable_event_is_reported_and_passed() {
 async fn the_live_frame_after_a_replays_close_is_delivered_before_the_end() {
     // the real server ends a replay with the `live` frame, after the close.
     let first = format!("{SESSION}\n{INPUT}\n{MESSAGE}\n{CLOSE}\n");
-    let (transport, _seen, server) = serve(vec![ok(&format!("{first}{LIVE}\n"))]).await;
+    let (transport, _seen, server) = serve(vec![named(&format!("{first}{LIVE}\n"), "same")]).await;
     let (batches, result) = run(&transport, 0).await;
     result.unwrap();
     assert_eq!(
         shown(&batches),
         [
             "Connected",
+            "Lineage(\"same\")",
             "1:session",
             "2:input",
             "3:message",
@@ -231,7 +237,7 @@ async fn complete_corrupt_records_end_batch_follow() {
         "not json\n",
         "{\"seq\":2,\"time\":\"2026-10-18T10:00:00Z\",\"type\":\"message\"}\n",
     ] {
-        let (transport, _seen, server) = serve(vec![ok(body)]).await;
+        let (transport, _seen, server) = serve(vec![named(body, "same")]).await;
         let mut lost = false;
         let result = transport
             .follow_batches("s1", 0, CancellationToken::new(), |batch| {
@@ -352,5 +358,14 @@ async fn cancelled_delivery_does_not_advance_retained_cursor() {
     for _ in 0..2 {
         assert!(seen.recv().await.unwrap().head.contains("after=0 "));
     }
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unnamed_answer_is_refused_before_batch_delivery() {
+    let (transport, _seen, server) = serve(vec![ok(&format!("{SESSION}\n"))]).await;
+    let (batches, result) = run(&transport, 0).await;
+    assert!(matches!(result, Err(Error::Invalid(_))));
+    assert!(batches.is_empty());
     server.await.unwrap();
 }

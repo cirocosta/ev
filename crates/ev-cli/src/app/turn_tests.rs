@@ -113,6 +113,19 @@ fn recorded(
                         Some(kind.to_owned())
                     }
                 });
+            let response = if head.starts_with("GET /v1/sessions/")
+                && head.contains("/events?")
+                && response.starts_with("HTTP/1.1 200 OK\r\n")
+                && !response.contains("X-Ev-Lineage:")
+            {
+                response.replacen(
+                    "HTTP/1.1 200 OK\r\n",
+                    "HTTP/1.1 200 OK\r\nX-Ev-Lineage: fixture-life\r\n",
+                    1,
+                )
+            } else {
+                response
+            };
             let _ = asked.send(kind.unwrap_or(head));
             reader.get_mut().write_all(response.as_bytes()).unwrap();
         }

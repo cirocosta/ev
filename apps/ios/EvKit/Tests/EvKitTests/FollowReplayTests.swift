@@ -20,6 +20,7 @@ private func stale(_ seq: UInt64) -> String {
 private func answer(_ lineage: String?, _ lines: [String]) -> ServerStub.Answer {
     var answer = ServerStub.Answer.lines(lines + [live])
     answer.headers = lineage.map { ["X-Ev-Lineage": $0] } ?? [:]
+    answer.namesSessionEvents = false
     return answer
 }
 
@@ -49,6 +50,7 @@ private func follow(
         switch element {
         case let .events(kept): seen.append("kept:" + kept.map(turn).joined(separator: ","))
         case .reset: seen.append("reset")
+        case let .failed(error): seen.append("failed:" + error.code)
         case let .event(e):
             if case .live = e.payload {
                 seen.append("live")
@@ -97,9 +99,9 @@ private func follow(
 /// A log kept before the server named lives is of none: on a server that
 /// names them it is read again from the start, once; after that it goes
 /// on from where it ends.
-@Test func aLogOfNoNamedLifeIsReadAgainOnce() async {
+@Test func aLogOfNoNamedLifeIsReadAgainOnce() async throws {
     let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
-    _ = await follow(in: dir, [answer(nil, [record(1), record(2)])])
+    try keptLog(in: dir, nil, [record(1), record(2)])
     let again = await follow(in: dir, [
         answer("A", [record(3)]),
         answer("A", [record(1), record(2), record(3)]),
@@ -110,22 +112,18 @@ private func follow(
     #expect(third.seen == ["kept:t1,t2,t3", "live"] && third.asked == ["3"])
 }
 
-/// A log of a named life meets an answer that names none, as from a server
-/// downgraded or another one, with another life's record: nothing of it
-/// is read after the log. The view and log start over from that server's
-/// whole journal, and from then on follow it as an older server, with no
-/// further start over.
+/// A successful answer without a valid identity is a protocol refusal,
+/// not an invitation to discard the trusted cache or accept new records.
 @Test func anAnswerOfNoNamedLifeDoesNotContinueANamedOne() async {
     let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
     _ = await follow(in: dir, [answer("A", [record(1), record(2)])])
-    let again = await follow(in: dir, [
-        answer(nil, [other(3)]),
-        answer(nil, [other(1), other(2), other(3)]),
-    ])
-    #expect(again.seen == ["kept:t1,t2", "reset", "new1", "new2", "new3", "live"])
-    #expect(again.asked == ["2", "0"])
-    let third = await follow(in: dir, [answer(nil, [other(4)])])
-    #expect(third.seen == ["kept:new1,new2,new3", "new4", "live"] && third.asked == ["3"])
+    for malformed in [nil, "", "a,b", "a b"] as [String?] {
+        let again = await follow(in: dir, [answer(malformed, [other(3)])])
+        #expect(again.seen == ["kept:t1,t2", "failed:lineage"])
+        #expect(again.asked == ["2"])
+    }
+    let third = await follow(in: dir, [answer("A", [record(3)])])
+    #expect(third.seen == ["kept:t1,t2", "t3", "live"] && third.asked == ["2"])
 }
 
 /// Two followers of one empty log: A keeps life A's records 1 and 2, then

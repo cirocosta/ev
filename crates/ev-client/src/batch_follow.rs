@@ -48,8 +48,8 @@ impl FollowCursor {
         }
     }
 
-    /// Call when the endpoint changes. Legacy streams cannot prove that the
-    /// new endpoint has the same journal, so the next follow resets them.
+    /// Call when the endpoint changes. An unpinned cursor cannot prove the
+    /// new endpoint has the same journal, so the next follow resets it.
     pub fn endpoint_changed(&mut self) {
         if !matches!(self.lineage, Lineage::Named(_)) {
             self.reset_on_next = true;
@@ -77,8 +77,7 @@ impl Transport {
     /// A session the server refuses ends the follow with the refusal (a
     /// `404` is `code() == Some("not_found")`). The first cursor is
     /// unpinned; subsequent streams check lineage when the cursor is nonzero.
-    /// Two streams without lineage retain legacy cursor behavior. A complete
-    /// malformed frame or invalid sequence ends the follow with a decode error.
+    /// A successful stream must name its lineage. A complete malformed frame or invalid sequence ends the follow with a decode error.
     pub async fn follow_batches<F, Fut>(
         &self,
         session: &str,

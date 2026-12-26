@@ -32,7 +32,7 @@ fn open_stream(listener: &TcpListener) -> TcpStream {
         assert_ne!(head.read_line(&mut line).unwrap(), 0, "a cut request");
     }
     stream
-        .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+        .write_all(b"HTTP/1.1 200 OK\r\nX-Ev-Lineage: same\r\nTransfer-Encoding: chunked\r\n\r\n")
         .unwrap();
     stream
 }
@@ -356,4 +356,28 @@ fn cut_records_reconnect_from_the_last_complete_sequence() {
         assert!(requests[0].0.contains("after=0 "), "cut at {suffix:?}");
         assert!(requests[1].0.contains("after=1 "), "cut at {suffix:?}");
     }
+}
+
+#[test]
+fn missing_lineage_refuses_before_blocking_follow_delivery() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = Client::new(
+        Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+        "test",
+    );
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        while line != "\r\n" {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    });
+    let result = client.follow("s", 0, |_| panic!("unexpected stream delivery"));
+    assert!(matches!(result, Err(crate::Error::Invalid(_))));
+    server.join().unwrap();
 }

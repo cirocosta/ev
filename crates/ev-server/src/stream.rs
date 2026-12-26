@@ -48,7 +48,7 @@ pub(crate) async fn events(
     view: EventView,
 ) -> Result<Response, ServerError> {
     let attached = attach(&app, &id, after, view).await?;
-    Ok(follow(app, id, attached, view))
+    follow(app, id, attached, view)
 }
 
 async fn attach(
@@ -273,12 +273,22 @@ pub(crate) fn values(app: &App, mut subscription: ev_store::notify::Subscription
 /// a loaded session's frames until an unload ends its subscription, read
 /// an unloaded one's records from its journal and wait for it to load,
 /// and attach again from the cursor after the records sent each time.
-fn follow(app: App, id: String, attached: ev_session::Attached, view: EventView) -> Response {
+fn follow(
+    app: App,
+    id: String,
+    attached: ev_session::Attached,
+    view: EventView,
+) -> Result<Response, ServerError> {
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(8);
     // the first attachment's lineage, sent as a header before any replay so
     // a client can tell before it reads a record whether they continue the
     // history it holds. later attachments must keep it, as below.
-    let header = lineage_of(&attached);
+    let header = lineage_of(&attached)
+        .filter(|lineage| {
+            !lineage.is_empty() && lineage.bytes().all(|b| b.is_ascii_graphic() && b != b',')
+        })
+        .and_then(|lineage| HeaderValue::from_str(&lineage).ok())
+        .ok_or_else(|| ServerError::internal("session event stream has no valid lineage"))?;
     tokio::spawn(async move {
         let mut shutdown = app.shutdown.subscribe();
         let mut heartbeat = heartbeat(&mut Jitter::new());
@@ -385,14 +395,8 @@ fn follow(app: App, id: String, attached: ev_session::Attached, view: EventView)
     });
     let mut response = ndjson(receiver);
     response.extensions_mut().insert(crate::gzip::ReplayStream);
-    named(response, header)
-}
-/// `response` with `lineage` in its header, when there is one.
-fn named(mut response: Response, lineage: Option<String>) -> Response {
-    if let Some(value) = lineage.and_then(|lineage| HeaderValue::from_str(&lineage).ok()) {
-        response.headers_mut().insert(LINEAGE_HEADER, value);
-    }
-    response
+    response.headers_mut().insert(LINEAGE_HEADER, header);
+    Ok(response)
 }
 /// The lineage `attached`'s `live` frame names.
 fn lineage_of(attached: &ev_session::Attached) -> Option<String> {

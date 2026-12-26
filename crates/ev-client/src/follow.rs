@@ -50,12 +50,10 @@ impl Backoff {
 }
 
 /// A caller-supplied cursor has no provenance until the first response.
-/// A legacy server can continue another unnamed stream, never a named one.
 #[derive(Default, PartialEq)]
 pub(crate) enum Lineage {
     #[default]
     Unpinned,
-    Legacy,
     Named(String),
 }
 
@@ -63,11 +61,11 @@ impl Lineage {
     pub(crate) fn name(&self) -> Option<&str> {
         match self {
             Self::Named(name) => Some(name),
-            Self::Unpinned | Self::Legacy => None,
+            Self::Unpinned => None,
         }
     }
-    pub(crate) fn accept(&mut self, after: u64, name: Option<String>) -> bool {
-        let next = name.map_or(Self::Legacy, Self::Named);
+    pub(crate) fn accept(&mut self, after: u64, name: String) -> bool {
+        let next = Self::Named(name);
         if after > 0 && *self != Self::Unpinned && *self != next {
             return false;
         }
@@ -76,10 +74,15 @@ impl Lineage {
     }
 }
 
-pub(crate) fn response_lineage(
-    headers: &reqwest::header::HeaderMap,
-) -> Result<Option<String>, Error> {
-    crate::http::response_lineage(headers).map_err(|error| Error::Invalid(error.to_string()))
+pub(crate) fn response_lineage(headers: &reqwest::header::HeaderMap) -> Result<String, Error> {
+    require_lineage(
+        crate::http::response_lineage(headers)
+            .map_err(|error| Error::Invalid(error.to_string()))?,
+    )
+}
+
+fn require_lineage(lineage: Option<String>) -> Result<String, Error> {
+    lineage.ok_or_else(|| Error::Invalid("event stream lacks X-Ev-Lineage".into()))
 }
 
 /// What a follow reports to its handler.
@@ -117,8 +120,7 @@ impl Client {
     /// handler breaks, the session closes, or the server refuses the
     /// stream. It never claims control. The first cursor is unpinned;
     /// subsequent streams check their lineage when the cursor is nonzero.
-    /// Two streams without lineage retain legacy cursor behavior. A complete
-    /// malformed frame or invalid sequence ends the follow with a decode error.
+    /// A successful stream must name its lineage. A complete malformed frame or invalid sequence ends the follow with a decode error.
     pub fn follow(
         &self,
         session: &str,
@@ -217,7 +219,7 @@ impl Client {
             Err(err) if err.code() == Some("cursor") => return Ok(End::Reset),
             result => result?,
         };
-        if !lineage.accept(*after, response.lineage) {
+        if !lineage.accept(*after, require_lineage(response.lineage)?) {
             return Ok(End::Reset);
         }
         backoff.reset();
@@ -678,18 +680,13 @@ pub(crate) fn refused(error: &Error) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn lineage_comparison_preserves_initial_and_legacy_cursors() {
+    fn lineage_comparison_preserves_initial_and_named_cursors() {
         use super::Lineage;
         let mut seen = Lineage::default();
-        assert!(seen.accept(7, Some("a".into())));
-        assert!(seen.accept(8, Some("a".into())));
-        assert!(!seen.accept(8, None));
-        assert!(!seen.accept(8, Some("b".into())));
-        seen = Lineage::Unpinned;
-        assert!(seen.accept(9, None));
-        assert!(seen.accept(10, None));
-        assert!(!seen.accept(10, Some("a".into())));
-        assert!(seen.accept(0, Some("a".into())));
+        assert!(seen.accept(7, "a".into()));
+        assert!(seen.accept(8, "a".into()));
+        assert!(!seen.accept(8, "b".into()));
+        assert!(seen.accept(0, "b".into()));
     }
 
     #[test]
@@ -700,6 +697,7 @@ mod tests {
         assert!(lineage(b"a,b").is_err());
         assert!(lineage(b"a b").is_err());
         let mut headers = reqwest::header::HeaderMap::new();
+        assert!(response_lineage(&headers).is_err());
         headers.append("x-ev-lineage", "a".parse().unwrap());
         headers.append("x-ev-lineage", "b".parse().unwrap());
         assert!(response_lineage(&headers).is_err());
