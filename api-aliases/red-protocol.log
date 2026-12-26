@@ -1,0 +1,22 @@
+   Compiling ev-protocol v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/red/crates/ev-protocol)
+    Finished `release` profile [optimized] target(s) in 11.89s
+     Running unittests src/lib.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/ev_protocol-c2bec6e772aea329)
+
+running 1 test
+test git_review::tests::worktree_queries_require_the_conflict_aware_operation ... FAILED
+
+failures:
+
+---- git_review::tests::worktree_queries_require_the_conflict_aware_operation stdout ----
+
+thread 'git_review::tests::worktree_queries_require_the_conflict_aware_operation' (12414471) panicked at crates/ev-protocol/src/git_review.rs:236:9:
+assertion failed: serde_json::from_value::<Query>(query("worktree")).is_err()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    git_review::tests::worktree_queries_require_the_conflict_aware_operation
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 177 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p ev-protocol --lib`

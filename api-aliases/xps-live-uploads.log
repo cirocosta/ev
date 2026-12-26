@@ -1,0 +1,20 @@
+   Compiling ev-client v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-client)
+   Compiling ev-live v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-live)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 20.68s
+     Running tests/live/main.rs (/home/cirocosta/.cache/dot-ev2334.lSyMMY/target/debug/deps/live-8adaec6a0a32d324)
+
+running 11 tests
+test uploads::a_failed_upload_leaves_nothing_to_send_and_a_retry_goes_through ... ok
+test uploads::a_server_without_the_route_says_to_update_it ... ok
+test uploads::a_session_that_is_not_open_fails_the_command_after_the_uploads ... ok
+test uploads::an_image_is_posted_raw_with_its_type_and_comes_back_named ... ok
+test uploads::an_input_of_text_alone_shows_its_text_and_carries_no_attachments ... ok
+test uploads::attachments_ride_on_the_input_and_the_pending_row_counts_them ... ok
+test uploads::chips_upload_in_order_and_one_submit_names_them ... ok
+test uploads::completed_upload_is_not_published_after_the_session_is_replaced ... ok
+test uploads::guarded_upload_refuses_a_replacement_and_never_uses_legacy_route ... ok
+test uploads::missing_input_capability_refuses_upload_without_posting ... ok
+test uploads::only_a_few_uploads_run_at_once ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 391 filtered out; finished in 0.08s
+

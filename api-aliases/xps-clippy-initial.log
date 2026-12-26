@@ -1,0 +1,60 @@
+    Checking tokio v1.53.3
+    Checking tracing v0.1.44
+    Checking ev-protocol v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-protocol)
+    Checking x11rb v0.13.2
+    Checking ev-visuals v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-visuals)
+    Checking ev-mermaid v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-mermaid)
+    Checking ev-browser v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-browser)
+   Compiling ev-remote v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-remote)
+    Checking yasna v0.6.0
+    Checking zbus v5.19.0
+    Checking axum-core v0.5.6
+    Checking rcgen v0.14.10
+    Checking ev-validate v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-validate)
+    Checking ev-raster v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-raster)
+    Checking tokio-util v0.7.20
+    Checking webrtc-util v0.17.2
+    Checking hyper v1.12.0
+    Checking tower v0.5.3
+    Checking tokio-rustls v0.26.6
+    Checking async-compression v0.4.51
+    Checking tokio-stream v0.1.19
+    Checking tokio-tungstenite v0.28.0
+    Checking tower-http v0.6.11
+    Checking hyper-util v0.1.21
+    Checking ev-computer v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-computer)
+    Checking rtp v0.17.2
+    Checking rtcp v0.17.2
+    Checking stun v0.17.2
+    Checking webrtc-sctp v0.17.2
+    Checking webrtc-mdns v0.17.2
+    Checking dtls v0.17.2
+    Checking webrtc-media v0.17.2
+    Checking turn v0.17.2
+    Checking hyper-rustls v0.27.10
+    Checking axum v0.8.9
+    Checking reqwest v0.12.28
+    Checking webrtc-srtp v0.17.2
+    Checking interceptor v0.17.2
+    Checking webrtc-data v0.17.2
+    Checking ev-mcp v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-mcp)
+    Checking webrtc-ice v0.17.2
+    Checking webrtc v0.17.2
+    Checking ev-client v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-client)
+    Checking ev-store v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-store)
+    Checking ev-tools v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-tools)
+    Checking ev-provider v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-provider)
+    Checking ev-voice v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-voice)
+    Checking ev-session v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-session)
+error: consider adding a `;` to the last statement for consistent formatting
+    --> crates/ev-client/src/tests.rs:1806:13
+     |
+1806 |             blocking_progress = n
+     |             ^^^^^^^^^^^^^^^^^^^^^ help: add a `;` here: `blocking_progress = n;`
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#semicolon_if_nothing_returned
+     = note: `-D clippy::semicolon-if-nothing-returned` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::semicolon_if_nothing_returned)]`
+
+error: could not compile `ev-client` (lib test) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...

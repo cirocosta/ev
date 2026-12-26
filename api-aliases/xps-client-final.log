@@ -1,0 +1,9 @@
+   Compiling ev-client v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-client)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.28s
+     Running unittests src/lib.rs (/home/cirocosta/.cache/dot-ev2334.lSyMMY/target/debug/deps/ev_client-1828749cac9d54c3)
+
+running 1 test
+test tests::the_async_upload_posts_what_the_blocking_upload_posts ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 250 filtered out; finished in 0.01s
+

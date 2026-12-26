@@ -1,0 +1,53 @@
+Building for debugging...
+[Planning deferred tasks]
+[28 / 52]
+[29 / 53] EvKit
+[42 / 125]
+[49 / 125]
+[50 / 125]
+[54 / 125]
+[57 / 125]
+[63 / 125]
+[64 / 125]
+[65 / 125]
+[66 / 125]
+[67 / 125]
+[74 / 125]
+[76 / 125]
+[81 / 125]
+[82 / 125]
+[84 / 125]
+[86 / 125]
+[88 / 125]
+[101 / 125] EvKit
+[102 / 125] EvKit
+[109 / 125] EvKit
+[111 / 125] EvKit/private/tmp/dot-ev2338-h2.57WLhq/repo/apps/ios/EvKit/Package.swift: EvKit: ld: warning: search path '/Library/Developer/CommandLineTools/Developer/Library/Frameworks' not found
+
+[115 / 126] EvKitTests-product
+[116 / 141]
+[130 / 141] EvKitTests-product
+[135 / 141] EvKitTests-product
+[137 / 141] EvKitTests-product/private/tmp/dot-ev2338-h2.57WLhq/repo/apps/ios/EvKit/Package.swift: EvKitTests-product: ld: warning: search path '/Library/Developer/CommandLineTools/Developer/usr/lib' not found
+/private/tmp/dot-ev2338-h2.57WLhq/repo/apps/ios/EvKit/Package.swift: EvKitTests-product: ld: warning: search path '/Library/Developer/CommandLineTools/Developer/Library/Frameworks' not found
+
+[139 / 141] EvKitTests-product
+Build complete! (23.21 secs.)
+◇ Test run started.
+↳ Testing Library Version: 2503
+↳ Target Platform: arm64e-apple-macos14.0
+◇ Test blobReadsTheSessionsAttachment() started.
+◇ Test blobRefusesARefThatIsNotADigest() started.
+◇ Test uploadsUseTheRequestedSessionRoute() started.
+◇ Test guardedUploadsRequireTwoPathComponents() started.
+◇ Test blobReportsAMissingAttachment() started.
+◇ Test refusedUploadNeverFallsBackToAnUnguardedPost(status:) started.
+◇ Test case passing 1 argument status → 409 to refusedUploadNeverFallsBackToAnUnguardedPost(status:) started.
+◇ Test case passing 1 argument status → 404 to refusedUploadNeverFallsBackToAnUnguardedPost(status:) started.
+✔ Test blobRefusesARefThatIsNotADigest() passed after 0.005 seconds.
+✔ Test guardedUploadsRequireTwoPathComponents() passed after 0.006 seconds.
+✔ Test blobReadsTheSessionsAttachment() passed after 0.006 seconds.
+✔ Test uploadsUseTheRequestedSessionRoute() passed after 0.006 seconds.
+✔ Test blobReportsAMissingAttachment() passed after 0.006 seconds.
+✔ Test refusedUploadNeverFallsBackToAnUnguardedPost(status:) with 2 test cases passed after 0.006 seconds.
+✔ Test run with 6 tests in 0 suites passed after 0.007 seconds.

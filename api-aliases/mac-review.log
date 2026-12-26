@@ -1,0 +1,54 @@
+   Compiling ev-protocol v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/repo/crates/ev-protocol)
+   Compiling ev-mcp v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/repo/crates/ev-mcp)
+   Compiling ev-remote v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/repo/crates/ev-remote)
+   Compiling ev-edit v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/repo/crates/ev-edit)
+   Compiling ev-client v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/repo/crates/ev-client)
+   Compiling ev-provider v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/repo/crates/ev-provider)
+   Compiling ev-voice v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/repo/crates/ev-voice)
+   Compiling ev-store v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/repo/crates/ev-store)
+   Compiling ev-tools v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/repo/crates/ev-tools)
+   Compiling ev-dictation v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/repo/crates/ev-dictation)
+   Compiling ev-live v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/repo/crates/ev-live)
+   Compiling ev-session v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/repo/crates/ev-session)
+   Compiling ev-desk v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/repo/crates/ev-desk)
+   Compiling ev-server v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/repo/crates/ev-server)
+    Finished `release` profile [optimized] target(s) in 1m 35s
+     Running tests/desk/main.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/desk-a542b6119918ca25)
+
+running 33 tests
+test repository_review::a_changed_file_list_keeps_the_readers_place ... ok
+test repository_review::a_delayed_discovery_failure_does_not_reopen_the_dismissed_picker ... ok
+test repository_review::a_dirty_tree_is_selected_over_head_and_opens_at_the_file_pressed ... ok
+test repository_review::a_file_header_leaves_out_a_zero_count ... ok
+test repository_review::a_file_local_worktree_refusal_keeps_its_neighbour_loading ... ok
+test repository_review::a_history_read_again_goes_on_after_a_failure_and_no_further_than_before ... ok
+test repository_review::a_large_worktree_roster_waits_twenty_seconds_between_polls ... ok
+test repository_review::a_longer_patch_above_keeps_the_readers_place ... ok
+test repository_review::a_new_commit_keeps_the_readers_place_in_the_history ... ok
+test repository_review::a_new_match_keeps_the_last_commit_read_selected ... ok
+test repository_review::a_new_match_keeps_the_readers_place_in_a_searched_history ... ok
+test repository_review::a_refresh_press_during_a_roster_poll_is_absorbed ... ok
+test repository_review::a_repository_failure_still_stops_the_whole_reader ... ok
+test repository_review::a_same_count_change_repaints_through_rotation ... ok
+test repository_review::a_searched_history_shows_matches_a_merge_brings_in_below_the_first ... ok
+test repository_review::a_side_row_selects_first_and_opens_when_pressed_again ... ok
+test repository_review::an_emptied_unstaged_tab_points_to_history ... ok
+test repository_review::an_opened_worktree_does_not_duplicate_its_roster_and_reanchors_after_each_poll ... ok
+test repository_review::an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives ... ok
+test repository_review::expanded_commit_body_copies_across_a_grapheme_seam_in_both_directions ... ok
+test repository_review::failed_conflict_roster_poll_warns_until_an_empty_success ... ok
+test repository_review::failed_worktree_summary_is_visible_and_recovers_without_losing_history ... ok
+test repository_review::heads_files_wait_until_the_uncommitted_side_is_known ... ok
+test repository_review::history_copies_full_shas_without_changing_the_selected_commit ... ok
+test repository_review::history_opens_conflicts_without_requesting_a_normal_patch ... ok
+test repository_review::non_utf8_conflict_explains_both_the_conflict_and_the_filename ... ok
+test repository_review::refresh_changes_keeps_the_old_list_and_sends_one_roster_request ... ok
+test repository_review::refresh_changes_reads_the_selected_patch_before_the_passive_batch ... ok
+test repository_review::restored_conflict_roster_stays_unavailable_until_verified_and_recovers ... ok
+test repository_review::shortcut_and_slash_open_the_same_git_review ... ok
+test repository_review::the_automatic_picker_accepts_a_path_without_an_extra_click ... ok
+test repository_review::unchanged_worktree_polls_recover_an_oversized_patch_and_reach_the_ninth_file ... ok
+test repository_review::visible_history_reloads_when_head_moves ... ok
+
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 1953 filtered out; finished in 2.09s
+

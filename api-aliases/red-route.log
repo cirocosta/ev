@@ -1,0 +1,37 @@
+   Compiling ev-protocol v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/red/crates/ev-protocol)
+   Compiling ev-visuals v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/red/crates/ev-visuals)
+   Compiling ev-mermaid v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/red/crates/ev-mermaid)
+   Compiling ev-browser v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/red/crates/ev-browser)
+   Compiling ev-computer v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/red/crates/ev-computer)
+   Compiling ev-mcp v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/red/crates/ev-mcp)
+   Compiling ev-remote v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/red/crates/ev-remote)
+   Compiling ev-validate v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/red/crates/ev-validate)
+   Compiling ev-raster v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/red/crates/ev-raster)
+   Compiling ev-client v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/red/crates/ev-client)
+   Compiling ev-provider v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/red/crates/ev-provider)
+   Compiling ev-store v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/red/crates/ev-store)
+   Compiling ev-tools v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/red/crates/ev-tools)
+   Compiling ev-voice v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/red/crates/ev-voice)
+   Compiling ev-session v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/red/crates/ev-session)
+   Compiling ev-server v0.1.0 (/private/tmp/dot-ev2338-h2.57WLhq/red/crates/ev-server)
+    Finished `release` profile [optimized] target(s) in 59.26s
+     Running unittests src/lib.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/ev_server-fe5c2396d18cf49a)
+
+running 1 test
+test routes::tests::attachment_upload_requires_an_incarnation_in_the_route ... FAILED
+
+failures:
+
+---- routes::tests::attachment_upload_requires_an_incarnation_in_the_route stdout ----
+
+thread 'routes::tests::attachment_upload_requires_an_incarnation_in_the_route' (12418732) panicked at crates/ev-server/src/routes.rs:581:13:
+retired attachment route is still registered
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    routes::tests::attachment_upload_requires_an_incarnation_in_the_route
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p ev-server --lib`

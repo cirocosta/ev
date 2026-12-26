@@ -1,0 +1,36 @@
+    Checking rustix v1.1.5
+    Checking ev-protocol v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-protocol)
+    Checking x11rb-protocol v0.13.2
+    Checking ev-visuals v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-visuals)
+    Checking ev-mermaid v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-mermaid)
+    Checking ev-mcp v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-mcp)
+   Compiling ev-remote v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-remote)
+    Checking ev-validate v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-validate)
+    Checking ev-raster v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-raster)
+    Checking tempfile v3.27.0
+    Checking gethostname v1.1.0
+    Checking polling v3.11.0
+    Checking fs-set-times v0.20.3
+    Checking rustix-linux-procfs v0.1.1
+    Checking cap-primitives v4.0.3
+    Checking async-io v2.6.0
+    Checking ev-browser v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-browser)
+    Checking x11rb v0.13.2
+    Checking async-signal v0.2.14
+    Checking cap-std v4.0.3
+    Checking async-process v2.5.0
+    Checking zbus v5.19.0
+    Checking ev-draw v0.1.0 (https://github.com/cirocosta/ev-ui.git?rev=a061cc55eaa3be05413783af47654284af37727c#a061cc55)
+    Checking ev-ui v0.1.0 (https://github.com/cirocosta/ev-ui.git?rev=a061cc55eaa3be05413783af47654284af37727c#a061cc55)
+    Checking ev-edit v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-edit)
+    Checking ev-computer v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-computer)
+    Checking ev-client v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-client)
+    Checking ev-store v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-store)
+    Checking ev-tools v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-tools)
+    Checking ev-provider v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-provider)
+    Checking ev-voice v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-voice)
+    Checking ev-session v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-session)
+    Checking ev-live v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-live)
+    Checking ev-desk v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-desk)
+    Checking ev-server v0.1.0 (/home/cirocosta/.cache/dot-ev2338-h2.NOteh7/crates/ev-server)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 31.90s
