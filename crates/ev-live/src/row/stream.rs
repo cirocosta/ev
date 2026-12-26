@@ -633,6 +633,11 @@ mod perf_tests {
                 &["-", "- ", "- *", "- **"][..],
             ),
             (
+                "- __Status__: passed.\n",
+                "- __Next__: repeat.",
+                &["-", "- ", "- _", "- __"][..],
+            ),
+            (
                 "- `cargo test` passed.\n",
                 "- `cargo check` passed.",
                 &["-", "- ", "- `"][..],

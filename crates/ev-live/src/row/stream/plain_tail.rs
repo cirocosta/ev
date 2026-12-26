@@ -109,7 +109,7 @@ impl PlainTail {
 }
 
 fn partial_bullet(line: &str) -> bool {
-    matches!(line, "-" | "- " | "- *" | "- **" | "- `")
+    matches!(line, "-" | "- " | "- *" | "- **" | "- _" | "- __" | "- `")
 }
 
 /// Restart at the last parent, never at a child that needs its parent's

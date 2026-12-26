@@ -93,6 +93,7 @@ pub(super) fn list_prose(text: &str) -> bool {
     let starts_inline = match text.as_bytes() {
         // Exclude nested bullets, thematic breaks and fenced code.
         [b'*', b'*', next, ..] | [b'*', next, ..] => !matches!(next, b' ' | b'*'),
+        [b'_', b'_', next, ..] | [b'_', next, ..] => !matches!(next, b' ' | b'_'),
         [b'`', next, ..] => *next != b'`',
         [first, ..] => first.is_ascii_alphabetic(),
         [] => false,
