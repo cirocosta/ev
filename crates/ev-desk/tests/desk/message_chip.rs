@@ -89,3 +89,33 @@ fn control_clicking_an_answer_link_opens_actions_without_following_it() {
     assert!(rig.center_of("Copy Answer").is_some());
     assert_eq!(rig.opened(), [] as [String; 0]);
 }
+
+#[test]
+fn a_retired_route_keeps_local_copy_and_drops_journal_actions() {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("the prompt", "an answer")]));
+    super::transcript::await_label(&mut rig, "Message actions");
+    let id = rig
+        .desk()
+        .feed()
+        .unwrap()
+        .snapshot()
+        .latest_user_row
+        .unwrap()
+        .0;
+    rig.message_menu(id);
+    assert!(rig.center_of("Show in Transcript").is_some());
+    bus.retire_follow();
+    rig.nudge();
+    // the open menu keeps what reads only the presented rows
+    assert!(rig.center_of("Show in Transcript").is_none());
+    assert!(rig.center_of("Fork from This Turn").is_none());
+    rig.click_label("Copy Message");
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("the prompt"));
+    // and the keyboard can still open one for the presented rows
+    rig.script.host_mut().clipboard = None;
+    focus_trigger(&mut rig, "Message actions");
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    assert!(rig.center_of("Show Turn Context").is_none());
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("the prompt"));
+}
