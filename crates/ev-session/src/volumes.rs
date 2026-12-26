@@ -8,6 +8,7 @@
 use self::capture::{
     ISSUE_FILE, IssueSource, publish_capture, run_source_read, verified_issue_bytes,
 };
+use crate::catalog::FileKey;
 use crate::error::dirty_as_conflict;
 use crate::github;
 use crate::journal::AppendClass;
@@ -1105,7 +1106,7 @@ impl Manager {
             // before taking the fence that excludes creates and loads.
             let mut checked = BTreeMap::new();
             let worker = self.scan_working_in(&volume.path, |id| {
-                checked.insert(id.to_owned(), crate::journal_stamp(&self.path(id))?);
+                checked.insert(id.to_owned(), journal_file_key(&self.path(id))?);
                 Ok(())
             })?;
             Self::check_volume_worker(worker)?;
@@ -1153,7 +1154,7 @@ impl Manager {
     fn check_issue_retirement(
         &self,
         volume: &Volume,
-        checked: &BTreeMap<String, String>,
+        checked: &BTreeMap<String, FileKey>,
         source: IssueSource,
     ) -> Result<()> {
         // the first event records the capture even for unloaded, closed, or
@@ -1204,7 +1205,7 @@ impl Manager {
             // or changed candidate must be checked on a retry, not replayed
             // under the fence.
             if Path::new(text(&header["session"], "cwd")).starts_with(&volume.path)
-                && checked.get(id) != Some(&crate::stamp(&metadata))
+                && checked.get(id) != Some(&FileKey::of(&metadata))
             {
                 return Err(SessionError::conflict(format!(
                     "session {id} changed during the volume scan; retry removal"
@@ -1467,6 +1468,23 @@ fn later_sources(path: &Path) -> Result<LaterSources> {
         }
     }
     Ok(last)
+}
+
+/// The journal version the volume dependency scan is about to check.
+fn journal_file_key(path: &Path) -> Result<FileKey> {
+    let metadata = fs::symlink_metadata(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            SessionError::not_found()
+        } else {
+            e.into()
+        }
+    })?;
+    if !metadata.is_file() {
+        return Err(SessionError::invalid(
+            "session journal must be a regular file",
+        ));
+    }
+    Ok(FileKey::of(&metadata))
 }
 
 pub(super) fn passive_volume_header(path: &Path) -> Option<(Value, fs::Metadata)> {
