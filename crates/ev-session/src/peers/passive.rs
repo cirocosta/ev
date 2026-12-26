@@ -182,13 +182,13 @@ impl Manager {
                 parent.session.len() + parent.machine.len() + parent.call.len()
             });
         let inspection = inspect::durable(&state);
+        let inspection_bytes = ev_provider::json_len(&inspection)
+            .expect("inspection JSON serializes to a counting writer");
         let folded = std::sync::Arc::new(Folded {
             summary: summary(&state),
             identity,
             incarnation: state.session["incarnation"].as_str().map(str::to_owned),
-            bytes: lines.iter().map(Bytes::len).sum::<usize>()
-                + identity_bytes
-                + inspection.to_string().len(),
+            bytes: lines.iter().map(Bytes::len).sum::<usize>() + identity_bytes + inspection_bytes,
             inspection,
             lines,
         });
