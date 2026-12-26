@@ -11,7 +11,6 @@ use std::{
 };
 
 const PROOF_CAP: usize = 64;
-const JOURNAL_LIMIT: u64 = crate::journal::MAX_LOG_BYTES + crate::journal::ENDING_HEADROOM;
 
 #[derive(Default)]
 pub(crate) struct Proofs(VecDeque<Proof>);
@@ -152,10 +151,10 @@ impl Manager {
         path: &Path,
     ) -> Result<Option<(fs::File, fs::Metadata)>> {
         // Preserve legacy open errors and recovery for inputs we cannot open.
-        let Ok(mut file) = crate::journal::open_bounded(path) else {
+        let Ok((mut file, before)) = crate::journal::open_bounded_with_metadata(path) else {
             return Ok(None);
         };
-        let before = file.metadata()?;
+        let limit = before.len();
         let identity = file_id(&before);
         let possible_hit = lock(&self.blob_proofs)
             .0
@@ -163,7 +162,7 @@ impl Manager {
             .any(|p| p.id == id.as_bytes() && p.file == identity);
         let (bytes, digest, count) = if possible_hit {
             let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-            let mut reader = (&mut file).take(JOURNAL_LIMIT + 1);
+            let mut reader = (&mut file).take(limit + 1);
             let mut buffer = [0; 16 * 1024];
             loop {
                 let n = reader.read(&mut buffer)?;
@@ -172,8 +171,8 @@ impl Manager {
                 }
                 hash.update(&buffer[..n]);
             }
-            let count = JOURNAL_LIMIT + 1 - reader.limit();
-            if count > JOURNAL_LIMIT {
+            let count = limit + 1 - reader.limit();
+            if count > limit {
                 return Err(journal_moved());
             }
             let digest: [u8; 32] = hash.finish().as_ref().try_into().expect("SHA-256 length");
@@ -194,11 +193,9 @@ impl Manager {
             (bytes, digest, count)
         } else {
             let mut bytes = Vec::new();
-            (&mut file)
-                .take(JOURNAL_LIMIT + 1)
-                .read_to_end(&mut bytes)?;
+            (&mut file).take(limit + 1).read_to_end(&mut bytes)?;
             let count = bytes.len() as u64;
-            if count > JOURNAL_LIMIT {
+            if count > limit {
                 return Err(journal_moved());
             }
             let digest = ring::digest::digest(&ring::digest::SHA256, &bytes)

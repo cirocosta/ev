@@ -67,7 +67,7 @@ pub(super) fn next_instance() -> u64 {
 impl Sessions for Source {
     type Entry = Value;
     type Header = Value;
-    const MAX_JOURNAL_BYTES: u64 = journal::MAX_LOG_BYTES + journal::ENDING_HEADROOM;
+    const MAX_JOURNAL_BYTES: u64 = journal::ASSISTANT_BYTES + journal::ENDING_HEADROOM;
 
     fn fold(&self, id: SessionId) -> FoldRead<Value, Value> {
         fold(&self.directory, id)
@@ -177,7 +177,7 @@ fn capture(path: &Path) -> FoldRead<Value, Value> {
         return Ok(None);
     }
     let before = FileKey::of(&metadata);
-    let fold = if before.size > Source::MAX_JOURNAL_BYTES {
+    let fold = if journal::check_bounded(&file, &metadata).is_err() {
         Fold::Invalid {
             error: "session journal must be a bounded regular file".into(),
             header: volumes::read_passive_header(&file),
