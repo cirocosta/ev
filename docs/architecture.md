@@ -93,8 +93,9 @@ receipts.
 
 [Session archive](../crates/ev-session/src/lifecycle/archive.rs) checks the
 request and its approved review before replaying pending writes, then checks
-admission again against the replayed state. It uses the shared lifecycle close
-fence and coordinates workspace retention or removal after close.
+admission again against the replayed state. It coordinates workspace retention
+or removal after [shared close settlement](../crates/ev-session/src/lifecycle/close.rs)
+fences new work, settles the turn, and records close under the owner lock.
 [Child cascade coordination](../crates/ev-session/src/lifecycle/cascade.rs)
 validates the confirmed child set and fences new parent work while an
 interrupt or archive stops owned children.
