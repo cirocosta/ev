@@ -141,7 +141,7 @@ pub fn setting(source: &str, key: &str) -> Option<bool> {
             continue;
         }
         let directive = text.starts_with("%%{") && text.contains("init");
-        if !front_matter && !directive {
+        if text.starts_with('#') || (!front_matter && !directive) {
             continue;
         }
         for (at, matched) in text.match_indices(key) {
@@ -289,6 +289,12 @@ mod tests {
         let init =
             "%%{init: {\"hideEmptyMembersBox\": false, \"custom_hideEmptyMembersBox\": true}}%%";
         assert_eq!(setting(init, "hideEmptyMembersBox"), Some(false));
+    }
+
+    #[test]
+    fn ignores_full_line_comments_in_front_matter_settings() {
+        let front = "---\nconfig:\n  class:\n    hideEmptyMembersBox: true\n    # hideEmptyMembersBox: false\n---\nclassDiagram\n";
+        assert_eq!(setting(front, "hideEmptyMembersBox"), Some(true));
     }
 
     #[test]
