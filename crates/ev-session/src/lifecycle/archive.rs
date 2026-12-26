@@ -288,6 +288,10 @@ impl Manager {
                     AppendClass::Finalization,
                 )?;
             }
+            #[cfg(test)]
+            if let Some(hook) = crate::volumes::BEFORE_OWNED_REMOVAL.take() {
+                hook();
+            }
             retired.remove().map_err(crate::error::dirty_as_conflict)?;
             "reclaimed"
         } else {
