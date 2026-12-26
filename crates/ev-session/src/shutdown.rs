@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 use crate::lifecycle;
-use crate::{Inner, Manager, Result, Session, durable_catalog_row, lock};
+use crate::{Inner, Manager, Result, Session, lock, summary::durable_catalog_row};
 use std::sync::{MutexGuard, atomic::Ordering};
 
 impl Manager {

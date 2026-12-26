@@ -1,8 +1,11 @@
 //! Projects journal records into catalog rows without opening a session owner.
 
 use crate::{
-    ErrorCode, Session, SessionError, attach::Dormancy, catalog_visible, journal, lock,
-    summarize_durable, text, uptime, volumes,
+    ErrorCode, Session, SessionError,
+    attach::Dormancy,
+    journal, lock,
+    summary::{catalog_visible, summarize_durable},
+    text, uptime, volumes,
 };
 use bytes::Bytes;
 use ev_protocol::authority::AuthoritativeState;

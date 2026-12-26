@@ -8,7 +8,7 @@ use crate::catalog::FileKey;
 use crate::journal::{AppendClass, decode};
 use crate::{
     ErrorCode, Inner, Manager, Result, Session, SessionError, Value, json, lock, now,
-    summarize_durable, text, validate_id,
+    summary::summarize_durable, text, validate_id,
 };
 use bytes::Bytes;
 use ev_protocol::authority::AuthoritativeState;

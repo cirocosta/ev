@@ -65,7 +65,8 @@ The manager's [listing methods](../crates/ev-session/src/listing.rs) serve
 passive reads and route cache maintenance to the catalog.
 The [session catalog](../crates/ev-session/src/catalog/mod.rs) projects
 listing rows from loaded owners or folds dormant journals without loading,
-repairing, or locking them for writing. A durable deletion hides the row
+repairing, or locking them for writing. Both paths use the same
+[summary projection](../crates/ev-session/src/summary.rs). A durable deletion hides the row
 before the journal is unlinked. A damaged journal can appear as a placeholder,
 but strict reads still report the damage. A missing or damaged listing row
 is not evidence that a lifecycle operation has no dependents.
