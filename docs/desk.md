@@ -375,12 +375,12 @@ once. Detached processes appear only in Chart.
 
 ## Talk to a session or dictate into an app
 
-**Voice** talks to an established session. Click its microphone or enter `/voice` (equivalent to `/voice
-on`), then confirm the session and machine on the first start. The local Mac provides microphone and
-playback, while the owning server relays audio to Codex and stores final voice lines in the session.
-Type while talking, use **Mute**, **Cut In**, or **End**, or `/voice mute`, `/voice unmute`, and `/voice
-off`. Switching tabs doesn't move the call. Use the menu-bar item to return to it, or **Rejoin** after
-an interruption. Closing the owning tab ends the call.
+**Live Voice** talks to an established session. Enter `/voice` (or `/voice on`) to start. macOS asks for
+microphone access if needed. The owning server relays audio to Codex and stores final voice lines in the
+session. You can type while talking. The blue composer border and waveform show the room is open; click
+the square button or enter `/voice off` to end it. Use `/voice mute`, `/voice unmute`, or `/voice cut`
+to control the call. Switching tabs doesn't move the call. Use the menu-bar item to return to it, or
+**Rejoin** after an interruption. Closing the owning tab ends the call.
 
 **System-wide dictation** types into the focused macOS app; it is not a session or live conversation. In
 Settings > General enable it and save, then grant Microphone and Accessibility to ev. Hold

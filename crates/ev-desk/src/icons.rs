@@ -22,7 +22,7 @@ use ev_ui::{Id, PaintCx, Sizing, Style, Ui};
 /// An icon of the chrome.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Icon {
-    /// Live Voice.
+    /// Dictation, not Live Voice.
     Mic,
     /// The sidebar's toggle.
     PanelLeft,

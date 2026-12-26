@@ -249,6 +249,7 @@ pub enum VoiceChoices {
     Start,
     End,
     Live,
+    Speaking,
     Muted,
 }
 
@@ -375,6 +376,11 @@ fn voice_suggestions(arg: &str, choices: VoiceChoices) -> Vec<Suggestion> {
         VoiceChoices::Start => &[("on", "Start talking to this session")],
         VoiceChoices::End => &[END],
         VoiceChoices::Live => &[("mute", "Mute your microphone"), END],
+        VoiceChoices::Speaking => &[
+            ("mute", "Mute your microphone"),
+            ("cut", "Cut in while the session speaks"),
+            END,
+        ],
         VoiceChoices::Muted => &[("unmute", "Unmute your microphone"), END],
     };
     ranked(options.iter(), arg, |(name, _)| name)
@@ -558,11 +564,12 @@ mod tests {
 
     #[test]
     fn voice_controls_follow_the_attached_room() {
-        use VoiceChoices::{End, Live, Muted, Start};
+        use VoiceChoices::{End, Live, Muted, Speaking, Start};
         for (state, expected) in [
             (Start, vec!["/voice on"]),
             (End, vec!["/voice off"]),
             (Live, vec!["/voice mute", "/voice off"]),
+            (Speaking, vec!["/voice mute", "/voice cut", "/voice off"]),
             (Muted, vec!["/voice unmute", "/voice off"]),
         ] {
             let items = voice_suggestions("", state);

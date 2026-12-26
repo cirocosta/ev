@@ -333,17 +333,17 @@ impl Voice {
             .is_some_and(|c| c.state.lock().phase == Phase::Ending)
     }
 
-    pub fn control(&self, action: Control) {
-        let Some(c) = &self.call else { return };
+    pub fn control(&self, action: Control) -> bool {
+        let Some(c) = &self.call else { return false };
         let mut g = c.gates.lock();
         if !g.joined || c.stop.is_cancelled() {
-            return;
+            return false;
         }
 
         match action {
             Control::Interrupt => {
                 if g.cut {
-                    return;
+                    return false;
                 }
                 g.cut = true;
                 if let Some(d) = &g.device {
@@ -364,7 +364,9 @@ impl Voice {
             drop(g);
             c.overflow.cancel();
             c.close_audio();
+            return false;
         }
+        true
     }
 }
 #[cfg(feature = "probe")]

@@ -602,7 +602,6 @@ impl Desk {
                     },
                     Resource::Session(serial) => {
                         if let Some(index) = self.tabs.find_serial(serial) {
-                            self.named_assistant_header(ui, index);
                             self.find_bar(ui, index);
                             self.feed_page(ui, index, width, pane_height, clipboard);
                         }
@@ -1066,9 +1065,16 @@ impl Desk {
                 .open_turn
                 .as_ref()
                 .filter(|_| !snap.human_shell_running),
-            voice: cfg!(target_os = "macos") && !crate::voice_ops::live_here(&state, &tab.key),
+            voice: (!snap.closed)
+                .then(|| {
+                    self.voice_ui.composer(
+                        &state,
+                        &tab.key,
+                        self.window_active.then_some(&self.voice),
+                    )
+                })
+                .flatten(),
         };
-        let mut voice_act = None;
         let key = tab.key.clone();
         let mut out = Outcome::default();
         let composer = &mut tab.data.composer;
@@ -1088,20 +1094,11 @@ impl Desk {
                 frame: self.draft_frames,
                 marks: &mut self.float_marks,
             };
-            if !snap.closed {
-                voice_act = self.voice_ui.strip(
-                    ui,
-                    styles,
-                    &state,
-                    &key,
-                    self.window_active.then_some(&self.voice),
-                );
-            }
             view.work_above =
                 composer_work(ui, &snap, inset, self.window_active, &mut self.work_pulses);
             out = show(ui, styles, composer, &view, marks, Some(slot), copy_feed);
         });
-        if let Some(action) = voice_act.or(out.voice.then_some(crate::voice_ops::Act::Start)) {
+        if let Some(action) = out.voice {
             self.voice_action(&key, action, None);
         }
         // a picker that opened asks for its lists in this frame

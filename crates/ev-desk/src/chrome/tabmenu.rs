@@ -16,6 +16,7 @@ pub struct TabMenu {
     /// "project - machine", or the machine alone.
     pub place: String,
     pub copy_path: CopyPath,
+    pub(crate) assistant: Option<crate::named_assistants::Identity>,
     pub target: Resource,
     pub at: Point,
 }
@@ -31,6 +32,7 @@ pub enum CopyPath {
 pub struct Out {
     /// Copy Absolute Path was chosen at this input order.
     pub copy: Option<usize>,
+    pub(crate) assistant_details: bool,
     /// Close Tab was chosen.
     pub close: bool,
     /// A press outside: the menu closes.
@@ -76,6 +78,15 @@ pub fn menu(ui: &mut Ui, styles: &Styles, state: &TabMenu) -> Out {
             if enabled && let Some(node) = focused {
                 ui.pointer_focus(id, node);
             }
+        }
+        if state.assistant.is_some() {
+            out.assistant_details = popup::item(
+                ui,
+                styles,
+                &popup,
+                Id::new("assistant-details"),
+                Item::new("Assistant details"),
+            );
         }
         out.close = popup::item(ui, styles, &popup, Id::new("close"), Item::new("Close Tab"));
     });
