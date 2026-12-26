@@ -7,7 +7,7 @@
 use std::fmt;
 
 /// The one-line usage text printed for an unknown command.
-pub const USAGE: &str = "usage: ev-view [--isolated-workbench [open [--local] SESSION | review [DIRECTORY] | settings]]\n       ev-view [open [--local] SESSION | review [DIRECTORY] | settings | monitor --root DIR --repo OWNER/NAME --number N [--machine NAME] | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|changes | --feed | --browser] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
+pub const USAGE: &str = "usage: ev-view [--isolated-workbench [open [--local] SESSION | review [DIRECTORY] | settings]]\n       ev-view [open [--local] SESSION | review [DIRECTORY] | settings | monitor --root DIR --repo OWNER/NAME --number N [--machine NAME] | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|changes | --feed | --browser] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR | --phases[=PREFIX]]] | perf ...]";
 
 /// The usage of `dump`, printed by `dump --help` and after a bad `dump`.
 pub const DUMP_USAGE: &str = "usage: ev-view dump [--full] FILE\n       ev-view dump [--full] --live SESSION\n\n--full  Preserve visible multiline text (not private replay or reasoning).\n        Attachments are counted, not exported. Visible text is not redacted.\n--      End options before a literal filename or session.";
@@ -62,6 +62,8 @@ pub struct Showcase {
     pub auto: bool,
     /// With `auto`: where the screenshots go.
     pub screenshot: Option<String>,
+    /// With `auto`: only the measured phases whose names start with this.
+    pub phases: Option<String>,
 }
 
 impl Default for Showcase {
@@ -77,6 +79,7 @@ impl Default for Showcase {
             replay: 20_000,
             auto: false,
             screenshot: None,
+            phases: None,
         }
     }
 }
@@ -252,6 +255,11 @@ fn showcase(args: &[&str]) -> Result<Command, Error> {
             out.feed = true;
             continue;
         }
+        if flag == "--phases" {
+            // the prefix is only taken inline: a bare flag means all
+            out.phases = Some(inline.unwrap_or_default().to_owned());
+            continue;
+        }
         let value = inline.or_else(|| words.next()).ok_or(Error::Usage)?;
         match flag {
             "--gallery" => {
@@ -271,7 +279,8 @@ fn showcase(args: &[&str]) -> Result<Command, Error> {
             _ => return Err(Error::Usage),
         }
     }
-    if (out.screenshot.is_some() && !out.auto)
+    if ((out.screenshot.is_some() || out.phases.is_some()) && !out.auto)
+        || (out.screenshot.is_some() && out.phases.is_some())
         || (out.gallery.is_some() && out.auto)
         || (out.feed && (out.gallery.is_some() || out.auto || out.browser))
         || (out.browser
@@ -533,6 +542,19 @@ mod tests {
                 screenshot: "/tmp/real".into()
             }
         );
+    }
+
+    #[test]
+    fn the_measured_phases_can_run_alone() {
+        for (flag, prefix) in [("--phases", ""), ("--phases=side", "side")] {
+            let Command::Showcase(show) = ok(&["showcase", "--auto", flag]) else {
+                panic!("showcase");
+            };
+            assert_eq!(show.phases.as_deref(), Some(prefix));
+            assert!(parse(&["showcase", flag]).is_err());
+            assert!(parse(&["showcase", "--auto", flag, "--screenshot", "/tmp/x"]).is_err());
+        }
+        assert!(parse(&["showcase", "--auto", "--phases", "side"]).is_err());
     }
 
     #[test]

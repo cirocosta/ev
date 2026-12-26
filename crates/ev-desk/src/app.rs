@@ -1275,6 +1275,12 @@ impl Desk {
         if !open.is_empty() {
             self.activate_tab(0);
         }
+        // Home left open would cover the new world. The create it may wait
+        // for went to the old hub, so it owns nothing any more.
+        if let Some(start) = &mut self.start {
+            start.prep = None;
+        }
+        self.close_start();
         self.tabs_changed();
     }
 

@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ev_host::Time;
+use ev_host::{FrameTime, Time};
 use ev_live::RowBody;
 use ev_live::row::model::BlockKind;
 use ev_live::{Firehose, Params, SessionKey, Source, Status};
@@ -526,7 +526,7 @@ struct Def {
     seconds: f64,
 }
 
-const PHASES: [Def; 10] = [
+static PHASES: [Def; 10] = [
     Def {
         name: "idle (paused follows, still directory)",
         world: Some(STILL),
@@ -2043,10 +2043,18 @@ const FILE_TEXT: &str = "use std::io;\n\n/// Reads a name and greets it.\nfn mai
 #[derive(Default)]
 struct Samples {
     cpu: Vec<u64>,
+    present: Vec<u64>,
+    between: Vec<u64>,
+    late: Vec<u64>,
+    /// From the refresh a frame was for to the one that showed it.
+    lag: Vec<u64>,
     gpu: Vec<u64>,
     allocs: Vec<u64>,
     placeholders: Vec<u64>,
     missed: u32,
+    /// The refreshes that showed the frame before again.
+    held: u32,
+    shown: Option<Time>,
     frames: u32,
 }
 
@@ -2055,10 +2063,16 @@ impl Samples {
         let room = 4096;
         Samples {
             cpu: Vec::with_capacity(room),
+            present: Vec::with_capacity(room),
+            between: Vec::with_capacity(room),
+            late: Vec::with_capacity(room),
+            lag: Vec::with_capacity(room),
             gpu: Vec::with_capacity(room),
             allocs: Vec::with_capacity(room),
             placeholders: Vec::with_capacity(room),
             missed: 0,
+            held: 0,
+            shown: None,
             frames: 0,
         }
     }
@@ -2074,7 +2088,7 @@ enum Stage {
         /// Frames since the pose was applied; `None` before.
         posed: Option<u32>,
     },
-    /// Start the world of phase `n`.
+    /// Start the world of the `n`th phase of the run.
     PhaseWorld(usize),
     /// Wait for the world to settle.
     Settle {
@@ -2090,13 +2104,19 @@ enum Stage {
 /// The scripted run.
 struct Auto {
     shots: Option<PathBuf>,
+    /// The phases to run, as places in [`PHASES`].
+    phases: Vec<usize>,
     stage: Stage,
+    /// The phase that runs, as a place in `phases`.
     index: usize,
     started: Time,
     last: Time,
     wall: Instant,
     first_frame: Option<Duration>,
     samples: Samples,
+    /// The refresh each of the last frames was for, by its number, and
+    /// whether the toolkit drew nothing because nothing changed.
+    drawn: [(Time, bool); 16],
     frames0: u64,
     events0: u64,
     lag_max: Duration,
@@ -2115,8 +2135,9 @@ struct Auto {
 }
 
 impl Auto {
-    fn new(shots: Option<PathBuf>) -> Auto {
+    fn new(shots: Option<PathBuf>, phases: Vec<usize>) -> Auto {
         Auto {
+            phases,
             layout: std::env::var_os("EV_DESK_LAYOUT").map(PathBuf::from),
             guides: std::env::var("EV_DESK_GUIDES")
                 .ok()
@@ -2129,6 +2150,7 @@ impl Auto {
             wall: Instant::now(),
             first_frame: None,
             samples: Samples::new(),
+            drawn: [(Time::default(), false); 16],
             frames0: 0,
             events0: 0,
             lag_max: Duration::ZERO,
@@ -2139,6 +2161,25 @@ impl Auto {
             failures: Vec::new(),
             display: 0,
         }
+    }
+
+    /// The phase that runs.
+    fn def(&self) -> &'static Def {
+        &PHASES[self.phases[self.index]]
+    }
+
+    /// The world to start for the `n`th phase of the run; `None` when it
+    /// goes on in the world of the phase before it.
+    fn world(&self, n: usize) -> Option<&'static World> {
+        let at = self.phases[n];
+        let goes_on = PHASES[at].world.is_none() && n > 0 && self.phases[n - 1] + 1 == at;
+        if goes_on {
+            return None;
+        }
+        PHASES[..=at]
+            .iter()
+            .rev()
+            .find_map(|def| def.world.as_ref())
     }
 
     /// The find pose's second step: once the scan is done, goes to the
@@ -2175,7 +2216,6 @@ impl Auto {
         desk.restart(source, firehose, &keys);
         // a page a pose left open would cover the feed the next pose waits
         // for
-        desk.close_start();
         desk.close_machine_page();
         if world.staged == Staging::Roster {
             // the record of what was seen began before the sessions did
@@ -2188,32 +2228,44 @@ impl Auto {
     /// The feed and the sidebar have their rows prepared, and the active
     /// session is caught up with its source.
     fn ready(desk: &mut Desk, pose: Option<Pose>) -> bool {
+        Self::blocked(desk, pose).is_none()
+    }
+
+    /// What the world still waits for, or `None` once it is ready.
+    fn blocked(desk: &mut Desk, pose: Option<Pose>) -> Option<&'static str> {
+        let unless = |ok: bool, what| (!ok).then_some(what);
         // the notification stream has delivered its first snapshot
         if matches!(pose, Some(Pose::InboxOpen | Pose::InboxBell)) && !desk.inbox_ready() {
-            return false;
+            return Some("the inbox");
         }
-        let sidebar_ok = !desk.sidebar_open()
-            || desk.sidebar().view().layout().is_some_and(|l| {
-                !l.needs_frame && l.placeholders == 0 && !l.rows_in_view.is_empty()
-            });
+        let sidebar = if desk.sidebar_open() {
+            unprepared(
+                desk.sidebar().view().layout(),
+                ["the sidebar", "sidebar frames", "sidebar rows"],
+            )
+        } else {
+            None
+        };
         if matches!(
             pose,
             Some(Pose::Archives | Pose::ArchivesChecked | Pose::ArchivesDelete)
         ) {
             // the pose opens the page: the world is ready when it lists
             // sessions the page can show
-            return sidebar_ok && desk.sidebar().snapshot().total > 0;
+            return sidebar
+                .or_else(|| unless(desk.sidebar().snapshot().total > 0, "listed sessions"));
         }
-        if desk.settings_open() || desk.tabs().is_empty() {
-            return sidebar_ok;
+        if sidebar.is_some() || desk.settings_open() || desk.tabs().is_empty() {
+            return sidebar;
         }
-        let Some(feed) = desk.feed() else {
-            return sidebar_ok;
-        };
+        let feed = desk.feed()?;
         let live = matches!(feed.snapshot().status, Status::Live);
+        if !live {
+            return Some("the session's history");
+        }
         if matches!(pose, Some(Pose::Timeline(_))) {
             // the pose covers the feed, and an empty session has no row
-            return sidebar_ok && live;
+            return None;
         }
         let snap = feed.snapshot();
         let asked = match pose {
@@ -2241,11 +2293,14 @@ impl Auto {
             Some(Pose::Takeover) => feed.composer.other_controller().is_some(),
             _ => true,
         };
-        let view = feed
-            .view()
-            .layout()
-            .is_some_and(|l| !l.needs_frame && l.placeholders == 0 && !l.rows_in_view.is_empty());
-        sidebar_ok && live && asked && view && desk.pictures_pending() == 0
+        unless(asked, "the state of the pose")
+            .or_else(|| {
+                unprepared(
+                    feed.view().layout(),
+                    ["the feed", "feed frames", "feed rows"],
+                )
+            })
+            .or_else(|| unless(desk.pictures_pending() == 0, "pictures"))
     }
 
     fn events(desk: &Desk) -> u64 {
@@ -2263,7 +2318,8 @@ impl Auto {
             .unwrap_or_default()
     }
 
-    fn record(&mut self, desk: &mut Desk, sample: &FrameSample) {
+    fn record(&mut self, desk: &mut Desk, sample: &FrameSample, start: &FrameTime) {
+        let continuous = !matches!(self.def().kind, Kind::Idle | Kind::IdleHidden);
         let s = &mut self.samples;
         s.frames += 1;
         s.cpu.push(sample.cpu);
@@ -2271,21 +2327,61 @@ impl Auto {
             s.gpu.push(gpu);
         }
         s.allocs.push(sample.allocs);
+        s.present.push(sample.present);
+        s.between.push(sample.between);
+        // how long after the moment the clock aims for the next frame began
+        let due = start
+            .target
+            .since(Time::default())
+            .saturating_sub(crate::window::LEAD);
+        let late = start.now.since(Time::default()).saturating_sub(due);
+        s.late
+            .push(u64::try_from(late.as_nanos()).unwrap_or(u64::MAX));
         let placeholders = desk
             .feed()
             .and_then(|f| f.view().layout().map(|l| l.placeholders))
             .unwrap_or(0);
         s.placeholders.push(u64::from(placeholders));
         // the first two frames of a phase follow a change of rhythm
-        let continuous = !matches!(PHASES[self.index].kind, Kind::Idle | Kind::IdleHidden);
         if s.frames > 2 && continuous && sample.interval > self.display * 3 / 2 {
             s.missed += 1;
         }
         self.lag_max = self.lag_max.max(Self::lag(desk));
     }
 
+    /// Takes when the display showed the oldest frame the toolkit still
+    /// follows: by then the system has told.
+    #[allow(clippy::cast_possible_truncation)] // refreshes of a phase
+    fn record_shown(&mut self, ui: &Ui, start: &FrameTime) {
+        let stats = ui.stats();
+        let building = stats.frames as usize + 1;
+        let room = self.drawn.len();
+        self.drawn[(building - 1) % room].1 = stats.render.skipped;
+        self.drawn[building % room] = (start.target, false);
+        // the frame before this one knew the eight before itself
+        let last = stats.presented.len() - 1;
+        let s = &mut self.samples;
+        if s.frames as usize <= last + 4 {
+            return;
+        }
+        let (target, reused) = self.drawn[(building - 2 - last) % room];
+        let Some(shown) = stats.presented[last] else {
+            if reused {
+                // the picture shown was the right one: it held nothing back
+                s.shown = s.shown.map(|at| at + Duration::from_nanos(self.display));
+            }
+            return;
+        };
+        s.lag.push(shown.since(target).as_nanos() as u64);
+        if let Some(before) = s.shown.replace(shown) {
+            let gap = shown.since(before).as_nanos() as u64;
+            let refreshes = (gap + self.display / 2) / self.display.max(1);
+            s.held += refreshes.saturating_sub(1) as u32;
+        }
+    }
+
     fn begin_phase(&mut self, desk: &mut Desk, ui: &mut Ui) {
-        let def = &PHASES[self.index];
+        let def = self.def();
         self.samples = Samples::new();
         self.started = ui.frame_time().now;
         self.last = self.started;
@@ -2308,7 +2404,7 @@ impl Auto {
     }
 
     fn end_phase(&mut self, desk: &mut Desk, ui: &Ui) {
-        let def = &PHASES[self.index];
+        let def = self.def();
         let seconds = ui.frame_time().now.since(self.started).as_secs_f64();
         let folded = Self::events(desk).saturating_sub(self.events0) as f64 / seconds.max(0.001);
         let hub = format!(
@@ -2332,14 +2428,21 @@ impl Auto {
             .map(|d| format!("  first frame {:.0} ms", d.as_secs_f64() * 1e3))
             .unwrap_or_default();
         let line = format!(
-            "{:<42} frames {:>4}  missed {:>3}  cpu us p50/p95/p99/max {}  allocs p50/max {}/{}  gpu us p50 {}  placeholders mean/max {}  {hub}{first}",
+            "{:<42} frames {:>4}  missed {:>3}  held {:>3}  cpu us p50/p95/p99/max {}  allocs p50/max {}/{}  gpu us p50 {}  present us p50/p95/p99/max {}  between us p50/p95/p99/max {}  late us p50/p95/p99/max {}  lag us p50/p95/max {}/{}/{}  placeholders mean/max {}  {hub}{first}",
             def.name,
             s.frames,
             s.missed,
+            s.held,
             percentiles(&mut s.cpu, 1000.0),
             percentile(&mut s.allocs, 50),
             percentile(&mut s.allocs, 100),
             percentile(&mut s.gpu, 50) / 1000,
+            percentiles(&mut s.present, 1000.0),
+            percentiles(&mut s.between, 1000.0),
+            percentiles(&mut s.late, 1000.0),
+            percentile(&mut s.lag, 50) / 1000,
+            percentile(&mut s.lag, 95) / 1000,
+            percentile(&mut s.lag, 100) / 1000,
             mean_max(&s.placeholders),
         );
         self.report.push(line);
@@ -2362,7 +2465,7 @@ impl Auto {
     }
 
     fn drive(&mut self, desk: &mut Desk, ui: &mut Ui, elapsed: Duration, dt: f64) {
-        let def = &PHASES[self.index];
+        let def = self.def();
         match def.kind {
             Kind::Idle | Kind::IdleHidden => {
                 ui.request_frame_at(self.started + Duration::from_secs_f64(def.seconds));
@@ -3160,6 +3263,19 @@ fn only_shots() -> Option<Vec<String>> {
     (!list.is_empty()).then_some(list)
 }
 
+/// Which of a list's `names` it waits for: its first layout, frames it
+/// asks for, or rows a worker prepares.
+fn unprepared(
+    layout: Option<&ev_ui::surface::SurfaceLayout>,
+    [list, frames, rows]: [&'static str; 3],
+) -> Option<&'static str> {
+    match layout {
+        None => Some(list),
+        Some(l) if l.placeholders != 0 || l.rows_in_view.is_empty() => Some(rows),
+        Some(l) => l.needs_frame.then_some(frames),
+    }
+}
+
 fn percentile(v: &mut [u64], p: usize) -> u64 {
     if v.is_empty() {
         return 0;
@@ -3189,7 +3305,8 @@ impl Script for Auto {
         let ft = *ui.frame_time();
         self.display = ft.interval;
         if let (Some(sample), Stage::Phase) = (sample, &self.stage) {
-            self.record(desk, sample);
+            self.record(desk, sample, &ft);
+            self.record_shown(ui, &ft);
         }
         // guides belong to the poses: the measured phases never show them
         let posing = matches!(self.stage, Stage::Shot { .. });
@@ -3437,8 +3554,8 @@ impl Script for Auto {
                 }
             }
             Stage::PhaseWorld(n) => {
-                let def = &PHASES[n];
-                if let Some(world) = &def.world {
+                let def = &PHASES[self.phases[n]];
+                if let Some(world) = self.world(n) {
                     Self::start(desk, world);
                 }
                 // the sample of the frame that started the world is not
@@ -3456,7 +3573,7 @@ impl Script for Auto {
                 };
             }
             Stage::Settle { n, ready, since } => {
-                let def = &PHASES[n];
+                let def = &PHASES[self.phases[n]];
                 if def.kind == Kind::Idle && ready == 0 {
                     // the idle scene has no animation: a focused composer
                     // intentionally wakes every 500 ms to blink its caret.
@@ -3481,7 +3598,9 @@ impl Script for Auto {
                     self.stage = Stage::Phase;
                     self.begin_phase(desk, ui);
                 } else if ft.now.since(since) > SETTLE {
-                    self.failures.push(format!("{} never settled", def.name));
+                    let what = Self::blocked(desk, None).unwrap_or("a still world");
+                    self.failures
+                        .push(format!("{} never settled: waited for {what}", def.name));
                     self.index = n;
                     self.stage = Stage::Phase;
                     self.begin_phase(desk, ui);
@@ -3493,19 +3612,19 @@ impl Script for Auto {
                 let elapsed = ft.now.since(self.started);
                 let dt = ft.now.since(self.last).as_secs_f64().min(0.05);
                 self.last = ft.now;
-                if elapsed.as_secs_f64() >= PHASES[self.index].seconds {
+                if elapsed.as_secs_f64() >= self.def().seconds {
                     self.end_phase(desk, ui);
-                    if self.index + 1 == PHASES.len() {
+                    if self.index + 1 == self.phases.len() {
                         self.stage = Stage::Done;
                         self.finish();
                     }
                     self.stage = Stage::PhaseWorld(self.index + 1);
                     return self.frame(desk, ui, None);
                 }
-                if matches!(PHASES[self.index].kind, Kind::Idle | Kind::IdleHidden) {
+                if matches!(self.def().kind, Kind::Idle | Kind::IdleHidden) {
                     eprintln!(
                         "unexpected idle frame: {}: {}",
-                        PHASES[self.index].name,
+                        self.def().name,
                         ui.stats().cause
                     );
                 }
@@ -3540,6 +3659,17 @@ fn scratch_files(dir: &std::path::Path) -> crate::settings::Files {
 /// return: the process exits when the run is over.
 pub fn run(args: &Showcase) -> u8 {
     let shots = args.screenshot.as_ref().map(PathBuf::from);
+    let prefix = args.phases.as_deref().unwrap_or_default();
+    let phases: Vec<usize> = (0..PHASES.len())
+        .filter(|&at| PHASES[at].name.starts_with(prefix))
+        .collect();
+    if phases.is_empty() {
+        eprintln!("ev-view: no phase starts with {prefix:?}; the phases are:");
+        for def in &PHASES {
+            eprintln!("  {}", def.name);
+        }
+        return 2;
+    }
     if let Some(dir) = &shots
         && let Err(error) = std::fs::create_dir_all(dir)
     {
@@ -3574,7 +3704,7 @@ pub fn run(args: &Showcase) -> u8 {
             }
         })
     });
-    crate::window::run(setup, Some(Box::new(Auto::new(shots))), sink)
+    crate::window::run(setup, Some(Box::new(Auto::new(shots, phases))), sink)
 }
 
 /// What `--auto-real` sends through the composer.
