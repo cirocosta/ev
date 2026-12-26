@@ -27,8 +27,30 @@ pub(crate) enum AppendClass {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PendingWrite {
-    records: Vec<Bytes>,
+    records: RecordBatch,
     class: AppendClass,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RecordBatch {
+    One([Bytes; 1]),
+    Group(Vec<Bytes>),
+}
+
+impl RecordBatch {
+    fn as_slice(&self) -> &[Bytes] {
+        match self {
+            Self::One(line) => line,
+            Self::Group(lines) => lines,
+        }
+    }
+
+    fn into_vec(self) -> Vec<Bytes> {
+        match self {
+            Self::One(line) => Vec::from(line),
+            Self::Group(lines) => lines,
+        }
+    }
 }
 
 impl AppendClass {
@@ -440,8 +462,14 @@ impl Journal {
     /// Write and sync `record`, then hand back the bytes written: one JSON
     /// line that subscribers can forward without encoding it again.
     pub(crate) fn append_encoded(&mut self, record: EncodedRecord<'_>) -> Result<Bytes> {
-        let mut lines = self.append_lines(vec![record.bytes], record.class)?;
-        Ok(lines.pop().expect("one record"))
+        self.check_pending()?;
+        self.check_capacity(record.bytes.len(), record.class)?;
+        let RecordBatch::One([line]) =
+            self.commit(RecordBatch::One([record.bytes]), record.class)?
+        else {
+            unreachable!("single-record commit")
+        };
+        Ok(line)
     }
     /// Write `lines`, records [`encode`] encoded that one step admits
     /// together, with one write and one sync, then hand them back. Each
@@ -458,22 +486,28 @@ impl Journal {
             self.check_capacity_after(before, line.len(), class)?;
             before += line.len() as u64;
         }
-        self.commit(lines, class)
+        self.commit(RecordBatch::Group(lines), class)
+            .map(RecordBatch::into_vec)
     }
     pub(crate) fn append(&mut self, event: &Value, class: AppendClass) -> Result<()> {
         self.check_pending()?;
         let bytes = encode(event)?;
         self.check_capacity(bytes.len(), class)?;
-        self.commit(vec![bytes], class).map(drop)
+        self.commit(RecordBatch::One([bytes]), class).map(drop)
     }
-    fn commit(&mut self, records: Vec<Bytes>, class: AppendClass) -> Result<Vec<Bytes>> {
+    fn commit(&mut self, records: RecordBatch, class: AppendClass) -> Result<RecordBatch> {
         self.pending = Some(PendingWrite { records, class });
         self.write_pending()
     }
     /// Write and sync the pending records, then keep them; they leave
     /// `pending` only once durable.
-    fn write_pending(&mut self) -> Result<Vec<Bytes>> {
-        let records = &self.pending.as_ref().expect("pending record").records;
+    fn write_pending(&mut self) -> Result<RecordBatch> {
+        let records = self
+            .pending
+            .as_ref()
+            .expect("pending record")
+            .records
+            .as_slice();
         #[cfg(test)]
         if let Some(length) = self.fail_write_after.take() {
             let bytes = records.concat();
@@ -504,7 +538,7 @@ impl Journal {
             self.syncs += 1;
         }
         let records = self.pending.take().expect("pending record").records;
-        for line in &records {
+        for line in records.as_slice() {
             self.size += line.len() as u64;
             self.lines.push(line.clone());
             self.ends.push(self.size);
@@ -535,6 +569,7 @@ impl Journal {
         self.pending
             .as_ref()?
             .records
+            .as_slice()
             .first()
             .map(|line| decode(line))
     }
@@ -564,13 +599,14 @@ impl Journal {
         };
         let events = pending
             .records
+            .as_slice()
             .iter()
             .map(|line| Ok(Arc::new(serde_json::from_slice::<Value>(line)?)))
             .collect::<Result<Vec<_>>>()?;
         self.storage.truncate(self.size)?;
         self.lineage = crate::new_id();
         let lines = self.write_pending()?;
-        Ok(events.into_iter().zip(lines))
+        Ok(events.into_iter().zip(lines.into_vec()))
     }
     /// Each record's journaled line, newline included.
     pub(crate) fn lines(&self) -> &[Bytes] {
@@ -1154,7 +1190,7 @@ mod tests {
             );
             assert_eq!(journal.len(), 4);
             assert_eq!(journal.size, durable.len() as u64);
-            assert_eq!(journal.pending.as_ref().unwrap().records, next);
+            assert_eq!(journal.pending.as_ref().unwrap().records.as_slice(), next);
             // another append waits for the repair.
             assert_eq!(
                 journal
