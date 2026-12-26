@@ -23,31 +23,92 @@ import Testing
     func heldAdmissionDoesNotBlockAnotherBoard(revoke: HeldRevocation) async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
+        let (entered, signal) = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        var ownsDiscussion = true
+        var posts: [String] = []
+        let fixture = try await heldBoards(
+            directory: directory, revoke: revoke, gate: (signal, release), isOwner: { ownsDiscussion }, submit: {
+                posts.append($0.id)
+                return .init(id: $0.id, phase: "unknown")
+            }
+        )
+        let (a, b) = (fixture.original, fixture.other)
+        let changes = fixture.changes
+        let backup = directory.appendingPathExtension("backup")
+        defer { try? FileManager.default.removeItem(at: backup) }
+        var placementChecks = 0
+        let sending = Task {
+            await a.send(fixture.first, placementIsCurrent: {
+                placementChecks += 1
+                if revoke == .cleanupFailure, placementChecks == 2 {
+                    blockAdmissionCleanup(for: a, directory: directory, backup: backup)
+                    return false
+                }
+                return changes.structuralPlacementTicket == fixture.placement
+            })
+        }
+        for await _ in entered {
+            #expect(a.pending.isEmpty)
+            #expect(b.intent(root: 9, target: fixture.target) == nil)
+            await b.send(fixture.competing, placementIsCurrent: { true })
+            #expect(posts.isEmpty)
+            switch revoke {
+            case .none, .cleanupFailure, .provedAbsent: break
+            case .cancellation: sending.cancel()
+            case .owner: ownsDiscussion = false
+            case .admissionFailure:
+                failAdmission(at: directory)
+            case .placement:
+                await retirePlacement(in: changes)
+            }
+            release.signal()
+        }
+        await sending.value
+        #expect(posts.count == (revoke == .none ? 1 : 0))
+        try await checkAdmissionResult(revoke, boards: fixture, directory: directory, postedIDs: posts)
+    }
+
+    private struct HeldBoards {
+        let original: PullDiscussion
+        let other: PullDiscussion
+        let changes: PullChangesModel
+        let target: GitHub.ResolutionTarget
+        let first: PullDiscussion.Intent
+        let competing: PullDiscussion.Intent
+        let placement: Int
+    }
+
+    private func heldBoards(
+        directory: URL, revoke: HeldRevocation, gate: (AsyncStream<Void>.Continuation, DispatchSemaphore),
+        isOwner: @escaping () -> Bool, submit: @escaping (GitHub.Operation) async throws -> GitHub.OperationStatus
+    ) async throws -> HeldBoards {
+        let (signal, release) = gate
         let client = try EvClient(endpoint: Endpoint(
             baseURL: #require(URL(string: "http://held.test")),
             token: "fixture"
         ))
         let repo = GitHub.Repository(owner: "o", name: "r")
-        let (entered, signal) = AsyncStream<Void>.makeStream()
-        let release = DispatchSemaphore(value: 0)
-        var ownsDiscussion = true
-        let a = PullDiscussion(fetch: { try Self.detail() }, isOwner: { ownsDiscussion })
+        let a = PullDiscussion(fetch: { try Self.detail() }, isOwner: isOwner)
         let b = PullDiscussion(fetch: { try Self.detail() }, isOwner: { true })
-        var posts: [String] = []
-        a.configureWrites(client: client, repository: repo, number: 3, directory: directory, submit: {
-            posts.append($0.id)
-            return .init(id: $0.id, phase: "unknown")
-        }, beforeAdmission: {
-            signal.yield(())
-            signal.finish()
-            guard release.wait(timeout: .now() + 10) == .success else {
-                Issue.record("Writer was not explicitly released")
-                throw URLError(.timedOut)
+        a.configureWrites(
+            client: client,
+            repository: repo,
+            number: 3,
+            directory: directory,
+            submit: submit,
+            beforeAdmission: {
+                signal.yield(())
+                signal.finish()
+                guard release.wait(timeout: .now() + 10) == .success else {
+                    Issue.record("Writer was not explicitly released")
+                    throw URLError(.timedOut)
+                }
+                if revoke == .provedAbsent {
+                    throw URLError(.cannotWriteToFile)
+                }
             }
-            if revoke == .provedAbsent {
-                throw URLError(.cannotWriteToFile)
-            }
-        })
+        )
         b.configureWrites(client: client, repository: repo, number: 3, directory: directory)
         await a.open()
         await b.open()
@@ -60,53 +121,46 @@ import Testing
         changes.shared = a
         await changes.open()
         let placement = try #require(changes.structuralPlacementTicket)
+        return HeldBoards(
+            original: a, other: b, changes: changes, target: target, first: first, competing: competing,
+            placement: placement
+        )
+    }
+
+    private func blockAdmissionCleanup(for a: PullDiscussion, directory: URL, backup: URL) {
+        if let entry = a.record(root: 9, node: "node") {
+            #expect(!a.canCheck(entry))
+        } else {
+            Issue.record("Expected durable admission before cleanup")
+        }
+        do {
+            try FileManager.default.moveItem(at: directory, to: backup)
+            try Data().write(to: directory)
+        } catch { Issue.record("Could not set up cleanup failure: \(error)") }
+    }
+
+    private func failAdmission(at directory: URL) {
+        // a file at the directory path makes the durable write fail.
+        do {
+            try Data().write(to: directory)
+        } catch {
+            Issue.record("Could not set up journal failure: \(error)")
+        }
+    }
+
+    private func retirePlacement(in changes: PullChangesModel) async {
+        await changes.more()
+        #expect(changes.stale)
+        #expect(changes.structuralPlacementTicket == nil)
+        #expect(changes.threads["a.swift"] != nil)
+    }
+
+    private func checkAdmissionResult(
+        _ revoke: HeldRevocation, boards: HeldBoards, directory: URL, postedIDs: [String]
+    ) async throws {
+        let (a, b) = (boards.original, boards.other)
+        let target = boards.target
         let backup = directory.appendingPathExtension("backup")
-        defer { try? FileManager.default.removeItem(at: backup) }
-        var placementChecks = 0
-        let sending = Task {
-            await a.send(first, placementIsCurrent: {
-                placementChecks += 1
-                if revoke == .cleanupFailure, placementChecks == 2 {
-                    if let entry = a.record(root: 9, node: "node") {
-                        #expect(!a.canCheck(entry))
-                    } else {
-                        Issue.record("Expected durable admission before cleanup")
-                    }
-                    do {
-                        try FileManager.default.moveItem(at: directory, to: backup)
-                        try Data().write(to: directory)
-                    } catch { Issue.record("Could not set up cleanup failure: \(error)") }
-                    return false
-                }
-                return changes.structuralPlacementTicket == placement
-            })
-        }
-        for await _ in entered {
-            #expect(a.pending.isEmpty)
-            #expect(b.intent(root: 9, target: target) == nil)
-            await b.send(competing, placementIsCurrent: { true })
-            #expect(posts.isEmpty)
-            switch revoke {
-            case .none, .cleanupFailure, .provedAbsent: break
-            case .cancellation: sending.cancel()
-            case .owner: ownsDiscussion = false
-            case .admissionFailure:
-                // A file at the directory path makes the durable write fail.
-                do {
-                    try Data().write(to: directory)
-                } catch {
-                    Issue.record("Could not set up journal failure: \(error)")
-                }
-            case .placement:
-                await changes.more()
-                #expect(changes.stale)
-                #expect(changes.structuralPlacementTicket == nil)
-                #expect(changes.threads["a.swift"] != nil)
-            }
-            release.signal()
-        }
-        await sending.value
-        #expect(posts.count == (revoke == .none ? 1 : 0))
         if revoke == .cleanupFailure {
             let entry = try #require(a.record(root: 9, node: "node"))
             #expect(a.canCheck(entry))
@@ -119,7 +173,7 @@ import Testing
         }
         await b.refresh()
         if revoke != .admissionFailure {
-            #expect(b.pending.map(\.operation.id) == posts)
+            #expect(b.pending.map(\.operation.id) == postedIDs)
         }
         if revoke == .provedAbsent {
             #expect(a.record(root: 9, node: "node") == nil)
@@ -258,7 +312,9 @@ import Testing
         #expect(b.shown.value?.item.title == "read 3")
         #expect(b.intent(root: 9, target: target) != nil)
     }
+}
 
+extension PullDiscussionTests {
     @Test(arguments: [false, true])
     func missingAcknowledgementSurvivesRelaunchAndDoesNotResend(cancelAfterDispatch: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -287,15 +343,7 @@ import Testing
                 throw URLError(.networkConnectionLost)
             }, lookup: { id in
                 lookups.append(id)
-                if phase == "missing" {
-                    throw EvError(status: 404, code: "not_found", message: "missing")
-                }
-                let decoder = JSONDecoder()
-                decoder.keyDecodingStrategy = .convertFromSnakeCase
-                return try decoder.decode(GitHub.OperationStatus.self, from: Data("""
-                {"id":"\(id)","phase":"\(phase)",
-                 "receipt":{"number":3,"comment_id":9,"thread_id":"node","resolved":true}}
-                """.utf8))
+                return try Self.lookupStatus(id: id, phase: phase)
             })
             return discussion
         }
@@ -313,6 +361,15 @@ import Testing
         await first.send(intent, placementIsCurrent: { true })
         let id = try #require(posts.first?.id)
         let reopened = make(node: "replacement")
+        try await checkReopened(reopened, originalTarget: target, id: id) { phase = $0 }
+        #expect(lookups == [id, id, id])
+        #expect(posts.count == 1)
+    }
+
+    private func checkReopened(
+        _ reopened: PullDiscussion, originalTarget target: GitHub.ResolutionTarget, id: String,
+        setPhase: (String) -> Void
+    ) async throws {
         await reopened.open()
         let newTarget = try #require(reopened.shown.value?.threads?.first?.resolutionTarget)
         #expect(newTarget.threadId == "replacement")
@@ -324,15 +381,25 @@ import Testing
         #expect(entry.operation.id == id)
         await reopened.check(entry)
         #expect(reopened.record(root: 9, node: "node")?.acknowledged == false)
-        phase = "unknown"
+        setPhase("unknown")
         await reopened.check(entry)
         #expect(reopened.record(root: 9, node: "node")?.acknowledged == true)
         #expect(reopened.intent(root: 9, target: target) == nil)
-        phase = "applied"
+        setPhase("applied")
         await reopened.check(entry)
         #expect(reopened.record(root: 9, node: "node") == nil)
-        #expect(lookups == [id, id, id])
-        #expect(posts.count == 1)
+    }
+
+    private nonisolated static func lookupStatus(id: String, phase: String) throws -> GitHub.OperationStatus {
+        if phase == "missing" {
+            throw EvError(status: 404, code: "not_found", message: "missing")
+        }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(GitHub.OperationStatus.self, from: Data("""
+        {"id":"\(id)","phase":"\(phase)",
+         "receipt":{"number":3,"comment_id":9,"thread_id":"node","resolved":true}}
+        """.utf8))
     }
 
     private nonisolated static func detail(title: String = "t", node: String = "node") throws -> GitHub.Detail {
