@@ -25,6 +25,42 @@ use std::sync::atomic::{
 };
 use std::time::{Duration, Instant};
 
+impl crate::Manager {
+    /// The timing histograms, process totals and each loaded session's
+    /// turn-thread time by regime and subscriber counts. Under the session
+    /// map's lock it briefly takes each session's subscriber list, never
+    /// the session's state.
+    pub fn timing(&self) -> ev_protocol::timing::Timing {
+        let mut timing = snapshot();
+        // an id is cloned only for a session that has charged time, counted
+        // for a subscriber, or has one.
+        timing.sessions = crate::lock(&self.sessions)
+            .iter()
+            .filter_map(|(id, session)| {
+                let turn = session.timing.read();
+                let fanout = session.fanout.read();
+                let subscribers: Vec<_> = crate::lock(&session.subscribers)
+                    .diagnostics
+                    .values()
+                    .map(|lag| lag.read())
+                    .collect();
+                (turn != ev_protocol::timing::Regimes::default()
+                    || fanout != ev_protocol::timing::Fanout::default()
+                    || !subscribers.is_empty())
+                .then(|| ev_protocol::timing::SessionTiming {
+                    id: id.clone(),
+                    turn,
+                    worst_sync_ns: Some(session.worst_sync.load(Relaxed)),
+                    fanout,
+                    subscribers,
+                })
+            })
+            .collect();
+        timing.sessions.sort_by(|a, b| a.id.cmp(&b.id));
+        timing
+    }
+}
+
 const BUCKETS: usize = 24;
 
 /// Durations counted in buckets that double from 1 us: bucket 0 is below
