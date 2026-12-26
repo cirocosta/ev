@@ -96,7 +96,7 @@ impl Shell {
                 size: (1.0, 1.0),
                 min_size: (1.0, 1.0),
                 transparent_titlebar: true,
-                frame_lead: Some(Duration::from_millis(3)),
+                frame_lead: Some(crate::window::LEAD),
                 ..WindowOptions::default()
             },
             fonts: fonts(),

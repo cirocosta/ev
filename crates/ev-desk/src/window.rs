@@ -16,9 +16,12 @@ use crate::meter::{Script, Sink};
 /// The window's size at start, in logical pixels.
 pub const SIZE: (f32, f32) = (1400.0, 900.0);
 
-/// How long before the refresh a frame starts: fresh input, and a frame
-/// takes far less (measured on the M4 Pro at 120 Hz by ev-host).
-pub(crate) const LEAD: Duration = Duration::from_millis(3);
+/// How long before the refresh a frame aims to start: late enough for
+/// fresh input, early enough to be shown at that refresh. macOS fires the
+/// toolkit's timer late by up to a quarter of its delay, so a frame begins
+/// about 4.2 ms before the refresh. That is room for 2 ms of CPU, the GPU,
+/// and the compositor; with 3 ms, streaming missed one refresh in seven.
+pub(crate) const LEAD: Duration = Duration::from_millis(5);
 
 /// The window's options.
 fn options() -> WindowOptions {
