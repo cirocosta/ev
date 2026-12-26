@@ -1,0 +1,37 @@
+/tmp/dot-ev2332-pin-matrix.lpVYMh/profile-final: instruments, 1.56 s recorded, 13 tracks, 948 functions
+
+     #  kind    unit  samples     weight  name
+  >  3  points  time      591  591.00 ms  ev-live (0xba26a8) (final-bin, pid: 83759)
+  (12 more tracks; ev-profiler summary lists them)
+
+Selection: track 3, all of it: 591 samples, 591.00 ms
+12 more tracks measure the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (25 of 259)
+      own   own%      total   total%  function
+     0 ns  0.00%  591.00 ms  100.00%  <tokio::runtime::scheduler::multi_thread::worker::Context>::run  final-bin
+     0 ns  0.00%  591.00 ms  100.00%  <tokio::runtime::context::scoped::Scoped<tokio::runtime::scheduler::Context>>::set::<tokio::runtime::scheduler::multi_thread::worker::run::{closure#0}::{closure#0}, ()>  final-bin
+     0 ns  0.00%  591.00 ms  100.00%  tokio::runtime::context::runtime::enter_runtime::<tokio::runtime::scheduler::multi_thread::worker::run::{closure#0}, ()>  final-bin
+     0 ns  0.00%  591.00 ms  100.00%  tokio::runtime::scheduler::multi_thread::worker::run  final-bin
+     0 ns  0.00%  591.00 ms  100.00%  <tokio::runtime::blocking::task::BlockingTask<<tokio::runtime::scheduler::multi_thread::worker::Launch>::launch::{closure#0}> as core::future::future::Future>::poll  final-bin
+     0 ns  0.00%  591.00 ms  100.00%  <tokio::runtime::task::core::Core<tokio::runtime::blocking::task::BlockingTask<<tokio::runtime::scheduler::multi_thread::worker::Launch>::launch::{closure#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>>::poll  final-bin
+     0 ns  0.00%  591.00 ms  100.00%  <tokio::runtime::task::harness::Harness<tokio::runtime::blocking::task::BlockingTask<<tokio::runtime::scheduler::multi_thread::worker::Launch>::launch::{closure#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>>::poll  final-bin
+     0 ns  0.00%  591.00 ms  100.00%  <tokio::runtime::blocking::pool::Inner>::run  final-bin
+     0 ns  0.00%  591.00 ms  100.00%  std::sys::backtrace::__rust_begin_short_backtrace::<<tokio::runtime::blocking::pool::Spawner>::spawn_thread::{closure#0}, ()>  final-bin
+     0 ns  0.00%  591.00 ms  100.00%  <std::thread::lifecycle::spawn_unchecked<<tokio::runtime::blocking::pool::Spawner>::spawn_thread::{closure#0}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}  final-bin
+     0 ns  0.00%  591.00 ms  100.00%  <std::sys::thread::unix::Thread>::new::thread_start  final-bin
+     0 ns  0.00%  591.00 ms  100.00%  _pthread_start  libsystem_pthread.dylib
+     0 ns  0.00%  591.00 ms  100.00%  thread_start  libsystem_pthread.dylib
+     0 ns  0.00%  590.00 ms   99.83%  <tokio::runtime::scheduler::multi_thread::worker::Context>::run_task  final-bin
+  3.00 ms  0.51%  588.00 ms   99.49%  <deduplicated_symbol>  final-bin
+  1.00 ms  0.17%  313.00 ms   52.96%  <tokio_util::task::task_tracker::TrackedFuture<ev_live::supervise::supervise::{closure#0}> as core::future::future::Future>::poll  final-bin
+     0 ns  0.00%  313.00 ms   52.96%  <tokio::runtime::task::harness::Harness<tokio_util::task::task_tracker::TrackedFuture<ev_live::supervise::supervise::{closure#0}>, alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle>>>::poll  final-bin
+  1.00 ms  0.17%  312.00 ms   52.79%  <ev_live::firehose::Firehose as ev_live::source::Source>::follow::{closure#0}  final-bin
+     0 ns  0.00%  312.00 ms   52.79%  <core::future::poll_fn::PollFn<ev_live::supervise::supervise::{closure#0}::{closure#0}> as core::future::future::Future>::poll  final-bin
+     0 ns  0.00%  301.00 ms   50.93%  <ev_live::firehose::journal::Journal>::persisted  final-bin
+     0 ns  0.00%  275.00 ms   46.53%  <tokio_util::task::task_tracker::TrackedFuture<ev_live::session::follow_counting::{closure#0}> as core::future::future::Future>::poll  final-bin
+     0 ns  0.00%  275.00 ms   46.53%  <tokio::runtime::task::harness::Harness<tokio_util::task::task_tracker::TrackedFuture<ev_live::session::follow_counting::{closure#0}>, alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle>>>::poll  final-bin
+  5.00 ms  0.85%  207.00 ms   35.03%  <ev_live::firehose::journal::Journal>::result_event  final-bin
+     0 ns  0.00%  200.00 ms   33.84%  ev_live::row::derive::derive  final-bin
+     0 ns  0.00%  189.00 ms   31.98%  <ev_live::row::derive::Deriver>::derive_entry  final-bin

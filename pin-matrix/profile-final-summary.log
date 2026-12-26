@@ -1,0 +1,46 @@
+/tmp/dot-ev2332-pin-matrix.lpVYMh/profile-final: instruments, 1.56 s recorded, 13 tracks, 948 functions
+
+      #  kind    unit  samples     weight  name
+      1  points  time      173  173.00 ms  Main Thread (0xba269b) (final-bin, pid: 83759)
+      2  points  time       76   76.00 ms  final-bin (0xba26a3) (final-bin, pid: 83759)
+  >   3  points  time      591  591.00 ms  ev-live (0xba26a8) (final-bin, pid: 83759)
+      4  points  time       10   10.00 ms  ev-live (0xba26a9) (final-bin, pid: 83759)
+      5  points  time        4    4.00 ms  final-bin (0xba26ab) (final-bin, pid: 83759)
+      6  points  time       11   11.00 ms  feed-catch-up (0xba26ac) (final-bin, pid: 83759)
+      7  points  time       22   22.00 ms  feed-catch-up (0xba26ad) (final-bin, pid: 83759)
+      8  points  time       48   48.00 ms  feed-catch-up (0xba26ae) (final-bin, pid: 83759)
+      9  points  time        3    3.00 ms  ev-live (0xba26a7) (final-bin, pid: 83759)
+     10  points  time      104  104.00 ms  feed-catch-up (0xba26af) (final-bin, pid: 83759)
+     11  points  time      142  142.00 ms  feed-catch-up (0xba26b0) (final-bin, pid: 83759)
+     12  points  time       45   45.00 ms  final-bin (0xba26a4) (final-bin, pid: 83759)
+     13  points  time        1    1.00 ms  ev-live (0xba26aa) (final-bin, pid: 83759)
+
+Selection: track 3, all of it: 591 samples, 591.00 ms
+12 more tracks measure the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 130)
+        own    own%      total  total%  function
+  174.00 ms  29.44%  174.00 ms  29.44%  _platform_memmove  libsystem_platform.dylib
+   39.00 ms   6.60%   39.00 ms   6.60%  _xzm_xzone_malloc_tiny  libsystem_malloc.dylib
+   28.00 ms   4.74%   34.00 ms   5.75%  _xzm_xzone_malloc_freelist_outlined  libsystem_malloc.dylib
+   23.00 ms   3.89%   23.00 ms   3.89%  _xzm_free_main  libsystem_malloc.dylib
+   13.00 ms   2.20%   50.00 ms   8.46%  ev_live::row::detail::output_at  final-bin
+   13.00 ms   2.20%   47.00 ms   7.95%  <alloc::string::String as core::fmt::Write>::write_str  final-bin
+   12.00 ms   2.03%   12.00 ms   2.03%  _xzm_xzone_malloc_small_freelist  libsystem_malloc.dylib
+   11.00 ms   1.86%   78.00 ms  13.20%  core::fmt::write  final-bin
+   11.00 ms   1.86%   11.00 ms   1.86%  <deduplicated_symbol>  libsystem_malloc.dylib
+   10.00 ms   1.69%   13.00 ms   2.20%  <core::fmt::Formatter>::pad_integral  final-bin
+   10.00 ms   1.69%   11.00 ms   1.86%  _xzm_free  libsystem_malloc.dylib
+    7.00 ms   1.18%   96.00 ms  16.24%  <alloc::raw_vec::RawVecInner>::finish_grow  final-bin
+    7.00 ms   1.18%   13.00 ms   2.20%  <ev_gauge::alloc::Counting as core::alloc::global::GlobalAlloc>::alloc  final-bin
+    7.00 ms   1.18%    7.00 ms   1.18%  _malloc_zone_malloc  libsystem_malloc.dylib
+    6.00 ms   1.02%   29.00 ms   4.91%  <u64 as core::fmt::Display>::fmt  final-bin
+    6.00 ms   1.02%    6.00 ms   1.02%  ev_live::row::detail::nth_newline  final-bin
+    6.00 ms   1.02%    6.00 ms   1.02%  _tlv_get_addr  libdyld.dylib
+    5.00 ms   0.85%  207.00 ms  35.03%  <ev_live::firehose::journal::Journal>::result_event  final-bin
+    5.00 ms   0.85%   57.00 ms   9.64%  xzm_malloc_zone_malloc_type_realloc  libsystem_malloc.dylib
+    5.00 ms   0.85%   33.00 ms   5.58%  <ev_protocol::transcript::Transcript>::message  final-bin
+
+Note: Time Profiler assigns a statistical weight to each point sample.
+Note: Samples without a backtrace appear as [no stack] (20).

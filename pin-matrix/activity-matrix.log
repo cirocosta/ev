@@ -1,0 +1,54 @@
+pair=1 mode=base start=2026-12-26T14:43:27Z
+pair=1 mode=base exit=0 json=yes
+desk.stream  47.2us   431us   647us  1.03ms     300     600     0      0         -    -  0 (max 85)  -      99    -  allocs_per_frame=6.413 allocs_worst_frame=85 build_us=64.312 draw_calls=2.090 gpu_frames=57 gpu_us=254.967 hash_us=0.416 input_us=0 instances=156.287 layout_us=3.939 paint_us=22.668 render_us=18.369 retire_caller_frees=0 retire_peak_backlog=2 retire_runtime_frees=115 submitted_frames=57  new
+desk.idle     167ns  6.67us  8.67us  16.5us     300     600     0      0         -    -           0  -       0    -  frames_drawn=0 wakes_delivered=44                                                                                                                                                                                                                                                                new
+p50 and p95 use the best round (n_best). p99, max and both threshold counts use all timed samples (n_pool). TAIL means p99 exceeds 4x the budget.
+2 cases, 0 failed, 7.1s, Apple M6, load 2.90
+pair=1 mode=pin start=2026-12-26T14:43:35Z
+pair=1 mode=pin exit=0 json=yes
+desk.stream  45.1us   408us   625us   731us     300     600     0      0         -    -  0 (max 85)  -      99    -  allocs_per_frame=6.340 allocs_worst_frame=85 build_us=61.078 draw_calls=2.310 gpu_frames=63 gpu_us=257.871 hash_us=0.381 input_us=0 instances=172.063 layout_us=3.610 paint_us=20.707 render_us=17.409 retire_caller_frees=0 retire_peak_backlog=2 retire_runtime_frees=118 submitted_frames=63  new
+desk.idle     167ns  6.58us  8.04us  11.1us     300     600     0      0         -    -           0  -       0    -  frames_drawn=0 wakes_delivered=45                                                                                                                                                                                                                                                                new
+p50 and p95 use the best round (n_best). p99, max and both threshold counts use all timed samples (n_pool). TAIL means p99 exceeds 4x the budget.
+2 cases, 0 failed, 7.0s, Apple M6, load 2.67
+pair=1 mode=final start=2026-12-26T14:43:42Z
+pair=1 mode=final exit=0 json=yes
+desk.stream  44.5us   402us   636us   925us     300     600     0      0         -    -  0 (max 81)  -     101    -  allocs_per_frame=7.080 allocs_worst_frame=81 build_us=63.288 draw_calls=2.347 gpu_frames=64 gpu_us=277.233 hash_us=0.367 input_us=0 instances=188.223 layout_us=3.587 paint_us=20.247 render_us=16.680 retire_caller_frees=0 retire_peak_backlog=2 retire_runtime_frees=117 submitted_frames=64  new
+desk.idle     208ns  6.88us  8.17us  9.92us     300     600     0      0         -    -           0  -       0    -  frames_drawn=0 wakes_delivered=44                                                                                                                                                                                                                                                                new
+p50 and p95 use the best round (n_best). p99, max and both threshold counts use all timed samples (n_pool). TAIL means p99 exceeds 4x the budget.
+2 cases, 0 failed, 7.1s, Apple M6, load 2.78
+pair=2 mode=pin start=2026-12-26T14:43:49Z
+pair=2 mode=pin exit=0 json=yes
+desk.stream  45.0us   391us   626us   721us     300     600     0      0         -    -  0 (max 85)  -     100    -  allocs_per_frame=7.480 allocs_worst_frame=85 build_us=65.589 draw_calls=2.347 gpu_frames=64 gpu_us=262.036 hash_us=0.355 input_us=0 instances=172.557 layout_us=3.408 paint_us=20.959 render_us=16.700 retire_caller_frees=0 retire_peak_backlog=2 retire_runtime_frees=118 submitted_frames=64  new
+desk.idle     167ns  6.88us  8.25us  10.8us     300     600     0      0         -    -           0  -       0    -  frames_drawn=0 wakes_delivered=44                                                                                                                                                                                                                                                                new
+p50 and p95 use the best round (n_best). p99, max and both threshold counts use all timed samples (n_pool). TAIL means p99 exceeds 4x the budget.
+2 cases, 0 failed, 7.0s, Apple M6, load 2.56
+pair=2 mode=final start=2026-12-26T14:43:56Z
+pair=2 mode=final exit=0 json=yes
+desk.stream  46.9us   439us   612us   735us     300     600     0      0         -    -  0 (max 84)  -     102    -  allocs_per_frame=7.807 allocs_worst_frame=80 build_us=67.781 draw_calls=2.787 gpu_frames=76 gpu_us=262.204 hash_us=0.401 input_us=0 instances=223.927 layout_us=3.715 paint_us=21.395 render_us=18.598 retire_caller_frees=0 retire_peak_backlog=2 retire_runtime_frees=119 submitted_frames=76  new
+desk.idle     167ns  6.50us  8.63us  11.0us     300     600     0      0         -    -           0  -       0    -  frames_drawn=0 wakes_delivered=44                                                                                                                                                                                                                                                                new
+p50 and p95 use the best round (n_best). p99, max and both threshold counts use all timed samples (n_pool). TAIL means p99 exceeds 4x the budget.
+2 cases, 0 failed, 7.1s, Apple M6, load 2.35
+pair=2 mode=base start=2026-12-26T14:44:03Z
+pair=2 mode=base exit=0 json=yes
+desk.stream  44.7us   388us   590us   834us     300     600     0      0         -    -  0 (max 85)  -      99    -  allocs_per_frame=6.910 allocs_worst_frame=53 build_us=64.021 draw_calls=2.347 gpu_frames=64 gpu_us=262.175 hash_us=0.361 input_us=0 instances=173.243 layout_us=3.526 paint_us=19.733 render_us=16.583 retire_caller_frees=0 retire_peak_backlog=2 retire_runtime_frees=117 submitted_frames=64  new
+desk.idle     208ns  6.75us  8.79us  13.8us     300     600     0      0         -    -           0  -       0    -  frames_drawn=0 wakes_delivered=45                                                                                                                                                                                                                                                                new
+p50 and p95 use the best round (n_best). p99, max and both threshold counts use all timed samples (n_pool). TAIL means p99 exceeds 4x the budget.
+2 cases, 0 failed, 7.1s, Apple M6, load 2.21
+pair=3 mode=final start=2026-12-26T14:44:10Z
+pair=3 mode=final exit=0 json=yes
+desk.stream  45.8us   404us   641us   789us     300     600     0      0         -    -  0 (max 83)  -     101    -  allocs_per_frame=6.767 allocs_worst_frame=80 build_us=64.519 draw_calls=2.273 gpu_frames=62 gpu_us=275.691 hash_us=0.368 input_us=0 instances=181.890 layout_us=3.575 paint_us=20.930 render_us=16.807 retire_caller_frees=0 retire_peak_backlog=2 retire_runtime_frees=117 submitted_frames=62  new
+desk.idle     208ns  6.75us  8.13us  9.79us     300     600     0      0         -    -           0  -       0    -  frames_drawn=0 wakes_delivered=44                                                                                                                                                                                                                                                                new
+p50 and p95 use the best round (n_best). p99, max and both threshold counts use all timed samples (n_pool). TAIL means p99 exceeds 4x the budget.
+2 cases, 0 failed, 7.0s, Apple M6, load 2.27
+pair=3 mode=base start=2026-12-26T14:44:17Z
+pair=3 mode=base exit=0 json=yes
+desk.stream  45.6us   411us   620us   765us     300     600     0      0         -    -  0 (max 85)  -      99    -  allocs_per_frame=7.067 allocs_worst_frame=85 build_us=63.160 draw_calls=2.273 gpu_frames=62 gpu_us=280.136 hash_us=0.333 input_us=0 instances=168.150 layout_us=3.409 paint_us=20.173 render_us=16.503 retire_caller_frees=0 retire_peak_backlog=2 retire_runtime_frees=116 submitted_frames=62  new
+desk.idle     167ns  7.54us  12.4us  18.0us     300     600     0      0         -    -           0  -       0    -  frames_drawn=0 wakes_delivered=43                                                                                                                                                                                                                                                                new
+p50 and p95 use the best round (n_best). p99, max and both threshold counts use all timed samples (n_pool). TAIL means p99 exceeds 4x the budget.
+2 cases, 0 failed, 7.0s, Apple M6, load 2.22
+pair=3 mode=pin start=2026-12-26T14:44:24Z
+pair=3 mode=pin exit=0 json=yes
+desk.stream  45.8us   419us   672us   929us     300     600     0      0         -    -  0 (max 85)  -     100    -  allocs_per_frame=7.400 allocs_worst_frame=85 build_us=67.203 draw_calls=2.787 gpu_frames=76 gpu_us=248.917 hash_us=0.420 input_us=0 instances=208.240 layout_us=3.828 paint_us=21.504 render_us=19.663 retire_caller_frees=0 retire_peak_backlog=2 retire_runtime_frees=116 submitted_frames=76  new
+desk.idle     167ns  8.13us  13.5us  21.9us     300     600     0      0         -    -           0  -       0    -  frames_drawn=0 wakes_delivered=43                                                                                                                                                                                                                                                                new
+p50 and p95 use the best round (n_best). p99, max and both threshold counts use all timed samples (n_pool). TAIL means p99 exceeds 4x the budget.
+2 cases, 0 failed, 7.0s, Apple M6, load 2.05

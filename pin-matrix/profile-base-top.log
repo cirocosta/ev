@@ -1,0 +1,47 @@
+/tmp/dot-ev2332-pin-matrix.lpVYMh/profile-base: instruments, 1.57 s recorded, 12 tracks, 928 functions
+
+      #  kind    unit  samples     weight  name
+      1  points  time      170  170.00 ms  Main Thread (0xba2159) (base-bin, pid: 83702)
+      2  points  time       35   35.00 ms  base-bin (0xba2349) (base-bin, pid: 83702)
+      3  points  time        4    4.00 ms  ev-live (0xba2350) (base-bin, pid: 83702)
+  >   4  points  time      591  591.00 ms  ev-live (0xba234d) (base-bin, pid: 83702)
+      5  points  time       11   11.00 ms  feed-catch-up (0xba2353) (base-bin, pid: 83702)
+      6  points  time       22   22.00 ms  feed-catch-up (0xba2354) (base-bin, pid: 83702)
+      7  points  time       57   57.00 ms  base-bin (0xba2351) (base-bin, pid: 83702)
+      8  points  time       48   48.00 ms  feed-catch-up (0xba2355) (base-bin, pid: 83702)
+      9  points  time      105  105.00 ms  feed-catch-up (0xba2356) (base-bin, pid: 83702)
+     10  points  time      146  146.00 ms  feed-catch-up (0xba2357) (base-bin, pid: 83702)
+     11  points  time       41   41.00 ms  base-bin (0xba234a) (base-bin, pid: 83702)
+     12  points  time       10   10.00 ms  ev-live (0xba234f) (base-bin, pid: 83702)
+
+Selection: track 4, all of it: 591 samples, 591.00 ms
+11 more tracks measure the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (25 of 257)
+      own   own%      total   total%  function
+  1.00 ms  0.17%  591.00 ms  100.00%  <tokio::runtime::scheduler::multi_thread::worker::Context>::run  base-bin
+     0 ns  0.00%  591.00 ms  100.00%  <tokio::runtime::context::scoped::Scoped<tokio::runtime::scheduler::Context>>::set::<tokio::runtime::scheduler::multi_thread::worker::run::{closure#0}::{closure#0}, ()>  base-bin
+     0 ns  0.00%  591.00 ms  100.00%  tokio::runtime::context::runtime::enter_runtime::<tokio::runtime::scheduler::multi_thread::worker::run::{closure#0}, ()>  base-bin
+     0 ns  0.00%  591.00 ms  100.00%  tokio::runtime::scheduler::multi_thread::worker::run  base-bin
+     0 ns  0.00%  591.00 ms  100.00%  <tokio::runtime::blocking::task::BlockingTask<<tokio::runtime::scheduler::multi_thread::worker::Launch>::launch::{closure#0}> as core::future::future::Future>::poll  base-bin
+     0 ns  0.00%  591.00 ms  100.00%  <tokio::runtime::task::core::Core<tokio::runtime::blocking::task::BlockingTask<<tokio::runtime::scheduler::multi_thread::worker::Launch>::launch::{closure#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>>::poll  base-bin
+     0 ns  0.00%  591.00 ms  100.00%  <tokio::runtime::task::harness::Harness<tokio::runtime::blocking::task::BlockingTask<<tokio::runtime::scheduler::multi_thread::worker::Launch>::launch::{closure#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>>::poll  base-bin
+     0 ns  0.00%  591.00 ms  100.00%  <tokio::runtime::blocking::pool::Inner>::run  base-bin
+     0 ns  0.00%  591.00 ms  100.00%  std::sys::backtrace::__rust_begin_short_backtrace::<<tokio::runtime::blocking::pool::Spawner>::spawn_thread::{closure#0}, ()>  base-bin
+     0 ns  0.00%  591.00 ms  100.00%  <std::thread::lifecycle::spawn_unchecked<<tokio::runtime::blocking::pool::Spawner>::spawn_thread::{closure#0}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}  base-bin
+     0 ns  0.00%  591.00 ms  100.00%  <std::sys::thread::unix::Thread>::new::thread_start  base-bin
+     0 ns  0.00%  591.00 ms  100.00%  _pthread_start  libsystem_pthread.dylib
+     0 ns  0.00%  591.00 ms  100.00%  thread_start  libsystem_pthread.dylib
+     0 ns  0.00%  590.00 ms   99.83%  <tokio::runtime::scheduler::multi_thread::worker::Context>::run_task  base-bin
+     0 ns  0.00%  589.00 ms   99.66%  <deduplicated_symbol>  base-bin
+     0 ns  0.00%  310.00 ms   52.45%  <core::future::poll_fn::PollFn<ev_live::supervise::supervise::{closure#0}::{closure#0}> as core::future::future::Future>::poll  base-bin
+     0 ns  0.00%  310.00 ms   52.45%  <tokio_util::task::task_tracker::TrackedFuture<ev_live::supervise::supervise::{closure#0}> as core::future::future::Future>::poll  base-bin
+     0 ns  0.00%  310.00 ms   52.45%  <tokio::runtime::task::harness::Harness<tokio_util::task::task_tracker::TrackedFuture<ev_live::supervise::supervise::{closure#0}>, alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle>>>::poll  base-bin
+  1.00 ms  0.17%  309.00 ms   52.28%  <ev_live::firehose::Firehose as ev_live::source::Source>::follow::{closure#0}  base-bin
+  2.00 ms  0.34%  299.00 ms   50.59%  <ev_live::firehose::journal::Journal>::persisted  base-bin
+     0 ns  0.00%  279.00 ms   47.21%  <tokio_util::task::task_tracker::TrackedFuture<ev_live::session::follow_counting::{closure#0}> as core::future::future::Future>::poll  base-bin
+     0 ns  0.00%  279.00 ms   47.21%  <tokio::runtime::task::harness::Harness<tokio_util::task::task_tracker::TrackedFuture<ev_live::session::follow_counting::{closure#0}>, alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle>>>::poll  base-bin
+  8.00 ms  1.35%  217.00 ms   36.72%  <ev_live::firehose::journal::Journal>::result_event  base-bin
+     0 ns  0.00%  199.00 ms   33.67%  ev_live::row::derive::derive  base-bin
+     0 ns  0.00%  182.00 ms   30.80%  <ev_live::row::derive::Deriver>::derive_entry  base-bin

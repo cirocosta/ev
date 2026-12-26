@@ -1,0 +1,10 @@
+   Compiling ev-gauge v0.1.0 (https://github.com/cirocosta/ev-ui.git?rev=a061cc55eaa3be05413783af47654284af37727c#a061cc55)
+   Compiling ev-visuals v0.1.0 (/private/tmp/dot-ev2332-pin-matrix.lpVYMh/pin/crates/ev-visuals)
+   Compiling ev-raster v0.1.0 (/private/tmp/dot-ev2332-pin-matrix.lpVYMh/pin/crates/ev-raster)
+   Compiling ev-host v0.1.0 (https://github.com/cirocosta/ev-ui.git?rev=a061cc55eaa3be05413783af47654284af37727c#a061cc55)
+   Compiling ev-draw v0.1.0 (https://github.com/cirocosta/ev-ui.git?rev=a061cc55eaa3be05413783af47654284af37727c#a061cc55)
+   Compiling ev-live v0.1.0 (/private/tmp/dot-ev2332-pin-matrix.lpVYMh/pin/crates/ev-live)
+   Compiling ev-ui v0.1.0 (https://github.com/cirocosta/ev-ui.git?rev=a061cc55eaa3be05413783af47654284af37727c#a061cc55)
+   Compiling ev-edit v0.1.0 (/private/tmp/dot-ev2332-pin-matrix.lpVYMh/pin/crates/ev-edit)
+   Compiling ev-desk v0.1.0 (/private/tmp/dot-ev2332-pin-matrix.lpVYMh/pin/crates/ev-desk)
+    Finished `release` profile [optimized] target(s) in 32.31s

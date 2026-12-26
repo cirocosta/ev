@@ -1,0 +1,41 @@
+/tmp/dot-ev2332-pin-matrix.lpVYMh/profile-pin: instruments, 1.56 s recorded, 13 tracks, 970 functions
+
+     #  kind    unit  samples     weight  name
+  >  1  points  time      193  193.00 ms  Main Thread (0xba23f6) (pin-bin, pid: 83722)
+  (12 more tracks; ev-profiler summary lists them)
+
+Selection: track 1, all of it: 193 samples, 193.00 ms
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (30 of 616)
+      own   own%      total  total%  function
+     0 ns  0.00%  182.00 ms  94.30%  start  dyld
+     0 ns  0.00%  172.00 ms  89.12%  ev_gauge::main  pin-bin
+     0 ns  0.00%  172.00 ms  89.12%  ev_desk::entry::perf  pin-bin
+     0 ns  0.00%  172.00 ms  89.12%  ev_desk::entry::run  pin-bin
+     0 ns  0.00%  172.00 ms  89.12%  ev_view::main  pin-bin
+     0 ns  0.00%  172.00 ms  89.12%  std::sys::backtrace::__rust_begin_short_backtrace::<fn() -> std::process::ExitCode, std::process::ExitCode>  pin-bin
+     0 ns  0.00%  172.00 ms  89.12%  std::rt::lang_start::<std::process::ExitCode>::{closure#0}  pin-bin
+     0 ns  0.00%  172.00 ms  89.12%  std::rt::lang_start_internal  pin-bin
+     0 ns  0.00%  172.00 ms  89.12%  main  pin-bin
+     0 ns  0.00%  171.00 ms  88.60%  <std::thread::local::LocalKey<core::cell::RefCell<core::option::Option<alloc::boxed::Box<dyn ev_desk::perf::Bench>>>>>::with::<ev_desk::perf::with_shared<ev_desk::perf::scroll::{closure#0}>::{closure#0}, ()>  pin-bin
+     0 ns  0.00%  171.00 ms  88.60%  ev_desk::perf::scroll  pin-bin
+     0 ns  0.00%  171.00 ms  88.60%  ev_gauge::runner::run_case  pin-bin
+     0 ns  0.00%  138.00 ms  71.50%  <ev_host::script::Script<ev_ui::driver::Driver<ev_desk::app::Desk, ev_ui::mac::MetalPresenter>>>::deliver_frame  pin-bin
+  2.00 ms  1.04%  137.00 ms  70.98%  <ev_ui::driver::Driver<ev_desk::app::Desk, ev_ui::mac::MetalPresenter>>::run_frame  pin-bin
+     0 ns  0.00%  137.00 ms  70.98%  <ev_ui::driver::Driver<ev_desk::app::Desk, ev_ui::mac::MetalPresenter> as ev_host::Handler>::event  pin-bin
+     0 ns  0.00%  133.00 ms  68.91%  <alloc::vec::Vec<ev_gauge::stats::Round> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<ev_gauge::stats::Round, core::iter::adapters::map::Map<core::ops::range::Range<usize>, ev_gauge::runner::run_case::{closure#0}>>>::from_iter  pin-bin
+     0 ns  0.00%  121.00 ms  62.69%  <ev_desk::perf::World<ev_ui::mac::MetalPresenter> as ev_desk::perf::Bench>::settle  pin-bin
+     0 ns  0.00%   57.00 ms  29.53%  <ev_draw::metal::MetalRenderer>::render_to_inner  pin-bin
+     0 ns  0.00%   57.00 ms  29.53%  <ev_ui::mac::MetalPresenter>::draw  pin-bin
+     0 ns  0.00%   37.00 ms  19.17%  <ev_desk::app::Desk as ev_ui::driver::App>::paint  pin-bin
+     0 ns  0.00%   34.00 ms  17.62%  <ev_draw::metal::MetalRenderer>::encode_pass  pin-bin
+     0 ns  0.00%   30.00 ms  15.54%  <ev_desk::perf::World<ev_ui::mac::MetalPresenter> as ev_desk::perf::Bench>::sample  pin-bin
+  1.00 ms  0.52%   23.00 ms  11.92%  <ev_desk::app::Desk as ev_ui::driver::App>::build  pin-bin
+  1.00 ms  0.52%   23.00 ms  11.92%  <ev_ui::surface::state::Surface<ev_desk::feed::model::FeedList, ev_desk::feed::paint::FeedPrepare>>::layout  pin-bin
+     0 ns  0.00%   23.00 ms  11.92%  <ev_ui::view::SurfaceView<ev_desk::feed::model::FeedList, ev_desk::feed::paint::FeedPrepare>>::paint_with_layout_width_impl::<<ev_desk::diagram::pose::Poses>::paint<ev_desk::feed::model::FeedList, ev_desk::feed::paint::FeedPrepare>::{closure#0}>  pin-bin
+     0 ns  0.00%   23.00 ms  11.92%  <ev_desk::feed::view::FeedTab>::paint_panned  pin-bin
+  3.00 ms  1.55%   22.00 ms  11.40%  <ev_desk::app::Desk>::build_underlay  pin-bin
+     0 ns  0.00%   22.00 ms  11.40%  -[AGXG18GFamilyCommandBuffer renderCommandEncoderWithDescriptor:]  AGXMetalG18G
+  2.00 ms  1.04%   21.00 ms  10.88%  -[AGXG18GFamilyRenderContext initWithCommandBuffer:descriptor:subEncoderIndex:framebuffer:]  AGXMetalG18G
+  1.00 ms  0.52%   17.00 ms   8.81%  <ev_desk::feed::paint::FeedPrepare>::prepare_with_syntax  pin-bin

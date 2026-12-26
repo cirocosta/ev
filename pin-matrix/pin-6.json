@@ -1,0 +1,71 @@
+{
+  "note": "",
+  "cases": {
+    "desk.resize": {
+      "p50_ns": 34709,
+      "p95_ns": 38000,
+      "p99_ns": 44083,
+      "max_ns": 387375,
+      "samples": 300,
+      "pooled_samples": 900,
+      "over_8ms": 0,
+      "over_16ms": 0,
+      "allocs": 116,
+      "allocs_max": 118,
+      "allocs_total": 104412,
+      "alloc_bytes": 9644,
+      "instructions": 770114,
+      "notes": {
+        "allocs_per_frame": 116.01333333333334,
+        "allocs_worst_frame": 118.0,
+        "build_us": 3.2462533333333337,
+        "draw_calls": 9.0,
+        "gpu_frames": 300.0,
+        "gpu_us": 85.22487,
+        "hash_us": 0.17498,
+        "input_us": 0.0,
+        "instances": 479.0,
+        "layout_us": 0.9322699999999999,
+        "paint_us": 22.068886666666664,
+        "render_us": 8.53475,
+        "retire_caller_frees": 0.0,
+        "retire_peak_backlog": 2.0,
+        "retire_runtime_frees": 15.0,
+        "submitted_frames": 300.0
+      }
+    },
+    "desk.scroll": {
+      "p50_ns": 15083,
+      "p95_ns": 16167,
+      "p99_ns": 52042,
+      "max_ns": 57625,
+      "samples": 96,
+      "pooled_samples": 288,
+      "over_8ms": 0,
+      "over_16ms": 0,
+      "allocs": 0,
+      "allocs_max": 0,
+      "allocs_total": 0,
+      "alloc_bytes": 0,
+      "instructions": 286222,
+      "notes": {
+        "allocs_per_frame": 0.0,
+        "allocs_worst_frame": 0.0,
+        "build_us": 3.2894479166666666,
+        "draw_calls": 10.0,
+        "gpu_frames": 96.0,
+        "gpu_us": 79.61720833333332,
+        "hash_us": 0.175375,
+        "input_us": 0.0,
+        "instances": 761.8020833333334,
+        "layout_us": 1.1483958333333333,
+        "paint_us": 3.1879166666666667,
+        "render_us": 7.480020833333333,
+        "retire_caller_frees": 0.0,
+        "retire_peak_backlog": 2.0,
+        "retire_runtime_frees": 21.0,
+        "submitted_frames": 96.0
+      }
+    }
+  }
+}

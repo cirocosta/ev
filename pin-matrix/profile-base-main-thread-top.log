@@ -1,0 +1,51 @@
+/tmp/dot-ev2332-pin-matrix.lpVYMh/profile-base: instruments, 1.57 s recorded, 12 tracks, 928 functions
+
+      #  kind    unit  samples     weight  name
+  >   1  points  time      170  170.00 ms  Main Thread (0xba2159) (base-bin, pid: 83702)
+      2  points  time       35   35.00 ms  base-bin (0xba2349) (base-bin, pid: 83702)
+      3  points  time        4    4.00 ms  ev-live (0xba2350) (base-bin, pid: 83702)
+      4  points  time      591  591.00 ms  ev-live (0xba234d) (base-bin, pid: 83702)
+      5  points  time       11   11.00 ms  feed-catch-up (0xba2353) (base-bin, pid: 83702)
+      6  points  time       22   22.00 ms  feed-catch-up (0xba2354) (base-bin, pid: 83702)
+      7  points  time       57   57.00 ms  base-bin (0xba2351) (base-bin, pid: 83702)
+      8  points  time       48   48.00 ms  feed-catch-up (0xba2355) (base-bin, pid: 83702)
+      9  points  time      105  105.00 ms  feed-catch-up (0xba2356) (base-bin, pid: 83702)
+     10  points  time      146  146.00 ms  feed-catch-up (0xba2357) (base-bin, pid: 83702)
+     11  points  time       41   41.00 ms  base-bin (0xba234a) (base-bin, pid: 83702)
+     12  points  time       10   10.00 ms  ev-live (0xba234f) (base-bin, pid: 83702)
+
+Selection: track 1, all of it: 170 samples, 170.00 ms
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (30 of 561)
+      own   own%      total  total%  function
+     0 ns  0.00%  160.00 ms  94.12%  start  dyld
+     0 ns  0.00%  147.00 ms  86.47%  ev_desk::perf::scroll  base-bin
+     0 ns  0.00%  147.00 ms  86.47%  ev_gauge::runner::run_case  base-bin
+     0 ns  0.00%  147.00 ms  86.47%  ev_gauge::main  base-bin
+     0 ns  0.00%  147.00 ms  86.47%  ev_desk::entry::perf  base-bin
+     0 ns  0.00%  147.00 ms  86.47%  ev_desk::entry::run  base-bin
+     0 ns  0.00%  147.00 ms  86.47%  ev_view::main  base-bin
+     0 ns  0.00%  147.00 ms  86.47%  std::sys::backtrace::__rust_begin_short_backtrace::<fn() -> std::process::ExitCode, std::process::ExitCode>  base-bin
+     0 ns  0.00%  147.00 ms  86.47%  std::rt::lang_start::<std::process::ExitCode>::{closure#0}  base-bin
+     0 ns  0.00%  147.00 ms  86.47%  std::rt::lang_start_internal  base-bin
+     0 ns  0.00%  147.00 ms  86.47%  main  base-bin
+  1.00 ms  0.59%  118.00 ms  69.41%  <ev_ui::driver::Driver<ev_desk::app::Desk, ev_ui::mac::MetalPresenter> as ev_host::Handler>::event  base-bin
+     0 ns  0.00%  118.00 ms  69.41%  <ev_host::script::Script<ev_ui::driver::Driver<ev_desk::app::Desk, ev_ui::mac::MetalPresenter>>>::deliver_frame  base-bin
+  1.00 ms  0.59%  117.00 ms  68.82%  <ev_ui::driver::Driver<ev_desk::app::Desk, ev_ui::mac::MetalPresenter>>::run_frame  base-bin
+     0 ns  0.00%  110.00 ms  64.71%  <alloc::vec::Vec<ev_gauge::stats::Round> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<ev_gauge::stats::Round, core::iter::adapters::map::Map<core::ops::range::Range<usize>, ev_gauge::runner::run_case::{closure#0}>>>::from_iter  base-bin
+     0 ns  0.00%  108.00 ms  63.53%  <ev_desk::perf::World<ev_ui::mac::MetalPresenter> as ev_desk::perf::Bench>::settle  base-bin
+     0 ns  0.00%   46.00 ms  27.06%  <ev_draw::metal::MetalRenderer>::render_to_inner  base-bin
+     0 ns  0.00%   46.00 ms  27.06%  <ev_ui::mac::MetalPresenter>::draw  base-bin
+     0 ns  0.00%   33.00 ms  19.41%  <ev_draw::metal::MetalRenderer>::encode_pass  base-bin
+     0 ns  0.00%   31.00 ms  18.24%  <ev_desk::app::Desk as ev_ui::driver::App>::paint  base-bin
+     0 ns  0.00%   23.00 ms  13.53%  <ev_desk::app::Desk as ev_ui::driver::App>::build  base-bin
+     0 ns  0.00%   23.00 ms  13.53%  <ev_desk::perf::World<ev_ui::mac::MetalPresenter> as ev_desk::perf::Bench>::sample  base-bin
+     0 ns  0.00%   22.00 ms  12.94%  <ev_desk::app::Desk>::build_underlay  base-bin
+     0 ns  0.00%   20.00 ms  11.76%  -[AGXG18GFamilyCommandBuffer renderCommandEncoderWithDescriptor:]  AGXMetalG18G
+  5.00 ms  2.94%   19.00 ms  11.18%  -[AGXG18GFamilyRenderContext initWithCommandBuffer:descriptor:subEncoderIndex:framebuffer:]  AGXMetalG18G
+     0 ns  0.00%   19.00 ms  11.18%  <ev_ui::view::SurfaceView<ev_desk::feed::model::FeedList, ev_desk::feed::paint::FeedPrepare>>::paint_with_layout_width::<<ev_desk::diagram::pose::Poses>::paint<ev_desk::feed::model::FeedList, ev_desk::feed::paint::FeedPrepare>::{closure#0}>  base-bin
+     0 ns  0.00%   19.00 ms  11.18%  <ev_desk::feed::view::FeedTab>::paint_panned  base-bin
+     0 ns  0.00%   18.00 ms  10.59%  <ev_ui::surface::state::Surface<ev_desk::feed::model::FeedList, ev_desk::feed::paint::FeedPrepare>>::layout  base-bin
+     0 ns  0.00%   15.00 ms   8.82%  <ev_desk::feed::paint::FeedPrepare>::prepare_with_syntax  base-bin
+     0 ns  0.00%   15.00 ms   8.82%  <ev_ui::surface::PrepareCx>::run::<ev_desk::feed::paint::FeedPrepare>  base-bin
