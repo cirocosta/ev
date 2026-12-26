@@ -1,0 +1,972 @@
+diff --git a/crates/ev-desk/src/app.rs b/crates/ev-desk/src/app.rs
+index 63c16ea93..6a90317e2 100644
+--- a/crates/ev-desk/src/app.rs
++++ b/crates/ev-desk/src/app.rs
+@@ -328,6 +328,7 @@ pub struct Desk {
+     pub(crate) panel_job: Option<(Option<SessionKey>, crate::panel::Job)>,
+     /// What closed pull request tabs had not posted yet.
+     pub(crate) pull_drafts: Vec<crate::review::PullDraft>,
++    pub(crate) pull_recovery: Option<crate::review::recovery::Recovery>,
+     /// One-shot permission for a detached preview's read to select its editor.
+     pub(crate) preview_return: Option<crate::md_preview_ops::PreviewReturn>,
+     /// The row of the view menu the keyboard is on.
+@@ -830,6 +831,7 @@ impl Desk {
+             panel: panel.then(Default::default),
+             panel_job: None,
+             pull_drafts: Vec::new(),
++            pull_recovery: None,
+             preview_return: None,
+             view_menu_cursor: std::cell::Cell::new(0),
+             view_menu_origin: None,
+@@ -2171,7 +2173,13 @@ impl App for Desk {
+         self.sync_voice();
+         let blocked = self.expansion.begin_build();
+         self.home_semantics.begin();
+-        if self.expansion.take_preview_opened() {
++        if let Some(recovery) = &mut self.pull_recovery {
++            if recovery.take_opened() {
++                ui.without_input_replaying_edits(|ui| self.build_underlay(ui));
++            } else {
++                ui.without_focus_requests(|ui| self.build_underlay(ui));
++            }
++        } else if self.expansion.take_preview_opened() {
+             ui.without_input_replaying_edits(|ui| self.build_underlay(ui));
+         } else if blocked {
+             let controls = self.preview_frame.press_controls();
+@@ -2184,6 +2192,7 @@ impl App for Desk {
+         self.declare_preview(ui);
+         self.declare_expansion(ui);
+         self.declare_canvas(ui);
++        self.declare_pull_recovery(ui);
+         self.finish_shell_copy(ui);
+         self.finish_transcript_reads();
+         #[cfg(target_os = "macos")]
+@@ -2370,6 +2379,14 @@ impl App for Desk {
+             cx.handled();
+             return;
+         }
++        if let Some(recovery) = &self.pull_recovery
++            && crate::review::recovery::interactive(event)
++        {
++            if !recovery.owns(cx.geometry(), target) {
++                cx.handled();
++            }
++            return;
++        }
+         if self.expansion_modal_input(cx, target, event) || self.canvas_input(cx, target, event) {
+             return;
+         }
+@@ -2409,6 +2426,9 @@ impl App for Desk {
+             cx.handled();
+             return;
+         }
++        if self.pull_recovery.is_some() && crate::review::recovery::interactive(event) {
++            return; // the modal, not app shortcuts or pane controls, owns these events
++        }
+         if self.expansion_owns_event(event) || self.canvas_owns_event(event) {
+             cx.handled();
+             return;
+@@ -2552,6 +2572,7 @@ impl App for Desk {
+             Command::Menu(id) => {
+                 if let Some(action) = Action::from_menu(id)
+                     && (self.canvas.is_none() || matches!(action, Action::Quit))
++                    && (self.pull_recovery.is_none() || matches!(action, Action::Quit))
+                 {
+                     self.run(action);
+                 }
+diff --git a/crates/ev-desk/src/ops.rs b/crates/ev-desk/src/ops.rs
+index 31a37f4b5..1d4b09394 100644
+--- a/crates/ev-desk/src/ops.rs
++++ b/crates/ev-desk/src/ops.rs
+@@ -815,6 +815,10 @@ impl Desk {
+     /// the first such file and says why. A quit and the window's close
+     /// button ask the same question.
+     pub(crate) fn quit_blocked(&mut self) -> bool {
++        if self.pull_recovery.is_some() {
++            self.again = true;
++            return true;
++        }
+         // a deletion that runs would end without its report
+         if self.deleting.is_some() {
+             self.notify(crate::archives_ops::QUIT_DELETING.to_owned());
+@@ -855,6 +859,9 @@ impl Desk {
+             self.notify("Finish the current Details edit before quitting.".to_owned());
+             return true;
+         }
++        if self.prompt_pull_recovery() {
++            return true;
++        }
+         // unsaved Settings edits too: the page shows with its question,
+         // as the old viewer's settings window did
+         if self.settings.blocks_close() {
+diff --git a/crates/ev-desk/src/review.rs b/crates/ev-desk/src/review.rs
+index 8260cb932..25b40447e 100644
+--- a/crates/ev-desk/src/review.rs
++++ b/crates/ev-desk/src/review.rs
+@@ -32,6 +32,7 @@ mod pinned;
+ pub(crate) mod pull;
+ pub(crate) mod pulls;
+ pub(crate) mod recorded;
++pub(crate) mod recovery;
+ mod repository_picker;
+ #[cfg(feature = "perf")]
+ pub(crate) mod stack_perf;
+@@ -343,6 +344,7 @@ impl From<Operation> for ReviewRequest {
+ /// The comment and the unanswered write of a pull request whose tab was
+ /// closed. It lasts as long as the window.
+ pub(crate) struct PullDraft {
++    serial: u64,
+     machine: Arc<str>,
+     root: String,
+     target: PullTarget,
+@@ -651,9 +653,10 @@ impl Review {
+     }
+ 
+     /// What closing this pull request's tab would lose.
+-    pub(crate) fn into_pull_draft(self) -> Option<PullDraft> {
++    pub(crate) fn into_pull_draft(self, serial: u64) -> Option<PullDraft> {
+         let pull = self.pull?;
+         Some(PullDraft {
++            serial,
+             machine: self.machine,
+             root: self.root,
+             target: pull.target(),
+@@ -1759,6 +1762,11 @@ impl Desk {
+                 clipboard,
+             );
+         });
++        // Recovery is a local-only overlay. Repainting the underlying
++        // reader must not start a read, write, or a queued pull session.
++        if self.pull_recovery.is_some() {
++            return;
++        }
+         if ui.presentation_visible() {
+             let dispatch_pull = |machine, ticket, request| {
+                 let inbox = Arc::clone(&self.inbox);
+diff --git a/crates/ev-desk/src/review/act.rs b/crates/ev-desk/src/review/act.rs
+index 0d4cfa9e8..33b8d7e5a 100644
+--- a/crates/ev-desk/src/review/act.rs
++++ b/crates/ev-desk/src/review/act.rs
+@@ -229,7 +229,63 @@ pub(super) struct Act {
+     left: bool,
+ }
+ 
++/// Only local draft state, never an authority to send.
++#[derive(Clone, PartialEq, Eq)]
++pub(super) struct RecoveryStamp {
++    revision: u64,
++    operation: Option<(String, Stage, bool)>,
++}
++
++pub(super) struct Receipt<'a> {
++    pub write: &'a PullWrite,
++    pub scope: &'a Scope,
++    pub status: &'static str,
++}
++
+ impl Act {
++    pub(super) fn blocks_quit(&self) -> bool {
++        !self.field.text().is_empty() || self.field.composition().is_some() || self.write.is_some()
++    }
++
++    pub(super) fn recovery_stamp(&self) -> RecoveryStamp {
++        RecoveryStamp {
++            revision: self.field.revision(),
++            operation: self
++                .write
++                .as_ref()
++                .map(|out| (out.write.id.clone(), out.stage, out.asked)),
++        }
++    }
++
++    pub(super) fn draft_text(&self) -> &str {
++        self.field.text()
++    }
++
++    pub(super) fn receipt(&self) -> Option<Receipt<'_>> {
++        let out = self.write.as_ref()?;
++        Some(Receipt {
++            write: &out.write,
++            scope: &out.scope,
++            status: if out.stage == Stage::Queued && !out.asked {
++                "Not yet sent"
++            } else {
++                "May have been applied"
++            },
++        })
++    }
++
++    /// Only the still-presented local draft/receipt can be discarded.
++    pub(super) fn discard_recovery(&mut self, stamp: &RecoveryStamp) -> bool {
++        if self.recovery_stamp() != *stamp {
++            return false;
++        }
++        self.field.set_text("");
++        self.write = None;
++        self.confirm = None;
++        self.said = None;
++        true
++    }
++
+     /// Takes what a new read allows. A merge being confirmed is of one
+     /// commit into one branch, in one of the ways offered: anything else
+     /// closes the question.
+@@ -305,7 +361,7 @@ impl Act {
+         self.said = None;
+         match self.write.take() {
+             Some(out) if out.stage != Stage::Queued || out.asked => self.lost(out, None),
+-            _ if self.field.text().trim().is_empty() => return None,
++            _ if self.field.text().is_empty() && self.field.composition().is_none() => return None,
+             _ => {}
+         }
+         Some(self)
+diff --git a/crates/ev-desk/src/review/pull.rs b/crates/ev-desk/src/review/pull.rs
+index 11acc1f27..5e4e53df4 100644
+--- a/crates/ev-desk/src/review/pull.rs
++++ b/crates/ev-desk/src/review/pull.rs
+@@ -97,7 +97,7 @@ pub(super) struct Pull {
+     target_confirmed: bool,
+     start: bool,
+     /// The comment being written, and the write on its way.
+-    act: Act,
++    pub(super) act: Act,
+     /// A write changed the pull request while a read was out, whose answer
+     /// may be from before it.
+     reread: bool,
+diff --git a/crates/ev-desk/src/review/recovery.rs b/crates/ev-desk/src/review/recovery.rs
+new file mode 100644
+index 000000000..abb90fe0b
+--- /dev/null
++++ b/crates/ev-desk/src/review/recovery.rs
+@@ -0,0 +1,356 @@
++//! Local work that would otherwise be lost on Quit. This dialog borrows the
++//! retained reader state; it never opens a reader or asks a provider.
++
++use std::sync::Arc;
++
++use ev_draw::geom::Point;
++use ev_host::Event;
++use ev_ui::{Align, Anchor, Edges, Id, Sizing, Style, Ui};
++
++use super::{
++    PullTarget,
++    act::{Act, RecoveryStamp},
++};
++use crate::{
++    app::Desk,
++    chrome::{
++        controls::{Button, Kind, button},
++        page_shell::typed,
++        popup::{self, Popup},
++    },
++    theme::{Styles, Type, role, space},
++    views::Body,
++};
++
++#[derive(Clone, Copy)]
++enum Owner {
++    View(u64),
++    Parked(u64),
++}
++
++#[derive(PartialEq, Eq)]
++struct Witness {
++    machine: Arc<str>,
++    root: String,
++    target: PullTarget,
++    stamp: RecoveryStamp,
++}
++
++pub(crate) struct Recovery {
++    owner: Owner,
++    opening: u64,
++    focus_back: Option<Id>,
++    shown: Option<Witness>,
++    modal: Option<Id>,
++    opened: bool,
++    generation: u64,
++}
++
++impl Recovery {
++    pub(crate) fn take_opened(&mut self) -> bool {
++        std::mem::take(&mut self.opened)
++    }
++
++    pub(crate) fn owns(&self, geometry: ev_ui::Geometry<'_>, target: Option<Id>) -> bool {
++        let mut node = target.and_then(|id| geometry.get(id));
++        while let Some(at) = node {
++            if Some(at.id()) == self.modal {
++                return true;
++            }
++            node = at.parent().and_then(|parent| geometry.node(parent));
++        }
++        false
++    }
++}
++
++pub(crate) fn interactive(event: &Event) -> bool {
++    matches!(
++        event,
++        Event::Pointer(_)
++            | Event::Scroll(_)
++            | Event::Magnify(_)
++            | Event::Key(_)
++            | Event::Text(..)
++            | Event::FilesDropped { .. }
++            | Event::FilesHover { .. }
++            | Event::FilesLeft
++            | Event::Semantic { .. }
++    )
++}
++
++impl Desk {
++    fn recovery_entry(&self, owner: Owner) -> Option<(Witness, &Act)> {
++        let (machine, root, target, act) = match owner {
++            Owner::View(serial) => {
++                let Body::Review(review) = &self.views.get(serial)?.body else {
++                    return None;
++                };
++                let pull = review.pull.as_ref()?;
++                (&review.machine, &review.root, pull.target(), &pull.act)
++            }
++            Owner::Parked(serial) => {
++                let draft = self
++                    .pull_drafts
++                    .iter()
++                    .find(|draft| draft.serial == serial)?;
++                (
++                    &draft.machine,
++                    &draft.root,
++                    draft.target.clone(),
++                    &draft.act,
++                )
++            }
++        };
++        act.blocks_quit().then(|| {
++            (
++                Witness {
++                    machine: Arc::clone(machine),
++                    root: root.clone(),
++                    target,
++                    stamp: act.recovery_stamp(),
++                },
++                act,
++            )
++        })
++    }
++
++    pub(crate) fn prompt_pull_recovery(&mut self) -> bool {
++        let owner = self
++            .views
++            .iter()
++            .find_map(|view| {
++                let Body::Review(review) = &view.body else {
++                    return None;
++                };
++                review
++                    .pull
++                    .as_ref()
++                    .is_some_and(|pull| pull.act.blocks_quit())
++                    .then_some(Owner::View(view.serial))
++            })
++            .or_else(|| {
++                self.pull_drafts
++                    .iter()
++                    .find(|draft| draft.act.blocks_quit())
++                    .map(|draft| Owner::Parked(draft.serial))
++            });
++        let Some(owner) = owner else { return false };
++        self.pull_recovery = Some(Recovery {
++            owner,
++            opening: self.views.next_serial(),
++            focus_back: self.focused.at,
++            shown: None,
++            modal: None,
++            opened: true,
++            generation: 0,
++        });
++        self.again = true;
++        true
++    }
++
++    fn discard_pull_recovery(&mut self, owner: Owner, witness: &Witness) -> bool {
++        if !self
++            .recovery_entry(owner)
++            .is_some_and(|(current, _)| current == *witness)
++        {
++            return false;
++        }
++        match owner {
++            Owner::View(serial) => self
++                .views
++                .review_mut(serial)
++                .and_then(|review| review.pull.as_mut())
++                .is_some_and(|pull| pull.act.discard_recovery(&witness.stamp)),
++            Owner::Parked(serial) => {
++                let Some(at) = self
++                    .pull_drafts
++                    .iter()
++                    .position(|draft| draft.serial == serial)
++                else {
++                    return false;
++                };
++                self.pull_drafts.remove(at);
++                true
++            }
++        }
++    }
++
++    fn close_pull_recovery(&mut self, focus_back: Option<Id>) {
++        self.restore_to = focus_back;
++        self.restore_focus = true;
++        self.again = true;
++    }
++
++    pub(crate) fn declare_pull_recovery(&mut self, ui: &mut Ui) {
++        let Some(mut recovery) = self.pull_recovery.take() else {
++            return;
++        };
++        let Some((current, act)) = self.recovery_entry(recovery.owner) else {
++            self.notify("Pull request work has settled. Quit again when ready.".into());
++            self.close_pull_recovery(recovery.focus_back);
++            return;
++        };
++        let modal = Id::new("quit-pull-recovery").with(recovery.opening);
++        recovery.modal = Some(ui.scoped(modal));
++        let same = recovery.shown.as_ref() == Some(&current);
++        if !same {
++            recovery.generation += 1;
++        }
++        let action = dialog(
++            ui,
++            &self.styles,
++            modal,
++            &current,
++            act,
++            recovery.shown.is_none(),
++            recovery.generation,
++        );
++        match action {
++            Some(Action::Keep) => {
++                self.close_pull_recovery(recovery.focus_back);
++                return;
++            }
++            Some(Action::CopyDraft) if same => ui.clipboard_set(act.draft_text()),
++            Some(Action::CopyReceipt) if same => {
++                if let Some(receipt) = act.receipt() {
++                    // Deliberately omit the live route and any authority.
++                    let details = serde_json::json!({
++                        "machine": receipt.scope.machine.as_ref(),
++                        "repository": {
++                            "host": host(&receipt.scope.repository),
++                            "owner": &receipt.scope.repository.owner,
++                            "name": &receipt.scope.repository.name,
++                        },
++                        "status": receipt.status,
++                        "write": receipt.write,
++                    });
++                    ui.clipboard_set(&details.to_string());
++                }
++            }
++            Some(Action::Discard)
++                if same && self.discard_pull_recovery(recovery.owner, &current) =>
++            {
++                self.notify("Local pull request work discarded. Quit again when ready.".into());
++                self.close_pull_recovery(recovery.focus_back);
++                return;
++            }
++            _ => {}
++        }
++        recovery.shown = Some(current);
++        self.pull_recovery = Some(recovery);
++    }
++}
++
++#[derive(Clone, Copy)]
++enum Action {
++    Keep,
++    CopyDraft,
++    CopyReceipt,
++    Discard,
++}
++
++/// Only the host and port identify the repository here. In particular,
++/// a remote URL can contain credentials or a sensitive query; never copy it.
++fn host(repo: &ev_protocol::git_review::GitHubRepository) -> String {
++    url::Url::parse(&repo.web_url)
++        .ok()
++        .and_then(|url| {
++            let host = url.host_str()?;
++            Some(
++                url.port()
++                    .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}")),
++            )
++        })
++        .unwrap_or_else(|| "unknown host".into())
++}
++
++fn preview(text: &str) -> (&str, bool) {
++    let mut lines = 0;
++    for (n, (at, ch)) in text.char_indices().enumerate() {
++        if ch == '\n' {
++            lines += 1;
++        }
++        if n == 240 || lines == 5 {
++            return (&text[..at], true);
++        }
++    }
++    (text, false)
++}
++
++#[allow(clippy::too_many_lines)] // one local modal declaration
++fn dialog(
++    ui: &mut Ui,
++    styles: &Styles,
++    modal: Id,
++    witness: &Witness,
++    act: &Act,
++    focus: bool,
++    generation: u64,
++) -> Option<Action> {
++    let window = ui.input().size;
++    let root = Style::column().size(Sizing::Fixed(window.w), Sizing::Fixed(window.h));
++    let covering = root.align(Align::Center, Align::Center);
++    let title = "Unfinished pull request work";
++    let mut out = None;
++    let width = (window.w - 32.0).clamp(1.0, 480.0);
++    let height = (window.h - 32.0).max(1.0);
++    let label = witness.target.repository.as_ref().map_or_else(
++        || {
++            format!(
++                "{} · unknown repository · #{}",
++                witness.machine, witness.target.number
++            )
++        },
++        |repo| {
++            format!(
++                "{} · {}/{}/{} · #{}",
++                witness.machine,
++                host(repo),
++                repo.owner,
++                repo.name,
++                witness.target.number
++            )
++        },
++    );
++    ui.modal(modal, Anchor::Window { x: Align::Start, y: Align::Start, offset: Point::default() }, &root, |ui| {
++        let panel = Popup::PALETTE.panel().size(Sizing::Fixed(width), Sizing::fit(0.0, height)).padding(Edges::all(space::S12));
++        let shown = popup::backdrop(ui, "Dismiss recovery dialog", &covering, title, &panel, |ui| {
++            let body = Style::column().size(Sizing::GROW, Sizing::fit(0.0, (height - 24.0).max(1.0))).gap(space::S8);
++            ui.scroll(Id::new("recovery-scroll"), &body, |ui| {
++                let content = Style::column().size(Sizing::GROW, Sizing::FIT).gap(space::S8);
++                ui.container(Id::new("content"), &content, |ui| {
++                    ui.label(Id::new("title"), title, &typed(styles, Type::TITLE, role::TEXT), true);
++                    ui.label(Id::new("target"), &label, &styles.ui, true);
++                    ui.label(Id::new("checkout"), &format!("Checkout: {}", witness.root), &styles.label, true);
++                    ui.label(Id::new("warning"), "This work is held only in this window. Copy it or explicitly discard it before quitting.", &styles.ui, true);
++                    if !act.draft_text().is_empty() {
++                        let (shown, cut) = preview(act.draft_text());
++                        ui.label(Id::new("account"), "Draft account unknown", &styles.label, true);
++                        ui.label(Id::new("draft"), shown, &styles.ui, true);
++                        if cut { ui.label(Id::new("cut"), "Preview shortened. Copy draft copies all text.", &styles.small, true); }
++                        if button(ui, styles, None, Id::new("copy-draft").with(generation), Button::new(Kind::Secondary, "Copy draft")) {
++                            out = Some(Action::CopyDraft);
++                        }
++                    }
++                    if let Some(receipt) = act.receipt() {
++                        let label = format!("{} · {}/{}/{} · #{} · account {} · operation {}", receipt.scope.machine, host(&receipt.scope.repository), receipt.scope.repository.owner, receipt.scope.repository.name, receipt.write.number, receipt.write.expected_login.as_deref().unwrap_or("unknown"), receipt.write.id);
++                        ui.label(Id::new("receipt"), &label, &styles.ui, true);
++                        ui.label(Id::new("receipt-status"), receipt.status, &styles.ui, true);
++                        ui.label(Id::new("receipt-warning"), "Discarding local work does not undo a sent operation. Check the provider yourself before trying it again.", &styles.small, true);
++                        if button(ui, styles, None, Id::new("copy-receipt").with(generation), Button::new(Kind::Secondary, "Copy operation details")) {
++                            out = Some(Action::CopyReceipt);
++                        }
++                    }
++                    if focus && ui.focus_requests_allowed() { ui.focus(Id::new("keep")); }
++                    if button(ui, styles, None, Id::new("keep"), Button::new(Kind::Secondary, "Keep working")) { out = Some(Action::Keep); }
++                    if button(ui, styles, None, Id::new("discard").with(generation), Button::new(Kind::Danger, "Discard local work")) { out = Some(Action::Discard); }
++                });
++            });
++        });
++        if shown.scrim.clicked() { out = Some(Action::Keep); }
++    });
++    if ui.dismissed(modal) {
++        out = Some(Action::Keep);
++    }
++    out
++}
+diff --git a/crates/ev-desk/src/view_ops.rs b/crates/ev-desk/src/view_ops.rs
+index 56115291c..595cb73b6 100644
+--- a/crates/ev-desk/src/view_ops.rs
++++ b/crates/ev-desk/src/view_ops.rs
+@@ -173,7 +173,7 @@ impl Desk {
+         {
+             let view = self.views.list.remove(at);
+             if let Body::Review(review) = view.body {
+-                self.pull_drafts.extend(review.into_pull_draft());
++                self.pull_drafts.extend(review.into_pull_draft(serial));
+             }
+         }
+         self.views.remove(serial);
+diff --git a/crates/ev-desk/tests/desk/pull_requests/act.rs b/crates/ev-desk/tests/desk/pull_requests/act.rs
+index 20336d4e8..8b3119ff6 100644
+--- a/crates/ev-desk/tests/desk/pull_requests/act.rs
++++ b/crates/ev-desk/tests/desk/pull_requests/act.rs
+@@ -364,3 +364,357 @@ fn what_is_in_the_way_of_a_merge_is_said() {
+         assert!(rig.center_of("Cancel").is_none(), "{state}");
+     }
+ }
++
++const RECOVERY: &str = "Unfinished pull request work";
++const WORDS: &str = "  Keep my unsent review comment  ";
++
++fn recover(rig: &mut Rig) {
++    rig.script.command(ev_host::Command::QuitRequested);
++    // The real host decision, not merely a draft predicate.
++    rig.nudge();
++    assert!(
++        !rig.script.host().quit_called,
++        "Quit lost a pull request draft"
++    );
++    wait_label(rig, RECOVERY);
++}
++
++#[test]
++fn quit_pull_draft_active() {
++    quit_pull_draft(false);
++}
++
++#[test]
++fn quit_pull_draft_parked() {
++    quit_pull_draft(true);
++}
++
++fn quit_pull_draft(parked: bool) {
++    let server = FakeServer::start("alpha");
++    let (mut rig, _) = open(&server, &json!({}));
++    write(&mut rig, WORDS);
++    assert_eq!(
++        rig.script
++            .window(rig.window)
++            .and_then(|w| w.text_input())
++            .map(|i| i.text.as_str()),
++        Some(WORDS)
++    );
++    if parked {
++        let serial = shown(&mut rig);
++        rig.desk().close_view(serial);
++        rig.nudge();
++    }
++    recover(&mut rig);
++    rig.click_label("Copy draft");
++    assert_eq!(rig.script.host().clipboard.as_deref(), Some(WORDS));
++    if parked {
++        rig.click_label("Keep working");
++    } else {
++        use ev_host::{Button, Event, Pointer, PointerKind};
++        // A press started in the old dialog may not release on the next.
++        let at = rig.center_of("Discard local work").unwrap();
++        rig.send(Event::Pointer(Pointer::new(
++            PointerKind::Moved,
++            (at.x, at.y),
++        )));
++        rig.send(Event::Pointer(
++            Pointer::new(PointerKind::Down, (at.x, at.y)).with_button(Button::Left),
++        ));
++        rig.pump();
++        rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
++    }
++    rig.nudge();
++    assert!(rig.center_of(RECOVERY).is_none());
++    if !parked {
++        assert_eq!(
++            rig.script
++                .window(rig.window)
++                .and_then(|w| w.text_input())
++                .map(|i| i.text.as_str()),
++            Some(WORDS),
++            "Escape restored the previous editor focus"
++        );
++    }
++    recover(&mut rig);
++    if !parked {
++        use ev_host::{Button, Event, Pointer, PointerKind};
++        let at = rig.center_of("Discard local work").unwrap();
++        rig.send(Event::Pointer(
++            Pointer::new(PointerKind::Up, (at.x, at.y)).with_button(Button::Left),
++        ));
++        rig.pump();
++        assert!(rig.center_of(RECOVERY).is_some());
++        copy_draft(&mut rig, WORDS);
++    }
++    wait_label(&mut rig, "Checkout: /act");
++    rig.click_label("Discard local work");
++    rig.nudge();
++    rig.script.command(ev_host::Command::QuitRequested);
++    rig.settle("discarded work quits", |desk| desk.quit_requested());
++    assert!(rig.script.host().quit_called);
++    assert!(server.seen_where("POST", OPERATIONS).is_empty());
++}
++
++fn provider_calls(server: &FakeServer) -> usize {
++    server
++        .seen()
++        .iter()
++        .filter(|seen| {
++            seen.path.starts_with("/v1/github/") || seen.path.starts_with("/v1/git/review")
++        })
++        .count()
++}
++
++fn copy_draft(rig: &mut Rig, text: &str) {
++    rig.click_label("Copy draft");
++    assert_eq!(rig.script.host().clipboard.as_deref(), Some(text));
++}
++
++fn discard_and_quit(rig: &mut Rig) {
++    rig.click_label("Discard local work");
++    rig.nudge();
++    rig.script.command(ev_host::Command::QuitRequested);
++    rig.settle("discarded work quits", |desk| desk.quit_requested());
++    assert!(rig.script.host().quit_called);
++}
++
++#[test]
++fn quit_pull_draft_recovers_after_denial_and_changes() {
++    for denied in [true, false] {
++        let server = FakeServer::start("alpha");
++        let (mut rig, path) = open(&server, &json!({}));
++        write(&mut rig, WORDS);
++        if denied {
++            server.set_route(
++                "GET",
++                &path,
++                404,
++                json!({"code":"not_found","error":"Fixture pull no longer readable"}),
++            );
++            rig.click_label("Refresh");
++            wait_label(&mut rig, "Fixture pull no longer readable");
++        } else {
++            let files = format!("{path}/files");
++            server.set_route(
++                "GET",
++                &files,
++                200,
++                json!({
++                    "repository":"example/act","number":42,"page":1,
++                    "head_sha":HEAD,"base_sha":"2".repeat(40),
++                    "items":[{"path":"src/test.rs","status":"modified","additions":1,"deletions":0,
++                        "patch_state":"available","patch":"@@ -1,0 +1 @@\n+fixture"}]
++                }),
++            );
++            click_row(&mut rig, "Changes");
++            wait_label(&mut rig, "src/test.rs");
++        }
++        assert!(rig.center_of(FIELD).is_none());
++        let before = provider_calls(&server);
++        recover(&mut rig);
++        // The dialog does not open or refresh the original reader.
++        assert_eq!(provider_calls(&server), before);
++        copy_draft(&mut rig, WORDS);
++        rig.key(Key::Enter, Modifiers::META, code::RETURN);
++        rig.type_text("must not go into the underlying reader");
++        rig.nudge();
++        copy_draft(&mut rig, WORDS);
++        assert_eq!(provider_calls(&server), before);
++        discard_and_quit(&mut rig);
++        assert!(server.seen_where("POST", OPERATIONS).is_empty());
++    }
++}
++
++#[test]
++fn quit_pull_draft_distinct_active_and_parked_targets() {
++    let server = FakeServer::start("alpha");
++    repo(&server, "act");
++    let (first, second) = two_pulls(&server, "act");
++    server.set_route("GET", &first, 200, detail(&json!({})));
++    let mut other = detail(&json!({"number":41,"title":"Other act","body":"Other discussion"}));
++    other["item"]["number"] = json!(41);
++    server.set_route("GET", &second, 200, other);
++    let mut rig = open_pulls(&server);
++    wait_label(&mut rig, "#42 Fix act");
++    let inbox = shown(&mut rig);
++    click_row(&mut rig, "#42 Fix act");
++    wait_label(&mut rig, "Discussion on act");
++    write(&mut rig, "Draft on 42");
++    show_view(&mut rig, inbox);
++    click_row(&mut rig, "#41 Other act");
++    wait_label(&mut rig, "Other discussion");
++    write(&mut rig, "Draft on 41");
++    let serial = shown(&mut rig);
++    rig.desk().close_view(serial);
++    rig.nudge();
++
++    recover(&mut rig);
++    wait_label(&mut rig, "alpha · github.com/example/act · #42");
++    copy_draft(&mut rig, "Draft on 42");
++    rig.click_label("Discard local work");
++    rig.nudge();
++    recover(&mut rig);
++    wait_label(&mut rig, "alpha · github.com/example/act · #41");
++    copy_draft(&mut rig, "Draft on 41");
++    discard_and_quit(&mut rig);
++    assert!(server.seen_where("POST", OPERATIONS).is_empty());
++}
++
++#[test]
++fn quit_pull_draft_uncertain_receipt_is_local_only() {
++    for parked in [false, true] {
++        let server = FakeServer::start("alpha");
++        let (mut rig, _) = open(&server, &json!({}));
++        let asked = lose(&mut rig, &server);
++        let id = asked.rsplit('/').next().unwrap();
++        if parked {
++            let serial = shown(&mut rig);
++            rig.desk().close_view(serial);
++            rig.nudge();
++        }
++        let before = provider_calls(&server);
++        recover(&mut rig);
++        wait_label(&mut rig, "May have been applied");
++        copy_draft(&mut rig, "Once.");
++        rig.click_label("Copy operation details");
++        let copy: serde_json::Value =
++            serde_json::from_str(rig.script.host().clipboard.as_deref().unwrap()).unwrap();
++        assert_eq!(copy["machine"], "alpha");
++        assert_eq!(copy["repository"]["host"], "github.com");
++        assert!(
++            copy["repository"].get("web_url").is_none(),
++            "never copy the raw remote URL"
++        );
++        assert_eq!(copy["repository"]["owner"], "example");
++        assert_eq!(copy["repository"]["name"], "act");
++        assert_eq!(copy["write"]["id"], id);
++        assert_eq!(copy["write"]["expected_login"], "eli");
++        assert_eq!(copy["write"]["number"], 42);
++        assert_eq!(copy["write"]["body"], "Once.");
++        assert_eq!(provider_calls(&server), before);
++        assert!(server.seen_where("GET", &asked).is_empty());
++        discard_and_quit(&mut rig);
++        assert_eq!(server.seen_where("POST", OPERATIONS).len(), 1);
++    }
++}
++
++#[test]
++fn quit_pull_draft_newer_words_survive_receipt_and_stale_discard_press() {
++    use ev_host::{Button, Event, Pointer, PointerKind};
++    let server = FakeServer::start("alpha");
++    let (mut rig, _) = open(&server, &json!({}));
++    answer(&server, "applied", None);
++    let mut held = server.hold_next_route(OPERATIONS);
++    write(&mut rig, "Original");
++    rig.click_label("Comment");
++    rig.settle("write held", |_| held.entered.try_recv().is_ok());
++    rig.click_label(FIELD);
++    rig.cmd('a', code::A);
++    rig.type_text("Newer unsent words");
++    recover(&mut rig);
++    copy_draft(&mut rig, "Newer unsent words");
++    let at = rig.center_of("Discard local work").unwrap();
++    rig.send(Event::Pointer(Pointer::new(
++        PointerKind::Moved,
++        (at.x, at.y),
++    )));
++    rig.send(Event::Pointer(
++        Pointer::new(PointerKind::Down, (at.x, at.y)).with_button(Button::Left),
++    ));
++    rig.pump();
++    held.release.send(()).unwrap();
++    for _ in 0..250 {
++        rig.nudge();
++        if rig.center_of("Copy operation details").is_none() {
++            break;
++        }
++        std::thread::sleep(Duration::from_millis(10));
++    }
++    assert!(rig.center_of("Copy operation details").is_none());
++    let at = rig.center_of("Discard local work").unwrap();
++    rig.send(Event::Pointer(
++        Pointer::new(PointerKind::Up, (at.x, at.y)).with_button(Button::Left),
++    ));
++    rig.pump();
++    assert!(rig.center_of(RECOVERY).is_some());
++    copy_draft(&mut rig, "Newer unsent words");
++    discard_and_quit(&mut rig);
++    assert_eq!(server.seen_where("POST", OPERATIONS).len(), 1);
++}
++
++#[test]
++fn quit_pull_draft_unbuilt_submit_before_quit_never_dispatches() {
++    use ev_host::{Event, KeyEvent, KeyState};
++    let server = FakeServer::start("alpha");
++    let (mut rig, _) = open(&server, &json!({}));
++    answer(&server, "applied", None);
++    write(&mut rig, WORDS);
++    let before = provider_calls(&server);
++    // The targeted field key and Quit arrive before the window draws. The
++    // accepted edit may become queued, but recovery must not dispatch it.
++    rig.send(Event::Key(
++        KeyEvent::new(KeyState::Down, Key::Enter)
++            .with_modifiers(Modifiers::META)
++            .with_code(code::RETURN),
++    ));
++    recover(&mut rig);
++    copy_draft(&mut rig, WORDS);
++    assert_eq!(provider_calls(&server), before);
++    discard_and_quit(&mut rig);
++    assert!(server.seen_where("POST", OPERATIONS).is_empty());
++}
++
++#[test]
++fn quit_pull_draft_retired_remote_route_needs_no_provider() {
++    use std::sync::Arc;
++    let local = FakeServer::start("alpha");
++    let old = FakeServer::start("ssh:beta");
++    let replacement = FakeServer::start("ssh:beta");
++    repo(&replacement, "replacement");
++    local.set_machines(vec![
++        machine("alpha", true, None),
++        machine("ssh:beta", false, Some(old.path())),
++    ]);
++    let path = format!("{}/42", repo(&old, "act"));
++    old.set_route("GET", &path, 200, detail(&json!({})));
++    let key = SessionKey::new("ssh:beta", ID);
++    let mut config = ClientConfig::new("pull-quit-retired-route").socket(local.path());
++    config.discover_interval = Duration::from_millis(50);
++    let source = Arc::new(ClientSource::new(config));
++    let mut setup = Setup::new(source.clone());
++    setup.open = vec![key.clone()];
++    let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(calm())));
++    rig.resize(1280.0, 720.0);
++    rig.settle("remote endpoint is live", |desk| {
++        desk.active_key() == Some(&key)
++            && desk.feed().is_some_and(|feed| {
++                feed.snapshot().status == Status::Live && feed.snapshot().events >= 6
++            })
++    });
++    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
++    rig.click_label("Pull Requests");
++    wait_label(&mut rig, "#42 Fix act");
++    click_row(&mut rig, "#42 Fix act");
++    wait_label(&mut rig, "Discussion on act");
++    write(&mut rig, WORDS);
++    let route = source.directory_route("ssh:beta").expect("the old route");
++    assert!(route.is_current());
++    local.set_machines(vec![
++        machine("alpha", true, None),
++        machine("ssh:beta", false, Some(replacement.path())),
++    ]);
++    rig.settle("old route retired and replacement listed", |_| {
++        !route.is_current() && !replacement.seen_where("GET", "/v1/sessions").is_empty()
++    });
++    let before = provider_calls(&old);
++    let replacement_before = provider_calls(&replacement);
++    recover(&mut rig);
++    wait_label(&mut rig, "ssh:beta · github.com/example/act · #42");
++    copy_draft(&mut rig, WORDS);
++    assert_eq!(provider_calls(&old), before);
++    assert_eq!(provider_calls(&local), 0);
++    assert_eq!(provider_calls(&replacement), replacement_before);
++    discard_and_quit(&mut rig);
++    assert!(old.seen_where("POST", OPERATIONS).is_empty());
++}

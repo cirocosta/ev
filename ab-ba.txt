@@ -1,0 +1,96 @@
+base
+
+running 1 test
+frames=100000 ns=736253416 allocations=0 requested_bytes=0
+test dot_quit_pull_summary_warm_profile ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 80 filtered out; finished in 0.80s
+
+candidate
+
+running 1 test
+frames=100000 ns=723879917 allocations=0 requested_bytes=0
+test dot_quit_pull_summary_warm_profile ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 80 filtered out; finished in 0.78s
+
+candidate
+
+running 1 test
+frames=100000 ns=718372334 allocations=0 requested_bytes=0
+test dot_quit_pull_summary_warm_profile ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 80 filtered out; finished in 0.77s
+
+base
+
+running 1 test
+frames=100000 ns=726367875 allocations=0 requested_bytes=0
+test dot_quit_pull_summary_warm_profile ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 80 filtered out; finished in 0.78s
+
+base
+
+running 1 test
+frames=100000 ns=727569375 allocations=0 requested_bytes=0
+test dot_quit_pull_summary_warm_profile ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 80 filtered out; finished in 0.78s
+
+candidate
+
+running 1 test
+frames=100000 ns=720218250 allocations=0 requested_bytes=0
+test dot_quit_pull_summary_warm_profile ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 80 filtered out; finished in 0.78s
+
+candidate
+
+running 1 test
+frames=100000 ns=723134166 allocations=0 requested_bytes=0
+test dot_quit_pull_summary_warm_profile ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 80 filtered out; finished in 0.77s
+
+base
+
+running 1 test
+frames=100000 ns=730162625 allocations=0 requested_bytes=0
+test dot_quit_pull_summary_warm_profile ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 80 filtered out; finished in 0.78s
+
+base
+
+running 1 test
+frames=100000 ns=721049000 allocations=0 requested_bytes=0
+test dot_quit_pull_summary_warm_profile ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 80 filtered out; finished in 0.77s
+
+candidate
+
+running 1 test
+frames=100000 ns=723070542 allocations=0 requested_bytes=0
+test dot_quit_pull_summary_warm_profile ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 80 filtered out; finished in 0.78s
+
+candidate
+
+running 1 test
+frames=100000 ns=720704500 allocations=0 requested_bytes=0
+test dot_quit_pull_summary_warm_profile ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 80 filtered out; finished in 0.78s
+
+base
+
+running 1 test
+frames=100000 ns=726136375 allocations=0 requested_bytes=0
+test dot_quit_pull_summary_warm_profile ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 80 filtered out; finished in 0.78s
+

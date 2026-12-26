@@ -1,0 +1,6 @@
+97f02cd04c5c97c733f58a79c4bfdf8b0de6fd4cb182161c3df8449d2c8edf27  profile-base-1/samples.xml
+771fdaf16d60665ca7703fc61b612c0d49e3acdf8bf07507a1205a81c574ec1f  profile-base-2/samples.xml
+8f62bc8980519280e0aef5aa85e2b44e341130df966e891da834b8843dfec564  profile-base-3/samples.xml
+8a2936bbf45f0b9edd12ccb5368efe246e94651d8e5fdacaf21e599a60e2cf60  profile-candidate-1/samples.xml
+b76d9ec7d721327386216fd725ebc2aceeb5915e8e24b5b783254eb2936b7920  profile-candidate-2/samples.xml
+eb3e3c7e7cf160803edaa386dc2120fb94ae6435f06f5e5181ab8c8bac8839e3  profile-candidate-3/samples.xml

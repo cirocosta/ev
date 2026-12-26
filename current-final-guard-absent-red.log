@@ -1,0 +1,77 @@
+   Compiling ev-desk v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-desk)
+warning: variants `View` and `Parked` are never constructed
+  --> crates/ev-desk/src/review/recovery.rs:27:5
+   |
+26 | enum Owner {
+   |      ----- variants in this enum
+27 |     View(u64),
+   |     ^^^^
+28 |     Parked(u64),
+   |     ^^^^^^
+   |
+   = note: `Owner` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `prompt_pull_recovery` is never used
+   --> crates/ev-desk/src/review/recovery.rs:117:19
+    |
+ 81 | impl Desk {
+    | --------- method in this implementation
+...
+117 |     pub(crate) fn prompt_pull_recovery(&mut self) -> bool {
+    |                   ^^^^^^^^^^^^^^^^^^^^
+
+warning: `ev-desk` (lib) generated 2 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 13.67s
+     Running tests/desk/main.rs (/home/cirocosta/workspace/dot-scratch/ev-details-guard.QSsOT2/target/debug/deps/desk-6905155b63441a73)
+
+running 8 tests
+
+thread 'pull_requests::act::quit_pull_draft_active' (2806163) panicked at crates/ev-desk/tests/desk/pull_requests/act.rs:375:5:
+Quit lost a pull request draft
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test pull_requests::act::quit_pull_draft_active ... FAILED
+
+thread 'pull_requests::act::quit_pull_draft_parked' (2806166) panicked at crates/ev-desk/tests/desk/pull_requests/act.rs:375:5:
+Quit lost a pull request draft
+test pull_requests::act::quit_pull_draft_parked ... FAILED
+
+thread 'pull_requests::act::quit_pull_draft_unbuilt_submit_before_quit_never_dispatches' (2806169) panicked at crates/ev-desk/tests/desk/pull_requests/act.rs:375:5:
+Quit lost a pull request draft
+test pull_requests::act::quit_pull_draft_unbuilt_submit_before_quit_never_dispatches ... FAILED
+
+thread 'pull_requests::act::quit_pull_draft_uncertain_receipt_is_local_only' (2806170) panicked at crates/ev-desk/tests/desk/pull_requests/act.rs:375:5:
+Quit lost a pull request draft
+test pull_requests::act::quit_pull_draft_uncertain_receipt_is_local_only ... FAILED
+
+thread 'pull_requests::act::quit_pull_draft_distinct_active_and_parked_targets' (2806164) panicked at crates/ev-desk/tests/desk/pull_requests/act.rs:375:5:
+Quit lost a pull request draft
+test pull_requests::act::quit_pull_draft_distinct_active_and_parked_targets ... FAILED
+
+thread 'pull_requests::act::quit_pull_draft_newer_words_survive_receipt_and_stale_discard_press' (2806165) panicked at crates/ev-desk/tests/desk/pull_requests/act.rs:375:5:
+Quit lost a pull request draft
+
+thread 'pull_requests::act::quit_pull_draft_retired_remote_route_needs_no_provider' (2806168) panicked at crates/ev-desk/tests/desk/pull_requests/act.rs:375:5:
+Quit lost a pull request draft
+test pull_requests::act::quit_pull_draft_newer_words_survive_receipt_and_stale_discard_press ... FAILED
+test pull_requests::act::quit_pull_draft_retired_remote_route_needs_no_provider ... FAILED
+
+thread 'pull_requests::act::quit_pull_draft_recovers_after_denial_and_changes' (2806167) panicked at crates/ev-desk/tests/desk/pull_requests/act.rs:375:5:
+Quit lost a pull request draft
+test pull_requests::act::quit_pull_draft_recovers_after_denial_and_changes ... FAILED
+
+failures:
+
+failures:
+    pull_requests::act::quit_pull_draft_active
+    pull_requests::act::quit_pull_draft_distinct_active_and_parked_targets
+    pull_requests::act::quit_pull_draft_newer_words_survive_receipt_and_stale_discard_press
+    pull_requests::act::quit_pull_draft_parked
+    pull_requests::act::quit_pull_draft_recovers_after_denial_and_changes
+    pull_requests::act::quit_pull_draft_retired_remote_route_needs_no_provider
+    pull_requests::act::quit_pull_draft_unbuilt_submit_before_quit_never_dispatches
+    pull_requests::act::quit_pull_draft_uncertain_receipt_is_local_only
+
+test result: FAILED. 0 passed; 8 failed; 0 ignored; 0 measured; 1955 filtered out; finished in 0.08s
+
+error: test failed, to rerun pass `-p ev-desk --test desk`

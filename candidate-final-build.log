@@ -1,0 +1,3 @@
+   Compiling ev-desk v0.1.0 (/private/tmp/dot-ev-prdraft2144-perf.xET0t4/repo/crates/ev-desk)
+    Finished `release` profile [optimized] target(s) in 28.29s
+  Executable tests/desk_no_alloc.rs (/tmp/dot-ev-commentary-review.eT7kxv/target/release/deps/desk_no_alloc-74de148759d8dbf1)

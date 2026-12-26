@@ -1,0 +1,8 @@
+
+running 1 test
+frames=100000 ns=723488000 allocations=0 requested_bytes=0
+test dot_quit_pull_summary_warm_profile ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 80 filtered out; finished in 0.78s
+
+ev-profiler: 744 samples on all tracks in /tmp/dot-ev-prdraft2144-perf.xET0t4/profile-candidate-1 (the capture is /tmp/dot-ev-prdraft2144-perf.xET0t4/profile-candidate-1/recording.trace)

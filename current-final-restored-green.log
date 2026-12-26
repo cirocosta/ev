@@ -1,0 +1,16 @@
+   Compiling ev-desk v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-desk)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.20s
+     Running tests/desk/main.rs (/home/cirocosta/workspace/dot-scratch/ev-details-guard.QSsOT2/target/debug/deps/desk-6905155b63441a73)
+
+running 8 tests
+test pull_requests::act::quit_pull_draft_unbuilt_submit_before_quit_never_dispatches ... ok
+test pull_requests::act::quit_pull_draft_parked ... ok
+test pull_requests::act::quit_pull_draft_newer_words_survive_receipt_and_stale_discard_press ... ok
+test pull_requests::act::quit_pull_draft_distinct_active_and_parked_targets ... ok
+test pull_requests::act::quit_pull_draft_active ... ok
+test pull_requests::act::quit_pull_draft_uncertain_receipt_is_local_only ... ok
+test pull_requests::act::quit_pull_draft_retired_remote_route_needs_no_provider ... ok
+test pull_requests::act::quit_pull_draft_recovers_after_denial_and_changes ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 1955 filtered out; finished in 0.20s
+

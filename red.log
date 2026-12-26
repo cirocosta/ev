@@ -1,0 +1,43 @@
+   Compiling ev-protocol v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-protocol)
+   Compiling ev-visuals v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-visuals)
+   Compiling ev-mermaid v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-mermaid)
+   Compiling ev-remote v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-remote)
+   Compiling ev-computer v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-computer)
+   Compiling ev-browser v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-browser)
+   Compiling ev-mcp v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-mcp)
+   Compiling ev-edit v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-edit)
+   Compiling ev-vm v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-vm)
+   Compiling ev-raster v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-raster)
+   Compiling ev-validate v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-validate)
+   Compiling ev-client v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-client)
+   Compiling ev-voice v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-voice)
+   Compiling ev-provider v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-provider)
+   Compiling ev-tools v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-tools)
+   Compiling ev-store v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-store)
+   Compiling ev-live v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-live)
+   Compiling ev-session v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-session)
+   Compiling ev-desk v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-desk)
+   Compiling ev-server v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev-prdraft2144.wUkjxU/repo/crates/ev-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 01s
+     Running tests/desk/main.rs (/home/cirocosta/workspace/dot-scratch/ev-details-guard.QSsOT2/target/debug/deps/desk-6905155b63441a73)
+
+running 2 tests
+
+thread 'pull_requests::act::quit_pull_draft_active' (2737520) panicked at crates/ev-desk/tests/desk/pull_requests/act.rs:375:5:
+Quit lost a pull request draft
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test pull_requests::act::quit_pull_draft_active ... FAILED
+
+thread 'pull_requests::act::quit_pull_draft_parked' (2737521) panicked at crates/ev-desk/tests/desk/pull_requests/act.rs:375:5:
+Quit lost a pull request draft
+test pull_requests::act::quit_pull_draft_parked ... FAILED
+
+failures:
+
+failures:
+    pull_requests::act::quit_pull_draft_active
+    pull_requests::act::quit_pull_draft_parked
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 1955 filtered out; finished in 0.04s
+
+error: test failed, to rerun pass `-p ev-desk --test desk`

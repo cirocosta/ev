@@ -1,0 +1,189 @@
+/tmp/dot-ev-prdraft2144-perf.xET0t4/profile-base-1: instruments, 780.00 ms recorded, 3 tracks, 244 functions
+
+     #  kind    unit  samples     weight  name
+     1  points  time        4    4.00 ms  Main Thread (0xb378bc) (base-no-alloc, pid: 53043)
+     2  points  time        1    1.00 ms  ev-live (0xb37a73) (base-no-alloc, pid: 53043)
+  >  3  points  time      734  734.00 ms  dot_quit_pull_summary_warm_profile (0xb37a6f) (base-no-alloc, pid: 53043)
+
+Selection: track 3, all of it: 734 samples, 734.00 ms
+2 more tracks measure the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (176 of 176)
+        own    own%      total   total%  function
+       0 ns   0.00%  734.00 ms  100.00%  <std::sys::thread::unix::Thread>::new::thread_start  base-no-alloc
+       0 ns   0.00%  734.00 ms  100.00%  _pthread_start  libsystem_pthread.dylib
+       0 ns   0.00%  734.00 ms  100.00%  thread_start  libsystem_pthread.dylib
+       0 ns   0.00%  734.00 ms  100.00%  <desk_no_alloc::dot_quit_pull_summary_warm_profile::{closure#0} as core::ops::function::FnOnce<()>>::call_once  base-no-alloc
+       0 ns   0.00%  734.00 ms  100.00%  test::__rust_begin_short_backtrace::<core::result::Result<(), alloc::string::String>, fn() -> core::result::Result<(), alloc::string::String>>  base-no-alloc
+       0 ns   0.00%  734.00 ms  100.00%  test::run_test::{closure#0}  base-no-alloc
+       0 ns   0.00%  734.00 ms  100.00%  std::sys::backtrace::__rust_begin_short_backtrace::<test::run_test::{closure#1}, ()>  base-no-alloc
+       0 ns   0.00%  734.00 ms  100.00%  <std::thread::lifecycle::spawn_unchecked<test::run_test::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}  base-no-alloc
+    1.00 ms   0.14%  730.00 ms   99.46%  <ev_host::script::Script<ev_ui::driver::Driver<ev_desk::app::Desk, ev_ui::present::NullPresenter>>>::deliver_frame  base-no-alloc
+    1.00 ms   0.14%  729.00 ms   99.32%  <ev_ui::driver::Driver<ev_desk::app::Desk, ev_ui::present::NullPresenter> as ev_host::Handler>::event  base-no-alloc
+    3.00 ms   0.41%  727.00 ms   99.05%  <ev_ui::driver::Driver<ev_desk::app::Desk, ev_ui::present::NullPresenter>>::run_frame  base-no-alloc
+       0 ns   0.00%  541.00 ms   73.71%  <ev_desk::app::Desk as ev_ui::driver::App>::build  base-no-alloc
+    2.00 ms   0.27%  540.00 ms   73.57%  <ev_desk::app::Desk>::build_underlay  base-no-alloc
+    1.00 ms   0.14%  516.00 ms   70.30%  <ev_ui::ui::Ui>::group::<<ev_desk::app::Desk>::declare::{closure#1}>  base-no-alloc
+    1.00 ms   0.14%  510.00 ms   69.48%  <ev_desk::app::Desk>::main_column  base-no-alloc
+    1.00 ms   0.14%  506.00 ms   68.94%  <ev_ui::ui::Ui>::group::<<ev_desk::app::Desk>::main_column::{closure#0}>  base-no-alloc
+    1.00 ms   0.14%  494.00 ms   67.30%  <ev_ui::ui::Ui>::absolute_scope::<<ev_desk::app::Desk>::declare_panes::{closure#0}>  base-no-alloc
+       0 ns   0.00%  494.00 ms   67.30%  <ev_desk::app::Desk>::declare_panes  base-no-alloc
+    1.00 ms   0.14%  486.00 ms   66.21%  <ev_desk::app::Desk>::declare_cell  base-no-alloc
+       0 ns   0.00%  485.00 ms   66.08%  <ev_ui::ui::Ui>::absolute_scope::<<ev_desk::app::Desk>::declare_cell::{closure#2}>  base-no-alloc
+       0 ns   0.00%  447.00 ms   60.90%  <ev_ui::ui::Ui>::absolute_scope::<<ev_desk::app::Desk>::resource_page::{closure#0}>  base-no-alloc
+    5.00 ms   0.68%  442.00 ms   60.22%  <ev_desk::app::Desk>::review_page  base-no-alloc
+       0 ns   0.00%  434.00 ms   59.13%  <ev_ui::ui::Ui>::scope::<<ev_desk::app::Desk>::review_page::{closure#0}>  base-no-alloc
+    1.00 ms   0.14%  428.00 ms   58.31%  ev_desk::review::page::show  base-no-alloc
+    1.00 ms   0.14%  426.00 ms   58.04%  <ev_ui::ui::Ui>::group::<ev_desk::review::pull::show::{closure#0}>  base-no-alloc
+       0 ns   0.00%  393.00 ms   53.54%  ev_desk::review::pull::summary_page  base-no-alloc
+       0 ns   0.00%  341.00 ms   46.46%  <ev_ui::ui::Ui>::scroll::<ev_desk::review::pull::summary_page::{closure#0}>  base-no-alloc
+    1.00 ms   0.14%  335.00 ms   45.64%  ev_desk::review::summary::show  base-no-alloc
+  206.00 ms  28.07%  326.00 ms   44.41%  <ev_ui::core::Core>::open  base-no-alloc
+   41.00 ms   5.59%  167.00 ms   22.75%  <ev_ui::ui::Ui>::text_with  base-no-alloc
+    5.00 ms   0.68%  134.00 ms   18.26%  <ev_ui::ui::Ui>::group::<ev_desk::review::summary::description::{closure#0}>  base-no-alloc
+  128.00 ms  17.44%  131.00 ms   17.85%  <ev_ui::style::Style as core::cmp::PartialEq>::eq  base-no-alloc
+   10.00 ms   1.36%  116.00 ms   15.80%  <ev_ui::ui::Ui>::group::<ev_desk::review::summary::prose::{closure#0}>  base-no-alloc
+       0 ns   0.00%  106.00 ms   14.44%  <ev_ui::ui::Ui>::group::<ev_desk::review::summary::show::{closure#0}>  base-no-alloc
+    4.00 ms   0.54%   93.00 ms   12.67%  <ev_ui::ui::Ui>::group::<ev_desk::review::summary::event::{closure#0}>  base-no-alloc
+       0 ns   0.00%   83.00 ms   11.31%  <ev_ui::ui::Ui>::label  base-no-alloc
+    1.00 ms   0.14%   78.00 ms   10.63%  <ev_ui::ui::Ui>::label_truncated  base-no-alloc
+    9.00 ms   1.23%   75.00 ms   10.22%  ev_ui::layout::layout  base-no-alloc
+    2.00 ms   0.27%   70.00 ms    9.54%  <ev_desk::review::summary::Words>::show  base-no-alloc
+    3.00 ms   0.41%   63.00 ms    8.58%  <ev_ui::node::Table>::same_tree  base-no-alloc
+       0 ns   0.00%   52.00 ms    7.08%  <ev_ui::ui::Ui>::group::<ev_desk::review::summary::facts::{closure#1}>  base-no-alloc
+    2.00 ms   0.27%   51.00 ms    6.95%  ev_desk::review::act::show  base-no-alloc
+       0 ns   0.00%   49.00 ms    6.68%  <ev_ui::ui::Ui>::group::<ev_desk::review::act::show::{closure#0}>  base-no-alloc
+   18.00 ms   2.45%   40.00 ms    5.45%  <ev_ui::text_cache::TextCache>::label_cut  base-no-alloc
+   38.00 ms   5.18%   38.00 ms    5.18%  <ev_ui::style::Style>::sanitized  base-no-alloc
+    2.00 ms   0.27%   36.00 ms    4.90%  <ev_desk::app::Desk>::pane_strip  base-no-alloc
+    1.00 ms   0.14%   36.00 ms    4.90%  <ev_ui::ui::Ui>::group::<ev_desk::review::summary::header::{closure#0}>  base-no-alloc
+    1.00 ms   0.14%   34.00 ms    4.63%  ev_desk::chrome::titlebar::strip  base-no-alloc
+       0 ns   0.00%   33.00 ms    4.50%  <ev_ui::ui::Ui>::group::<ev_desk::review::summary::thread_card::{closure#0}>  base-no-alloc
+       0 ns   0.00%   31.00 ms    4.22%  ev_desk::review::summary::check_rows  base-no-alloc
+    9.00 ms   1.23%   30.00 ms    4.09%  ev_desk::icons::declare  base-no-alloc
+    3.00 ms   0.41%   30.00 ms    4.09%  <ev_desk::icons::Icons>::paint_mark  base-no-alloc
+    2.00 ms   0.27%   30.00 ms    4.09%  <ev_desk::app::Desk as ev_ui::driver::App>::paint  base-no-alloc
+    1.00 ms   0.14%   30.00 ms    4.09%  clock_gettime  libsystem_c.dylib
+       0 ns   0.00%   30.00 ms    4.09%  <std::sys::pal::unix::time::Timespec>::now  base-no-alloc
+    3.00 ms   0.41%   28.00 ms    3.81%  ev_desk::chrome::controls::button_styled  base-no-alloc
+   27.00 ms   3.68%   27.00 ms    3.68%  mach_absolute_time  libsystem_kernel.dylib
+    1.00 ms   0.14%   26.00 ms    3.54%  <ev_ui::ui::Ui>::group::<ev_desk::review::summary::age::{closure#0}>  base-no-alloc
+   20.00 ms   2.72%   21.00 ms    2.86%  ev_desk::icons::slot_of  base-no-alloc
+       0 ns   0.00%   21.00 ms    2.86%  <ev_ui::ui::Ui>::group::<ev_desk::review::summary::check_rows::{closure#5}>  base-no-alloc
+       0 ns   0.00%   20.00 ms    2.72%  <ev_ui::ui::Ui>::control::<ev_desk::chrome::controls::button_styled::{closure#1}>  base-no-alloc
+       0 ns   0.00%   19.00 ms    2.59%  ev_desk::review::pull::actions  base-no-alloc
+       0 ns   0.00%   18.00 ms    2.45%  ev_desk::review::act::choices  base-no-alloc
+    4.00 ms   0.54%   17.00 ms    2.32%  <ev_desk::app::Desk>::sync  base-no-alloc
+    2.00 ms   0.27%   17.00 ms    2.32%  ev_desk::review::summary::check_rows::{closure#3}  base-no-alloc
+    2.00 ms   0.27%   17.00 ms    2.32%  <ev_ui::ui::Ui>::clickable::<ev_desk::chrome::controls::icon_button::{closure#1}>  base-no-alloc
+       0 ns   0.00%   17.00 ms    2.32%  <ev_ui::ui::Ui>::control::<ev_desk::review::summary::disclosure::{closure#0}>  base-no-alloc
+   16.00 ms   2.18%   16.00 ms    2.18%  _platform_memmove  libsystem_platform.dylib
+    5.00 ms   0.68%   14.00 ms    1.91%  <ev_draw::render::NullRenderer as ev_draw::render::Renderer>::render  base-no-alloc
+    3.00 ms   0.41%   13.00 ms    1.77%  ev_desk::chrome::controls::button_styled::{closure#0}  base-no-alloc
+       0 ns   0.00%   12.00 ms    1.63%  <ev_ui::ui::Ui>::text_field  base-no-alloc
+    7.00 ms   0.95%   11.00 ms    1.50%  <ev_ui::paint::Painter>::draw  base-no-alloc
+    2.00 ms   0.27%   11.00 ms    1.50%  <ev_ui::ui::Ui>::absolute_scope::<<ev_desk::app::Desk>::leading_workbench_chrome::{closure#0}>  base-no-alloc
+       0 ns   0.00%   11.00 ms    1.50%  <std::time::Instant>::elapsed  base-no-alloc
+       0 ns   0.00%   10.00 ms    1.36%  ev_ui::driver::nanos  base-no-alloc
+    9.00 ms   1.23%    9.00 ms    1.23%  <ev_ui::text_cache::TextCache>::slot  base-no-alloc
+    9.00 ms   1.23%    9.00 ms    1.23%  _platform_memcmp  libsystem_platform.dylib
+    3.00 ms   0.41%    9.00 ms    1.23%  <ev_ui::interact::Interaction>::refresh  base-no-alloc
+    2.00 ms   0.27%    9.00 ms    1.23%  <ev_ui::ui::Ui>::declare  base-no-alloc
+    2.00 ms   0.27%    9.00 ms    1.23%  <ev_ui::core::Core>::commit  base-no-alloc
+       0 ns   0.00%    9.00 ms    1.23%  <ev_ui::ui::Ui>::label_truncating  base-no-alloc
+       0 ns   0.00%    9.00 ms    1.23%  <ev_ui::ui::Ui>::group::<ev_desk::review::summary::avatar::{closure#0}>  base-no-alloc
+    4.00 ms   0.54%    8.00 ms    1.09%  <ev_ui::ui::Ui>::group::<ev_desk::review::pull::tabs::{closure#0}>  base-no-alloc
+    2.00 ms   0.27%    8.00 ms    1.09%  <ev_ui::core::Core>::response  base-no-alloc
+    2.00 ms   0.27%    8.00 ms    1.09%  <ev_ui::ui::Ui>::group::<ev_desk::review::act::line::{closure#2}>  base-no-alloc
+       0 ns   0.00%    8.00 ms    1.09%  ev_desk::review::act::line  base-no-alloc
+       0 ns   0.00%    8.00 ms    1.09%  <ev_ui::ui::Ui>::group::<ev_desk::review::summary::chip::{closure#0}>  base-no-alloc
+    7.00 ms   0.95%    7.00 ms    0.95%  <ev_ui::text_cache::PaintFields as core::cmp::PartialEq>::eq  base-no-alloc
+       0 ns   0.00%    7.00 ms    0.95%  gettimeofday  libsystem_c.dylib
+       0 ns   0.00%    7.00 ms    0.95%  ev_desk::app::system_clock::{closure#0}  base-no-alloc
+       0 ns   0.00%    7.00 ms    0.95%  <ev_ui::ui::Ui>::control::<ev_desk::review::summary::check_rows::{closure#2}>  base-no-alloc
+    6.00 ms   0.82%    6.00 ms    0.82%  <ev_ui::interact::Interaction>::response  base-no-alloc
+    6.00 ms   0.82%    6.00 ms    0.82%  <ev_ui::node::Table>::hit  base-no-alloc
+    5.00 ms   0.68%    6.00 ms    0.82%  <ev_ui::state::StateStore>::get::<ev_ui::state::ScrollState>  base-no-alloc
+    1.00 ms   0.14%    6.00 ms    0.82%  <ev_ui::ui::Ui>::reserve_labeled  base-no-alloc
+    1.00 ms   0.14%    6.00 ms    0.82%  <ev_ui::ui::Ui>::spacer  base-no-alloc
+    1.00 ms   0.14%    6.00 ms    0.82%  <ev_ui::ui::Ui>::group::<ev_desk::review::summary::fact::{closure#0}>  base-no-alloc
+    5.00 ms   0.68%    5.00 ms    0.68%  <ev_ui::node::Table>::rect_of  base-no-alloc
+    4.00 ms   0.54%    5.00 ms    0.68%  <ev_ui::paint::Painter>::build_units  base-no-alloc
+    1.00 ms   0.14%    5.00 ms    0.68%  <ev_ui::ui::Ui>::group::<ev_desk::review::summary::divider::{closure#0}>  base-no-alloc
+    1.00 ms   0.14%    5.00 ms    0.68%  ev_desk::review::page::rule  base-no-alloc
+       0 ns   0.00%    5.00 ms    0.68%  <ev_ui::paint::Painter>::build  base-no-alloc
+       0 ns   0.00%    5.00 ms    0.68%  <ev_ui::ui::Ui>::group::<ev_desk::chrome::controls::button_styled::{closure#2}>  base-no-alloc
+    4.00 ms   0.54%    4.00 ms    0.54%  DYLD-STUB$$memcmp  base-no-alloc
+    4.00 ms   0.54%    4.00 ms    0.54%  <ev_draw::frame::Frame>::draw_spans  base-no-alloc
+    1.00 ms   0.14%    4.00 ms    0.54%  <ev_ui::ui::Ui>::group::<ev_desk::chrome::controls::icon_button::{closure#2}>  base-no-alloc
+    3.00 ms   0.41%    3.00 ms    0.41%  <deduplicated_symbol>  base-no-alloc
+    3.00 ms   0.41%    3.00 ms    0.41%  <ev_ui::paint::Painter>::transients  base-no-alloc
+    3.00 ms   0.41%    3.00 ms    0.41%  <ev_ui::state::StateStore>::sweep  base-no-alloc
+    3.00 ms   0.41%    3.00 ms    0.41%  <ev_ui::paint::PaintCx>::clip  base-no-alloc
+    3.00 ms   0.41%    3.00 ms    0.41%  <ev_draw::color::Paint as core::cmp::PartialEq>::eq  base-no-alloc
+    3.00 ms   0.41%    3.00 ms    0.41%  <ev_desk::app::Desk>::resource_in  base-no-alloc
+       0 ns   0.00%    3.00 ms    0.41%  <ev_draw::image::pass::FrameImages>::resolve  base-no-alloc
+       0 ns   0.00%    3.00 ms    0.41%  <ev_draw::atlas::Atlas>::take_batches  base-no-alloc
+       0 ns   0.00%    3.00 ms    0.41%  <ev_draw::atlas::Atlas>::take_updates  base-no-alloc
+       0 ns   0.00%    3.00 ms    0.41%  <ev_host::script::Script<ev_ui::driver::Driver<ev_desk::app::Desk, ev_ui::present::NullPresenter>>>::send  base-no-alloc
+    2.00 ms   0.27%    2.00 ms    0.27%  <ev_ui::text_field::view::Layout>::ensure_current  base-no-alloc
+    2.00 ms   0.27%    2.00 ms    0.27%  core::ptr::drop_glue::<core::option::Option<(u64, ev_live::github_pulls::Request)>>  base-no-alloc
+    2.00 ms   0.27%    2.00 ms    0.27%  <ev_desk::app::Desk>::sync_watches  base-no-alloc
+    2.00 ms   0.27%    2.00 ms    0.27%  DYLD-STUB$$memcpy  base-no-alloc
+    2.00 ms   0.27%    2.00 ms    0.27%  <alloc::collections::btree::map::Iter<ev_protocol::assistants::NamedAssistantId, ev_desk::named_assistants::Entry> as core::iter::traits::iterator::Iterator>::next  base-no-alloc
+    2.00 ms   0.27%    2.00 ms    0.27%  <ev_ui::state::StateStore>::retain  base-no-alloc
+    2.00 ms   0.27%    2.00 ms    0.27%  <ev_host::script::Script<ev_ui::driver::Driver<ev_desk::app::Desk, ev_ui::present::NullPresenter>>>::drain  base-no-alloc
+    2.00 ms   0.27%    2.00 ms    0.27%  <alloc::collections::vec_deque::VecDeque<ev_ui::input::UiEvent> as core::ops::drop::Drop>::drop  base-no-alloc
+    1.00 ms   0.14%    2.00 ms    0.27%  clock_gettime_nsec_np  libsystem_c.dylib
+       0 ns   0.00%    2.00 ms    0.27%  <ev_draw::atlas::Atlas>::claim_glyph  base-no-alloc
+       0 ns   0.00%    2.00 ms    0.27%  desk_no_alloc::pull_summary  base-no-alloc
+       0 ns   0.00%    2.00 ms    0.27%  <ev_ui::core::Core>::begin  base-no-alloc
+       0 ns   0.00%    2.00 ms    0.27%  <core::iter::adapters::flatten::FlattenCompat<_, _> as core::iter::traits::iterator::Iterator>::try_fold::flatten::<core::iter::adapters::map::Map<alloc::collections::btree::map::Iter<ev_protocol::assistants::NamedAssistantId, ev_desk::named_assistants::Entry>, <ev_desk::app::Desk>::named_rows::{closure#0}::{closure#0}>, (), core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<(), core::cmp::Ordering>>, core::iter::traits::iterator::Iterator::try_for_each::call<ev_desk::chrome::side::Assistant, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<(), core::cmp::Ordering>>, core::iter::traits::iterator::iter_compare::compare<core::iter::adapters::map::Map<core::slice::iter::Iter<(ev_desk::chrome::side::Assistant, alloc::string::String)>, <ev_desk::app::Desk>::sync_assistants::{closure#10}>, ev_desk::chrome::side::Assistant, (), core::iter::traits::iterator::Iterator::eq_by::compare<ev_desk::chrome::side::Assistant, ev_desk::chrome::side::Assistant, <core::iter::adapters::chain::Chain<core::iter::adapters::map::Map<core::slice::iter::Iter<alloc::sync::Arc<str>>, <ev_desk::app::Desk>::sync_assistants::{closure#9}>, core::iter::adapters::flatten::FlatMap<alloc::collections::btree::map::Iter<alloc::sync::Arc<str>, ev_desk::named_assistants::Machine>, core::iter::adapters::map::Map<alloc::collections::btree::map::Iter<ev_protocol::assistants::NamedAssistantId, ev_desk::named_assistants::Entry>, <ev_desk::app::Desk>::named_rows::{closure#0}::{closure#0}>, <ev_desk::app::Desk>::named_rows::{closure#0}>> as core::iter::traits::iterator::Iterator>::eq<core::iter::adapters::map::Map<core::slice::iter::Iter<(ev_desk::chrome::side::Assistant, alloc::string::String)>, <ev_desk::app::Desk>::sync_assistants::{closure#10}>>::{closure#0}>::{closure#0}>::{closure#0}>::{closure#0}>::{closure#0}  base-no-alloc
+       0 ns   0.00%    2.00 ms    0.27%  <core::iter::adapters::chain::Chain<core::iter::adapters::map::Map<core::slice::iter::Iter<alloc::sync::Arc<str>>, <ev_desk::app::Desk>::sync_assistants::{closure#9}>, core::iter::adapters::flatten::FlatMap<alloc::collections::btree::map::Iter<alloc::sync::Arc<str>, ev_desk::named_assistants::Machine>, core::iter::adapters::map::Map<alloc::collections::btree::map::Iter<ev_protocol::assistants::NamedAssistantId, ev_desk::named_assistants::Entry>, <ev_desk::app::Desk>::named_rows::{closure#0}::{closure#0}>, <ev_desk::app::Desk>::named_rows::{closure#0}>> as core::iter::traits::iterator::Iterator>::eq_by::<core::iter::adapters::map::Map<core::slice::iter::Iter<(ev_desk::chrome::side::Assistant, alloc::string::String)>, <ev_desk::app::Desk>::sync_assistants::{closure#10}>, <core::iter::adapters::chain::Chain<core::iter::adapters::map::Map<core::slice::iter::Iter<alloc::sync::Arc<str>>, <ev_desk::app::Desk>::sync_assistants::{closure#9}>, core::iter::adapters::flatten::FlatMap<alloc::collections::btree::map::Iter<alloc::sync::Arc<str>, ev_desk::named_assistants::Machine>, core::iter::adapters::map::Map<alloc::collections::btree::map::Iter<ev_protocol::assistants::NamedAssistantId, ev_desk::named_assistants::Entry>, <ev_desk::app::Desk>::named_rows::{closure#0}::{closure#0}>, <ev_desk::app::Desk>::named_rows::{closure#0}>> as core::iter::traits::iterator::Iterator>::eq<core::iter::adapters::map::Map<core::slice::iter::Iter<(ev_desk::chrome::side::Assistant, alloc::string::String)>, <ev_desk::app::Desk>::sync_assistants::{closure#10}>>::{closure#0}>  base-no-alloc
+       0 ns   0.00%    2.00 ms    0.27%  ev_desk::review::summary::cut_at  base-no-alloc
+    1.00 ms   0.14%    1.00 ms    0.14%  __bzero  libsystem_platform.dylib
+    1.00 ms   0.14%    1.00 ms    0.14%  usvg::parser::converter::convert_element_impl  base-no-alloc
+    1.00 ms   0.14%    1.00 ms    0.14%  ev_desk::chrome::controls::button_styled::{closure#0}::{closure#0}  base-no-alloc
+    1.00 ms   0.14%    1.00 ms    0.14%  <ev_ui::state::ScrollState as core::any::Any>::type_id  base-no-alloc
+    1.00 ms   0.14%    1.00 ms    0.14%  <ev_desk::review::pull::Pull>::write  base-no-alloc
+    1.00 ms   0.14%    1.00 ms    0.14%  DYLD-STUB$$clock_gettime  base-no-alloc
+    1.00 ms   0.14%    1.00 ms    0.14%  mach_timebase_info  libsystem_kernel.dylib
+    1.00 ms   0.14%    1.00 ms    0.14%  <ev_desk::chrome::side::Filters>::sends  base-no-alloc
+    1.00 ms   0.14%    1.00 ms    0.14%  <ev_ui::driver::Driver<ev_desk::app::Desk, ev_ui::present::NullPresenter>>::cursor_for  base-no-alloc
+    1.00 ms   0.14%    1.00 ms    0.14%  <ev_desk::app::Desk>::pane_in  base-no-alloc
+    1.00 ms   0.14%    1.00 ms    0.14%  <ev_host::script::ScriptHost as ev_host::Host>::window  base-no-alloc
+    1.00 ms   0.14%    1.00 ms    0.14%  <ev_desk::app::Desk>::handle_mail  base-no-alloc
+    1.00 ms   0.14%    1.00 ms    0.14%  <ev_ui::core::Core>::push_scope  base-no-alloc
+    1.00 ms   0.14%    1.00 ms    0.14%  <alloc::collections::btree::map::ExtractIf<alloc::sync::Arc<str>, ev_desk::named_assistants::Machine, core::ops::range::RangeFull, <alloc::collections::btree::map::BTreeMap<alloc::sync::Arc<str>, ev_desk::named_assistants::Machine>>::retain<<ev_desk::app::Desk>::sync_named_assistants::{closure#0}>::{closure#0}> as core::iter::traits::iterator::Iterator>::next  base-no-alloc
+    1.00 ms   0.14%    1.00 ms    0.14%  core::ptr::drop_glue::<ev_live::source::DirectoryRoute>  base-no-alloc
+    1.00 ms   0.14%    1.00 ms    0.14%  ev_desk::chrome::titlebar::one_of  base-no-alloc
+    1.00 ms   0.14%    1.00 ms    0.14%  <ev_ui::ui::Ui>::overlay  base-no-alloc
+    1.00 ms   0.14%    1.00 ms    0.14%  ev_ui::layout::place_units  base-no-alloc
+    1.00 ms   0.14%    1.00 ms    0.14%  <ev_ui::driver::Driver<ev_desk::app::Desk, ev_ui::present::NullPresenter>>::ensure_started  base-no-alloc
+    1.00 ms   0.14%    1.00 ms    0.14%  <ev_ui::node::Table>::scroll_of_mut  base-no-alloc
+    1.00 ms   0.14%    1.00 ms    0.14%  core::ptr::drop_glue::<<ev_ui::driver::Driver<ev_desk::app::Desk, ev_ui::present::NullPresenter>>::ensure_started::{closure#0}>  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  <ev_draw::atlas::Core>::place  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  <ev_draw::atlas::Inner>::place  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  <ev_draw::chunk::ChunkBuilder>::try_text_block_with_omissions::<[ev_draw::chunk::PaintLines; 1], <ev_ui::paint::Painter>::paint_part::{closure#1}::{closure#1}>::{closure#1}  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  <ev_draw::chunk::ChunkBuilder>::try_text_block_with_omissions::<[ev_draw::chunk::PaintLines; 1], <ev_ui::paint::Painter>::paint_part::{closure#1}::{closure#1}>  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  <ev_ui::paint::Painter>::paint_part::{closure#1}  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  <desk_no_alloc::common::Rig>::with_setup_backend  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  <desk_no_alloc::common::Rig>::with_setup_wakes_atlas  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  usvg::parser::converter::convert_element::{closure#0}  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  usvg::parser::converter::convert_group  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  usvg::parser::converter::convert_element  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  usvg::parser::converter::convert_children  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  usvg::parser::converter::convert_doc  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  <usvg::tree::Tree>::from_xmltree  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  ev_visuals::prepare  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  ev_raster::svg::prepare  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  ev_desk::icons::slot_of::{closure#0}  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  <ev_draw::atlas::Atlas>::wait_or_produce  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  <desk_no_alloc::common::Rig>::nudge  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  <ev_ui::text_field::TextFieldState>::ensure_view  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  <ev_ui::driver::Driver<ev_desk::app::Desk, ev_ui::present::NullPresenter>>::want  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  <ev_desk::app::Desk as ev_ui::driver::App>::paint_float  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  ev_desk::review::summary::branches  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  <alloc::sync::Arc<dyn for<'a, 'b> core::ops::function::Fn<(&'a ev_draw::image::store::LoadCtx<'b>,), Output = core::result::Result<ev_draw::image::Pixels, alloc::string::String>> + core::marker::Send + core::marker::Sync>>::drop_slow  base-no-alloc
+       0 ns   0.00%    1.00 ms    0.14%  core::ptr::drop_glue::<desk_no_alloc::common::Rig>  base-no-alloc
