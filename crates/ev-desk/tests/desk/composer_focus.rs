@@ -139,6 +139,7 @@ impl Source for Starter {
     fn create_session(
         &self,
         machine: Arc<str>,
+        _route: Option<ev_live::DirectoryRoute>,
         create: Create,
     ) -> ev_live::BoxFuture<'static, Result<ev_live::CreatedSession, RequestError>> {
         Box::pin(async move {

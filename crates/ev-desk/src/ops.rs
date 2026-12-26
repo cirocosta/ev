@@ -856,6 +856,9 @@ impl Desk {
             self.notify(crate::archives_ops::QUIT_DELETING.to_owned());
             return true;
         }
+        if self.review_home_setup() {
+            return true;
+        }
         if let Some((&serial, _)) = self
             .pending_starts
             .iter()

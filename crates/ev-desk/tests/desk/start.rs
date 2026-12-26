@@ -242,12 +242,13 @@ impl Source for Starter {
     fn create_session(
         &self,
         machine: Arc<str>,
+        route: Option<ev_live::DirectoryRoute>,
         create: Create,
     ) -> ev_live::BoxFuture<'static, Result<ev_live::CreatedSession, RequestError>> {
         let ledger = Arc::clone(&self.0);
         Box::pin(async move {
-            while ledger.hold.load(Ordering::SeqCst) {
-                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            if route.as_ref().is_some_and(|route| !route.is_current()) {
+                return Err(RequestError::new("Original route retired"));
             }
             let id = create.id.clone();
             ledger
@@ -255,6 +256,9 @@ impl Source for Starter {
                 .lock()
                 .expect("created")
                 .push((machine.to_string(), create));
+            while ledger.hold.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
             match ledger.failures.lock().expect("failures").pop_front() {
                 Some(error) => Err(error),
                 None => Ok(ev_live::CreatedSession {
@@ -351,6 +355,94 @@ fn home_creates_nothing_until_a_message_is_sent_then_the_session_opens_with_it()
     assert!(
         matches!(&sent[0], (k, Command::PlanQueue { expected_planning: false, text, .. }) if *k == key && text == "fix the build"),
         "{sent:?}"
+    );
+}
+
+fn held_plain_home() -> (Rig, Arc<Ledger>, String) {
+    let (mut rig, ledger) = rig();
+    ledger.hold.store(true, Ordering::SeqCst);
+    ledger.live.store(true, Ordering::SeqCst);
+    rig.type_text("original draft");
+    rig.enter(false);
+    rig.settle("plain create admitted", |_| created(&ledger).len() == 1);
+    let id = created(&ledger)[0].1.id.clone();
+    (rig, ledger, id)
+}
+
+#[test]
+fn held_plain_home_directory_does_not_replace_the_request() {
+    let (mut rig, ledger, id) = held_plain_home();
+    cmd_shift(&mut rig, 'n', code::N);
+    assert_eq!(page(&mut rig), Some("starting"));
+    ledger.hold.store(false, Ordering::SeqCst);
+    rig.until_shown("Session created. Continue to finish setup.");
+    assert_eq!(rig.desk().start_message(), Some("original draft"));
+    assert_eq!(sent(&ledger), []);
+    rig.click_label("Continue setup");
+    rig.settle("original message sent", |_| !sent(&ledger).is_empty());
+    assert!(
+        matches!(&ledger.sent.lock().unwrap()[..], [(key, Command::PlanQueue { text, .. })] if key.id.as_ref() == id && text == "original draft")
+    );
+    assert_eq!(created(&ledger).len(), 1);
+}
+
+#[test]
+fn held_plain_home_blocks_true_quit_until_explicit_discard() {
+    let (mut rig, ledger, _) = held_plain_home();
+    rig.desk()
+        .open_session(&SessionKey::new("alpha", "neighbor"));
+    rig.nudge();
+    assert!(!rig.desk().home_shown());
+    rig.script.command(ev_host::Command::QuitRequested);
+    rig.pump();
+    assert!(!rig.script.host().quit_called);
+    assert!(!rig.desk().quit_requested());
+    ledger.hold.store(false, Ordering::SeqCst);
+    rig.until_shown("Session created. Continue to finish setup.");
+    rig.click_label("Discard setup");
+    assert_eq!(rig.desk().start_message(), Some("original draft"));
+    assert_eq!(page(&mut rig), Some("home"));
+    rig.script.command(ev_host::Command::QuitRequested);
+    rig.settle("ordinary Home can quit", |desk| desk.quit_requested());
+    assert!(rig.script.host().quit_called);
+    assert_eq!(created(&ledger).len(), 1);
+    assert_eq!(sent(&ledger), []);
+}
+
+#[test]
+fn held_plain_home_checks_original_route_at_finish_and_retry() {
+    let (mut rig, ledger) = rig();
+    let (original, retire) = ev_live::DirectoryRoute::staged();
+    *ledger.route.lock().unwrap() = Some(original);
+    ledger.hold.store(true, Ordering::SeqCst);
+    rig.type_text("only on the original connection");
+    rig.enter(false);
+    rig.settle("original plain create admitted", |_| {
+        created(&ledger).len() == 1
+    });
+    rig.cmd('w', code::W);
+    ledger.hold.store(false, Ordering::SeqCst);
+    rig.until_shown("Session created. Continue to finish setup.");
+    retire();
+    *ledger.route.lock().unwrap() = Some(ev_live::DirectoryRoute::staged().0);
+    rig.click_label("Continue setup");
+    assert!(
+        rig.desk()
+            .start_failure()
+            .unwrap()
+            .contains("original machine connection")
+    );
+    rig.click_label("Retry");
+    rig.settle("exact retry refuses a retired route", |desk| {
+        desk.start_failure()
+            .is_some_and(|s| s.contains("Original route retired"))
+    });
+    assert_eq!(created(&ledger).len(), 1);
+    assert!(rig.desk().active_key().is_none());
+    assert_eq!(sent(&ledger), []);
+    assert_eq!(
+        rig.desk().start_message(),
+        Some("only on the original connection")
     );
 }
 
