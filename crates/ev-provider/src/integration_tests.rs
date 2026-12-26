@@ -468,6 +468,33 @@ fn codex_cli_login_is_read_only_and_full_output_replays() {
 }
 
 #[test]
+fn replay_estimates_count_the_encoded_bytes_of_matching_items() {
+    let temp = tempfile::tempdir().unwrap();
+    let codex = codex::Codex::new(codex_config(&temp, "m", "low")).unwrap();
+    let chat = chat("https://example.com".into());
+    let checkpoint = json!({"type":"compaction","encrypted_content":"opaque"});
+    let summary = json!({"type":"compaction_summary","text":"é\n\"\\\u{0}"});
+    let reasoning = json!({"type":"reasoning","reasoning_content":"one\ttwo"});
+    let compacted = checkpoint.to_string().len() + summary.to_string().len();
+    let total = compacted + reasoning.to_string().len();
+    let message = |provider: &str| Message {
+        role: "assistant".into(),
+        replay: Some(Replay {
+            provider: provider.into(),
+            model: "m".into(),
+            items: vec![checkpoint.clone(), summary.clone(), reasoning.clone()],
+            ..Replay::default()
+        }),
+        ..Message::default()
+    };
+    assert_eq!(codex.replay_size(&message("codex")), compacted);
+    assert_eq!(codex.replay_size(&message("")), compacted);
+    assert_eq!(codex.replay_size(&message("fixture")), 0);
+    assert_eq!(chat.replay_size(&message("fixture")), total);
+    assert_eq!(chat.replay_size(&message("codex")), 0);
+}
+
+#[test]
 fn codex_omits_producer_token_counts_when_replaying_journal_items() {
     const METADATA: &str = "internal_chat_message_metadata_passthrough";
     let temp = tempfile::tempdir().unwrap();

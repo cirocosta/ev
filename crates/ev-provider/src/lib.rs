@@ -44,6 +44,10 @@ pub fn json_len(value: &impl serde::Serialize) -> Result<usize, serde_json::Erro
     Ok(counter.0)
 }
 
+fn replay_item_size(item: &serde_json::Value) -> usize {
+    json_len(item).expect("JSON values serialize to a counting writer")
+}
+
 #[cfg(test)]
 #[test]
 fn json_len_matches_compact_json_bytes() {
