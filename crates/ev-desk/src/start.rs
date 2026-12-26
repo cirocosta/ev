@@ -2512,7 +2512,7 @@ impl Desk {
         let hub = self.wiring.hub();
         match create {
             StartRequest::Plain(create) => {
-                hub.create_session(&machine, prep.route.clone(), create, done)
+                hub.create_session(&machine, prep.route.clone(), create, done);
             }
             StartRequest::Volume(_) => unreachable!("volume starts own a pending tab"),
         }
