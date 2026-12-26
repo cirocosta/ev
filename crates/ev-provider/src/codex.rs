@@ -792,7 +792,18 @@ fn encode(
         .flatten()
         .map(|e| e.items.len() + 1)
         .sum::<usize>();
-    let mut json = Vec::with_capacity(512 + request.instructions.len() + tools + cached);
+    // a new tool result can otherwise double a multi-MiB cached body.
+    // allow some room for JSON escapes. projected tool images can shift
+    // the cache positions, so this is only a capacity hint.
+    let appended = request
+        .messages
+        .iter()
+        .skip(sent.len())
+        .map(|message| message.text.len())
+        .sum::<usize>();
+    let mut json = Vec::with_capacity(
+        512 + request.instructions.len() + tools + cached + appended + appended / 8,
+    );
     let mut first = true;
     json.push(b'{');
     for (key, value) in envelope.as_object().expect("the body is an object") {
@@ -1406,6 +1417,35 @@ mod tests {
                 .push(json!({"type":"compaction_trigger"}));
         }
         serde_json::to_vec(&body).unwrap()
+    }
+
+    #[test]
+    fn appending_a_tool_result_does_not_double_a_cached_request() {
+        let mut request = Request {
+            messages: vec![Arc::new(Message {
+                role: "user".into(),
+                text: "a".repeat(1 << 20),
+                ..Message::default()
+            })],
+            ..Request::default()
+        };
+        let mut sent = Vec::new();
+        let envelope = envelope("gpt-test", "high", false, &request).unwrap();
+        encode("gpt-test", false, &envelope, &request, false, &mut sent).unwrap();
+        request.messages.push(Arc::new(Message {
+            role: "tool".into(),
+            tool_call_id: "c1".into(),
+            text: "line 1234\n".repeat(5120),
+            ..Message::default()
+        }));
+        let bytes = encode("gpt-test", false, &envelope, &request, false, &mut sent).unwrap();
+        assert_eq!(bytes, fresh(&request, false));
+        assert!(
+            bytes.capacity() < bytes.len() + (64 << 10),
+            "capacity {} for {} bytes",
+            bytes.capacity(),
+            bytes.len()
+        );
     }
 
     #[test]
