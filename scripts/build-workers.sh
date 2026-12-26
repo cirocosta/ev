@@ -12,7 +12,7 @@ die() {
 }
 
 check_prerequisites() {
-    case "$jobs" in '' | *[!0-9]* | 0) die 2 'WORKER_JOBS must be a positive integer' ;; esac
+    [[ $jobs =~ ^[0-9]*[1-9][0-9]*$ ]] || die 2 'WORKER_JOBS must be a positive integer'
     command -v docker >/dev/null ||
         die 1 'portable workers require Docker; install it or use INSTALL_WORKERS= for a native-only install'
     docker info >/dev/null 2>&1 ||
