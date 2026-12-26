@@ -2013,6 +2013,7 @@ fn identity_names_the_volume_copies_this_session_owns() {
     let result = native(&session, "session_self", json!({}));
     assert!(!result.failed, "{}", result.text);
     let identity: Value = serde_json::from_str(&result.text).unwrap();
+    assert!(identity.get("workspace").is_none());
     assert_eq!(identity["volume"]["handle"], "h");
     assert_eq!(identity["volume"]["inputs"][0]["name"], "ev");
     // a session without a volume has nothing to name.

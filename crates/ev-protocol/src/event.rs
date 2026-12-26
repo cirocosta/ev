@@ -229,8 +229,13 @@ pub struct Event {
     pub file_edit: Option<Box<FileEdit>>,
     #[serde(default)]
     pub shell_lifecycle: Option<Box<crate::ShellLifecycle>>,
-    #[serde(default)]
-    pub workspace_base: Option<Box<WorkspaceBase>>,
+    #[serde(
+        default,
+        rename = "workspace_base",
+        skip_serializing,
+        deserialize_with = "refuse_retired_workspace_base"
+    )]
+    pub retired_workspace_base: (),
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_sources: Option<Box<WorkspaceSources>>,
     #[serde(default)]
@@ -522,8 +527,13 @@ pub struct Session {
     pub assistant: Option<Assistant>,
     #[serde(default)]
     pub fork: Option<Fork>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<WorkspaceIntent>,
+    #[serde(
+        default,
+        rename = "workspace",
+        skip_serializing,
+        deserialize_with = "refuse_retired_workspace"
+    )]
+    pub retired_workspace: (),
     /// The volume this session runs in and the inputs copied into it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<SessionVolume>,
@@ -555,9 +565,13 @@ pub struct Session {
     /// session's comes with `workspace_ready` instead.
     #[serde(default)]
     pub skills: Vec<Skill>,
-    /// The project a session started inside of was discovered from.
-    #[serde(default)]
-    pub discovery: Option<Discovery>,
+    #[serde(
+        default,
+        rename = "discovery",
+        skip_serializing,
+        deserialize_with = "refuse_retired_discovery"
+    )]
+    pub retired_discovery: (),
 }
 
 /// A chapter of the assistant: the conversation each server keeps open. A
@@ -580,15 +594,6 @@ pub struct Assistant {
     /// What a person called the assistant in a chapter before this one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-}
-
-/// The project root a session's instructions and skills were read from,
-/// when it started under a project's owned directory.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct Discovery {
-    #[serde(default)]
-    pub root: String,
 }
 
 /// The exact recorded message from which an independent session started.
@@ -2191,22 +2196,6 @@ pub struct FileContent {
     pub git_head: Option<String>,
 }
 
-/// The immutable managed-workspace target recorded before provisioning.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct WorkspaceIntent {
-    pub materialization: String,
-    pub alias: String,
-    pub endpoint: String,
-    pub endpoint_hash: String,
-    pub repository: String,
-    pub request_hash: String,
-    pub base_ref: String,
-    pub id: String,
-    pub path: String,
-    pub branch: String,
-}
-
 /// A session's own volume and its inputs, every commit resolved before the
 /// session was recorded, like a container spec pinned to image digests.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -2222,13 +2211,38 @@ pub struct SessionVolume {
     pub inputs: Vec<VolumeInput>,
 }
 
-/// Refuse retired pod ownership rather than projecting it as an ordinary directory.
-pub fn refuse_retired_pod<'de, D: serde::Deserializer<'de>>(
+/// Refuse retired ownership rather than projecting it as an ordinary directory.
+fn refuse_retired<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
+    error: &'static str,
 ) -> Result<(), D::Error> {
     if Option::<serde::de::IgnoredAny>::deserialize(deserializer)?.is_some() {
+        return Err(serde::de::Error::custom(error));
+    }
+    Ok(())
+}
+
+pub fn refuse_retired_pod<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+    refuse_retired(d, "retired session ownership field: pod")
+}
+
+pub fn refuse_retired_workspace<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+    refuse_retired(d, "retired session ownership field: workspace")
+}
+
+pub fn refuse_retired_discovery<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+    refuse_retired(d, "retired session ownership field: discovery")
+}
+
+fn refuse_retired_workspace_base<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+    refuse_retired(d, "retired workspace event: workspace_base")
+}
+
+// A valid volume readiness record never names an old managed checkout.
+fn refuse_retired_readiness<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+    if !String::deserialize(d)?.is_empty() {
         return Err(serde::de::Error::custom(
-            "retired session ownership field: pod",
+            "workspace readiness does not match the session volume",
         ));
     }
     Ok(())
@@ -2494,15 +2508,6 @@ pub struct VolumeInfo {
     pub path: String,
 }
 
-/// The source commit pinned before materialization.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct WorkspaceBase {
-    #[serde(default)]
-    pub recipe_key: String,
-    pub commit: String,
-}
-
 /// A discovered skill's metadata, not its instructions or resources.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(default)]
@@ -2529,8 +2534,20 @@ pub struct WorkspaceReady {
     pub instruction_sources: Vec<InstructionSource>,
     pub id: String,
     pub path: String,
-    pub branch: String,
-    pub commit: String,
+    #[serde(
+        default,
+        rename = "branch",
+        skip_serializing,
+        deserialize_with = "refuse_retired_readiness"
+    )]
+    pub retired_branch: (),
+    #[serde(
+        default,
+        rename = "commit",
+        skip_serializing,
+        deserialize_with = "refuse_retired_readiness"
+    )]
+    pub retired_commit: (),
     #[serde(default)]
     pub skills: Vec<Skill>,
 }
@@ -2540,8 +2557,6 @@ pub struct WorkspaceReady {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct WorkspaceState {
-    pub recipe_key: String,
-    pub commit: String,
     pub ready: bool,
     pub error: Option<WorkspaceError>,
 }
@@ -2736,21 +2751,57 @@ mod tests {
     }
 
     #[test]
-    fn retired_pod_ownership_is_refused_not_projected_as_a_directory() {
-        let old = serde_json::from_value::<Session>(serde_json::json!({
-            "id": "fixture", "cwd": "/work", "pod": {"provider": "docker"}
-        }))
-        .unwrap_err();
-        assert!(
-            old.to_string()
-                .contains("retired session ownership field: pod")
-        );
+    fn retired_ownership_is_refused_not_projected_as_a_directory() {
+        for field in ["pod", "workspace", "discovery"] {
+            let mut old = serde_json::json!({"id": "fixture", "cwd": "/work"});
+            old[field] = serde_json::json!({});
+            let error = serde_json::from_value::<Session>(old).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("retired session ownership field: {field}"))
+            );
+        }
+
         let current: Session = serde_json::from_value(serde_json::json!({
-            "id": "fixture", "cwd": "/work"
+            "id": "fixture", "cwd": "/work", "pod": null, "workspace": null, "discovery": null
         }))
         .unwrap();
         assert_eq!(current.cwd, "/work");
-        assert!(serde_json::to_value(current).unwrap().get("pod").is_none());
+        let encoded = serde_json::to_value(current).unwrap();
+        for field in ["pod", "workspace", "discovery"] {
+            assert!(encoded.get(field).is_none());
+        }
+    }
+
+    #[test]
+    fn retired_workspace_base_is_not_projected() {
+        let old = serde_json::json!({
+            "seq": 2, "time": "2026-10-18T12:00:02Z", "type": "workspace_base",
+            "workspace_base": {"commit": "abc"}
+        });
+        assert!(
+            serde_json::from_value::<Event>(old)
+                .unwrap_err()
+                .to_string()
+                .contains("retired workspace event: workspace_base")
+        );
+    }
+
+    #[test]
+    fn readiness_does_not_carry_old_checkout_metadata() {
+        for field in ["branch", "commit"] {
+            let mut old = serde_json::json!({"id": "s", "path": "/work"});
+            old[field] = serde_json::json!("retired");
+            assert!(serde_json::from_value::<WorkspaceReady>(old).is_err());
+        }
+        let current: WorkspaceReady = serde_json::from_value(serde_json::json!({
+            "id": "s", "path": "/work"
+        }))
+        .unwrap();
+        let encoded = serde_json::to_value(current).unwrap();
+        assert!(encoded.get("branch").is_none());
+        assert!(encoded.get("commit").is_none());
     }
 
     #[test]

@@ -260,10 +260,8 @@ fn the_listing_says_how_far_an_archive_got() {
     assert_eq!(bare.state(), ArchiveState::NotReviewed);
     assert!(bare.reviewable());
 
-    let workspace = serde_json::json!({"workspace": {"kind": "managed"}});
     let review = serde_json::json!({"review": {"summary": "done", "labels": ["a"]}});
-    let mut pending = workspace.as_object().expect("object").clone();
-    pending.extend(review.as_object().expect("object").clone());
+    let mut pending = review.as_object().expect("object").clone();
     pending.insert("archive".into(), serde_json::json!({"complete": false}));
     let pending = record(listed(&pending.into()));
     assert_eq!(pending.state(), ArchiveState::CleanupPending);
