@@ -581,8 +581,8 @@ pub enum Action {
     Stop,
 }
 
-/// What the box is for: Plan mode wins over a
-/// goal, which colors the box and names itself above the input.
+/// What the box is for: Plan mode wins over a goal. The border
+/// shows the mode; some modes also need a status line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
     #[default]
@@ -634,7 +634,7 @@ impl Mode {
             Self::Compose => None,
             Self::Plan => Some((None, role::MODE_PLAN)),
             Self::Fork => Some((Some("Fork · Files stay shared"), role::MODE_FORK)),
-            Self::Goal => Some((Some("Goal mode"), role::MODE_GOAL)),
+            Self::Goal => Some((None, role::MODE_GOAL)),
             Self::GoalPaused => Some((Some("Goal paused"), role::MODE_GOAL)),
             Self::GoalSpent => Some((Some("Goal budget reached"), role::MODE_GOAL)),
             Self::Shell => Some((Some("Shell mode"), role::MODE_SHELL)),
@@ -674,6 +674,8 @@ pub struct View<'a> {
     pub running: bool,
     /// The open turn is a shell command that cannot be steered.
     pub shell_running: bool,
+    /// The work rail above the composer already supplies its top inset.
+    pub(crate) work_above: bool,
     /// The session's journal holds a `close`.
     pub closed: bool,
     /// The conversation goes on in another session, which a button opens.
@@ -3113,7 +3115,10 @@ pub(crate) fn show(
     // no fill: the feed's ground shows behind the box; 12 above, 16 below.
     // The box is a box of the reading column: it hangs one reading bleed
     // outside the feed's column, so its text is on the column's edge
-    let outer = conversation_frame(view.inset);
+    let mut outer = conversation_frame(view.inset);
+    if view.work_above {
+        outer.padding.top = 0.0;
+    }
     let mut out = Outcome::default();
     if view.closed {
         out.go_on = closed_line(ui, styles, &outer, view.goes_on);
@@ -3167,7 +3172,9 @@ pub(crate) fn show(
                 "Optional first prompt for the fork"
             } else if view.shell_running {
                 "Shell command running; queue a message"
-            } else if let Some(asks) = mode.placeholder().filter(|_| !view.running) {
+            } else if let Some(asks) = mode.placeholder().filter(|_| {
+                !view.running && (mode != Mode::Goal || composer.aim == Some(Aim::Goal))
+            }) {
                 asks
             } else if view.running {
                 "Steer the running turn, or / for commands"
