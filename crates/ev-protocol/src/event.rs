@@ -10,7 +10,7 @@ pub type Time = DateTime<FixedOffset>;
 /// Decodes a [`Time`] as chrono does, reading the shape the server
 /// writes (`2026-10-18T22:21:56.587848+02:00`, or `Z`) without chrono's
 /// general parser; anything else goes through chrono.
-pub(crate) fn server_time<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Time, D::Error> {
+pub fn server_time<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Time, D::Error> {
     struct Visitor;
     impl serde::de::Visitor<'_> for Visitor {
         type Value = Time;
