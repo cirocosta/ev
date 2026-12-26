@@ -184,6 +184,14 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
     #expect(ArchiveStub.requests(moved) == [read, archive], "a moved turn is not read back as a closed session")
 }
 
+/// A cleanup retry for an already closed life must not send a fresh turn
+/// guard. The durable close receipt may record the original active turn.
+@Test func closedArchiveRetryKeepsIdentityWithoutNewTurnGuard() async throws {
+    let closed = ArchiveStub.client(.init(statuses: ["closed"]))
+    #expect(try await closed.archive("s1", stoppingTurn: false, incarnation: "inc1") == .done)
+    #expect(sentFields(closed) == [["expected_incarnation": "inc1"]])
+}
+
 /// Asked about a running turn, a person who cancels sends nothing: the
 /// question is the whole of the first call.
 @Test func cancellingTheQuestionSendsNoArchive() async throws {
