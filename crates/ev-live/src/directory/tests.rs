@@ -592,6 +592,17 @@ fn the_interner_shares_equal_strings() {
     assert!(Arc::ptr_eq(&a, &b));
 }
 
+#[test]
+fn session_keys_sort_by_machine_then_id_with_or_without_interning() {
+    let a = SessionKey::new("alpha", "z");
+    let mut b = SessionKey::new("alpha", "a");
+    assert!(b < a);
+    b.machine = Arc::clone(&a.machine);
+    assert!(b < a);
+    assert_eq!(b.cmp(&SessionKey::new("alpha", "a")), Ordering::Equal);
+    assert!(a < SessionKey::new("beta", "a"));
+}
+
 /// Applies random batches (upserts and removals, with cycles, orphans,
 /// and parents that arrive late) and compares with a directory built
 /// from scratch after every batch.

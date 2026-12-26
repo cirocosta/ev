@@ -76,9 +76,13 @@ impl Hash for SessionKey {
 
 impl Ord for SessionKey {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.machine
-            .cmp(&other.machine)
-            .then_with(|| self.id.cmp(&other.id))
+        if !Arc::ptr_eq(&self.machine, &other.machine) {
+            let order = self.machine.cmp(&other.machine);
+            if order != Ordering::Equal {
+                return order;
+            }
+        }
+        self.id.cmp(&other.id)
     }
 }
 
@@ -1269,13 +1273,11 @@ impl Directory {
         current
     }
 
-    /// The order of two rows: their ancestor chains compare level by
-    /// level from the root, and an ancestor sorts before its descendants.
-    /// Chains are a few levels, so walking up per level costs less than
-    /// storing them.
-    fn path_order(&self, a: &Summary, b: &Summary) -> Ordering {
+    /// Compare two paths whose roots already compare equal. An ancestor
+    /// sorts before its descendants.
+    fn below_root(&self, a: &Summary, b: &Summary) -> Ordering {
         let (depth_a, depth_b) = (usize::from(a.depth), usize::from(b.depth));
-        for level in 0..=depth_a.min(depth_b) {
+        for level in 1..=depth_a.min(depth_b) {
             let order = sibling_order(
                 self.ancestor(a, depth_a - level),
                 self.ancestor(b, depth_b - level),
@@ -1289,8 +1291,15 @@ impl Directory {
 
     /// The first row index that does not sort before `target`.
     fn lower_bound(&self, target: &Summary) -> usize {
-        self.rows
-            .partition_point(|row| self.path_order(row, target) == Ordering::Less)
+        // Every probe compares against the same root. Usually that alone
+        // decides the order, even when the target is several levels down.
+        let root = self.ancestor(target, usize::from(target.depth));
+        self.rows.partition_point(|row| {
+            let other = self.ancestor(row, usize::from(row.depth));
+            sibling_order(other, root)
+                .then_with(|| self.below_root(row, target))
+                .is_lt()
+        })
     }
 
     /// Where `summary`, as the rows hold it, sits.
