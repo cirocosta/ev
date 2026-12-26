@@ -3083,6 +3083,64 @@ fn unloaded_pages_fold_the_journal_once_until_it_changes() {
 }
 
 #[test]
+fn waiting_transcript_restamps_after_a_passive_fold_unwinds() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let session = fixture.session("waiting", &id, None);
+    let incarnation = text(&session.info(), "incarnation").to_owned();
+    let seq = lock(&session.inner).state.last_seq + 1;
+    drop(session);
+    let other = new_id();
+    drop(fixture.session("unrelated", &other, None));
+    let manager = &fixture.manager;
+    wait(|| {
+        manager.unload_idle(Duration::ZERO);
+        manager.loaded(&id).is_none() && manager.loaded(&other).is_none()
+    });
+    let path = manager.path(&id);
+    let stamp = FileKey::of(&fs::symlink_metadata(&path).unwrap());
+    let mut replacement = fs::read(&path).unwrap();
+    replacement.extend_from_slice(
+        &crate::journal::encode(&json!({
+            "seq": seq, "time": "2026-01-01T00:00:00Z", "type": "status", "status": {}
+        }))
+        .unwrap(),
+    );
+    thread::scope(|scope| {
+        let FoldLookup::Read(flight) = manager.passive.look(&id, stamp) else {
+            panic!("expected a cold fold");
+        };
+        let (ready, waiting) = std::sync::mpsc::channel();
+        let (done, result) = std::sync::mpsc::channel();
+        let (id, incarnation) = (&id, &incarnation);
+        scope.spawn(move || {
+            PASSIVE_WAIT.set(Some(ready));
+            done.send(manager.read_records(id, incarnation, 0)).unwrap();
+        });
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        manager.folded(&other).unwrap();
+        let stage = path.with_extension("replacement");
+        fs::write(&stage, &replacement).unwrap();
+        fs::rename(stage, &path).unwrap();
+        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _flight = flight;
+            panic!("injected fold failure");
+        }));
+        assert!(unwind.is_err());
+        assert_eq!(
+            result
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap(),
+            replacement
+        );
+    });
+    let new_stamp = FileKey::of(&fs::symlink_metadata(&path).unwrap());
+    assert!(manager.passive.get(&id, new_stamp).is_some());
+    assert!(manager.passive.get(&id, stamp).is_none());
+}
+
+#[test]
 fn passive_folds_keep_a_bounded_number_of_bytes() {
     let passive = Passive::default();
     let folded = |bytes| {
