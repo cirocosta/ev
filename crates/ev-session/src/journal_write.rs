@@ -1,9 +1,25 @@
-//! Admit and publish durable session writes, including grouped writes.
+//! Admit, publish, and repair durable session writes.
 
 use crate::{
-    AppendClass, Arc, Inner, Ordering, Result, Session, SessionError, Value, check_loaded,
-    durable_state, journal, json, lock, now, refuse_disabled_reclaim, text,
+    AppendClass, Arc, Inner, Ordering, Result, Session, SessionError, Value, async_questions,
+    check_loaded, durable_state, journal, json, lock, now, refuse_disabled_reclaim, text,
 };
+
+fn check_storage_replay(owner: &Inner, archive_only: bool) -> Result<()> {
+    if owner.unloaded {
+        return Err(SessionError::closed());
+    }
+    if owner.cancel.is_some() || owner.saving || (archive_only && owner.forwarding) {
+        return Err(SessionError::conflict(
+            "the session is stopping after a storage failure; retry once it settles",
+        ));
+    }
+    // retry can settle uncertain bytes, but cannot replace an untrusted fold.
+    if owner.refold_failed {
+        return check_loaded(owner);
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy)]
 enum GroupRefusal {
@@ -223,7 +239,127 @@ impl Session {
             self.wake_tools();
         }
     }
-    pub(super) fn notify_changed(&self, owner: &Inner, kind: &str) {
+    pub(crate) fn repair_storage(&self, owner: &mut Inner) -> Result<()> {
+        // only an exact async question retry may settle its uncertain receipt.
+        if owner
+            .journal
+            .pending_first()
+            .is_some_and(|event| async_questions::as_operation(&event).is_some())
+        {
+            return check_loaded(owner);
+        }
+        self.repair_storage_pending(owner)
+    }
+
+    pub(super) fn repair_storage_pending(&self, owner: &mut Inner) -> Result<()> {
+        self.replay_storage(owner, false)
+    }
+
+    // archive admission is rechecked after replay. Until then, do not end a
+    // live turn, discard inputs, refill launches, or start a worker.
+    pub(super) fn replay_storage(&self, owner: &mut Inner, archive_only: bool) -> Result<()> {
+        check_storage_replay(owner, archive_only)?;
+        let cause = owner.broken.clone();
+        let interrupted_turn = owner.state.turn.is_some();
+        // a group repairs as a unit: all of its records, then each applied
+        // and published in order.
+        if owner.journal.pending() {
+            // HTTP followers must reconnect before receiving the repaired suffix.
+            lock(&self.subscribers)
+                .senders
+                .retain(|_, subscriber| !subscriber.lag.passive);
+            self.listing_changed();
+        }
+        let retried = owner.journal.retry()?;
+        // a shell receipt is not model work, even when it is the only
+        // admitted record of a refused opening.
+        let queued_input = match retried.as_slice() {
+            [(event, _)]
+                if text(event, "type") == "input"
+                    && text(&event["input"], "from") != ev_protocol::INPUT_FROM_HUMAN_SHELL =>
+            {
+                Some(text(&event["input"], "id").to_owned())
+            }
+            [(event, _)] => async_questions::as_operation(event).and_then(|op| op.input),
+            _ => None,
+        };
+        let mut kinds = Vec::with_capacity(retried.len());
+        for (event, line) in retried {
+            owner.state.apply_line(&event, &line)?;
+            if text(&event, "type") == "message" && text(&event["message"], "role") == "assistant" {
+                owner.partial.clear();
+            }
+            kinds.push(text(&event, "type").to_owned());
+            self.publish(owner, event, line);
+        }
+        if !kinds.is_empty() {
+            self.summary_changed();
+            self.changed.notify_all();
+            self.touch_follower();
+            for kind in &kinds {
+                self.notify_changed(owner, kind);
+            }
+        }
+        owner.broken = None;
+        if archive_only {
+            if owner.state.turn.is_none() {
+                owner.recovery_usage = ev_protocol::model::Usage::default();
+            }
+            return Ok(());
+        }
+        if cause.is_some() || kinds.iter().any(|kind| kind == "delegation") {
+            self.enable_remote_refill();
+        }
+        if let Some(refusal) = &owner.opening_refusal {
+            // retain the refusal if finalizing also fails. On the next repair
+            // this still isn't an interrupted worker, so leave its queue alone.
+            let refusal = refusal.clone();
+            self.end_turn(
+                owner,
+                ev_protocol::model::Usage::default(),
+                Some(&refusal.message),
+                false,
+            )?;
+            owner.opening_refusal = None;
+            return Ok(());
+        }
+        // a fully admitted opening never ran before repair: run it now.
+        if !interrupted_turn
+            && kinds.first().is_some_and(|kind| kind == "turn.start")
+            && let Some(id) = owner.state.turn.clone()
+            && !owner.ending()
+            && !owner.cascading
+            && !owner.saving
+            && let Some(session) = self.me.upgrade()
+        {
+            session.run_turn(owner, id);
+            return Ok(());
+        }
+        let usage = std::mem::take(&mut owner.recovery_usage);
+        if owner.state.turn.is_some() {
+            self.end_turn(
+                owner,
+                usage,
+                Some(
+                    cause
+                        .as_ref()
+                        .map_or("session storage failed", |error| error.message.as_str()),
+                ),
+                false,
+            )?;
+        }
+        if interrupted_turn {
+            self.discard_interrupted(owner, "the session stopped after a storage failure")?;
+        } else if let Some(input) = queued_input
+            && owner.state.queue().iter().any(|queued| queued.id == input)
+            && let Some(session) = self.me.upgrade()
+        {
+            session.start_turn_locked(owner);
+        }
+        Ok(())
+    }
+
+    fn notify_changed(&self, owner: &Inner, kind: &str) {
         if let Some(callback) = &self.config.changed {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 callback(text(&owner.state.session, "id"), kind);
