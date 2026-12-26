@@ -360,6 +360,14 @@ impl Volumes {
         )
     }
 
+    /// Check actual store entries, rather than interpreting missing metadata
+    /// as an unallocated workspace. Used only for a closed, unready session.
+    pub fn has_workspace_entry(&self, handle: &str) -> Result<bool> {
+        check_handle(handle)?;
+        Ok(exists(&self.root.join("live").join(handle))?
+            || exists(&self.root.join("init").join(handle))?)
+    }
+
     /// Retire only the exact workspace that published this creation evidence.
     /// The handle lease remains held until the caller finishes removing the
     /// retired tree. A generation-specific tombstone cannot be mistaken for
@@ -392,6 +400,21 @@ impl Volumes {
             ));
         }
         if live_exists {
+            // Keep creation evidence on the retirement container itself:
+            // the inner data directory and metadata may be removed before
+            // a retry. Persist the marker before publishing its dead name.
+            let wrapper = data_fd(&live).map_err(io::Error::from)?;
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if !nonce_matches(&wrapper, &binding.generation) {
+                rustix::fs::fsetxattr(
+                    &wrapper,
+                    CREATION_XATTR,
+                    binding.generation.as_bytes(),
+                    rustix::fs::XattrFlags::CREATE,
+                )
+                .map_err(io::Error::from)?;
+            }
+            File::from(wrapper).sync_all()?;
             stdfs::rename(live, &dead)?;
         }
         fs::sync(&self.root.join("live"))?;
@@ -399,6 +422,7 @@ impl Volumes {
         Ok(Some(CreatedRetirement {
             dead,
             parent: self.root.join("dead"),
+            generation: binding.generation.clone(),
             _lock: lock,
         }))
     }
@@ -414,6 +438,7 @@ impl Volumes {
         Ok(CreatedRetirement {
             dead,
             parent: self.root.join("dead"),
+            generation: binding.generation.clone(),
             _lock: lock,
         })
     }
@@ -567,12 +592,13 @@ impl Retired {
 pub struct CreatedRetirement {
     dead: PathBuf,
     parent: PathBuf,
+    generation: String,
     _lock: Lock,
 }
 
 impl CreatedRetirement {
     pub fn remove(self) -> Result<()> {
-        remove_owned_retirement(&self.parent, &self.dead)?;
+        remove_owned_retirement(&self.parent, &self.dead, &self.generation)?;
         fs::sync(&self.parent)
     }
 }
@@ -580,7 +606,7 @@ impl CreatedRetirement {
 // The archive path is automatic, so never traverse a mounted or
 // substituted directory while deleting an owned workspace. Relative
 // descriptor operations also leave symlink targets untouched.
-fn remove_owned_retirement(parent: &Path, dead: &Path) -> Result<()> {
+fn remove_owned_retirement(parent: &Path, dead: &Path, generation: &str) -> Result<()> {
     use rustix::{fs as rf, io::Errno};
     use std::os::fd::{AsFd, OwnedFd};
 
@@ -674,7 +700,10 @@ fn remove_owned_retirement(parent: &Path, dead: &Path) -> Result<()> {
         .file_name()
         .ok_or_else(|| invalid("invalid retired workspace"))?;
     match directory(&parent, name) {
-        Ok(fd) => remove(&parent, name, fd, 0),
+        Ok(fd) if nonce_matches(&fd, generation) => remove(&parent, name, fd, 0),
+        Ok(_) => Err(Error::Conflict(
+            "retired workspace creation marker does not match".into(),
+        )),
         Err(Errno::NOENT) => Ok(()),
         Err(error) => Err(io::Error::from(error).into()),
     }
