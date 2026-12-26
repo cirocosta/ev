@@ -290,15 +290,15 @@ pub(crate) fn archive_tree(dir: &View, key: &SessionKey) -> Option<Vec<SessionKe
         return Some(vec![key.clone()]);
     }
     let children = children_of(dir);
-    let mut order = vec![Arc::clone(root)];
-    let mut seen: FxHashSet<SessionKey> = FxHashSet::default();
-    seen.insert(key.clone());
+    let mut order = vec![root.as_ref()];
+    let mut seen: FxHashSet<&SessionKey> = FxHashSet::default();
+    seen.insert(key);
     let mut at = 0;
     while at < order.len() {
-        let parent = Arc::clone(&order[at]);
+        let parent = order[at];
         for child in children.get(&parent.key).into_iter().flatten() {
-            if child.status != SessionStatus::Closed && seen.insert(child.key.clone()) {
-                order.push(Arc::clone(child));
+            if child.status != SessionStatus::Closed && seen.insert(&child.key) {
+                order.push(child.as_ref());
             }
         }
         at += 1;
