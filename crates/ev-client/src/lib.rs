@@ -1194,7 +1194,10 @@ fn refusal(status: u16, body: &[u8]) -> Error {
             status,
             code: e.code,
             text: e.error,
-            reason: e.reason.and_then(|value| value.as_str().map(str::to_owned)),
+            reason: match e.reason {
+                Some(serde_json::Value::String(reason)) => Some(reason),
+                _ => None,
+            },
         },
         Err(_) => Error::Refused {
             status,

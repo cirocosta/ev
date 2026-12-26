@@ -741,6 +741,8 @@ fn decodes_refusals() {
     assert_eq!(err.reason(), None);
     for (field, expected) in [
         (r#", "reason":"future_reason""#, Some("future_reason")),
+        (r#", "reason":"""#, Some("")),
+        (r#", "reason":"\u754c""#, Some("界")),
         (r#", "reason":7"#, None),
         (r#", "reason":null"#, None),
         (r#", "reason":{}"#, None),
