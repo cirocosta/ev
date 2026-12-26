@@ -1,0 +1,30 @@
+/tmp/dot-ev2259-key.DQliky/profile-old: instruments, 2.48 s recorded, 1 track, 148 functions
+
+     #  kind    unit  samples  weight  name
+  >  1  points  time     2482  2.48 s  Main Thread (0xb3ac63) (probe, pid: 54915)
+
+Selection: track 1, all of it: 2482 samples, 2.48 s
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (20 of 148)
+      own    own%      total  total%  function
+     0 ns   0.00%     2.48 s  99.96%  start  dyld
+     0 ns   0.00%     2.48 s  99.92%  <fn() as core::ops::function::FnOnce<()>>::call_once  probe function.rs
+     0 ns   0.00%     2.48 s  99.92%  std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>  probe backtrace.rs
+     0 ns   0.00%     2.48 s  99.92%  std::rt::lang_start::<()>::{closure#0}  probe rt.rs
+     0 ns   0.00%     2.48 s  99.92%  <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once  probe function.rs
+     0 ns   0.00%     2.48 s  99.92%  std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>  probe panicking.rs
+     0 ns   0.00%     2.48 s  99.92%  std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>  probe panicking.rs
+     0 ns   0.00%     2.48 s  99.92%  std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>  probe panic.rs
+     0 ns   0.00%     2.48 s  99.92%  std::rt::lang_start_internal::{closure#0}  probe rt.rs
+     0 ns   0.00%     2.48 s  99.92%  std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>  probe panicking.rs
+     0 ns   0.00%     2.48 s  99.92%  std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>  probe panicking.rs
+     0 ns   0.00%     2.48 s  99.92%  std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>  probe panic.rs
+     0 ns   0.00%     2.48 s  99.92%  std::rt::lang_start_internal  probe rt.rs
+     0 ns   0.00%     2.48 s  99.92%  main  probe
+     0 ns   0.00%     2.47 s  99.64%  probe::main  probe probe.rs
+     0 ns   0.00%     2.14 s  86.30%  std::fs::symlink_metadata::<&alloc::string::String>  probe fs.rs
+   2.11 s  85.09%     2.11 s  85.09%  lstat  libsystem_kernel.dylib
+     0 ns   0.00%  302.00 ms  12.17%  probe::key::stamp  probe key.rs
+  1.00 ms   0.04%  301.00 ms  12.13%  alloc::fmt::format::format_inner  probe fmt.rs
+     0 ns   0.00%  301.00 ms  12.13%  alloc::fmt::format::{closure#0}  probe fmt.rs

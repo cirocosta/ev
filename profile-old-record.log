@@ -1,0 +1,2 @@
+mode=old n=3000000 hits=3000000 ns=2481360375 allocations=12000000 requested_bytes=360000000 key_inline_sizes=24/40
+ev-profiler: 2482 samples on all tracks in /tmp/dot-ev2259-key.DQliky/profile-old (the capture is /tmp/dot-ev2259-key.DQliky/profile-old/recording.trace)

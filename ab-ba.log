@@ -1,0 +1,12 @@
+mode=old n=200000 hits=200000 ns=184247042 allocations=800000 requested_bytes=24000000 key_inline_sizes=24/40
+mode=new n=200000 hits=200000 ns=140476666 allocations=0 requested_bytes=0 key_inline_sizes=24/40
+mode=new n=200000 hits=200000 ns=140725333 allocations=0 requested_bytes=0 key_inline_sizes=24/40
+mode=old n=200000 hits=200000 ns=163558333 allocations=800000 requested_bytes=24000000 key_inline_sizes=24/40
+mode=old n=200000 hits=200000 ns=163019000 allocations=800000 requested_bytes=24000000 key_inline_sizes=24/40
+mode=new n=200000 hits=200000 ns=138793042 allocations=0 requested_bytes=0 key_inline_sizes=24/40
+mode=new n=200000 hits=200000 ns=138877250 allocations=0 requested_bytes=0 key_inline_sizes=24/40
+mode=old n=200000 hits=200000 ns=163672458 allocations=800000 requested_bytes=24000000 key_inline_sizes=24/40
+mode=old n=200000 hits=200000 ns=162339125 allocations=800000 requested_bytes=24000000 key_inline_sizes=24/40
+mode=new n=200000 hits=200000 ns=139390291 allocations=0 requested_bytes=0 key_inline_sizes=24/40
+mode=new n=200000 hits=200000 ns=139270250 allocations=0 requested_bytes=0 key_inline_sizes=24/40
+mode=old n=200000 hits=200000 ns=162846166 allocations=800000 requested_bytes=24000000 key_inline_sizes=24/40

@@ -1,0 +1,22 @@
+/tmp/dot-ev2259-key.DQliky/profile-new: instruments, 2.14 s recorded, 1 track, 43 functions
+
+     #  kind    unit  samples  weight  name
+  >  1  points  time     2136  2.14 s  Main Thread (0xb3af26) (probe, pid: 54964)
+
+Selection: track 1, all of it: 2136 samples, 2.14 s
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (9 of 9)
+       own    own%     total  total%  function
+    2.09 s  97.99%    2.09 s  97.99%  lstat  libsystem_kernel.dylib
+  29.00 ms   1.36%  29.00 ms   1.36%  core::profiling::compiler_copy::<libc::unix::bsd::apple::stat, 144>  probe profiling.rs
+   4.00 ms   0.19%   4.00 ms   0.19%  _platform_memmove  libsystem_platform.dylib
+   4.00 ms   0.19%   4.00 ms   0.19%  core::slice::memchr::memchr_naive  probe memchr.rs
+   2.00 ms   0.09%   7.00 ms   0.33%  <core::ffi::c_str::CStr>::from_bytes_with_nul  probe c_str.rs
+   1.00 ms   0.05%   5.00 ms   0.23%  core::slice::memchr::memchr_aligned::runtime  probe memchr.rs
+   1.00 ms   0.05%   1.00 ms   0.05%  dyld4::Loader::hasExportedSymbol(Diagnostics&, dyld4::RuntimeState&, char const*, dyld4::Loader::ExportedSymbolMode, dyld4::Loader::ResolverMode, dyld4::Loader::ResolvedSymbol*, bool, dyld3::Array<dyld4::Loader const*>*) const  dyld
+   1.00 ms   0.05%   1.00 ms   0.05%  <core::result::Result<std::sys::fs::unix::FileAttr, core::io::error::Error>>::map::<std::fs::Metadata, std::fs::Metadata>  probe result.rs
+   1.00 ms   0.05%   1.00 ms   0.05%  [no stack]
+
+Note: Time Profiler assigns a statistical weight to each point sample.
+Note: Samples without a backtrace appear as [no stack] (1).

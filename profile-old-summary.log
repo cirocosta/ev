@@ -1,0 +1,32 @@
+/tmp/dot-ev2259-key.DQliky/profile-old: instruments, 2.48 s recorded, 1 track, 148 functions
+
+     #  kind    unit  samples  weight  name
+  >  1  points  time     2482  2.48 s  Main Thread (0xb3ac63) (probe, pid: 54915)
+
+Selection: track 1, all of it: 2482 samples, 2.48 s
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 49)
+       own    own%      total  total%  function
+    2.11 s  85.09%     2.11 s  85.09%  lstat  libsystem_kernel.dylib
+  99.00 ms   3.99%   99.00 ms   3.99%  mach_absolute_time  libsystem_kernel.dylib
+  30.00 ms   1.21%   30.00 ms   1.21%  _xzm_xzone_malloc_tiny  libsystem_malloc.dylib
+  27.00 ms   1.09%   27.00 ms   1.09%  core::profiling::compiler_copy::<libc::unix::bsd::apple::stat, 144>  probe profiling.rs
+  19.00 ms   0.77%   19.00 ms   0.77%  _xzm_free  libsystem_malloc.dylib
+  17.00 ms   0.68%   17.00 ms   0.68%  xzm_malloc_zone_size  libsystem_malloc.dylib
+  16.00 ms   0.64%  108.00 ms   4.35%  xzm_malloc_zone_malloc_type_realloc  libsystem_malloc.dylib
+  14.00 ms   0.56%   14.00 ms   0.56%  _platform_memmove  libsystem_platform.dylib
+  13.00 ms   0.52%   17.00 ms   0.68%  <core::fmt::Formatter>::pad_integral  probe mod.rs
+  11.00 ms   0.44%   11.00 ms   0.44%  <core::mem::maybe_uninit::MaybeUninit<u8>>::write  probe maybe_uninit.rs
+  10.00 ms   0.40%  178.00 ms   7.17%  _realloc  libsystem_malloc.dylib
+  10.00 ms   0.40%   21.00 ms   0.85%  <u64>::_fmt_inner  probe num.rs
+   9.00 ms   0.36%    9.00 ms   0.36%  core::ptr::read::<u8>  probe mod.rs
+   8.00 ms   0.32%    8.00 ms   0.32%  _xzm_malloc  libsystem_malloc.dylib
+   7.00 ms   0.28%  195.00 ms   7.86%  <alloc::raw_vec::RawVecInner>::finish_grow  probe mod.rs
+   7.00 ms   0.28%    7.00 ms   0.28%  <alloc::raw_vec::RawVecInner>::capacity  probe mod.rs
+   7.00 ms   0.28%    7.00 ms   0.28%  DYLD-STUB$$memcpy  probe
+   6.00 ms   0.24%  153.00 ms   6.16%  _malloc_zone_realloc  libsystem_malloc.dylib
+   5.00 ms   0.20%    7.00 ms   0.28%  <std::alloc::System as core::alloc::global::GlobalAlloc>::realloc  probe global.rs
+   5.00 ms   0.20%    5.00 ms   0.20%  <core::fmt::Formatter>::pad_integral::write_prefix  probe mod.rs
+
+Note: Time Profiler assigns a statistical weight to each point sample.
