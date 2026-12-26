@@ -2,11 +2,51 @@
 
 use crate::error::dirty_as_conflict;
 use crate::{
-    Arc, ErrorCode, Manager, Parent, PathBuf, Result, Session, SessionError, Settings, Value, json,
-    lock, text, validate_id,
+    Arc, ErrorCode, Manager, Parent, Path, PathBuf, Result, Session, SessionError, Settings, Value,
+    fs, json, lock, text, validate_id,
 };
 
-use super::private_directory;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+fn private_directory(parent: &Path, name: &str) -> Result<PathBuf> {
+    use rustix::fs::{Mode, OFlags, mkdirat, open, openat};
+    let root = open(
+        parent,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|error| SessionError::invalid(error.to_string()))?;
+    match mkdirat(&root, name, Mode::RWXU) {
+        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+        Err(error) => return Err(SessionError::invalid(error.to_string())),
+    }
+    let fd = openat(
+        &root,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| {
+        SessionError::invalid(
+            "general session directory must be a private directory, not a symlink",
+        )
+    })?;
+    let metadata = fs::File::from(fd).metadata()?;
+    if metadata.permissions().mode() & 0o777 != 0o700 {
+        return Err(SessionError::invalid(
+            "general session directory must be private (mode 0700)",
+        ));
+    }
+    let path = parent.join(name);
+    let actual = fs::symlink_metadata(&path)?;
+    if !actual.is_dir() || actual.dev() != metadata.dev() || actual.ino() != metadata.ino() {
+        return Err(SessionError::invalid(
+            "general session directory changed during allocation; retry",
+        ));
+    }
+    fs::File::open(parent)?.sync_all()?;
+    Ok(path)
+}
 
 /// The identity fields used to match an ordinary session creation retry.
 enum CreateIdentity<'a> {
@@ -192,14 +232,20 @@ impl Manager {
             id
         };
         let session = self.create_with_admission(id, description, environment, |description| {
-            let general = private_directory(&self.config.directory, "general")?;
-            description["cwd"] = json!(private_directory(&general, folder)?);
+            description["cwd"] = json!(self.allocate_general_directory(folder)?);
             self.discover_general(description)?;
             self.check_new(description)?;
             Ok(())
         })?;
         self.check_create_identity(&session, &CreateIdentity::General, labels)?;
         Ok(session)
+    }
+
+    /// Allocate one folder under the private general root. The caller supplies a
+    /// single component derived from a validated ID or a fixed folder name.
+    pub(crate) fn allocate_general_directory(&self, folder: &str) -> Result<PathBuf> {
+        let general = private_directory(&self.config.directory, "general")?;
+        private_directory(&general, folder)
     }
 
     /// The instructions and skills of a session in its own directory.
