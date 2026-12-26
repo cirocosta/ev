@@ -484,6 +484,54 @@ fn a_full_chapter_gives_way_to_the_next_once_it_is_idle() {
 }
 
 #[test]
+fn background_shells_survive_rollover_and_remain_controllable() {
+    let fixture = fixture();
+    let first = get(&fixture.manager, CHAPTER_BYTES);
+    let shell = |session: &Arc<Session>, arguments| {
+        let result = session.toolset().execute(
+            &ev_protocol::model::ToolCall {
+                id: "call".into(),
+                name: "shell".into(),
+                arguments,
+            },
+            &false.into(),
+        );
+        assert!(!result.failed, "{}", result.text);
+        serde_json::from_str::<Value>(&result.text).unwrap()
+    };
+    let launch = json!({"command":"echo ready; exec sleep 60","yield_ms":0});
+    assert_eq!(shell(&first, launch.clone())["id"], "sh1");
+    lock(&first.inner).journal.size = crate::journal::ASSISTANT_BYTES;
+    let second = get(&fixture.manager, CHAPTER_BYTES);
+    assert!(first.is_closed());
+    assert_eq!(first.running_shells(), 1);
+    assert_eq!(shell(&second, launch)["id"], "sh1");
+    let third = get(&fixture.manager, 1);
+    let list = shell(&third, json!({"action":"list"}));
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    for (id, owner) in [("1:sh1", &first), ("2:sh1", &second)] {
+        assert!(list.as_array().unwrap().iter().any(|s| s["id"] == id));
+        assert_eq!(
+            shell(&third, json!({"action":"poll","id":id,"yield_ms":0}))["id"],
+            id
+        );
+        shell(&third, json!({"action":"stop","id":id}));
+        crate::tests::wait(|| owner.running_shells() == 0);
+        assert!(
+            lock(&owner.inner).state.view.shell_processes["sh1"]
+                .end
+                .is_some()
+        );
+    }
+    drop(first);
+    drop(second);
+    assert_eq!(
+        fixture.manager.unload_idle(std::time::Duration::ZERO).len(),
+        2
+    );
+}
+
+#[test]
 fn a_question_that_waits_keeps_its_chapter_only_so_long() {
     let fixture = fixture();
     let first = get(&fixture.manager, CHAPTER_BYTES);

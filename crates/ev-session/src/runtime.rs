@@ -384,12 +384,24 @@ impl Session {
                 ev_protocol::ShellPhase::Exited { .. }
                     | ev_protocol::ShellPhase::TrackingLost { .. }
             );
+            let mut owner = lock(&session.inner);
+            // a later chapter can stop a retained shell even after the
+            // original journal has exhausted its normal write allowance.
             let class = if terminal {
                 AppendClass::ArchiveReplayableFinalization
+            } else if session.shell_chapter.get().is_some()
+                && matches!(event.phase, ev_protocol::ShellPhase::StopRequested { .. })
+                && owner
+                    .state
+                    .view
+                    .shell_processes
+                    .get(&event.id)
+                    .is_some_and(|shell| shell.end.is_none() && shell.stop_requests.is_empty())
+            {
+                AppendClass::Finalization
             } else {
                 AppendClass::Normal
             };
-            let mut owner = lock(&session.inner);
             let result = session.append(
                 &mut owner,
                 ev_protocol::TYPE_SHELL_LIFECYCLE,
@@ -474,6 +486,11 @@ impl Session {
                 }
                 for id in lock(&self.inner).state.view.shell_processes.keys() {
                     tools.reserve_shell_id(id);
+                }
+                if let Some(identity) = crate::assistant::owner(&description)
+                    && let Some(number) = description["assistant"]["chapter"].as_u64()
+                {
+                    self.inherit_shells(&mut tools, &identity, number);
                 }
                 Arc::new(tools)
             })

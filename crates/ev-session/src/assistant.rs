@@ -439,6 +439,37 @@ impl Session {
         Ok(())
     }
 
+    /// only loaded chapters can still own a process. borrow their handles
+    /// without loading history or carrying the previous toolsets forward.
+    pub(super) fn inherit_shells(
+        &self,
+        tools: &mut ev_tools::ToolSet,
+        identity: &AssistantId,
+        chapter: u64,
+    ) {
+        if chapter == 1 {
+            return;
+        }
+        let Ok(manager) = self.manager() else {
+            return;
+        };
+        let earlier: Vec<_> = lock(&manager.sessions)
+            .values()
+            .filter_map(|session| {
+                let (other, number) = session.shell_chapter.get()?;
+                (other == identity && *number < chapter).then(|| {
+                    (
+                        *number,
+                        session.tools.get().expect("draining shells").clone(),
+                    )
+                })
+            })
+            .collect();
+        for (number, previous) in earlier {
+            tools.inherit_shells(number, &previous);
+        }
+    }
+
     /// Closes this chapter when it is over `limit` and nothing in it is
     /// running or waiting, but for a question that waited too long. Answers
     /// whether it is closed.
@@ -455,7 +486,6 @@ impl Session {
                     .goal
                     .as_ref()
                     .is_some_and(|goal| goal.status == "working")
-                || self.running_shells() > 0
         };
         {
             let owner = lock(&self.inner);
@@ -480,7 +510,22 @@ impl Session {
         }
         self.claim_locked(&mut owner, client);
         let owner = self.settle_close(owner, client, None)?;
-        self.release_closed(owner)?;
+        if self.running_shells() == 0 {
+            self.release_closed(owner)?;
+        } else {
+            let chapter = owner
+                .state
+                .view
+                .session
+                .assistant
+                .as_ref()
+                .expect("checked chapter");
+            let _ = self
+                .shell_chapter
+                .set((chapter.owner.clone(), chapter.chapter));
+            self.end_subscriptions(&owner);
+            self.drain_chapter_shells(owner)?;
+        }
         Ok(true)
     }
 }

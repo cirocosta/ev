@@ -176,8 +176,12 @@ impl Session {
         // Close leaves the admission fences set. After local teardown they
         // can be ignored, unless an unfinished archive still needs to
         // remember which client was allowed to retry with a refreshed turn.
+        // a closed chapter can retire unread output once the original
+        // journal has the exit and the publisher has finished.
+        let drained =
+            owner.resource_cleanup == ResourceCleanup::DrainingShells && self.running_shells() == 0;
         let finished_close = state.closed
-            && owner.resource_cleanup == ResourceCleanup::Complete
+            && (owner.resource_cleanup == ResourceCleanup::Complete || drained)
             && (owner.refreshed_archive_client.is_none() || state.archive_complete());
         let quiet = !owner.unloaded
             && ((!owner.stopping && !owner.closing) || finished_close)
@@ -201,6 +205,6 @@ impl Session {
             && self
                 .tools
                 .get()
-                .is_none_or(|tools| tools.shells_settled() && !tools.in_use())
+                .is_none_or(|tools| (drained || tools.shells_settled()) && !tools.in_use())
     }
 }
