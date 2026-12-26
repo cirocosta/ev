@@ -1040,6 +1040,7 @@ struct Inner {
     /// Stops the workspace preparation in progress, which holds `saving`.
     preparing: Option<tokio_util::sync::CancellationToken>,
     broken: Option<SessionError>,
+    refold_failed: bool,
     /// A refused opening has no worker, even if its prefix needs repair.
     opening_refusal: Option<SessionError>,
     partial: String,
@@ -1339,6 +1340,7 @@ impl Session {
                 saving: false,
                 preparing: None,
                 broken: None,
+                refold_failed: false,
                 opening_refusal: None,
                 partial: String::new(),
                 thinking: None,
@@ -2534,9 +2536,13 @@ impl Session {
     /// with `cause`.
     fn restore_durable(owner: &mut Inner, cause: &SessionError) {
         match durable_state(&owner.journal) {
-            Ok(state) => owner.state = state,
+            Ok(state) => {
+                owner.state = state;
+                owner.refold_failed = false;
+            }
             Err(error) => {
                 eprintln!("ev: rebuilding a session's state after a failed write: {error}");
+                owner.refold_failed = true;
                 owner.broken.get_or_insert_with(|| cause.clone());
             }
         }
@@ -2639,6 +2645,10 @@ impl Session {
             return Err(SessionError::conflict(
                 "the session is stopping after a storage failure; retry once it settles",
             ));
+        }
+        // retry can settle uncertain bytes, but cannot replace an untrusted fold.
+        if owner.refold_failed {
+            return check_loaded(owner);
         }
         let cause = owner.broken.clone();
         let interrupted_turn = owner.state.turn.is_some();
