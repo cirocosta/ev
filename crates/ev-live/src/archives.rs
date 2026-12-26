@@ -18,9 +18,11 @@
 //! in the title, the summary, a label, the machine or the repository.
 
 use std::borrow::Cow;
+use std::hash::BuildHasher;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rustc_hash::FxBuildHasher;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -117,8 +119,8 @@ pub struct ArchiveSnap {
     pub query: Arc<str>,
     /// Records of more than one machine show: rows name theirs.
     pub machines: bool,
-    /// `(key, row)` sorted by key, for [`ArchiveSnap::position`].
-    index: Arc<[(SessionKey, u32)]>,
+    /// Key hashes and row positions, sorted for [`ArchiveSnap::position`].
+    index: Arc<[(u64, usize)]>,
     /// Counts the snapshots built.
     pub built: u64,
     /// The snapshot `changed` is relative to.
@@ -132,13 +134,16 @@ pub struct ArchiveSnap {
 }
 
 impl ArchiveSnap {
-    /// Where the record `key` sits in `rows`: O(log n).
+    /// Where `key` sits in `rows`: O(log n + k) for k matching hashes.
     pub fn position(&self, key: &SessionKey) -> Option<usize> {
-        let at = self.index.partition_point(|(k, _)| k < key);
-        self.index
-            .get(at)
-            .filter(|(k, _)| k == key)
-            .map(|(_, row)| *row as usize)
+        // Keys on different machines can share an id and therefore a hash.
+        let hash = FxBuildHasher.hash_one(key);
+        let start = self.index.partition_point(|&(h, _)| h < hash);
+        self.index[start..]
+            .iter()
+            .take_while(|&&(h, _)| h == hash)
+            .map(|&(_, at)| at)
+            .find(|&at| self.rows.get(at).is_some_and(|r| r.summary.key == *key))
     }
 }
 
@@ -279,12 +284,12 @@ fn snapshot(
             before.machines,
         )
     } else {
-        let mut index: Vec<(SessionKey, u32)> = rows
+        let mut index: Vec<_> = rows
             .iter()
             .enumerate()
-            .map(|(at, r)| (r.summary.key.clone(), u32::try_from(at).unwrap_or(u32::MAX)))
+            .map(|(at, row)| (FxBuildHasher.hash_one(&row.summary.key), at))
             .collect();
-        index.sort_by(|a, b| a.0.cmp(&b.0));
+        index.sort_unstable();
         let machines = rows.split_first().is_some_and(|(first, rest)| {
             rest.iter()
                 .any(|r| r.summary.key.machine != first.summary.key.machine)
@@ -432,5 +437,42 @@ pub(crate) async fn run(
                 }
             } => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::firehose::{Firehose, Params};
+
+    #[test]
+    fn positions_distinguish_the_same_id_on_two_machines() {
+        let mut sessions = Firehose::new(Params {
+            sessions: 2,
+            ..Params::default()
+        })
+        .summaries();
+        let rows = ["alpha", "beta"].map(|machine| {
+            let mut summary = sessions.pop().unwrap();
+            summary.key = SessionKey::new(machine, "same");
+            summary.title = "shared title".into();
+            summary.extra = None;
+            summary.status = SessionStatus::Closed;
+            ArchiveRecord {
+                summary: Arc::new(summary),
+                offline: false,
+            }
+        });
+        let mut texts = None;
+        let all = snapshot(&rows, &mut texts, &"".into(), 1, &ArchiveSnap::default());
+        let position =
+            |snap: &ArchiveSnap, machine| snap.position(&SessionKey::new(machine, "same"));
+        assert_eq!(position(&all, "alpha"), Some(0));
+        assert_eq!(position(&all, "beta"), Some(1));
+        assert_eq!(position(&all, "gamma"), None);
+
+        let filtered = snapshot(&rows, &mut texts, &"beta".into(), 2, &all);
+        assert_eq!(position(&filtered, "alpha"), None);
+        assert_eq!(position(&filtered, "beta"), Some(0));
     }
 }
