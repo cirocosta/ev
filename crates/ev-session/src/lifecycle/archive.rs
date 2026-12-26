@@ -6,10 +6,11 @@ use ev_protocol::ArchiveRequest;
 use ev_store::project::{RemovalPolicy, WorkspaceIntent};
 use tokio_util::sync::CancellationToken;
 
+use crate::control::check_controller;
 use crate::journal::AppendClass;
 use crate::{
     Arc, AuthoritativeState, ErrorCode, Inner, Manager, MutexGuard, Result, Session, SessionError,
-    Value, check_controller, json, lock, now, text,
+    Value, json, lock, now, text,
 };
 
 use super::run_project;

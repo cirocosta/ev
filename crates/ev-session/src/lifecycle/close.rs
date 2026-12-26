@@ -2,11 +2,9 @@
 
 use ev_protocol::ArchiveRequest;
 
+use crate::control::check_controller;
 use crate::journal::AppendClass;
-use crate::{
-    Inner, MutexGuard, ResourceCleanup, Result, Session, SessionError, Value, check_controller,
-    json, lock,
-};
+use crate::{Inner, MutexGuard, ResourceCleanup, Result, Session, SessionError, Value, json, lock};
 
 impl Session {
     pub fn close(&self, client: &str) -> Result<()> {

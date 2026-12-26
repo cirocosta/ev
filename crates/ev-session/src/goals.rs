@@ -255,7 +255,7 @@ impl Session {
             return Err(conflict());
         }
         if !claim {
-            crate::check_controller(&owner, client)?;
+            crate::control::check_controller(&owner, client)?;
         }
         Self::admit_action(&owner, client)?;
         self.check_goal_start(&owner, action)?;
