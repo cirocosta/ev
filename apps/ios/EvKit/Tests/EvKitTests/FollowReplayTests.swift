@@ -219,8 +219,8 @@ private func keptLog(in dir: URL, _ lineage: String?, _ lines: [String]) throws 
     #expect(back.seen == ["t3", "live"])
     try FileManager.default.removeItem(at: dir)
     let pruned = await follow(in: dir, after: 3, lineage: named, [
-        answer(nil, [other(1), other(2)]),
-        answer(nil, [other(1), other(2)]),
+        answer("B", [other(1), other(2)]),
+        answer("B", [other(1), other(2)]),
     ])
     #expect(pruned.seen == ["reset", "new1", "new2", "live"])
 }
