@@ -60,7 +60,7 @@ pub fn ambiguous<'a>(
     matches.sort_unstable();
     matches.dedup();
     let groups = || matches.chunk_by(|a, b| a.0 == b.0);
-    let across = if groups().nth(1).is_some() {
+    let across = if matches!(matches.as_slice(), [(first, _), .., (last, _)] if first != last) {
         " across machines"
     } else {
         ""
