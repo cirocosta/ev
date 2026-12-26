@@ -747,6 +747,73 @@ fn an_active_assistant_has_room_to_finish_across_the_ordinary_limit() {
     );
 }
 
+#[cfg(feature = "perf")]
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_assistant_history() {
+    use crate::perf::{self, Mix, Timer};
+    use std::time::Duration;
+
+    perf::header("assistant history: previous exchange before the first model request");
+    for (case, rounds) in [("many turns", 25), ("one long turn", 5000)] {
+        let root = perf::scratch("assistant-history");
+        let manager = open(&root);
+        let first = get(&manager, CHAPTER_BYTES);
+        let previous = first.id();
+        let header = lock(&first.inner).journal.lines()[0].clone();
+        let current = get(&manager, 1).id();
+        manager.shutdown().unwrap();
+        drop(first);
+        drop(manager);
+
+        let mut records = perf::journal_with_rounds(&previous, "/work", 10_000, Mix::Real, rounds);
+        records[0] = crate::journal::decode(&header);
+        let question =
+            records.iter().rev().find(|r| r["type"] == "input").unwrap()["input"]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        let answer = records[records.len() - 2]["message"]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        records.push(json!({
+            "seq": records.len() + 1, "type": "close", "time": "2026-10-31T12:00:00Z"
+        }));
+        let bytes = perf::encode(&records);
+        let size = bytes.len() as u64;
+        perf::write(&root.join("sessions"), &previous, &bytes);
+        drop(records);
+        drop(bytes);
+
+        for loaded in [false, true] {
+            let samples = perf::repeat(1, 5, Duration::from_secs(2), || {
+                let manager = open(&root);
+                let session = manager.get(&current).unwrap();
+                let description = lock(&session.inner).state.session.clone();
+                let _previous = loaded.then(|| manager.get(&previous).unwrap());
+                let timer = Timer::start();
+                let chat = session.previous_exchange(&description).unwrap();
+                let sample = timer.stop();
+                assert_eq!(chat.len() == 2, rounds == 5000);
+                assert_eq!(chat[chat.len() - 2].text, question);
+                assert_eq!(chat[chat.len() - 1].text, answer);
+                manager.shutdown().unwrap();
+                sample
+            });
+            let state = if loaded { "loaded" } else { "cold" };
+            perf::report(
+                "assistant.history",
+                &format!("{case} {state}"),
+                1,
+                size,
+                &samples,
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
 #[test]
 fn cold_readers_grant_headroom_only_to_assistant_journals() {
     use crate::journal::{ASSISTANT_BYTES, ENDING_HEADROOM, Journal, MAX_LOG_BYTES};
