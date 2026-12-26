@@ -293,7 +293,8 @@ import Testing
                 let decoder = JSONDecoder()
                 decoder.keyDecodingStrategy = .convertFromSnakeCase
                 return try decoder.decode(GitHub.OperationStatus.self, from: Data("""
-                {"id":"\(id)","phase":"\(phase)","receipt":{"number":3,"comment_id":9,"thread_id":"node","resolved":true}}
+                {"id":"\(id)","phase":"\(phase)",
+                 "receipt":{"number":3,"comment_id":9,"thread_id":"node","resolved":true}}
                 """.utf8))
             })
             return discussion

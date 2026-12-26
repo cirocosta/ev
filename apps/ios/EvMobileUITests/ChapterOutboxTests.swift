@@ -39,7 +39,8 @@ final class ChapterOutboxTests: XCTestCase {
         let app = openAssistant(address, launchArguments: [
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
         ])
-        let instruction = "Check the release notes, review the build results, and summarize anything that still needs attention."
+        let instruction = "Check the release notes, review the build results, "
+            + "and summarize anything that still needs attention."
         let row = app.buttons["scheduled-run"].firstMatch
         guard row.waitForExistence(timeout: 10) else {
             XCTFail("A scheduled input should be a readable run row, not a user bubble")

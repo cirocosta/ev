@@ -87,7 +87,11 @@ private func card(_ t: Transcript) throws -> AsyncQuestionItem {
 }
 
 @Test func theCardAttributesOnlyTheReplyThatSuppliedItsAnswers() throws {
-    let delegated = #""type":"question.async","async_question":{"kind":"operation","question":"\#(q)","operation_id":"\#(op)","action":{"action":"reply","answers":[{"options":[1]}]},"input":"\#(attempt)","origin":"delegated/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"#
+    let delegated = #"""
+    "type":"question.async","async_question":{"kind":"operation","question":"\#(q)","operation_id":"\#(op)",
+    "action":{"action":"reply","answers":[{"options":[1]}]},"input":"\#(attempt)",
+    "origin":"delegated/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+    """#
     #expect(try card(folded([posted, reply])).fromAssistant == false)
     #expect(try card(folded([posted, delegated, taken])).fromAssistant)
 }
@@ -95,7 +99,10 @@ private func card(_ t: Transcript) throws -> AsyncQuestionItem {
 @Test func aBlockingAnswerKeepsItsDelegatedJournalMarker() throws {
     let t = try folded([
         #""type":"question","question":{"id":"q1","questions":[{"question":"Who?"}]}"#,
-        #""type":"answer","answer":{"question":"q1","answers":[{"text":"Maintainers"}],"delegated":{"session":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","incarnation":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}"#,
+        #"""
+        "type":"answer","answer":{"question":"q1","answers":[{"text":"Maintainers"}],
+        "delegated":{"session":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","incarnation":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}
+        """#,
     ])
     guard case let .question(item)? = t.items.last?.kind else {
         Issue.record("Expected a question row")

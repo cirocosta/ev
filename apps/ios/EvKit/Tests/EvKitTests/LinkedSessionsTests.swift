@@ -50,8 +50,10 @@ func durableLinkedMembershipIsIndependentOfFeedAndNeverReopensFinished(terminalS
         children: [child, other]
     ))
     let data = Data(
-        #"{"parent":"\#(parent)","incarnation":"\#(life)","lineage":"\#(lineage)","children":[{"session":"\#(child)","status":"waiting_question"},{"session":"\#(other)","status":"unknown"}]}"#
-            .utf8
+        #"""
+        {"parent":"\#(parent)","incarnation":"\#(life)","lineage":"\#(lineage)",
+         "children":[{"session":"\#(child)","status":"waiting_question"},{"session":"\#(other)","status":"unknown"}]}
+        """#.utf8
     )
     let response = try JSONDecoder().decode(LinkedStatusResponse.self, from: data)
     #expect(response.matches(request))
@@ -91,12 +93,16 @@ func durableLinkedMembershipIsIndependentOfFeedAndNeverReopensFinished(terminalS
         children: [child]
     ))
     let good = Data(
-        #"{"parent":"\#(parent)","incarnation":"\#(life)","lineage":"\#(lineage)","children":[{"session":"\#(child)","status":"observed_running"}]}"#
-            .utf8
+        #"""
+        {"parent":"\#(parent)","incarnation":"\#(life)","lineage":"\#(lineage)",
+         "children":[{"session":"\#(child)","status":"observed_running"}]}
+        """#.utf8
     )
     let wrong = Data(
-        #"{"parent":"\#(parent)","incarnation":"other","lineage":"\#(lineage)","children":[{"session":"\#(child)","status":"observed_running"}]}"#
-            .utf8
+        #"""
+        {"parent":"\#(parent)","incarnation":"other","lineage":"\#(lineage)",
+         "children":[{"session":"\#(child)","status":"observed_running"}]}
+        """#.utf8
     )
     let client = ServerStub.client { n, _ in
         switch n {
