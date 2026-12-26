@@ -1,0 +1,74 @@
+base 1a0d17e6e8f73a051ef25550aba307fe4b4a8d7e
+podless source 6aab6c008ff1582b2c5233d1a1d494422463beb9
+final source 565daa4fe1e746bebddf0cbeab83ad5044f3af89
+ 50 files changed, 157 insertions(+), 459 deletions(-)
+ apps/ios/EvKit/Sources/EvKit/Client.swift          |   2 +-
+ apps/ios/EvKit/Tests/EvKitTests/CommandTests.swift |   2 +-
+ .../EvKit/Tests/EvKitTests/DiscoveryTests.swift    |   2 +-
+ .../Tests/EvKitTests/SessionInputsTests.swift      |   9 +-
+ .../EvKit/Tests/EvKitTests/SessionLabelTests.swift |   4 +-
+ apps/ios/EvMobileTests/AssistantsTests.swift       |   2 +-
+ apps/ios/EvMobileTests/ForwardTests.swift          |   2 +-
+ apps/ios/EvMobileTests/GoalStartTests.swift        |   4 +-
+ apps/ios/EvMobileTests/GuardedPhotoTests.swift     |   4 +-
+ apps/ios/EvMobileTests/Lists.swift                 |   2 +-
+ apps/ios/EvMobileTests/SessionLabelTests.swift     |   2 +-
+ apps/ios/EvMobileTests/SessionMachineTests.swift   |   2 +-
+ .../EvMobileTests/SessionStartBoundaryTests.swift  |   8 +-
+ apps/ios/EvMobileTests/StopTargetTests.swift       |   4 +-
+ apps/ios/EvMobileTests/UnchangedListTests.swift    |   2 +-
+ crates/ev-cli/src/app.rs                           |   8 +-
+ crates/ev-cli/src/app/turn_tests.rs                |   2 +-
+ crates/ev-cli/src/terminal.rs                      |  11 +-
+ crates/ev-cli/src/terminal/commands.rs             |   6 +-
+ crates/ev-cli/src/terminal/file_picker.rs          |  17 +-
+ crates/ev-cli/src/terminal/files.rs                |  19 +-
+ crates/ev-cli/src/terminal/sessions.rs             |   2 +-
+ crates/ev-cli/src/terminal/shell.rs                |   5 -
+ crates/ev-cli/src/terminal/tests.rs                |  12 +-
+ crates/ev-cli/src/terminal/tests/file_picker.rs    |  12 +-
+ crates/ev-cli/tests/terminal_ui.rs                 |   2 +-
+ crates/ev-client/src/bodies.rs                     |  11 +-
+ crates/ev-client/src/inputs.rs                     |   2 +-
+ crates/ev-client/src/tests.rs                      |  45 ++-
+ crates/ev-desk/src/chrome/details.rs               |   8 +-
+ crates/ev-desk/src/details_ops.rs                  |  10 +-
+ crates/ev-desk/src/review.rs                       |   2 +-
+ crates/ev-desk/src/view_ops.rs                     |   2 +-
+ crates/ev-live/src/facts.rs                        |  14 +-
+ crates/ev-live/tests/live/facts.rs                 |   4 +-
+ crates/ev-protocol/src/authority.rs                |   6 -
+ crates/ev-protocol/src/event.rs                    | 328 ++-------------------
+ crates/ev-protocol/src/lib.rs                      |   2 +-
+ crates/ev-protocol/src/transcript.rs               |   9 +-
+ crates/ev-remote/tests/live_ssh.rs                 |   2 +-
+ crates/ev-server/src/api/tests.rs                  |   2 +-
+ crates/ev-server/src/lib.rs                        |   2 +-
+ .../tests/fixtures/{http-v9.json => http-v10.json} |   0
+ docs/architecture.md                               |   4 +-
+ docs/http-api-routes.md                            |   2 +-
+ docs/http-api.md                                   |   4 +-
+ docs/ios.md                                        |   2 +-
+ docs/remote.md                                     |   4 +
+ docs/sessions.md                                   |   2 +-
+ scripts/ios-chapter-outbox-fixture.py              |   2 +-
+ 50 files changed, 157 insertions(+), 459 deletions(-)
+
+Format and whitespace checks:
+PASS
+
+Retired typed pod names in Rust (expect zero):
+zero matches
+
+API version constants:
+HEAD:apps/ios/EvKit/Sources/EvKit/Client.swift:4:public let evAPIVersion = 10
+HEAD:crates/ev-protocol/src/lib.rs:9:pub const API: u32 = 10;
+Current main and integration:
+1a0d17e6e8f73a051ef25550aba307fe4b4a8d7e	refs/heads/main
+candidate tree:
+6a92d42da3edecc5850b3544ffe881d941b47736
+merge-tree:
+6a92d42da3edecc5850b3544ffe881d941b47736
+Current Swift typed pod references:
+apps/ios/EvMobile/Gallery/QuestionGallery.swift:54:                    + "c8faeefc4), #2091 (unchanged expiry copy removed, a4ad6c45f), and #2008 (recovered pod "
+apps/ios/EvKit/Sources/EvKit/Session.swift:326:    /// as `pool_capacity` when no MicroVM slot was free, and the message.

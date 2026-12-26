@@ -1,0 +1,31 @@
+    Checking ev-protocol v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-protocol)
+    Checking ev-visuals v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-visuals)
+    Checking ev-mermaid v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-mermaid)
+    Checking ev-browser v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-browser)
+    Checking ev-computer v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-computer)
+    Checking ev-mcp v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-mcp)
+    Checking ev-edit v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-edit)
+   Compiling ev-cli v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-cli)
+    Checking ev-raster v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-raster)
+    Checking ev-validate v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-validate)
+    Checking ev-client v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-client)
+    Checking ev-provider v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-provider)
+    Checking ev-voice v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-voice)
+    Checking ev-store v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-store)
+    Checking ev-tools v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-tools)
+    Checking ev-dictation v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-dictation)
+    Checking ev-remote v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-remote)
+    Checking ev-live v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-live)
+    Checking ev-session v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-session)
+    Checking ev-desk v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-desk)
+    Checking ev-server v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-server)
+warning: unused variable: `snap`
+   --> crates/ev-desk/src/details_ops.rs:148:9
+    |
+148 |         snap: &ev_live::SessionSnap,
+    |         ^^^^ help: if this is intentional, prefix it with an underscore: `_snap`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `ev-desk` (lib) generated 1 warning (run `cargo fix --lib -p ev-desk` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 8.91s

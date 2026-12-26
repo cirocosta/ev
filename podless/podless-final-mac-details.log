@@ -1,0 +1,28 @@
+565daa4fe1e746bebddf0cbeab83ad5044f3af89
+   Compiling ev-protocol v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-protocol)
+   Compiling ev-client v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-client)
+   Compiling ev-provider v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-provider)
+   Compiling ev-voice v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-voice)
+   Compiling ev-store v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-store)
+   Compiling ev-tools v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-tools)
+   Compiling ev-dictation v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-dictation)
+   Compiling ev-live v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-live)
+   Compiling ev-session v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-session)
+   Compiling ev-remote v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-remote)
+   Compiling ev-desk v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-desk)
+   Compiling ev-server v0.1.0 (/private/tmp/dot-ev-main-legacy.J0Kogz/head/crates/ev-server)
+    Finished `release` profile [optimized] target(s) in 1m 20s
+     Running unittests src/lib.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/ev_desk-efaac4e63d3e34b4)
+
+running 8 tests
+test chrome::details::tests::a_cost_is_absent_when_unreported ... ok
+test chrome::details::tests::a_turn_in_progress_has_no_token_counts_yet ... ok
+test chrome::details::tests::a_waiting_session_builds_nothing_again_as_the_seconds_pass ... ok
+test chrome::details::tests::home_is_written_as_a_tilde_at_a_directory_boundary ... ok
+test chrome::details::tests::session_labels_follow_snapshot_changes ... ok
+test chrome::details::tests::the_directory_is_the_one_the_facts_carry ... ok
+test chrome::details::tests::the_text_is_built_once_for_the_same_snapshot ... ok
+test chrome::details::tests::tokens_take_the_fewest_characters ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 776 filtered out; finished in 0.00s
+

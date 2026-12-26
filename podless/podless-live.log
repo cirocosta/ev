@@ -1,0 +1,16 @@
+   Compiling ev-client v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api10-podless/crates/ev-client)
+   Compiling ev-live v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/api10-podless/crates/ev-live)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 22.09s
+     Running tests/live/main.rs (/home/cirocosta/.cache/dot-ev2334.lSyMMY/target/debug/deps/live-8adaec6a0a32d324)
+
+running 7 tests
+test facts::a_connection_that_is_not_live_says_so ... ok
+test facts::a_running_turn_and_a_waiting_approval_feed_the_state_line ... ok
+test facts::a_session_event_gives_provider_permissions_directory_skills_and_sources ... ok
+test facts::a_tool_is_named_as_people_read_it ... ok
+test facts::an_observation_gives_the_label_and_the_companions_usage ... ok
+test facts::meta_and_goal_events_say_what_a_person_set ... ok
+test facts::snapshots_share_the_facts_until_a_persisted_event_arrives ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 396 filtered out; finished in 0.00s
+
