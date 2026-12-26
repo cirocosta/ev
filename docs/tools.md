@@ -116,6 +116,24 @@ the model, not to bypass approval.
      {"count":(len rows)})
 ```
 
+For a small UTF-8 CSV file with a header, set `format` to `csv_header`
+when you want to select columns by name. For example, given `ledger.csv`
+with an `amount` column containing numeric strings:
+
+```text
+(let reply (call "read_file" {"path":"ledger.csv","format":"csv_header"})
+     rows (get reply "data" "rows")
+     {"total":(sum row rows (num (get row "value" "amount")))})
+```
+
+Each row has `start_line` and `end_line` (inclusive physical line numbers)
+plus a `value` object keyed by the exact header names. Cells remain strings,
+including empty cells and numbers with leading zeroes. This format reads the
+whole file: omit `line_count` and leave `start_line` unset or set to `1`.
+The input and encoded result are each capped at 2 MiB inside code mode,
+or 64 KiB for a direct `read_file` call. Malformed or oversized CSV fails
+without returning partial rows. Omit `format` to read the raw text instead.
+
 A failed call stops the program; earlier effects are not rolled back.
 A timed-out shell can still be running. Programs cannot recurse into
 code mode or call session, question, or subagent tools. The
