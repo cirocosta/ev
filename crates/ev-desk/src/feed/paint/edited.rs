@@ -36,12 +36,12 @@ pub fn height(files: usize) -> f32 {
     HEAD + (rows + usize::from(more)) as f32 * ROW + FOOT + BELOW
 }
 
-/// Paints the card of `files` and returns the room it took.
+/// Paints the card of `files`; returns its reserved room and painted end.
 #[allow(clippy::cast_precision_loss)]
-pub fn card(c: &mut Canvas, files: &[EditedFile]) -> f32 {
+pub fn card(c: &mut Canvas, files: &[EditedFile]) -> (f32, f32) {
     let room = height(files.len());
     if files.is_empty() {
-        return room;
+        return (0.0, 0.0);
     }
     let st = c.st;
     let (x, right) = (c.left, c.right());
@@ -122,7 +122,7 @@ pub fn card(c: &mut Canvas, files: &[EditedFile]) -> f32 {
         );
         c.hit(Rect::new(x, top, right - x, ROW), Hit::ReviewEdits);
     }
-    room
+    (room, frame.max().y)
 }
 
 #[cfg(test)]

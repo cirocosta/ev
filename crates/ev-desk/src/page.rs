@@ -1289,6 +1289,10 @@ impl Desk {
                                     prepared,
                                     self.md_retirement.tiles(self.wiring.hub()),
                                 );
+                                // quick chat has its own animated reveal clip
+                                if self.panel.is_none() {
+                                    tab.data.paint_bottom_fade(cx);
+                                }
                                 if let Some(draft) = tab.data.composer.draft.as_mut() {
                                     draft.paint(cx, self.draft_frames);
                                 }
