@@ -1,6 +1,5 @@
-//! The mode separators of the feed (`docs/desk.md`, "Mode
-//! changes in the feed"): a change of Plan mode or of the goal is text
-//! set into a rule, drawn from the recorded event.
+//! Feed separators: mode changes and completed compaction are text set
+//! into a rule, drawn from the recorded event.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,11 +24,19 @@ fn event(seq: u64, kind: &str, payload: &serde_json::Value) -> Signal {
     Signal::Event(Box::new(event))
 }
 
+fn feed_list(events: impl IntoIterator<Item = Signal>) -> FeedList {
+    let mut folder = Folder::new(Arc::from("s"));
+    folder.apply(events);
+    FeedList::new(
+        folder.snapshot(Duration::ZERO).rows,
+        Arc::new(Folds::default()),
+    )
+}
+
 /// The mode rows of a journal: Plan mode on and off, a goal set and
 /// paused, and a goal edit, which draws none.
 fn mode_rows() -> Vec<FeedRow> {
-    let mut folder = Folder::new(Arc::from("s"));
-    folder.apply([
+    let list = feed_list([
         event(1, "session", &json!({"id": "s", "cwd": "/w"})),
         event(2, "planning", &json!({"enabled": true})),
         event(3, "planning", &json!({"enabled": false})),
@@ -45,8 +52,6 @@ fn mode_rows() -> Vec<FeedRow> {
         ),
         event(6, "goal", &json!({"id": "g", "action": "pause"})),
     ]);
-    let snap = folder.snapshot(Duration::ZERO);
-    let list = FeedList::new(snap.rows, Arc::new(Folds::default()));
     (0..list.len())
         .filter_map(|i| list.get(i))
         .filter(|row| matches!(row.body(), RowBody::Note(n) if n.kind == NoteKind::Mode))
@@ -128,4 +133,44 @@ fn each_mode_change_is_its_words_set_into_a_rule() {
         assert!((lines[0].w - 16.0).abs() < 0.01, "{word}: {lines:?}");
         assert!(lines[1].w > 100.0, "{word}: {lines:?}");
     }
+}
+
+#[test]
+fn completed_compaction_uses_the_goal_replacement_rule() {
+    let list = feed_list([
+        event(1, "session", &json!({"id": "s", "cwd": "/w"})),
+        event(
+            2,
+            "goal",
+            &json!({"id": "g", "action": "set", "objective": "ship it"}),
+        ),
+        event(
+            3,
+            "goal",
+            &json!({"id": "new", "action": "set", "objective": "ship something else"}),
+        ),
+        event(
+            4,
+            "compact",
+            &json!({"summary": "earlier work", "start": 0}),
+        ),
+    ]);
+    let find = |kind, words| {
+        (0..list.len())
+            .filter_map(|i| list.get(i))
+            .find(
+                |row| matches!(row.body(), RowBody::Note(n) if n.kind == kind && &*n.text == words),
+            )
+            .unwrap_or_else(|| panic!("missing {words:?}"))
+    };
+    let (_, goal) = paint(&find(NoteKind::Mode, "Goal replaced"));
+    let words = "Earlier messages compacted for the model";
+    let (texts, compact) = paint(&find(NoteKind::Compact, words));
+    assert_eq!(goal.len(), 2, "goal replacement rules: {goal:?}");
+    assert_eq!(compact.len(), 2, "compaction rules: {compact:?}");
+    assert_eq!(compact[0], goal[0], "same left stub");
+    assert_eq!(compact[1].y, goal[1].y, "same rule alignment");
+    assert_eq!(compact[1].x + compact[1].w, goal[1].x + goal[1].w);
+    assert!(compact[1].x > goal[1].x, "room for the longer label");
+    assert_eq!(texts, [words], "only the label, no arrow");
 }

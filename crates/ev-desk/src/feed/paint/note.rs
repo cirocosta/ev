@@ -24,6 +24,9 @@ pub const ESTIMATE_SETUP: f32 = LABEL;
 pub const HEAD: f32 = LABEL;
 
 pub fn estimate_note(row: &FeedRow, n: &NoteRow, width: f32) -> f32 {
+    if n.kind == NoteKind::Compact {
+        return LABEL;
+    }
     if matches!(n.kind, NoteKind::Automatic(_)) {
         return HEAD;
     }
@@ -47,13 +50,13 @@ pub fn note(c: &mut Canvas, n: &NoteRow) -> f32 {
     let st = c.st;
     let (x, w) = (c.left, c.w);
     let (glyph, text_style) = match n.kind {
-        NoteKind::Close | NoteKind::Mode => return rule_note(c, &n.text, None),
+        NoteKind::Close | NoteKind::Mode | NoteKind::Compact => return rule_note(c, &n.text, None),
         NoteKind::Voice => return rule_note(c, &n.text, Some(Icon::Waveform)),
         NoteKind::Automatic(from) => return automatic(c, n, from),
         NoteKind::Error => ("\u{26A0}", st.error),
         NoteKind::Mail => return mail(c, n),
         NoteKind::Fork => ("\u{2442}", st.small),
-        NoteKind::Compact | NoteKind::CompactRequested => ("\u{2193}", st.small),
+        NoteKind::CompactRequested => ("\u{2193}", st.small),
         NoteKind::Discard => ("\u{2715}", st.small),
         NoteKind::Diagram | NoteKind::FileEdit => ("\u{2022}", st.small),
     };
