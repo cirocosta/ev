@@ -1,8 +1,12 @@
 """Checks for the benchmark comparison's parsing, combining, and flags."""
 
+import shlex
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
+from unittest.mock import patch
 
-from perf_compare import combine, compare, parse_bench, render, unreported
+from perf_compare import combine, compare, parse_bench, render, run, unreported
 
 
 def row(ns, ns_min=None, **counts):
@@ -25,6 +29,15 @@ def summary(rows):
 
 
 class PerfCompare(unittest.TestCase):
+    def test_run_logs_argument_boundaries_without_changing_the_command(self):
+        cmd = ["git", "worktree", "add", "target dir/it's here", ""]
+        log = StringIO()
+        with patch("perf_compare.subprocess.run") as execute, redirect_stderr(log):
+            self.assertIs(run(cmd, text=True), execute.return_value)
+        execute.assert_called_once_with(cmd, check=False, text=True)
+        self.assertTrue(log.getvalue().startswith("+ "))
+        self.assertEqual(shlex.split(log.getvalue()[2:]), cmd)
+
     def test_parse_ignores_other_output(self):
         text = 'running 1 test\nEV_BENCH {"a": 1}\n| table |\nEV_BENCH {"a": 2}\n'
         self.assertEqual(parse_bench(text), [{"a": 1}, {"a": 2}])

@@ -6,6 +6,7 @@ The result is advice: times move with machine load, counts do not.
 
 import json
 import os
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -169,7 +170,7 @@ def render(rows, show_all):
 
 
 def run(cmd, **kwargs):
-    print("+", " ".join(map(str, cmd)), file=sys.stderr, flush=True)
+    print("+", shlex.join(map(str, cmd)), file=sys.stderr, flush=True)
     return subprocess.run(cmd, check=False, **kwargs)
 
 
