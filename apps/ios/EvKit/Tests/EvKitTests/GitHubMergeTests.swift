@@ -22,7 +22,7 @@ private func detail(
     #expect(offer.methods == [.squash, .rebase])
     #expect(offer.standing == .ready)
     let sent = try GitHub.encoder.encode(offer.operation(id: "a", method: .rebase))
-    #expect(String(decoding: sent, as: UTF8.self) == """
+    #expect(String(validating: sent, as: UTF8.self) == """
     {"base":"main","commit_id":"abc123","id":"a","kind":"pull.merge","merge_method":"rebase","number":7}
     """)
 }

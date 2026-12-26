@@ -8,7 +8,8 @@ private let release = SessionLabel(named: "release")
 private let backend = SessionLabel(named: "backend")
 
 private func entry(_ labels: [SessionLabel], revision: Int) throws -> Data {
-    let list = try String(decoding: JSONEncoder().encode(labels), as: UTF8.self)
+    let encoded = try JSONEncoder().encode(labels)
+    let list = try #require(String(validating: encoded, as: UTF8.self))
     return Data(
         #"{"id":"s","status":"idle","incarnation":"life","labels":\#(list),"label_revision":\#(revision)}"#.utf8
     )
@@ -77,7 +78,8 @@ private final class LabelStub: URLProtocol, @unchecked Sendable {
                 server.losesNext = false
                 return nil
             }
-            let list = (try? JSONEncoder().encode(edit.labels)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+            let encoded = try? JSONEncoder().encode(edit.labels)
+            let list = encoded.flatMap { String(validating: $0, as: UTF8.self) } ?? "[]"
             let receipt = #"{"request_id":"\#(edit.request_id)","revision":\#(edit.expected_revision + 1),"#
                 + #""labels":\#(list)}"#
             return (200, Data(receipt.utf8))

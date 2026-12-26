@@ -7,7 +7,8 @@ private let backend = SessionLabel(named: "backend")
 private let work = SessionLabel(id: "project:" + String(repeating: "a", count: 32), name: "Work")
 
 private func labelled(_ labels: [SessionLabel], revision: Int, life: String = "life") throws -> SessionInfo {
-    let list = try String(decoding: JSONEncoder().encode(labels), as: UTF8.self)
+    let encoded = try JSONEncoder().encode(labels)
+    let list = try #require(String(validating: encoded, as: UTF8.self))
     return try session(#""incarnation":"\#(life)","labels":\#(list),"label_revision":\#(revision)"#)
 }
 

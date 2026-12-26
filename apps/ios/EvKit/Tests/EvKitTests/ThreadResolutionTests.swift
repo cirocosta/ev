@@ -21,7 +21,8 @@ struct ThreadResolutionTests {
 
     @Test func onlyThePermittedDirectionIsOffered() throws {
         let row = try thread("""
-        ,"resolved":false,"resolution_target":{"thread_id":"node","viewer_can_resolve":true,"viewer_can_unresolve":false}
+        ,"resolved":false,"resolution_target":{"thread_id":"node",
+        "viewer_can_resolve":true,"viewer_can_unresolve":false}
         """)
         let target = try #require(row.resolutionTarget)
         #expect(target.desiredState(from: row.resolved, root: row.id) == true)
@@ -34,10 +35,11 @@ struct ThreadResolutionTests {
     @Test func invalidNodeIDsFailClosed() throws {
         for id in ["", "  \u{00a0}\u{2003}", "node\u{0000}", "node\u{0085}", String(repeating: "é", count: 513)] {
             let json = try JSONEncoder().encode(id)
-            let row =
-                try thread(
-                    ",\"resolution_target\":{\"thread_id\":\(String(decoding: json, as: UTF8.self)),\"viewer_can_resolve\":true,\"viewer_can_unresolve\":true}"
-                )
+            let node = try #require(String(validating: json, as: UTF8.self))
+            let row = try thread("""
+            ,"resolution_target":{"thread_id":\(node),
+            "viewer_can_resolve":true,"viewer_can_unresolve":true}
+            """)
             #expect(row.resolutionTarget == nil)
             #expect(row.id == 3_123_456_789)
         }
