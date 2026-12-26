@@ -38,9 +38,6 @@ use crate::request::{RequestError, client_error_text};
 pub struct ArchiveStep {
     /// Take control of the session first: the user confirmed it.
     pub claim: bool,
-    /// Discard the managed workspace with its uncommitted files and
-    /// unpushed commits: the user confirmed it for this session.
-    pub force: bool,
     /// The step's session is the one the user archived: it keeps the
     /// approved summary, which is the session's own while it has none.
     pub owner: bool,
@@ -51,9 +48,6 @@ pub struct ArchiveStep {
 pub enum ArchiveError {
     /// Another client controls the session. Nothing was claimed.
     NotController,
-    /// The workspace holds uncommitted files or unpushed commits, so it
-    /// was kept; the session is closed.
-    WorkspaceDirty(Arc<str>),
     /// The archive may or may not have happened: the connection was
     /// lost, the answer could not be read, or a proxy answered in the
     /// server's place. It was not sent again.
@@ -69,9 +63,6 @@ impl std::fmt::Display for ArchiveError {
         match self {
             Self::NotController => f.write_str(
                 "Another client has control. Click the archive button again to take control and archive.",
-            ),
-            Self::WorkspaceDirty(_) => f.write_str(
-                "Workspace kept: uncommitted files or unpushed commits prevent cleanup.",
             ),
             Self::Uncertain(message) | Self::Refused { message, .. } => f.write_str(message),
             Self::Failed(error) => error.fmt(f),
@@ -95,7 +86,6 @@ pub(crate) fn archive_error(error: &Error) -> ArchiveError {
     let message = client_error_text(error);
     match (error, error.code()) {
         (_, Some("not_controller")) => ArchiveError::NotController,
-        (_, Some("workspace_dirty")) => ArchiveError::WorkspaceDirty(message.as_ref().into()),
         // a refusal with a code that proves the server did nothing
         (Error::Refused { code, .. }, _) if proves_nothing_happened(code) => {
             ArchiveError::Refused {
@@ -133,15 +123,6 @@ pub struct ArchiveReport {
     pub stopped: Option<(SessionKey, ArchiveError)>,
     /// How many of the sessions are subagents of the first.
     pub subagents: usize,
-}
-
-/// What the user asked to archive.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ArchiveMode {
-    /// Take control of sessions another client controls.
-    pub claim: bool,
-    /// The session whose workspace is discarded with its changes.
-    pub discard: Option<SessionKey>,
 }
 
 /// The sessions a check reads: the directory's, or the listings a
@@ -679,10 +660,6 @@ mod tests {
             archive_error(&refused("not_controller", "x")),
             ArchiveError::NotController
         );
-        assert!(matches!(
-            archive_error(&refused("workspace_dirty", "x")),
-            ArchiveError::WorkspaceDirty(_)
-        ));
         // the codes a server sends before it acts mean it did nothing
         for code in [
             "conflict",

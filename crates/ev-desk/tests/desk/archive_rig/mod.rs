@@ -193,8 +193,8 @@ impl Source for Scripted {
             let answer = {
                 let mut wire = world.wire.lock().expect("wire");
                 wire.calls.push(format!(
-                    "archive {} claim={} force={} owner={}",
-                    session.id, step.claim, step.force, step.owner
+                    "archive {} claim={} owner={}",
+                    session.id, step.claim, step.owner
                 ));
                 wire.archive_answers
                     .get_mut(&*session.id)

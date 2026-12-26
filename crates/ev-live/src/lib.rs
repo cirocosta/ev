@@ -35,8 +35,7 @@ pub mod trace;
 pub mod tree;
 
 pub use archive_ops::{
-    ArchiveError, ArchiveMode, ArchiveReport, ArchiveStep, DeleteError, DeletePlan, DeleteReport,
-    PlanRefusal,
+    ArchiveError, ArchiveReport, ArchiveStep, DeleteError, DeletePlan, DeleteReport, PlanRefusal,
 };
 pub use archives::{ArchiveRecord, ArchiveSnap, ArchiveState};
 pub use ev_client::AssistantCatalogEntry;

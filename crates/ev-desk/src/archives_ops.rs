@@ -13,9 +13,7 @@ use ev_draw::color::Paint;
 use ev_draw::frame::Slot as DrawSlot;
 use ev_draw::geom::{Point, Rect};
 use ev_draw::instance::Instance;
-use ev_live::{
-    ArchiveError, ArchiveMode, ArchiveReport, DeletePlan, DeleteReport, PlanRefusal, SessionKey,
-};
+use ev_live::{ArchiveError, ArchiveReport, DeletePlan, DeleteReport, PlanRefusal, SessionKey};
 use ev_ui::{PaintCx, Ui};
 use std::fmt::Write as _;
 
@@ -807,28 +805,25 @@ impl Desk {
             self.notify("The assistant is one lasting conversation: it cannot be archived.".into());
             return;
         }
-        // the server removes the workspace under an open file: refuse while
-        // a file of the session or of a subagent under it has unsaved edits
-        // or a save in flight, as a delete does
+        // Closing the session ends its editing context. Keep drafts and
+        // pending saves available until they are settled.
         if let Some(why) = self.archive_blocker(key) {
             self.notify(why.to_owned());
             return;
         }
         let claim = self.archive_armed.as_ref() == Some(key);
         self.archive_armed = None;
-        let mode = ArchiveMode {
-            claim,
-            discard: None,
-        };
         let (inbox, waker) = (std::sync::Arc::clone(&self.inbox), self.cx.waker.clone());
         let asked = key.clone();
         let host = self.notice_host();
         let name = self.archive_name(key);
         self.notify_at(host, archive_pending(&name));
         self.archive_noticed = Some(key.clone());
-        self.wiring.hub().archive_session(key, mode, move |report| {
-            inbox.push(Mail::Archived(host, asked, name, report), &waker);
-        });
+        self.wiring
+            .hub()
+            .archive_session(key, claim, move |report| {
+                inbox.push(Mail::Archived(host, asked, name, report), &waker);
+            });
     }
 
     /// What the notices call a session being archived: its title, as the
@@ -930,12 +925,6 @@ impl Desk {
             ArchiveError::NotController => {
                 self.archive_armed = Some(key.clone());
                 self.notify_at(host, CONTROL.to_owned());
-            }
-            ArchiveError::WorkspaceDirty(_) => {
-                // the session is closed and its workspace is kept: the
-                // library shows the record with its cleanup pending
-                self.notify_at(host, error.to_string());
-                self.open_archives();
             }
             ArchiveError::Uncertain(_) => {
                 // the server may have acted: not "could not"
