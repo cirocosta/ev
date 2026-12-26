@@ -65,29 +65,35 @@ fn count_block(block: &[u8; 64]) -> usize {
     block.iter().map(|&b| usize::from(b == b'\n')).sum()
 }
 
-/// The place of the `n`th newline (from 1) at or after `from`. A result
-/// has hundreds of lines and a chunk ends every 40, so blocks of 64 bytes
-/// are counted whole (a loop the compiler vectorizes) and only the block
-/// that holds the newline is walked.
-fn nth_newline(bytes: &[u8], from: usize, mut n: usize) -> Option<usize> {
+/// The end (excluding the closing newline) and line count of a chunk.
+/// Count whole blocks until the one that holds the last newline. If the
+/// text runs out first, keep the count instead of scanning the tail again.
+fn chunk_end(bytes: &[u8], from: usize, limit: usize) -> (usize, usize) {
     let mut at = from;
-    while let Some(Ok(block)) = bytes.get(at..at + 64).map(<&[u8; 64]>::try_from) {
+    let mut left = limit;
+    for block in bytes[from..].as_chunks::<64>().0 {
         let seen = count_block(block);
-        if seen >= n {
+        if seen >= left {
             break;
         }
-        n -= seen;
+        left -= seen;
         at += 64;
+    }
+    // Often only the closing newline remains. The last line counts
+    // whether the newline is present or the text ends first.
+    if left == 1 {
+        let end = memchr::memchr(b'\n', &bytes[at..]).map_or(bytes.len(), |i| at + i);
+        return (end, limit);
     }
     for (i, &b) in bytes[at..].iter().enumerate() {
         if b == b'\n' {
-            n -= 1;
-            if n == 0 {
-                return Some(at + i);
+            left -= 1;
+            if left == 0 {
+                return (at + i, limit);
             }
         }
     }
-    None
+    (bytes.len(), limit - left + 1)
 }
 
 /// The rows of `text`: chunks of at most 15, then 40 lines, then the
@@ -127,15 +133,7 @@ pub fn output_at(
         } else {
             CHUNK_LINES
         };
-        // the chunk ends before the newline that closes its last line.
-        let (end, last, lines) = match nth_newline(source.as_bytes(), from, limit) {
-            Some(at) => (at, false, limit),
-            None => (
-                source.len(),
-                true,
-                count_newlines(&source.as_bytes()[from..]) + 1,
-            ),
-        };
+        let (end, lines) = chunk_end(source.as_bytes(), from, limit);
         let lines = u32::try_from(lines).unwrap_or(u32::MAX);
         out.push(text_piece(
             base + index,
@@ -153,7 +151,7 @@ pub fn output_at(
         ));
         line += lines;
         index += 1;
-        if last {
+        if end == source.len() {
             break;
         }
         from = end + 1;
@@ -238,10 +236,7 @@ pub fn terminal(surface: &Surface<'_>, depth: u8, out: &mut Vec<Piece>) -> u64 {
     ));
     let mut index = 1u64;
     while from < body.len() {
-        let (stop, last, lines) = match nth_newline(bytes, from, CHUNK_LINES) {
-            Some(at) => (at, false, CHUNK_LINES),
-            None => (body.len(), true, count_newlines(&bytes[from..]) + 1),
-        };
+        let (stop, lines) = chunk_end(bytes, from, CHUNK_LINES);
         out.push(text_piece(
             TERMINAL + index,
             depth,
@@ -258,7 +253,7 @@ pub fn terminal(surface: &Surface<'_>, depth: u8, out: &mut Vec<Piece>) -> u64 {
         ));
         line += lines;
         index += 1;
-        if last {
+        if stop == bytes.len() {
             break;
         }
         from = stop + 1;
@@ -680,6 +675,44 @@ mod tests {
     use ev_protocol::Hunk;
 
     use super::*;
+
+    #[test]
+    fn output_chunk_boundaries_match_a_line_scan() {
+        for limit in [PREVIEW_LINES, CHUNK_LINES] {
+            let mut text = "x\n".repeat(limit - 1) + &"y".repeat(100);
+            let end = text.len();
+            assert_eq!(chunk_end(text.as_bytes(), 0, limit), (end, limit));
+            text.push('\n');
+            assert_eq!(chunk_end(text.as_bytes(), 0, limit), (end, limit));
+        }
+        for text in [
+            String::new(),
+            "\n".repeat(200),
+            "x".repeat(CAP),
+            "é文\r\n".repeat(200),
+            format!(
+                "{}\n{}\n{}\n",
+                "a".repeat(63),
+                "b".repeat(64),
+                "c".repeat(65)
+            )
+            .repeat(20),
+        ] {
+            for from in [0, 1, 63, 64, 65, text.len()] {
+                let Some(tail) = text.get(from..) else {
+                    continue;
+                };
+                for limit in [PREVIEW_LINES, CHUNK_LINES] {
+                    let mut ends = tail.match_indices('\n').map(|(at, _)| from + at);
+                    let expected = match ends.nth(limit - 1) {
+                        Some(end) => (end, limit),
+                        None => (text.len(), tail.split('\n').count()),
+                    };
+                    assert_eq!(chunk_end(text.as_bytes(), from, limit), expected);
+                }
+            }
+        }
+    }
 
     fn facts(lines: usize, more: u64) -> DiffFacts {
         DiffFacts {
