@@ -18,6 +18,18 @@
 //!   that needs recovery.
 //! - Use [`Manager::get`] when the caller needs the session owner. Loading
 //!   can recover interrupted work; do not use it as a read-only lookup.
+//!
+//! # Submitting input
+//!
+//! Use [`Session::submit_receipt`] when the caller needs durable evidence
+//! of admission. An [`Admission`] identifies a journal sequence and lineage;
+//! it does not mean the input has run or the turn has finished. A blank
+//! no-op returns no receipt. To retry an uncertain submission, keep the
+//! original input ID and content rather than submitting it as new work.
+//!
+//! Use the incarnation guard on the command itself when a client is acting
+//! on a previously observed session. [`Session::check_incarnation`] is a
+//! preflight check, not a substitute for the guard at admission.
 mod assistant;
 pub use assistant::{
     CatalogEntry as AssistantCatalogEntry, legacy_visible as legacy_session_discoverable,
