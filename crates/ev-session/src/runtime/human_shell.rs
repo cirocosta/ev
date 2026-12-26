@@ -143,11 +143,6 @@ impl Session {
         if let Some(reason) = refuses(&owner.state.view.session.settings) {
             return Err(SessionError::conflict(reason));
         }
-        if owner.state.has_pod() {
-            return Err(SessionError::conflict(
-                "direct shell commands are not supported in pod sessions",
-            ));
-        }
         Ok(())
     }
 

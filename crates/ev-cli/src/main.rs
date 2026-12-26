@@ -9,8 +9,6 @@ macro_rules! say {
 
 mod app;
 mod args;
-mod compute;
-mod devcontainer;
 mod dictate;
 mod help;
 mod judge;
@@ -18,7 +16,6 @@ mod login_path;
 mod mcp;
 mod pair;
 mod paths;
-mod pod;
 mod remote;
 mod schedules;
 mod selection;
@@ -30,9 +27,7 @@ mod time;
 mod top;
 mod turn;
 mod view;
-mod vm;
 mod volumes;
-mod worker;
 
 use std::fmt;
 
@@ -45,6 +40,15 @@ const BUILD: &str = env!("EV_BUILD");
 const USAGE: &str = include_str!("usage.txt");
 
 type Result<T> = std::result::Result<T, Error>;
+
+/// A helper's failure becomes this process's exit status.
+fn child_exit(status: std::process::ExitStatus) -> Result<()> {
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Error::Child(status.code().unwrap_or(1)))
+    }
+}
 
 fn current_thread_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()

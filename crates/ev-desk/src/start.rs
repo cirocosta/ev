@@ -1300,7 +1300,6 @@ impl Desk {
                     effort: create.effort,
                     permissions: create.permissions,
                 },
-                pod: None,
             };
             (
                 StartRequest::Volume(request),

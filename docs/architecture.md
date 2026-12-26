@@ -19,7 +19,7 @@ the workspace [manifest](../Cargo.toml) identifies the revision.
 | HTTP and daemon | [ev-server](../crates/ev-server/src/lib.rs); routes, authentication, transport and lifecycle |
 | Session authority | [ev-session](../crates/ev-session/src/lib.rs); journals, turns, recovery and subscriptions |
 | Execution | [ev-tools](../crates/ev-tools/src/lib.rs) and browser, desktop and MCP extensions; provider calls and credentials in [ev-provider](../crates/ev-provider/src/lib.rs) |
-| Host state and remote workers | [ev-store](../crates/ev-store/src/lib.rs) owns projects, volumes, schedules and notifications, not session history; [ev-remote](../crates/ev-remote/src/lib.rs) handles worker transports and bundles; [ev-vm](../crates/ev-vm/src/lib.rs) handles Firecracker processes and private disks |
+| Host state and remote workers | [ev-store](../crates/ev-store/src/lib.rs) owns projects, volumes, schedules and notifications, not session history; [ev-remote](../crates/ev-remote/src/lib.rs) handles SSH transports and worker bundles |
 | Desktop | `ev-desk` owns presentation and policy; `ev-live` is its drawing-independent data plane; `ev-edit` is the document editor and preview |
 | Native phone | [EvKit](../apps/ios/EvKit/Package.swift) owns wire and following; `EvMobile` owns UI, drafts, selection and audio |
 | Visuals | `ev-mermaid` produces a scene, `ev-visuals` prepares a bounded SVG subset, `ev-validate` checks closed Markdown fences, and `ev-raster` performs CPU raster work |
@@ -120,13 +120,11 @@ and the companion file. A retry checks under the manager fence that it still
 owns the same loaded session or tombstoned journal before removing anything.
 
 [Workspace binding](../crates/ev-session/src/lifecycle/workspace.rs) checks
-recorded volume, managed workspace, and discovery links before use. For
-managed projects it verifies the existing store without creating or syncing
-the managed root. Synchronous archive and volume code use this module's
-bounded runtime bridge for async store operations, not for verification.
+the recorded volume before use. Synchronous volume code uses this module's
+bounded runtime bridge for async Git source acquisition.
 
 [Session creation](../crates/ev-session/src/lifecycle/creation.rs) owns
-admission, discovery, and the first journal record. It allocates private
+admission and the first journal record. It allocates private
 general directories for ordinary sessions and assistants without a project
 only after admission determines that a session is new.
 
@@ -142,13 +140,11 @@ field is `review`; for `question.async`, it is `async_question`.
 
 | Type | Meaning |
 | --- | --- |
-| `session` | First record: id, directory, settings, and what the session is (child, fork, volume, pod, assistant chapter) |
-| `workspace_base` | The source commit pinned for a managed workspace; no current code path writes it |
+| `session` | First record: id, directory, settings, and what the session is (child, fork, volume, assistant chapter) |
 | `workspace_sources` | The pinned sources of a session that was recorded before them |
-| `workspace_ready` | The session's volume is filled and any pod started; carries the instructions and skill catalog found there |
+| `workspace_ready` | The session's volume is filled; carries the instructions and skill catalog found there |
 | `workspace_error` | Preparing the volume failed |
 | `workspace_retry` | Preparation began again; clears the error |
-| `pod.restart` | The pod was gone and the server started another from the session's volume |
 | `project.association` | A move between work projects, in journals from before labels; only replayed |
 | `labels.set` | Guarded organizational label replacement; never changes execution or resources |
 | `settings` | Provider, model, or effort changes from the next turn on |

@@ -26,7 +26,8 @@ struct Job {
 #[derive(PartialEq)]
 struct Intent {
     request: Value,
-    listed_only: bool,
+    // a retry can observe progress only within the original trust context.
+    trusted: bool,
     environment: BTreeMap<String, String>,
 }
 
@@ -110,7 +111,6 @@ pub(crate) fn start(
 ) -> Result<Response, ServerError> {
     let (id, request) = ev_session::Manager::volume_launch_intent(raw)?;
     let launch = request.clone();
-    let listed_only = !app.trusted;
     let manager = app.sessions.clone();
     let effective_environment: BTreeMap<_, _> = environment
         .iter()
@@ -119,7 +119,7 @@ pub(crate) fn start(
         .collect();
     let job = Intent {
         request,
-        listed_only,
+        trusted: app.trusted,
         environment: effective_environment,
     };
     register(app, id, job, DEADLINE, move |cancel, progress, recorded| {
@@ -128,21 +128,14 @@ pub(crate) fn start(
             .unwrap_or_default()
             .to_owned();
         let session = if early {
-            manager.create_volumes_early(
-                launch,
-                environment,
-                listed_only,
-                cancel,
-                progress,
-                &|session| {
-                    // a refusal here comes again with the result.
-                    if let Ok(info) = session.created(&permissions) {
-                        recorded(&info);
-                    }
-                },
-            )
+            manager.create_volumes_early(launch, environment, cancel, progress, &|session| {
+                // a refusal here comes again with the result.
+                if let Ok(info) = session.created(&permissions) {
+                    recorded(&info);
+                }
+            })
         } else {
-            manager.create_volumes(launch, environment, listed_only, cancel, progress)
+            manager.create_volumes(launch, environment, cancel, progress)
         };
         session?.created(&permissions).map_err(Into::into)
     })
@@ -292,7 +285,7 @@ mod tests {
     fn intent() -> Intent {
         Intent {
             request: json!({}),
-            listed_only: false,
+            trusted: true,
             environment: BTreeMap::new(),
         }
     }
@@ -333,7 +326,7 @@ mod tests {
                     if before_journal {
                         cancel.cancel();
                     }
-                    manager.create_volumes(launch, Vec::new(), false, cancel, &|step| {
+                    manager.create_volumes(launch, Vec::new(), cancel, &|step| {
                         progress(step);
                         if !before_journal && step == "Creating workspace" {
                             std::fs::rename(&source, &moved).unwrap();

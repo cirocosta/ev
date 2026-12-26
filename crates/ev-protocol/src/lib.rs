@@ -99,12 +99,12 @@ pub struct StopChildren {
     pub children: Vec<String>,
 }
 
-/// Options for `PUT /v1/sessions/{id}/archive`.
+/// Archive guards, review, and the internal historical receipt choice.
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ArchiveRequest {
+    #[serde(skip_deserializing)]
     pub keep_workspace: bool,
-    pub force: bool,
     pub review: Option<serde_json::Value>,
     /// The session entry's turn id, or an empty string for no active turn.
     #[serde(deserialize_with = "present_string")]

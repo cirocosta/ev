@@ -277,11 +277,6 @@ impl Session {
                 };
                 let mut owner = lock(&session.inner);
                 session.finish_worker_locked(&mut owner, &id, &cancel, usage, error.as_deref());
-                if owner.state.has_pod() {
-                    drop(owner);
-                    session.checkpoint_after_turn();
-                    owner = lock(&session.inner);
-                }
                 let _ = session.after_turn(&mut owner);
                 owner.named_turn_sources = None;
                 owner.cancel = None;
@@ -322,25 +317,6 @@ impl Session {
         }
         // a turn that another path ends must not inherit this worker's note.
         owner.missing_key = None;
-    }
-    /// Copy a pod's files back after a turn.
-    fn checkpoint_after_turn(self: &Arc<Self>) {
-        let session = self.clone();
-        // the copy takes seconds; the next turn need not wait for it.
-        thread::spawn(move || {
-            if let Err(error) = session
-                .manager()
-                .and_then(|manager| manager.checkpoint_pod(&session))
-            {
-                // the pod holds the turn's only copy; keep it.
-                eprintln!("ev pod checkpoint: {error}");
-            } else if let Err(error) = session
-                .manager()
-                .and_then(|manager| manager.hibernate_when_idle(&session))
-            {
-                eprintln!("ev pod idle: {error}");
-            }
-        });
     }
     fn deliver(&self, owner: &mut Inner, input: &Input) -> Result<()> {
         self.append(
@@ -431,9 +407,6 @@ impl Session {
                     description["skills"].clone(),
                 )
                 .unwrap_or_default();
-                if description["pod"].is_object() {
-                    return self.pod_toolset(&description, cwd, skills);
-                }
                 let blobs = self.blob_store();
                 let browser = ev_tools::integrations::BrowserTools::new(
                     ev_browser::Config {
@@ -554,28 +527,6 @@ impl Session {
             inner: ev_tools::decisions::DecisionTools::new(decide),
         }
     }
-    /// The pod runs the core tools in its workspace; host integrations
-    /// would escape it, so a pod session does without them. The session's
-    /// volume, `cwd`, holds the same files on this server.
-    pub(crate) fn pod_toolset(
-        self: &Arc<Self>,
-        description: &Value,
-        cwd: PathBuf,
-        skills: Vec<ev_protocol::Skill>,
-    ) -> Arc<ev_tools::ToolSet> {
-        let workspace = PathBuf::from(crate::pods::pod_workspace(description));
-        let tools = ev_tools::ToolSet::new(workspace, crate::BTreeMap::new())
-            .with_server_directory(cwd)
-            .with_skills(skills);
-        let runner = self
-            .manager()
-            .ok()
-            .and_then(|manager| manager.pod_runner(self, description));
-        Arc::new(match runner {
-            Some(runner) => tools.with_runner(runner),
-            None => tools.with_runner(Arc::new(crate::pods::Unavailable)),
-        })
-    }
     /// The request a provider call with `tools` sends; the turn loop builds
     /// its own, with the record count beside it.
     #[cfg(test)]
@@ -628,17 +579,14 @@ impl Session {
             self.config.prompt_lab.as_deref(),
             allowed,
         ));
-        let pod = session["pod"].is_object();
         if !session["parent"].is_object() {
             specs.push(question_spec());
             specs.push(crate::async_questions::spec());
         }
-        if !pod {
-            if self.native_planning(session) {
-                specs.push(crate::planning::spec());
-            }
-            specs.push(crate::delegation::subagent_spec());
+        if self.native_planning(session) {
+            specs.push(crate::planning::spec());
         }
+        specs.push(crate::delegation::subagent_spec());
         specs.extend(
             ev_tools::sessions::definitions()
                 .into_iter()
@@ -668,7 +616,7 @@ impl Session {
                     tool
                 }),
         );
-        if !pod && self.config.bugs.is_some() {
+        if self.config.bugs.is_some() {
             specs.push(crate::bugs::spec());
         }
         tools.add_specs(&mut specs);
@@ -842,17 +790,6 @@ impl Session {
                 if compact {
                     // the provider may have changed since the request.
                     return (Usage::default(), Some(CLAUDE_COMPACTS.into()));
-                }
-                if lock(&self.inner).state.has_pod() {
-                    // the Claude CLI runs its own tools where it runs, which is
-                    // the server, not the session's pod.
-                    return (
-                        Usage::default(),
-                        Some(
-                            "Claude runs its own tools on the server, so it cannot work in a pod; choose another provider for this session"
-                                .into(),
-                        ),
-                    );
                 }
                 if let Err(error) = store.session_enabled(&connection) {
                     return (Usage::default(), Some(error.to_string()));

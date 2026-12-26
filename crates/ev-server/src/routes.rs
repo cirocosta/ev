@@ -226,7 +226,6 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/server/timing", CLIENT, Empty, Blocking(api::timing)),
         route(M::GET, "/v1/machines", LOCAL, Empty, Blocking(api::machines)),
         route(M::GET, "/v1/directories", LOCAL, Empty, Async(crate::files::host_directories)),
-        route(M::GET, "/v1/compute-pools", LOCAL, Empty, Blocking(api::compute)),
         route(M::GET, "/v1/activity", CLIENT, Empty, Async(api::activity)),
         route(M::GET, "/v1/jira/mine", CLIENT, Empty, Async(jira::mine)),
         route(M::GET, "/v1/jira/issues/{}", CLIENT, Empty, Async(jira::issue)),

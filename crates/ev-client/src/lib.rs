@@ -29,9 +29,9 @@ mod volumes;
 pub use ev_protocol::CreateSession as Create;
 pub use ev_protocol::machine::Disk;
 pub use ev_protocol::{
-    ComputePool, SESSION_INPUTS_CAPABILITY, SESSION_PAGE_CAPABILITY, VolumeInfo, VolumeInput,
+    SESSION_INPUTS_CAPABILITY, SESSION_PAGE_CAPABILITY, VolumeInfo, VolumeInput,
 };
-pub use volumes::{PodRequest, VolumeSessionCreate};
+pub use volumes::VolumeSessionCreate;
 pub mod pairing;
 pub mod provider_metrics;
 pub mod provider_settings;

@@ -102,12 +102,8 @@ impl Profiles {
                 "remote name must be nonempty, contain no whitespace, and differ from local".into(),
             ));
         }
-        // --remote reads vm:DIR as a VM's state directory, never as a name.
         if name.starts_with("vm:") {
-            return Err(Error::Invalid(
-                "remote name must not start with vm:, which --remote reads as a VM state directory"
-                    .into(),
-            ));
+            return Err(Error::Invalid("vm: remotes are no longer supported".into()));
         }
         Client::remote(&remote.url, &remote.token, "validate")?;
         self.remotes.insert(name.to_owned(), remote);

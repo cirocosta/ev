@@ -1365,7 +1365,7 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
             permissions: "read-only".into(),
         }
     );
-    assert!(request.pod.is_none());
+    assert!(serde_json::to_value(request).unwrap().get("pod").is_none());
     assert_eq!(label_names(request.labels.as_ref()), ["backend", "release"]);
     assert_eq!(
         request.inputs,

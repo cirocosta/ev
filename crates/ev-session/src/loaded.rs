@@ -77,10 +77,7 @@ impl Manager {
         let cwd = {
             let owner = lock(&session.inner);
             let description = &owner.state.session;
-            (!managed(description)
-                && !description["discovery"].is_object()
-                && !description["pod"].is_object()
-                && !owner.state.closed)
+            (!managed(description) && !description["discovery"].is_object() && !owner.state.closed)
                 .then(|| PathBuf::from(text(description, "cwd")))
         };
         if let Some(cwd) = cwd {

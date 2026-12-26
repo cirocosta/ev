@@ -124,114 +124,33 @@ fn save_attachment_uses_retained_human_delivery_and_fork_local_bytes() {
 }
 
 #[test]
-fn save_attachment_refuses_discovered_cwd_swap_between_verify_and_pin() {
-    check_workspace_swap(false);
-}
-
-#[test]
-fn save_attachment_refuses_managed_root_swap_between_verify_and_pin() {
-    check_workspace_swap(true);
-}
-
-fn check_workspace_swap(use_root: bool) {
-    use ev_store::project::{Definition, recipe_key};
-    use std::io::Write as _;
-    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
-
+fn save_attachment_refuses_volume_swap_between_verify_and_pin() {
     let (scratch, manager, _) = fixture(&Script::default());
-    let owner = new_id();
-    let definition = Definition {
-        repository: "https://github.com/example/sample.git".into(),
-        base_branch: "main".into(),
-    };
-    let provisioner = manager.provisioner().unwrap();
-    let intent = provisioner
-        .intent(&owner, "sample", &definition, &"a".repeat(64), None)
-        .unwrap();
-    let root = Path::new(&intent.path);
-    let cwd = if use_root {
-        root.to_path_buf()
-    } else {
-        root.join("nested")
-    };
-    let commit = "b".repeat(40);
-    let recipe = recipe_key(&intent, &commit);
-    for dir in [
-        root.join(".git/objects"),
-        root.join(".git/refs"),
-        cwd.clone(),
-    ] {
-        fs::create_dir_all(dir).unwrap();
-    }
-    let mut marker_file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(root.join(".git/ev-owner.json"))
-        .unwrap();
-    marker_file
-        .set_permissions(fs::Permissions::from_mode(0o600))
-        .unwrap();
-    write!(
-        marker_file,
-        "{}",
-        json!({"kind":"workspace","id":owner,"request":intent.request_hash,
-            "endpoint":intent.endpoint,"commit":commit,"recipe":recipe})
-    )
-    .unwrap();
-    let owning_session = manager
-        .write_new(
-            &owner,
-            json!({"id":owner,"cwd":root,
-        "workspace":intent,"settings":settings_for_test()}),
+    let session = manager
+        .create_volumes(
+            json!({"id":new_id(),"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
             Vec::new(),
+            &tokio_util::sync::CancellationToken::new(),
+            &|_| {},
         )
         .unwrap();
-    for (kind, event) in [
-        (
-            "workspace_base",
-            json!({"commit":commit,"recipe_key":recipe}),
-        ),
-        (
-            "workspace_ready",
-            json!({"id":owner,"path":root,"branch":intent.branch,"commit":commit}),
-        ),
-    ] {
-        append_event(&owning_session, kind, kind, event);
-    }
-    let discovered = if use_root {
-        manager.insert_loaded(&owner, &owning_session);
-        owning_session
-    } else {
-        let id = new_id();
-        let session = manager
-            .write_new(
-                &id,
-                json!({"id":id,"cwd":cwd,
-            "discovery":{"owner":owner,"root":root,"repository":intent.repository},
-            "settings":settings_for_test()}),
-                Vec::new(),
-            )
-            .unwrap();
-        manager.insert_loaded(&id, &session);
-        session
-    };
-    check_attachment_swaps(&discovered, &cwd, &scratch);
+    let cwd = PathBuf::from(text(&session.info(), "cwd"));
+    check_attachment_swaps(&session, &cwd, &scratch);
     manager.shutdown().unwrap();
     fs::remove_dir_all(scratch).unwrap();
 }
 
-fn check_attachment_swaps(discovered: &Arc<Session>, cwd: &Path, scratch: &Path) {
+fn check_attachment_swaps(session: &Arc<Session>, cwd: &Path, scratch: &Path) {
     let detached = scratch.join("detached");
     let outside = scratch.join("outside");
     fs::create_dir(&outside).unwrap();
-    assert!(discovered.attachment_root.get().is_none());
-    discovered.verify_workspace().unwrap();
-    let (request, reference) = attached_input(discovered, GIF);
-    discovered.submit("client", request).unwrap();
-    done(discovered);
+    assert!(session.attachment_root.get().is_none());
+    session.verify_workspace().unwrap();
+    let (request, reference) = attached_input(session, GIF);
+    session.submit("client", request).unwrap();
+    done(session);
 
-    let tool = crate::save_attachment::SaveAttachment::new(discovered);
+    let tool = crate::save_attachment::SaveAttachment::new(session);
     let call = call(&reference, "saved.png");
     let cancel = AtomicBool::new(false);
     for link in [true, false] {
@@ -260,7 +179,7 @@ fn check_attachment_swaps(discovered: &Arc<Session>, cwd: &Path, scratch: &Path)
             fs::remove_dir(cwd).unwrap();
         }
         fs::rename(&detached, cwd).unwrap();
-        assert!(discovered.attachment_root.get().is_none());
+        assert!(session.attachment_root.get().is_none());
     }
     tool.save(&call, &cancel, || {}).unwrap();
     assert_eq!(fs::read(cwd.join("saved.gif")).unwrap(), GIF);

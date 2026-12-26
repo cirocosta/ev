@@ -42,7 +42,6 @@ impl Fixture {
         self.manager.create_volumes(
             json!({"id":id,"inputs":inputs,"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
             Vec::new(),
-            false,
             &CancellationToken::new(),
             &|_| {},
         )
@@ -529,7 +528,7 @@ fn creation_ownership_is_not_recovered_after_interrupted_publication() {
     let reopened = Manager::open(config).unwrap();
     let session = reopened.create_volumes(
         json!({"id":id,"inputs":inputs,"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
-        Vec::new(), false, &CancellationToken::new(), &|_| {},
+        Vec::new(), &CancellationToken::new(), &|_| {},
     ).unwrap();
     assert!(lock(&session.inner).state.workspace_ready());
     assert!(!reopened.confirms_volume_creation(&session));
@@ -594,7 +593,7 @@ fn creation_ownership_denied_by_filesystem_still_replays_and_reuses() {
     check(&reopened, &reopened.get(&id).unwrap());
     let session = reopened.create_volumes(
         json!({"id":id,"inputs":inputs,"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
-        Vec::new(), false, &CancellationToken::new(), &|_| {},
+        Vec::new(), &CancellationToken::new(), &|_| {},
     ).unwrap();
     check(&reopened, &session);
     reopened.shutdown().unwrap();
@@ -643,7 +642,7 @@ fn new_root_inputs_are_refused_before_any_acquisition() {
             .manager
             .create_volumes(
                 json!({"id":id,"inputs":[input],"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
-                Vec::new(), false, &CancellationToken::new(),
+                Vec::new(), &CancellationToken::new(),
                 &|_| panic!("invalid input must not compose"),
             )
             .err()
@@ -712,7 +711,7 @@ fn historical_root_requests_finish_and_retry_without_resetting_files() {
         let path = fixture.manager.volume_store().unwrap().path(&handle);
         let volume = SessionVolume {
             handle,
-            request_hash: request.identity_hash(false).unwrap(),
+            request_hash: request.identity_hash().unwrap(),
             requested: Vec::new(),
             inputs: resolved,
         };
@@ -1574,7 +1573,7 @@ fn a_recorded_pull_request_input_finishes_without_github() {
     let path = fixture.manager.volume_store().unwrap().path(&handle);
     let volume = SessionVolume {
         handle,
-        request_hash: request.identity_hash(false).unwrap(),
+        request_hash: request.identity_hash().unwrap(),
         requested: Vec::new(),
         inputs: resolved,
     };
@@ -1612,60 +1611,5 @@ fn a_recorded_pull_request_input_finishes_without_github() {
     assert_eq!(
         fs::read_to_string(checkout.join("README")).unwrap(),
         "edited\n"
-    );
-}
-
-#[test]
-fn pod_image_provenance_preserves_retry_identity() {
-    #[derive(Serialize)]
-    struct LegacyPod<'a> {
-        context: &'a str,
-        #[serde(skip_serializing_if = "str::is_empty")]
-        image: &'a str,
-        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-        on: &'a BTreeMap<String, String>,
-    }
-    #[derive(Serialize)]
-    struct LegacyIdentity<'a> {
-        id: &'a str,
-        inputs: &'a [VolumeInput],
-        pod: Option<LegacyPod<'a>>,
-        project_id: Option<&'a str>,
-    }
-    let request: Request = serde_json::from_value(json!({
-        "id": "a".repeat(32),
-        "pod": {"context": "named", "image_hint": "checkout:1"},
-    }))
-    .unwrap();
-    let labels = BTreeMap::new();
-    let legacy = |image: &str| {
-        hash_json(&LegacyIdentity {
-            id: &request.id,
-            inputs: &request.inputs,
-            pod: Some(LegacyPod {
-                context: "named",
-                image,
-                on: &labels,
-            }),
-            project_id: None,
-        })
-        .unwrap()
-    };
-    assert_eq!(request.identity_hash(false).unwrap(), legacy("checkout:1"));
-    assert_eq!(request.identity_hash(true).unwrap(), legacy(""));
-    let mut explicit = serde_json::from_value::<Request>(json!({
-        "id": request.id,
-        "pod": {"context": "named", "image_hint": "checkout:1"},
-    }))
-    .unwrap();
-    let pod = explicit.pod.as_mut().unwrap();
-    "explicit:1".clone_into(&mut pod.image);
-    assert_eq!(explicit.identity_hash(false).unwrap(), legacy("explicit:1"));
-    assert!(
-        explicit
-            .identity_hash(true)
-            .unwrap_err()
-            .to_string()
-            .contains("remove --image")
     );
 }

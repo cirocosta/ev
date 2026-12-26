@@ -1,15 +1,12 @@
-//! Literal SSH configuration suggestions, owned private tunnels and setup,
-//! and session pods on machines reached over SSH.
+//! Literal SSH configuration suggestions, owned private tunnels, and setup.
 
 mod onboarding;
-mod pod;
 mod pool;
 mod process;
 mod scan;
 mod tunnel;
 
 pub use onboarding::{Onboarding, Operation, Refusal, Request};
-pub use pod::Ssh;
 pub use pool::WorkerPool;
 pub use scan::{Aliases, scan_aliases};
 pub use tunnel::{Tunnel, Worker, read_workers};

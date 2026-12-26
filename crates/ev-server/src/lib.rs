@@ -474,8 +474,6 @@ fn make_app(
     session_config
         .config_directory
         .clone_from(&config.config_dir);
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    session_config.configure_microvm_pools(&config.state_dir, setting(&config, "compute").as_ref());
     session_config.user_home = home;
     session_config.build.clone_from(&config.build);
     session_config.changed = Some(Arc::new(move |id, kind| {
@@ -779,20 +777,6 @@ impl Drop for SocketGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
-}
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-fn setting(config: &Config, name: &str) -> Option<Value> {
-    let file = std::fs::File::open(config.config_dir.join("settings.json")).ok()?;
-    let mut bytes = Vec::new();
-    file.take((4 << 20) + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() > 4 << 20 {
-        return None;
-    }
-    serde_json::from_slice::<Value>(&bytes)
-        .ok()?
-        .get(name)
-        .cloned()
 }
 
 // manual performance tests count allocations in their own test executable,

@@ -1,10 +1,8 @@
-//! Archive admission, pending-write replay, and workspace cleanup.
+//! Archive admission, pending-write replay, and close fencing.
 //!
 //! Use the shared lifecycle close fence before completing an archive.
 
 use ev_protocol::ArchiveRequest;
-use ev_store::project::{RemovalPolicy, WorkspaceIntent};
-use tokio_util::sync::CancellationToken;
 
 use crate::control::check_controller;
 use crate::journal::AppendClass;
@@ -12,8 +10,6 @@ use crate::{
     Arc, AuthoritativeState, ErrorCode, Inner, Manager, MutexGuard, Result, Session, SessionError,
     Value, json, lock, now, text,
 };
-
-use super::run_project;
 
 impl Manager {
     pub fn confirm_archive_cleanup(&self, id: &str) -> Result<()> {
@@ -44,13 +40,12 @@ impl Manager {
         session.close_resources(owner)
     }
 
-    pub fn archive(&self, id: &str, client: &str, keep: bool, force: bool) -> Result<()> {
+    pub fn archive(&self, id: &str, client: &str, keep: bool, _legacy_force: bool) -> Result<()> {
         self.archive_with(
             id,
             client,
             ArchiveRequest {
                 keep_workspace: keep,
-                force,
                 ..ArchiveRequest::default()
             },
         )
@@ -61,14 +56,13 @@ impl Manager {
         id: &str,
         client: &str,
         review: Value,
-        force: bool,
+        _legacy_force: bool,
     ) -> Result<()> {
         self.archive_with(
             id,
             client,
             ArchiveRequest {
                 review: Some(review),
-                force,
                 ..ArchiveRequest::default()
             },
         )
@@ -83,17 +77,33 @@ impl Manager {
         &self,
         session: &Arc<Session>,
         client: &str,
+        archive: ArchiveRequest,
+        drain: impl FnOnce(&Arc<Session>),
+    ) -> Result<()> {
+        self.archive_loaded_with_choice(session, client, archive, false, drain)
+    }
+
+    /// Public archive keeps files and does not ask for a workspace disposition.
+    pub fn archive_retaining_files(
+        &self,
+        session: &Arc<Session>,
+        client: &str,
+        archive: ArchiveRequest,
+        drain: impl FnOnce(&Arc<Session>),
+    ) -> Result<()> {
+        self.archive_loaded_with_choice(session, client, archive, true, drain)
+    }
+
+    fn archive_loaded_with_choice(
+        &self,
+        session: &Arc<Session>,
+        client: &str,
         mut archive: ArchiveRequest,
+        inherit_receipt: bool,
         drain: impl FnOnce(&Arc<Session>),
     ) -> Result<()> {
         let drain = || drain(session);
-        // cleanup can return the same status and code as an admission refusal.
-        let after_close = |error: SessionError| SessionError {
-            reason: Some("archive_closed"),
-            ..error
-        };
         if let Some(review) = archive.review.take() {
-            // a reviewed archive always removes the owned workspace.
             archive.keep_workspace = false;
             archive.review = Some(normalize_review(review)?);
         }
@@ -102,6 +112,9 @@ impl Manager {
         {
             let owner = lock(&session.inner);
             crate::refuse_disabled_reclaim(&owner.state)?;
+            if inherit_receipt {
+                archive.keep_workspace = historical_choice(&owner);
+            }
             // a chapter already closed can still be archived, then deleted.
             if !owner.state.closed {
                 crate::assistant::refuse_close(&owner.state.session)?;
@@ -119,11 +132,6 @@ impl Manager {
         let _cascade = if let Some(confirmation) = archive.stop_children.take() {
             let fence = session.admit_cascade(client, None, &confirmation, Some(&mut archive))?;
             if let Some(fence) = &fence {
-                if archive.keep_workspace
-                    && lock(&session.inner).state.session["workspace"].is_object()
-                {
-                    self.check_keep_workspace(session)?;
-                }
                 fence.stop_children()?;
             }
             fence
@@ -141,116 +149,8 @@ impl Manager {
         {
             return Err(SessionError::not_found());
         }
-        let (has_pod, owns_workspace) = {
-            let owner = lock(&session.inner);
-            (
-                owner.state.has_pod(),
-                owner.state.session["workspace"].is_object(),
-            )
-        };
-        if has_pod {
-            drop(operation);
-            if archive.keep_workspace {
-                return Err(SessionError::invalid(
-                    "a pod session always keeps its volume; use --discard-workspace to skip copying the pod's files back",
-                ));
-            }
-            let force = archive.force;
-            let owner = session.settle_close(lock(&session.inner), client, Some(archive))?;
-            let released = session.release_closed(owner);
-            drain();
-            released?;
-            self.finish_pod(session, force).map_err(after_close)?;
-            // cleanup completes an already committed close; do not recheck the turn.
-            return session
-                .close_archived(client, None, || {})
-                .map_err(after_close);
-        }
-        if !owns_workspace || archive.keep_workspace {
-            if owns_workspace {
-                self.check_keep_workspace(session)?;
-            }
-            drop(operation);
-            return session.close_archived(client, Some(archive), drain);
-        }
-        let force = archive.force;
-        let owner = session.settle_close(lock(&session.inner), client, Some(archive))?;
-        let released = session.release_closed(owner);
         drop(operation);
-        // the lifecycle guard binds this workspace while its owners drain.
-        drain();
-        released?;
-        // only workspace removal checks dependents; preload outside the shared fence.
-        self.catalog.load_cache();
-        let _operation = self.operation();
-        self.archive_removing(session, &id, force)
-            .map_err(after_close)
-    }
-
-    fn check_keep_workspace(&self, session: &Session) -> Result<()> {
-        let (intent, recipe) = {
-            let owner = lock(&session.inner);
-            (
-                serde_json::from_value::<WorkspaceIntent>(
-                    owner.state.session["workspace"].clone(),
-                )?,
-                owner.state.recipe_key().to_owned(),
-            )
-        };
-        if run_project(self.provisioner()?.removal_started(
-            &intent,
-            &recipe,
-            &CancellationToken::new(),
-        ))? {
-            return Err(SessionError::invalid(
-                "workspace removal already started; retry archive without keep workspace to finish cleanup",
-            ));
-        }
-        Ok(())
-    }
-
-    /// Remove the workspace of a closed session under the operation fence.
-    fn archive_removing(&self, session: &Arc<Session>, id: &str, force: bool) -> Result<()> {
-        let (description, recipe, complete) = {
-            let owner = lock(&session.inner);
-            (
-                owner.state.session.clone(),
-                owner.state.recipe_key().to_owned(),
-                owner.state.archive_complete(),
-            )
-        };
-        if complete {
-            return Ok(());
-        }
-        let provisioner = self.provisioner()?;
-        let intent: WorkspaceIntent = serde_json::from_value(description["workspace"].clone())?;
-        self.check_dependents(id, &description, true)?;
-        {
-            let mut owner = lock(&session.inner);
-            if owner.state.archive.is_none() {
-                session.append(
-                    &mut owner,
-                    "archive",
-                    "archive",
-                    json!({"keep_workspace":false,"complete":false}),
-                    AppendClass::Finalization,
-                )?;
-            }
-        }
-        let policy = if force {
-            RemovalPolicy::DiscardLocalWork
-        } else {
-            RemovalPolicy::RequireClean
-        };
-        run_project(provisioner.remove(&intent, &recipe, policy, &CancellationToken::new()))?;
-        let mut owner = lock(&session.inner);
-        session.append(
-            &mut owner,
-            "archive",
-            "archive",
-            json!({"keep_workspace":false,"complete":true}),
-            AppendClass::Finalization,
-        )
+        session.close_archived(client, Some(archive), drain)
     }
 }
 
@@ -376,11 +276,6 @@ impl Session {
             archive.expected_turn = Some(turn.to_owned());
         }
         Self::check_archive_request(owner, client, archive, close.as_ref())?;
-        if archive.keep_workspace && owner.state.has_pod() {
-            return Err(SessionError::invalid(
-                "a pod session always keeps its volume; use --discard-workspace to skip copying the pod's files back",
-            ));
-        }
         // Recheck admission against the replayed state before settling work.
         self.replay_journal_only(owner)?;
         Self::admit_archive(owner, client, archive)?;
@@ -429,9 +324,9 @@ impl Session {
                 "the active turn changed before archive; refresh the session before retrying",
             ));
         }
-        if archive.keep_workspace && owner.state.review.is_some() {
+        if archive.keep_workspace && (archive.review.is_some() || owner.state.review.is_some()) {
             return Err(SessionError::invalid(
-                "reviewed archives cannot keep the workspace",
+                "a retained historical archive receipt cannot include a review",
             ));
         }
         if let Some(close) = pending_close.filter(|close| !close.is_null())
@@ -473,6 +368,34 @@ impl Session {
         }
         Ok(())
     }
+}
+
+// Reuse a recorded bit, never a new workspace choice. The ordinary
+// admission checks still verify the turn, incarnation, controller and review.
+fn historical_choice(owner: &Inner) -> bool {
+    let pending = owner.journal.pending_first();
+    owner
+        .state
+        .archive_close
+        .as_ref()
+        .and_then(|close| close["keep_workspace"].as_bool())
+        .or_else(|| {
+            pending
+                .as_ref()
+                .and_then(|record| match text(record, "type") {
+                    "close" => record["close"]["archive"]["keep_workspace"].as_bool(),
+                    "archive" => record["archive"]["keep_workspace"].as_bool(),
+                    _ => None,
+                })
+        })
+        .or_else(|| {
+            owner
+                .state
+                .archive
+                .as_ref()
+                .and_then(|archive| archive["keep_workspace"].as_bool())
+        })
+        .unwrap_or(false)
 }
 
 // these records report prior activity; they do not admit a new input or turn.

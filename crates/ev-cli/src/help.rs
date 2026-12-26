@@ -17,7 +17,7 @@ Usage:
 Commands:
   Sessions   assistant  ask  decide  questions  resume  sessions  show  close
   Clients    open  view  dictate  pair
-  Machines   machines  compute  top  pod  vm  volumes
+  Machines   machines  top  volumes
   Server     serve  restart  stop  remote  mcp  schedules
   General    help  version
 

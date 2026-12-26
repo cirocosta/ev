@@ -37,7 +37,6 @@ pub fn select(
     if sessions.len() > 1 {
         let machine = match machine {
             "" => "local",
-            vm if vm.starts_with("vm:") => "selected VM",
             name => name,
         };
         return Err(ambiguous(

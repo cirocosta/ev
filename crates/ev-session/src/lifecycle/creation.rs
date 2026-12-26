@@ -453,7 +453,6 @@ impl Manager {
                 if text(header, "cwd") != *cwd
                     || !same_parent
                     || header["general"].as_bool().unwrap_or(false)
-                    || header["workspace"].is_object()
                     || header["volume"].is_object()
                     || header["fork"].is_object()
                 {

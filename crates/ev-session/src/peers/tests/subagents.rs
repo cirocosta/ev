@@ -217,7 +217,6 @@ fn parent_cascade_archive_stops_owned_children() {
     let id = id_of(&parent);
     let observed = parent.info();
     let mut body = json!({
-        "keep_workspace": true,
         "expected_turn": observed["turn"],
         "expected_incarnation": "previous-life",
         "stop_children": {"incarnation": observed["incarnation"], "children": [fast, slow]},

@@ -91,7 +91,7 @@ impl Manager {
         }
         // a deleted session never loads again with the environment it had.
         lock(&self.environments).remove(id);
-        self.check_dependents(id, &description, false)?;
+        self.check_dependents(id, &description)?;
         {
             let mut owner = lock(&session.inner);
             if owner.state.delete.is_none() {
@@ -116,7 +116,6 @@ impl Manager {
         // removing a large volume's data must not hold up other sessions.
         drop(operation);
         drop(lifecycle);
-        self.delete_pod(&description);
         if let Some(retired) = retired {
             retired.remove().map_err(dirty_as_conflict)?;
         }

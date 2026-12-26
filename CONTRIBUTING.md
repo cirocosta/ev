@@ -61,9 +61,6 @@ toolkit crates pinned to the same [ev-ui revision](https://github.com/cirocosta/
 
 - For shell and Swift changes, use `make shell-check` and
   `make swift-check SWIFTFORMAT=/path/to/swiftformat` (SwiftFormat 0.64.4).
-- For Docker workspace changes, run the `live_docker` ignored tests with
-  a static `EV_POD_WORKER` and your test context (`EV_DOCKER_TEST_CONTEXT`):
-  `cargo test -p ev-session --lib live_docker -- --ignored --test-threads 1`.
 - For browser changes, set `EV_BROWSER_TEST_CHROME` to the browser's
   absolute path and run `cargo test -p ev-browser -- --ignored`.
 - Verify live desktop control and audio separately with a disposable

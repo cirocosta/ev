@@ -71,6 +71,77 @@ impl Drop for Fixture {
         let _ = fs::remove_dir_all(&self.root);
     }
 }
+#[test]
+fn retired_workspace_ownership_cannot_load_archive_or_delete() {
+    let fixture = Fixture::new();
+    let cwd = fixture.root.join("work");
+    fs::create_dir(&cwd).unwrap();
+    let marker = cwd.join("keep.txt");
+    fs::write(&marker, "keep this file").unwrap();
+    for field in ["pod", "workspace", "discovery"] {
+        let id = new_id();
+        let mut header = json!({"seq":1,"type":"session","time":now(),"session":{
+            "id":id,"cwd":cwd,"settings":settings()
+        }});
+        header["session"][field] = json!({});
+        let bytes = format!("{header}\n{{\"seq\":2");
+        let path = fixture.manager.path(&id);
+        fs::write(&path, &bytes).unwrap();
+        for error in [
+            fixture.manager.get(&id).err().unwrap(),
+            fixture
+                .manager
+                .archive(&id, "client", false, false)
+                .unwrap_err(),
+            fixture.manager.delete(&id).unwrap_err(),
+        ] {
+            assert_eq!(error.code, ErrorCode::Invalid);
+            assert!(error.message.contains(field), "{field}: {error}");
+        }
+        assert!(fixture.manager.loaded(&id).is_none());
+        assert_eq!(fs::read_to_string(path).unwrap(), bytes);
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "keep this file");
+    }
+}
+
+#[test]
+fn unrelated_retired_journal_does_not_hold_a_modern_volume() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let session = fixture
+        .manager
+        .create_volumes(
+            json!({"id":id,"settings":settings()}),
+            Vec::new(),
+            &CancellationToken::new(),
+            &|_| {},
+        )
+        .unwrap();
+    let info = session.info();
+    let path = PathBuf::from(text(&info, "cwd"));
+    let handle = text(&info["volume"], "handle");
+    fixture
+        .manager
+        .archive(&id, "client", false, false)
+        .unwrap();
+    let old = new_id();
+    let journal = fixture.manager.path(&old);
+    let write = |cwd: &std::path::Path| {
+        let header = json!({"seq":1,"type":"session","time":now(),
+            "session":{"id":old,"cwd":cwd,"pod":{"provider":"docker"}}});
+        fs::write(&journal, format!("{header}\n")).unwrap();
+    };
+    write(&path);
+    assert!(fixture.manager.exportable(handle).is_err());
+    assert!(fixture.manager.delete(&id).is_err());
+    write(&fixture.root);
+    let original = fs::read(&journal).unwrap();
+    fixture.manager.exportable(handle).unwrap();
+    fixture.manager.delete(&id).unwrap();
+    assert!(!path.exists());
+    assert_eq!(fs::read(journal).unwrap(), original);
+}
+
 fn settings() -> Settings {
     Settings {
         provider: "codex".into(),
@@ -922,7 +993,7 @@ fn fork_staging_rechecks_volume_reader_before_publication() {
     let id = new_id();
     let source = manager.create_volumes(
         json!({"id":id,"inputs":[],"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
-        Vec::new(), false, &CancellationToken::new(), &|_| {},
+        Vec::new(), &CancellationToken::new(), &|_| {},
     ).unwrap();
     let (boundary, reference) = record_attachment(&source);
     record(
@@ -1781,8 +1852,18 @@ fn reviewed_archive_normalizes_once_and_keeps_immutable_content() {
     let review = json!({"summary":"finished","labels":[" Rust ","rust","Journal"]});
     fixture
         .manager
-        .archive_reviewed(&id, "owner", review.clone(), false)
+        .archive_with(
+            &id,
+            "owner",
+            ArchiveRequest {
+                review: Some(review.clone()),
+                keep_workspace: true,
+                expected_turn: Some(String::new()),
+                ..ArchiveRequest::default()
+            },
+        )
         .unwrap();
+    assert_eq!(session.info()["archive"]["complete"], true);
     let events = session.events();
     let approval = events
         .iter()

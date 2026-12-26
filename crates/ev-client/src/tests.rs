@@ -1142,40 +1142,20 @@ fn delete_session_sends_a_bare_delete_without_claiming_control() {
     assert_eq!(requests[0].1, serde_json::Value::Null);
 }
 
-/// A close sends exactly what was chosen, in one request that claims no
-/// control: a plain one keeps and forces nothing, a reviewed one neither,
-/// and a discard only with its explicit force.
+/// A close sends only optional review context, without claiming control.
 #[test]
-fn archive_puts_the_chosen_disposition_without_claiming_control() {
+fn archive_puts_optional_review_without_claiming_control() {
     let review = ArchiveReview {
         summary: "Retained context".into(),
         ..Default::default()
     };
     for (close, body) in [
-        (
-            Close::default(),
-            serde_json::json!({"keep_workspace": false, "force": false}),
-        ),
-        (
-            Close {
-                keep_workspace: true,
-                ..Close::default()
-            },
-            serde_json::json!({"keep_workspace": true, "force": false}),
-        ),
-        (
-            Close {
-                force: true,
-                ..Close::default()
-            },
-            serde_json::json!({"keep_workspace": false, "force": true}),
-        ),
+        (Close::default(), serde_json::json!({})),
         (
             Close {
                 review: Some(review),
-                ..Close::default()
             },
-            serde_json::json!({"review": {"summary": "Retained context", "labels": []}, "keep_workspace": false, "force": false}),
+            serde_json::json!({"review": {"summary": "Retained context", "labels": []}}),
         ),
     ] {
         let (client, task) = server(vec!["{}".into()]);

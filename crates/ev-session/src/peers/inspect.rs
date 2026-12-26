@@ -80,12 +80,8 @@ pub(super) fn durable(state: &AuthoritativeState) -> Value {
     let cards: Vec<_> = cards.into_iter().map(|card| {
         json!({"id":card.post.id,"status":card.status,"posted_in_turn":identity(&card.post.turn),"posted_seq":card.seq})
     }).collect();
-    let workspace = if state.session["pod"].is_object() {
-        "pod"
-    } else if state.session["volume"].is_object() {
+    let workspace = if state.session["volume"].is_object() {
         "volume"
-    } else if state.session["workspace"].is_object() {
-        "managed_checkout"
     } else {
         "directory"
     };
@@ -113,9 +109,6 @@ pub(super) fn durable(state: &AuthoritativeState) -> Value {
     }
     if state.workspace_pending() {
         blockers.push("workspace_not_ready");
-    }
-    if workspace == "pod" {
-        blockers.push("pod_workspace_disposition_not_verified");
     }
     json!({
         "session":session.id,

@@ -80,9 +80,6 @@ impl Session {
     }
 
     pub(crate) fn native_planning(&self, session: &serde_json::Value) -> bool {
-        if session["pod"].is_object() {
-            return false;
-        }
         if self.config.runtime.is_some() {
             return true;
         }
@@ -111,7 +108,6 @@ impl Session {
                 .planning
                 .as_ref()
                 .is_some_and(|p| p.enabled)
-            || owner.state.has_pod()
         {
             return Err(SessionError::conflict(
                 "present_plan requires the active native planning turn with no pending steering or save",
@@ -208,7 +204,7 @@ impl Session {
             .view
             .planning_switch_ready()
             .map_err(SessionError::conflict)?;
-        if owner.saving || owner.state.has_pod() {
+        if owner.saving {
             return Err(SessionError::conflict(
                 "wait for file saves; implementation requires native file access",
             ));
@@ -391,11 +387,7 @@ impl Session {
 }
 
 fn feedback_path<'a>(owner: &'a Inner, revision: &str) -> Result<&'a str> {
-    if owner.saving
-        || owner.state.has_pod()
-        || owner.state.turn.is_some()
-        || !owner.state.queue().is_empty()
-    {
+    if owner.saving || owner.state.turn.is_some() || !owner.state.queue().is_empty() {
         return Err(stale_feedback());
     }
     owner

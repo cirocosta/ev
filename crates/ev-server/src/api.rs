@@ -286,12 +286,6 @@ pub(crate) fn timing(call: &Call) -> Reply {
 pub(crate) fn machines(call: &Call) -> Reply {
     Ok(json_response(call.app.targets.machines(refresh(call))?))
 }
-pub(crate) fn compute(call: &Call) -> Reply {
-    // checks reach the owner's clusters and machines, and the listing
-    // names them: the server's own machine only.
-    let pools = call.app.sessions.compute_pools(refresh(call))?;
-    Ok(json_response(json!({ "pools": pools })))
-}
 pub(crate) fn activity(call: Call) -> Pending {
     Box::pin(async move {
         // Wait before taking a shared worker. Keep the turn through catalogue

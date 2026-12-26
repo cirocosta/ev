@@ -378,135 +378,42 @@ async fn held_owner_archive<T>(
     (reply.await.unwrap().unwrap().status(), before_join)
 }
 
-fn archive_source(source: &std::path::Path) {
-    std::fs::create_dir(source).unwrap();
-    let git = |args: &[&str]| {
-        let output = std::process::Command::new("git")
-            .current_dir(source)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .args([
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-            ])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    };
-    git(&["init", "-b", "main", "--template="]);
-    std::fs::write(source.join("README"), "clean\n").unwrap();
-    git(&["add", "README"]);
-    git(&["commit", "-m", "fixture"]);
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn archive_drains_before_removing_a_workspace() {
-    use ev_store::project::{Definition, Provisioner, recipe_key};
-    use std::{fs, io::Write as _};
-    use tokio_util::sync::CancellationToken;
-
-    let (root, app) = fixture();
-    let source = root.path().join("source");
-    archive_source(&source);
-    let provisioner = Provisioner::new(app.config.state_dir.join("managed")).unwrap();
-    let cancellation = CancellationToken::new();
-    for dirty in [false, true] {
-        let request = Create {
-            session: if dirty { "c" } else { "b" }.repeat(32),
-            ..create(&if dirty { "3" } else { "2" }.repeat(32))
-        };
-        let intent = provisioner
-            .intent(
-                &request.session,
-                "fixture",
-                &Definition {
-                    repository: source.to_string_lossy().into_owned(),
-                    base_branch: "main".into(),
-                },
-                &"d".repeat(64),
-                None,
+async fn archive_drains_terminal_and_preserves_the_session_volume() {
+    let (_root, app) = fixture();
+    let request = Create {
+        session: "b".repeat(32),
+        ..create(&"2".repeat(32))
+    };
+    let manager = app.sessions.clone();
+    let id = request.session.clone();
+    let session = tokio::task::spawn_blocking(move || {
+        manager
+            .create_volumes(
+                json!({"id":id, "settings":{"provider":"codex","model":"test-model"}}),
+                Vec::new(),
+                &tokio_util::sync::CancellationToken::new(),
+                &|_| {},
             )
-            .unwrap();
-        let commit = provisioner.select(&intent, &cancellation).await.unwrap();
-        let recipe = recipe_key(&intent, &commit);
-        provisioner
-            .checkout(&intent, &commit, &recipe, &cancellation)
-            .await
-            .unwrap();
-        let workspace = std::path::Path::new(&intent.path);
-        if dirty {
-            fs::write(workspace.join("README"), "dirty\n").unwrap();
-        }
-        let header = json!({"id":request.session,"cwd":intent.path,"workspace":intent,"settings":{"permissions":"ask"}});
-        let base = json!({"commit":commit,"recipe_key":recipe});
-        let ready =
-            json!({"id":intent.id,"path":intent.path,"branch":intent.branch,"commit":commit});
-        let journals = app.config.state_dir.join("sessions");
-        let mut journal =
-            fs::File::create(journals.join(format!("{}.jsonl", request.session))).unwrap();
-        for (n, (kind, value)) in [
-            ("session", header),
-            ("workspace_base", base),
-            ("workspace_ready", ready),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            writeln!(
-                journal,
-                "{}",
-                json!({"seq":n+1,"type":kind,"time":"2026-10-18T00:00:00Z",(kind):value})
-            )
-            .unwrap();
-        }
-        let session = app.sessions.get(&request.session).unwrap();
-        let archive_records = || {
-            session
-                .events()
-                .into_iter()
-                .filter(|e| e["type"] == "archive")
-                .collect::<Vec<_>>()
-        };
-        let (status, before_join) = held_owner_archive(&app, &request, true, || {
-            (
-                session.is_closed(),
-                workspace.exists(),
-                archive_records().len(),
-            )
-        })
-        .await;
-        assert_eq!(
-            before_join,
-            (true, true, 0),
-            "cleanup started before the owner joined"
-        );
-        if dirty {
-            assert_eq!(status, StatusCode::CONFLICT);
-            assert_eq!(
-                fs::read_to_string(workspace.join("README")).unwrap(),
-                "dirty\n"
-            );
-            assert_eq!(archive_records().len(), 1);
-            assert_eq!(archive_records()[0]["archive"]["complete"], false);
-        } else {
-            assert_eq!(status, StatusCode::OK);
-            assert!(!workspace.exists());
-            assert_eq!(
-                archive_records()
-                    .iter()
-                    .filter(|e| e["archive"]["complete"] == true)
-                    .count(),
-                1
-            );
-        }
-    }
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let info = session.info();
+    let cwd = std::path::Path::new(info["cwd"].as_str().unwrap());
+    let marker = cwd.join("note");
+    std::fs::write(&marker, "retained").unwrap();
+    let (status, before_join) = held_owner_archive(&app, &request, true, || {
+        (
+            session.is_closed(),
+            std::fs::read_to_string(&marker).unwrap(),
+        )
+    })
+    .await;
+    assert_eq!(before_join, (true, "retained".to_owned()));
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(session.info()["archive"]["complete"], true);
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "retained");
     app.sessions.shutdown().unwrap();
 }
 

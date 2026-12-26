@@ -25,18 +25,12 @@ Usage:
   ev mcp list [--connect] | show|remove|enable|disable|auth|logout NAME | add NAME FILE | trust approve|reject NAME FINGERPRINT
   ev volumes [show H | remove H | export H | pull MACHINE H] [--remote NAME]
   ev machines
-  ev compute [--remote NAME] [--refresh] [--json]
   ev top [--remote NAME] [--interval SECONDS] [--once]  Busy sessions' time by regime and worst sync, and the server's sync and request tails
-  ev vm doctor
-  ev vm up --state DIR [--cache DIR]
-  ev vm run --state DIR --config FILE
-  ev vm status|shutdown|stop|recover --state DIR
   ev view [open ID | review [DIRECTORY] | DIR [--resume ID]]
   ev open [--] [PATH]  Open a local file or directory in Desk
   ev view monitor --root DIR --repo OWNER/NAME --number N [--machine NAME]  One pull request in its own window
   ev view --linux-preview [--demo | --socket ABSOLUTE_PATH]  Experimental Linux X11 viewer
-  ev close [--remote NAME] [--keep-workspace|--discard-workspace] ID|last
-  ev pod [--remote NAME] ID
+  ev close [--remote NAME] ID|last
   ev serve [--listen ADDR] [--tailscale=false] [--tailscale-announce=false] [--mdns=false]
   ev stop
   ev restart [--force]
@@ -57,5 +51,5 @@ Session flags:
   --input NAME=github-issue:URL  One issue captured by the configured GitHub server
   --input NAME=jira:https://SITE/browse/KEY  One ticket captured by the configured server
   Inputs occupy named subdirectories; NAME cannot be . for a new session.
-  --pod POOL  --on POOL|KEY=VALUE[,KEY=VALUE]  --image IMAGE  --id ID
+  --id ID
   --  Ends the flags; what follows is prompt text

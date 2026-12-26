@@ -1,5 +1,5 @@
-//! Sessions that run like containers: each has its own volume, composed from
-//! inputs before it can execute, and kept after it closes as its output.
+//! Sessions with an owned volume, composed from inputs before execution
+//! and kept after the session closes.
 //!
 //! Creation pulls every resource version first, then records the session with
 //! the resolved spec, then composes the volume and records readiness. A retry
@@ -38,8 +38,6 @@ struct Request {
     inputs: Vec<VolumeInput>,
     #[serde(default)]
     settings: RequestSettings,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pod: Option<ev_protocol::PodRequest>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -58,24 +56,11 @@ struct RequestSettings {
 struct Identity<'a> {
     id: &'a str,
     inputs: &'a [VolumeInput],
-    pod: Option<IdentityPod<'a>>,
-    // always null. recorded hashes have the field of retired work projects,
-    // and an exact retry of an older session has to match them.
+    // Keep the serialized identity of ordinary volume requests unchanged.
+    pod: (),
     project_id: (),
-    // preserve the exact serialization (and retry hash) of older requests.
     #[serde(skip_serializing_if = "Option::is_none")]
     labels: Option<&'a [ev_protocol::session_labels::Label]>,
-}
-
-// Keep the legacy JSON field order and omission rules. Provenance changes
-// placement validation, but not the identity of an equivalent request.
-#[derive(Serialize)]
-struct IdentityPod<'a> {
-    context: &'a str,
-    #[serde(skip_serializing_if = "str::is_empty")]
-    image: &'a str,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    on: &'a BTreeMap<String, String>,
 }
 
 fn hash_json(value: &impl Serialize) -> Result<String> {
@@ -83,25 +68,11 @@ fn hash_json(value: &impl Serialize) -> Result<String> {
 }
 
 impl Request {
-    fn identity_hash(&self, microvm: bool) -> Result<String> {
-        let pod = self
-            .pod
-            .as_ref()
-            .map(|pod| {
-                if microvm {
-                    crate::pods::validate_microvm_image(&pod.image)?;
-                }
-                Ok::<_, SessionError>(IdentityPod {
-                    context: &pod.context,
-                    image: if microvm { "" } else { pod.effective_image() },
-                    on: &pod.on,
-                })
-            })
-            .transpose()?;
+    fn identity_hash(&self) -> Result<String> {
         hash_json(&Identity {
             id: &self.id,
             inputs: &self.inputs,
-            pod,
+            pod: (),
             project_id: (),
             labels: self.labels.as_deref(),
         })
@@ -196,49 +167,36 @@ impl Manager {
         Volumes::open(self.state_directory()?.join("volumes")).map_err(dirty_as_conflict)
     }
 
-    /// Create a session from inputs; `progress` hears each slow step. With
-    /// `listed_only`, as for a network caller, a pod must run in a pool
-    /// that the server's settings list.
+    /// Create a volume session from inputs; `progress` hears each slow step.
     pub fn create_volumes(
         &self,
         raw: Value,
         environment: Vec<String>,
-        listed_only: bool,
         cancellation: &CancellationToken,
         progress: &(dyn Fn(&str) + Sync),
     ) -> Result<Arc<Session>> {
-        self.create_volumes_with(raw, environment, listed_only, cancellation, progress, None)
+        self.create_volumes_with(raw, environment, cancellation, progress, None)
     }
 
-    /// As [`Manager::create_volumes`], but the session is recorded, and
-    /// `recorded` hears of it, before sources that need the network are
-    /// resolved. It queues input meanwhile and keeps it if a source fails.
-    /// A pod session is still recorded last: its placement needs the inputs.
+    /// As [`Manager::create_volumes`], but `recorded` hears of the session
+    /// before sources that need the network are resolved. It queues input
+    /// meanwhile and keeps it if a source fails.
     pub fn create_volumes_early(
         &self,
         raw: Value,
         environment: Vec<String>,
-        listed_only: bool,
         cancellation: &CancellationToken,
         progress: &(dyn Fn(&str) + Sync),
         recorded: Recorded<'_>,
     ) -> Result<Arc<Session>> {
-        self.create_volumes_with(
-            raw,
-            environment,
-            listed_only,
-            cancellation,
-            progress,
-            Some(recorded),
-        )
+        self.create_volumes_with(raw, environment, cancellation, progress, Some(recorded))
     }
 
-    #[allow(clippy::too_many_lines)] // keep admission, retry identity and placement in order.
+    #[allow(clippy::too_many_lines)] // keep admission, retry identity and publication in order.
     fn create_volumes_with(
         &self,
         raw: Value,
         environment: Vec<String>,
-        listed_only: bool,
         cancellation: &CancellationToken,
         progress: &(dyn Fn(&str) + Sync),
         recorded: Option<Recorded<'_>>,
@@ -248,32 +206,15 @@ impl Manager {
         if let Some(labels) = &mut request.labels {
             ev_protocol::session_labels::canonicalize(labels).map_err(SessionError::invalid)?;
         }
-        // Keep named admission before lifecycle load. An exact recorded
-        // MicroVM retry can survive a removed pool without replaying a
-        // refused ordinary session merely to tell its provider apart.
-        let named = request
-            .pod
-            .as_ref()
-            .filter(|pod| pod.on.is_empty())
-            .map(|pod| self.request_pool(pod, listed_only))
-            .transpose();
         let existing = {
             let _operation = self.operation();
-            if let Err(error) = &named
-                && !self.recorded_microvm_retry(&request)?
-            {
-                return Err(before_volume_journal(error.clone()));
-            }
             self.existing_volumes(&request)?
         };
         let session = if let Some(session) = existing {
             session
         } else {
-            let early = recorded.is_some()
-                && request.pod.is_none()
-                && request.inputs.iter().any(needs_network);
-            let (inputs, pod) = (|| {
-                let named = named?;
+            let early = recorded.is_some() && request.inputs.iter().any(needs_network);
+            let inputs = (|| {
                 if early {
                     check_requests(&request.inputs)?;
                     // what is on this server is checked now: a path that is
@@ -285,26 +226,12 @@ impl Manager {
                         .cloned()
                         .collect();
                     self.resolve_inputs(&local, cancellation, &|_| {})?;
-                    return Ok((Vec::new(), None));
+                    return Ok(Vec::new());
                 }
-                let inputs = self.resolve_inputs(&request.inputs, cancellation, progress)?;
-                // reach the cluster before anything is copied or recorded, and
-                // outside the manager's lock.
-                let pod = match (&request.pod, named) {
-                    (Some(pod), Some(pool)) => Some(self.plan_pod(&request.id, pod, &pool)?),
-                    (Some(pod), None) => {
-                        let pool = self.request_pool(pod, listed_only)?;
-                        Some(self.plan_pod(&request.id, pod, &pool)?)
-                    }
-                    (None, _) => None,
-                };
-                Ok((inputs, pod))
+                self.resolve_inputs(&request.inputs, cancellation, progress)
             })()
             .map_err(before_volume_journal)?;
-            let hash = request.identity_hash(
-                pod.as_ref()
-                    .is_some_and(|pod| pod.provider == ev_protocol::MICROVM_PROVIDER),
-            )?;
+            let hash = request.identity_hash()?;
             let _operation = self.operation();
             if let Some(session) = self.existing_volumes(&request)? {
                 session
@@ -342,9 +269,6 @@ impl Manager {
                     json!({"id":request.id,"cwd":cwd,"settings":settings,"volume":volume});
                 if let Some(labels) = &request.labels {
                     description["labels"] = json!(labels);
-                }
-                if let Some(pod) = &pod {
-                    description["pod"] = json!(pod);
                 }
                 if let Some(repository) = repository {
                     description["repository"] = json!(repository);
@@ -507,37 +431,11 @@ impl Manager {
         Ok(())
     }
 
-    /// Inspect only the first event; replaying a journal can run recovery.
-    fn recorded_microvm_retry(&self, request: &Request) -> Result<bool> {
-        let Some(pod) = &request.pod else {
-            return Ok(false);
-        };
-        let matches = |header: &Value| {
-            if text(&header["pod"], "provider") != ev_protocol::MICROVM_PROVIDER
-                || text(&header["pod"], "pool") != pod.context
-            {
-                return Ok(false);
-            }
-            Ok(text(&header["volume"], "request_hash") == request.identity_hash(true)?)
-        };
-        if let Some(session) = self.loaded(&request.id) {
-            return matches(&lock(&session.inner).state.session);
-        }
-        let Some((header, _)) = passive_volume_header(&self.path(&request.id)) else {
-            return Ok(false);
-        };
-        matches(&header["session"])
-    }
-
     fn existing_volumes(&self, request: &Request) -> Result<Option<Arc<Session>>> {
         let Some(session) = self.load_existing_under_fence(&request.id)? else {
             return Ok(None);
         };
-        let microvm = {
-            let inner = lock(&session.inner);
-            text(&inner.state.session["pod"], "provider") == ev_protocol::MICROVM_PROVIDER
-        };
-        let hash = request.identity_hash(microvm)?;
+        let hash = request.identity_hash()?;
         if text(
             &lock(&session.inner).state.session["volume"],
             "request_hash",
@@ -550,8 +448,47 @@ impl Manager {
         Ok(Some(session))
     }
 
-    /// Pull every resource version the request names, like pulling images
-    /// before running a container.
+    /// A directory input must not copy ev's own state or configuration, or
+    /// a whole home directory, into a volume.
+    fn check_directory(&self, directory: &str) -> Result<()> {
+        let Ok(path) = std::path::Path::new(directory).canonicalize() else {
+            return Ok(());
+        };
+        let canonical =
+            |path: &std::path::Path| path.canonicalize().unwrap_or_else(|_| path.into());
+        let state = canonical(self.state_directory()?);
+        let config = canonical(&self.config.config_directory);
+        let home = canonical(&self.config.user_home);
+        let refuse = |what: String| {
+            Err(SessionError::invalid(format!(
+                "copying {} would take {what}; run from a project directory or name one with --input checkout=dir:PATH",
+                path.display()
+            )))
+        };
+        if path == std::path::Path::new("/") || home.starts_with(&path) {
+            return refuse("your whole home directory".into());
+        }
+        // state below the directory is fine when Git ignores it, since the
+        // copy leaves ignored paths out. Git runs only when it can matter.
+        let ignored = if state.starts_with(&path) || config.starts_with(&path) {
+            ev_store::volume::git_ignored(&path)
+        } else {
+            std::collections::BTreeSet::new()
+        };
+        let copied = |other: &std::path::Path| {
+            other
+                .strip_prefix(&path)
+                .is_ok_and(|inside| !inside.ancestors().any(|at| ignored.contains(at)))
+        };
+        for (other, what) in [(&state, "ev's state"), (&config, "ev's configuration")] {
+            if path.starts_with(other) || copied(other) {
+                return refuse(format!("{what} in {}", other.display()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Pull every resource version the request names.
     #[allow(clippy::too_many_lines)] // one arm per kind of source, in order.
     fn resolve_inputs(
         &self,
@@ -719,11 +656,6 @@ impl Manager {
                         "close session {owner} before using its volume"
                     )));
                 }
-                Ok(_) if !self.pod_settled(owner)? => {
-                    return Err(SessionError::conflict(format!(
-                        "close session {owner} again to copy its pod's workspace back first"
-                    )));
-                }
                 Ok(_) => {}
                 Err(error) if error.code == ErrorCode::NotFound => {}
                 Err(error) => return Err(error),
@@ -767,8 +699,18 @@ impl Manager {
                 if let Some(hook) = BEFORE_WORKING_REPLAY.take() {
                     hook();
                 }
-                let state = self.readable_state(id)?;
-                within(state.closed, &state.session)
+                match self.readable_state(id) {
+                    Ok(state) => within(state.closed, &state.session),
+                    Err(error)
+                        if error.code == ErrorCode::Invalid
+                            && self.retired_dependency_header(id).is_some_and(|header| {
+                                !crate::lifecycle::retired_header_may_use(&header, path)
+                            }) =>
+                    {
+                        false
+                    }
+                    Err(error) => return Err(error),
+                }
             };
             if working {
                 return Ok(Some(id.to_owned()));
@@ -866,10 +808,7 @@ impl Manager {
                     serde_json::to_value(ev_protocol::WorkspaceError {
                         phase: phase.into(),
                         message,
-                        code: error
-                            .reason
-                            .filter(|reason| *reason == crate::error::POOL_CAPACITY)
-                            .map(str::to_owned),
+                        code: None,
                     })?,
                     AppendClass::Finalization,
                 )?;
@@ -899,7 +838,6 @@ impl Manager {
                 labels: BTreeMap::from([("session".to_owned(), id.to_owned())]),
             })
             .map_err(dirty_as_conflict)?;
-        let pod = crate::pods::session_pod(description);
         let mut ownership = None;
         if let Stage::Staged(mut staged) = stage {
             for input in &spec.inputs {
@@ -1003,22 +941,14 @@ impl Manager {
                     hook(&staged.data());
                 }
             });
-            if pod.is_none() {
-                ownership = staged
-                    .publish_session(id, text(description, "incarnation"))
-                    .map_err(dirty_as_conflict)?;
-            } else {
-                staged.publish().map_err(dirty_as_conflict)?;
-            }
+            ownership = staged
+                .publish_session(id, text(description, "incarnation"))
+                .map_err(dirty_as_conflict)?;
         }
         #[cfg(test)]
         if tests::INTERRUPT_AFTER_PUBLISH.with(|flag| flag.replace(false)) {
             return Err(SessionError::unavailable("interrupted after publish"));
         }
-        let pod_uid = match pod {
-            Some(pod) => self.start_pod(&pod, &spec.handle, progress, &cancelled)?,
-            None => String::new(),
-        };
         progress("Finishing workspace setup");
         let discovery =
             ev_store::instructions::discover_managed(&cwd, &self.config.config_directory)
@@ -1039,9 +969,6 @@ impl Manager {
                 if let Some(ownership) = ownership {
                     ready["creation_ownership"] = json!(ownership);
                 }
-                if !pod_uid.is_empty() {
-                    ready["pod_uid"] = json!(pod_uid);
-                }
                 ready
             },
             AppendClass::Normal,
@@ -1058,9 +985,6 @@ impl Manager {
             return false;
         };
         let info = &header["session"];
-        if crate::pods::session_pod(info).is_some() {
-            return false;
-        }
         let Some(event) = session
             .events_mentioning("workspace_ready")
             .into_iter()

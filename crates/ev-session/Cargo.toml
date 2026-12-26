@@ -13,7 +13,6 @@ ev-tools = { path = "../ev-tools" }
 ev-browser = { path = "../ev-browser" }
 ev-mcp = { path = "../ev-mcp" }
 ev-store = { path = "../ev-store" }
-ev-remote = { path = "../ev-remote" }
 ev-validate = { path = "../ev-validate" }
 base64 = "0.22"
 bytes = "1"
@@ -33,9 +32,6 @@ tokio-util = "0.7"
 rustix = { version = "1", features = ["fs", "process"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 mimalloc = { version = "0.1", default-features = false, optional = true }
-
-[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
-ev-vm = { path = "../ev-vm" }
 
 [features]
 test-support = []

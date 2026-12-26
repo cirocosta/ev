@@ -81,7 +81,7 @@ discussion. Jira adds `issue.json`, not comments or attachments. The selected se
 credentials. Capture only what session readers should see: captures persist after upstream access changes.
 
 A source-backed start opens the conversation with your first message and setup progress. Network-source sessions
-are recorded before fetching; pod and local-only sessions when ready. Enter queues ordered turns even in hidden tabs.
+are recorded before fetching; local-only sessions are recorded when ready. Enter queues ordered turns even in hidden tabs.
 Unsubmitted text stays a draft; shell and slash commands wait. On refusal or uncertain create, unsent text returns.
 
 **Retry** prepares the same sources or resends a failed create with the same session ID. **Edit sources** opens a new
@@ -149,8 +149,8 @@ A running model turn shows **Thinking...** until its first reply, thought, or to
 In an established session, type `!` as the first character, for example `!pwd`, to switch to **Shell
 mode**. Enter runs directly on the owning server in the session workspace, without asking a model.
 Leading space keeps it an ordinary message. While it runs, you may queue a normal message but cannot
-steer the shell. Shell mode itself doesn't queue or accept images and is unavailable in Plan mode,
-read-only sessions, and pod-backed sessions. If delivery was uncertain, check the feed; retrying the
+steer the shell. Shell mode itself doesn't queue or accept images and is unavailable in Plan mode
+and read-only sessions. If delivery was uncertain, check the feed; retrying the
 unchanged retained draft keeps the request ID. For an interactive shell, [open a
 terminal](#open-a-terminal).
 
@@ -174,7 +174,7 @@ terminal](#open-a-terminal).
 
 To leave Plan without implementing, press Backspace in its empty box; the file stays. A working goal
 blocks changing Plan mode. Presenting a plan isn't approval, and the `plan` tool's progress checklist is
-separate. Pod sessions and the Claude Code adapter cannot present a plan for this handoff.
+separate. The Claude Code adapter cannot present a plan for this handoff.
 
 To run a goal without a plan, type `/goal ` and an objective, then press Enter. Goals need server and
 provider support and can't include photos. The composer shows **Goal active** even as you type. Enter still
@@ -220,7 +220,7 @@ A fork starts a new top-level session with conversation history through a record
 message's fork icon for an earlier point or `/fork [PROMPT]` for the latest eligible message. Bare
 `/fork` starts idle unless it has an image. The original continues under its current controller. The
 fork opens alongside it **and shares the same directory**; use a separate checkout for isolation. Goals,
-Plan selection, child delegations, voice, and ownership of a managed volume or pod do not transfer. The
+Plan selection, child delegations, voice, and ownership of a session volume do not transfer. The
 origin's cleanup can still affect a shared path.
 
 If the reply was lost, choose **Review unresolved fork** and check whether the fork exists. **Retry
@@ -251,9 +251,8 @@ Git change marks require both versions to be no larger than 2 MiB.
 
 In an open session, use `` Ctrl-` `` (**Open Terminal**) to focus its terminal or start one to its
 right. **Cmd-T** starts an additional terminal. It runs a login shell in the session directory on the
-owning server's host, not on the viewer's computer and not inside a pod. For a shell inside a pod, use
-`ev pod SESSION_ID`. Terminal keystrokes and output are not part of the transcript, and the agent does
-not see them.
+owning server, not on the viewer's computer. Terminal keystrokes and output are not part of the
+transcript, and the agent does not see them.
 
 Ctrl-C interrupts the shell program; Ctrl-W goes to the shell. Scroll back or drag to select, Cmd-C or
 Cmd-Shift-C copies, and Cmd-V pastes. A key returns to the live screen before sending input. A second
@@ -419,17 +418,15 @@ Details edit also stops Quit: Desk reveals its editor, even for a closed tab, so
 edit or press Esc to discard it. Use separate state directories when running an older viewer.
 
 For finished work, use `/archive` or **Archive** from the session menu. Archiving stops work, closes the
-session and its unarchived children, and may remove clean managed workspaces. It keeps history and
-doesn't remove a chosen in-place directory or a session volume. If dirty or unpushed files block
-cleanup, inspect them before using **Finish archive cleanup**. Unsaved file edits or a pending save can
-block archiving.
+session and its unarchived children. It keeps history, directories you chose, and session volumes.
+Unsaved file edits or a pending save can block archiving.
 
 Choose **Archive** at the bottom of the sidebar to open **Archives**. Search archived records, open **Full
 record**, or use **Start from context** to stage a reviewed summary in a new-session draft. Check one or
 more records, then **Delete** and **Delete permanently** to remove their history and attachments for
-good, including archived children and unsaved editor drafts. The deletion doesn't remove workspace
-files. A live child or an offline machine that could hide a child blocks deletion. Archive review isn't
-available in Desk.
+good, including archived children and unsaved editor drafts. Permanent deletion removes an ev-owned
+volume belonging to the deleted session, not a directory you chose. A live child or an offline machine
+that could hide a child blocks deletion. Archive review isn't available in Desk.
 
 ## Settings and shortcuts
 

@@ -1000,9 +1000,8 @@ impl AuthoritativeState {
             "mail.sent" => self.check_mail_sent(payload(raw, "mail_sent")?),
             "codemode.call" => self.check_codemode_call(e),
             "codemode.result" => self.check_codemode_result(e),
-            "workspace_base" | "workspace_ready" | "workspace_error" => {
-                self.check_workspace(raw, e)
-            }
+            "workspace_base" | "pod.restart" => Err(format!("retired workspace event: {}", e.kind)),
+            "workspace_ready" | "workspace_error" => self.check_workspace(raw, e),
             crate::TYPE_WORKSPACE_SOURCES => self.check_workspace_sources(payload(raw, &e.kind)?),
             crate::TYPE_WORKSPACE_RETRY
                 if !self.workspace_pending() || self.workspace_error().is_none() =>
@@ -1079,7 +1078,6 @@ impl AuthoritativeState {
                 Ok(())
             }
             "bug.report" => self.check_bug(payload(raw, "bug_report")?),
-            "pod.restart" => self.check_pod_restart(payload(raw, "pod_restart")?),
             _ => Ok(()),
         }?;
         Ok(None)
@@ -1123,31 +1121,15 @@ impl AuthoritativeState {
         Ok(())
     }
 
-    /// A server starts a new pod only for an open session whose pod was
-    /// ready, and records the new pod's UID.
-    fn check_pod_restart(&self, p: &Value) -> Result<()> {
-        let uid = text(p, "uid");
-        if !present(&self.session, "pod")
-            || self.closed
-            || !self.workspace.as_ref().is_some_and(|w| flag(w, "ready"))
-            || uid.is_empty()
-            || uid.len() > 64
-            || uid.chars().any(|c| c.is_whitespace() || c.is_control())
-        {
-            return Err("only an open, ready pod session restarts its pod".into());
-        }
-        Ok(())
-    }
-
     fn check_workspace(&self, raw: &Value, e: &Event) -> Result<()> {
-        let state = self
-            .workspace
-            .as_ref()
-            .filter(|w| !flag(w, "ready"))
-            .ok_or("workspace transition requires pending managed intent")?;
-        let w = &self.session["workspace"];
         let p = payload(raw, &e.kind)?;
-        if present(&self.session, "volume") && e.kind == "workspace_ready" {
+        if e.kind == "workspace_ready" && present(p, "pod_uid") {
+            return Err("retired pod readiness cannot be loaded".into());
+        }
+        if !self.workspace_pending() {
+            return Err("workspace transition requires a pending volume".into());
+        }
+        if e.kind == "workspace_ready" {
             if text(p, "id") != text(&self.session, "id")
                 || text(p, "path") != text(&self.session, "cwd")
                 || !text(p, "branch").is_empty()
@@ -1158,50 +1140,12 @@ impl AuthoritativeState {
             if self.prepares_sources() && !self.sources_resolved() {
                 return Err("workspace readiness requires resolved sources".into());
             }
-            return Ok(());
-        }
-        match e.kind.as_str() {
-            "workspace_base" if !w.is_object() => {
-                return Err("workspace base requires a managed workspace intent".into());
-            }
-            "workspace_base" => {
-                let commit = text(p, "commit");
-                let recipe = text(p, "recipe_key");
-                if !text(state, "commit").is_empty() || !(hex(commit, 40) || hex(commit, 64)) {
-                    return Err("workspace base requires one immutable commit selection".into());
-                }
-                if text(w, "materialization") == "git-copy-v1"
-                    && (!hex(recipe, 64) || !hex(commit, 40))
-                {
-                    return Err(
-                        "workspace base requires SHA-1 commit and materialization recipe".into(),
-                    );
-                }
-                if !recipe.is_empty() && !hex(recipe, 64) {
-                    return Err("invalid workspace recipe".into());
-                }
-            }
-            "workspace_ready" => {
-                if text(state, "commit").is_empty() {
-                    return Err("workspace readiness requires a selected base".into());
-                }
-                if ["id", "path", "branch"]
-                    .iter()
-                    .any(|field| text(p, field) != text(w, field))
-                    || text(p, "commit") != text(state, "commit")
-                {
-                    return Err("workspace readiness does not match recorded binding".into());
-                }
-            }
-            _ => {
-                if text(p, "phase").is_empty()
-                    || text(p, "message").is_empty()
-                    || text(p, "phase").len() > 64
-                    || text(p, "message").len() > 1024
-                {
-                    return Err("workspace error requires a bounded safe phase and message".into());
-                }
-            }
+        } else if text(p, "phase").is_empty()
+            || text(p, "message").is_empty()
+            || text(p, "phase").len() > 64
+            || text(p, "message").len() > 1024
+        {
+            return Err("workspace error requires a bounded safe phase and message".into());
         }
         Ok(())
     }
@@ -2153,6 +2097,11 @@ fn check_assistant_owner(s: &Value) -> Result<()> {
 }
 
 fn check_session(s: &Value) -> Result<()> {
+    for key in ["pod", "workspace", "discovery"] {
+        if present(s, key) {
+            return Err(format!("retired session ownership field: {key}"));
+        }
+    }
     let id = text(s, "id");
     if id.is_empty() {
         return Err("missing session".into());
@@ -2160,12 +2109,8 @@ fn check_session(s: &Value) -> Result<()> {
     if present(s, "project_id") && !hex(text(s, "project_id"), 32) {
         return Err("invalid organizational project identity".into());
     }
-    if flag(s, "general")
-        && ["parent", "workspace", "discovery"]
-            .iter()
-            .any(|key| present(s, key))
-    {
-        return Err("general session cannot include a parent or managed workspace".into());
+    if flag(s, "general") && present(s, "parent") {
+        return Err("general session cannot include a parent".into());
     }
     check_assistant_owner(s)?;
     if present(s, "companion") {
@@ -2173,9 +2118,7 @@ fn check_session(s: &Value) -> Result<()> {
         if !hex(root, 32) || id != crate::companion_id(root) {
             return Err("invalid companion root identity".into());
         }
-        if ["parent", "workspace", "discovery", "fork"]
-            .iter()
-            .any(|key| present(s, key))
+        if ["parent", "fork"].iter().any(|key| present(s, key))
             || flag(s, "general")
             || !text(s, "instructions").is_empty()
             || !list(s, "instruction_sources").is_empty()
@@ -2184,64 +2127,8 @@ fn check_session(s: &Value) -> Result<()> {
             return Err("companion cannot inherit execution capabilities".into());
         }
     }
-    if present(s, "workspace") {
-        if present(s, "discovery") {
-            return Err("managed intent cannot include inherited discovery".into());
-        }
-        let w = &s["workspace"];
-        let path = text(w, "path");
-        if !hex(id, 32)
-            || text(w, "id") != id
-            || path != text(s, "cwd")
-            || !clean_absolute(path)
-            || text(w, "branch") != format!("ev/task/{id}")
-        {
-            return Err("workspace intent does not match session binding".into());
-        }
-        if !matches!(text(w, "materialization"), "" | "git-copy-v1") {
-            return Err("unsupported workspace materialization".into());
-        }
-        if ["alias", "endpoint", "repository"]
-            .iter()
-            .any(|key| text(w, key).is_empty())
-            || !hex(text(w, "endpoint_hash"), 64)
-            || !hex(text(w, "request_hash"), 64)
-            || !text(w, "base_ref").starts_with("refs/heads/")
-            || text(w, "base_ref") == "refs/heads/"
-        {
-            return Err("workspace intent is incomplete".into());
-        }
-        if present(s, "parent")
-            || !text(s, "instructions").is_empty()
-            || !list(s, "instruction_sources").is_empty()
-            || !list(s, "skills").is_empty()
-        {
-            return Err("workspace intent cannot include a parent or premature discovery".into());
-        }
-    }
     if present(s, "volume") {
         check_volume(s)?;
-    }
-    if present(s, "pod") {
-        check_pod(s)?;
-    }
-    if present(s, "discovery") {
-        let d = &s["discovery"];
-        let root = text(d, "root");
-        let cwd = text(s, "cwd");
-        if !hex(text(d, "owner"), 32)
-            || !clean_absolute(root)
-            || text(d, "repository").is_empty()
-            || !clean_absolute(cwd)
-            || !(cwd == root
-                || cwd
-                    .strip_prefix(root)
-                    .is_some_and(|suffix| root == "/" || suffix.starts_with('/')))
-        {
-            return Err(
-                "discovery binding must name an owner and contain the session directory".into(),
-            );
-        }
     }
     Ok(())
 }
@@ -2252,138 +2139,6 @@ fn clean_absolute(path: &str) -> bool {
                 .split('/')
                 .all(|part| !part.is_empty() && part != "." && part != "..")
 }
-fn check_microvm(s: &Value, p: &Value, plain: impl Fn(&str, usize) -> bool) -> Result<()> {
-    let spec: crate::event::MicrovmSpec = serde_json::from_value(p["spec"].clone())
-        .map_err(|e| format!("invalid microVM launch spec: {e}"))?;
-    if !present(s, "volume")
-        || !spec.valid()
-        || !plain(text(p, "pool"), 253)
-        || text(p, "pool").contains(['=', ','])
-        || text(p, "context") != text(p, "pool")
-        || p["namespace"] != ""
-        || p["name"] != format!("ev-{}", text(s, "id"))
-        || p["workspace"] != crate::event::MICROVM_WORKSPACE
-        || p["image"] != spec.image()
-        || text(p, "cpu").parse::<u8>().ok() != Some(spec.cpus)
-        || p["memory"] != format!("{}Mi", spec.memory_mib)
-        || text(p, "disk").parse::<u64>().ok() != Some(spec.disk_bytes)
-        || ["mounts", "env"].into_iter().any(|key| {
-            p.get(key)
-                .is_some_and(|v| !v.as_object().is_some_and(serde_json::Map::is_empty))
-        })
-    {
-        return Err("microVM pod must match its resolved launch spec and cannot mount or inherit environment".into());
-    }
-    Ok(())
-}
-
-/// A pod runs a volume session's tools; its name follows the session.
-fn check_pod(s: &Value) -> Result<()> {
-    let p = &s["pod"];
-    let plain = |value: &str, limit: usize| {
-        !value.is_empty()
-            && value.len() <= limit
-            && !value.chars().any(|c| c.is_whitespace() || c.is_control())
-    };
-    if text(p, "provider") == crate::event::MICROVM_PROVIDER {
-        return check_microvm(s, p, plain);
-    }
-    let label = crate::event::dns_label;
-    let bare = |key: &str| p[key].as_object().is_none_or(serde_json::Map::is_empty);
-    // a Kubernetes pod lives in a namespace; a Docker container or an SSH
-    // machine has none.
-    let placed = match text(p, "provider") {
-        "kubernetes" => label(text(p, "namespace")),
-        "docker" | "ssh" => text(p, "namespace").is_empty() && bare("spec"),
-        _ => false,
-    };
-    if !present(s, "volume")
-        || !placed
-        || !plain(text(p, "context"), 253)
-        || !plain(text(p, "image"), 512)
-        || ["cpu", "memory", "disk"]
-            .iter()
-            .any(|key| !plain(text(p, key), 32))
-        || text(p, "name") != format!("ev-{}", text(s, "id"))
-    {
-        return Err("a pod runs a volume session and is named after it".into());
-    }
-    // a pool names a settings entry; selectors read `=` and `,` as their
-    // own, so a name never holds them.
-    if p.get("pool")
-        .and_then(Value::as_str)
-        .is_none_or(|pool| !plain(pool, 253) || pool.contains(['=', ',']))
-    {
-        return Err("a pod's pool is plain text of at most 253 bytes, without = or ,".into());
-    }
-    // only an SSH machine gives the session a directory of its own, its
-    // home, with the workspace in it and ev's worker beside it; kubectl
-    // and docker keep both at fixed paths. it mounts no claims.
-    let own = text(p, "workspace");
-    let ssh = text(p, "provider") == "ssh";
-    if p.get("workspace").is_some_and(|own| !own.is_string())
-        || ssh == own.is_empty()
-        || ssh && (!crate::event::pod_workspace_path(own) || !bare("mounts"))
-    {
-        return Err(
-            "only an SSH pod keeps a workspace of its own, at HOME/work for a clean absolute HOME, and it mounts nothing"
-                .into(),
-        );
-    }
-    let entries = |key: &str| p[key].as_object().map_or(0, serde_json::Map::len);
-    // docker reads a mount as comma-separated keys; a path must not add any.
-    let docker = text(p, "provider") == "docker";
-    let mounts = p["mounts"].as_object().into_iter().flatten();
-    // a present key holds an object, as a typed pod reads it.
-    if p.get("mounts").is_some_and(|mounts| !mounts.is_object())
-        || entries("mounts") > MAX_POD_ENTRIES
-        || mounts.clone().any(|(path, claim)| {
-            // a mount over the worker or the workspace would hide them.
-            !crate::event::pod_mount_path(path)
-                || !label(claim.as_str().unwrap_or(""))
-                || crate::event::overlaps(path, text(s, "cwd"))
-                || docker && path.contains([',', '"', '='])
-        })
-    {
-        return Err("a pod mounts claims, named as DNS labels, at clean absolute paths".into());
-    }
-    let variable = |name: &str| {
-        name.len() <= 128
-            && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    };
-    let env = p["env"].as_object().into_iter().flatten();
-    if p.get("env").is_some_and(|env| !env.is_object())
-        || entries("env") > MAX_POD_ENTRIES
-        || env.clone().any(|(name, value)| {
-            !variable(name)
-                || value
-                    .as_str()
-                    .is_none_or(|value| value.len() > 4096 || value.chars().any(char::is_control))
-        })
-    {
-        return Err("a pod's environment maps variable names to plain text".into());
-    }
-    if p.get("spec").is_some()
-        && (!p["spec"].is_object()
-            || p["spec"].to_string().len() > 64 << 10
-            || p["spec"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .any(|(key, _)| !crate::event::POD_SPEC_FIELDS.contains(&key.as_str())))
-    {
-        return Err(format!(
-            "a pod's spec may only set {}",
-            crate::event::POD_SPEC_FIELDS.join(", ")
-        ));
-    }
-    Ok(())
-}
-
-/// How many claims, and how many variables, a pod may add.
-const MAX_POD_ENTRIES: usize = 32;
-
 /// A volume session runs in its own volume, composed from inputs whose
 /// versions were resolved before the session existed.
 fn check_volume(s: &Value) -> Result<()> {

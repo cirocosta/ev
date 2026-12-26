@@ -676,16 +676,25 @@ impl Hub {
         let inner = Arc::clone(&self.inner);
         let key = key.clone();
         self.inner.handle.spawn(async move {
-            let tree = crate::archive_ops::archive_tree(
-                &crate::archive_ops::View::of(&inner.directory.load()),
-                &key,
-            );
             let mut report = crate::ArchiveReport {
                 archived: Vec::new(),
                 stopped: None,
                 subagents: 0,
             };
-            let Some(tree) = tree else {
+            if mode.discard.is_some() {
+                report.stopped = Some((
+                    key,
+                    crate::ArchiveError::Failed(RequestError::new(
+                        "Archive always keeps workspace files",
+                    )),
+                ));
+                done(report);
+                return;
+            }
+            let Some(tree) = crate::archive_ops::archive_tree(
+                &crate::archive_ops::View::of(&inner.directory.load()),
+                &key,
+            ) else {
                 report.stopped = Some((
                     key,
                     crate::ArchiveError::Failed(RequestError::new("Session is no longer listed")),
@@ -698,7 +707,7 @@ impl Hub {
             for step_key in tree {
                 let step = crate::ArchiveStep {
                     claim: mode.claim,
-                    force: mode.discard.as_ref() == Some(&step_key),
+                    force: false,
                     owner: owner.as_ref() == Some(&step_key),
                 };
                 match inner.source.archive(step_key.clone(), step).await {

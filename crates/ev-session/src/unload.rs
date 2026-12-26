@@ -129,7 +129,7 @@ impl Manager {
 
 /// Whether `state` leaves nothing to do when its session loads: no turn,
 /// queued input; no live voice, running child,
-/// working goal, or pending bug report; no unready workspace; no pod,
+/// working goal, pending bug report, or unready volume,
 /// which holds remote work and a runner.
 pub(crate) fn settled(state: &AuthoritativeState) -> bool {
     state
@@ -152,7 +152,6 @@ pub(crate) fn settled(state: &AuthoritativeState) -> bool {
             .is_none_or(|goal| goal.status != "working")
         && state.bug_reports.iter().all(crate::bugs::finished)
         && !state.workspace_pending()
-        && !state.has_pod()
 }
 /// The session's lock if it is free, and whether it was poisoned.
 fn try_lock(session: &Session) -> Option<(MutexGuard<'_, Inner>, bool)> {
@@ -170,7 +169,7 @@ impl Session {
     /// the unload ends; no queued input; no
     /// running child; no live voice, working goal, or pending bug report;
     /// no shell running or with output not yet read; no open browser or
-    /// desktop; no pod; and no activity for `idle`.
+    /// desktop and no activity for `idle`.
     pub(crate) fn idle(&self, owner: &Inner, idle: Duration) -> bool {
         let state = &owner.state;
         // Close leaves the admission fences set. After local teardown they

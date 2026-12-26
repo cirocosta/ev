@@ -82,7 +82,6 @@ mod peers;
 #[doc(hidden)]
 pub mod perf;
 mod planning;
-mod pods;
 mod prompts;
 mod questions;
 mod read_budget;
@@ -116,7 +115,6 @@ pub use input::Admission;
 use interval_admission::IntervalDispatchError;
 use journal::{AppendClass, Journal};
 use manager_state::ManagerState;
-pub(crate) use pods::{Compute, Pods};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -175,19 +173,11 @@ pub struct Config {
     pub owner_domain: Option<ev_protocol::OwnerDomain>,
     /// Must be nonblocking: called under the session owner to verify no terminal is reserved.
     pub archive_terminal_idle: Option<ArchiveTerminalIdle>,
-    /// Where pod sessions' pods run.
-    pub(crate) pods: Arc<dyn Pods>,
     /// How long a loaded session stays idle before the background sweep
     /// unloads it.
     pub(crate) unload_after: Duration,
 }
 impl Config {
-    /// Enable administrator-configured named `microvm` pools on a Linux x86-64 server.
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    pub fn configure_microvm_pools(&mut self, state: &Path, compute: Option<&Value>) {
-        self.pods = Arc::new(Compute::with_microvm(state, compute));
-    }
-
     pub fn new(directory: PathBuf) -> Self {
         let user_home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
         let config_directory =
@@ -215,7 +205,6 @@ impl Config {
             machine: None,
             owner_domain: None,
             archive_terminal_idle: None,
-            pods: Arc::new(Compute::installed()),
             unload_after: UNLOAD_AFTER,
             config_directory,
             user_home,
@@ -248,7 +237,7 @@ impl std::ops::Deref for Manager {
 mod manager_state {
     use super::{
         Arc, AtomicBool, AtomicU64, Config, Environment, HashMap, Mutex, Session, attach,
-        delegation, operations, origins, peers, pods,
+        delegation, operations, origins, peers,
     };
 
     /// What every clone of a [`Manager`](super::Manager) shares.
@@ -266,8 +255,6 @@ mod manager_state {
         pub(crate) assistant_open: Mutex<()>,
         pub(crate) blob_proofs: Mutex<crate::blobs::Proofs>,
         pub(crate) stopped: AtomicBool,
-        /// The last `ev compute` listing, and the checks it runs.
-        pub(crate) compute: Arc<pods::Listing>,
         /// The environments of sessions unloaded while idle: a session's
         /// journal does not keep its environment, which can hold secrets, so a
         /// reload takes it from here. A restart loses it, as before.
@@ -330,7 +317,6 @@ impl Manager {
             assistant_open: Mutex::new(()),
             blob_proofs: Mutex::default(),
             stopped: AtomicBool::new(false),
-            compute: Arc::default(),
             environments: Mutex::default(),
             environment_copies: Mutex::default(),
             generation,
@@ -500,19 +486,9 @@ pub struct Session {
     skill_matches: Mutex<ev_protocol::authority::SkillMatches>,
     blob_lock: Mutex<()>,
     lifecycle: Mutex<()>,
-    /// Held while a pod session's workspace is copied into its volume.
-    checkpoint: Mutex<()>,
-    /// Whether the pod may hold work its volume lacks: a tool ran there, or
-    /// a command kept running, since the last copy.
-    pod_pending: AtomicBool,
     /// An `ask` of the turn's last tool calls came back with the user's
     /// reply: set where the reply is recorded, taken by the run loop.
     ask_answered: AtomicBool,
-    /// Whether an idle pod was deleted after its last copy, so starting it
-    /// again loses nothing.
-    pod_freed: AtomicBool,
-    /// Held to free an idle pod; each pod tool call holds it shared.
-    pod_freeing: std::sync::RwLock<()>,
     manager: Mutex<Option<std::sync::Weak<ManagerState>>>,
     /// The followers of the parent that follows this child, and its id.
     follower: Mutex<Option<(std::sync::Weak<delegation::Followers>, String)>>,
@@ -698,11 +674,7 @@ impl Session {
             attachment_root: OnceLock::new(),
             skill_matches: Mutex::default(),
             blob_lock: Mutex::new(()),
-            checkpoint: Mutex::new(()),
-            pod_pending: AtomicBool::new(false),
             ask_answered: AtomicBool::new(false),
-            pod_freed: AtomicBool::new(false),
-            pod_freeing: std::sync::RwLock::new(()),
             lifecycle: Mutex::new(()),
             manager: Mutex::new(Some(Arc::downgrade(&manager.0))),
             follower: Mutex::default(),

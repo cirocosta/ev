@@ -69,7 +69,7 @@ and [remote execution](remote.md).
 - **Claude Code:** put `claude` on the server's PATH, run `claude auth login`,
   then `ev --provider claude --effort medium "Say hello"`. Use
   `claude auth status` for its login. This adapter runs Claude Code's own
-  tools, not the ev tool loop, and cannot run in a pod.
+  tools, not the ev tool loop.
 - **OpenRouter:** set `OPENROUTER_API_KEY` in the server's environment,
   restart the server when idle, then use `ev --provider openrouter "Say
   hello"`. Do not put keys in prompts. See [Remote](remote.md) for credentials,
@@ -268,7 +268,7 @@ its next chapter. See the [limits and status](http-api-routes.md#schedule-status
 | Insert a newline | Ctrl-J, Alt-Enter or Shift-Enter. |
 | Find an earlier draft or workspace file | Ctrl-R searches input history; Ctrl-T searches the attached server's paths. |
 | Inspect the running session | `/status` lists settings and usage; `/files TEXT` searches paths; `/edits [--all]` lists edits; `/output [shID]` reads recorded shell output. |
-| Run a command yourself | `/shell COMMAND` requires an idle controlled session and is unavailable in Plan, read-only, and pod sessions. |
+| Run a command yourself | `/shell COMMAND` requires an idle controlled session and is unavailable in Plan mode and read-only sessions. |
 | Detach without stopping work | Ctrl-D at an empty prompt or `/quit`. |
 
 At `loading>` you can edit your draft but cannot send it until the live
@@ -381,14 +381,10 @@ If a fork reply is lost, retry the same command or inspect the target with
 `/resume ID`. `/fork --forget` drops the local retry only. Do not infer
 that a fork owns a new session just because an ID exists.
 
-Close does not remove a directory of yours. For a pod it normally copies
-working files back into the volume before removing the pod.
-`--discard-workspace` can lose pod-only work. Historical server-managed
-checkouts have their own cleanup rules; `--keep-workspace` keeps one,
-and `--discard-workspace` can remove uncommitted work. An unfinished
+Close keeps your directory and any ev-owned session volume. An unfinished
 child can block close: finish or stop it through its immediate parent
-before retrying. If close reports an error, refresh before retrying;
-cleanup may have failed **after** the session closed. See [archive
+before retrying. If close reports an error, refresh before retrying and
+check whether the session closed. See [archive
 recovery](http-api-routes.md#archiving-a-session).
 
 Delete requires a closed session, a full ID or unique prefix (not `last`),

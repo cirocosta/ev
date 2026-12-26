@@ -23,7 +23,6 @@ pub(crate) const COMMANDS: &[&str] = &[
     "ask",
     ASSISTANT,
     "close",
-    "compute",
     "decide",
     "dictate",
     "help",
@@ -31,7 +30,6 @@ pub(crate) const COMMANDS: &[&str] = &[
     "mcp",
     "open",
     "pair",
-    "pod",
     "questions",
     "remote",
     "restart",
@@ -44,7 +42,6 @@ pub(crate) const COMMANDS: &[&str] = &[
     "top",
     "version",
     "view",
-    "vm",
     "volumes",
 ];
 
@@ -53,7 +50,22 @@ const ASSISTANT: &str = "assistant";
 
 const DECIDE_HELP: &str = "decide answers a question, not --help";
 
+fn retired_command(command: &str) -> Result<()> {
+    if matches!(command, "compute" | "pod" | "vm" | "worker") {
+        return Err(Error::Usage(format!("ev {command} is no longer supported")));
+    }
+    Ok(())
+}
+
 pub fn run(input: &[String]) -> Result<()> {
+    if let Some(command) = input.first() {
+        retired_command(command)?;
+        if matches!(command.as_str(), "help" | "--help" | "-h" | "-help")
+            && let Some(topic) = input.get(1)
+        {
+            retired_command(topic)?;
+        }
+    }
     // more words make a prompt, as in ev help me fix this: answering that
     // with exit 0 on stdout would pass for the agent's reply.
     let alone = input.len() == 1;
@@ -70,8 +82,6 @@ pub fn run(input: &[String]) -> Result<()> {
         // a question about the word, or a mistaken one: no reason for a paid turn.
         Some("help" | "version") if input.len() == 2 => return Err(Error::Help),
         Some("-help") if alone => return Err(Error::Help),
-        Some("worker") => return crate::worker::run(&input[1..]),
-        Some("vm") => return crate::vm::run(&input[1..]),
         Some(command)
             if input.len() == 2
                 && COMMANDS.contains(&command)
@@ -135,11 +145,9 @@ pub fn run(input: &[String]) -> Result<()> {
         "show" => App::show(rest),
         "volumes" => App::volumes(rest),
         "machines" => App::machines(rest),
-        "compute" => App::compute(rest),
         "top" => App::top(rest),
         "mcp" => App::mcp(rest),
         "close" => App::close(rest),
-        "pod" => App::pod(rest),
         "resume" | ASSISTANT => App::interactive(command, rest),
         _ => App::interactive("", input),
     }
@@ -338,13 +346,8 @@ impl App {
     }
 
     fn connect_to(&self, remote: &str, mode: LocalServer) -> Result<Client> {
-        if let Some(directory) = remote.strip_prefix("vm:") {
-            if directory.is_empty() {
-                return Err(Error::Usage("vm: requires a state directory".into()));
-            }
-            let client = crate::vm::client(Path::new(directory), &self.client_id)?;
-            check(&client)?;
-            return Ok(client);
+        if remote.starts_with("vm:") {
+            return Err(Error::Usage("vm: remotes are no longer supported".into()));
         }
         if remote.is_empty() || remote == "local" {
             return match self.local(mode) {
@@ -362,6 +365,9 @@ impl App {
         } else {
             remote
         };
+        if name.starts_with("vm:") {
+            return Err(Error::Usage("vm: remotes are no longer supported".into()));
+        }
         if name.is_empty() {
             return Err(Error::Message("no default remote is configured".into()));
         }
@@ -515,7 +521,7 @@ impl App {
 
     pub fn create(&self, client: &Client, args: &Args) -> Result<SessionInfo> {
         require_session_inputs(client)?;
-        if args.has("input") || args.pod() {
+        if args.has("input") {
             return crate::volumes::create(client, args, self.local_client(client));
         }
         let cwd = self.cwd(client, args)?;
@@ -866,14 +872,6 @@ impl App {
         Ok(())
     }
 
-    /// A shell in a pod session's pod, through the local kubectl.
-    fn pod(input: &[String]) -> Result<()> {
-        let args = crate::pod::arguments(input)?;
-        let app = Self::find()?;
-        let (_, session, machine) = app.locate(&args, &args.words[0])?;
-        crate::pod::open(&session, !machine.is_empty())
-    }
-
     /// Removes a closed session and its volume for good, which `ev close`
     /// keeps. A destructive verb names its session: a full ID or a unique
     /// prefix, never `last`, and says which machine it reached.
@@ -950,28 +948,14 @@ impl App {
 
     fn close(input: &[String]) -> Result<()> {
         // --cwd chooses the directory whose last session `last` names.
-        let args = Args::plain(
-            input,
-            &["remote", "cwd"],
-            &["keep-workspace", "discard-workspace"],
-        )?;
-        let app = Self::find()?;
-        if args.words.len() != 1 || args.flag("keep-workspace") && args.flag("discard-workspace") {
-            return Err(Error::Usage(
-                "close requires one session ID and at most one of --keep-workspace or --discard-workspace"
-                    .into(),
-            ));
+        let args = Args::plain(input, &["remote", "cwd"], &[])?;
+        if args.words.len() != 1 {
+            return Err(Error::Usage("close requires one session ID".into()));
         }
+        let app = Self::find()?;
         let (client, session, machine) = app.locate(&args, &args.words[0])?;
         client.claim(&session.id)?;
-        client.close(
-            &session.id,
-            &ev_client::Close {
-                keep_workspace: args.flag("keep-workspace"),
-                force: args.flag("discard-workspace"),
-                review: None,
-            },
-        )?;
+        client.close(&session.id, &ev_client::Close::default())?;
         // last and a prefix do not say which session this was.
         say!("ev: closed {}", session.id);
         if let Some(volume) = &session.volume
@@ -986,13 +970,8 @@ impl App {
             );
         } else if let Some(volume) = &session.volume {
             // the volume outlives the session; say where its work is.
-            let discarded = if session.pod.is_some() && args.flag("discard-workspace") {
-                "the pod's changes were discarded; "
-            } else {
-                ""
-            };
             say!(
-                "ev: {discarded}the session's files are in volume {} at {}",
+                "ev: the session's files are in volume {} at {}",
                 volume.handle,
                 session.cwd
             );
@@ -1045,12 +1024,9 @@ impl App {
         }
         let app = Self::find()?;
         let (client, session, prompt) = if matches!(command, "resume" | ASSISTANT) {
-            if ["input", "id", "pod", "on", "image"]
-                .iter()
-                .any(|flag| args.has(flag))
-            {
+            if ["input", "id"].iter().any(|flag| args.has(flag)) {
                 return Err(Error::Usage(format!(
-                    "--input, --pod, --on, --image and --id are unsupported for ev {command}"
+                    "--input and --id are unsupported for ev {command}"
                 )));
             }
             keeps_permissions(&args)?;
@@ -1132,7 +1108,7 @@ impl App {
                 .args(&forwarded)
                 .status()?;
             if status.code() != Some(3) {
-                return crate::pod::exited(status);
+                return crate::child_exit(status);
             }
         }
         app.start_viewer(&forwarded, false)
@@ -1251,7 +1227,7 @@ impl App {
                 .map_err(unstarted)?;
             return Ok(());
         }
-        crate::pod::exited(command.status().map_err(unstarted)?)
+        crate::child_exit(command.status().map_err(unstarted)?)
     }
 }
 
@@ -2526,6 +2502,11 @@ fn check_implicit_prompt(args: &Args, terminal: bool) -> Result<()> {
     } else {
         args.literal_from() == Some(0)
     };
+    if args.literal_from() != Some(0)
+        && let Some(command) = args.words.first()
+    {
+        retired_command(command)?;
+    }
     if !escaped && let Some(refusal) = misspelled(&args.words) {
         return Err(Error::Usage(refusal));
     }
@@ -2548,8 +2529,7 @@ fn misspelled(words: &[String]) -> Option<String> {
             if matches!(id.as_str(), "last" | ASSISTANT)
                 || id.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
         {
-            near_command(word)
-                .filter(|command| matches!(*command, "close" | "resume" | "pod" | "show"))
+            near_command(word).filter(|command| matches!(*command, "close" | "resume" | "show"))
         }
         _ => None,
     }?;
@@ -2815,7 +2795,7 @@ mod environment_tests {
 
     #[test]
     fn return_commands_preserve_the_remote_as_one_shell_argument() {
-        let remote = "vm:/tmp/O'Brien test";
+        let remote = "remote O'Brien test";
         for observe in [false, true] {
             let mut args =
                 Args::promptless(&[format!("--observe={observe}")], &[], &["observe"]).unwrap();

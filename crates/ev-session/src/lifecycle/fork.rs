@@ -215,7 +215,6 @@ impl Manager {
                 "fork workspace is unavailable; retain the archived history instead",
             ));
         }
-        crate::pods::refuse_open_fork(header, state)?;
         self.verify_lifecycle_binding(&state.session, state.workspace.as_ref())?;
         Ok(())
     }

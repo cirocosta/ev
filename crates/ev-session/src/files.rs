@@ -263,19 +263,9 @@ impl Session {
         let (_, version) = opened.read_text()?;
         Ok((version, target))
     }
-    /// Native text files use server-account access; pod snapshots stay confined.
     fn open_file(&self, path: &str) -> Result<(OpenFile, crate::PathBuf)> {
         self.verify_workspace()?;
-        let (cwd, pod) = {
-            let owner = lock(&self.inner);
-            (
-                text(&owner.state.session, "cwd").to_owned(),
-                owner.state.has_pod(),
-            )
-        };
-        if pod {
-            return Ok((OpenFile::open(&cwd, path)?, Path::new(&cwd).join(path)));
-        }
+        let cwd = text(&lock(&self.inner).state.session, "cwd").to_owned();
         let target = accessible_target(&cwd, path)?;
         Ok((OpenFile::captured(&target, path)?, target))
     }
@@ -335,10 +325,6 @@ impl Session {
         })
     }
     pub fn save_file(self: &Arc<Self>, client: &str, request: Value) -> Result<Value> {
-        {
-            let owner = lock(&self.inner);
-            crate::pods::refuse_open_pod(&owner.state.session, owner.state.closed)?;
-        }
         self.save_file_at(client, request, None)
     }
     fn save_file_at(
@@ -567,14 +553,6 @@ impl Session {
     fn read_changes(&self, hunks: bool, selected: Option<&Path>) -> Value {
         // file edits and tool results with edit facts both name an "edit".
         let events = self.events_mentioning("\"edit\"");
-        // a pod reports its own edits; never read a server file it names.
-        let confined = {
-            let owner = lock(&self.inner);
-            owner
-                .state
-                .has_pod()
-                .then(|| crate::PathBuf::from(text(&owner.state.session, "cwd")))
-        };
         let mut edits: BTreeMap<String, FoldedEdit> = BTreeMap::new();
         let mut order = Vec::new();
         for event in &events {
@@ -593,12 +571,7 @@ impl Session {
                 (&result["facts"]["edit"], false)
             };
             let path = text(edit, "path");
-            if path.is_empty()
-                || selected.is_some_and(|wanted| Path::new(path) != wanted)
-                || confined
-                    .as_ref()
-                    .is_some_and(|root| !resolves_within(root, change_path!("confine", path)))
-            {
+            if path.is_empty() || selected.is_some_and(|wanted| Path::new(path) != wanted) {
                 continue;
             }
             // Equivalent recorded spellings (e.g. dir/./file) identify the
@@ -696,20 +669,6 @@ fn render_change(
 
 fn short_hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))[..16].into()
-}
-
-/// Whether `path`, followed through any links, stays below `root`; a path
-/// that no longer exists is judged by its name.
-fn resolves_within(root: &Path, path: &Path) -> bool {
-    let real_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    match path.canonicalize() {
-        Ok(real) => real.starts_with(&real_root),
-        // the name may spell a linked root either way (on macOS, any root
-        // below /tmp or /var).
-        Err(_) => {
-            ev_tools::worker::inside(&real_root, path) || ev_tools::worker::inside(root, path)
-        }
-    }
 }
 
 #[cfg(test)]
@@ -819,19 +778,6 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    #[test]
-    fn pod_paths_are_judged_after_following_links() {
-        let dir = std::env::temp_dir().join(format!("ev-links-{}", crate::new_id()));
-        let root = dir.join("work");
-        fs::create_dir_all(root.join("src")).unwrap();
-        fs::write(dir.join("secret"), "x").unwrap();
-        std::os::unix::fs::symlink(&dir, root.join("cfg")).unwrap();
-        assert!(resolves_within(&root, &root.join("src")));
-        assert!(!resolves_within(&root, &root.join("cfg/secret")));
-        assert!(resolves_within(&root, &root.join("gone.txt")));
-        assert!(!resolves_within(&root, &dir.join("secret")));
-        fs::remove_dir_all(&dir).unwrap();
-    }
     #[test]
     fn version_detects_replacement_with_identical_bytes() {
         let dir = std::env::temp_dir().join(format!("ev-nativefile-{}", new_id()));

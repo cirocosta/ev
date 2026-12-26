@@ -25,7 +25,6 @@ object of at most 2 MiB with no unknown fields; a route without a body ignores o
 | `GET /v1/server/timing` | client | Duration histograms of journal syncs, contended lock waits and requests by route, each turn thread's time by regime, and subscriber counts (`fanout`), per loaded session with each of its subscribers and in total, since the server started. [Timing metrics](http-api.md#inspect-server-timings) lists them. |
 | `GET /v1/machines` | local | Servers found on the tailnet and over SSH. `?refresh=true` skips the cache. |
 | `GET /v1/directories` | local | Names of the immediate folders at `?path=`, an absolute path or one under `~/`: `names` (at most 2,000, no symbolic links) and `truncated`. Two reads run at once; the next gets `503` with code `directory_busy` and may be sent again. |
-| `GET /v1/compute-pools` | local | Configured compute pools, as `{"pools": [...]}`. `?refresh=true` skips the cache. |
 | `GET /v1/activity` | client | Per-session activity since a time. `?since=` takes an RFC 3339 time or a duration such as `90m` (units `ms`, `s`, `m`, `h`); the default is one hour. |
 
 ## Jira
@@ -72,8 +71,8 @@ Settings writes compare `revision` (`409` if stale); malformed bodies return `40
 | `GET /v1/sessions/{id}/questions` | client | List [async question cards](#read-the-card) in posting order. |
 | `GET /v1/sessions/{id}/questions/{question}` | client | Read one [async question card](#read-the-card). |
 | `POST /v1/sessions/{id}/questions/{question}/{action}` | client | [Reply, resume, or close](#mutate-once) a card; body at most 128 KiB. |
-| `PUT /v1/sessions/{id}/archive` | client | Archives (closes) the session: its turn stops and it takes no more input. Optional body: `keep_workspace`, `force`, `review`, [`expected_turn`, `expected_incarnation`, and `stop_children`](#archiving-a-session). A repeat without a precondition succeeds if the archive decisions agree and cleanup completes. |
-| `DELETE /v1/sessions/{id}/archive/workspace` | client | Confirms removal of an archived session's workspace, as the archive decided. |
+| `PUT /v1/sessions/{id}/archive` | client | Archives (closes) the session: its turn stops and it takes no more input. Keeps directory and volume files. Optional body: `review`, [`expected_turn`, `expected_incarnation`, and `stop_children`](#archiving-a-session). A retry keeps the original archive receipt. |
+| `DELETE /v1/sessions/{id}/archive/workspace` | client | Retries shell and tool resource teardown after archive completes. Despite the path name, it does not delete workspace files or change the archive receipt. |
 | `POST /v1/sessions/{id}/forks` | client | Forks this session at `seq` (at least 1) into `id`. Set `expected_incarnation` to guard the [source session](#fork-a-session). |
 | `POST /v1/sessions/{id}/label` | client | Regenerates the generated title and summary with a model call. Can take minutes. |
 | `PUT /v1/sessions/{id}/labels` | client | Replaces [organizational labels](#session-labels) without waking the session. |
@@ -83,11 +82,11 @@ Settings writes compare `revision` (`409` if stale); malformed bodies return `40
 | `POST /v1/sessions/{id}/coordination` | client | Subagent coordination between a parent session and its children; used by servers, not meant for scripts. Body at most 64 KiB. |
 
 ### Archiving a session
-`expected_turn: ""` requires idle; a turn ID includes approval/question waits. Omit it to allow stopping whichever turn is active. Mismatch: `409 archive_turn_mismatch`. Bind `expected_incarnation` to the displayed session: empty is `400`; mismatch or a journal without one is `409 archive_incarnation_mismatch` before any child work. Neither guard allows `null` or can be bypassed by `force`.
+`expected_turn: ""` requires idle; a turn ID includes approval/question waits. Omit it to allow stopping whichever turn is active. Mismatch: `409 archive_turn_mismatch`. Bind `expected_incarnation` to the displayed session: empty is `400`; mismatch or a journal without one is `409 archive_incarnation_mismatch` before any child work. Neither guard allows `null`.
 
-`409 child_blockers` lists direct children as `{id,machine,status,unverified}` (empty machine is local; `unverified` means state/outcome is unconfirmed). Send `expected_turn` and `stop_children: {incarnation,children}` with confirmed IDs to stop them and archive. The server validates before stopping, fences new parent work until close, skips finished children, and does not recurse. If outcomes are uncertain, the parent stays open but stops sent may still take effect. Without incarnation, stop children individually. `force` controls workspace cleanup, not child stops.
+`409 child_blockers` lists direct children as `{id,machine,status,unverified}` (empty machine is local; `unverified` means state/outcome is unconfirmed). Send `expected_turn` and `stop_children: {incarnation,children}` with confirmed IDs to stop them and archive. The server validates before stopping, fences new parent work until close, skips finished children, and does not recurse. If outcomes are uncertain, the parent stays open but stops sent may still take effect. Without incarnation, stop children individually.
 
-After an error, refresh: only closure of the selected incarnation confirms archive; some cleanup errors report `reason: "archive_closed"`, but absence is not proof of an open session. If still open, recheck the turn and reconfirm; never drop guards. For retry after restart, use the original incarnation, turn and workspace choice recorded by the durable close receipt. An idle retry may recover a failed close in the still-loaded session; it does not rewrite the originally confirmed turn in that receipt.
+After an error, refresh: only closure of the selected incarnation confirms archive; some cleanup errors report `reason: "archive_closed"`, but absence is not proof of an open session. If still open, recheck the turn and reconfirm; never drop guards. For retry after restart, use the original incarnation and turn. The server preserves any workspace choice already recorded by the durable close receipt. An idle retry may recover a failed close in the still-loaded session; it does not rewrite the originally confirmed turn in that receipt.
 
 ### Assistant
 Each server has a standing Default assistant. `PUT /v1/assistant` returns its open session, whose entry has `assistant: {chapter, previous, title}`; check the `assistant-v1` capability first. Closing or archiving that session answers `409` with reason `assistant`.
@@ -192,11 +191,11 @@ not a substitute.
 
 Send one JSON object tagged by `type` to `POST /v1/sessions/{id}/commands` (maximum 2 MiB). The owner resolves the session first (`404 no such session`). An unknown type or field gives `400 invalid command: …`. The Rust [request and response types](../crates/ev-protocol/src/command.rs), [handler](../crates/ev-server/src/sessions.rs), and [owner implementation](../crates/ev-session/src/lib.rs) define the full wire contract.
 
-Except for `control.claim`, `control.release` and `voice.record`, commands check that the session is open and not stopping (`410 closed`), the `X-Ev-Client` controls it or it is unclaimed (`409 not_controller`), and any managed workspace is ready (`503 unavailable`). Fresh guarded input, interrupt, decision and goal actions may request `take_control: true`; refusal or replay is not a new takeover. Control is live and starts unclaimed after restart. A fresh client-chosen ID is 32 lowercase hex characters; reuse it for an exact retry, never a different payload. `expect` conditions protect newer state (`409` on mismatch). A response `seq` is usually the high-water mark, not proof of admission or completion; see [Recover input](#recover-input).
+Except for `control.claim`, `control.release` and `voice.record`, commands check that the session is open and not stopping (`410 closed`), the `X-Ev-Client` controls it or it is unclaimed (`409 not_controller`), and any session volume is ready (`503 unavailable`). Fresh guarded input, interrupt, decision and goal actions may request `take_control: true`; refusal or replay is not a new takeover. Control is live and starts unclaimed after restart. A fresh client-chosen ID is 32 lowercase hex characters; reuse it for an exact retry, never a different payload. `expect` conditions protect newer state (`409` on mismatch). A response `seq` is usually the high-water mark, not proof of admission or completion; see [Recover input](#recover-input).
 
 ### `control.claim`
 
-Optional `expected_incarnation`. Replaces the controller and emits a live `control` frame. Closed sessions return `410` except a closed pod session awaiting workspace copy-back, which may be claimed to retry archive.
+Optional `expected_incarnation`. Replaces the controller and emits a live `control` frame. Closed sessions return `410`.
 
 ### `control.release`
 
@@ -351,7 +350,7 @@ Resolve `path` from the session's working directory or, for skill routes, the in
 | `GET /v1/sessions/{id}/image` | client | A PNG, JPEG, GIF, or WebP image file, at most 8 MiB, as raw bytes. |
 | `GET /v1/sessions/{id}/document/image` | client | Read a local document image by `path`, guarded by the document's captured `expected_root`. |
 | `GET /v1/sessions/{id}/incarnations/{incarnation}/transcript` | client | Read the committed native journal as UTF-8 JSONL (up to 2.5 MiB, no NUL, no-store). This never recovers a dormant session or returns a partial capture. Use the displayed incarnation on its original route. Never fall back to `/file`. |
-| `GET /v1/sessions/{id}/incarnations/{incarnation}/records` | client | The committed journal lines after sequence number `after` (default 0), byte for byte as stored, as UTF-8 JSONL. A page holds whole lines up to 8 MiB, or one longer line; an empty answer is the end of the journal. It works for every session, also a long one or one in a pod, and never loads a dormant session. A changed incarnation answers `409`. |
+| `GET /v1/sessions/{id}/incarnations/{incarnation}/records` | client | The committed journal lines after sequence number `after` (default 0), byte for byte as stored, as UTF-8 JSONL. A page holds whole lines up to 8 MiB, or one longer line; an empty answer is the end of the journal. It works for supported sessions, including long ones, and never loads a dormant session. A changed incarnation answers `409`. |
 | `POST /v1/sessions/{id}/incarnations/{incarnation}/blobs` | client | Uploads an image only for the selected session incarnation. See [guarded uploads](#recover-input). |
 | `POST /v1/sessions/{id}/blobs` | client | Legacy upload without an incarnation guard. |
 | `GET /v1/sessions/{id}/blobs/{ref}` | client | The attachment's bytes. Immutable, so the response is cacheable for a year. |
@@ -417,10 +416,10 @@ A volume is a server-owned session directory. Its handle is 32 or 64 lowercase h
 | `DELETE /v1/volumes/{handle}` | client | Removes the volume. |
 | `GET /v1/volumes/{handle}/archive` | client | The volume as a tar stream (`application/x-tar`). A failure after the first byte aborts the response. |
 | `POST /v1/volumes/pull` | local | Copies a volume from another machine's server. Body: `machine`, `volume`. Streams progress; the limit is one hour. |
-| `POST /v1/volume-sessions` | client | Creates a session whose directory is composed from inputs. Body: `id`, `inputs`, `settings`, `env`, `pod`; at most 64 KiB. An explicit `pod.image` takes precedence over the best-effort checkout image in `pod.image_hint`. Streams progress; the limit is 20 minutes. |
+| `POST /v1/volume-sessions` | client | Creates a session whose directory is composed from inputs. Body: `id`, `inputs`, `settings`, `env`, `labels`; at most 64 KiB. Streams progress; the limit is 20 minutes. |
 | `POST /v1/sessions/{id}/workspace` | client | Prepares the sources of a session again after one failed. Returns once the attempt is recorded; the session's events report it. An attempt in progress is left alone. |
 
-With `?early=true`, a session with sources from the network is recorded before they are resolved. One `progress` frame then also carries `session`, the recorded session. It queues input at once and runs its first turn when the sources are ready. If a source fails, the session and its queue stay. A pod session is always recorded last.
+With `?early=true`, a session with sources from the network is recorded before they are resolved. One `progress` frame then also carries `session`, the recorded session. It queues input at once and runs its first turn when the sources are ready. If a source fails, the session and its queue stay.
 
 Omit `branch` to use the remote default. Preparation records the resolved branch and commit. An input that supplies `commit` must name a branch.
 

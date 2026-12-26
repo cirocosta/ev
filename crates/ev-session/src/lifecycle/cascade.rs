@@ -170,11 +170,6 @@ impl Session {
     ) -> Result<()> {
         if let Some(archive) = archive {
             Self::admit_archive(owner, client, archive)?;
-            if archive.keep_workspace && owner.state.has_pod() {
-                return Err(SessionError::invalid(
-                    "a pod session always keeps its volume; use --discard-workspace to skip copying the pod's files back",
-                ));
-            }
             if owner.state.closed || owner.closing {
                 return Ok(());
             }

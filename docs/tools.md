@@ -17,11 +17,8 @@ the tool.
 | Use configured integrations | `mcp_search` and `mcp_select_tool` discover and enable external tools. Decisions tools are offered only with that role configured. |
 | Compose tools | `codemode` runs a bounded expression. Each inner call keeps its own permission check. |
 
-Host sessions use the server account's access. A managed
-[pod or MicroVM](remote.md#pods-and-compute-pools) runs shell and file tools in its own
-workspace. It does not get host desktop, browser, MCP, attachment-saving,
-or delegation tools. The `claude` adapter runs Claude Code's own tool
-loop rather than this one, and does not run in a pod.
+Tools use the server account's access in both directory and volume sessions.
+The `claude` adapter runs Claude Code's own tool loop rather than ev's.
 
 ## Permission checks and approvals
 
@@ -97,7 +94,7 @@ CRLF line endings and an optional UTF-8 byte order mark.
 
 EV discovers skills when it creates a session: from `$EV_HOME/skills`
 and supported skill directories in the workspace and its ancestors,
-stopping before the server home. A managed workspace searches only its own
+stopping before the server home. A session volume searches only its own
 tree and rejects paths that escape it. A new skill or changed catalog does
 not retroactively alter a session.
 
@@ -277,8 +274,7 @@ to `ev_github` to search it without waiting on other servers), then enable
 individual tools with `mcp_select_tool` (for example,
 `{"server":"ev_github","tool":"get_issue"}`). There is no MCP process,
 external endpoint, or separate login. Calls use the same server GitHub
-service and repository allowlist as the native clients. Pod sessions do
-not offer this built-in catalog.
+service and repository allowlist as the native clients.
 
 For issue-to-PR work:
 

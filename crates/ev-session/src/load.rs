@@ -2,7 +2,7 @@
 
 use crate::{
     AppendClass, Arc, Inner, Manager, Ordering, Result, Session, SessionError, fs, json, lock,
-    pods, recorded_usage, text, validate_id,
+    recorded_usage, text, validate_id,
 };
 
 impl Manager {
@@ -108,11 +108,6 @@ impl Manager {
                 return Err(SessionError::closed());
             }
             session.recover(&mut owner)?;
-            // A recovered pod can contain writes from before the server stopped.
-            // Copy its workspace before a read-only turn can leave it idle again.
-            if owner.state.workspace_ready() && pods::session_pod(&owner.state.session).is_some() {
-                session.pod_pending.store(true, Ordering::Release);
-            }
         }
         Ok(session)
     }

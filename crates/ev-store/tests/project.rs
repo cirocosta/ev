@@ -1,7 +1,4 @@
-use ev_store::{
-    Error,
-    project::{Definition, Provisioner, RemovalPolicy, recipe_key},
-};
+use ev_store::project::{Definition, Provisioner};
 use std::{
     fs,
     io::Write,
@@ -91,149 +88,28 @@ fn git_sources_reject_secret_endpoints_and_revision_branches() {
     }
 }
 #[tokio::test]
-async fn workspace_is_independent_idempotent_and_removal_is_fenced() {
-    let source = private_temp().unwrap();
-    repository(source.path());
-    let state = private_temp().unwrap();
-    let provisioner = Provisioner::new(state.path()).unwrap();
-    let cancellation = CancellationToken::new();
-    let intent = provisioner
-        .intent(
-            &"a".repeat(32),
-            "ev",
-            &definition(source.path()),
-            &"b".repeat(64),
-            None,
-        )
-        .unwrap();
-    let commit = provisioner.select(&intent, &cancellation).await.unwrap();
-    let recipe = recipe_key(&intent, &commit);
-    provisioner
-        .checkout(&intent, &commit, &recipe, &cancellation)
-        .await
-        .unwrap();
-    provisioner.verify(&intent, &recipe).unwrap();
-    let workspace = Path::new(&intent.path);
-    assert_eq!(
-        fs::read_to_string(workspace.join("README")).unwrap(),
-        "hello\n"
-    );
-    assert!(!workspace.join(".git/objects/info/alternates").exists());
-    fs::write(workspace.join("README"), "user work\n").unwrap();
-    provisioner
-        .checkout(&intent, &commit, &recipe, &cancellation)
-        .await
-        .unwrap();
-    assert_eq!(
-        fs::read_to_string(workspace.join("README")).unwrap(),
-        "user work\n"
-    );
-    assert!(matches!(
-        provisioner
-            .remove(&intent, &recipe, RemovalPolicy::RequireClean, &cancellation)
-            .await,
-        Err(Error::Dirty(_))
-    ));
-    assert!(
-        !provisioner
-            .removal_started(&intent, &recipe, &cancellation)
-            .await
-            .unwrap()
-    );
-    provisioner
-        .remove(
-            &intent,
-            &recipe,
-            RemovalPolicy::DiscardLocalWork,
-            &cancellation,
-        )
-        .await
-        .unwrap();
-    assert!(!workspace.exists());
-    assert!(
-        provisioner
-            .removal_started(&intent, &recipe, &cancellation)
-            .await
-            .unwrap()
-    );
-    assert!(
-        provisioner
-            .checkout(&intent, &commit, &recipe, &cancellation)
-            .await
-            .is_err()
-    );
-    provisioner
-        .remove(
-            &intent,
-            &recipe,
-            RemovalPolicy::DiscardLocalWork,
-            &cancellation,
-        )
-        .await
-        .unwrap();
-}
-#[tokio::test]
 async fn failed_fetch_never_reuses_stale_selection() {
     let source = private_temp().unwrap();
     repository(source.path());
     let state = private_temp().unwrap();
     let provisioner = Provisioner::new(state.path()).unwrap();
     let cancellation = CancellationToken::new();
-    let intent = provisioner
-        .intent(
-            &"a".repeat(32),
-            "ev",
-            &definition(source.path()),
-            &"b".repeat(64),
-            None,
-        )
+    let definition = definition(source.path());
+    provisioner
+        .resolve(&definition, &cancellation)
+        .await
         .unwrap();
-    provisioner.select(&intent, &cancellation).await.unwrap();
     git(
         source.path(),
         &["update-ref", "-d", "refs/heads/main"],
         None,
     );
-    assert!(provisioner.select(&intent, &cancellation).await.is_err());
-}
-#[tokio::test]
-async fn tampered_owner_and_bindings_are_rejected() {
-    let source = private_temp().unwrap();
-    repository(source.path());
-    let state = private_temp().unwrap();
-    let provisioner = Provisioner::new(state.path()).unwrap();
-    let cancellation = CancellationToken::new();
-    let intent = provisioner
-        .intent(
-            &"a".repeat(32),
-            "ev",
-            &definition(source.path()),
-            &"b".repeat(64),
-            None,
-        )
-        .unwrap();
-    let commit = provisioner.select(&intent, &cancellation).await.unwrap();
-    let recipe = recipe_key(&intent, &commit);
-    provisioner
-        .checkout(&intent, &commit, &recipe, &cancellation)
-        .await
-        .unwrap();
-    let mut wrong = intent.clone();
-    wrong.path = source.path().to_string_lossy().into();
     assert!(
         provisioner
-            .remove(
-                &wrong,
-                &recipe,
-                RemovalPolicy::DiscardLocalWork,
-                &cancellation
-            )
+            .resolve(&definition, &cancellation)
             .await
             .is_err()
     );
-    assert!(source.path().join("README").exists());
-    fs::write(Path::new(&intent.path).join(".git/ev-owner.json"), "{}").unwrap();
-    assert!(provisioner.verify(&intent, &recipe).is_err());
 }
 fn private_temp() -> std::io::Result<tempfile::TempDir> {
     use std::os::unix::fs::PermissionsExt;
@@ -248,7 +124,7 @@ fn private_temp() -> std::io::Result<tempfile::TempDir> {
     target_os = "macos",
     ignore = "APFS rejects non-UTF-8 filenames before project checkout runs"
 )]
-async fn non_utf8_git_names_remain_independent_and_do_not_block_safe_removal() {
+async fn git_volumes_preserve_non_utf8_names() {
     use std::{ffi::OsString, os::unix::ffi::OsStringExt};
     let source = private_temp().unwrap();
     repository(source.path());
@@ -259,41 +135,20 @@ async fn non_utf8_git_names_remain_independent_and_do_not_block_safe_removal() {
     let state = private_temp().unwrap();
     let provisioner = Provisioner::new(state.path()).unwrap();
     let cancellation = CancellationToken::new();
-    let intent = provisioner
-        .intent(
-            &"a".repeat(32),
-            "ev",
-            &definition(source.path()),
-            &"b".repeat(64),
-            None,
-        )
-        .unwrap();
-    let commit = provisioner.select(&intent, &cancellation).await.unwrap();
-    let recipe = recipe_key(&intent, &commit);
-    provisioner
-        .checkout(&intent, &commit, &recipe, &cancellation)
+    let volumes = ev_store::volume::Volumes::open(state.path().join("volumes")).unwrap();
+    let definition = definition(source.path());
+    let commit = provisioner
+        .resolve(&definition, &cancellation)
         .await
         .unwrap();
-    provisioner.verify(&intent, &recipe).unwrap();
-    let materialized = Path::new(&intent.path).join(&filename);
-    assert_eq!(fs::read(&materialized).unwrap(), b"original bytes\n");
-    fs::write(&materialized, "local edit\n").unwrap();
+    let version = provisioner
+        .version_volume(&volumes, &definition, &commit, &cancellation)
+        .await
+        .unwrap();
     assert_eq!(
-        fs::read(source.path().join(&filename)).unwrap(),
+        fs::read(version.path.join(filename)).unwrap(),
         b"original bytes\n"
     );
-    assert!(matches!(
-        provisioner
-            .remove(&intent, &recipe, RemovalPolicy::RequireClean, &cancellation)
-            .await,
-        Err(Error::Dirty(_))
-    ));
-    fs::write(&materialized, "original bytes\n").unwrap();
-    provisioner
-        .remove(&intent, &recipe, RemovalPolicy::RequireClean, &cancellation)
-        .await
-        .unwrap();
-    assert!(!Path::new(&intent.path).exists());
 }
 
 #[tokio::test]

@@ -169,9 +169,7 @@ impl Session {
                 "descendants or reservations cannot be verified for delegated archive",
             ));
         }
-        if state.has_pod()
-            || state.session["workspace"].is_object()
-            || state.session["volume"].is_object()
+        if state.session["volume"].is_object()
             || state.workspace_pending()
             || state.review.is_some()
         {

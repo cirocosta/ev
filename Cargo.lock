@@ -1181,7 +1181,6 @@ dependencies = [
  "ev-server",
  "ev-store",
  "ev-tools",
- "ev-vm",
  "ev-voice",
  "libc",
  "mimalloc",
@@ -1564,11 +1563,9 @@ dependencies = [
  "ev-mcp",
  "ev-protocol",
  "ev-provider",
- "ev-remote",
  "ev-store",
  "ev-tools",
  "ev-validate",
- "ev-vm",
  "flume 0.11.1",
  "futures-util",
  "image",
@@ -1665,22 +1662,6 @@ dependencies = [
  "ev-fonts",
  "resvg",
  "roxmltree",
-]
-
-[[package]]
-name = "ev-vm"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "nix 0.31.3",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
- "tar",
- "tempfile",
- "tokio",
- "tokio-util",
 ]
 
 [[package]]
