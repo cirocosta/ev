@@ -644,10 +644,29 @@ impl Manager {
     }
     /// `get` for a caller that holds the operation fence.
     fn load_locked(&self, id: &str) -> Result<Arc<Session>> {
-        let session = self.open_session(id)?;
-        self.publish_loaded(id, &session)?;
-        Ok(session)
+        self.open_and_publish(id)
     }
+
+    /// Load an existing session if needed. The caller holds `self.operation()`.
+    /// A missing file is distinct from a load error.
+    fn load_existing_under_fence(&self, id: &str) -> Result<Option<Arc<Session>>> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(SessionError::closed());
+        }
+        let loaded = { self.loaded(id) };
+        if let Some(session) = loaded {
+            if lock(&session.inner).state.delete.is_some() {
+                return Err(SessionError::closed());
+            }
+            return Ok(Some(session));
+        }
+        match fs::symlink_metadata(self.path(id)) {
+            Ok(_) => self.load_locked(id).map(Some),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Open, replay, and recover the journal of `id`.
     fn open_session(&self, id: &str) -> Result<Arc<Session>> {
         if self.stopped.load(Ordering::Acquire) {

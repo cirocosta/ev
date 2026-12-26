@@ -525,7 +525,7 @@ impl Manager {
     }
 
     fn existing_volumes(&self, request: &Request) -> Result<Option<Arc<Session>>> {
-        let Some(session) = self.existing_lifecycle(&request.id)? else {
+        let Some(session) = self.load_existing_under_fence(&request.id)? else {
             return Ok(None);
         };
         let microvm = {

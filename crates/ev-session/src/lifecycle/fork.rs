@@ -155,7 +155,7 @@ impl Manager {
         expected: Option<&str>,
         labels: Option<&[ev_protocol::session_labels::Label]>,
     ) -> Result<Option<Arc<Session>>> {
-        let Some(existing) = self.existing_lifecycle(target)? else {
+        let Some(existing) = self.load_existing_under_fence(target)? else {
             return Ok(None);
         };
         {
@@ -236,7 +236,7 @@ impl Manager {
             .ok_or_else(|| SessionError::conflict("fork target has no recorded origin"))?;
         let incarnation = text(&fork_owner.state.session, "fork_source_incarnation").to_owned();
         drop(fork_owner);
-        let session = match self.existing_lifecycle(source) {
+        let session = match self.load_existing_under_fence(source) {
             Ok(session) => session,
             Err(error)
                 if error.code == ErrorCode::Closed && !self.stopped.load(Ordering::Acquire) =>

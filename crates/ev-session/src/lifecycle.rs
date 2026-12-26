@@ -1,9 +1,6 @@
 //! Journal-driven creation, independent history branches and resource retirement.
 use crate::error::dirty_as_conflict;
-use crate::{
-    Arc, AuthoritativeState, Duration, Manager, Ordering, Result, Session, SessionError, Value, fs,
-    lock,
-};
+use crate::{AuthoritativeState, Duration, Result, SessionError, Value};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
@@ -23,26 +20,6 @@ use branch_stage::{
     AFTER_BRANCH_BLOB_COPY, BEFORE_BRANCH_BLOB_COPY, BRANCH_BLOB_DIR_SYNCS,
     FAIL_BRANCH_BLOB_DIR_SYNC,
 };
-
-impl Manager {
-    pub(crate) fn existing_lifecycle(&self, id: &str) -> Result<Option<Arc<Session>>> {
-        if self.stopped.load(Ordering::Acquire) {
-            return Err(SessionError::closed());
-        }
-        let loaded = { self.loaded(id) };
-        if let Some(session) = loaded {
-            if lock(&session.inner).state.delete.is_some() {
-                return Err(SessionError::closed());
-            }
-            return Ok(Some(session));
-        }
-        match fs::symlink_metadata(self.path(id)) {
-            Ok(_) => self.load_locked(id).map(Some),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.into()),
-        }
-    }
-}
 
 pub(crate) fn hash_json(value: &impl Serialize) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
@@ -87,8 +64,8 @@ mod tests {
     use super::*;
     use crate::journal::AppendClass;
     use crate::{
-        AtomicBool, BTreeMap, Config, ErrorCode, Parent, PathBuf, ResourceCleanup, Settings, json,
-        new_id, now, text,
+        Arc, AtomicBool, BTreeMap, Config, ErrorCode, Manager, Ordering, Parent, PathBuf,
+        ResourceCleanup, Session, Settings, fs, json, lock, new_id, now, text,
     };
 
     pub(super) struct Fixture {

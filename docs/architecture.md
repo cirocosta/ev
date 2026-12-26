@@ -72,6 +72,8 @@ only for the exact journal version, and otherwise read history without
 opening a writer. Dependency checks and workspace owner checks fold to state
 without collecting decoded records. Forks capture records to copy and
 revalidate the exact journal prefix.
+A fork or volume retry can instead load and recover an existing owner under
+the operation fence before checking its request identity.
 
 When an idle owner [unloads](../crates/ev-session/src/unload.rs), the catalog
 can reuse its final durable row for the exact journal version. Background
