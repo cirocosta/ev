@@ -1,0 +1,80 @@
+=== idle ===
+
+running 1 test
+test peers::tests::linked_status::linked_observation_profile_probe ... linked_probe scenario=idle calls=100000 total_ns=21583 ns_per_call=0 allocs=0 bytes=0
+linked_probe scenario=idle calls=100000 total_ns=23416 ns_per_call=0 allocs=0 bytes=0
+linked_probe scenario=idle calls=100000 total_ns=22166 ns_per_call=0 allocs=0 bytes=0
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1271 filtered out; finished in 0.03s
+
+=== one ===
+
+running 1 test
+test peers::tests::linked_status::linked_observation_profile_probe ... linked_probe scenario=one calls=100000 total_ns=15356084 ns_per_call=153 allocs=300000 bytes=5400000
+linked_probe scenario=one calls=100000 total_ns=15292042 ns_per_call=152 allocs=300000 bytes=5400000
+linked_probe scenario=one calls=100000 total_ns=14809250 ns_per_call=148 allocs=300000 bytes=5400000
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1271 filtered out; finished in 0.07s
+
+=== twenty ===
+
+running 1 test
+test peers::tests::linked_status::linked_observation_profile_probe ... linked_probe scenario=twenty calls=100000 total_ns=154996083 ns_per_call=1549 allocs=2200000 bytes=109000000
+linked_probe scenario=twenty calls=100000 total_ns=157116208 ns_per_call=1571 allocs=2200000 bytes=109000000
+linked_probe scenario=twenty calls=100000 total_ns=156659750 ns_per_call=1566 allocs=2200000 bytes=109000000
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1271 filtered out; finished in 0.49s
+
+=== busy ===
+
+running 1 test
+test peers::tests::linked_status::linked_observation_profile_probe ... linked_probe scenario=busy calls=100000 total_ns=33645792 ns_per_call=336 allocs=100000 bytes=48000000
+linked_probe scenario=busy calls=100000 total_ns=32372042 ns_per_call=323 allocs=100000 bytes=48000000
+linked_probe scenario=busy calls=100000 total_ns=32319166 ns_per_call=323 allocs=100000 bytes=48000000
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1271 filtered out; finished in 0.12s
+
+=== busy ===
+
+running 1 test
+test peers::tests::linked_status::linked_observation_profile_probe ... linked_probe scenario=busy calls=100000 total_ns=33257333 ns_per_call=332 allocs=100000 bytes=48000000
+linked_probe scenario=busy calls=100000 total_ns=33324000 ns_per_call=333 allocs=100000 bytes=48000000
+linked_probe scenario=busy calls=100000 total_ns=33845208 ns_per_call=338 allocs=100000 bytes=48000000
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1271 filtered out; finished in 0.13s
+
+=== twenty ===
+
+running 1 test
+test peers::tests::linked_status::linked_observation_profile_probe ... linked_probe scenario=twenty calls=100000 total_ns=154745667 ns_per_call=1547 allocs=2200000 bytes=109000000
+linked_probe scenario=twenty calls=100000 total_ns=154558917 ns_per_call=1545 allocs=2200000 bytes=109000000
+linked_probe scenario=twenty calls=100000 total_ns=155081209 ns_per_call=1550 allocs=2200000 bytes=109000000
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1271 filtered out; finished in 0.49s
+
+=== one ===
+
+running 1 test
+test peers::tests::linked_status::linked_observation_profile_probe ... linked_probe scenario=one calls=100000 total_ns=14840792 ns_per_call=148 allocs=300000 bytes=5400000
+linked_probe scenario=one calls=100000 total_ns=14895917 ns_per_call=148 allocs=300000 bytes=5400000
+linked_probe scenario=one calls=100000 total_ns=14941041 ns_per_call=149 allocs=300000 bytes=5400000
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1271 filtered out; finished in 0.07s
+
+=== idle ===
+
+running 1 test
+test peers::tests::linked_status::linked_observation_profile_probe ... linked_probe scenario=idle calls=100000 total_ns=21084 ns_per_call=0 allocs=0 bytes=0
+linked_probe scenario=idle calls=100000 total_ns=23875 ns_per_call=0 allocs=0 bytes=0
+linked_probe scenario=idle calls=100000 total_ns=22167 ns_per_call=0 allocs=0 bytes=0
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1271 filtered out; finished in 0.02s
+

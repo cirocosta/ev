@@ -1,0 +1,13 @@
+   Compiling ev-session v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev2184-server.W5RZdR/repo/crates/ev-session)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 29.80s
+     Running unittests src/lib.rs (/home/cirocosta/workspace/dot-scratch/ev2184-server.W5RZdR/target/debug/deps/ev_session-908029845809e6a7)
+
+running 5 tests
+test peers::tests::linked_status::linked_observation_leaves_an_abandoned_cold_turn_unloaded ... ok
+test peers::tests::linked_status::linked_observation_is_read_only_and_samples_real_worker ... ok
+test peers::tests::linked_status::linked_observation_rejects_cancelled_owned_worker_and_stale_final_parent ... ok
+test peers::tests::linked_status::linked_observation_distinguishes_blocking_waits_from_real_work ... ok
+test peers::tests::linked_status::linked_observation_unavailable_on_locks_or_unrelated_binding ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 1257 filtered out; finished in 0.06s
+

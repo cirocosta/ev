@@ -1,0 +1,11 @@
+
+running 1 test
+
+test peers::tests::linked_status::linked_observation_profile_probe ... linked_probe scenario=twenty calls=1000000 total_ns=1542890834 ns_per_call=1542 allocs=22000000 bytes=1090000000
+linked_probe scenario=twenty calls=1000000 total_ns=1540912042 ns_per_call=1540 allocs=22000000 bytes=1090000000
+linked_probe scenario=twenty calls=1000000 total_ns=1567180125 ns_per_call=1567 allocs=22000000 bytes=1090000000
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1271 filtered out; finished in 4.69s
+
+ev-profiler: 4660 samples on all tracks in /tmp/dot-ev2184-server.tol8Yr/profile-twenty (the capture is /tmp/dot-ev2184-server.tol8Yr/profile-twenty/recording.trace)

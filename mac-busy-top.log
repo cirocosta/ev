@@ -1,0 +1,94 @@
+/tmp/dot-ev2184-server.tol8Yr/profile-busy: instruments, 1.05 s recorded, 22 tracks, 236 functions
+
+     #  kind    unit  samples  weight  name
+  >  2  points  time     1009  1.01 s  peers::tests::linked_status::linked_observation_profile_probe (0xb24c5d) (ev_session-e7fabbee3e20a26d, pid: 44999)
+  (21 more tracks; ev-profiler summary lists them)
+
+Selection: track 2, all of it: 1009 samples, 1.01 s
+21 more tracks measure the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (82 of 82)
+        own    own%      total   total%  function
+       0 ns   0.00%     1.01 s  100.00%  <ev_session::peers::tests::linked_status::linked_observation_profile_probe::{closure#0} as core::ops::function::FnOnce<()>>::call_once  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%     1.01 s  100.00%  test::__rust_begin_short_backtrace::<core::result::Result<(), alloc::string::String>, fn() -> core::result::Result<(), alloc::string::String>>  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%     1.01 s  100.00%  test::run_test::{closure#0}  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%     1.01 s  100.00%  std::sys::backtrace::__rust_begin_short_backtrace::<test::run_test::{closure#1}, ()>  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%     1.01 s  100.00%  <std::thread::lifecycle::spawn_unchecked<test::run_test::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%     1.01 s  100.00%  <std::sys::thread::unix::Thread>::new::thread_start  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%     1.01 s  100.00%  _pthread_start  libsystem_pthread.dylib
+       0 ns   0.00%     1.01 s  100.00%  thread_start  libsystem_pthread.dylib
+       0 ns   0.00%     1.01 s   99.90%  ev_session::peers::tests::linked_status::linked_observation_profile_probe  ev_session-e7fabbee3e20a26d
+    8.00 ms   0.79%  997.00 ms   98.81%  ev_session::peers::tests::linked_status::linked_observation_profile_probe::{closure#5}  ev_session-e7fabbee3e20a26d
+  125.00 ms  12.39%  649.00 ms   64.32%  <ev_session::Manager>::observe_linked  ev_session-e7fabbee3e20a26d
+  384.00 ms  38.06%  384.00 ms   38.06%  ev_protocol::peer::valid_session  ev_session-e7fabbee3e20a26d
+  339.00 ms  33.60%  339.00 ms   33.60%  _platform_memcmp  libsystem_platform.dylib
+   87.00 ms   8.62%   87.00 ms    8.62%  DYLD-STUB$$memcmp  ev_session-e7fabbee3e20a26d
+    4.00 ms   0.40%   27.00 ms    2.68%  <ev_session::Manager>::try_loaded_for_observation  ev_session-e7fabbee3e20a26d
+   18.00 ms   1.78%   25.00 ms    2.48%  <deduplicated_symbol>  ev_session-e7fabbee3e20a26d
+    5.00 ms   0.50%   15.00 ms    1.49%  <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&str>  ev_session-e7fabbee3e20a26d
+   10.00 ms   0.99%   10.00 ms    0.99%  <core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write  ev_session-e7fabbee3e20a26d
+    4.00 ms   0.40%    4.00 ms    0.40%  _tlv_get_addr  libdyld.dylib
+    2.00 ms   0.20%    4.00 ms    0.40%  mi_free  ev_session-e7fabbee3e20a26d
+    3.00 ms   0.30%    3.00 ms    0.30%  core::ptr::drop_glue::<core::result::Result<std::sync::poison::mutex::MutexGuard<ev_session::Inner>, std::sync::poison::TryLockError<std::sync::poison::mutex::MutexGuard<ev_session::Inner>>>>  ev_session-e7fabbee3e20a26d
+    2.00 ms   0.20%    3.00 ms    0.30%  mi_malloc_aligned  ev_session-e7fabbee3e20a26d
+    1.00 ms   0.10%    3.00 ms    0.30%  <std::sys::pal::unix::sync::mutex::Mutex>::try_lock  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    3.00 ms    0.30%  <ev_session::Manager>::create_raw  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    3.00 ms    0.30%  <ev_session::Manager>::create  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    3.00 ms    0.30%  <ev_session::peers::tests::Fixture>::session_with_permissions  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    3.00 ms    0.30%  <ev_session::peers::tests::Fixture>::child  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    3.00 ms    0.30%  <core::iter::adapters::map::Map<core::ops::range::Range<i32>, ev_session::peers::tests::linked_status::linked_observation_profile_probe::{closure#1}> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<alloc::sync::Arc<ev_session::Session>, <alloc::vec::Vec<alloc::sync::Arc<ev_session::Session>>>::extend_trusted<core::iter::adapters::map::Map<core::ops::range::Range<i32>, ev_session::peers::tests::linked_status::linked_observation_profile_probe::{closure#1}>>::{closure#0}>::{closure#0}>  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    3.00 ms    0.30%  <alloc::vec::Vec<alloc::sync::Arc<ev_session::Session>> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<alloc::sync::Arc<ev_session::Session>, core::iter::adapters::map::Map<core::ops::range::Range<i32>, ev_session::peers::tests::linked_status::linked_observation_profile_probe::{closure#1}>>>::from_iter  ev_session-e7fabbee3e20a26d
+    2.00 ms   0.20%    2.00 ms    0.20%  pthread_mutex_unlock  libsystem_pthread.dylib
+    2.00 ms   0.20%    2.00 ms    0.20%  OUTLINED_FUNCTION_41  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    2.00 ms    0.20%  <ev_session::origins::Origins>::lookup  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    2.00 ms    0.20%  <ev_session::Manager>::discover  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    2.00 ms    0.20%  <<serde_json::value::Value as serde_core::de::Deserialize>::deserialize::ValueVisitor as serde_core::de::Visitor>::visit_map::<serde_json::de::MapAccess<serde_json::read::SliceRead>>  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    2.00 ms    0.20%  <serde_json::value::Value as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::SliceRead>>  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    2.00 ms    0.20%  serde_json::de::from_trait::<serde_json::read::SliceRead, serde_json::value::Value>  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    2.00 ms    0.20%  <alloc::vec::Vec<serde_json::value::Value> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<serde_json::value::Value, core::iter::adapters::map::Map<core::slice::iter::Iter<bytes::bytes::Bytes>, <ev_session::Session>::events::{closure#0}>>>::from_iter  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    2.00 ms    0.20%  <ev_session::Session>::events  ev_session-e7fabbee3e20a26d
+    1.00 ms   0.10%    1.00 ms    0.10%  __posix_spawn  libsystem_kernel.dylib
+    1.00 ms   0.10%    1.00 ms    0.10%  _mi_malloc_generic  ev_session-e7fabbee3e20a26d
+    1.00 ms   0.10%    1.00 ms    0.10%  std::env::vars_os  ev_session-e7fabbee3e20a26d
+    1.00 ms   0.10%    1.00 ms    0.10%  __open  libsystem_kernel.dylib
+    1.00 ms   0.10%    1.00 ms    0.10%  _platform_memmove  libsystem_platform.dylib
+    1.00 ms   0.10%    1.00 ms    0.10%  mi_theap_malloc_zero_aligned_at_generic  ev_session-e7fabbee3e20a26d
+    1.00 ms   0.10%    1.00 ms    0.10%  fsync  libsystem_kernel.dylib
+    1.00 ms   0.10%    1.00 ms    0.10%  <serde_json::read::SliceRead>::skip_to_escape  ev_session-e7fabbee3e20a26d
+    1.00 ms   0.10%    1.00 ms    0.10%  DYLD-STUB$$pthread_mutex_unlock  ev_session-e7fabbee3e20a26d
+    1.00 ms   0.10%    1.00 ms    0.10%  pthread_mutex_trylock  libsystem_pthread.dylib
+    1.00 ms   0.10%    1.00 ms    0.10%  OUTLINED_FUNCTION_18  ev_session-e7fabbee3e20a26d
+    1.00 ms   0.10%    1.00 ms    0.10%  DYLD-STUB$$pthread_mutex_trylock  ev_session-e7fabbee3e20a26d
+    1.00 ms   0.10%    1.00 ms    0.10%  __unlinkat  libsystem_kernel.dylib
+       0 ns   0.00%    1.00 ms    0.10%  <alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String> as core::iter::traits::collect::FromIterator<(alloc::string::String, alloc::string::String)>>::from_iter::<std::env::Vars>  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  <ev_session::Config>::new  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  ev_session::peers::tests::config  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  posix_spawnp  libsystem_c.dylib
+       0 ns   0.00%    1.00 ms    0.10%  <std::sys::process::unix::common::Command>::spawn  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  <std::process::Command>::output  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  ev_session::origins::listed  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  mi_theap_malloc_zero_aligned_at_overalloc  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  <alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut, alloc::string::String, serde_json::value::Value, alloc::collections::btree::node::marker::Leaf>, alloc::collections::btree::node::marker::Edge>>::insert_recursing::<alloc::alloc::Global, <alloc::collections::btree::map::entry::VacantEntry<alloc::string::String, serde_json::value::Value>>::insert_entry::{closure#0}>  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  <alloc::collections::btree::map::entry::VacantEntry<alloc::string::String, serde_json::value::Value>>::insert_entry  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  <alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value>>::insert  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  ev_session::summarize  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  <ev_session::Session>::keep_summary  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  <ev_session::Session>::append  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  <std::sys::fs::unix::File>::open_c  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  <std::fs::OpenOptions>::_open  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  <ev_session::journal::Journal>::create  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  <ev_session::Manager>::write_new  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  ev_session::journal::sync  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  <ev_session::journal::Journal>::write_pending  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  <ev_session::Session>::append_group_with_policy  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  <ev_session::Session>::open_turn  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  <ev_session::Session>::start_turn_locked  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  <ev_session::Session>::start_turn  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  <ev_session::Session>::submit_receipt_inner  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  <ev_session::Session>::submit_receipt::<core::option::Option<&str>>  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  <serde_json::read::SliceRead as serde_json::read::Read>::parse_str  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  unlinkat  libsystem_kernel.dylib
+       0 ns   0.00%    1.00 ms    0.10%  std::sys::fs::unix::remove_dir_impl::remove_dir_all_recursive  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  std::sys::fs::remove_dir_all  ev_session-e7fabbee3e20a26d
+       0 ns   0.00%    1.00 ms    0.10%  core::ptr::drop_glue::<ev_session::peers::tests::Fixture>  ev_session-e7fabbee3e20a26d

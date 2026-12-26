@@ -1,0 +1,11 @@
+
+running 6 tests
+test peers::tests::linked_status::linked_observation_distinguishes_blocking_waits_from_real_work ... ok
+test peers::tests::linked_status::linked_observation_is_read_only_and_samples_real_worker ... ok
+test peers::tests::linked_status::linked_observation_leaves_an_abandoned_cold_turn_unloaded ... ok
+test peers::tests::linked_status::linked_observation_profile_probe ... ignored
+test peers::tests::linked_status::linked_observation_rejects_cancelled_owned_worker_and_stale_final_parent ... ok
+test peers::tests::linked_status::linked_observation_unavailable_on_locks_or_unrelated_binding ... ok
+
+test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 1266 filtered out; finished in 0.13s
+

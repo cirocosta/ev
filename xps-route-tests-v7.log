@@ -1,0 +1,12 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.32s
+     Running unittests src/lib.rs (/home/cirocosta/workspace/dot-scratch/ev2184-server.W5RZdR/target/debug/deps/ev_server-c0cc0b1da140da49)
+
+running 5 tests
+test routes::tests::bootstrap_routes_admit_any_build ... ok
+test routes::tests::literals_precede_parameters ... ok
+test routes::tests::literals_win_over_parameters_and_parameters_decode ... ok
+test routes::tests::every_route_finds_itself ... ok
+test routes::tests::route_index_matches_dispatcher ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 428 filtered out; finished in 0.00s
+

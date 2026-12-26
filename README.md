@@ -1,0 +1,3 @@
+# EV linked-status server evidence (#2248)
+
+Task-owned synthetic test fixtures only. This branch stores the exact test-only probe, bounded command logs, and three exported EV Profiler Time Profiler XML captures; it does not contain user sessions, live provider data, recorder bundles, or production source changes. Compare SHA256SUMS against the hashes in the pull request. The main PR's source commit and precise base/tree IDs establish source identity; the three XML captures are from the earlier b94 integration, with byte-identical server patch, and the final a01 integration has separately verified targeted tests and lint. CPU sampling and manager timing are not network latency or FPS.

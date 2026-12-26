@@ -1,0 +1,58 @@
+f43c0abbb0880e3071dfea0f6b8a11ce74c93a311008a6a82eaa97d3265e5618  /home/cirocosta/workspace/dot-scratch/ev2184-server.W5RZdR/probe-target/release/deps/ev_session-0f816e0d0840270b
+peers::tests::linked_status::linked_observation_profile_probe: test
+===idle===
+
+running 1 test
+test peers::tests::linked_status::linked_observation_profile_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1284 filtered out; finished in 0.22s
+
+===one===
+
+running 1 test
+test peers::tests::linked_status::linked_observation_profile_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1284 filtered out; finished in 0.20s
+
+===twenty===
+
+running 1 test
+test peers::tests::linked_status::linked_observation_profile_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1284 filtered out; finished in 1.33s
+
+===busy===
+
+running 1 test
+test peers::tests::linked_status::linked_observation_profile_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1284 filtered out; finished in 0.41s
+
+===busy===
+
+running 1 test
+test peers::tests::linked_status::linked_observation_profile_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1284 filtered out; finished in 0.44s
+
+===twenty===
+
+running 1 test
+test peers::tests::linked_status::linked_observation_profile_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1284 filtered out; finished in 1.20s
+
+===one===
+
+running 1 test
+test peers::tests::linked_status::linked_observation_profile_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1284 filtered out; finished in 0.28s
+
+===idle===
+
+running 1 test
+test peers::tests::linked_status::linked_observation_profile_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1284 filtered out; finished in 0.14s
+

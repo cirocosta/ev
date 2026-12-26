@@ -1,0 +1,25 @@
+   Compiling ev-session v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev2184-server.W5RZdR/repo/crates/ev-session)
+   Compiling ev-server v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev2184-server.W5RZdR/repo/crates/ev-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 40.03s
+     Running unittests src/lib.rs (/home/cirocosta/workspace/dot-scratch/ev2184-server.W5RZdR/target/debug/deps/ev_server-c0cc0b1da140da49)
+
+running 1 test
+test api::tests::linked_status::linked_status_contract_and_bounds ... FAILED
+
+failures:
+
+---- api::tests::linked_status::linked_status_contract_and_bounds stdout ----
+
+thread 'api::tests::linked_status::linked_status_contract_and_bounds' (2543791) panicked at crates/ev-server/src/api/tests/linked_status.rs:57:9:
+assertion `left == right` failed: /v1/sessions/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/incarnations/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/linked-status?lineage=cccccccccccccccccccccccccccccccc&children=00000000000000000000000000000013,00000000000000000000000000000012,00000000000000000000000000000011,00000000000000000000000000000010,0000000000000000000000000000000f,0000000000000000000000000000000e,0000000000000000000000000000000d,0000000000000000000000000000000c,0000000000000000000000000000000b,0000000000000000000000000000000a,00000000000000000000000000000009,00000000000000000000000000000008,00000000000000000000000000000007,00000000000000000000000000000006,00000000000000000000000000000005,00000000000000000000000000000004,00000000000000000000000000000003,00000000000000000000000000000002,00000000000000000000000000000001,00000000000000000000000000000000&lineage=cccccccccccccccccccccccccccccccc
+  left: 200
+ right: 400
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    api::tests::linked_status::linked_status_contract_and_bounds
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 432 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p ev-server --lib`

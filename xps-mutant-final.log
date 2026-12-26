@@ -1,0 +1,24 @@
+   Compiling ev-session v0.1.0 (/home/cirocosta/workspace/dot-scratch/ev2184-server.W5RZdR/repo/crates/ev-session)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 31.26s
+     Running unittests src/lib.rs (/home/cirocosta/workspace/dot-scratch/ev2184-server.W5RZdR/target/debug/deps/ev_session-908029845809e6a7)
+
+running 1 test
+test peers::tests::linked_status::linked_observation_rejects_cancelled_owned_worker_and_stale_final_parent ... FAILED
+
+failures:
+
+---- peers::tests::linked_status::linked_observation_rejects_cancelled_owned_worker_and_stale_final_parent stdout ----
+
+thread 'peers::tests::linked_status::linked_observation_rejects_cancelled_owned_worker_and_stale_final_parent' (2543200) panicked at crates/ev-session/src/peers/tests/linked_status.rs:271:5:
+assertion `left == right` failed
+  left: ObservedRunning
+ right: Unknown
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    peers::tests::linked_status::linked_observation_rejects_cancelled_owned_worker_and_stale_final_parent
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1260 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p ev-session --lib`

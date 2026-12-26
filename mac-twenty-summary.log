@@ -1,0 +1,52 @@
+/tmp/dot-ev2184-server.tol8Yr/profile-twenty: instruments, 4.70 s recorded, 19 tracks, 238 functions
+
+      #  kind    unit  samples   weight  name
+      1  points  time        5  5.00 ms  Main Thread (0xb242b5) (ev_session-e7fabbee3e20a26d, pid: 44923)
+  >   2  points  time     4628   4.63 s  peers::tests::linked_status::linked_observation_profile_probe (0xb2449a) (ev_session-e7fabbee3e20a26d, pid: 44923)
+      3  points  time        2  2.00 ms  ev-turn (0xb244a9) (ev_session-e7fabbee3e20a26d, pid: 44923)
+      4  points  time        1  1.00 ms  ev-turn (0xb244a0) (ev_session-e7fabbee3e20a26d, pid: 44923)
+      5  points  time        2  2.00 ms  ev-turn (0xb244a1) (ev_session-e7fabbee3e20a26d, pid: 44923)
+      6  points  time        1  1.00 ms  ev-turn (0xb244a2) (ev_session-e7fabbee3e20a26d, pid: 44923)
+      7  points  time        2  2.00 ms  ev-turn (0xb244a3) (ev_session-e7fabbee3e20a26d, pid: 44923)
+      8  points  time        1  1.00 ms  ev-turn (0xb2449f) (ev_session-e7fabbee3e20a26d, pid: 44923)
+      9  points  time        2  2.00 ms  ev-turn (0xb244a6) (ev_session-e7fabbee3e20a26d, pid: 44923)
+     10  points  time        2  2.00 ms  ev-turn (0xb244a7) (ev_session-e7fabbee3e20a26d, pid: 44923)
+     11  points  time        2  2.00 ms  ev-turn (0xb244a8) (ev_session-e7fabbee3e20a26d, pid: 44923)
+     12  points  time        1  1.00 ms  ev-turn (0xb244a5) (ev_session-e7fabbee3e20a26d, pid: 44923)
+     13  points  time        1  1.00 ms  ev-turn (0xb2449e) (ev_session-e7fabbee3e20a26d, pid: 44923)
+     14  points  time        2  2.00 ms  ev-turn (0xb244b1) (ev_session-e7fabbee3e20a26d, pid: 44923)
+     15  points  time        2  2.00 ms  ev-turn (0xb244ad) (ev_session-e7fabbee3e20a26d, pid: 44923)
+     16  points  time        2  2.00 ms  ev-turn (0xb244af) (ev_session-e7fabbee3e20a26d, pid: 44923)
+     17  points  time        2  2.00 ms  ev-turn (0xb244ae) (ev_session-e7fabbee3e20a26d, pid: 44923)
+     18  points  time        1  1.00 ms  ev-turn (0xb244a4) (ev_session-e7fabbee3e20a26d, pid: 44923)
+     19  points  time        1  1.00 ms  ev-turn (0xb244ac) (ev_session-e7fabbee3e20a26d, pid: 44923)
+
+Selection: track 2, all of it: 4628 samples, 4.63 s
+18 more tracks measure the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 41)
+        own    own%      total  total%  function
+     1.02 s  22.10%     1.02 s  22.10%  _platform_memcmp  libsystem_platform.dylib
+  824.00 ms  17.80%  824.00 ms  17.80%  <core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write  ev_session-e7fabbee3e20a26d
+  420.00 ms   9.08%  420.00 ms   9.08%  ev_protocol::peer::valid_session  ev_session-e7fabbee3e20a26d
+  419.00 ms   9.05%     1.24 s  26.86%  <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&str>  ev_session-e7fabbee3e20a26d
+  246.00 ms   5.32%     4.56 s  98.55%  <ev_session::Manager>::observe_linked  ev_session-e7fabbee3e20a26d
+  187.00 ms   4.04%  187.00 ms   4.04%  _platform_memmove  libsystem_platform.dylib
+  176.00 ms   3.80%     1.12 s  24.11%  <ev_protocol::state::State>::delegation  ev_session-e7fabbee3e20a26d
+  152.00 ms   3.28%  152.00 ms   3.28%  DYLD-STUB$$memcmp  ev_session-e7fabbee3e20a26d
+  148.00 ms   3.20%  422.00 ms   9.12%  ev_session::linked_status::child_status  ev_session-e7fabbee3e20a26d
+  143.00 ms   3.09%  919.00 ms  19.86%  <ev_session::Manager>::try_loaded_for_observation  ev_session-e7fabbee3e20a26d
+  135.00 ms   2.92%  135.00 ms   2.92%  pthread_mutex_unlock  libsystem_pthread.dylib
+  115.00 ms   2.48%  115.00 ms   2.48%  pthread_mutex_trylock  libsystem_pthread.dylib
+   86.00 ms   1.86%     1.06 s  22.80%  <deduplicated_symbol>  ev_session-e7fabbee3e20a26d
+   85.00 ms   1.84%     1.15 s  24.83%  ev_session::linked_status::local_call  ev_session-e7fabbee3e20a26d
+   71.00 ms   1.53%  107.00 ms   2.31%  mi_malloc_aligned  ev_session-e7fabbee3e20a26d
+   61.00 ms   1.32%   71.00 ms   1.53%  core::ptr::drop_glue::<alloc::vec::Vec<core::option::Option<alloc::string::String>>>  ev_session-e7fabbee3e20a26d
+   58.00 ms   1.25%   70.00 ms   1.51%  mi_free  ev_session-e7fabbee3e20a26d
+   56.00 ms   1.21%  190.00 ms   4.11%  <std::sys::pal::unix::sync::mutex::Mutex>::try_lock  ev_session-e7fabbee3e20a26d
+   30.00 ms   0.65%   30.00 ms   0.65%  DYLD-STUB$$memcpy  ev_session-e7fabbee3e20a26d
+   27.00 ms   0.58%   27.00 ms   0.58%  DYLD-STUB$$pthread_mutex_unlock  ev_session-e7fabbee3e20a26d
+
+Note: Time Profiler assigns a statistical weight to each point sample.
+Note: Samples without a backtrace appear as [no stack] (3).
