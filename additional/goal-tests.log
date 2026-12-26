@@ -1,0 +1,8 @@
+
+running 3 tests
+test composer_modes::an_active_goal_adds_no_row_but_a_paused_goal_is_named ... ok
+test composer_modes::enter_steers_the_observed_turn_while_a_goal_runs ... ok
+test composer_modes::plan_mode_wins_over_a_goal_that_works_and_names_neither ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1941 filtered out; finished in 0.03s
+

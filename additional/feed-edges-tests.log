@@ -1,0 +1,15 @@
+
+running 10 tests
+test feed_group_edges::a_folded_group_has_no_mark_beside_its_label_and_still_takes_a_click ... ok
+test feed_group_edges::a_narrow_group_keeps_its_disclosure_status_and_summaries_apart ... ok
+test feed_group_edges::a_pending_plan_shows_a_running_mark_without_a_preview ... ok
+test feed_group_edges::a_program_and_its_edits_share_the_commentary_column ... ok
+test feed_group_edges::approvals_questions_notes_and_user_messages_end_a_group_on_screen ... ok
+test feed_group_edges::commentary_disclosures_open_independently_inside_the_activity_group ... ok
+test feed_group_edges::commentary_has_space_on_both_sides_without_spreading_out_tool_rows ... ok
+test feed_group_edges::folding_a_group_preserves_the_call_result_opened_inside_it ... ok
+test feed_group_edges::long_commentary_shows_a_running_mark_when_its_preview_cannot_fit ... ok
+test feed_group_edges::test_results_and_a_child_session_do_not_turn_one_call_into_a_group ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 1934 filtered out; finished in 0.04s
+
