@@ -463,7 +463,9 @@ async fn async_listing_reuses_tagged_answers_and_clears_the_tag_when_absent() {
     let (transport, mut seen, server) = crate::scripted::serve(vec![
         tagged,
         "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n".into(),
-        crate::scripted::ok(body),
+        crate::scripted::ok(
+            r#"[{"id":"b","cwd":"/","status":"idle","updated":"2026-01-02T03:04:05Z"}]"#,
+        ),
         crate::scripted::ok(body),
     ])
     .await;
@@ -471,7 +473,9 @@ async fn async_listing_reuses_tagged_answers_and_clears_the_tag_when_absent() {
     let first = transport.list_again(&mut last).await.unwrap();
     let again = transport.list_again(&mut last).await.unwrap();
     assert!(std::sync::Arc::ptr_eq(&first, &again));
-    assert_eq!(transport.list_again(&mut last).await.unwrap(), first);
+    let refreshed = transport.list_again(&mut last).await.unwrap();
+    assert_eq!(refreshed.len(), 1);
+    assert_eq!(refreshed[0].id, "b");
     assert_eq!(transport.list_again(&mut last).await.unwrap(), first);
     for tag in [None, Some("\"1\""), Some("\"1\""), None] {
         let request = seen.recv().await.unwrap();
