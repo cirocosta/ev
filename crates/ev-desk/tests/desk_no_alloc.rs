@@ -1127,7 +1127,10 @@ fn closed_session() -> Rig {
 #[test]
 #[ignore = "Release baseline/candidate measurement, not a native frame test"]
 fn measure_home_quit() {
-    for _ in 0..7 {
+    for bytes in [8192, (1 << 20) - 256]
+        .into_iter()
+        .flat_map(|n| std::iter::repeat_n(n, 7))
+    {
         let dir = tempfile::tempdir().unwrap();
         let (persist, restored) =
             ev_desk::persist::Persist::open(ev_desk::record::Records::new(dir.path())).unwrap();
@@ -1137,7 +1140,9 @@ fn measure_home_quit() {
         setup.restored = restored;
         let mut rig = Rig::with_setup(setup, firehose);
         rig.ready();
-        rig.desk().stage_home(Vec::new(), &"x".repeat(8192));
+        rig.desk().stage_home(Vec::new(), &"x".repeat(bytes));
+        // Park the box so text layout isn't part of the Quit measurement.
+        rig.desk().open_directory_page();
         rig.nudge();
         rig.pump();
         let idle = thread_counts();
@@ -1147,11 +1152,20 @@ fn measure_home_quit() {
         let after_idle = thread_counts();
         let start = std::time::Instant::now();
         rig.script.command(ev_host::Command::QuitRequested);
-        rig.settle("Quit", |desk| desk.quit_requested());
+        rig.pump();
+        let mut dispatch = start.elapsed();
+        while !rig.desk().quit_requested() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let poll = std::time::Instant::now();
+            rig.pump();
+            dispatch += poll.elapsed();
+        }
+        assert!(rig.script.host().quit_called);
         let elapsed = start.elapsed();
         let after = thread_counts();
         println!(
-            "idle allocs/bytes={}/{}; scripted Quit allocs/bytes={}/{} elapsed={elapsed:?}",
+            "text={bytes} idle allocs/bytes={}/{}; scripted Quit allocs/bytes={}/{} dispatch={dispatch:?} elapsed={elapsed:?}",
             after_idle.0 - idle.0,
             after_idle.1 - idle.1,
             after.0 - after_idle.0,

@@ -25,6 +25,7 @@ use ev_live::{
 /// What the source was asked, and how it answers.
 #[derive(Default)]
 struct Ledger {
+    machines: Option<[&'static str; 2]>,
     created: Mutex<Vec<(String, Create)>>,
     volumes: Mutex<Vec<(String, VolumeSessionCreate)>>,
     sent: Mutex<Vec<(SessionKey, Command)>>,
@@ -96,7 +97,8 @@ impl Source for Starter {
         out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
     ) -> ev_live::BoxFuture<'static, ()> {
         let listed = self.0.listed.lock().expect("listed").clone();
-        common::listed::watch_listings([("alpha", listed), ("beta", Vec::new())], cancel, out)
+        let [first, second] = self.0.machines.unwrap_or(["alpha", "beta"]);
+        common::listed::watch_listings([(first, listed), (second, Vec::new())], cancel, out)
     }
 
     common::record_bound_commands!();
@@ -459,6 +461,40 @@ fn durable_label_only_survives_relaunch() {
         label_names(created(&ledger)[0].1.labels.as_ref()),
         ["release"]
     );
+}
+
+#[test]
+fn durable_home_keeps_the_effective_machine_until_explicit_reselection() {
+    let scratch = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(scratch.path());
+    let (mut rig, _) = rig_with_records(Some(records.clone()));
+    rig.type_text("only for alpha");
+    assert_eq!(rig.desk().start_line().unwrap()[0], "Runs on alpha");
+    assert_eq!(rig.desk().start_mentions(), [] as [String; 0]);
+    quit_host(rig);
+
+    let ledger = Arc::new(Ledger {
+        machines: Some(["beta", "gamma"]),
+        ..Ledger::default()
+    });
+    let (mut rig, ledger) = rig_over(ledger, Some(records));
+    rig.desk().open_home();
+    rig.nudge();
+    assert_eq!(rig.desk().start_message(), Some("only for alpha"));
+    rig.enter(false);
+    rig.settle("Start refused or delivered", |desk| {
+        desk.notice()
+            .is_some_and(|n| n.contains("alpha is unavailable"))
+            || !created(&ledger).is_empty()
+    });
+    assert_eq!(created(&ledger), [] as [(String, Create); 0]);
+    assert_eq!(rig.desk().start_line().unwrap()[0], "Runs on alpha");
+    rig.type_text(" @beta");
+    rig.enter(false);
+    assert_eq!(rig.desk().start_line().unwrap()[0], "Runs on beta");
+    rig.enter(false);
+    rig.settle("explicit beta start", |_| !created(&ledger).is_empty());
+    assert_eq!(created(&ledger)[0].0, "beta");
 }
 
 #[test]
