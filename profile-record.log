@@ -1,0 +1,9 @@
+
+running 1 test
+
+test api::tests::dot_supported_volume_export_cost ... mode=http histories=1024 files=1 per_file_bytes=1024 tar_bytes=2575 n=500 headers_p50_ns=8699959 headers_p95_ns=9937708 total_p50_ns=17422042 total_p95_ns=20264000
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 9.61s
+
+ev-profiler: 9480 samples on all tracks in /tmp/dot-ev-volume-perf.KQz5RM/http-profile (the capture is /tmp/dot-ev-volume-perf.KQz5RM/http-profile/recording.trace)

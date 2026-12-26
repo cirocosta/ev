@@ -1,0 +1,46 @@
+/tmp/dot-ev-volume-perf.KQz5RM/http-profile: instruments, 9.61 s recorded, 15 tracks, 372 functions
+
+      #  kind    unit  samples     weight  name
+  >   1  points  time        3    3.00 ms  Main Thread (0xbd233d) (server-perf, pid: 13480)
+  >   2  points  time      472  472.00 ms  api::tests::dot_supported_volume_export_cost (0xbd24ce) (server-perf, pid: 13480)
+  >   3  points  time     5234     5.23 s  tokio-rt-worker (0xbd24d2) (server-perf, pid: 13480)
+  >   4  points  time        3    3.00 ms  server-perf (0xbd252a) (server-perf, pid: 13480)
+  >   5  points  time        2    2.00 ms  server-perf (0xbd2529) (server-perf, pid: 13480)
+  >   6  points  time        3    3.00 ms  server-perf (0xbd2527) (server-perf, pid: 13480)
+  >   7  points  time        2    2.00 ms  server-perf (0xbd2526) (server-perf, pid: 13480)
+  >   8  points  time        1    1.00 ms  server-perf (0xbd2528) (server-perf, pid: 13480)
+  >   9  points  time        2    2.00 ms  server-perf (0xbd2524) (server-perf, pid: 13480)
+  >  10  points  time        2    2.00 ms  server-perf (0xbd2525) (server-perf, pid: 13480)
+  >  11  points  time        1    1.00 ms  server-perf (0xbd252b) (server-perf, pid: 13480)
+  >  12  points  time        1    1.00 ms  server-perf (0xbd252c) (server-perf, pid: 13480)
+  >  13  points  time        4    4.00 ms  tokio-rt-worker (0xbd24d0) (server-perf, pid: 13480)
+  >  14  points  time     3748     3.75 s  tokio-rt-worker (0xbd2532) (server-perf, pid: 13480)
+  >  15  points  time        2    2.00 ms  tokio-rt-worker (0xbd24cf) (server-perf, pid: 13480)
+
+Selection: tracks 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15, all of it: 9480 samples, 9.48 s
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 108)
+        own    own%      total  total%  function
+     7.82 s  82.48%     7.82 s  82.49%  __open  libsystem_kernel.dylib
+  286.00 ms   3.02%  286.00 ms   3.02%  close  libsystem_kernel.dylib
+  257.00 ms   2.71%  257.00 ms   2.71%  __getattrlist  libsystem_kernel.dylib
+  254.00 ms   2.68%  254.00 ms   2.68%  __getdirentries64  libsystem_kernel.dylib
+  208.00 ms   2.19%  208.00 ms   2.19%  fstat  libsystem_kernel.dylib
+   52.00 ms   0.55%   52.00 ms   0.55%  _platform_memcmp  libsystem_platform.dylib
+   48.00 ms   0.51%   61.00 ms   0.64%  <ev_session::catalog::Catalog<ev_session::catalog_source::Source>>::kept  server-perf
+   35.00 ms   0.37%   35.00 ms   0.37%  __openat  libsystem_kernel.dylib
+   34.00 ms   0.36%   34.00 ms   0.36%  __unlinkat  libsystem_kernel.dylib
+   29.00 ms   0.31%     8.57 s  90.40%  <ev_session::Manager>::working_in  server-perf
+   29.00 ms   0.31%   29.00 ms   0.31%  _xzm_xzone_malloc_tiny  libsystem_malloc.dylib
+   28.00 ms   0.30%   28.00 ms   0.30%  _platform_memmove  libsystem_platform.dylib
+   26.00 ms   0.27%   26.00 ms   0.27%  stat  libsystem_kernel.dylib
+   21.00 ms   0.22%   70.00 ms   0.74%  <str as serde_json::value::index::Index>::index_into  server-perf
+   21.00 ms   0.22%   21.00 ms   0.22%  lstat  libsystem_kernel.dylib
+   19.00 ms   0.20%   19.00 ms   0.20%  _xzm_free_main  libsystem_malloc.dylib
+   18.00 ms   0.19%   49.00 ms   0.52%  open  libsystem_kernel.dylib
+   12.00 ms   0.13%   12.00 ms   0.13%  fsync  libsystem_kernel.dylib
+   12.00 ms   0.13%   12.00 ms   0.13%  _xzm_free  libsystem_malloc.dylib
+   12.00 ms   0.13%   12.00 ms   0.13%  __open_nocancel  libsystem_kernel.dylib
+
+Note: Time Profiler assigns a statistical weight to each point sample.

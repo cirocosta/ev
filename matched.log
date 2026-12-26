@@ -1,0 +1,171 @@
+pair=1
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=preflight histories=0 files=1 per_file_bytes=1024 tar_bytes=2575 n=40 headers_p50_ns=0 headers_p95_ns=0 total_p50_ns=142000 total_p95_ns=164042
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.06s
+
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=preflight histories=128 files=1 per_file_bytes=1024 tar_bytes=2575 n=40 headers_p50_ns=0 headers_p95_ns=0 total_p50_ns=1121334 total_p95_ns=1142083
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.17s
+
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=preflight histories=1024 files=1 per_file_bytes=1024 tar_bytes=2575 n=40 headers_p50_ns=0 headers_p95_ns=0 total_p50_ns=8621375 total_p95_ns=9199625
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.89s
+
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=http histories=0 files=1 per_file_bytes=1024 tar_bytes=2575 n=40 headers_p50_ns=91375 headers_p95_ns=103333 total_p50_ns=203459 total_p95_ns=228708
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.05s
+
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=http histories=128 files=1 per_file_bytes=1024 tar_bytes=2575 n=40 headers_p50_ns=1111708 headers_p95_ns=1134500 total_p50_ns=2256709 total_p95_ns=2288958
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.20s
+
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=http histories=1024 files=1 per_file_bytes=1024 tar_bytes=2575 n=40 headers_p50_ns=8427541 headers_p95_ns=8548042 total_p50_ns=16885792 total_p95_ns=17122791
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 1.22s
+
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=http histories=0 files=256 per_file_bytes=65536 tar_bytes=16909327 n=20 headers_p50_ns=94959 headers_p95_ns=108625 total_p50_ns=3948708 total_p95_ns=4032583
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.19s
+
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=http histories=128 files=256 per_file_bytes=65536 tar_bytes=16909327 n=20 headers_p50_ns=1137625 headers_p95_ns=1166542 total_p50_ns=6011167 total_p95_ns=6440041
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.29s
+
+pair=2
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=preflight histories=1024 files=1 per_file_bytes=1024 tar_bytes=2575 n=40 headers_p50_ns=0 headers_p95_ns=0 total_p50_ns=8474125 total_p95_ns=8581375
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.88s
+
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=preflight histories=128 files=1 per_file_bytes=1024 tar_bytes=2575 n=40 headers_p50_ns=0 headers_p95_ns=0 total_p50_ns=1085833 total_p95_ns=1102875
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.16s
+
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=preflight histories=0 files=1 per_file_bytes=1024 tar_bytes=2575 n=40 headers_p50_ns=0 headers_p95_ns=0 total_p50_ns=78084 total_p95_ns=83583
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.04s
+
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=http histories=1024 files=1 per_file_bytes=1024 tar_bytes=2575 n=40 headers_p50_ns=8491167 headers_p95_ns=9183833 total_p50_ns=17029292 total_p95_ns=18055042
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 1.24s
+
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=http histories=128 files=1 per_file_bytes=1024 tar_bytes=2575 n=40 headers_p50_ns=1094917 headers_p95_ns=1119542 total_p50_ns=2232708 total_p95_ns=2264208
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.21s
+
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=http histories=0 files=1 per_file_bytes=1024 tar_bytes=2575 n=40 headers_p50_ns=87250 headers_p95_ns=101000 total_p50_ns=203875 total_p95_ns=221042
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.05s
+
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=http histories=128 files=256 per_file_bytes=65536 tar_bytes=16909327 n=20 headers_p50_ns=1154417 headers_p95_ns=1183709 total_p50_ns=6017625 total_p95_ns=6164708
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.30s
+
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=http histories=0 files=256 per_file_bytes=65536 tar_bytes=16909327 n=20 headers_p50_ns=97042 headers_p95_ns=123958 total_p50_ns=3922333 total_p95_ns=4065166
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.19s
+
+pair=3
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=preflight histories=0 files=1 per_file_bytes=1024 tar_bytes=2575 n=40 headers_p50_ns=0 headers_p95_ns=0 total_p50_ns=78750 total_p95_ns=81542
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.05s
+
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=preflight histories=128 files=1 per_file_bytes=1024 tar_bytes=2575 n=40 headers_p50_ns=0 headers_p95_ns=0 total_p50_ns=1082708 total_p95_ns=1105667
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.15s
+
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=preflight histories=1024 files=1 per_file_bytes=1024 tar_bytes=2575 n=40 headers_p50_ns=0 headers_p95_ns=0 total_p50_ns=8588417 total_p95_ns=8685417
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.89s
+
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=http histories=0 files=1 per_file_bytes=1024 tar_bytes=2575 n=40 headers_p50_ns=91042 headers_p95_ns=105209 total_p50_ns=204625 total_p95_ns=229958
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.05s
+
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=http histories=128 files=1 per_file_bytes=1024 tar_bytes=2575 n=40 headers_p50_ns=1087958 headers_p95_ns=1106375 total_p50_ns=2213792 total_p95_ns=2247208
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.20s
+
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=http histories=1024 files=1 per_file_bytes=1024 tar_bytes=2575 n=40 headers_p50_ns=8430875 headers_p95_ns=8500125 total_p50_ns=16903792 total_p95_ns=16998916
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 1.22s
+
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=http histories=0 files=256 per_file_bytes=65536 tar_bytes=16909327 n=20 headers_p50_ns=96958 headers_p95_ns=117667 total_p50_ns=3962167 total_p95_ns=4071292
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.19s
+
+
+running 1 test
+test api::tests::dot_supported_volume_export_cost ... mode=http histories=128 files=256 per_file_bytes=65536 tar_bytes=16909327 n=20 headers_p50_ns=1162833 headers_p95_ns=1202916 total_p50_ns=6108791 total_p95_ns=6305750
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 425 filtered out; finished in 0.30s
+

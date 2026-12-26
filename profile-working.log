@@ -1,0 +1,65 @@
+/tmp/dot-ev-volume-perf.KQz5RM/http-profile: instruments, 9.61 s recorded, 15 tracks, 372 functions
+
+      #  kind    unit  samples     weight  name
+  >   1  points  time        3    3.00 ms  Main Thread (0xbd233d) (server-perf, pid: 13480)
+  >   2  points  time      472  472.00 ms  api::tests::dot_supported_volume_export_cost (0xbd24ce) (server-perf, pid: 13480)
+  >   3  points  time     5234     5.23 s  tokio-rt-worker (0xbd24d2) (server-perf, pid: 13480)
+  >   4  points  time        3    3.00 ms  server-perf (0xbd252a) (server-perf, pid: 13480)
+  >   5  points  time        2    2.00 ms  server-perf (0xbd2529) (server-perf, pid: 13480)
+  >   6  points  time        3    3.00 ms  server-perf (0xbd2527) (server-perf, pid: 13480)
+  >   7  points  time        2    2.00 ms  server-perf (0xbd2526) (server-perf, pid: 13480)
+  >   8  points  time        1    1.00 ms  server-perf (0xbd2528) (server-perf, pid: 13480)
+  >   9  points  time        2    2.00 ms  server-perf (0xbd2524) (server-perf, pid: 13480)
+  >  10  points  time        2    2.00 ms  server-perf (0xbd2525) (server-perf, pid: 13480)
+  >  11  points  time        1    1.00 ms  server-perf (0xbd252b) (server-perf, pid: 13480)
+  >  12  points  time        1    1.00 ms  server-perf (0xbd252c) (server-perf, pid: 13480)
+  >  13  points  time        4    4.00 ms  tokio-rt-worker (0xbd24d0) (server-perf, pid: 13480)
+  >  14  points  time     3748     3.75 s  tokio-rt-worker (0xbd2532) (server-perf, pid: 13480)
+  >  15  points  time        2    2.00 ms  tokio-rt-worker (0xbd24cf) (server-perf, pid: 13480)
+
+Selection: tracks 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15, all of it: 8570 samples, 8.57 s
+Filter: focus "working_in": 8570 of 9480 samples, 90.40% of the weight
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (40 of 85)
+        own    own%      total   total%  function
+   29.00 ms   0.34%     8.57 s  100.00%  <ev_session::Manager>::working_in  server-perf
+       0 ns   0.00%     8.57 s  100.00%  <std::sys::thread::unix::Thread>::new::thread_start  server-perf
+       0 ns   0.00%     8.57 s  100.00%  _pthread_start  libsystem_pthread.dylib
+       0 ns   0.00%     8.57 s  100.00%  thread_start  libsystem_pthread.dylib
+       0 ns   0.00%     8.57 s  100.00%  <tokio::runtime::blocking::pool::Inner>::run  server-perf
+       0 ns   0.00%     8.57 s  100.00%  std::sys::backtrace::__rust_begin_short_backtrace::<<tokio::runtime::blocking::pool::Spawner>::spawn_thread::{closure#0}, ()>  server-perf
+       0 ns   0.00%     8.57 s  100.00%  <std::thread::lifecycle::spawn_unchecked<<tokio::runtime::blocking::pool::Spawner>::spawn_thread::{closure#0}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}  server-perf
+       0 ns   0.00%     8.57 s  100.00%  <ev_session::Manager>::settled_reader  server-perf
+    8.00 ms   0.09%     7.96 s   92.91%  ev_session::journal::open_bounded_with_metadata  server-perf
+    1.00 ms   0.01%     7.74 s   90.32%  <std::fs::OpenOptions>::_open  server-perf
+    7.00 ms   0.08%     7.72 s   90.07%  <std::sys::fs::unix::File>::open_c  server-perf
+     7.71 s  89.96%     7.71 s   89.96%  __open  libsystem_kernel.dylib
+       0 ns   0.00%     4.30 s   50.22%  <ev_session::Manager>::exportable  server-perf
+       0 ns   0.00%     4.30 s   50.22%  <tokio::runtime::blocking::task::BlockingTask<ev_server::volumes::export_tar::{closure#0}::{closure#0}> as core::future::future::Future>::poll  server-perf
+       0 ns   0.00%     4.30 s   50.22%  <tokio::runtime::task::core::Core<tokio::runtime::blocking::task::BlockingTask<ev_server::volumes::export_tar::{closure#0}::{closure#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>>::poll  server-perf
+       0 ns   0.00%     4.30 s   50.22%  <tokio::runtime::task::harness::Harness<tokio::runtime::blocking::task::BlockingTask<ev_server::volumes::export_tar::{closure#0}::{closure#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>>::poll  server-perf
+       0 ns   0.00%     4.27 s   49.78%  <ev_session::Manager>::export_volume::<&mut ev_server::volumes::Chunks>  server-perf
+       0 ns   0.00%     4.27 s   49.78%  ev_server::volumes::export_tar::{closure#0}::{closure#1}::{closure#0}  server-perf
+       0 ns   0.00%     4.27 s   49.78%  <tokio::runtime::task::core::Core<tokio::runtime::blocking::task::BlockingTask<ev_server::volumes::export_tar::{closure#0}::{closure#1}::{closure#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>>::poll  server-perf
+       0 ns   0.00%     4.27 s   49.78%  <tokio::runtime::task::harness::Harness<tokio::runtime::blocking::task::BlockingTask<ev_server::volumes::export_tar::{closure#0}::{closure#1}::{closure#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>>::poll  server-perf
+    3.00 ms   0.04%  283.00 ms    3.30%  <std::fs::ReadDir as core::iter::traits::iterator::Iterator>::next  server-perf
+    4.00 ms   0.05%  280.00 ms    3.27%  <std::sys::fs::unix::ReadDir as core::iter::traits::iterator::Iterator>::next  server-perf
+       0 ns   0.00%  255.00 ms    2.98%  readdir  libsystem_c.dylib
+  253.00 ms   2.95%  253.00 ms    2.95%  __getdirentries64  libsystem_kernel.dylib
+  205.00 ms   2.39%  205.00 ms    2.39%  fstat  libsystem_kernel.dylib
+    6.00 ms   0.07%   76.00 ms    0.89%  <alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>  server-perf
+    1.00 ms   0.01%   76.00 ms    0.89%  ev_protocol::authority::text  server-perf
+   20.00 ms   0.23%   69.00 ms    0.81%  <str as serde_json::value::index::Index>::index_into  server-perf
+    2.00 ms   0.02%   67.00 ms    0.78%  <alloc::raw_vec::RawVecInner>::finish_grow  server-perf
+   48.00 ms   0.56%   61.00 ms    0.71%  <ev_session::catalog::Catalog<ev_session::catalog_source::Source>>::kept  server-perf
+    1.00 ms   0.01%   59.00 ms    0.69%  alloc::fmt::format::format_inner  server-perf
+    5.00 ms   0.06%   56.00 ms    0.65%  _realloc  libsystem_malloc.dylib
+    3.00 ms   0.04%   54.00 ms    0.63%  core::fmt::write  server-perf
+    6.00 ms   0.07%   52.00 ms    0.61%  <alloc::string::String as core::fmt::Write>::write_str  server-perf
+   48.00 ms   0.56%   48.00 ms    0.56%  _platform_memcmp  libsystem_platform.dylib
+    3.00 ms   0.04%   40.00 ms    0.47%  _malloc_zone_realloc  libsystem_malloc.dylib
+    3.00 ms   0.04%   39.00 ms    0.46%  <std::path::Path>::_join  server-perf
+    7.00 ms   0.08%   32.00 ms    0.37%  xzm_malloc_zone_malloc_type_realloc  libsystem_malloc.dylib
+   25.00 ms   0.29%   25.00 ms    0.29%  _xzm_xzone_malloc_tiny  libsystem_malloc.dylib
+   18.00 ms   0.21%   25.00 ms    0.29%  open  libsystem_kernel.dylib

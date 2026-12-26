@@ -1,0 +1,30 @@
+Measured baseline: e7380622ef395b80a32d9bc4f3bc7b180798cc81
+Subsequent integration: d380c116630c4975164c6fe75d0e8b228c984273
+2320cebea594f4917f7a66337f3b9811aecbc308  crates/ev-server/src/volumes.rs  unchanged
+8e7ed4156f97e4c8e9579f552e82f649db802168  crates/ev-session/src/volumes.rs  unchanged
+c56e31544663405dd50801e88ae7c8dc7fe74bdd  crates/ev-session/src/lifecycle/reads.rs  unchanged
+cc20a09e450c443a526253983e237d2f2aeaf020  crates/ev-session/src/journal.rs  unchanged
+e6518c138068592c23140a302dc3a2726cc95e87  crates/ev-session/src/catalog/mod.rs  unchanged
+2ba3f7c54fa434cd80a8b3668d01fa89dfbf5b21  crates/ev-session/src/catalog_source.rs  unchanged
+17d0e1fbf96deb48f124db2c60b64828a96aeeff  crates/ev-store/src/volume.rs  unchanged
+ crates/ev-client/src/bodies.rs              |  18 ++-
+ crates/ev-client/src/tests.rs               |  34 +++---
+ crates/ev-desk/src/chrome/archives.rs       |   9 --
+ crates/ev-desk/src/staged.rs                |   1 -
+ crates/ev-desk/src/staged_feed.rs           |   8 +-
+ crates/ev-desk/tests/desk/feed_turn_rows.rs |  19 +---
+ crates/ev-live/src/directory.rs             |   7 +-
+ crates/ev-live/src/facts.rs                 |   4 +-
+ crates/ev-live/tests/live/archives.rs       |   4 +-
+ crates/ev-protocol/src/authority.rs         |  15 +--
+ crates/ev-protocol/src/authority/message.rs |   2 +-
+ crates/ev-protocol/src/authority/text.rs    |   3 +-
+ crates/ev-protocol/src/event.rs             | 167 ++++++++++++++++++----------
+ crates/ev-protocol/src/transcript.rs        |  47 +-------
+ crates/ev-protocol/tests/protocol/prompt.rs |   4 +-
+ crates/ev-protocol/tests/protocol/setup.rs  |  68 ++++-------
+ crates/ev-session/src/peers/tests.rs        |   1 +
+ crates/ev-session/src/peers/tools.rs        |   4 -
+ crates/ev-session/src/summary.rs            |   3 -
+ crates/ev-tools/src/sessions.rs             |   2 +-
+ 20 files changed, 188 insertions(+), 232 deletions(-)
