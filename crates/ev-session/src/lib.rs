@@ -53,8 +53,6 @@ mod labels;
 mod lifecycle;
 mod linked_status;
 pub use linked_status::{LinkedObservation, LinkedStatus, MAX_LINKED_OBSERVATIONS};
-mod transcript_read;
-use lifecycle::CreateIdentity;
 mod operations;
 mod origins;
 mod peers;
@@ -70,6 +68,7 @@ mod runtime;
 mod save_attachment;
 pub mod schedules;
 mod session_update;
+mod transcript_read;
 pub(crate) use read_budget::ReadBudget;
 pub mod timing;
 mod unload;
@@ -326,35 +325,6 @@ impl Manager {
             .recover()
             .map_err(error::dirty_as_conflict)?;
         Ok(manager)
-    }
-    pub fn create(
-        &self,
-        id: &str,
-        cwd: &str,
-        environment: Vec<String>,
-        settings: Settings,
-        parent: Option<Parent>,
-    ) -> Result<Arc<Session>> {
-        self.create_with_labels(id, cwd, environment, settings, parent, None)
-    }
-
-    pub fn create_with_labels(
-        &self,
-        id: &str,
-        cwd: &str,
-        environment: Vec<String>,
-        settings: Settings,
-        parent: Option<Parent>,
-        labels: Option<&[ev_protocol::session_labels::Label]>,
-    ) -> Result<Arc<Session>> {
-        let mut description = json!({"id": id, "cwd": cwd, "parent": parent});
-        description["settings"] = serde_json::to_value(settings)?;
-        if let Some(labels) = labels {
-            description["labels"] = json!(labels);
-        }
-        let session = self.create_raw(description, environment)?;
-        self.check_create_identity(&session, &CreateIdentity::Directory { cwd, parent }, labels)?;
-        Ok(session)
     }
     /// Create a session, or return the one `id` already names. Discovery,
     /// `git config`, and the journal's creation and first record run
