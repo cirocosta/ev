@@ -2054,6 +2054,41 @@ fn an_empty_response_after_an_ask_with_no_reply_is_retried() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn final_steering_delivery_error_is_recorded_on_the_turn() {
+    let script = Script::new(vec![]);
+    script.release.store(false, Ordering::Release);
+    let (root, manager, session) = fixture(&script);
+    session.submit("client", input("answer this")).unwrap();
+    wait(|| !lock(&script.requests).is_empty());
+    let first = input("one more thing");
+    let first_id = first.id.clone();
+    let second = input(&"x".repeat(8192));
+    let second_id = second.id.clone();
+    session.submit("client", first).unwrap();
+    session.submit("client", second).unwrap();
+    {
+        let mut owner = lock(&session.inner);
+        // leave room for the answer, first delivery, and turn end, but not
+        // the second delivery. this is a capacity refusal, not a torn write.
+        owner.journal.limit = Some(owner.journal.size + 4096);
+    }
+    script.release.store(true, Ordering::Release);
+    done(&session);
+    let events = session.events();
+    let delivered = |id: &str| events.iter().any(|e| e["message"]["input"] == id);
+    assert!(delivered(&first_id));
+    assert!(!delivered(&second_id));
+    assert_eq!(lock(&script.requests).len(), 1);
+    let end = events.iter().find(|e| e["type"] == "turn.end").unwrap();
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(
+        end["turn_end"]["error"], "the session log reached its size limit; start a new session",
+        "{end}"
+    );
+}
+
 #[derive(Clone)]
 struct FailingRecordProvider {
     session: Arc<Mutex<std::sync::Weak<Session>>>,
