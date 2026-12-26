@@ -493,6 +493,7 @@ pub struct Session {
     subscriber_walk: session_perf::SubscriberWalk,
     config: Arc<Config>,
     tools: OnceLock<Arc<ev_tools::ToolSet>>,
+    assistant_history: OnceLock<Vec<Arc<ev_protocol::model::Message>>>,
     shell_chapter: OnceLock<(ev_protocol::assistants::AssistantId, u64)>,
     attachment_root: OnceLock<save_attachment::WorkspaceRoot>,
     /// Optional decoder help, used only after releasing the owner lock.
@@ -692,6 +693,7 @@ impl Session {
             subscriber_walk: session_perf::SubscriberWalk::default(),
             config: manager.config.clone(),
             tools: OnceLock::new(),
+            assistant_history: OnceLock::new(),
             shell_chapter: OnceLock::new(),
             attachment_root: OnceLock::new(),
             skill_matches: Mutex::default(),

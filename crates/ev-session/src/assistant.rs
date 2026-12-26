@@ -15,6 +15,7 @@ use ev_protocol::{
 };
 
 mod catalog;
+mod history;
 pub use catalog::CatalogEntry;
 use catalog::{Project, Stored};
 
