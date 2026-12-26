@@ -18,7 +18,7 @@ use crate::tree::Tree;
 
 use super::sidebar::query_excludes;
 use super::sidebar::{Filter, Hider};
-use super::{Directory, DirectorySnap, SessionKey, SessionStatus, Summary, sibling_order};
+use super::{Directory, DirectorySnap, Entry, SessionKey, SessionStatus, Summary, sibling_order};
 
 /// Where a session is, as a snapshot has it.
 #[derive(Clone, Debug)]
@@ -189,26 +189,29 @@ pub(super) struct KeyIndex {
     pub(super) stale: bool,
 }
 
-impl Directory {
-    /// Puts `summary` in the index, in place of the session's old one.
-    pub(super) fn index_put(&mut self, summary: &Arc<Summary>) {
-        if self.stale_order || self.index.stale {
-            self.index.stale = true;
+impl KeyIndex {
+    /// Updates usually keep the same key order. Check the remembered
+    /// position before searching, since other sessions can come and go.
+    pub(super) fn put(&mut self, entry: &mut Entry, stale_order: bool) {
+        if stale_order || self.stale {
+            self.stale = true;
             return;
         }
-        let at = self.index.tree.partition_point(|s| s.key < summary.key);
-        if self
-            .index
-            .tree
-            .get(at)
-            .is_some_and(|s| s.key == summary.key)
-        {
-            self.index.tree.set(at, Arc::clone(summary));
-        } else {
-            self.index.tree.splice(at..at, [Arc::clone(summary)]);
+        let summary = &entry.summary;
+        let mut at = entry.position as usize;
+        if self.tree.get(at).is_none_or(|s| s.key != summary.key) {
+            at = self.tree.partition_point(|s| s.key < summary.key);
+            entry.position = u32::try_from(at).unwrap_or(u32::MAX);
+            if self.tree.get(at).is_none_or(|s| s.key != summary.key) {
+                self.tree.splice(at..at, [Arc::clone(summary)]);
+                return;
+            }
         }
+        self.tree.set(at, Arc::clone(summary));
     }
+}
 
+impl Directory {
     /// Takes the session `key` out of the index.
     pub(super) fn index_remove(&mut self, key: &SessionKey) {
         if self.stale_order || self.index.stale {
@@ -226,13 +229,16 @@ impl Directory {
         if !self.index.stale {
             return;
         }
-        let mut all: Vec<Arc<Summary>> = self
-            .by_key
-            .values()
-            .map(|entry| Arc::clone(&entry.summary))
+        let mut all: Vec<_> = self.by_key.iter_mut().collect();
+        all.sort_unstable_by_key(|(key, _)| *key);
+        self.index.tree = all
+            .into_iter()
+            .enumerate()
+            .map(|(at, (_, entry))| {
+                entry.position = u32::try_from(at).unwrap_or(u32::MAX);
+                Arc::clone(&entry.summary)
+            })
             .collect();
-        all.sort_unstable_by(|a, b| a.key.cmp(&b.key));
-        self.index.tree = all.into_iter().collect();
         self.index.stale = false;
     }
 }
