@@ -127,6 +127,16 @@ class DocumentationChecks(unittest.TestCase):
         self.write("docs/README.md", "[file](a(b).md)\n")
         self.assertEqual(check(self.root), [])
 
+    def test_invalid_local_path_does_not_abort_the_remaining_link_checks(self):
+        self.write("docs/README.md", "[invalid](file%00.md)\n\n[missing](absent.md)\n")
+        self.assertEqual(
+            check(self.root),
+            [
+                "docs/README.md:1: invalid local target file%00.md",
+                "docs/README.md:3: missing local target absent.md",
+            ],
+        )
+
     def test_missing_files_and_paths_outside_checkout_fail(self):
         self.write(
             "docs/README.md", "[missing](absent.md)\n[outside](../../absent.md)\n"

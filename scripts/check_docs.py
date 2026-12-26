@@ -83,6 +83,8 @@ def link_error(
     if parsed.scheme or parsed.netloc:
         return None
     path = unquote(parsed.path)
+    if "\x00" in path:
+        return f"invalid local target {destination}"
     if path.startswith("/"):
         target = root / path.lstrip("/")
     elif path:
