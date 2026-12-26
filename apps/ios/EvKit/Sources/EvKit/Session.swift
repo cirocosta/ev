@@ -217,26 +217,15 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         let volume = c.lenient(.volume, Volume?.none)
         inputs = volume?.inputs.map(\.name) ?? []
         hasVolume = volume != nil
-        let provisioning = c.lenient(.provisioning, Provisioning?.none)
+        let provisioning = try c.decodeIfPresent(Provisioning.self, forKey: .provisioning)
         isProvisioned = provisioning?.ready ?? false
         setupError = provisioning?.ready == false ? provisioning?.error : nil
     }
 
-    /// A managed workspace's setup: done or not, and the last attempt's
-    /// failure.
+    /// A volume's setup state and the last attempt's failure.
     private struct Provisioning: Decodable {
         var ready: Bool
         var error: SetupError?
-
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            ready = try c.decode(Bool.self, forKey: .ready)
-            // an older server's general error is a bare message.
-            error = c.lenient(.error, SetupError?.none)
-                ?? c.lenient(.error, String?.none).map { SetupError(code: nil, message: $0) }
-        }
-
-        enum CodingKeys: String, CodingKey { case ready, error }
     }
 
     /// The part of a goal the list shows.
@@ -322,8 +311,7 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         status == "running" || (status == "provisioning" && setupError == nil)
     }
 
-    /// The last setup attempt's failure: a code to tell kinds apart, such
-    /// as `pool_capacity` when no MicroVM slot was free, and the message.
+    /// The last volume setup attempt's failure: its message and optional code.
     public struct SetupError: Decodable, Hashable, Sendable {
         public var code: String?
         public var message: String
