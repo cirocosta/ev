@@ -626,14 +626,21 @@ pub(crate) fn recheck(
             return Err(LIVE_PARENT.into());
         }
     }
+    let mut planned_ids = None;
     for summary in &dir.rows {
         // a link nobody can follow that names a target's id may be a child
         let child_of_target = match dir.parent(summary) {
             Parent::Found(p) => planned.contains(&p.key),
-            Parent::Unlisted => summary
-                .parent
-                .as_ref()
-                .is_some_and(|p| plan.targets.iter().any(|t| t.id == p.id)),
+            Parent::Unlisted => summary.parent.as_ref().is_some_and(|p| {
+                planned_ids
+                    .get_or_insert_with(|| {
+                        plan.targets
+                            .iter()
+                            .map(|t| t.id.as_ref())
+                            .collect::<FxHashSet<_>>()
+                    })
+                    .contains(p.id.as_ref())
+            }),
             Parent::None | Parent::Orphan => false,
         };
         if child_of_target && !planned.contains(&summary.key) {
