@@ -154,7 +154,7 @@ pub fn controls(
     marks: &mut FloatMarks,
     feed: Id,
     (right, top): (f32, f32),
-    head: u64,
+    (head, history): (u64, bool),
     answer: bool,
     transcript: Option<Id>,
 ) {
@@ -165,6 +165,7 @@ pub fn controls(
     };
     let room = area.x + area.w - right;
     let actions = match (answer, transcript.is_some()) {
+        _ if history => 1.0,
         (true, true) => 3.0,
         (true, false) => 2.0,
         (false, _) => 4.0,
@@ -211,6 +212,9 @@ pub fn controls(
             Icon::Copy,
             ACTION,
         );
+        if history {
+            return;
+        }
         icon_button(
             ui,
             marks.marks(),

@@ -2646,7 +2646,7 @@ pub struct Outcome {
     pub leave_plan: bool,
     /// The box's voice button was clicked.
     pub voice: bool,
-    /// "Continue conversation" was clicked on a closed session.
+    /// an explicit history view offered a link back to the assistant.
     pub go_on: bool,
     /// What the reader did to the chips.
     pub chips: crate::chrome::chips::Out,
@@ -2658,9 +2658,6 @@ const VOICE_INSET: f32 = 9.0;
 
 /// What a closed session says where the composer was.
 pub const CLOSED: &str = "This session is closed";
-
-/// The same for a session an assistant's conversation has left.
-const MOVED_ON: &str = "This conversation has moved on.";
 
 pub(crate) const GOAL_ATTACHMENTS: &str =
     "Goals cannot include photos. Remove the photos to set a goal, or send them in a message.";
@@ -2719,9 +2716,7 @@ fn pair_form(ui: &Ui, composer: &mut Composer, question: Option<&Question>, edit
     }
 }
 
-/// Says that a closed session takes no message. Returns whether "Continue
-/// conversation" was clicked, which it offers when the conversation
-/// `goes_on` elsewhere.
+/// a directly opened historical record links back to its assistant.
 fn closed_line(ui: &mut Ui, styles: &Styles, outer: &Style, goes_on: bool) -> bool {
     let mut go_on = false;
     // a closed session accepts no input: the line takes the box's
@@ -2733,21 +2728,13 @@ fn closed_line(ui: &mut Ui, styles: &Styles, outer: &Style, goes_on: bool) -> bo
         .size(Sizing::grow_between(0.0, COLUMN), Sizing::FIT)
         .padding(Edges::xy(bleed::READING, metrics::TOP));
     ui.container(Id::new("composer"), outer, |ui| {
-        if goes_on {
-            let column = Style::row()
-                .size(Sizing::grow_between(0.0, COLUMN), Sizing::FIT)
-                .padding(Edges::xy(bleed::READING, metrics::TOP))
-                .align(Align::Start, Align::Center)
-                .gap(space::S12);
-            ui.container(Id::new("closed-column"), &column, |ui| {
-                ui.label(Id::new("closed"), MOVED_ON, &faint, false);
-                let look = Button::new(Kind::Ghost, "Continue conversation");
-                go_on = controls::button(ui, styles, None, Id::new("go-on"), look);
-            });
-            return;
-        }
         ui.container(Id::new("closed-column"), &column, |ui| {
-            ui.label(Id::new("closed"), CLOSED, &faint, false);
+            if goes_on {
+                let look = Button::new(Kind::Ghost, "Open assistant");
+                go_on = controls::button(ui, styles, None, Id::new("go-on"), look);
+            } else {
+                ui.label(Id::new("closed"), CLOSED, &faint, false);
+            }
         });
     });
     go_on
