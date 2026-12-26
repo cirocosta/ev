@@ -26,6 +26,8 @@ struct Job {
 #[derive(PartialEq)]
 struct Intent {
     request: Value,
+    // a retry can observe progress only within the original trust context.
+    trusted: bool,
     environment: BTreeMap<String, String>,
 }
 
@@ -117,6 +119,7 @@ pub(crate) fn start(
         .collect();
     let job = Intent {
         request,
+        trusted: app.trusted,
         environment: effective_environment,
     };
     register(app, id, job, DEADLINE, move |cancel, progress, recorded| {
@@ -282,6 +285,7 @@ mod tests {
     fn intent() -> Intent {
         Intent {
             request: json!({}),
+            trusted: true,
             environment: BTreeMap::new(),
         }
     }
