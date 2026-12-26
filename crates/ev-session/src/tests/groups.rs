@@ -299,6 +299,71 @@ fn asked(script: &Script) -> Vec<String> {
 }
 
 #[test]
+fn exact_label_retry_repairs_only_its_receipt() {
+    use ev_protocol::session_labels::{EVENT, Label, SetLabels};
+
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let queued = input("keep queued during metadata repair");
+    let edit = SetLabels {
+        request_id: new_id(),
+        expected_incarnation: text(&session.info(), "incarnation").to_owned(),
+        expected_revision: 0,
+        labels: vec![Label {
+            id: new_id(),
+            name: "review".into(),
+        }],
+    };
+    let seq = {
+        let mut owner = lock(&session.inner);
+        session
+            .append_group(
+                &mut owner,
+                vec![start("stranded"), ("input", "input", json!(queued))],
+                AppendClass::Normal,
+            )
+            .unwrap();
+        owner.journal.fail_next_sync();
+        owner.state.last_seq
+    };
+    let id = session.id();
+    let failure = manager.set_labels(&id, edit.clone()).unwrap_err();
+    assert_eq!(session.last_seq(), seq);
+    assert_eq!(
+        lock(&session.inner).journal.pending_first().unwrap()["type"],
+        EVENT
+    );
+
+    let mut different = edit.clone();
+    different.labels[0].name = "different".into();
+    let rejected = manager.set_labels(&id, different).unwrap_err();
+    assert_eq!(rejected.code, failure.code);
+    assert_eq!(rejected.message, failure.message);
+    assert_eq!(session.last_seq(), seq);
+    assert!(lock(&session.inner).journal.pending());
+
+    let receipt = manager.set_labels(&id, edit.clone()).unwrap();
+    assert_eq!(receipt.request_id, edit.request_id);
+    assert_eq!(receipt.revision, 1);
+    assert_eq!(receipt.current_revision, 1);
+    assert_eq!(receipt.labels, edit.labels);
+    assert_eq!(manager.set_labels(&id, edit).unwrap(), receipt);
+    {
+        let owner = lock(&session.inner);
+        assert!(!owner.journal.pending());
+        assert!(owner.broken.is_none());
+        assert_eq!(owner.state.last_seq, seq + 1);
+        assert_eq!(owner.state.turn.as_deref(), Some("stranded"));
+        assert_eq!(owner.state.queue().len(), 1);
+        assert_eq!(owner.state.queue()[0].id, queued.id);
+    }
+    assert_eq!(kinds(&session.events(), EVENT), 1);
+    assert_eq!(asked(&script), Vec::<String>::new());
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn archive_rechecks_the_turn_after_replaying_worker_finalization() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);
