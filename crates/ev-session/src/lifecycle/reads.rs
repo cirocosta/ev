@@ -5,6 +5,15 @@ use crate::{
     text, valid_id,
 };
 
+/// Replay already decoded records in order, returning the first transition error.
+pub(crate) fn validate_history(events: &[Value]) -> Result<AuthoritativeState> {
+    let mut state = AuthoritativeState::default();
+    for event in events {
+        state.apply(event)?;
+    }
+    Ok(state)
+}
+
 impl Manager {
     fn capture_loaded_lines(&self, id: &str) -> Option<Result<Vec<bytes::Bytes>>> {
         let session = self.loaded(id)?;
