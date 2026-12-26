@@ -91,11 +91,11 @@ pub(super) struct Inline {
 }
 
 /// The id a row of the child has in the combined tree.
-fn remap(salt: u64, id: RowId) -> RowId {
+pub(super) fn remap(salt: u64, id: RowId) -> RowId {
     RowId::of(Kind::Part, mix(salt, id.0))
 }
 
-fn hash_key(key: &SessionKey) -> u64 {
+pub(super) fn hash_key(key: &SessionKey) -> u64 {
     use std::hash::Hasher as _;
     let mut hasher = rustc_hash::FxHasher::default();
     hasher.write(key.machine.as_bytes());
