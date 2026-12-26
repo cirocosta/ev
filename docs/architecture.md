@@ -84,10 +84,10 @@ private directory, attachment copy, and disk publication.
 staging and publication can run, revalidates the source, and records retry
 receipts.
 
-[Archive admission](../crates/ev-session/src/lifecycle/archive.rs) checks the
+[Session archive](../crates/ev-session/src/lifecycle/archive.rs) checks the
 request and its approved review before replaying pending writes, then checks
-admission again against the replayed state. Lifecycle owns the close fence and
-workspace cleanup.
+admission again against the replayed state. It uses the shared lifecycle close
+fence and coordinates workspace retention or removal after close.
 
 [Session deletion](../crates/ev-session/src/lifecycle/deletion.rs) writes a
 tombstone before retiring files and unlinks the journal after removing blobs
