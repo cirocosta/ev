@@ -117,7 +117,11 @@ class PerfCompare(unittest.TestCase):
         )
 
     def test_parse_ignores_other_output(self):
-        text = 'running 1 test\nEV_BENCH {"a": 1}\n| table |\nEV_BENCH {"a": 2}\n'
+        text = (
+            'running 1 test\nEV_BENCH {"a": 1}\n| table |\n'
+            'diagnostic: EV_BENCH {"a": 99}\nEV_BENCH\t{"a": 98}\n'
+            'EV_BENCH {"a": 2}\n'
+        )
         self.assertEqual(parse_bench(text), [{"a": 1}, {"a": 2}])
 
     def test_rounds_take_min_time_and_median_counts(self):

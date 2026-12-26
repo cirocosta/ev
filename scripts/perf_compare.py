@@ -43,10 +43,11 @@ CARGO = [
 
 def parse_bench(text):
     """Returns the EV_BENCH objects in text, ignoring other output."""
+    prefix = "EV_BENCH "
     rows = []
     for line in text.splitlines():
-        if line.startswith("EV_BENCH "):
-            rows.append(json.loads(line[len("EV_BENCH ") :]))
+        if line.startswith(prefix):
+            rows.append(json.loads(line[len(prefix) :]))
     return rows
 
 
