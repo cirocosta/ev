@@ -305,7 +305,7 @@ sending; read the prompt, then press Enter again to send. Goal changes
 use a separate confirmation: control transfers only on fresh accepted
 work tied to the Goal you saw.
 
-Guarded sending needs API 9, the `session-inputs-v3` capability, and the
+Guarded sending needs API 10, the `session-inputs-v3` capability, and the
 creation's nonempty incarnation. An old journal without an incarnation
 can still be read or observed. Start a new session to send, rather than
 dropping the guard. See [input recovery](http-api-routes.md#recover-input).

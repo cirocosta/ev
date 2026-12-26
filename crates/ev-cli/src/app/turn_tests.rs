@@ -563,7 +563,7 @@ fn a_reconnect_during_replay_must_confirm_input_support_before_sending() {
         reply("200 OK", "{}"),
         reply("200 OK", &format!("{header}\n")),
         reply("200 OK", live),
-        reply("200 OK", r#"{"api":9}"#),
+        reply("200 OK", r#"{"api":10}"#),
     ]);
     let error = follow_plan(&client, true, SCRIPT_TIMEOUT)
         .unwrap_err()

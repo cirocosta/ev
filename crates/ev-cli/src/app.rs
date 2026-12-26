@@ -1440,7 +1440,7 @@ fn run_turn(
     result
 }
 
-/// API 9 remains readable. Writing input also needs guarded setup and receipts.
+/// API 10 remains readable. Writing input also needs guarded setup and receipts.
 pub(crate) fn require_session_inputs(client: &Client) -> Result<()> {
     client.info()?.require_session_inputs()?;
     Ok(())

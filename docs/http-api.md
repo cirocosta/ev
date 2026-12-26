@@ -108,7 +108,7 @@ post() {
 
 info="$(call "$base/info")"
 printf '%s\n' "$info" |
-  jq -e '.api == 9 and (.capabilities | index("session-inputs-v3") != null)' >/dev/null
+  jq -e '.api == 10 and (.capabilities | index("session-inputs-v3") != null)' >/dev/null
 
 id="$(openssl rand -hex 16)"
 input="$(openssl rand -hex 16)"
@@ -193,7 +193,7 @@ while displaying its parent, and treat missing or stale observations as unknown.
 | `labels`, `label_revision` | Effective organizational labels and their guarded edit revision. See [session labels](http-api-routes.md#session-labels). |
 | `watchers`, `shells` | The number of open event streams and of running shells. |
 
-Other fields appear only when relevant, including `goal`, `plan`, `parent`, `fork`, `archive`, `repo`, and `assistant` (see [the assistant](http-api-routes.md#assistant)). The [server fixture](../crates/ev-server/tests/fixtures/http-v9.json) checks creation and invalid inputs.
+Other fields appear only when relevant, including `goal`, `plan`, `parent`, `fork`, `archive`, `repo`, and `assistant` (see [the assistant](http-api-routes.md#assistant)). The [server fixture](../crates/ev-server/tests/fixtures/http-v10.json) checks creation and invalid inputs.
 
 ## Session control
 

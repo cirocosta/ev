@@ -84,7 +84,7 @@ fn switching_sessions_keeps_a_server_upgraded_since_attachment() {
 }
 
 #[test]
-fn an_api_9_peer_without_guarded_inputs_receives_no_session_writes() {
+fn a_current_api_peer_without_guarded_inputs_receives_no_session_writes() {
     pty_script(
         include_str!("approval_pty.py"),
         &[&ev_protocol::API.to_string(), "unsupported"],

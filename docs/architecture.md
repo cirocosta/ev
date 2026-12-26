@@ -384,8 +384,8 @@ See [panes.rs](../crates/ev-desk/src/panes.rs),
   [Journal tests](../crates/ev-session/src/journal.rs) inject failed writes
   and syncs; [protocol tests](../crates/ev-protocol/tests) exercise the folds.
 - [Router tests](../crates/ev-server/src/api/tests.rs) run in-process over
-  temporary state; the [HTTP fixture](../crates/ev-server/tests/fixtures/http-v9.json)
-  pins API v9 requests and responses. Desk uses
+  temporary state; the [HTTP fixture](../crates/ev-server/tests/fixtures/http-v10.json)
+  pins API v10 requests and responses. Desk uses
   [scripted-host integration tests](../crates/ev-desk/tests/desk) as well
   as native presentation and performance checks. See
   [Contributing](../CONTRIBUTING.md) for commands and measurement rules.
