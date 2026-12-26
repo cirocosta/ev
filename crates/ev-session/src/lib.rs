@@ -621,56 +621,6 @@ impl Manager {
         }
         Journal::snapshot(&self.path(id))
     }
-    /// The timing histograms, process totals and each loaded session's
-    /// turn-thread time by regime and subscriber counts. Under the session
-    /// map's lock it briefly takes each session's subscriber list, never
-    /// the session's state.
-    pub fn timing(&self) -> ev_protocol::timing::Timing {
-        let mut timing = timing::snapshot();
-        // an id is cloned only for a session that has charged time, counted
-        // for a subscriber, or has one.
-        timing.sessions = lock(&self.sessions)
-            .iter()
-            .filter_map(|(id, session)| {
-                let turn = session.timing.read();
-                let fanout = session.fanout.read();
-                let subscribers: Vec<_> = lock(&session.subscribers)
-                    .diagnostics
-                    .values()
-                    .map(|lag| lag.read())
-                    .collect();
-                (turn != ev_protocol::timing::Regimes::default()
-                    || fanout != ev_protocol::timing::Fanout::default()
-                    || !subscribers.is_empty())
-                .then(|| ev_protocol::timing::SessionTiming {
-                    id: id.clone(),
-                    turn,
-                    worst_sync_ns: Some(session.worst_sync.load(Ordering::Relaxed)),
-                    fanout,
-                    subscribers,
-                })
-            })
-            .collect();
-        timing.sessions.sort_by(|a, b| a.id.cmp(&b.id));
-        timing
-    }
-    pub fn loaded_infos(&self) -> Vec<Value> {
-        let loaded: Vec<_> = lock(&self.sessions).values().cloned().collect();
-        loaded.into_iter().map(|session| session.info()).collect()
-    }
-    pub fn loaded_shells(&self) -> BTreeMap<String, Vec<ev_tools::shell::Info>> {
-        let loaded: Vec<_> = lock(&self.sessions)
-            .iter()
-            .map(|(id, session)| (id.clone(), session.clone()))
-            .collect();
-        loaded
-            .into_iter()
-            .filter_map(|(id, session)| {
-                let shells = session.shells();
-                (!shells.is_empty()).then_some((id, shells))
-            })
-            .collect()
-    }
     fn path(&self, id: &str) -> PathBuf {
         self.config.directory.join(format!("{id}.jsonl"))
     }

@@ -5,9 +5,27 @@ use crate::{
     text, validate_id,
 };
 use serde_json::Value;
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 impl Manager {
+    pub fn loaded_infos(&self) -> Vec<Value> {
+        let loaded: Vec<_> = lock(&self.sessions).values().cloned().collect();
+        loaded.into_iter().map(|session| session.info()).collect()
+    }
+    pub fn loaded_shells(&self) -> BTreeMap<String, Vec<ev_tools::shell::Info>> {
+        let loaded: Vec<_> = lock(&self.sessions)
+            .iter()
+            .map(|(id, session)| (id.clone(), session.clone()))
+            .collect();
+        loaded
+            .into_iter()
+            .filter_map(|(id, session)| {
+                let shells = session.shells();
+                (!shells.is_empty()).then_some((id, shells))
+            })
+            .collect()
+    }
+
     /// The loaded session `id`. The map's lock is released before this
     /// returns: looked up in an `if let`, the guard would live through the
     /// block, and every other lookup would wait for whatever the block
