@@ -380,7 +380,8 @@ impl Session {
                 "a pod session always keeps its volume; use --discard-workspace to skip copying the pod's files back",
             ));
         }
-        self.replay_storage(owner, true)?;
+        // Recheck admission against the replayed state before settling work.
+        self.replay_journal_only(owner)?;
         Self::admit_archive(owner, client, archive)?;
         if refreshed_close.is_some() {
             owner.refreshed_archive_client = Some(client.to_owned());

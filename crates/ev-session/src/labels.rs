@@ -97,13 +97,13 @@ impl Session {
         crate::refuse_disabled_reclaim(&owner.state)?;
         if owner.broken.is_some() {
             // Only repair this metadata receipt, never an interrupted opening
-            // that would resume work. `true` restricts replay to journal repair.
+            // that would resume work.
             if owner.journal.pending_first().is_some_and(|event| {
                 text(&event, "type") == EVENT
                     && SetLabels::deserialize(&event[PAYLOAD])
                         .is_ok_and(|pending| pending.answers(edit))
             }) {
-                self.replay_storage(&mut owner, true)?;
+                self.replay_journal_only(&mut owner)?;
             } else {
                 crate::check_loaded(&owner)?;
             }

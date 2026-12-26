@@ -5,11 +5,20 @@ use crate::{
     check_loaded, durable_state, journal, json, lock, now, refuse_disabled_reclaim, text,
 };
 
-fn check_storage_replay(owner: &Inner, archive_only: bool) -> Result<()> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReplayMode {
+    JournalOnly,
+    SettleWork,
+}
+
+fn check_storage_replay(owner: &Inner, mode: ReplayMode) -> Result<()> {
     if owner.unloaded {
         return Err(SessionError::closed());
     }
-    if owner.cancel.is_some() || owner.saving || (archive_only && owner.forwarding) {
+    if owner.cancel.is_some()
+        || owner.saving
+        || (mode == ReplayMode::JournalOnly && owner.forwarding)
+    {
         return Err(SessionError::conflict(
             "the session is stopping after a storage failure; retry once it settles",
         ));
@@ -267,13 +276,17 @@ impl Session {
     }
 
     pub(super) fn repair_storage_pending(&self, owner: &mut Inner) -> Result<()> {
-        self.replay_storage(owner, false)
+        self.replay_storage(owner, ReplayMode::SettleWork)
     }
 
-    // archive admission is rechecked after replay. Until then, do not end a
-    // live turn, discard inputs, refill launches, or start a worker.
-    pub(super) fn replay_storage(&self, owner: &mut Inner, archive_only: bool) -> Result<()> {
-        check_storage_replay(owner, archive_only)?;
+    /// Publish the repaired journal without settling turns, inputs, or launches.
+    /// Callers must check whether the pending records belong to their operation.
+    pub(super) fn replay_journal_only(&self, owner: &mut Inner) -> Result<()> {
+        self.replay_storage(owner, ReplayMode::JournalOnly)
+    }
+
+    fn replay_storage(&self, owner: &mut Inner, mode: ReplayMode) -> Result<()> {
+        check_storage_replay(owner, mode)?;
         let cause = owner.broken.clone();
         let interrupted_turn = owner.state.turn.is_some();
         // a group repairs as a unit: all of its records, then each applied
@@ -316,7 +329,7 @@ impl Session {
             }
         }
         owner.broken = None;
-        if archive_only {
+        if mode == ReplayMode::JournalOnly {
             if owner.state.turn.is_none() {
                 owner.recovery_usage = ev_protocol::model::Usage::default();
             }
