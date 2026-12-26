@@ -526,7 +526,7 @@ pub struct Composer {
 
 /// What typing `/plan` or `/goal` turns the box into, as on iOS: the
 /// command leaves the text and the box takes the mode's color.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Aim {
     /// Plan mode was asked for; the session's own state takes over once
     /// the server has it.

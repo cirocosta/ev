@@ -84,7 +84,20 @@ If you try to replace or close Home, or quit Desk, while a plain session create 
 Desk shows the original setup. **Continue setup** resumes it without creating another session.
 After a lost reply, **Retry** uses the original request and connection. **Discard setup** keeps
 the draft in memory on Home without sending it. It does not cancel a session already created on the
-server. A later Quit can lose the draft; finish it or copy what you need before quitting.
+server.
+
+On normal **Quit**, Desk saves the unsent Home draft, even if you put the page away.
+Open Home after relaunch to resume it. Restoring the draft does not start a session or send a
+message. The draft keeps the message, labels, mode, source pills, literal text and explicit machine
+selection. A pull request staged from Changes needs its current route selected again. Images come
+back as named, unavailable selections in their original order, not as file paths or uploads.
+Remove them and attach the images again before starting.
+
+Desk waits for the Workbench save. If the draft exceeds 1 MiB encoded or 256 image selections, or the
+writer fails, Quit is refused and the draft stays open. If a saved reference cannot be read,
+Home offers explicit discard instead of overwriting it. To recover it instead, restore the
+original payload and manifest and relaunch. This is a normal Quit guarantee, not continuous
+Home autosave or recovery from a crash, force quit, or interrupted submission.
 
 A source-backed start opens the conversation with your first message and setup progress. Network-source sessions
 are recorded before fetching; local-only sessions are recorded when ready. Enter queues ordered turns even in hidden tabs.

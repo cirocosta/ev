@@ -45,7 +45,7 @@ fn small_field(ui: &Ui, styles: &Styles) -> TextFieldStyle {
     style
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Kind {
     Git,
     Pull,
@@ -67,7 +67,8 @@ pub(crate) fn source_prefixes() -> impl Iterator<Item = &'static str> {
     ["gh:", "gh-pr:", "jira:", "git:"].into_iter()
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Source {
     pub(crate) kind: Kind,
     /// The folder the session sees it under.
@@ -868,8 +869,10 @@ impl ev_ui::TextFieldHook for StripKeys<'_> {
 /// A source referenced inline: its label stands in the text, drawn as a
 /// pill, at `range`. The id keeps an open editor on its pill while others
 /// come and go.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Pill {
+    #[serde(skip)]
     pub(crate) id: u64,
     pub(crate) range: Range<usize>,
     pub(crate) source: Source,
@@ -983,6 +986,42 @@ pub(crate) struct Refs {
 }
 
 impl Refs {
+    pub(crate) fn from_saved(
+        text: &str,
+        mut pills: Vec<Pill>,
+        literal: Vec<Range<usize>>,
+    ) -> Option<Self> {
+        let mut ranges: Vec<_> = pills.iter().map(|p| &p.range).chain(&literal).collect();
+        ranges.sort_unstable_by_key(|r| r.start);
+        let mut end = 0;
+        for r in ranges {
+            if r.start < end || text.get(r.clone()).is_none_or(str::is_empty) {
+                return None;
+            }
+            end = r.end;
+        }
+        if literal.iter().any(|r| !text[r.clone()].starts_with('@')) {
+            return None;
+        }
+        pills.sort_by_key(|p| p.range.start);
+        for (id, pill) in pills.iter_mut().enumerate() {
+            let s = &pill.source;
+            if text[pill.range.clone()] != s.label
+                || !matches!(read(&s.token()), Reading::Ready { source, .. } if source.same_as(s) && source.name == s.name)
+            {
+                return None;
+            }
+            pill.id = id as u64;
+        }
+        Some(Self {
+            next_id: pills.len() as u64,
+            known: text.to_owned(),
+            pills,
+            literal,
+            ..Self::default()
+        })
+    }
+
     /// Takes `message` as it is, with no pills: a text set from outside.
     pub(crate) fn reset(&mut self, message: &TextFieldState) {
         self.pills.clear();
@@ -1800,6 +1839,41 @@ mod tests {
         let ssh = &refs.pills[0].source;
         assert_eq!((ssh.name.as_str(), ssh.branch.as_str()), ("fonts", "v2"));
         assert_eq!(refs.pills[1].source.detail, "github.com/cirocosta/ev");
+    }
+
+    #[test]
+    fn saved_references_require_disjoint_utf8_labels_and_valid_sources() {
+        let Reading::Ready { source, .. } = read("acme/app") else {
+            panic!("source")
+        };
+        let pill = Pill {
+            id: 42,
+            range: 3..6,
+            source,
+        };
+        let text = "é app @raw";
+        let literal = std::iter::once(7..11).collect::<Vec<_>>();
+        let restored = Refs::from_saved(text, vec![pill.clone()], literal.clone()).unwrap();
+        assert_eq!(restored.pills[0].id, 0);
+        for range in [1..6, 3..3, 2..5, 7..12] {
+            assert!(
+                Refs::from_saved(
+                    text,
+                    vec![Pill {
+                        range,
+                        ..pill.clone()
+                    }],
+                    literal.clone()
+                )
+                .is_none()
+            );
+        }
+        assert!(
+            Refs::from_saved(text, vec![pill.clone(), pill.clone()], literal.clone()).is_none()
+        );
+        let mut invalid = pill;
+        invalid.source.name = "../escape".into();
+        assert!(Refs::from_saved(text, vec![invalid], literal).is_none());
     }
 
     #[test]

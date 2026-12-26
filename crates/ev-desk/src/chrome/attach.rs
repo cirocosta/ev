@@ -318,6 +318,12 @@ impl Attachments {
         self.saved_revision
     }
 
+    pub(crate) fn has_lost_selection(&self) -> bool {
+        self.chips
+            .iter()
+            .any(|c| matches!(c.source, Source::Lost) && c.prepared.is_none())
+    }
+
     pub(crate) fn content_revision(&self) -> u64 {
         self.content_revision
     }
