@@ -333,32 +333,15 @@ fn open_stage(parent: &OwnedFd, server_state: &Path, after_create: impl FnOnce()
 }
 
 #[cfg(target_os = "macos")]
-#[allow(unsafe_code)]
 fn clone_stage(file: &File, root: &OwnedFd, path: &str) -> Result<()> {
-    use std::{ffi::CString, os::fd::AsRawFd};
+    use rustix::fs::{CloneFlags, fclonefileat};
 
-    // from Darwin's <sys/clonefile.h>; libc exposes the syscall but not the flags.
-    const CLONE_NOOWNERCOPY: u32 = 0x0002;
-    const CLONE_NOFOLLOW_ANY: u32 = 0x0008;
-    const CLONE_RESOLVE_BENEATH: u32 = 0x0010;
-    let path = CString::new(path).map_err(|error| SessionError::invalid(error.to_string()))?;
-    // SAFETY: both descriptors and the NUL-terminated path live through the call.
-    let status = unsafe {
-        libc::fclonefileat(
-            file.as_raw_fd(),
-            root.as_raw_fd(),
-            path.as_ptr(),
-            CLONE_NOOWNERCOPY | CLONE_NOFOLLOW_ANY | CLONE_RESOLVE_BENEATH,
-        )
-    };
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(operation_error(
-            "publish attachment with fclonefileat",
-            std::io::Error::last_os_error().into(),
-        ))
-    }
+    // macOS 15 rejects CLONE_RESOLVE_BENEATH. components() already rejects
+    // absolute paths and "..". forbid symlinks throughout the root-relative
+    // lookup with CLONE_NOFOLLOW_ANY from <sys/clonefile.h>.
+    const NOFOLLOW_ANY: CloneFlags = CloneFlags::from_bits_retain(0x0008);
+    fclonefileat(file, root, path, CloneFlags::NOOWNERCOPY | NOFOLLOW_ANY)
+        .map_err(|error| operation_error("publish attachment with fclonefileat", io_error(error)))
 }
 
 #[cfg(target_os = "linux")]
@@ -532,6 +515,24 @@ mod tests {
         assert_eq!(fs::read(&competing).unwrap(), b"competing bytes");
         assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
         assert_eq!(fs::read_dir(&scratch).unwrap().count(), 1);
+        fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn save_attachment_clone_refuses_symlinks_during_publication() {
+        let scratch = std::env::temp_dir().join(format!("ev-attachment-{}", new_id()));
+        let root = scratch.join("workspace");
+        fs::create_dir_all(root.join("images")).unwrap();
+        symlink("images", root.join("alias")).unwrap();
+        let workspace = WorkspaceRoot::pin(&root).unwrap();
+        let mut stage = open_stage(&workspace.fd, &scratch, || {}).unwrap();
+        stage.write_all(b"image").unwrap();
+
+        // exercise the final syscall independently of the parent checks.
+        assert!(clone_stage(&stage, &workspace.fd, "alias/file.png").is_err());
+        clone_stage(&stage, &workspace.fd, "images/file.png").unwrap();
+        assert_eq!(fs::read(root.join("images/file.png")).unwrap(), b"image");
         fs::remove_dir_all(scratch).unwrap();
     }
 
