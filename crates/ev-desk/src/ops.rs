@@ -678,6 +678,11 @@ impl Desk {
                     self.open_draft();
                 }
             }
+            Action::AssistantDetails => {
+                if let Some(who) = self.active_key().and_then(|key| self.named_identity(key)) {
+                    self.edit_named_assistant(who);
+                }
+            }
             Action::Palette => self.toggle_palette(crate::palette::Scope::All),
             Action::Files => self.toggle_palette(crate::palette::Scope::Files),
             Action::Voice => self.toggle_voice(),

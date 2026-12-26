@@ -1080,7 +1080,7 @@ impl Desk {
         let composer = &mut tab.data.composer;
         let copy_feed = (command && composer.attach.is_empty() && !copy_candidates.is_empty())
             .then_some(copy_candidates);
-        composer.set_voice_choices(crate::voice_ops::choices(&state, &key));
+        composer.set_voice_choices(self.voice_ui.choices(&state, &key), &key.machine);
         let (marks, styles) = (&mut self.marks, &self.styles);
         ui.scope(Id::new("tab").with(tab.serial), |ui| {
             if let Some(text) = Notice::present(

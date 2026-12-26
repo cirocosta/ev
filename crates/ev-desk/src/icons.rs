@@ -24,6 +24,8 @@ use ev_ui::{Id, PaintCx, Sizing, Style, Ui};
 pub enum Icon {
     /// Dictation, not Live Voice.
     Mic,
+    /// A muted Live Voice microphone.
+    MicOff,
     /// The sidebar's toggle.
     PanelLeft,
     /// The right panel's toggle.
@@ -150,10 +152,11 @@ pub enum Icon {
     Waveform,
 }
 
-const SOURCES: [(Icon, &str); 64] = [
+const SOURCES: [(Icon, &str); 65] = [
     (Icon::Archive, include_str!("../assets/icons/archive.svg")),
     (Icon::Settings, include_str!("../assets/icons/settings.svg")),
     (Icon::Mic, include_str!("../assets/icons/mic.svg")),
+    (Icon::MicOff, include_str!("../assets/icons/mic-off.svg")),
     (
         Icon::PanelLeft,
         include_str!("../assets/icons/panel-left.svg"),

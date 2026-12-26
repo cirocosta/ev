@@ -93,7 +93,7 @@ unrecorded session aren't restored.
 
 Open a conversation from **Assistants**. On a supported server, use **+** to pick a name, machine,
 optional project folder (fixed after creation), and instructions. Each assistant keeps its own history on that machine.
-Use **Assistant details** to rename it or edit instructions for the next turn. If settings change elsewhere,
+Open **Assistant details** from the tab's context menu, or from the palette (Cmd-K) while the assistant is on screen, to rename it or edit instructions for the next turn. If settings change elsewhere,
 select **Use latest revision** to refresh the form without losing your edits. Named assistants have no schedules or triggers.
 
 The assistant has no **Archive** action. Keep typing in the same tab, even after a restart.
@@ -375,9 +375,12 @@ once. Detached processes appear only in Chart.
 
 ## Talk to a session or dictate into an app
 
-**Live Voice** talks to an established session. Enter `/voice` (or `/voice on`) to start. macOS asks for
-microphone access if needed. The owning server relays audio to Codex and stores final voice lines in the
-session. You can type while talking. The blue composer border and waveform show the room is open; click
+**Live Voice** talks to an established session. Enter `/voice` (or `/voice on`) to start. Both suggestions
+name the machine that receives your microphone audio, relays it to Codex, and saves final lines in this
+session. They also say when starting here ends a call in another session. macOS asks for microphone
+access if needed. You can type while talking.
+While the owner check is pending, `/voice off` cancels it. A muted microphone shows a crossed-out
+microphone in place of the waveform. The blue composer border and waveform show the room is open; click
 the square button or enter `/voice off` to end it. Use `/voice mute`, `/voice unmute`, or `/voice cut`
 to control the call. Switching tabs doesn't move the call. Use the menu-bar item to return to it, or
 **Rejoin** after an interruption. Closing the owning tab ends the call.

@@ -454,6 +454,109 @@ fn live_voice_controls_follow_the_room_and_preserve_typed_text() {
     }
 }
 
+// With the meter still (no motion at level 0, as under Reduce Motion), a
+// muted microphone and a quiet room must not look the same.
+#[test]
+fn a_muted_call_is_distinct_from_silent_listening_in_the_same_slot() {
+    use ev_desk::{VoicePhase, VoiceState};
+    let mut rig = Rig::with_journal(&calm());
+    let key = rig.desk().active_key().unwrap().clone();
+    let stage = |rig: &mut Rig, phase, muted, name: &str| {
+        rig.desk().stage_voice(VoiceState {
+            key: Some(key.clone()),
+            attempt: 1,
+            phase,
+            muted,
+            ..VoiceState::default()
+        });
+        rig.until_shown(name);
+        rig.nudge();
+        let slot = rig.rect_of(name).expect("state slot");
+        let stop = rig.rect_of("End Live Voice").expect("stop button");
+        let glyphs = common::ink::glyphs_in(
+            rig,
+            ev_draw::geom::Rect::new(slot.0, slot.1, slot.2, slot.3),
+        )
+        .len();
+        (slot, stop, rig.composer_rect(), glyphs)
+    };
+    let silent = stage(&mut rig, VoicePhase::Listening, false, "Listening");
+    let muted = stage(&mut rig, VoicePhase::Muted, true, "Microphone muted");
+    assert_eq!(silent.3, 0, "a quiet room draws bars, not a glyph");
+    assert!(muted.3 > 0, "a muted microphone draws a crossed-out glyph");
+    assert_eq!(muted.0, silent.0, "the 16-point slot does not move");
+    assert_eq!(muted.0.2, 16.0);
+    assert_eq!(muted.1, silent.1, "the stop control does not move");
+    assert_eq!(muted.2, silent.2, "the box does not move");
+}
+
+fn voice_hint(rig: &mut Rig, command: &str) -> String {
+    rig.cmd('l', code::L);
+    rig.cmd('a', code::A);
+    rig.type_text(command);
+    let items = composer(rig).slash_items().expect("voice choices");
+    let label = if command.ends_with(' ') {
+        "/voice on"
+    } else {
+        "/voice"
+    };
+    assert_eq!(items[0].label, label);
+    items[0].detail.clone()
+}
+
+// the one-click start has no confirmation, so the picker says what it does
+#[test]
+fn the_voice_start_hint_names_the_owner_and_where_audio_goes() {
+    let mut rig = Rig::with_journal(&calm());
+    let owner = rig.desk().active_key().unwrap().machine.to_string();
+    for command in ["/voice", "/voice "] {
+        let hint = voice_hint(&mut rig, command);
+        for part in [
+            owner.as_str(),
+            "microphone audio",
+            "Codex",
+            "final lines",
+            "this session",
+        ] {
+            assert!(hint.contains(part), "{part:?} missing from {hint:?}");
+        }
+        assert!(!hint.contains("Move"), "{hint:?}");
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn the_voice_start_hint_says_when_it_moves_the_active_call() {
+    use ev_desk::{VoicePhase, VoiceState};
+    let journal = calm();
+    let (mut rig, _) = Rig::with_children(&journal, "", &[("other", &journal)]);
+    let owner = rig.desk().active_key().unwrap().clone();
+    let other = ev_live::SessionKey::new(&owner.machine, "other");
+    rig.desk().stage_voice(VoiceState {
+        key: Some(owner.clone()),
+        attempt: 1,
+        phase: VoicePhase::Listening,
+        ..VoiceState::default()
+    });
+    rig.until_shown("End Live Voice");
+    rig.desk().open_session(&other);
+    rig.nudge();
+    rig.until_gone("End Live Voice");
+    for command in ["/voice", "/voice "] {
+        let hint = voice_hint(&mut rig, command);
+        for part in [
+            "Move",
+            "ends the current call",
+            owner.machine.as_ref(),
+            "microphone audio",
+            "Codex",
+            "final lines",
+        ] {
+            assert!(hint.contains(part), "{part:?} missing from {hint:?}");
+        }
+    }
+}
+
 #[test]
 #[cfg(target_os = "macos")]
 fn switching_sessions_keeps_the_call_in_its_own_composer() {
