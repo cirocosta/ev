@@ -212,7 +212,11 @@ struct PendingStartTests {
         #expect(await firsts.pending(ref, pairing: other.pairing) == nil)
         #expect(await firsts.pending(ref, pairing: pairing.pairing) != nil)
     }
+}
 
+// MARK: - Handoff and shared-file recovery
+
+extension PendingStartTests {
     /// A start handed off before the app ended lets its shared photos go
     /// as a page does (#1893): claimed before the cleanup is awaited, so
     /// no New Session page takes them back while it is held, and a file
