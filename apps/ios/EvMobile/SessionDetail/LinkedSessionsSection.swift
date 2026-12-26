@@ -347,70 +347,68 @@ struct LinkedSessionsSection: View {
                 navNext = 0
             }
             if let current {
-                if unsupported != current {
-                    let batch = batches.take(model.linkedChildren)
-                    if let request = current.request(batch.map(\.id)) {
-                        let started = ContinuousClock.now
-                        var response: LinkedStatusResponse?
-                        do {
-                            if let observe {
-                                response = try await observe(request)
-                            } else {
-                                response = try await model.client.linkedStatus(request)
-                            }
-                        } catch let error as EvError where error.status == 404 {
-                            if scope == current, !Task.isCancelled {
-                                unsupported = current
-                                observations = LinkedObservations()
-                            }
-                        } catch {}
-                        guard !Task.isCancelled else { return }
-                        now = .now
-                        observations.receive(
-                            response, request: request, scope: current, currentScope: scope,
-                            bindings: batch, current: model.linkedChildren, started: started, now: now
-                        )
-                    }
+                await pollStatus(in: current)
+                if Task.isCancelled {
+                    return
                 }
-                // One separate, passive visible-row verification at a time.
-                // Its ordinary summary status is never used for liveness.
-                if scope == current, openSession != nil, !Task.isCancelled, !selection.consumed {
-                    let rows = model.linkedChildren.filter { $0.local && visible[$0.id, default: 0] > 0 }
-                    let wanted = selection.pending.flatMap { rows.contains($0) ? $0 : nil }
-                    if !rows.isEmpty {
-                        let candidate = wanted ?? rows[navNext % rows.count]
-                        navNext = (navNext + 1) % rows.count
-                        let started = ContinuousClock.now
-                        let info: SessionInfo?
-                        do {
-                            if let verify {
-                                info = try await verify(candidate.id)
-                            } else {
-                                info = try await model.client.session(candidate.id)
-                            }
-                        } catch { info = nil }
-                        guard !Task.isCancelled else { return }
-                        if scope == current, model.linkedChildren.contains(candidate) {
-                            navigation[candidate.id] = info.flatMap {
-                                LinkedNavigation.verified(
-                                    $0,
-                                    scope: current,
-                                    binding: candidate,
-                                    started: started,
-                                    now: .now
-                                )
-                            }
-                            if selection.pending == candidate {
-                                selection.clear()
-                                if openOnce(candidate) {
-                                    return
-                                }
-                            }
-                        }
-                    }
+                if await openVerifiedSelection(in: current) {
+                    return
                 }
             }
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
         }
+    }
+
+    private func pollStatus(in current: LinkedScope) async {
+        guard unsupported != current else { return }
+        let batch = batches.take(model.linkedChildren)
+        guard let request = current.request(batch.map(\.id)) else { return }
+        let started = ContinuousClock.now
+        var response: LinkedStatusResponse?
+        do {
+            if let observe {
+                response = try await observe(request)
+            } else {
+                response = try await model.client.linkedStatus(request)
+            }
+        } catch let error as EvError where error.status == 404 {
+            if scope == current, !Task.isCancelled {
+                unsupported = current
+                observations = LinkedObservations()
+            }
+        } catch {}
+        guard !Task.isCancelled else { return }
+        now = .now
+        observations.receive(
+            response, request: request, scope: current, currentScope: scope,
+            bindings: batch, current: model.linkedChildren, started: started, now: now
+        )
+    }
+
+    /// One separate, passive visible-row verification at a time.
+    /// Its ordinary summary status is never used for liveness.
+    private func openVerifiedSelection(in current: LinkedScope) async -> Bool {
+        guard scope == current, openSession != nil, !Task.isCancelled, !selection.consumed else { return false }
+        let rows = model.linkedChildren.filter { $0.local && visible[$0.id, default: 0] > 0 }
+        guard !rows.isEmpty else { return false }
+        let wanted = selection.pending.flatMap { rows.contains($0) ? $0 : nil }
+        let candidate = wanted ?? rows[navNext % rows.count]
+        navNext = (navNext + 1) % rows.count
+        let started = ContinuousClock.now
+        let info: SessionInfo?
+        do {
+            if let verify {
+                info = try await verify(candidate.id)
+            } else {
+                info = try await model.client.session(candidate.id)
+            }
+        } catch { info = nil }
+        guard !Task.isCancelled, scope == current, model.linkedChildren.contains(candidate) else { return false }
+        navigation[candidate.id] = info.flatMap {
+            LinkedNavigation.verified($0, scope: current, binding: candidate, started: started, now: .now)
+        }
+        guard selection.pending == candidate else { return false }
+        selection.clear()
+        return openOnce(candidate)
     }
 }
