@@ -125,7 +125,7 @@ struct NewSessionView: View {
             ) { await start(live: true) }
         )
         #if DEBUG
-            .modifier(BrokenControls())
+        .modifier(BrokenControls())
         #endif
         // one soft tap as the idea leaves the composer.
         .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.6), trigger: started)
