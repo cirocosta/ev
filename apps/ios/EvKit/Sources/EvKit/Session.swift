@@ -159,12 +159,19 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
 
     public struct Parent: Decodable, Hashable, Sendable {
         public var id: String
+        public var session: String?
+        public var call: String?
+        public var machine: String?
+
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            id = c.lenient(.id, "")
+            session = try? c.decode(String.self, forKey: .session)
+            call = try? c.decode(String.self, forKey: .call)
+            machine = try? c.decode(String.self, forKey: .machine)
+            id = session ?? c.lenient(.id, "")
         }
 
-        enum CodingKeys: String, CodingKey { case id }
+        enum CodingKeys: String, CodingKey { case id, session, call, machine }
     }
 
     public init(from decoder: Decoder) throws {

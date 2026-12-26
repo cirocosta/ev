@@ -8,6 +8,8 @@ import SwiftUI
 /// are changed from here.
 struct SessionSheet: View {
     let model: SessionModel
+    var linkedObserve: ((LinkedStatusRequest) async throws -> LinkedStatusResponse)?
+    var linkedVerify: ((String) async throws -> SessionInfo)?
     @Environment(SessionsModel.self) private var sessions: SessionsModel?
     @State private var labelling = false
     @Environment(\.dismiss) private var dismiss
@@ -43,6 +45,7 @@ struct SessionSheet: View {
                     if let plan = model.state.checklist {
                         part(plan.title.isEmpty ? "Plan" : plan.title) { steps(plan) }
                     }
+                    LinkedSessionsSection(model: model, observe: linkedObserve, verify: linkedVerify)
                     if let sessions, sessions.keepsLabels(model.client.endpoint.baseURL), let info = model.info {
                         labels(info)
                             .sheet(isPresented: $labelling) {

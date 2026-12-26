@@ -9,7 +9,7 @@ import XCTest
 @MainActor
 final class GalleryTests: XCTestCase {
     static let all = [
-        "tokens", "browse-rows", "tools", "tool-details", "plan", "plan-review", "agents", "voice", "thinking",
+        "tokens", "browse-rows", "tools", "tool-details", "plan", "plan-review", "agents", "linked-sessions", "voice", "thinking",
         "diff", "changes",
         "jira",
         "jira-ticket",
@@ -262,6 +262,34 @@ final class GalleryTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Started issues: 11, 22"].waitForExistence(timeout: 5))
     }
 
+    func testLinkedSessionsShowObservedGroupsAndNavigate() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("linked-sessions")
+        app.buttons["Open Session Details"].tap()
+        XCTAssertTrue(app.staticTexts["1 observed running"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Waiting"].exists)
+        XCTAssertTrue(app.staticTexts["Status unknown"].exists)
+        let finished = app.buttons["Finished (1)"]
+        XCTAssertTrue(finished.exists)
+        let done = app.descendants(matching: .any)["linked-00000000000000000000000000000004"].firstMatch
+        XCTAssertFalse(done.exists)
+        let unavailable = app.descendants(matching: .any)["linked-00000000000000000000000000000003"].firstMatch
+        XCTAssertTrue(unavailable.label.contains("Status unknown"))
+        XCTAssertTrue(unavailable.label.contains("remote-machine"))
+        XCTAssertFalse(app.buttons["linked-00000000000000000000000000000003"].exists)
+        finished.tap()
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        app.buttons["Finish running child"].tap()
+        XCTAssertTrue(app.staticTexts["0 observed running"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Finished (2)"].exists)
+        let reachable = app.buttons["linked-00000000000000000000000000000002"]
+        XCTAssertTrue(reachable.waitForExistence(timeout: 10))
+        XCTAssertTrue(reachable.label.contains("Check replay behavior"))
+        XCTAssertTrue(reachable.label.contains("Waiting for answer"))
+        reachable.tap()
+        XCTAssertTrue(app.staticTexts["Opened child 2"].waitForExistence(timeout: 5))
+    }
+
     func testEverySectionInEveryAppearance() throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["EV_GALLERY_VISUAL"] == "1" else {
@@ -301,6 +329,9 @@ final class GalleryTests: XCTestCase {
 
     private func showCaptureState(_ section: String, in app: XCUIApplication) {
         switch section {
+        case "linked-sessions":
+            app.buttons["Open Session Details"].tap()
+            XCTAssertTrue(app.staticTexts["1 observed running"].waitForExistence(timeout: 10))
         case "plan-review":
             app.buttons["Review Plan"].tap()
             XCTAssertTrue(app.navigationBars["Plan"].waitForExistence(timeout: 5))

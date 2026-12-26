@@ -47,6 +47,7 @@ public struct Transcript: Sendable {
     /// How many inputs are queued: taken by no turn and not withdrawn.
     /// Counted as records arrive, not by walking the feed.
     public private(set) var waiting = 0
+    public private(set) var linked = LinkedChildren()
 
     private var toolIndex: [String: Int] = [:]
     /// A preamble of this turn without calls, and its item: see `prose`.
@@ -174,6 +175,7 @@ public struct Transcript: Sendable {
             if edit.path.hasSuffix(PlanState.draft(of: session)) {
                 plan.proposal = nil
             }
+        case let .delegation(record): linked.apply(record, seq: e.seq)
         case .settings, .text, .ping, .other, .asyncQuestion: break
         }
     }

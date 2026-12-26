@@ -41,6 +41,7 @@ public struct Event: Decodable, Sendable {
         case planning(Planning)
         case fileEdit(FileEdit)
         case asyncQuestion(AsyncQuestionRecord)
+        case delegation(DelegationRecord)
         case ping
         case other
     }
@@ -96,6 +97,7 @@ public struct Event: Decodable, Sendable {
         case "file.edit": decode(FileEdit.self, key: "file_edit").map(Payload.fileEdit)
         case AsyncQuestionRecord.event: decode(AsyncQuestionRecord.self, key: "async_question")
             .map(Payload.asyncQuestion)
+        case "delegation": decode(DelegationRecord.self).map(Payload.delegation)
         case "ping": .ping
         default: nil
         }
