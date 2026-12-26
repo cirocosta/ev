@@ -1080,10 +1080,11 @@ impl Session {
                 Ok(spent) => usage.add(spent),
                 Err(error) => return (usage, Some(error.to_string())),
             }
-            if self.steer().unwrap_or(false) {
-                continue;
+            match self.steer() {
+                Ok(true) => {}
+                Ok(false) => return (usage, None),
+                Err(error) => return (usage, Some(error.to_string())),
             }
-            return (usage, None);
         }
     }
     fn record_provider_response(
