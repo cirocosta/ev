@@ -114,15 +114,13 @@ fn creation_ownership_does_not_follow_transfers_or_replacements() {
         &data_fd(&imported.path.join("nested")).unwrap(),
         &binding.generation
     ));
-    for _ in 0..2 {
-        volumes
-            .prepare_replace(&binding.handle, archive.as_slice(), 16 * 1024 * 1024)
-            .unwrap()
-            .commit()
-            .unwrap();
-        assert_eq!(stdfs::read(&header).unwrap(), original);
-        assert!(!confirms_creation(&volumes.root, &binding));
-    }
+    // A different directory at the same path is not the one published by
+    // the session, even if its metadata still names the original creation.
+    // This is an isolated temporary store, not a live replacement API.
+    stdfs::rename(&binding.path, binding.path.with_extension("original")).unwrap();
+    stdfs::create_dir(&binding.path).unwrap();
+    assert_eq!(stdfs::read(&header).unwrap(), original);
+    assert!(!confirms_creation(&volumes.root, &binding));
 }
 
 #[cfg(target_os = "linux")]
@@ -882,83 +880,6 @@ fn import_rejects_links_that_escape_through_other_links() {
     assert_eq!(volumes.list().unwrap(), []);
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn replayed_generation_does_not_replace_later_edits() {
-    let (_dir, volumes) = store();
-    let volume = volumes.create(&spec()).unwrap();
-    let source = volumes.create(&spec()).unwrap();
-    stdfs::write(source.path.join("sentinel"), "from guest").unwrap();
-    let mut archive = Vec::new();
-    volumes
-        .export(&volumes.reader(&source.handle).unwrap(), &mut archive)
-        .unwrap();
-    let replay = || {
-        volumes
-            .prepare_replace(&volume.handle, archive.as_slice(), 1 << 20)
-            .unwrap()
-            .commit_generation("ev-microvm-test")
-            .unwrap()
-    };
-    replay();
-    assert_eq!(
-        stdfs::read_to_string(volume.path.join("sentinel")).unwrap(),
-        "from guest"
-    );
-    stdfs::write(volume.path.join("sentinel"), "later edit").unwrap();
-    replay();
-    assert_eq!(
-        stdfs::read_to_string(volume.path.join("sentinel")).unwrap(),
-        "later edit"
-    );
-}
-
-#[test]
-fn replace_swaps_files_and_drops_escaping_links() {
-    let (_dir, volumes) = store();
-    let volume = volumes.create(&spec()).unwrap();
-    stdfs::write(volume.path.join("old"), "old").unwrap();
-    let source = volumes.create(&spec()).unwrap();
-    stdfs::write(source.path.join("new"), "new").unwrap();
-    symlink("/usr/bin/python3", source.path.join("python")).unwrap();
-    symlink("new", source.path.join("inside")).unwrap();
-    let mut archive = Vec::new();
-    volumes
-        .export(&volumes.reader(&source.handle).unwrap(), &mut archive)
-        .unwrap();
-    assert!(
-        volumes
-            .prepare_replace(&volume.handle, archive.as_slice(), 10)
-            .is_err()
-    );
-    assert!(volume.path.join("old").exists());
-    // nothing changes until the replacement is committed.
-    let prepared = volumes
-        .prepare_replace(&volume.handle, archive.as_slice(), 1 << 20)
-        .unwrap();
-    assert!(volume.path.join("old").exists());
-    drop(prepared);
-    assert!(volume.path.join("old").exists());
-    let dropped = volumes
-        .prepare_replace(&volume.handle, archive.as_slice(), 1 << 20)
-        .unwrap()
-        .commit()
-        .unwrap();
-    assert_eq!(dropped, 1);
-    assert!(!volume.path.join("old").exists());
-    assert_eq!(
-        stdfs::read_to_string(volume.path.join("new")).unwrap(),
-        "new"
-    );
-    assert!(volume.path.join("inside").is_symlink());
-    assert!(!volume.path.join("python").exists());
-    assert_eq!(volumes.list().unwrap().len(), 2);
-    assert_eq!(
-        stdfs::read_dir(volumes.root.join("init")).unwrap().count(),
-        0
-    );
-}
-
 #[test]
 fn host_directories_copy_into_a_staged_volume() {
     let (dir, volumes) = store();
@@ -1086,41 +1007,61 @@ async fn exports_leave_out_what_git_ignores() {
 }
 
 #[test]
-fn snapshots_hold_a_prefix_of_files_that_keep_growing() {
-    let dir = tempfile::tempdir().unwrap();
-    let work = dir.path().join("work");
-    stdfs::create_dir(&work).unwrap();
-    let log = work.join("server.log");
-    stdfs::write(&log, "start\n").unwrap();
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let writer = {
-        let (log, stop) = (log.clone(), stop.clone());
-        std::thread::spawn(move || {
-            let mut file = stdfs::OpenOptions::new().append(true).open(log).unwrap();
-            // a log's pace, bounded so a slow export cannot fill the disk.
-            for _ in 0..4096 {
-                if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    break;
-                }
-                file.write_all(&[b'x'; 4096]).unwrap();
-                std::thread::sleep(std::time::Duration::from_micros(200));
-            }
-        })
-    };
-    for n in 0..20 {
-        let mut archive = Vec::new();
-        snapshot_dir(&work, &BTreeSet::new(), &mut archive).unwrap();
-        let back = dir.path().join(format!("back-{n}"));
-        stdfs::create_dir(&back).unwrap();
-        import_dir(archive.as_slice(), &back, false).unwrap();
-        assert!(
-            stdfs::read(back.join("server.log"))
-                .unwrap()
-                .starts_with(b"start\n")
-        );
+fn a_strict_export_rejects_growth_or_disappearance_without_a_trailer() {
+    struct ChangeOnFirstWrite<F> {
+        bytes: Vec<u8>,
+        change: Option<F>,
     }
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    writer.join().unwrap();
+    impl<F: FnOnce() -> io::Result<()>> Write for ChangeOnFirstWrite<F> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            // The first file has been opened and its header prepared, and
+            // the directory entries have been collected before this write.
+            if let Some(change) = self.change.take() {
+                change()?;
+            }
+            self.bytes.write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    for grow in [true, false] {
+        let work = tempfile::tempdir().unwrap();
+        let first = work.path().join("a");
+        let second = work.path().join("b");
+        stdfs::write(&first, "first").unwrap();
+        stdfs::write(&second, "second").unwrap();
+        let mut out = ChangeOnFirstWrite {
+            bytes: Vec::new(),
+            change: Some(|| {
+                if grow {
+                    stdfs::OpenOptions::new()
+                        .append(true)
+                        .open(&first)?
+                        .write_all(b" more")
+                } else {
+                    stdfs::remove_file(&second)
+                }
+            }),
+        };
+        let result = export_dir(work.path(), &BTreeSet::new(), &mut out);
+        assert!(
+            out.change.is_none(),
+            "fixture changed after the first header was prepared"
+        );
+        assert!(
+            result.is_err(),
+            "growth={grow}: an incomplete export succeeded"
+        );
+        assert!(!out.bytes.ends_with(END));
+        assert!(!out.bytes.ends_with(&[0; 1024]));
+        if grow {
+            assert_eq!(stdfs::read_to_string(&first).unwrap(), "first more");
+        } else {
+            assert!(!second.exists());
+        }
+    }
 }
 
 #[test]
@@ -1134,7 +1075,7 @@ fn git_objects_are_archived_after_the_refs_that_name_them() {
     stdfs::write(work.join(".git/refs/heads/main"), "abcdef\n").unwrap();
     stdfs::write(work.join(".git/packed-refs"), "").unwrap();
     let mut archive = Vec::new();
-    snapshot_dir(&work, &BTreeSet::new(), &mut archive).unwrap();
+    export_dir(&work, &BTreeSet::new(), &mut archive).unwrap();
     let names: Vec<String> = tar::Archive::new(archive.as_slice())
         .entries()
         .unwrap()
