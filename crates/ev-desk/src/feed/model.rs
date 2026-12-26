@@ -1013,18 +1013,25 @@ impl FeedList {
         };
         let depth = row.row.depth;
         let after_children = above.depth > depth
-            && matches!(
+            && (matches!(
                 before,
                 Before::Plan
                     | Before::Call
                     | Before::Detail
                     | Before::Commentary
                     | Before::CommentaryHead
-            );
+            ) || matches!(
+                &*above.body,
+                RowBody::Attachments(_) | RowBody::Originals(_)
+            ));
         let after_heading = above.depth == depth
-            && matches!(&*above.body, RowBody::Group(group) if group.compact_off == group.compact_on);
+            && match &*above.body {
+                RowBody::Group(group) => group.compact_off == group.compact_on,
+                RowBody::Tool(_) => above.fold != Fold::None,
+                _ => false,
+            };
         // Start the next thought or commentary with the same pause whether
-        // the previous commentary shows its heading, plan, or last call.
+        // the preceding activity shows its heading or a nested result.
         row.before = if narrative && depth > 1 && (after_children || after_heading) {
             Before::ActivityReturn
         } else {

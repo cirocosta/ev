@@ -75,6 +75,43 @@ fn fork_sequence_uses_recorded_main_chat_and_resets_for_replay() {
 }
 
 #[test]
+fn the_open_turn_entry_distinguishes_reused_ids_at_the_same_time() {
+    let mut folder = Folder::new("s".into());
+    folder.apply(signals(&load("idle")[..2]));
+    let idle = snap(&mut folder);
+    assert_eq!(
+        (idle.open_turn_entry, idle.open_turn_start_ms),
+        (None, None)
+    );
+
+    let event = |seq, kind, field, payload| {
+        let mut value = json!({"seq":seq,"type":kind,"time":"2026-10-18T10:00:00Z"});
+        value[field] = payload;
+        frame(value)
+    };
+    let start = |seq| event(seq, "turn.start", "turn_start", json!({"id":"reuse"}));
+    folder.apply(vec![start(3)]);
+    let first = snap(&mut folder);
+    assert!(first.open_turn_entry.is_some() && first.open_turn_start_ms.is_some());
+    folder.apply(vec![event(
+        4,
+        "turn.end",
+        "turn_end",
+        json!({"id":"reuse","status":"done"}),
+    )]);
+    let ended = snap(&mut folder);
+    assert_eq!(
+        (ended.open_turn_entry, ended.open_turn_start_ms),
+        (None, None)
+    );
+    folder.apply(vec![start(5)]);
+    let second = snap(&mut folder);
+    assert_eq!(first.open_turn, second.open_turn);
+    assert_eq!(first.open_turn_start_ms, second.open_turn_start_ms);
+    assert_ne!(first.open_turn_entry, second.open_turn_entry);
+}
+
+#[test]
 fn a_pending_approval_shows_until_it_is_decided() {
     let events = load("approval");
     let mut folder = Folder::new("s".into());

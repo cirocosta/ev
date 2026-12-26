@@ -1462,8 +1462,8 @@ impl FeedTab {
         let shown = self.snapshot();
         if shown.rows_epoch != shown.reset_epoch
             || shown.reset_epoch != facts.reset_epoch
-            || shown.open_turn.is_none()
-            || shown.open_turn != facts.open_turn
+            || shown.open_turn_entry.is_none()
+            || shown.open_turn_entry != facts.open_turn_entry
         {
             return None;
         }

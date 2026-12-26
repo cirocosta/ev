@@ -690,10 +690,25 @@ fn enter_keeps_the_draft_if_the_observed_turn_ends_before_admission() {
 fn enter_keeps_the_draft_if_the_running_turn_has_no_id() {
     let journal =
         head("idle", 3).replace(r#""turn_start":{"id":"t1"}"#, r#""turn_start":{"id":""}"#);
-    let (mut rig, bus) = Rig::with_bus(&journal);
+    let now = chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:12Z")
+        .unwrap()
+        .timestamp_millis();
+    let (mut rig, bus) = Rig::with_bus_at(&journal, now);
     let snap = rig.desk().feed().unwrap().snapshot();
     assert!(snap.running);
     assert!(snap.open_turn.is_none());
+    let placeholder = common::screen::rows_where(
+        &mut rig,
+        |body| matches!(body, ev_live::RowBody::Thinking(head) if head.placeholder),
+    )[0]
+    .1;
+    let before = common::screen::painted(&mut rig, placeholder);
+    assert_ne!(common::ink::glyphs_in(&rig, before.rect), Vec::new());
+    bus.append(r#"{"seq":0,"time":"2026-10-18T10:00:12Z","type":"status","status":{"activity":"thinking"}}"#);
+    rig.until_shown("Thinking");
+    assert!(rig.rect_of("12s").is_some());
+    let after = common::screen::row(&mut rig, placeholder).unwrap();
+    assert_eq!(common::ink::glyphs_in(&rig, after.rect), Vec::new());
     type_and_send(&mut rig, "keep this");
     assert_eq!(rig.composer_text(), "keep this");
     assert_eq!(

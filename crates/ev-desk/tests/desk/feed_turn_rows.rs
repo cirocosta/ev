@@ -489,7 +489,10 @@ fn the_composer_thinking_rail_replaces_only_the_feed_placeholder() {
     assert_eq!(thinking.len(), 1);
     let thought = thinking[0].1;
     assert_ne!(thought, waiting);
-    assert!(painted(&mut rig, thought).has("Thinking..."));
+    let recorded = painted(&mut rig, thought);
+    assert!(recorded.has("Thinking..."));
+    assert!(rig.rect_of("Thinking").is_some());
+    assert_ne!(common::ink::glyphs_in(&rig, recorded.rect), Vec::new());
 
     j.push(
         6,
