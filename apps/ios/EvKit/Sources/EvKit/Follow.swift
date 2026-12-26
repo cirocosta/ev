@@ -98,9 +98,6 @@ public extension EvClient {
     ) async -> Position {
         var position = Position(cursor: after, held: after, lineage: lineage)
         guard let log else { return position }
-        // the stream goes on from where the kept log ends, so the log stays
-        // whole. when that is before `after`, the records between come
-        // again and are passed over by whoever holds them.
         var reading = log.open(key, after: after)
         var callerHeld = after
         if after > 0, reading.holdsRecords, reading.lineage != lineage {
