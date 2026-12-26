@@ -198,17 +198,14 @@ fn argument<'a>(call: &'a ToolCall, key: &str) -> &'a str {
         .unwrap_or_default()
 }
 
-fn decode(
-    at: ShellLocation,
-    seq: u64,
-    result: &ToolResult,
-    accepts: impl FnOnce(&str) -> bool,
-) -> Option<(Cow<'_, str>, ShellObservation)> {
-    if result.skipped {
-        return None;
+fn decode_text(text: &str) -> (Option<Cow<'_, str>>, Option<Observation>) {
+    // Plain command output cannot decode as either struct. Serde accepts
+    // both JSON objects and positional arrays for structs.
+    if !text.trim_ascii_start().starts_with(['{', '[']) {
+        return (None, None);
     }
     // an observation that fails the full parse may still carry a valid identity.
-    let parsed = serde_json::from_str::<Parsed<'_>>(&result.text)
+    let parsed = serde_json::from_str::<Parsed<'_>>(text)
         .ok()
         .and_then(|parsed| {
             let output = match parsed.output {
@@ -217,7 +214,7 @@ fn decode(
             };
             Some((parsed, output))
         });
-    let (identity, json) = match parsed {
+    match parsed {
         Some((
             Parsed {
                 id,
@@ -244,12 +241,24 @@ fn decode(
             }),
         ),
         None => (
-            serde_json::from_str::<Identity<'_>>(&result.text)
+            serde_json::from_str::<Identity<'_>>(text)
                 .ok()
                 .map(|identity| identity.id),
             None,
         ),
-    };
+    }
+}
+
+fn decode(
+    at: ShellLocation,
+    seq: u64,
+    result: &ToolResult,
+    accepts: impl FnOnce(&str) -> bool,
+) -> Option<(Cow<'_, str>, ShellObservation)> {
+    if result.skipped {
+        return None;
+    }
+    let (identity, json) = decode_text(&result.text);
     let facts = result.facts.as_ref().and_then(|f| f.shell.as_ref());
     if let (Some(f), Some(j)) = (facts, identity.as_ref())
         && f.id != *j
@@ -439,6 +448,15 @@ mod tests {
     }
 
     #[test]
+    fn an_observation_can_be_a_positional_array() {
+        let r = result(" \n[\"sh1\",\"ok\",null,false,0,false]", None, false);
+        let (id, observation) = decode((1, 0), 2, &r, |_| true).expect("shell result");
+        assert_eq!(id, "sh1");
+        assert_eq!(observation.output.unwrap().text(), "ok");
+        assert_eq!(observation.exit_code, Some(0));
+    }
+
+    #[test]
     fn single_pass_matches_two_pass_decoding() {
         let texts = [
             r#"{"id":"sh1","running":false,"exit_code":0,"output":"a\nb"}"#,
@@ -463,7 +481,14 @@ mod tests {
             r#"{"id":"sh1","output":"x"} trailing"#,
             r#"{"id":"sh2","output":"x"}"#,
             r#"["sh1"]"#,
+            " \r\n\t[\"sh1\"]",
+            "\t\n { \"id\": \"sh1\", \"output\": \"ok\" }",
+            "  {\"id\":\"sh2\",",
             "plain text output",
+            "  compiled 42 targets",
+            "\n  \t",
+            "42",
+            r#""sh1""#,
             "",
         ];
         let facts = [
