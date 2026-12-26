@@ -82,6 +82,26 @@ fn stdin_validation_and_conversion() {
 }
 
 #[test]
+fn stdin_limit_counts_bytes_and_rejects_one_extra_byte() {
+    let limit = ev_mermaid::source::MAX_SOURCE_BYTES;
+    let mut source = String::from("flowchart LR\nA --> B\n%% ");
+    source.push_str(&"é".repeat((limit - source.len()) / 'é'.len_utf8()));
+    assert_eq!(source.len(), limit);
+    let accepted = pipe(&["validate", "-"], source.as_bytes());
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+
+    source.push('\n');
+    let rejected = pipe(&["validate", "-"], source.as_bytes());
+    assert_eq!(rejected.status.code(), Some(1));
+    let err = String::from_utf8(rejected.stderr).unwrap();
+    assert!(err.contains(&format!("longer than {limit} bytes")), "{err}");
+}
+
+#[test]
 fn invalid_input_does_not_replace_output() {
     let dir = Scratch::new();
     let input = dir.file("diagram.mmd", "pie\n");
