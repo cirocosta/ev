@@ -215,83 +215,6 @@ struct WarmListTests {
         #expect(check.refresh)
     }
 
-    // MARK: tail demand (review P1)
-
-    /// A stale warm [A, B] is checked at once; B, the last row, appears
-    /// before or while that check runs. An unchanged live page 1 rebuilds
-    /// nothing, so B never appears again: the demand must be kept.
-    @Test(arguments: [false, true]) func tailDemandOutlivesTheAutomaticCheck(whileHeld: Bool) throws {
-        var model = GitHub.ListModel()
-        model.apply(model.open(pulls()), .success(reply([a, b], "warm", stale: true)))
-        let check: GitHub.ListTicket
-        if whileHeld {
-            check = try model.followed()
-            let none = model.reachedEnd()
-            #expect(none == nil, "the check in flight is not doubled")
-        } else {
-            let seen = model.reachedEnd()
-            check = try #require(seen, "a stale list is checked anyway; seeing B starts it")
-            #expect(!model.wantsMore, "the check is in flight")
-        }
-        #expect(check.cursor == 1 && check.refresh)
-        let rebuilds = model.rebuilds
-        model.apply(check, .success(reply([a, b], "live", next: 2, paging: "p1")), visible: [a, b])
-        #expect(model.rebuilds == rebuilds && model.anchor == nil, "unchanged rows are not rebuilt")
-        let (tails, _) = follow(&model) { _ in reply([c, d], "live", page: 2, paging: "p1") }
-        #expect(tails.map(\.cursor) == [2])
-        #expect(tails.map(\.paging) == ["p1"], "page 2 continues the live run")
-        #expect(model.rows.map(\.id) == [a, b, c, d])
-    }
-
-    @Test func noTailDemandAsksNoPageTwo() throws {
-        var model = GitHub.ListModel()
-        model.apply(model.open(pulls()), .success(reply([a, b], "warm", stale: true)))
-        let check = try model.followed()
-        model.apply(check, .success(reply([a, b], "live", next: 2, paging: "p1")))
-        let (tails, _) = follow(&model) { _ in reply([c, d], "live", page: 2, paging: "p1") }
-        #expect(tails.isEmpty, "a check made only because the rows were stale does not page")
-        #expect(model.rows.map(\.id) == [a, b])
-    }
-
-    // MARK: a fresh warm prefix with no known continuation
-
-    @Test func aFreshEmptyWarmOpenMakesOnlyTheWarmRead() {
-        var model = GitHub.ListModel()
-        let first = model.open(pulls())
-        model.apply(first, .success(reply([], "warm")))
-        let (asks, _) = follow(&model) { _ in reply([a], "live") }
-        #expect(asks.isEmpty, "no automatic check of an empty fresh list")
-        #expect(model.phase == .empty, "the genuinely empty state")
-        #expect(!model.offersMore)
-    }
-
-    @Test func aShortFreshWarmOpenMakesOnlyTheWarmReadAndOffersLoadMore() {
-        var model = GitHub.ListModel()
-        let first = model.open(pulls())
-        model.apply(first, .success(reply([a], "warm")))
-        let seen = model.reachedEnd()
-        #expect(seen == nil, "the last row on screen is no ask to check GitHub")
-        let (asks, _) = follow(&model) { _ in reply([a], "live") }
-        #expect(asks.isEmpty)
-        #expect(model.offersMore, "Load More stands for the unknown continuation")
-        #expect(model.phase == .ready)
-    }
-
-    @Test func loadMoreRevalidatesOnceThenPages() throws {
-        var model = GitHub.ListModel()
-        model.apply(model.open(pulls()), .success(reply([a, b], "warm")))
-        #expect(model.reachedEnd() == nil)
-        #expect(model.offersMore)
-        let check = try model.paged()
-        #expect(check.cursor == 1 && check.refresh)
-        #expect(!model.offersMore, "not while the check runs")
-        model.apply(check, .success(reply([a, b], "live", next: 2, paging: "p1")))
-        let (asks, _) = follow(&model) { _ in reply([c, d], "live", page: 2, paging: "p1") }
-        #expect(asks.map(\.cursor) == [2] && asks.map(\.paging) == ["p1"])
-        #expect(model.rows.map(\.id) == [a, b, c, d])
-        #expect(!model.offersMore, "the run ended")
-    }
-
     @Test(arguments: [(true, false), (false, true)]) func staleOrCheckingStillChecksAtOnce(
         stale: Bool,
         checking: Bool
@@ -463,6 +386,85 @@ struct WarmListTests {
     @Test func onlyOpenPullRequestsAreWarm() {
         #expect(!GitHub.ListQuery(server: server, repository: repo, kind: .pull, state: "closed", warm: true).warm)
         #expect(!GitHub.ListQuery(server: server, repository: repo, kind: .issue, state: "open", warm: true).warm)
+    }
+}
+
+// MARK: continuation demand
+
+extension WarmListTests {
+    /// A stale warm [A, B] is checked at once; B, the last row, appears
+    /// before or while that check runs. An unchanged live page 1 rebuilds
+    /// nothing, so B never appears again: the demand must be kept.
+    @Test(arguments: [false, true]) func tailDemandOutlivesTheAutomaticCheck(whileHeld: Bool) throws {
+        var model = GitHub.ListModel()
+        model.apply(model.open(pulls()), .success(reply([a, b], "warm", stale: true)))
+        let check: GitHub.ListTicket
+        if whileHeld {
+            check = try model.followed()
+            let none = model.reachedEnd()
+            #expect(none == nil, "the check in flight is not doubled")
+        } else {
+            let seen = model.reachedEnd()
+            check = try #require(seen, "a stale list is checked anyway; seeing B starts it")
+            #expect(!model.wantsMore, "the check is in flight")
+        }
+        #expect(check.cursor == 1 && check.refresh)
+        let rebuilds = model.rebuilds
+        model.apply(check, .success(reply([a, b], "live", next: 2, paging: "p1")), visible: [a, b])
+        #expect(model.rebuilds == rebuilds && model.anchor == nil, "unchanged rows are not rebuilt")
+        let (tails, _) = follow(&model) { _ in reply([c, d], "live", page: 2, paging: "p1") }
+        #expect(tails.map(\.cursor) == [2])
+        #expect(tails.map(\.paging) == ["p1"], "page 2 continues the live run")
+        #expect(model.rows.map(\.id) == [a, b, c, d])
+    }
+
+    @Test func noTailDemandAsksNoPageTwo() throws {
+        var model = GitHub.ListModel()
+        model.apply(model.open(pulls()), .success(reply([a, b], "warm", stale: true)))
+        let check = try model.followed()
+        model.apply(check, .success(reply([a, b], "live", next: 2, paging: "p1")))
+        let (tails, _) = follow(&model) { _ in reply([c, d], "live", page: 2, paging: "p1") }
+        #expect(tails.isEmpty, "a check made only because the rows were stale does not page")
+        #expect(model.rows.map(\.id) == [a, b])
+    }
+
+    // MARK: a fresh warm prefix with no known continuation
+
+    @Test func aFreshEmptyWarmOpenMakesOnlyTheWarmRead() {
+        var model = GitHub.ListModel()
+        let first = model.open(pulls())
+        model.apply(first, .success(reply([], "warm")))
+        let (asks, _) = follow(&model) { _ in reply([a], "live") }
+        #expect(asks.isEmpty, "no automatic check of an empty fresh list")
+        #expect(model.phase == .empty, "the genuinely empty state")
+        #expect(!model.offersMore)
+    }
+
+    @Test func aShortFreshWarmOpenMakesOnlyTheWarmReadAndOffersLoadMore() {
+        var model = GitHub.ListModel()
+        let first = model.open(pulls())
+        model.apply(first, .success(reply([a], "warm")))
+        let seen = model.reachedEnd()
+        #expect(seen == nil, "the last row on screen is no ask to check GitHub")
+        let (asks, _) = follow(&model) { _ in reply([a], "live") }
+        #expect(asks.isEmpty)
+        #expect(model.offersMore, "Load More stands for the unknown continuation")
+        #expect(model.phase == .ready)
+    }
+
+    @Test func loadMoreRevalidatesOnceThenPages() throws {
+        var model = GitHub.ListModel()
+        model.apply(model.open(pulls()), .success(reply([a, b], "warm")))
+        #expect(model.reachedEnd() == nil)
+        #expect(model.offersMore)
+        let check = try model.paged()
+        #expect(check.cursor == 1 && check.refresh)
+        #expect(!model.offersMore, "not while the check runs")
+        model.apply(check, .success(reply([a, b], "live", next: 2, paging: "p1")))
+        let (asks, _) = follow(&model) { _ in reply([c, d], "live", page: 2, paging: "p1") }
+        #expect(asks.map(\.cursor) == [2] && asks.map(\.paging) == ["p1"])
+        #expect(model.rows.map(\.id) == [a, b, c, d])
+        #expect(!model.offersMore, "the run ended")
     }
 }
 
