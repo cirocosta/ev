@@ -77,13 +77,13 @@ fn a_slash_shows_the_commands_as_chips_and_typing_filters_them() {
         labels(&mut rig),
         ["/fold", "/files", "/fork", "/effort", "/unfold"]
     );
-    // Archive closes the session, not its workspace files.
+    // archive keeps history and in-place files, but discards the owned workspace.
     let mut archive = Rig::with_journal(&calm());
     typed(&mut archive, "/arc");
     assert_eq!(labels(&mut archive), ["/archive", "/search"]);
     assert!(
         archive
-            .center_of("Archive this session and retain its workspace files")
+            .center_of("Archive this session, retaining history and discarding its owned workspace")
             .is_some()
     );
     // text that is not a command shows nothing
