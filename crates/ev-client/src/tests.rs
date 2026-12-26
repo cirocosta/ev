@@ -309,10 +309,19 @@ fn effort_choices_follow_connection_with_legacy_fallback() {
         ]
     }))
     .unwrap();
-    assert_eq!(models.efforts_of("my-claude"), ["low", "medium", "high"]);
-    assert_eq!(models.efforts_of(""), ["minimal", "low", "medium", "high"]);
-    assert_eq!(models.efforts_of("unknown"), models.efforts);
-    assert_eq!(models.efforts_of("no-effort"), [] as [String; 0]);
+    assert_eq!(
+        models.efforts_for("my-claude", "unknown"),
+        ["low", "medium", "high"]
+    );
+    assert_eq!(
+        models.efforts_for("", "unknown"),
+        ["minimal", "low", "medium", "high"]
+    );
+    assert_eq!(models.efforts_for("unknown", "unknown"), models.efforts);
+    assert_eq!(
+        models.efforts_for("no-effort", "unknown"),
+        [] as [String; 0]
+    );
 }
 
 #[test]

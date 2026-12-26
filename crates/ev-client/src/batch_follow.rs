@@ -67,7 +67,7 @@ enum Step {
 }
 
 impl Transport {
-    /// Delivers the frames of `session` after `after` to `handle`, a batch
+    /// Delivers the frames of `session` after the cursor to `handle`, a batch
     /// at a time, until `cancel` fires, the handler breaks, or the
     /// session's `close` event has been delivered. `handle` is awaited
     /// before the next read: that is the back-pressure.
@@ -78,21 +78,6 @@ impl Transport {
     /// `404` is `code() == Some("not_found")`). The first cursor is
     /// unpinned; subsequent streams check lineage when the cursor is nonzero.
     /// A successful stream must name its lineage. A complete malformed frame or invalid sequence ends the follow with a decode error.
-    pub async fn follow_batches<F, Fut>(
-        &self,
-        session: &str,
-        after: u64,
-        cancel: CancellationToken,
-        handle: F,
-    ) -> Result<(), Error>
-    where
-        F: FnMut(Vec<Signal>) -> Fut,
-        Fut: Future<Output = ControlFlow<()>>,
-    {
-        self.follow_batches_resuming(session, &mut FollowCursor::new(after), cancel, handle)
-            .await
-    }
-
     /// Follows with a cursor retained across calls, including terminal errors
     /// and dropped futures. Cursor advances only when the handler accepts a batch.
     pub async fn follow_batches_resuming<F, Fut>(
