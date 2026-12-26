@@ -2244,69 +2244,14 @@ pub struct SessionPod {
     pub mounts: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
-    /// Pod spec fields that place the pod, such as `nodeSelector` or
-    /// `runtimeClassName`; see [`POD_SPEC_FIELDS`].
+    /// Recorded legacy pod placement fields, retained while client display paths remain.
     #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
     pub spec: serde_json::Map<String, serde_json::Value>,
     /// The workspace inside the instance, `HOME/work` under a directory
     /// its provider gave the session, which only an `ssh` pod records;
-    /// empty for the session's `cwd`, as on Kubernetes and Docker. See
-    /// [`pod_workspace_path`].
+    /// empty for the session's `cwd`, as on Kubernetes and Docker.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub workspace: String,
-}
-
-/// Fixed workspace of the offline microVM supervisor.
-pub const MICROVM_WORKSPACE: &str = "/data/ev-microvm/workspace";
-pub const MICROVM_PROVIDER: &str = "microvm";
-
-/// Host-independent launch pins. Local asset paths and transient generation
-/// handles are deliberately not part of session history.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct MicrovmSpec {
-    pub version: u16,
-    pub worker_version: u16,
-    pub firecracker_sha256: String,
-    pub kernel_sha256: String,
-    pub rootfs_sha256: String,
-    pub boot_args: String,
-    pub cpus: u8,
-    pub memory_mib: u32,
-    pub disk_bytes: u64,
-}
-
-impl MicrovmSpec {
-    #[must_use]
-    pub fn valid(&self) -> bool {
-        self.version == 1
-            && (1..=2).contains(&self.worker_version)
-            && [
-                &self.firecracker_sha256,
-                &self.kernel_sha256,
-                &self.rootfs_sha256,
-            ]
-            .into_iter()
-            .all(|s| {
-                s.len() == 64
-                    && s.bytes()
-                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            })
-            && self.boot_args.len() <= 4096
-            && !self.boot_args.chars().any(char::is_control)
-            && !self
-                .boot_args
-                .split_ascii_whitespace()
-                .any(|s| s.starts_with("ev_microvm_generation="))
-            && (1..=32).contains(&self.cpus)
-            && (128..=65_536).contains(&self.memory_mib)
-            && (1..=64 << 30).contains(&self.disk_bytes)
-    }
-
-    #[must_use]
-    pub fn image(&self) -> String {
-        format!("sha256:{}", self.rootfs_sha256)
-    }
 }
 
 impl SessionPod {
@@ -2340,137 +2285,6 @@ impl SessionPod {
             format!("{} ({})", self.place(), self.workspace)
         } else {
             format!("{} ({})", self.place(), self.image)
-        }
-    }
-}
-
-/// One pool of `GET /v1/compute-pools`: where the server can run pods, as its
-/// settings list it, and whether it can now.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct ComputePool {
-    pub name: String,
-    /// `kubernetes`, `docker`, or `ssh`; empty when its settings are invalid.
-    pub provider: String,
-    pub context: String,
-    /// Its labels and ev's: `provider`, `pool`, and `os`.
-    pub labels: BTreeMap<String, String>,
-    /// Whether only a request naming it may use it.
-    pub explicit: bool,
-    /// How long its pods may sit idle, such as `30m`; empty for no limit.
-    pub idle: String,
-    /// `ok`, or why a new pod cannot start there now: its settings, a
-    /// missing worker, or an unreachable context.
-    pub status: String,
-    /// How many open sessions run their pods there.
-    pub sessions: usize,
-}
-
-/// The pod spec fields a context's settings may set: where and how the pod
-/// runs, never what ev runs in it or how it is hardened.
-pub const POD_SPEC_FIELDS: &[&str] = &[
-    "affinity",
-    "imagePullSecrets",
-    "nodeSelector",
-    "priorityClassName",
-    "runtimeClassName",
-    "schedulerName",
-    "tolerations",
-    "topologySpreadConstraints",
-];
-
-/// Whether `value` is a DNS label, as Kubernetes names namespaces and claims.
-pub fn dns_label(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 63
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-        && !value.starts_with('-')
-        && !value.ends_with('-')
-}
-
-/// Whether a pod may mount a claim at `path`: a clean absolute path, not
-/// `/`, that neither covers nor lies inside the worker's `/ev`.
-pub fn pod_mount_path(path: &str) -> bool {
-    use std::path::{Component, Path};
-    path.len() <= 1024
-        && Path::new(path).is_absolute()
-        && path != "/"
-        && !path.ends_with('/')
-        && Path::new(path)
-            .components()
-            .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
-        && !overlaps(path, "/ev")
-}
-
-/// The last component of a pod's own workspace; its parent is the pod's
-/// home, where ev's worker lives.
-pub const POD_WORKSPACE: &str = "work";
-
-/// Whether a pod may keep its own workspace at `path`: `HOME/work` for a
-/// home that is a clean absolute path, not `/`, of POSIX portable file name
-/// characters, as the home is written into the instance's shell commands.
-pub fn pod_workspace_path(path: &str) -> bool {
-    path.len() <= 1024
-        && pod_home(path).is_some_and(|home| {
-            home.strip_prefix('/').is_some_and(|rest| {
-                rest.split('/').all(|part| {
-                    !part.is_empty()
-                        && part != "."
-                        && part != ".."
-                        && part
-                            .bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
-                })
-            })
-        })
-}
-
-/// The home of a pod whose own workspace is `workspace`: its parent, when
-/// the workspace is `HOME/work`.
-pub fn pod_home(workspace: &str) -> Option<&str> {
-    workspace
-        .strip_suffix(POD_WORKSPACE)?
-        .strip_suffix('/')
-        .filter(|home| !home.is_empty())
-}
-
-/// Whether one path contains the other, component by component.
-pub fn overlaps(a: &str, b: &str) -> bool {
-    let (a, b) = (std::path::Path::new(a), std::path::Path::new(b));
-    a.starts_with(b) || b.starts_with(a)
-}
-
-/// A request to run a session's tools in a pod: in the pool `context`
-/// names, or in the first pool, by name, whose labels have the values `on`
-/// asks for; with an optional explicit image or a checkout-derived hint.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct PodRequest {
-    /// The pool to run in, listed under `compute` or `pods` in the
-    /// server's settings, or a context of the server, with its defaults.
-    /// Empty when `on` chooses the pool.
-    pub context: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub image: String,
-    /// Best-effort devcontainer image; an explicit image takes precedence.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub image_hint: String,
-    /// Labels the chosen pool must have, as `--on key=value`. Servers
-    /// without the `compute` capability refuse the field; a request
-    /// without it keeps the bytes, and so the identity, it had before.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub on: BTreeMap<String, String>,
-}
-
-impl PodRequest {
-    /// Image precedence for providers that accept checkout hints.
-    pub fn effective_image(&self) -> &str {
-        if self.image.is_empty() {
-            &self.image_hint
-        } else {
-            &self.image
         }
     }
 }
@@ -2848,26 +2662,6 @@ mod tests {
                 expected
             );
         }
-    }
-
-    #[test]
-    fn a_pod_request_without_labels_keeps_its_bytes() {
-        // the bytes are the request's identity, which a retry must match.
-        let plain = PodRequest {
-            context: "kind-ev".into(),
-            ..PodRequest::default()
-        };
-        assert_eq!(
-            serde_json::to_string(&plain).unwrap(),
-            r#"{"context":"kind-ev"}"#
-        );
-        let chosen = PodRequest {
-            on: BTreeMap::from([("arch".into(), "arm64".into()), ("gpu".into(), "l4".into())]),
-            ..PodRequest::default()
-        };
-        let text = serde_json::to_string(&chosen).unwrap();
-        assert_eq!(text, r#"{"context":"","on":{"arch":"arm64","gpu":"l4"}}"#);
-        assert_eq!(serde_json::from_str::<PodRequest>(&text).unwrap(), chosen);
     }
 
     #[test]

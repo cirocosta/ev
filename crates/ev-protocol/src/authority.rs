@@ -922,12 +922,6 @@ impl AuthoritativeState {
             .as_ref()
             .map_or("", |w| text(w, "recipe_key"))
     }
-    /// Whether the session runs in a pod.
-    #[must_use]
-    pub fn has_pod(&self) -> bool {
-        self.session["pod"].is_object()
-    }
-
     pub fn voice_context(&self) -> String {
         if self.voice_pending.is_empty() {
             return String::new();
