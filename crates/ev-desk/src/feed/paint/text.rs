@@ -392,7 +392,7 @@ fn base_style(st: &Styles, role: Role) -> TextStyle {
         Role::User | Role::Said => st.bubble,
         Role::Answer => st.prose,
         Role::Thinking | Role::Voice => st.thought,
-        Role::Note => super::activity_text(st, slot::TEXT_DIM),
+        Role::Note => super::activity_text(st, slot::TEXT),
     }
 }
 

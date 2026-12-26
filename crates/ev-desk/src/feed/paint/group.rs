@@ -29,10 +29,6 @@ fn summary_title_room(width: f32) -> f32 {
     width - 2.0 * LEVEL - space::S8
 }
 
-pub(super) fn commentary_style(st: &super::Styles) -> super::TextStyle {
-    super::activity_text(st, slot::TEXT_DIM)
-}
-
 fn failures(n: u32) -> String {
     match n {
         0 => String::new(),
@@ -41,13 +37,13 @@ fn failures(n: u32) -> String {
     }
 }
 
-pub(super) struct CommentaryTail {
+struct CommentaryTail {
     count: String,
     failure: String,
-    pub(super) title_room: f32,
+    title_room: f32,
 }
 
-pub(super) fn commentary_tail(
+fn commentary_tail(
     width: f32,
     calls: u32,
     failed: u32,
@@ -63,6 +59,18 @@ pub(super) fn commentary_tail(
     }
     // retain some prose before spending the rest of the row on metadata.
     let min_title = (width * 0.38).min(110.0);
+    // the failure label already includes the total if every call failed.
+    if calls == failed && failed > 0 {
+        let failure = failures(failed);
+        let extra = measure(&failure) + space::S8 - LEVEL;
+        if extra + min_title <= room {
+            return CommentaryTail {
+                count: String::new(),
+                failure,
+                title_room: room - extra,
+            };
+        }
+    }
     let mut count = if calls == 1 {
         "1 call".to_owned()
     } else {
@@ -92,15 +100,27 @@ pub(super) fn commentary_tail(
     }
 }
 
-fn commentary(c: &mut Canvas, head: &GroupHead) {
-    let style = commentary_style(&c.st);
+fn commentary(c: &mut Canvas, head: &GroupHead) -> f32 {
+    let style = super::activity_text(&c.st, slot::TEXT);
     let left = c.left + LEVEL;
     c.gutter_kind(Icon::MessageSquareText, slots::FAINT, c.left, (0.0, LINE));
     let tail = commentary_tail(c.w, head.calls, head.failed, head.running, |s| {
         c.width(s, c.st.faint)
     });
-    let label = c.fit(head.title(), style, tail.title_room);
-    c.label(&label, style, left, 0.0);
+    // An expanded plain heading owns the full sentence. Formatted or
+    // abbreviated previews keep the original content in the child row.
+    let height = if c.row.open() && head.full_lead_intent {
+        c.put(
+            head.title(),
+            style,
+            Point::new(left, 0.0),
+            Some(tail.title_room.max(1.0)),
+        )
+    } else {
+        let label = c.fit(head.title(), style, tail.title_room);
+        c.label(&label, style, left, 0.0);
+        LINE
+    };
 
     let chevron = if c.row.open() {
         Icon::ChevronDown
@@ -129,6 +149,7 @@ fn commentary(c: &mut Canvas, head: &GroupHead) {
             c.label_right(&tail.failure, tint(c.st.faint, slots::FAILED), edge, 0.0);
         }
     }
+    height
 }
 
 /// The group's header line: disclosure, label, status and tally, then
@@ -138,14 +159,14 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
     let st = c.st;
     let (x, right) = (c.left, c.right());
     let top = PAD;
-    let height = height(head);
-    let bounds = Rect::new(x - PAD, 0.0, c.w + 2.0 * PAD, height);
-    // no frame: a box would compete with the prose around it.
+    let bounds = |h| Rect::new(x - PAD, 0.0, right - x + 2.0 * PAD, h);
     if head.compact_on == head.compact_off {
-        commentary(c, head);
-        c.hit(bounds, Hit::Fold);
+        let height = commentary(c, head);
+        c.hit(bounds(height), Hit::Fold);
         return height;
     }
+    let height = HEIGHT;
+    let bounds = bounds(height);
     let text = top + (LINE - LABEL) / 2.0;
     // one glyph in the gutter: the fold chevron
     c.gutter_chevron(c.row.open(), x, (top, LINE));

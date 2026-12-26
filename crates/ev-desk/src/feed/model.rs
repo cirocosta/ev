@@ -173,6 +173,11 @@ impl Before {
                 BlockKind::TableRow { .. } => Self::Table,
                 _ => Self::Block,
             },
+            // A nested lead belongs to the disclosure. Later paragraphs
+            // keep the normal pause before the next tool.
+            RowBody::Text(t) if t.role == Role::Note && row.depth > 2 && t.opens => {
+                Self::CommentaryHead
+            }
             RowBody::Text(t) if t.role == Role::Note => Self::Commentary,
             RowBody::Text(t) if matches!(t.role, Role::Said | Role::Voice) => Self::Spoken,
             RowBody::Text(_)
@@ -231,16 +236,8 @@ pub struct FeedRow {
     /// shows it after the path.
     edit_line: Option<u32>,
     pub(super) agent_names: Option<Arc<AgentNames>>,
-    /// The preceding group may already show this plain note in full.
-    lead: Option<LeadNote>,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct LeadNote {
-    pub(super) calls: u32,
-    pub(super) failed: u32,
-    pub(super) running: bool,
-    head_revision: u32,
+    /// the preceding heading already shows this plain note in full.
+    lead: bool,
 }
 
 impl FeedRow {
@@ -259,8 +256,8 @@ impl FeedRow {
         self.row.depth
     }
 
-    pub(super) fn lead_note(&self) -> Option<LeadNote> {
-        self.lead.filter(|_| self.found.is_none())
+    pub(super) fn hidden_lead(&self) -> bool {
+        self.lead && self.found.is_none()
     }
 
     /// The row is open: its default, unless the reader chose.
@@ -397,7 +394,7 @@ impl FeedRow {
             source: false,
             inline: false,
             edit_line: None,
-            lead: None,
+            lead: false,
             agent_names: None,
         }
     }
@@ -606,9 +603,7 @@ impl Row for FeedRow {
             ^ (u32::from(self.source) << 7)
             ^ (u32::from(self.inline) << 8)
             ^ (u32::from(self.pointed) << 9);
-        let rev = self.lead.map_or(rev, |lead| {
-            rev.wrapping_mul(0x85EB_CA6B) ^ lead.head_revision
-        });
+        let rev = rev ^ (u32::from(self.lead) << 10);
         let rev = match &self.found {
             Some(found) => rev.wrapping_mul(0xC2B2_AE35) ^ found.print(),
             None => rev,
@@ -991,7 +986,7 @@ impl FeedList {
                 RowBody::Tool(line) if line.agent_targets.is_some() => self.agent_names.clone(),
                 _ => None,
             },
-            lead: None,
+            lead: false,
             row: row.clone(),
         })
     }
@@ -1088,12 +1083,7 @@ impl RowList for FeedList {
             && head.full_lead_intent
             && head.title() == &*block.text
         {
-            row.lead = Some(LeadNote {
-                calls: head.calls,
-                failed: head.failed,
-                running: head.running,
-                head_revision: previous.rev,
-            });
+            row.lead = true;
         }
         Some(row)
     }
