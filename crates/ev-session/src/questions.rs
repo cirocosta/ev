@@ -92,7 +92,7 @@ impl Session {
         }
         if take_control && owner.broken.is_some() {
             let other_pending = owner.state.approval.is_some();
-            return self.repair_decision(owner, other_pending, matches);
+            return self.repair_blocking_reply(owner, other_pending, matches);
         }
         let queries: Vec<ev_protocol::Query> = serde_json::from_value(
             owner

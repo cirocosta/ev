@@ -308,6 +308,11 @@ If the first uncertain record is a nonblocking question operation,
 only an exact retry of that operation can settle its receipt; other
 mutations cannot repair it.
 
+A takeover request for a pending blocking answer or approval decision
+can [repair storage](../crates/ev-session/src/journal_write.rs) only if it
+matches the first uncertain record and the other kind of blocking prompt
+is not pending. Repair settles the reply without transferring control.
+
 ## Execution boundaries
 
 | Work | Where |

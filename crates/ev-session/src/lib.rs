@@ -869,19 +869,6 @@ impl Session {
             "session_incarnation_mismatch",
         )
     }
-    // recovery can end the turn and discard pending work. only a retry of
-    // the uncertain decision may trigger it, and never for a takeover.
-    fn repair_decision(
-        &self,
-        owner: &mut Inner,
-        other_pending: bool,
-        matches: impl FnOnce(&Value) -> bool,
-    ) -> Result<()> {
-        if !other_pending && owner.journal.pending_first().as_ref().is_some_and(matches) {
-            return self.repair_storage(owner);
-        }
-        check_loaded(owner)
-    }
     pub fn planning(&self, client: &str, enabled: bool) -> Result<()> {
         self.planning_receipt(client, enabled, None).map(drop)
     }

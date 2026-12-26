@@ -56,7 +56,7 @@ impl Session {
         Self::check_decision_review(approval, decision.approved, take_control, reviewed_effect)?;
         if take_control && owner.broken.is_some() {
             let other_pending = owner.state.question.is_some();
-            return self.repair_decision(&mut owner, other_pending, matches);
+            return self.repair_blocking_reply(&mut owner, other_pending, matches);
         }
         let delegated = text(approval, "delegation").to_owned();
         if transfer && !delegated.is_empty() {
