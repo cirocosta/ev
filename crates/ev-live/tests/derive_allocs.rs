@@ -1,5 +1,5 @@
 //! What deriving rows costs in allocations: a batch of 256 events of the
-//! rich firehose, folded and published into a session that already holds
+//! default firehose, folded and published into a session that already holds
 //! thousands of events. The row model builds rows from many small parts
 //! (strings, lists, one `Arc` per row), so the count is a measure of
 //! waste: a list made for each item where one serves the turn, a string
@@ -91,9 +91,10 @@ fn a_batch_of_events_allocates_a_few_times_per_event() {
     assert!(events >= 2_000, "{events} events measured");
     #[allow(clippy::cast_precision_loss)] // counts here are far below 2^52
     let per_event = allocs as f64 / events as f64;
-    // 6.75 before the waste was taken out, 4.93 after.
+    // Skipping both JSON decoders for plain shell output took the
+    // average from 4.99 to 4.43 allocations per event.
     assert!(
-        per_event < 5.5,
+        per_event < 4.8,
         "{per_event:.2} allocations per event over {events} events"
     );
 }
