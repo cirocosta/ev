@@ -61,7 +61,12 @@ private func keptBytes(_ dir: URL) -> Int {
     defer { try? FileManager.default.removeItem(at: dir) }
     let log = EventLog(directory: dir)
     let key = try EventLog.key(base: #require(URL(string: "http://stub.test")), session: "s")
-    log.keep(key, (1 ... 5000).map { ($0, Data(big($0, size: 64).utf8)) }, in: log.kept(key).generation, lineage: "fixture-life")
+    log.keep(
+        key,
+        (1 ... 5000).map { ($0, Data(big($0, size: 64).utf8)) },
+        in: log.kept(key).generation,
+        lineage: "fixture-life"
+    )
     let read = EventLog(directory: dir).kept(key)
     #expect(read.count == 5000 && read.cursor == 5000)
     #expect(read.lines.allSatisfy { $0.count <= EvClient.keptSlice }, "read whole, not in slices")
@@ -182,7 +187,12 @@ func aStoppedReaderHoldsTheDiskReadBack(count: Int) async throws {
     let log = EventLog(directory: dir)
     let key = try EventLog.key(base: #require(URL(string: "http://stub.test")), session: "s")
     let lines = [big(1, size: 8), big(2, size: 8), #"{"seq":3}"#, big(4, size: 8)]
-    log.keep(key, lines.enumerated().map { (UInt64($0 + 1), Data($1.utf8)) }, in: log.kept(key).generation, lineage: "fixture-life")
+    log.keep(
+        key,
+        lines.enumerated().map { (UInt64($0 + 1), Data($1.utf8)) },
+        in: log.kept(key).generation,
+        lineage: "fixture-life"
+    )
     let client = ServerStub.client(log: EventLog(directory: dir)) { _, _ in .lines([live]) }
     var kept: [UInt64] = []
     for await element in client.follow("s") {
@@ -251,7 +261,9 @@ func aStoppedReaderHoldsTheDiskReadBack(count: Int) async throws {
     var folded: [UInt64] = []
     var lineage: String?
     for await element in first.follow("s") {
-        if case let .named(named) = element { lineage = named }
+        if case let .named(named) = element {
+            lineage = named
+        }
         guard case let .event(e) = element else { continue }
         transcript.apply(e)
         folded.append(e.seq)

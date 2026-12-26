@@ -65,8 +65,10 @@ final class ServerStub: URLProtocol, @unchecked Sendable {
             return answer
         }
         var headers = answer.headers
-        if answer.status == 200, answer.namesSessionEvents, url.path.hasPrefix("/v1/sessions/"), url.path.hasSuffix("/events"),
-           !headers.keys.contains(where: { $0.caseInsensitiveCompare("X-Ev-Lineage") == .orderedSame }) {
+        if answer.status == 200, answer.namesSessionEvents, url.path.hasPrefix("/v1/sessions/"),
+           url.path.hasSuffix("/events"),
+           !headers.keys.contains(where: { $0.caseInsensitiveCompare("X-Ev-Lineage") == .orderedSame })
+        {
             headers["X-Ev-Lineage"] = "fixture-life"
         }
         let response = HTTPURLResponse(

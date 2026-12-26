@@ -284,7 +284,12 @@ private struct Reopened {
     let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
     let kept = EventLog(directory: dir)
     let key = try EventLog.key(base: #require(URL(string: "http://stub.test")), session: "s")
-    kept.keep(key, (1 ... 5000).map { ($0, Data(record($0).utf8)) }, in: kept.kept(key).generation, lineage: "fixture-life")
+    kept.keep(
+        key,
+        (1 ... 5000).map { ($0, Data(record($0).utf8)) },
+        in: kept.kept(key).generation,
+        lineage: "fixture-life"
+    )
     let client = ServerStub.client(log: EventLog(directory: dir)) { _, _ in .lines([live]) }
     let handoff = Handoff()
     var handoffs: [[UInt64]] = []
