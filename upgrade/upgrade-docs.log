@@ -1,0 +1,56 @@
+uv run --with markdown-it-py==4.0.0 python -B -m unittest discover -v -s scripts -p 'test_*.py'
+test_balanced_parentheses_in_link_destination (test_check_docs.DocumentationChecks.test_balanced_parentheses_in_link_destination) ... ok
+test_fenced_and_inline_code_and_external_links_are_ignored (test_check_docs.DocumentationChecks.test_fenced_and_inline_code_and_external_links_are_ignored) ... ok
+test_fragment_checks_see_heading_changes_between_runs (test_check_docs.DocumentationChecks.test_fragment_checks_see_heading_changes_between_runs) ... ok
+test_heading_suffixes_skip_anchors_allocated_by_other_titles (test_check_docs.DocumentationChecks.test_heading_suffixes_skip_anchors_allocated_by_other_titles) ... ok
+test_images_and_reference_links_check_the_target (test_check_docs.DocumentationChecks.test_images_and_reference_links_check_the_target) ... ok
+test_invalid_local_path_does_not_abort_the_remaining_link_checks (test_check_docs.DocumentationChecks.test_invalid_local_path_does_not_abort_the_remaining_link_checks) ... ok
+test_line_limit_counts_physical_lines (test_check_docs.DocumentationChecks.test_line_limit_counts_physical_lines) ... ok
+test_line_limit_is_inclusive_and_covers_root_entry_points (test_check_docs.DocumentationChecks.test_line_limit_is_inclusive_and_covers_root_entry_points) ... ok
+test_linked_heading_uses_visible_text (test_check_docs.DocumentationChecks.test_linked_heading_uses_visible_text) ... ok
+test_links_in_tables_outside_docs_are_checked_without_line_limits (test_check_docs.DocumentationChecks.test_links_in_tables_outside_docs_are_checked_without_line_limits) ... ok
+test_local_link_queries_do_not_change_path_or_heading_checks (test_check_docs.DocumentationChecks.test_local_link_queries_do_not_change_path_or_heading_checks) ... ok
+test_local_links_and_duplicate_heading_fragments (test_check_docs.DocumentationChecks.test_local_links_and_duplicate_heading_fragments) ... ok
+test_local_links_follow_only_symlinks_within_the_checkout (test_check_docs.DocumentationChecks.test_local_links_follow_only_symlinks_within_the_checkout) ... ok
+test_markdown_directory_has_no_heading_fragments (test_check_docs.DocumentationChecks.test_markdown_directory_has_no_heading_fragments) ... ok
+test_missing_files_and_paths_outside_checkout_fail (test_check_docs.DocumentationChecks.test_missing_files_and_paths_outside_checkout_fail) ... ok
+test_reference_labels_normalize_internal_whitespace (test_check_docs.DocumentationChecks.test_reference_labels_normalize_internal_whitespace) ... ok
+test_repository_readmes_are_checked (test_check_docs.DocumentationChecks.test_repository_readmes_are_checked) ... ok
+test_scan_and_fragment_lookup_share_one_parse_per_document (test_check_docs.DocumentationChecks.test_scan_and_fragment_lookup_share_one_parse_per_document) ... ok
+test_scratch_and_generated_directories_are_excluded (test_check_docs.DocumentationChecks.test_scratch_and_generated_directories_are_excluded) ... ok
+test_merging_a_pull_only_closes_that_pull (test_github_fixture.GitHubFixtureTests.test_merging_a_pull_only_closes_that_pull) ... ok
+test_absent_count_is_reported_and_not_flagged (test_perf_compare.PerfCompare.test_absent_count_is_reported_and_not_flagged) ... ok
+test_allocation_bytes_use_a_relative_threshold (test_perf_compare.PerfCompare.test_allocation_bytes_use_a_relative_threshold) ... ok
+test_bench_failure_reports_the_last_twenty_lines_of_each_stream (test_perf_compare.PerfCompare.test_bench_failure_reports_the_last_twenty_lines_of_each_stream) ... ok
+test_bench_sets_the_counts_flag_only_for_counting_rounds (test_perf_compare.PerfCompare.test_bench_sets_the_counts_flag_only_for_counting_rounds) ... ok
+test_count_change_is_flagged_but_jitter_is_not (test_perf_compare.PerfCompare.test_count_change_is_flagged_but_jitter_is_not) ... ok
+test_counts_run_does_not_add_untimed_cases (test_perf_compare.PerfCompare.test_counts_run_does_not_add_untimed_cases) ... ok
+test_parse_ignores_other_output (test_perf_compare.PerfCompare.test_parse_ignores_other_output) ... ok
+test_parse_preserves_unicode_separators_inside_records (test_perf_compare.PerfCompare.test_parse_preserves_unicode_separators_inside_records) ... ok
+test_parse_rejects_malformed_benchmark_records (test_perf_compare.PerfCompare.test_parse_rejects_malformed_benchmark_records) ... ok
+test_quiet_rows_only_show_in_the_table_with_show_all (test_perf_compare.PerfCompare.test_quiet_rows_only_show_in_the_table_with_show_all) ... ok
+test_rounds_take_min_time_and_median_counts (test_perf_compare.PerfCompare.test_rounds_take_min_time_and_median_counts) ... ok
+test_row_on_one_side (test_perf_compare.PerfCompare.test_row_on_one_side) ... ok
+test_row_on_one_side_lists_its_counts (test_perf_compare.PerfCompare.test_row_on_one_side_lists_its_counts) ... ok
+test_run_logs_argument_boundaries_without_changing_the_command (test_perf_compare.PerfCompare.test_run_logs_argument_boundaries_without_changing_the_command) ... ok
+test_slowdown_needs_the_minimum_to_rise_too (test_perf_compare.PerfCompare.test_slowdown_needs_the_minimum_to_rise_too) ... ok
+test_summary_counts_marked_count_changes (test_perf_compare.PerfCompare.test_summary_counts_marked_count_changes) ... ok
+test_switches_alone_do_not_mark_a_row (test_perf_compare.PerfCompare.test_switches_alone_do_not_mark_a_row) ... ok
+test_system_counts_come_from_the_counts_run (test_perf_compare.PerfCompare.test_system_counts_come_from_the_counts_run) ... ok
+test_time_flags_at_thresholds (test_perf_compare.PerfCompare.test_time_flags_at_thresholds) ... ok
+test_wait_quiet_counts_dirty_and_writeback_at_the_threshold (test_perf_compare.PerfCompare.test_wait_quiet_counts_dirty_and_writeback_at_the_threshold) ... ok
+test_wait_quiet_does_not_sleep_below_the_memory_threshold (test_perf_compare.PerfCompare.test_wait_quiet_does_not_sleep_below_the_memory_threshold) ... ok
+test_wait_quiet_warns_and_proceeds_at_the_deadline (test_perf_compare.PerfCompare.test_wait_quiet_warns_and_proceeds_at_the_deadline) ... ok
+
+----------------------------------------------------------------------
+Ran 42 tests in 0.132s
+
+OK
+uv run --with markdown-it-py==4.0.0 python -B -m unittest discover -s scripts -p test_check_docs.py
+...................
+----------------------------------------------------------------------
+Ran 19 tests in 0.066s
+
+OK
+uv run --with markdown-it-py==4.0.0 python -B scripts/check_docs.py
+documentation lengths and local links pass

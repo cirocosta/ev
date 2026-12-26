@@ -1,0 +1,9 @@
+
+running 4 tests
+test api::tests::volume_http_preserves_inputs_and_retry ... ok
+test api::tests::volume_outputs_stream_out_and_back_in ... ok
+test api::tests::volume_start_joins_at_capacity_and_shutdown_drains_the_queue ... ok
+test api::tests::volume_start_survives_disconnection_before_workspace_creation ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 420 filtered out; finished in 0.36s
+
