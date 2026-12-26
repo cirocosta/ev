@@ -68,22 +68,25 @@ impl Manager {
                 if !bytes.ends_with(b"\n") {
                     return Err(SessionError::invalid("session transcript is incomplete"));
                 }
-                let mut state = AuthoritativeState::default();
-                let mut captured = Vec::with_capacity(bytes.len());
+                let bytes = bytes::Bytes::from(bytes);
                 let len = bytes.len() as u64;
-                let (_, end) = crate::journal::scan_captured(bytes, |text, line| {
+                let mut state = AuthoritativeState::default();
+                let mut covered = 0;
+                let (_, end) = crate::journal::scan_captured(bytes.clone(), |text, line| {
                     state.apply_text(text, &line)?;
-                    captured.extend_from_slice(&line);
+                    covered += line.len() as u64;
                     Ok(())
                 })?;
-                if end != len || captured.len() as u64 != len {
+                if end != len || covered != len {
                     return Err(SessionError::invalid("session transcript is incomplete"));
                 }
                 check_owner(&state, id, expected)?;
                 drop(running);
                 drop(reservation);
                 self.verify_lifecycle_binding(&state.session, state.workspace.as_ref())?;
-                captured
+                // release the retained line slices before taking back the buffer.
+                drop(state);
+                return Ok(Vec::from(bytes));
             }
         };
         check_text(&bytes)?;
