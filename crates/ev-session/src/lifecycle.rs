@@ -740,9 +740,6 @@ impl Manager {
             archive.keep_workspace = false;
             archive.review = Some(normalize_review(review)?);
         }
-        if !archive.keep_workspace {
-            self.catalog.load_cache();
-        }
         let id = session.id();
         let _lifecycle = lock(&session.lifecycle);
         {
@@ -826,6 +823,8 @@ impl Manager {
         // the lifecycle guard binds this workspace while its owners drain.
         drain();
         released?;
+        // only workspace removal checks dependents; preload outside the shared fence.
+        self.catalog.load_cache();
         let _operation = self.operation();
         self.archive_removing(session, &id, force)
             .map_err(after_close)

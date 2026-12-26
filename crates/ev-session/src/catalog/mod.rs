@@ -1124,8 +1124,9 @@ impl<S: Sessions> Catalog<S> {
         Ok(())
     }
 
-    /// loads the disposable cache before entering a lifecycle or volume fence.
-    /// exact readers still validate the journal key; `kept` itself does no I/O.
+    /// loads the disposable cache outside the manager operation fence and
+    /// before acquiring a volume lease. exact readers still validate the
+    /// journal key; `kept` itself does no I/O.
     pub(super) fn load_cache(&self) {
         let Some((store, projection)) = &self.cache else {
             return;

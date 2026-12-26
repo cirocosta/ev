@@ -574,6 +574,26 @@ fn a_workspace_removal_is_held_by_sessions_in_it_in_every_state() {
 }
 
 #[test]
+fn archiving_without_workspace_removal_leaves_the_catalog_cold() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let id = text(&session.info(), "id").to_owned();
+    assert!(!session.info()["workspace"].is_object());
+    let unrelated = made(&manager, json!({"cwd":root}), false);
+    manager.shutdown().unwrap();
+
+    let restarted = Manager::open(private_config(root.join("sessions"))).unwrap();
+    assert!(restarted.with_links(&unrelated, |_, _| ()).is_none());
+    restarted.archive(&id, "client", false, false).unwrap();
+    assert!(restarted.with_links(&unrelated, |_, _| ()).is_none());
+
+    // confirm a persisted exact row was available if the cache were loaded.
+    restarted.catalog.load_cache();
+    assert!(restarted.with_links(&unrelated, |_, _| ()).is_some());
+    restarted.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_first_delete_after_restart_preloads_kept_dependency_rows() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let owner = text(&session.info(), "id").to_owned();
