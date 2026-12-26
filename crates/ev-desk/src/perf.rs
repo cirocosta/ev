@@ -78,6 +78,14 @@ pub const CASES: &[Case] = &[
     // keep the near-4k workload for comparisons with the measured baseline.
     Case::new("desk.preview_scroll_4k", 150, preview_scroll_4k).zero_alloc(),
     Case::new("desk.preview_edit_200k", 8000, preview_edit_200k),
+    Case::new("desk.preview_edit_ui_50k", 0, |run| {
+        preview_edit_ui(run, 50 * 1024);
+    })
+    .report_only(),
+    Case::new("desk.preview_edit_ui_200k", 0, |run| {
+        preview_edit_ui(run, 200 * 1024);
+    })
+    .report_only(),
     // existing open/resize budgets; no measured speed claim yet.
     Case::new("desk.preview_expand_open", 8000, preview_expand::open),
     Case::new("desk.preview_expand_resize", 500, preview_expand::resize),
@@ -2265,6 +2273,73 @@ fn timeline_frames(run: &mut Run, step: fn(&mut crate::timeline::TimelineView, b
     });
 }
 
+/// Shows `text` as a preview, and returns an edit of its source.
+fn preview_editor(bench: &mut dyn Bench, text: &str) -> impl Fn(&mut dyn Bench) + use<> {
+    preview_world(bench, text);
+    let cx = ev_edit::doc::Cx::default();
+    let desk = bench.desk();
+    let source = desk.preview_source(desk.views.shown.unwrap()).unwrap();
+    move |bench| {
+        if let Some(tab) = bench.desk().views.file_mut(source) {
+            let doc = tab.host.editor_mut().document_mut();
+            doc.goto_line(400);
+            let key = ev_host::KeyEvent::new(ev_host::KeyState::Down, ev_host::Key::char('i'))
+                .with_text("i");
+            doc.key(&key, &cx);
+            doc.text_event(&ev_host::TextEvent::Commit("x".into()), &cx);
+            let escape = ev_host::KeyEvent::new(ev_host::KeyState::Down, ev_host::Key::Escape);
+            doc.key(&escape, &cx);
+        }
+    }
+}
+
+/// `desk.preview_edit_ui`: the part of `desk.preview_edit_200k` that the UI
+/// thread pays: the edit and every frame until the preview shows it, without
+/// the wait for the runtime between them.
+fn preview_edit_ui(run: &mut Run, bytes: usize) {
+    let spec = Spec {
+        follows: 1,
+        replay: 200,
+        ..CALM
+    };
+    with_world(spec, run, |bench, run| {
+        let text = markdown_document(bytes);
+        let edit = preview_editor(bench, &text);
+        let (mut worst, mut frames, mut wall) = (0, 0_u32, Duration::ZERO);
+        for warm in (0..80).map(|n| n < 20) {
+            let started = Instant::now();
+            let ((), mut sum) = ev_gauge::measure(|| edit(bench));
+            bench.nudge();
+            loop {
+                let Measured { sample, stats } = bench.measured();
+                if stats.is_some() {
+                    sum.nanos += sample.nanos;
+                    sum.allocs += sample.allocs;
+                    sum.alloc_bytes += sample.alloc_bytes;
+                    sum.instructions += sample.instructions;
+                    if !warm {
+                        worst = worst.max(sample.nanos);
+                        frames += 1;
+                    }
+                }
+                if preview_drawn(bench.desk()) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            if !warm {
+                wall += started.elapsed();
+                run.record(sum);
+            }
+        }
+        run.note("bytes", text.len() as f64);
+        run.note("worst_frame_us", worst as f64 / 1000.0);
+        // the wait polls every 200 us
+        run.note("shown_after_us", wall.as_secs_f64() * 1e6 / 60.0);
+        run.note("frames_per_edit", f64::from(frames) / 60.0);
+    });
+}
+
 /// `desk.preview_edit_200k`: from an edit of a 200 KiB Markdown file to
 /// its preview showing it: the frame that asks, the derivation on the
 /// runtime (its limits, the parse, the rows, the region that changed),
@@ -2277,22 +2352,7 @@ fn preview_edit_200k(run: &mut Run) {
     };
     with_world(spec, run, |bench, run| {
         let text = markdown_document(200 * 1024);
-        preview_world(bench, &text);
-        let cx = ev_edit::doc::Cx::default();
-        let desk = bench.desk();
-        let source = desk.preview_source(desk.views.shown.unwrap()).unwrap();
-        let edit = |bench: &mut dyn Bench| {
-            if let Some(tab) = bench.desk().views.file_mut(source) {
-                let doc = tab.host.editor_mut().document_mut();
-                doc.goto_line(400);
-                let key = ev_host::KeyEvent::new(ev_host::KeyState::Down, ev_host::Key::char('i'))
-                    .with_text("i");
-                doc.key(&key, &cx);
-                doc.text_event(&ev_host::TextEvent::Commit("x".into()), &cx);
-                let escape = ev_host::KeyEvent::new(ev_host::KeyState::Down, ev_host::Key::Escape);
-                doc.key(&escape, &cx);
-            }
-        };
+        let edit = preview_editor(bench, &text);
         for _ in 0..20 {
             edit(bench);
             bench.nudge();
