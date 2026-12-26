@@ -108,8 +108,12 @@ def check(root: Path) -> list[str]:
     @cache
     def summarize_document(path: Path) -> tuple[int, set[str], list[tuple[int, str]]]:
         text = path.read_text(encoding="utf-8")
+        # read_text normalizes CRLF and CR; Unicode separators stay in the line.
+        line_count = text.count("\n")
+        if text and not text.endswith("\n"):
+            line_count += 1
         tokens = parser.parse(text)
-        return len(text.splitlines()), anchors(tokens), list(links(tokens))
+        return line_count, anchors(tokens), list(links(tokens))
 
     def anchors_of(target: Path) -> set[str]:
         return summarize_document(target)[1]

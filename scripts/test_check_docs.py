@@ -111,6 +111,13 @@ class DocumentationChecks(unittest.TestCase):
         self.write("README.md", "line\n" * 501)
         self.assertIn("README.md:501", check(self.root)[0])
 
+    def test_line_limit_counts_physical_lines(self):
+        at_limit = "line\n" * 499 + "line\u2028continues"
+        self.write("README.md", at_limit)
+        self.assertEqual(check(self.root), [])
+        self.write("README.md", at_limit + "\nlast line")
+        self.assertEqual(check(self.root), ["README.md:501: 501 lines; limit is 500"])
+
     def test_reference_labels_normalize_internal_whitespace(self):
         self.write(
             "docs/README.md", "[broken][page   name]\n\n[page name]: absent.md\n"
