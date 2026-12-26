@@ -1,0 +1,20 @@
+Source PR head a0c828446490a74156bf7812a821c84839e1f605
+Session/server baseline revision 877a828a9bdcfc8496cdfc531ecee09d34439fb5
+ apps/ios/EvKit/Sources/EvKit/Archive.swift     | 4 ++--
+ apps/ios/EvMobile/SessionList/BulkSelect.swift | 5 ++---
+ crates/ev-desk/src/chrome/archives.rs          | 2 +-
+ crates/ev-desk/src/slash.rs                    | 2 +-
+ crates/ev-desk/tests/desk/archives_checks.rs   | 4 ++++
+ crates/ev-desk/tests/desk/slash.rs             | 9 +++++++++
+ 6 files changed, 19 insertions(+), 7 deletions(-)
+ev-session before/after subtree hashes
+f8aa438989aa86ee8ca60f1ec78b9bc938d4685a
+f8aa438989aa86ee8ca60f1ec78b9bc938d4685a
+ev-server before/after subtree hashes
+0382219caed674b7fdfa037abc14086dcc26be33
+0382219caed674b7fdfa037abc14086dcc26be33
+ev-live before/after subtree hashes
+7cc718ca3c99f5a7f874f01afaf3c46e34fd6b9d
+7cc718ca3c99f5a7f874f01afaf3c46e34fd6b9d
+Integration merge-tree verification
+aa28fa48f67b86d89717aef774d610baff31a1e3

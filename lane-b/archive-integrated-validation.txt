@@ -1,0 +1,9 @@
+f9d25c8fda60546c410e7b8ccc5f879de0f39a99
+5ea3d4a44180e315058084a83207973dd701e2c7
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+swift-driver version: 1.168.6 Apple Swift version 6.4.4 (swiftlang-6.4.4.3.6 clang-2100.5.3.3)
+Target: arm64-apple-macosx27.2.0
+swift frontend parse exit 0
+diff check exit 0

@@ -1,0 +1,15 @@
+6c101a4411712e39f4b0a0c7d26cbc5541d1406568e8a288e0c1bbe75ba3e061  ./archive-integrated-validation.txt
+9b995cd565367b2c3c8640802159e093731ee47c03f103b0e696c529e55a25cc  ./archive-integrated-mac-slash.log
+468c36c97d2d38a895f32c26b053a612a3725675eeca2fb966c183d4f6daf53f  ./archive-final-server.log
+ee6a95d732c089dc4a9d0a985c45738975df13cf0e6141d7de7951ba2567e630  ./archive-final-revision.txt
+a9012ba4400578abec8e0a3ebb110809841f2beb25479ac283ac28e6d7627700  ./archive-integrated-session.log
+9c2897594e8be09504ed0852ca732870efb50975c83ca27635f36d0d6582ba13  ./archive-final-session.log
+96a3fdbd9c5fb217f1d006a63c97699872f32f960d16c176a03ff31f4889a4f4  ./archive-integrated-final-mac-slash.log
+0430133c3c78438f013105c950be1eecd6110807c3b137feaf1fb5eeeda74441  ./archive-final-desk.log
+a027046897dcf251a7e7f3220459c534688a651f70e9d5fe271ef4a6ca99c5c1  ./archive-integrated-mac-archives.log
+a93df9a478b1029c3afc37b0f76b6f76ca6f4c7b06b7a746c28c4e72a5462c36  ./README.md
+8eb25275cc3587b31e338731c0eeb24c2a01be032f44d5af9bf4fa7581abe0a3  ./archive-final-live.log
+51eae699dfd642262426f02c45b19bb579a9ca2d554099dd7852d8eee4826f36  ./source-equivalence.txt
+a45f087802c2fc984678f1ba07cdb5445c8007ff26b764cad6d1da29b0bb7dfd  ./archive-integrated-final-validation.txt
+abff5c6ade53a9426c1bb8f38045aee71936eefe389a37dd1621fe973361e422  ./archive-integrated-final-mac-archives.log
+103ede49f8661e6753e57ad898351978abed4cfdad19a7467256690b5e8780ce  ./archive-integrated-revision.txt

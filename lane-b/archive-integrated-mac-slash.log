@@ -1,0 +1,69 @@
+    Finished `release` profile [optimized] target(s) in 0.34s
+     Running tests/desk/main.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/desk-a542b6119918ca25)
+
+running 47 tests
+test plan_slash::a_confirmed_queue_keeps_its_selection_when_a_peer_switches ... ok
+test plan_slash::a_pending_plan_queues_enter_but_explicit_steer_names_the_open_turn ... ok
+test plan_slash::a_queued_draft_keeps_the_observed_selection_when_a_peer_switches ... ok
+test plan_slash::a_refused_plan_mode_drops_the_color_and_keeps_the_words ... ok
+test plan_slash::a_running_turn_accepts_plan_selection_without_losing_the_draft ... ok
+test plan_slash::a_send_during_plan_confirmation_queues_only_for_a_matching_receipt ... ok
+test plan_slash::a_word_that_starts_like_the_command_typed_key_by_key_stays_text ... ok
+test plan_slash::an_uncertain_guarded_queue_retries_the_original_selection ... ok
+test plan_slash::an_uncertain_plan_mode_is_not_told_as_a_refusal ... ok
+test plan_slash::backspace_in_the_empty_box_leaves_plan_mode_but_a_held_one_does_not ... ok
+test plan_slash::enter_during_pending_leave_queues_after_its_own_receipt ... ok
+test plan_slash::goal_mode_sets_the_text_as_the_objective_and_backspace_leaves_it ... ok
+test plan_slash::key_by_key_the_command_waits_for_its_separator_and_nothing_is_dropped ... ok
+test plan_slash::pending_plan_selection_controls_backspace_and_superseded_aim ... ok
+test plan_slash::same_frame_plan_draft_does_not_queue_after_a_pending_leave ... ok
+test plan_slash::same_frame_plan_text_and_enter_stages_until_plan_is_confirmed ... ok
+test plan_slash::the_plan_chip_does_what_the_separator_does ... ok
+test plan_slash::typing_plan_turns_the_box_into_plan_mode_and_keeps_the_words_after_it ... ok
+test plan_slash::uncertain_explicit_steer_cannot_be_replaced_by_queue ... ok
+test plan_slash::uncertain_staged_queue_requires_explicit_retry_before_steer ... ok
+test slash::a_command_for_the_controller_asks_first_when_another_client_has_control ... ok
+test slash::a_command_that_cannot_run_yet_says_so_and_a_click_takes_a_chip ... ok
+test slash::a_command_that_matches_nothing_says_so_and_never_sends ... ok
+test slash::a_line_that_adds_text_to_a_command_without_choices_is_a_message ... ok
+test slash::a_multiline_model_draft_is_a_message ... ok
+test slash::a_pointer_model_pick_restores_focus_in_its_release_frame ... ok
+test slash::a_refreshed_model_catalog_keeps_the_highlighted_model ... ok
+test slash::a_slash_shows_the_commands_as_chips_and_typing_filters_them ... FAILED
+test slash::a_voice_command_consumes_only_the_accepted_attempt_and_draft ... ok
+test slash::changing_codex_model_keeps_a_supported_effort ... ok
+test slash::duplicate_model_names_keep_the_actual_provider_when_switching ... ok
+test slash::effort_lists_the_values_and_marks_the_one_in_use ... ok
+test slash::escape_clears_the_box_and_does_not_stop_the_turn ... ok
+test slash::goal_mode_sets_the_objective_with_the_text_kept_until_the_server_has_it ... ok
+test slash::goal_start_confirms_takeover_in_the_guarded_request ... ok
+test slash::goal_start_targets_the_displayed_goal ... ok
+test slash::live_voice_strip_follows_the_room_and_preserves_typed_text ... ok
+test slash::local_commands_run_and_clear_the_box ... ok
+test slash::long_remote_model_hints_scroll_to_the_last_name_without_moving_the_input ... ok
+test slash::model_and_effort_picks_preserve_text_queued_in_the_same_frame ... ok
+test slash::stop_keeps_its_text_until_the_server_accepts_and_a_refusal_keeps_it ... ok
+test slash::stop_keeps_its_text_when_the_turn_id_is_missing ... ok
+test slash::stop_without_a_turn_says_so ... ok
+test slash::switching_sessions_keeps_the_call_and_cancelling_a_move_preserves_both_drafts ... ok
+test slash::tab_shows_a_commands_choices_and_picking_one_stages_it_for_the_next_message ... ok
+test slash::the_voice_button_sits_inside_the_box_on_its_trailing_edge ... ok
+test slash::up_and_down_wrap_around_and_the_footer_follows_the_highlight ... ok
+
+failures:
+
+---- slash::a_slash_shows_the_commands_as_chips_and_typing_filters_them stdout ----
+
+thread 'slash::a_slash_shows_the_commands_as_chips_and_typing_filters_them' (12345295) panicked at crates/ev-desk/tests/desk/slash.rs:83:5:
+assertion `left == right` failed
+  left: ["/archive", "/search"]
+ right: ["/archive"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    slash::a_slash_shows_the_commands_as_chips_and_typing_filters_them
+
+test result: FAILED. 46 passed; 1 failed; 0 ignored; 0 measured; 1939 filtered out; finished in 0.46s
+
+error: test failed, to rerun pass `-p ev-desk --test desk`

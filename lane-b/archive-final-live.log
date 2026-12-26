@@ -1,0 +1,21 @@
+   Compiling ev-protocol v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/archive-clean-final/crates/ev-protocol)
+   Compiling ev-client v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/archive-clean-final/crates/ev-client)
+   Compiling ev-live v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/archive-clean-final/crates/ev-live)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 28.66s
+     Running tests/live/main.rs (/home/cirocosta/.cache/dot-ev2334.lSyMMY/target/debug/deps/live-8adaec6a0a32d324)
+
+running 11 tests
+test archive_ops::a_damaged_journal_is_refused_with_the_old_words ... ok
+test archive_ops::a_deletion_goes_leaves_first_and_keeps_a_parent_whose_child_stays ... ok
+test archive_ops::a_deletion_is_refused_when_a_new_subagent_appeared_under_a_target ... ok
+test archive_ops::a_deletion_is_refused_when_a_target_was_resumed ... ok
+test archive_ops::a_deletion_is_refused_when_an_unlisted_parent_names_a_target_id ... ok
+test archive_ops::a_deletion_is_refused_when_the_parent_of_a_target_went_live ... ok
+test archive_ops::a_plan_lists_children_first_and_refuses_what_is_not_safe ... ok
+test archive_ops::an_archive_closes_the_subagents_first_and_stores_the_summary_with_the_owner ... ok
+test archive_ops::an_offline_peer_refuses_the_plan ... ok
+test archive_ops::control_is_claimed_only_when_the_user_confirmed ... ok
+test archive_ops::the_first_step_that_fails_stops_the_owner ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 391 filtered out; finished in 0.01s
+
