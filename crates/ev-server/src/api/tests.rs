@@ -1876,6 +1876,45 @@ fn seed_archive_directory(app: &App, id: &str) -> std::path::PathBuf {
 }
 
 #[tokio::test]
+async fn archive_review_cannot_replace_an_incomplete_legacy_receipt() {
+    let (_root, app) = fixture(true);
+    let id = "e".repeat(32);
+    let cwd = seed_archive_directory(&app, &id);
+    let session = app.sessions.get(&id).unwrap();
+    session.fail_journal_sync_for("archive");
+    app.sessions
+        .archive_with(
+            &id,
+            "test",
+            ev_protocol::ArchiveRequest {
+                keep_workspace: true,
+                expected_turn: Some(String::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert!(session.is_closed());
+    let committed = session.events();
+    let path = format!("/v1/sessions/{id}/archive");
+    let with_review =
+        r#"{"expected_turn":"","review":{"summary":"not part of the original receipt"}}"#;
+    let refused = request(app.clone(), "PUT", &path, with_review).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(session.events(), committed);
+    let original = r#"{"expected_turn":""}"#;
+    assert_eq!(
+        request(app.clone(), "PUT", &path, original).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        session.info()["archive"],
+        json!({"complete":true,"keep_workspace":true})
+    );
+    assert!(cwd.is_dir());
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn archive_cleanup_only_preserves_the_existing_archive_decision() {
     let (root, app) = fixture(true);
     let id = "e".repeat(32);

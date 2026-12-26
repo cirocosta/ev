@@ -246,7 +246,7 @@ fn the_first_step_that_fails_stops_the_owner() {
 }
 
 #[test]
-fn control_is_claimed_only_when_the_user_confirmed_and_discard_names_one_session() {
+fn control_is_claimed_only_when_the_user_confirmed() {
     let rig = rig(tree(), Vec::new(), false);
     rig.directory("the tree", |d| d.total == 5);
     rig.wire
@@ -261,7 +261,7 @@ fn control_is_claimed_only_when_the_user_confirmed_and_discard_names_one_session
     );
     let mode = ArchiveMode {
         claim: true,
-        discard: Some(SessionKey::new("alpha", "child")),
+        discard: None,
     };
     rig.archive("owner", mode);
     let calls = rig.calls();
@@ -269,10 +269,26 @@ fn control_is_claimed_only_when_the_user_confirmed_and_discard_names_one_session
         &calls[1..],
         [
             "archive grand claim=true force=false owner=false",
-            "archive child claim=true force=true owner=false",
+            "archive child claim=true force=false owner=false",
             "archive owner claim=true force=false owner=true",
         ]
     );
+}
+
+#[test]
+fn retired_discard_mode_refuses_before_archiving_any_child() {
+    let rig = rig(tree(), Vec::new(), false);
+    rig.directory("the tree", |d| d.total == 5);
+    let report = rig.archive(
+        "owner",
+        ArchiveMode {
+            claim: true,
+            discard: Some(SessionKey::new("alpha", "child")),
+        },
+    );
+    assert!(report.archived.is_empty());
+    assert!(matches!(report.stopped, Some((_, ArchiveError::Failed(_)))));
+    assert!(rig.calls().is_empty());
 }
 
 #[test]

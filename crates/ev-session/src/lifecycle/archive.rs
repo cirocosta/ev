@@ -324,9 +324,9 @@ impl Session {
                 "the active turn changed before archive; refresh the session before retrying",
             ));
         }
-        if archive.keep_workspace && owner.state.review.is_some() {
+        if archive.keep_workspace && (archive.review.is_some() || owner.state.review.is_some()) {
             return Err(SessionError::invalid(
-                "reviewed archives cannot keep the workspace",
+                "a retained historical archive receipt cannot include a review",
             ));
         }
         if let Some(close) = pending_close.filter(|close| !close.is_null())
