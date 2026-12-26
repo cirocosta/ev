@@ -38,6 +38,8 @@ pub struct SkillCatalog {
 #[derive(Clone, Debug, Default, PartialEq)]
 #[allow(clippy::struct_excessive_bools)] // independent facts a panel reads
 pub struct SessionFacts {
+    /// durable conversation identity, including on a restored closed tab.
+    pub assistant: Option<Arc<ev_protocol::Assistant>>,
     /// The provider as the session records it; empty is codex, ev's own
     /// loop. The model and effort are on the snapshot.
     pub provider: Arc<str>,
@@ -102,6 +104,10 @@ impl SessionFacts {
         let (root, skills) = transcript.skills();
         let (_, sources) = transcript.instructions();
         Self {
+            assistant: shared(
+                session.assistant.as_ref(),
+                prev.and_then(|p| p.assistant.as_ref()),
+            ),
             provider: shared_str(&settings.provider, prev.map(|p| &p.provider)),
             permissions: shared_str(&settings.permissions, prev.map(|p| &p.permissions)),
             created: session.created,

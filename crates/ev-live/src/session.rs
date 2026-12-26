@@ -69,6 +69,7 @@ use crate::timeline::control::{
 use crate::tree::{Change, Tree};
 
 pub(crate) mod captions;
+mod history;
 mod inline;
 #[cfg(all(test, feature = "probe"))]
 mod replay_tests;
@@ -189,13 +190,17 @@ pub(crate) enum Local {
         valid: tokio_util::sync::CancellationToken,
     },
     /// Show or hide the child under a `Child` row (see `inline`).
-    Inline { call: RowId, open: bool },
+    Inline {
+        call: RowId,
+        open: bool,
+    },
     /// The call index got its first watcher (`true`) or lost its last.
     WatchCalls(bool),
     /// The session's last tab closed: its children are released.
     Release,
     /// A child the follow watches published a snapshot.
     ChildChanged(SessionKey),
+    Earlier,
     /// The message this client starts the session with, before the journal
     /// has it, or that it will not be sent after all.
     Opening(Option<Arc<str>>),
@@ -215,6 +220,8 @@ struct Own {
 pub struct SessionSnap {
     pub id: Arc<str>,
     pub rows: Tree<Row>,
+    /// read-only chat rows before this journal's own rows.
+    pub history_len: usize,
     pub status: Status,
     pub(crate) follow_origin: Option<Arc<crate::DirectoryRoute>>,
     pub(crate) incarnation: Option<Arc<str>>,
@@ -403,6 +410,7 @@ impl SessionSnap {
         Self {
             id,
             rows: Tree::new(),
+            history_len: 0,
             status: Status::Connecting,
             follow_origin: None,
             incarnation: None,
@@ -906,7 +914,7 @@ impl Folder {
             Local::WatchCalls(on) => self.watch_calls(on),
             Local::Release => self.release_children(),
             // the follow task reads the child's slot itself.
-            Local::ChildChanged(_) => {}
+            Local::ChildChanged(_) | Local::Earlier => {}
         }
     }
 
@@ -1265,6 +1273,7 @@ impl Folder {
         let snap = SessionSnap {
             id: Arc::clone(&self.id),
             rows,
+            history_len: 0,
             status: self.status.clone(),
             follow_origin: self.follow_origin.clone(),
             incarnation: state.session.incarnation.as_deref().map(|incarnation| {
@@ -1431,6 +1440,7 @@ struct Publisher {
     /// What the follow does for the children it inlines.
     children: ChildHandle,
     links: FxHashMap<SessionKey, Link>,
+    history: history::History,
     /// Where a watcher of a child tells this task it published.
     watching: UnboundedSender<Local>,
     cancel: CancellationToken,
@@ -1596,11 +1606,16 @@ impl Publisher {
     /// folder then asks for the children.
     fn local(&mut self, local: Local) {
         let was_pending = self.folder.has_pending();
-        if let Local::ChildChanged(key) = &local {
+        if matches!(local, Local::Earlier) {
+            self.request_earlier();
+        } else if let Local::ChildChanged(key) = &local {
             if let Some(link) = self.links.get(key) {
                 link.unread.store(false, Ordering::Release);
                 let snap = link.slot.load();
                 self.folder.child_snapshot(key, &snap);
+                if self.history.waiting.as_ref() == Some(key) && self.history.ready(&snap) {
+                    self.folder.pending.news = true;
+                }
             }
         } else {
             self.folder.local(local);
@@ -1734,6 +1749,7 @@ impl Publisher {
         self.prune_timeline();
         let started = Instant::now();
         let mut snap = self.folder.snapshot(Duration::ZERO);
+        self.project_history(&mut snap);
         let built = Instant::now();
         snap.derive = built - started;
         snap.lag = self.oldest.take().map_or(Duration::ZERO, |at| built - at);
@@ -1838,6 +1854,7 @@ pub(crate) async fn follow_counting(
         oldest: None,
         children,
         links: FxHashMap::default(),
+        history: history::History::default(),
         watching: tell,
         cancel: cancel.clone(),
         timeline_pending: Vec::new(),
