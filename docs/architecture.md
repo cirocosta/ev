@@ -110,6 +110,10 @@ recorded volume, managed workspace, and discovery links before use. For
 managed projects it verifies the existing store without creating or syncing
 the managed root.
 
+[Session creation](../crates/ev-session/src/lifecycle/creation.rs) allocates
+private general directories for ordinary sessions and assistants without a
+project. It does so only after admission determines that a session is new.
+
 [Volume admission](../crates/ev-session/src/volumes.rs) owns the request
 shape and resolves provider settings only for new sessions. Exact retries
 reuse recorded settings instead of consulting the current provider config.

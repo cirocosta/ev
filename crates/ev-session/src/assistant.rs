@@ -263,10 +263,7 @@ impl Manager {
                     description["cwd"] = json!(project.path);
                     description["assistant_project"] = json!(project);
                 } else {
-                    let general =
-                        crate::lifecycle::private_directory(&self.config.directory, "general")?;
-                    let cwd =
-                        crate::lifecycle::private_directory(&general, &format!("assistant-{id}"))?;
+                    let cwd = self.allocate_general_directory(&format!("assistant-{id}"))?;
                     description["cwd"] = json!(cwd);
                 }
                 self.discover_named(description, &stored)?;

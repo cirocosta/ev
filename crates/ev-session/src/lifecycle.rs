@@ -1,12 +1,11 @@
 //! Journal-driven creation, independent history branches and resource retirement.
 use crate::error::dirty_as_conflict;
 use crate::{
-    Arc, AuthoritativeState, Duration, Manager, Ordering, Path, PathBuf, Result, Session,
-    SessionError, Value, fs, lock,
+    Arc, AuthoritativeState, Duration, Manager, Ordering, Result, Session, SessionError, Value, fs,
+    lock,
 };
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
 mod archive;
 mod branch_stage;
@@ -56,45 +55,6 @@ pub(crate) fn validate_history(events: &[Value]) -> Result<AuthoritativeState> {
     }
     Ok(state)
 }
-pub(crate) fn private_directory(parent: &Path, name: &str) -> Result<PathBuf> {
-    use rustix::fs::{Mode, OFlags, mkdirat, open, openat};
-    let root = open(
-        parent,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|error| SessionError::invalid(error.to_string()))?;
-    match mkdirat(&root, name, Mode::RWXU) {
-        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
-        Err(error) => return Err(SessionError::invalid(error.to_string())),
-    }
-    let fd = openat(
-        &root,
-        name,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|_| {
-        SessionError::invalid(
-            "general session directory must be a private directory, not a symlink",
-        )
-    })?;
-    let metadata = fs::File::from(fd).metadata()?;
-    if metadata.permissions().mode() & 0o777 != 0o700 {
-        return Err(SessionError::invalid(
-            "general session directory must be private (mode 0700)",
-        ));
-    }
-    let path = parent.join(name);
-    let actual = fs::symlink_metadata(&path)?;
-    if !actual.is_dir() || actual.dev() != metadata.dev() || actual.ino() != metadata.ino() {
-        return Err(SessionError::invalid(
-            "general session directory changed during allocation; retry",
-        ));
-    }
-    fs::File::open(parent)?.sync_all()?;
-    Ok(path)
-}
 
 pub(crate) fn run_project<T>(
     future: impl std::future::Future<Output = ev_store::Result<T>>,
@@ -119,6 +79,7 @@ thread_local! {
 #[cfg(test)]
 mod tests {
     use ev_protocol::ArchiveRequest;
+    use std::os::unix::fs::PermissionsExt as _;
     use tokio_util::sync::CancellationToken;
 
     use super::archive::normalize_review;
@@ -126,8 +87,8 @@ mod tests {
     use super::*;
     use crate::journal::AppendClass;
     use crate::{
-        AtomicBool, BTreeMap, Config, ErrorCode, Parent, ResourceCleanup, Settings, json, new_id,
-        now, text,
+        AtomicBool, BTreeMap, Config, ErrorCode, Parent, PathBuf, ResourceCleanup, Settings, json,
+        new_id, now, text,
     };
 
     pub(super) struct Fixture {
