@@ -39,7 +39,7 @@ pub(crate) fn review(call: &Call) -> Reply {
         ),
         Operation::Files { trees } => Answer::Files(git.files(&trees)?),
         Operation::Patch { trees, path } => Answer::Patch(git.patch(&trees, &path)?),
-        Operation::Worktree | Operation::WorktreeWithConflicts => Answer::Worktree(git.worktree()?),
+        Operation::WorktreeWithConflicts => Answer::Worktree(git.worktree()?),
         Operation::WorktreeSummary => Answer::WorktreeSummary(git.worktree_summary()?),
         Operation::WorktreePatch { group, path } => {
             Answer::Patch(git.worktree_patch(group, &path)?)

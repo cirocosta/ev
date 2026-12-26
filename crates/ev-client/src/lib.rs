@@ -645,25 +645,7 @@ impl Client {
         self.accepted(session, &Command::Answer(answer))
     }
 
-    /// Uploads an image to a session, for an input to name, and answers
-    /// how the server describes it. `progress` learns how many bytes
-    /// were written.
-    pub fn upload(
-        &self,
-        session: &str,
-        mime: &str,
-        bytes: &[u8],
-        progress: &mut dyn FnMut(usize),
-    ) -> Result<ev_protocol::Attachment, Error> {
-        self.upload_path(
-            &format!("/v1/sessions/{session}/blobs"),
-            mime,
-            bytes,
-            progress,
-        )
-    }
-
-    /// Uploads only to the selected session incarnation; older servers reject this route.
+    /// Uploads only to the selected session incarnation. Progress reports bytes written.
     pub fn upload_guarded(
         &self,
         session: &str,

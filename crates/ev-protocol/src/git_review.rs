@@ -58,7 +58,6 @@ pub enum Operation {
     Commit { id: String },
     Files { trees: Trees },
     Patch { trees: Trees, path: String },
-    Worktree,
     WorktreeWithConflicts,
     WorktreeSummary,
     WorktreePatch { group: ChangeGroup, path: String },
@@ -228,6 +227,18 @@ mod tests {
 
     fn encoded(patch: &Patch) -> Value {
         serde_json::to_value(patch).expect("a patch encodes")
+    }
+
+    #[test]
+    fn worktree_queries_require_the_conflict_aware_operation() {
+        let query = |kind| json!({"root": "/work", "operation": {"kind": kind}});
+        assert!(serde_json::from_value::<Query>(query("worktree")).is_err());
+        assert_eq!(
+            serde_json::from_value::<Query>(query("worktree_with_conflicts"))
+                .unwrap()
+                .operation,
+            Operation::WorktreeWithConflicts
+        );
     }
 
     #[test]

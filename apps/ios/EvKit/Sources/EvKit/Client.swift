@@ -334,12 +334,7 @@ public final class EvClient: Sendable {
         }
     }
 
-    /// Uploads an image without checking the session incarnation.
-    public func uploadBlob(_ session: String, data: Data, mime: String, name: String) async throws -> Attachment {
-        try await postBlob("/v1/sessions/\(session)/blobs", data: data, mime: mime, name: name)
-    }
-
-    /// Uploads only to the selected session on a server advertising `session-inputs-v3`.
+    /// Uploads only to the selected session incarnation.
     public func uploadBlob(
         _ session: String, expectedIncarnation: String, data: Data, mime: String, name: String
     ) async throws -> Attachment {

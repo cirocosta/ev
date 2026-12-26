@@ -221,7 +221,7 @@ impl Source for Fixture {
                 staged: usize::from(self.dirty),
                 conflicted: 0,
             }),
-            Operation::Worktree | Operation::WorktreeWithConflicts => Answer::Worktree(roster),
+            Operation::WorktreeWithConflicts => Answer::Worktree(roster),
             Operation::Files { .. } => Answer::Files(files()),
             Operation::Commit { id } => Answer::Commit(
                 commits

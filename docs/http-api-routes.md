@@ -297,7 +297,7 @@ Budget `0` removes the cap; omission starts unlimited or keeps existing cap on e
 
 Check API 10 and `session-inputs-v3` on the selected owner. Freeze exact request, attachment refs, owner, route, session ID, input ID, incarnation and known lineage. Use the nonempty session `incarnation` as `expected_incarnation` for claim, settings, planning, shell, targeted interrupt, goal and input; the guard is nested for `input.submit_plan`. Incarnation survives restart; journal lineage can change on repair/restart. Empty/null is invalid; omitted wire guard is unfenced. Missing/mismatched incarnation answers `409 input_incarnation_mismatch` for input or `409 session_incarnation_mismatch` for the other guarded operations. If capability is absent, keep the draft and upgrade; an old journal without an incarnation stays readable/exportable, but start a new session to send. Upgrade the client before writing to a newer API.
 
-Upload images to `POST /v1/sessions/{id}/incarnations/{incarnation}/blobs` (raw PNG/JPEG/GIF; 16 MiB, 8192 pixels on either side; 128 MiB session cap). Keep returned `ref`, `mime`, `size`, `width`, `height`; submit the `ref`. Stale or missing incarnation conflicts; never retry via an unguarded upload.
+Upload images to `POST /v1/sessions/{id}/incarnations/{incarnation}/blobs` (raw PNG/JPEG/GIF; 16 MiB, 8192 pixels on either side; 128 MiB session cap). Keep returned `ref`, `mime`, `size`, `width`, `height`; submit the `ref`. A stale incarnation conflicts; an upload without an incarnation has no matching route. Do not retry against a replacement session.
 
 Successful admission returns `{seq,input:{id,seq},lineage}`; a valid blank no-op returns only `{seq}`. An empty or sequence-only success response for a nonblank submission is not admission evidence. Treat it as uncertain and reconcile the original input ID. `input.seq` is the unchanged accepting record on exact replay; top-level `seq` may be later. Neither advances the stream cursor. Check a lost reply at `GET /v1/sessions/{id}/inputs/{input}` on the same owner. Response: `id`, accepting `seq`, `lineage`, `incarnation` (legacy `null`), `status`, optional `resolved_seq` and `turn`, no text.
 
@@ -352,7 +352,6 @@ Resolve `path` from the session's working directory or, for skill routes, the in
 | `GET /v1/sessions/{id}/incarnations/{incarnation}/transcript` | client | Read the committed native journal as UTF-8 JSONL (up to 2.5 MiB, no NUL, no-store). This never recovers a dormant session or returns a partial capture. Use the displayed incarnation on its original route. Never fall back to `/file`. |
 | `GET /v1/sessions/{id}/incarnations/{incarnation}/records` | client | The committed journal lines after sequence number `after` (default 0), byte for byte as stored, as UTF-8 JSONL. A page holds whole lines up to 8 MiB, or one longer line; an empty answer is the end of the journal. It works for supported sessions, including long ones, and never loads a dormant session. A changed incarnation answers `409`. |
 | `POST /v1/sessions/{id}/incarnations/{incarnation}/blobs` | client | Uploads an image only for the selected session incarnation. See [guarded uploads](#recover-input). |
-| `POST /v1/sessions/{id}/blobs` | client | Legacy upload without an incarnation guard. |
 | `GET /v1/sessions/{id}/blobs/{ref}` | client | The attachment's bytes. Immutable, so the response is cacheable for a year. |
 | `GET /v1/sessions/{id}/skill/file` | client | As `file`, inside a skill. |
 | `PUT /v1/sessions/{id}/skill/file` | client | As `file`, inside a skill. |
@@ -381,7 +380,7 @@ Give `seq` and exactly one of `block` (one-based ordinal of closed Mermaid/SVG f
 
 The `checkouts` operation suggests directories with Git markers at the requested directory and among its direct children. It reports whether the list reached its scan limit. Discovery resolves a candidate to its canonical worktree and returns the refs and their commit IDs. Review operations read history, commit metadata, changed files and one file patch at a time. Use the discovered root and full commit IDs for subsequent commit reads.
 
-`worktree_summary` counts staged, unstaged, and conflicted paths separately. Use `worktree_with_conflicts` for a list that reports each unresolved path once as `conflicted`. Older servers reject this operation. Servers that support it return the same `worktree` answer for both operations; do not fall back to the legacy `worktree` operation when conflict classification is required. `worktree_patch` returns the conflict status without ordinary two-tree hunks. These reads do not fetch or change the repository.
+`worktree_summary` counts staged, unstaged, and conflicted paths separately. Use `worktree_with_conflicts` for a list that reports each unresolved path once as `conflicted`. The response kind is `worktree`; the obsolete `worktree` request operation is not supported. `worktree_patch` returns the conflict status without ordinary two-tree hunks. These reads do not fetch or change the repository.
 
 ## Terminals
 A terminal is a shell that the server runs in a session's working directory.

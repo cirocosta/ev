@@ -19,11 +19,9 @@ private let ref = String(repeating: "ab", count: 32)
         mime: "image/png",
         name: "image"
     )
-    let plain = try await client.uploadBlob("s", data: bytes, mime: "image/png", name: "image")
     #expect(guarded == Attachment(ref: ref, name: "image", mime: "image/png"))
-    #expect(plain == guarded)
     #expect(ServerStub.requests(of: client).map { $0.url?.path } == [
-        "/v1/sessions/s/incarnations/first-life/blobs", "/v1/sessions/s/blobs",
+        "/v1/sessions/s/incarnations/first-life/blobs",
     ])
 }
 

@@ -105,12 +105,13 @@ fn exercise_preview(
     let before = workspace_before(work);
     let pixel_sizes = SIZES.map(|(w, h)| (u32::from(w), u32::from(h)));
     let screenshots = pixel_sizes.map(|(w, h)| common::png(w, h));
+    let incarnation = client.session(&key.id).unwrap().incarnation.unwrap();
     let attachments: Vec<_> = screenshots
         .iter()
         .zip(NAMES)
         .map(|(bytes, name)| {
             let mut a = client
-                .upload(&key.id, "image/png", bytes, &mut |_| {})
+                .upload_guarded(&key.id, &incarnation, "image/png", bytes, &mut |_| {})
                 .unwrap();
             a.name = name.into();
             assert_eq!(a.reference, hash(bytes));

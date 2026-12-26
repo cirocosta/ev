@@ -264,10 +264,13 @@ async fn input_receipt_recovery_uses_durable_input_ids() {
     assert_eq!(status("bad").await.status(), StatusCode::BAD_REQUEST);
 
     let gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
-    let upload = Request::post(format!("/v1/sessions/{id}/blobs"))
-        .header("X-Ev-Client", "test")
-        .body(Body::from(gif.as_slice()))
-        .unwrap();
+    let upload = Request::post(format!(
+        "/v1/sessions/{id}/incarnations/{}/blobs",
+        incarnation.as_str().unwrap()
+    ))
+    .header("X-Ev-Client", "test")
+    .body(Body::from(gif.as_slice()))
+    .unwrap();
     let response = crate::router(app.clone()).oneshot(upload).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let blob_ref = value(response).await["ref"].clone();
@@ -7844,7 +7847,7 @@ async fn guarded_blob_uploads_cannot_cross_session_incarnations() {
     assert_eq!(replacement.blob(&reference).unwrap(), gif);
     assert_eq!(
         upload(format!("{path}/blobs")).await.status(),
-        StatusCode::OK
+        StatusCode::NOT_FOUND
     );
     app.sessions.shutdown().unwrap();
 }
@@ -7859,18 +7862,14 @@ async fn the_blob_body_limit_is_the_sessions_blob_cap() {
         .as_str()
         .unwrap()
         .to_owned();
-    for path in [
-        format!("/v1/sessions/{id}/blobs"),
-        format!("/v1/sessions/{id}/incarnations/{incarnation}/blobs"),
+    let path = format!("/v1/sessions/{id}/incarnations/{incarnation}/blobs");
+    // a body at the cap reaches the session, which rejects its type.
+    for (size, status) in [
+        (ev_session::MAX_BLOB, StatusCode::BAD_REQUEST),
+        (ev_session::MAX_BLOB + 1, StatusCode::PAYLOAD_TOO_LARGE),
     ] {
-        // a body at the cap reaches the session, which rejects its type.
-        for (size, status) in [
-            (ev_session::MAX_BLOB, StatusCode::BAD_REQUEST),
-            (ev_session::MAX_BLOB + 1, StatusCode::PAYLOAD_TOO_LARGE),
-        ] {
-            let response = request(app.clone(), "POST", &path, &"a".repeat(size)).await;
-            assert_eq!(response.status(), status, "{path}: {size}");
-        }
+        let response = request(app.clone(), "POST", &path, &"a".repeat(size)).await;
+        assert_eq!(response.status(), status, "{path}: {size}");
     }
     app.sessions.shutdown().unwrap();
 }
