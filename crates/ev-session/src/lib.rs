@@ -3041,40 +3041,6 @@ thread_local! {
     static BEFORE_NOTE: std::cell::Cell<Option<NoteHook>> = const { std::cell::Cell::new(None) };
 }
 
-/// File identity used to revalidate passive reads and volume dependency proofs.
-fn journal_stamp(path: &Path) -> Result<String> {
-    let metadata = fs::symlink_metadata(path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            SessionError::not_found()
-        } else {
-            e.into()
-        }
-    })?;
-    if !metadata.is_file() {
-        return Err(SessionError::invalid(
-            "session journal must be a regular file",
-        ));
-    }
-    Ok(stamp(&metadata))
-}
-
-fn stamp(metadata: &fs::Metadata) -> String {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        format!(
-            "{}:{}:{}:{}:{}",
-            metadata.dev(),
-            metadata.ino(),
-            metadata.len(),
-            metadata.mtime(),
-            metadata.mtime_nsec()
-        )
-    }
-    #[cfg(not(unix))]
-    format!("{}:{:?}", metadata.len(), metadata.modified())
-}
-
 /// Whether the server prepares this session's directory after recording it:
 /// a managed project workspace or a session volume.
 fn managed(description: &Value) -> bool {
