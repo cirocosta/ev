@@ -155,11 +155,14 @@ pub fn setting(source: &str, key: &str) -> Option<bool> {
             let after = text[at + matched.len()..].trim_start_matches(['"', '\'']);
             let after = after.trim_start();
             if let Some(value) = after.strip_prefix(':') {
-                let value = value.trim_start();
-                if value.starts_with("true") {
-                    found = Some(true);
-                } else if value.starts_with("false") {
-                    found = Some(false);
+                let token = value
+                    .trim_start()
+                    .split(|c: char| c.is_whitespace() || matches!(c, ',' | '}' | ']'))
+                    .next();
+                match token {
+                    Some("true") => found = Some(true),
+                    Some("false") => found = Some(false),
+                    _ => {}
                 }
             }
         }
@@ -286,6 +289,16 @@ mod tests {
         let init =
             "%%{init: {\"hideEmptyMembersBox\": false, \"custom_hideEmptyMembersBox\": true}}%%";
         assert_eq!(setting(init, "hideEmptyMembersBox"), Some(false));
+    }
+
+    #[test]
+    fn ignores_values_that_only_start_with_a_boolean() {
+        let front = "---\nhideEmptyMembersBox: trueish\n---\nclassDiagram\n";
+        assert_eq!(setting(front, "hideEmptyMembersBox"), None);
+        let init = "%%{init: {hideEmptyMembersBox: true, hideEmptyMembersBox: falsehood}}%%";
+        assert_eq!(setting(init, "hideEmptyMembersBox"), Some(true));
+        let comment = "---\nhideEmptyMembersBox: false # comment\n---\nclassDiagram\n";
+        assert_eq!(setting(comment, "hideEmptyMembersBox"), Some(false));
     }
 
     #[test]
