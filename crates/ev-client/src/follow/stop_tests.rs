@@ -84,6 +84,7 @@ fn a_stop_ends_a_quiet_stream_at_once() {
         };
         open(&mut quiet, MESSAGE);
         assert_eq!(next(&seen), "Connected", "{endpoint:?}");
+        assert_eq!(next(&seen), "Lineage(\"same\")", "{endpoint:?}");
         assert_eq!(next(&seen), "1 message", "{endpoint:?}");
         stop.stop();
         assert_eq!(next(&seen), "ended Ok(())", "{endpoint:?}");
@@ -189,6 +190,7 @@ fn a_follow_that_ends_closes_its_connection() {
             stream.set_read_timeout(Some(WITHIN)).unwrap();
             open(&mut stream, MESSAGE);
             assert_eq!(next(&seen), "Connected", "{endpoint:?}");
+            assert_eq!(next(&seen), "Lineage(\"same\")", "{endpoint:?}");
             assert_eq!(next(&seen), "1 message", "{endpoint:?}");
             // a chunk after the first block, which the reader thread reads.
             write!(stream, "{:x}\r\n{last}\r\n", last.len()).unwrap();
@@ -219,6 +221,7 @@ fn a_stop_ends_a_remote_stream_inside_a_line() {
     // body is inside the read of that line, whenever the stop comes.
     open(&mut cut, &format!("{MESSAGE}{{\"seq\":2,"));
     assert_eq!(next(&seen), "Connected");
+    assert_eq!(next(&seen), "Lineage(\"same\")");
     assert_eq!(next(&seen), "1 message");
     stop.stop();
     assert_eq!(next(&seen), "ended Ok(())");
