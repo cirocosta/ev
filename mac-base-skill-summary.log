@@ -1,0 +1,35 @@
+/tmp/dot-ev-context-review.1Tdi5K/profile-base-skill: instruments, 2.52 s recorded, 2 tracks, 149 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        5  5.00 ms  Main Thread (0xb2ad76) (mac-base-probe, pid: 47822)
+  >  2  points  time     2478   2.48 s  context::tests::matched_prepare_context_probe (0xb2af56) (mac-base-probe, pid: 47822)
+
+Selection: track 2, all of it: 2478 samples, 2.48 s
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 31)
+        own    own%      total  total%  function
+  893.00 ms  36.04%  893.00 ms  36.04%  <serde_json::read::SliceRead>::skip_to_escape  mac-base-probe
+  841.00 ms  33.94%  841.00 ms  33.94%  _platform_memmove  libsystem_platform.dylib
+  352.00 ms  14.21%  352.00 ms  14.21%  _platform_memcmp  libsystem_platform.dylib
+  300.00 ms  12.11%  300.00 ms  12.11%  core::str::converts::from_utf8  mac-base-probe
+   25.00 ms   1.01%   25.00 ms   1.01%  madvise  libsystem_kernel.dylib
+   16.00 ms   0.65%   16.00 ms   0.65%  lstat  libsystem_kernel.dylib
+    9.00 ms   0.36%    9.00 ms   0.36%  mach_absolute_time  libsystem_kernel.dylib
+    6.00 ms   0.24%   10.00 ms   0.40%  __rustc::__rust_alloc  mac-base-probe
+    5.00 ms   0.20%    5.00 ms   0.20%  _tlv_get_addr  libdyld.dylib
+    3.00 ms   0.12%   33.00 ms   1.33%  <alloc::string::String as core::clone::Clone>::clone  mac-base-probe
+    3.00 ms   0.12%    4.00 ms   0.16%  mi_free  mac-base-probe
+    2.00 ms   0.08%     2.48 s  99.92%  <ev_session::Session>::prepare_context  mac-base-probe
+    2.00 ms   0.08%     1.40 s  56.46%  <serde_json::value::Value as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::SliceRead>>  mac-base-probe
+    2.00 ms   0.08%   35.00 ms   1.41%  _mi_malloc_generic  mac-base-probe
+    2.00 ms   0.08%    2.00 ms   0.08%  __rustc::__rust_dealloc  mac-base-probe
+    2.00 ms   0.08%    2.00 ms   0.08%  mi_bitmap_popcountN  mac-base-probe
+    1.00 ms   0.04%     1.40 s  56.54%  <&mut serde_json::de::Deserializer<serde_json::read::SliceRead> as serde_core::de::Deserializer>::deserialize_struct::<<ev_protocol::authority::LineMessage<_> as serde_core::de::Deserialize>::deserialize::__Visitor<serde_json::value::Value>>  mac-base-probe
+    1.00 ms   0.04%  233.00 ms   9.40%  <alloc::collections::btree::map::BTreeMap<_, _, _> as core::clone::Clone>::clone::clone_subtree::<alloc::string::String, serde_json::value::Value, alloc::alloc::Global>  mac-base-probe
+    1.00 ms   0.04%    9.00 ms   0.36%  <alloc::vec::Vec<ev_protocol::providers::Connection> as core::clone::Clone>::clone  mac-base-probe
+    1.00 ms   0.04%    4.00 ms   0.16%  core::ptr::drop_glue::<serde_json::value::Value>  mac-base-probe
+
+Note: Time Profiler assigns a statistical weight to each point sample.
+Note: Samples without a backtrace appear as [no stack] (1).

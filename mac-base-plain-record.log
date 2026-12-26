@@ -1,0 +1,10 @@
+
+running 1 test
+
+test context::tests::matched_prepare_context_probe ... context_probe first scenario=plain-warm ns=67166 allocs=330 bytes=24454
+context_probe scenario=plain-warm calls=1000000 ns_p50=1958 ns_p95=2000 ns_min=1667 ns_max=22334 allocs_p50=119 allocs_min=119 allocs_max=119 bytes_p50=6640 bytes_min=6640 bytes_max=6640 journal_records=4 messages=1
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 2.40s
+
+ev-profiler: 1994 samples on all tracks in /tmp/dot-ev-context-review.1Tdi5K/profile-base-plain (the capture is /tmp/dot-ev-context-review.1Tdi5K/profile-base-plain/recording.trace)

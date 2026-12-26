@@ -1,0 +1,80 @@
+a01d171c1fbe3abed23e461e6aa2b5f1a0ea54b8
+64cb749b49529496e2a44f2b402fa1fdf1ec01b053435a534f220a550ae0f0f3  /tmp/dot-ev-context-review.1Tdi5K/context-probe.rs
+   Compiling ev-session v0.1.0 (/private/tmp/dot-ev-context-review.1Tdi5K/repo/crates/ev-session)
+    Finished `release` profile [optimized] target(s) in 57.04s
+  Executable unittests src/lib.rs (/tmp/dot-ev-context-review.1Tdi5K/mac-target/release/deps/ev_session-e7fabbee3e20a26d)
+context::tests::matched_prepare_context_probe: test
+2fe1011e8b7983e96276d5dcbd2ba3d6d1d76ca80a635d243722f44fc56e14b0  /tmp/dot-ev-context-review.1Tdi5K/mac-base-probe
+58478001e476a0bc9ad47b9c356e8df9c8ab0d6e3584840d1f61209bfef66837  /tmp/dot-ev-context-review.1Tdi5K/mac-head-probe
+=== base plain-warm ===
+
+running 1 test
+test context::tests::matched_prepare_context_probe ... context_probe first scenario=plain-warm ns=457750 allocs=318 bytes=23102
+context_probe scenario=plain-warm calls=2000 ns_p50=2500 ns_p95=2583 ns_min=2291 ns_max=3750 allocs_p50=107 allocs_min=107 allocs_max=107 bytes_p50=5288 bytes_min=5288 bytes_max=5288 journal_records=4 messages=1
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.06s
+
+=== base skill-1048576 ===
+
+running 1 test
+test context::tests::matched_prepare_context_probe ... context_probe first scenario=skill-1048576 ns=522583 allocs=391 bytes=6322045
+context_probe scenario=skill-1048576 calls=2000 ns_p50=123125 ns_p95=127042 ns_min=117084 ns_max=218750 allocs_p50=147 allocs_min=147 allocs_max=147 bytes_p50=4204166 bytes_min=4204166 bytes_max=4204166 journal_records=5 messages=2
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.27s
+
+=== head plain-warm ===
+
+running 1 test
+test context::tests::matched_prepare_context_probe ... context_probe first scenario=plain-warm ns=500000 allocs=312 bytes=22333
+context_probe scenario=plain-warm calls=2000 ns_p50=2666 ns_p95=2709 ns_min=2375 ns_max=4083 allocs_p50=100 allocs_min=100 allocs_max=100 bytes_p50=4567 bytes_min=4567 bytes_max=4567 journal_records=4 messages=1
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1267 filtered out; finished in 0.05s
+
+=== head skill-1048576 ===
+
+running 1 test
+test context::tests::matched_prepare_context_probe ... context_probe first scenario=skill-1048576 ns=439833 allocs=375 bytes=3174339
+context_probe scenario=skill-1048576 calls=2000 ns_p50=103958 ns_p95=107292 ns_min=85125 ns_max=171750 allocs_p50=129 allocs_min=129 allocs_max=129 bytes_p50=1056460 bytes_min=1056460 bytes_max=1056460 journal_records=5 messages=2
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1267 filtered out; finished in 0.23s
+
+=== head plain-warm ===
+
+running 1 test
+test context::tests::matched_prepare_context_probe ... context_probe first scenario=plain-warm ns=56000 allocs=312 bytes=22333
+context_probe scenario=plain-warm calls=2000 ns_p50=1750 ns_p95=1792 ns_min=1625 ns_max=2833 allocs_p50=100 allocs_min=100 allocs_max=100 bytes_p50=4567 bytes_min=4567 bytes_max=4567 journal_records=4 messages=1
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1267 filtered out; finished in 0.02s
+
+=== head skill-1048576 ===
+
+running 1 test
+test context::tests::matched_prepare_context_probe ... context_probe first scenario=skill-1048576 ns=377167 allocs=375 bytes=3174339
+context_probe scenario=skill-1048576 calls=2000 ns_p50=103791 ns_p95=106583 ns_min=84583 ns_max=139083 allocs_p50=129 allocs_min=129 allocs_max=129 bytes_p50=1056460 bytes_min=1056460 bytes_max=1056460 journal_records=5 messages=2
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1267 filtered out; finished in 0.22s
+
+=== base plain-warm ===
+
+running 1 test
+test context::tests::matched_prepare_context_probe ... context_probe first scenario=plain-warm ns=68625 allocs=318 bytes=23102
+context_probe scenario=plain-warm calls=2000 ns_p50=1792 ns_p95=1834 ns_min=1666 ns_max=11792 allocs_p50=107 allocs_min=107 allocs_max=107 bytes_p50=5288 bytes_min=5288 bytes_max=5288 journal_records=4 messages=1
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.02s
+
+=== base skill-1048576 ===
+
+running 1 test
+test context::tests::matched_prepare_context_probe ... context_probe first scenario=skill-1048576 ns=471875 allocs=391 bytes=6322045
+context_probe scenario=skill-1048576 calls=2000 ns_p50=123334 ns_p95=128625 ns_min=117333 ns_max=221000 allocs_p50=147 allocs_min=147 allocs_max=147 bytes_p50=4204166 bytes_min=4204166 bytes_max=4204166 journal_records=5 messages=2
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.27s
+

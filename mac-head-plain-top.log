@@ -1,0 +1,102 @@
+/tmp/dot-ev-context-review.1Tdi5K/profile-head-plain: instruments, 1.89 s recorded, 2 tracks, 134 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        4  4.00 ms  Main Thread (0xb2a837) (mac-head-probe, pid: 47754)
+  >  2  points  time     1852   1.85 s  context::tests::matched_prepare_context_probe (0xb2aa10) (mac-head-probe, pid: 47754)
+
+Selection: track 2, all of it: 1852 samples, 1.85 s
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (90 of 90)
+        own    own%      total   total%  function
+   24.00 ms   1.30%     1.85 s  100.00%  ev_session::context::tests::matched_prepare_context_probe  mac-head-probe
+       0 ns   0.00%     1.85 s  100.00%  <ev_session::context::tests::matched_prepare_context_probe::{closure#0} as core::ops::function::FnOnce<()>>::call_once  mac-head-probe
+       0 ns   0.00%     1.85 s  100.00%  test::__rust_begin_short_backtrace::<core::result::Result<(), alloc::string::String>, fn() -> core::result::Result<(), alloc::string::String>>  mac-head-probe
+       0 ns   0.00%     1.85 s  100.00%  test::run_test::{closure#0}  mac-head-probe
+       0 ns   0.00%     1.85 s  100.00%  std::sys::backtrace::__rust_begin_short_backtrace::<test::run_test::{closure#1}, ()>  mac-head-probe
+       0 ns   0.00%     1.85 s  100.00%  <std::thread::lifecycle::spawn_unchecked<test::run_test::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}  mac-head-probe
+       0 ns   0.00%     1.85 s  100.00%  <std::sys::thread::unix::Thread>::new::thread_start  mac-head-probe
+       0 ns   0.00%     1.85 s  100.00%  _pthread_start  libsystem_pthread.dylib
+       0 ns   0.00%     1.85 s  100.00%  thread_start  libsystem_pthread.dylib
+   13.00 ms   0.70%     1.78 s   95.84%  <ev_session::Session>::prepare_context  mac-head-probe
+    1.00 ms   0.05%     1.51 s   81.37%  <ev_session::Session>::native_planning  mac-head-probe
+    4.00 ms   0.22%     1.13 s   61.02%  <ev_provider::config::Store>::connection  mac-head-probe
+    2.00 ms   0.11%     1.03 s   55.51%  <ev_provider::config::Store>::config  mac-head-probe
+  644.00 ms  34.77%  644.00 ms   34.77%  lstat  libsystem_kernel.dylib
+   94.00 ms   5.08%  584.00 ms   31.53%  <alloc::string::String as core::clone::Clone>::clone  mac-head-probe
+    2.00 ms   0.11%  355.00 ms   19.17%  <ev_protocol::providers::Config as core::clone::Clone>::clone  mac-head-probe
+    7.00 ms   0.38%  254.00 ms   13.71%  <alloc::vec::Vec<ev_protocol::providers::Connection> as core::clone::Clone>::clone  mac-head-probe
+    5.00 ms   0.27%  246.00 ms   13.28%  <ev_provider::Factory>::store  mac-head-probe
+    9.00 ms   0.49%  232.00 ms   12.53%  <alloc::collections::btree::map::BTreeMap<_, _, _> as core::clone::Clone>::clone::clone_subtree::<alloc::string::String, alloc::string::String, alloc::alloc::Global>  mac-head-probe
+  174.00 ms   9.40%  227.00 ms   12.26%  __rustc::__rust_alloc  mac-head-probe
+  195.00 ms  10.53%  195.00 ms   10.53%  _platform_memmove  libsystem_platform.dylib
+    8.00 ms   0.43%  139.00 ms    7.51%  <alloc::vec::Vec<alloc::string::String> as core::clone::Clone>::clone  mac-head-probe
+   16.00 ms   0.86%  109.00 ms    5.89%  <alloc::collections::btree::map::BTreeMap<_, _, _> as core::clone::Clone>::clone::clone_subtree::<alloc::string::String, serde_json::value::Value, alloc::alloc::Global>  mac-head-probe
+  103.00 ms   5.56%  103.00 ms    5.56%  _tlv_get_addr  libdyld.dylib
+   82.00 ms   4.43%  100.00 ms    5.40%  mi_malloc_aligned  mac-head-probe
+   54.00 ms   2.92%   93.00 ms    5.02%  mi_free  mac-head-probe
+       0 ns   0.00%   71.00 ms    3.83%  <alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String> as core::ops::drop::Drop>::drop  mac-head-probe
+    5.00 ms   0.27%   57.00 ms    3.08%  <ev_protocol::providers::Assignment as core::clone::Clone>::clone  mac-head-probe
+       0 ns   0.00%   57.00 ms    3.08%  <alloc::vec::into_iter::IntoIter<ev_protocol::providers::Connection> as core::ops::drop::Drop>::drop  mac-head-probe
+    1.00 ms   0.05%   55.00 ms    2.97%  <alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value> as core::ops::drop::Drop>::drop  mac-head-probe
+   28.00 ms   1.51%   53.00 ms    2.86%  __rustc::__rust_dealloc  mac-head-probe
+   24.00 ms   1.30%   53.00 ms    2.86%  <str as serde_json::value::index::Index>::index_into  mac-head-probe
+    7.00 ms   0.38%   49.00 ms    2.65%  core::ptr::drop_glue::<alloc::collections::btree::map::IntoIter<alloc::string::String, serde_json::value::Value>>  mac-head-probe
+   10.00 ms   0.54%   43.00 ms    2.32%  core::ptr::drop_glue::<ev_protocol::providers::Connection>  mac-head-probe
+   39.00 ms   2.11%   39.00 ms    2.11%  OUTLINED_FUNCTION_41  mac-head-probe
+   26.00 ms   1.40%   35.00 ms    1.89%  <alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Dying, alloc::string::String, alloc::string::String, alloc::collections::btree::node::marker::LeafOrInternal>, alloc::collections::btree::node::marker::KV>>::drop_key_val  mac-head-probe
+    4.00 ms   0.22%   34.00 ms    1.84%  clock_gettime  libsystem_c.dylib
+       0 ns   0.00%   34.00 ms    1.84%  <std::sys::pal::unix::time::Timespec>::now  mac-head-probe
+   28.00 ms   1.51%   28.00 ms    1.51%  __rustc::__rust_no_alloc_shim_is_unstable_v2  mac-head-probe
+       0 ns   0.00%   27.00 ms    1.46%  clock_gettime_nsec_np  libsystem_c.dylib
+   26.00 ms   1.40%   26.00 ms    1.40%  mach_absolute_time  libsystem_kernel.dylib
+   25.00 ms   1.35%   25.00 ms    1.35%  _platform_memcmp  libsystem_platform.dylib
+   19.00 ms   1.03%   22.00 ms    1.19%  <deduplicated_symbol>  mac-head-probe
+   14.00 ms   0.76%   22.00 ms    1.19%  core::ptr::drop_glue::<serde_json::value::Value>  mac-head-probe
+   20.00 ms   1.08%   20.00 ms    1.08%  OUTLINED_FUNCTION_32  mac-head-probe
+    2.00 ms   0.11%   20.00 ms    1.08%  core::ptr::drop_glue::<ev_protocol::providers::Defaults>  mac-head-probe
+    3.00 ms   0.16%   18.00 ms    0.97%  <ev_session::perf::Timer>::stop  mac-head-probe
+       0 ns   0.00%   18.00 ms    0.97%  std::sys::fs::symlink_metadata  mac-head-probe
+   17.00 ms   0.92%   17.00 ms    0.92%  DYLD-STUB$$memcpy  mac-head-probe
+   15.00 ms   0.81%   17.00 ms    0.92%  <alloc::collections::btree::map::IntoIter<alloc::string::String, serde_json::value::Value>>::dying_next  mac-head-probe
+    4.00 ms   0.22%   17.00 ms    0.92%  <alloc::vec::Vec<&str> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<&str, core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<core::slice::iter::Iter<alloc::sync::Arc<serde_json::value::Value>>, <ev_session::Session>::prepare_context::{closure#0}>, <ev_session::Session>::prepare_context::{closure#1}>>>::from_iter  mac-head-probe
+    4.00 ms   0.22%   17.00 ms    0.92%  <std::path::Path>::_join  mac-head-probe
+    1.00 ms   0.05%   16.00 ms    0.86%  ev_protocol::authority::text  mac-head-probe
+    1.00 ms   0.05%   15.00 ms    0.81%  <std::time::Instant>::elapsed  mac-head-probe
+   11.00 ms   0.59%   11.00 ms    0.59%  OUTLINED_FUNCTION_18  mac-head-probe
+    5.00 ms   0.27%    9.00 ms    0.49%  mi_theap_malloc_zero_aligned_at_overalloc  mac-head-probe
+    8.00 ms   0.43%    8.00 ms    0.43%  ev_session::context::mentioned  mac-head-probe
+    7.00 ms   0.38%    7.00 ms    0.38%  OUTLINED_FUNCTION_58  mac-head-probe
+    7.00 ms   0.38%    7.00 ms    0.38%  DYLD-STUB$$memcmp  mac-head-probe
+    5.00 ms   0.27%    7.00 ms    0.38%  alloc::str::join_generic_copy::<str, u8, &str>  mac-head-probe
+    6.00 ms   0.32%    6.00 ms    0.32%  pthread_mutex_unlock  libsystem_pthread.dylib
+    2.00 ms   0.11%    6.00 ms    0.32%  mi_theap_malloc_zero_aligned_at_generic  mac-head-probe
+    1.00 ms   0.05%    6.00 ms    0.32%  <alloc::raw_vec::RawVecInner>::finish_grow  mac-head-probe
+    1.00 ms   0.05%    6.00 ms    0.32%  <alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>  mac-head-probe
+    5.00 ms   0.27%    5.00 ms    0.27%  <serde_json::value::Value as <[_]>::to_vec_in::ConvertVec>::to_vec::<alloc::alloc::Global>  mac-head-probe
+    5.00 ms   0.27%    5.00 ms    0.27%  _mi_malloc_generic  mac-head-probe
+    4.00 ms   0.22%    5.00 ms    0.27%  core::ptr::drop_glue::<ev_provider::config::Store>  mac-head-probe
+       0 ns   0.00%    5.00 ms    0.27%  <alloc::vec::Vec<(&str, &str)> as alloc::vec::spec_from_iter::SpecFromIter<(&str, &str), core::iter::adapters::filter_map::FilterMap<core::slice::iter::Iter<alloc::sync::Arc<serde_json::value::Value>>, ev_session::context::skill_bodies::{closure#0}>>>::from_iter  mac-head-probe
+       0 ns   0.00%    5.00 ms    0.27%  <alloc::collections::btree::map::BTreeMap<&str, &str> as core::iter::traits::collect::FromIterator<(&str, &str)>>::from_iter::<core::iter::adapters::filter_map::FilterMap<core::slice::iter::Iter<alloc::sync::Arc<serde_json::value::Value>>, ev_session::context::skill_bodies::{closure#0}>>  mac-head-probe
+    3.00 ms   0.16%    3.00 ms    0.16%  _mi_theap_realloc_zero  mac-head-probe
+    3.00 ms   0.16%    3.00 ms    0.16%  mi_bin  mac-head-probe
+    3.00 ms   0.16%    3.00 ms    0.16%  mach_timebase_info  libsystem_kernel.dylib
+       0 ns   0.00%    3.00 ms    0.16%  <std::sys::pal::unix::sync::mutex::Mutex>::try_lock  mac-head-probe
+    2.00 ms   0.11%    2.00 ms    0.11%  DYLD-STUB$$pthread_mutex_trylock  mac-head-probe
+    2.00 ms   0.11%    2.00 ms    0.11%  <core::ffi::c_str::CStr>::from_bytes_with_nul  mac-head-probe
+    2.00 ms   0.11%    2.00 ms    0.11%  core::slice::sort::unstable::quicksort::quicksort::<u128, <u128 as core::cmp::PartialOrd>::lt>  mac-head-probe
+    1.00 ms   0.05%    2.00 ms    0.11%  __rustc::__rust_realloc  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  mkdir  libsystem_kernel.dylib
+    1.00 ms   0.05%    1.00 ms    0.05%  0x19d8b1ded
+    1.00 ms   0.05%    1.00 ms    0.05%  pthread_mutex_trylock  libsystem_pthread.dylib
+    1.00 ms   0.05%    1.00 ms    0.05%  <alloc::vec::Vec<(&str, alloc::borrow::Cow<str>)>>::retain::<<ev_session::Session>::prepare_context::{closure#3}>  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  <alloc::collections::btree::map::BTreeMap<&str, &str> as core::ops::drop::Drop>::drop  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  ev_session::context::check_cancel  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  <serde_json::value::Value>::as_u64  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  core::slice::sort::unstable::ipnsort::<u64, <u64 as core::cmp::PartialOrd>::lt>  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  __unlinkat  libsystem_kernel.dylib
+       0 ns   0.00%    1.00 ms    0.05%  unlinkat  libsystem_kernel.dylib
+       0 ns   0.00%    1.00 ms    0.05%  std::sys::fs::unix::remove_dir_impl::remove_dir_all_recursive  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  std::sys::fs::remove_dir_all  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  core::ptr::drop_glue::<ev_session::context::tests::Fixture>  mac-head-probe

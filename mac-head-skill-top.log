@@ -1,0 +1,116 @@
+/tmp/dot-ev-context-review.1Tdi5K/profile-head-skill: instruments, 2.00 s recorded, 2 tracks, 149 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        5  5.00 ms  Main Thread (0xb2aac6) (mac-head-probe, pid: 47777)
+  >  2  points  time     1964   1.96 s  context::tests::matched_prepare_context_probe (0xb2ac99) (mac-head-probe, pid: 47777)
+
+Selection: track 2, all of it: 1964 samples, 1.96 s
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (104 of 104)
+        own    own%      total   total%  function
+       0 ns   0.00%     1.96 s  100.00%  ev_session::context::tests::matched_prepare_context_probe  mac-head-probe
+       0 ns   0.00%     1.96 s  100.00%  <ev_session::context::tests::matched_prepare_context_probe::{closure#0} as core::ops::function::FnOnce<()>>::call_once  mac-head-probe
+       0 ns   0.00%     1.96 s  100.00%  test::__rust_begin_short_backtrace::<core::result::Result<(), alloc::string::String>, fn() -> core::result::Result<(), alloc::string::String>>  mac-head-probe
+       0 ns   0.00%     1.96 s  100.00%  test::run_test::{closure#0}  mac-head-probe
+       0 ns   0.00%     1.96 s  100.00%  std::sys::backtrace::__rust_begin_short_backtrace::<test::run_test::{closure#1}, ()>  mac-head-probe
+       0 ns   0.00%     1.96 s  100.00%  <std::thread::lifecycle::spawn_unchecked<test::run_test::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}  mac-head-probe
+       0 ns   0.00%     1.96 s  100.00%  <std::sys::thread::unix::Thread>::new::thread_start  mac-head-probe
+       0 ns   0.00%     1.96 s  100.00%  _pthread_start  libsystem_pthread.dylib
+       0 ns   0.00%     1.96 s  100.00%  thread_start  libsystem_pthread.dylib
+       0 ns   0.00%     1.96 s   99.85%  <ev_session::Session>::prepare_context  mac-head-probe
+       0 ns   0.00%     1.92 s   97.86%  <alloc::vec::Vec<(&str, alloc::borrow::Cow<str>)>>::retain::<<ev_session::Session>::prepare_context::{closure#3}>  mac-head-probe
+       0 ns   0.00%     1.59 s   80.75%  <alloc::vec::Vec<(&str, alloc::borrow::Cow<str>)>>::retain::<<ev_session::Session>::prepare_context::{closure#3}>::{closure#0}  mac-head-probe
+    1.00 ms   0.05%     1.57 s   79.74%  <&mut serde_json::de::Deserializer<serde_json::read::SliceRead> as serde_core::de::Deserializer>::deserialize_struct::<<ev_protocol::authority::LineMessage<_> as serde_core::de::Deserialize>::deserialize::__Visitor<serde_json::value::Value>>  mac-head-probe
+       0 ns   0.00%     1.57 s   79.74%  serde_json::de::from_trait::<serde_json::read::SliceRead, ev_protocol::authority::LineMessage<serde_json::value::Value>>  mac-head-probe
+       0 ns   0.00%     1.57 s   79.74%  <ev_protocol::authority::MessageRecord>::value  mac-head-probe
+       0 ns   0.00%     1.56 s   79.58%  <<serde_json::value::Value as serde_core::de::Deserialize>::deserialize::ValueVisitor as serde_core::de::Visitor>::visit_map::<serde_json::de::MapAccess<serde_json::read::SliceRead>>  mac-head-probe
+       0 ns   0.00%     1.56 s   79.58%  <serde_json::value::Value as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::SliceRead>>  mac-head-probe
+       0 ns   0.00%     1.38 s   70.26%  <serde_json::read::SliceRead as serde_json::read::Read>::parse_str  mac-head-probe
+  963.00 ms  49.03%  963.00 ms   49.03%  <serde_json::read::SliceRead>::skip_to_escape  mac-head-probe
+  417.00 ms  21.23%  417.00 ms   21.23%  core::str::converts::from_utf8  mac-head-probe
+  354.00 ms  18.02%  354.00 ms   18.02%  _platform_memcmp  libsystem_platform.dylib
+  176.00 ms   8.96%  176.00 ms    8.96%  _platform_memmove  libsystem_platform.dylib
+       0 ns   0.00%   29.00 ms    1.48%  <ev_session::Session>::native_planning  mac-head-probe
+    1.00 ms   0.05%   20.00 ms    1.02%  <ev_provider::config::Store>::connection  mac-head-probe
+       0 ns   0.00%   16.00 ms    0.81%  <ev_provider::config::Store>::config  mac-head-probe
+   11.00 ms   0.56%   11.00 ms    0.56%  lstat  libsystem_kernel.dylib
+    2.00 ms   0.10%   11.00 ms    0.56%  <alloc::string::String as core::clone::Clone>::clone  mac-head-probe
+       0 ns   0.00%   10.00 ms    0.51%  _mi_malloc_generic  mac-head-probe
+       0 ns   0.00%   10.00 ms    0.51%  mi_theap_malloc_zero_aligned_at_overalloc  mac-head-probe
+       0 ns   0.00%    9.00 ms    0.46%  mi_arenas_try_find_free  mac-head-probe
+       0 ns   0.00%    9.00 ms    0.46%  mi_arenas_try_alloc  mac-head-probe
+       0 ns   0.00%    9.00 ms    0.46%  mi_arenas_page_alloc_fresh  mac-head-probe
+       0 ns   0.00%    9.00 ms    0.46%  _mi_arenas_page_alloc  mac-head-probe
+       0 ns   0.00%    9.00 ms    0.46%  mi_page_fresh_alloc  mac-head-probe
+       0 ns   0.00%    9.00 ms    0.46%  mi_huge_page_alloc  mac-head-probe
+    8.00 ms   0.41%    8.00 ms    0.41%  madvise  libsystem_kernel.dylib
+       0 ns   0.00%    8.00 ms    0.41%  mi_arena_try_alloc_at  mac-head-probe
+       0 ns   0.00%    6.00 ms    0.31%  core::ptr::drop_glue::<serde_json::value::Value>  mac-head-probe
+       0 ns   0.00%    6.00 ms    0.31%  <ev_provider::Factory>::store  mac-head-probe
+    3.00 ms   0.15%    5.00 ms    0.25%  __rustc::__rust_alloc  mac-head-probe
+       0 ns   0.00%    5.00 ms    0.25%  core::ptr::drop_glue::<alloc::collections::btree::map::IntoIter<alloc::string::String, serde_json::value::Value>>  mac-head-probe
+       0 ns   0.00%    5.00 ms    0.25%  <ev_protocol::providers::Config as core::clone::Clone>::clone  mac-head-probe
+       0 ns   0.00%    5.00 ms    0.25%  <alloc::collections::btree::map::BTreeMap<_, _, _> as core::clone::Clone>::clone::clone_subtree::<alloc::string::String, alloc::string::String, alloc::alloc::Global>  mac-head-probe
+    1.00 ms   0.05%    4.00 ms    0.20%  <alloc::collections::btree::map::BTreeMap<_, _, _> as core::clone::Clone>::clone::clone_subtree::<alloc::string::String, serde_json::value::Value, alloc::alloc::Global>  mac-head-probe
+       0 ns   0.00%    4.00 ms    0.20%  <alloc::vec::Vec<ev_protocol::providers::Connection> as core::clone::Clone>::clone  mac-head-probe
+    3.00 ms   0.15%    3.00 ms    0.15%  _tlv_get_addr  libdyld.dylib
+    2.00 ms   0.10%    3.00 ms    0.15%  mi_free  mac-head-probe
+    1.00 ms   0.05%    3.00 ms    0.15%  <str as serde_json::value::index::Index>::index_into  mac-head-probe
+    1.00 ms   0.05%    3.00 ms    0.15%  mi_malloc_aligned  mac-head-probe
+    2.00 ms   0.10%    2.00 ms    0.10%  mach_absolute_time  libsystem_kernel.dylib
+    1.00 ms   0.05%    2.00 ms    0.10%  __rustc::__rust_dealloc  mac-head-probe
+       0 ns   0.00%    2.00 ms    0.10%  <alloc::vec::Vec<alloc::string::String> as core::clone::Clone>::clone  mac-head-probe
+       0 ns   0.00%    2.00 ms    0.10%  ev_protocol::authority::text  mac-head-probe
+       0 ns   0.00%    2.00 ms    0.10%  <alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value> as core::ops::drop::Drop>::drop  mac-head-probe
+       0 ns   0.00%    2.00 ms    0.10%  core::ptr::drop_glue::<ev_protocol::providers::Connection>  mac-head-probe
+       0 ns   0.00%    2.00 ms    0.10%  <alloc::vec::into_iter::IntoIter<ev_protocol::providers::Connection> as core::ops::drop::Drop>::drop  mac-head-probe
+       0 ns   0.00%    2.00 ms    0.10%  __commpage_gettimeofday_internal  libsystem_kernel.dylib
+       0 ns   0.00%    2.00 ms    0.10%  gettimeofday  libsystem_c.dylib
+       0 ns   0.00%    2.00 ms    0.10%  _mach_boottime_usec  libsystem_c.dylib
+       0 ns   0.00%    2.00 ms    0.10%  clock_gettime  libsystem_c.dylib
+       0 ns   0.00%    2.00 ms    0.10%  _mi_arenas_free  mac-head-probe
+       0 ns   0.00%    2.00 ms    0.10%  _mi_arenas_page_free  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  __posix_spawn  libsystem_kernel.dylib
+    1.00 ms   0.05%    1.00 ms    0.05%  serde_json::ser::format_escaped_str_contents::<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter>  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  OUTLINED_FUNCTION_41  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  _mi_arenas_page_unabandon  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  mi_bitmap_popcountN  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  DYLD-STUB$$memcpy  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  <alloc::collections::btree::map::IntoIter<alloc::string::String, serde_json::value::Value>>::dying_next  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  OUTLINED_FUNCTION_58  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  <alloc::raw_vec::RawVecInner>::finish_grow  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  OUTLINED_FUNCTION_32  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  mi_bbitmap_setN  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  OUTLINED_FUNCTION_18  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  serde_json::value::de::visit_array::<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<ev_protocol::event::Skill>>  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  core::ptr::drop_glue::<ev_protocol::providers::Defaults>  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  <serde_json::de::MapAccess<serde_json::read::SliceRead> as serde_core::de::MapAccess>::next_value::<serde_core::de::ignored_any::IgnoredAny>  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  __rustc::__rust_no_alloc_shim_is_unstable_v2  mac-head-probe
+    1.00 ms   0.05%    1.00 ms    0.05%  __unlinkat  libsystem_kernel.dylib
+       0 ns   0.00%    1.00 ms    0.05%  posix_spawnp  libsystem_c.dylib
+       0 ns   0.00%    1.00 ms    0.05%  <std::sys::process::unix::common::Command>::spawn  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  <std::process::Command>::output  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  ev_session::origins::fresh  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  <ev_session::origins::Origins>::lookup  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  <ev_session::Manager>::discover  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  <ev_session::Manager>::create_raw  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  <ev_session::context::tests::Fixture>::new  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  <serde_json::value::Value as serde_core::ser::Serialize>::serialize::<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>>>  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  serde_json::ser::to_writer::<&mut alloc::vec::Vec<u8>, serde_json::value::Value>  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  <std::thread::local::LocalKey<core::cell::RefCell<alloc::vec::Vec<u8>>>>::with::<<std::thread::local::LocalKey<core::cell::RefCell<alloc::vec::Vec<u8>>>>::with_borrow_mut<ev_session::journal::encode::{closure#0}, core::result::Result<bytes::bytes::Bytes, ev_session::error::SessionError>>::{closure#0}, core::result::Result<bytes::bytes::Bytes, ev_session::error::SessionError>>  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  <ev_session::journal::Journal>::encode_checked  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  <ev_session::Session>::append  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  <ev_session::context::tests::Fixture>::record  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  mi_free_try_collect_mt  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  <alloc::vec::Vec<&str> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<&str, core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<core::slice::iter::Iter<alloc::sync::Arc<serde_json::value::Value>>, <ev_session::Session>::prepare_context::{closure#0}>, <ev_session::Session>::prepare_context::{closure#1}>>>::from_iter  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  <deduplicated_symbol>  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  mi_arena_schedule_purge  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  <ev_protocol::providers::Assignment as core::clone::Clone>::clone  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  <serde_json::value::Value as <[_]>::to_vec_in::ConvertVec>::to_vec::<alloc::alloc::Global>  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  _mi_arenas_collect  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  unlinkat  libsystem_kernel.dylib
+       0 ns   0.00%    1.00 ms    0.05%  std::sys::fs::unix::remove_dir_impl::remove_dir_all_recursive  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  std::sys::fs::remove_dir_all  mac-head-probe
+       0 ns   0.00%    1.00 ms    0.05%  core::ptr::drop_glue::<ev_session::context::tests::Fixture>  mac-head-probe

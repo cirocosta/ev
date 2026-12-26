@@ -1,0 +1,10 @@
+
+running 1 test
+
+test context::tests::matched_prepare_context_probe ... context_probe first scenario=skill-1048576 ns=476708 allocs=403 bytes=6323395
+context_probe scenario=skill-1048576 calls=20000 ns_p50=124000 ns_p95=129167 ns_min=115041 ns_max=229333 allocs_p50=159 allocs_min=159 allocs_max=159 bytes_p50=4205516 bytes_min=4205516 bytes_max=4205516 journal_records=5 messages=2
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 2.51s
+
+ev-profiler: 2483 samples on all tracks in /tmp/dot-ev-context-review.1Tdi5K/profile-base-skill (the capture is /tmp/dot-ev-context-review.1Tdi5K/profile-base-skill/recording.trace)

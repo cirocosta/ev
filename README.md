@@ -1,0 +1,3 @@
+# EV #2247 independent context preparation measurements
+
+Task-only local journal fixtures and explicit executable profiling. Baseline `b94a881350537f1901edb899800ba31ac71104c7`; landed candidate `a01d171c1fbe3abed23e461e6aa2b5f1a0ea54b8`. Same `context-probe.rs` appended only to scratch test modules. XPS ABBA Release: 2,000 calls per case/process, same fixture/journal checks; native Mac direct short/1MiB ABBA and four EV Profiler owned-process recordings. Source and logs have SHA256SUMS; exported XML contains only the specific task-owned test processes, not user sessions or raw trace bundles. These are local context preparation times and sampled CPU weights, not provider latency or UI FPS. No production edits.

@@ -1,0 +1,35 @@
+/tmp/dot-ev-context-review.1Tdi5K/profile-head-skill: instruments, 2.00 s recorded, 2 tracks, 149 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        5  5.00 ms  Main Thread (0xb2aac6) (mac-head-probe, pid: 47777)
+  >  2  points  time     1964   1.96 s  context::tests::matched_prepare_context_probe (0xb2ac99) (mac-head-probe, pid: 47777)
+
+Selection: track 2, all of it: 1964 samples, 1.96 s
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 34)
+        own    own%      total  total%  function
+  963.00 ms  49.03%  963.00 ms  49.03%  <serde_json::read::SliceRead>::skip_to_escape  mac-head-probe
+  417.00 ms  21.23%  417.00 ms  21.23%  core::str::converts::from_utf8  mac-head-probe
+  354.00 ms  18.02%  354.00 ms  18.02%  _platform_memcmp  libsystem_platform.dylib
+  176.00 ms   8.96%  176.00 ms   8.96%  _platform_memmove  libsystem_platform.dylib
+   11.00 ms   0.56%   11.00 ms   0.56%  lstat  libsystem_kernel.dylib
+    8.00 ms   0.41%    8.00 ms   0.41%  madvise  libsystem_kernel.dylib
+    3.00 ms   0.15%    5.00 ms   0.25%  __rustc::__rust_alloc  mac-head-probe
+    3.00 ms   0.15%    3.00 ms   0.15%  _tlv_get_addr  libdyld.dylib
+    2.00 ms   0.10%   11.00 ms   0.56%  <alloc::string::String as core::clone::Clone>::clone  mac-head-probe
+    2.00 ms   0.10%    3.00 ms   0.15%  mi_free  mac-head-probe
+    2.00 ms   0.10%    2.00 ms   0.10%  mach_absolute_time  libsystem_kernel.dylib
+    1.00 ms   0.05%     1.57 s  79.74%  <&mut serde_json::de::Deserializer<serde_json::read::SliceRead> as serde_core::de::Deserializer>::deserialize_struct::<<ev_protocol::authority::LineMessage<_> as serde_core::de::Deserialize>::deserialize::__Visitor<serde_json::value::Value>>  mac-head-probe
+    1.00 ms   0.05%   20.00 ms   1.02%  <ev_provider::config::Store>::connection  mac-head-probe
+    1.00 ms   0.05%    4.00 ms   0.20%  <alloc::collections::btree::map::BTreeMap<_, _, _> as core::clone::Clone>::clone::clone_subtree::<alloc::string::String, serde_json::value::Value, alloc::alloc::Global>  mac-head-probe
+    1.00 ms   0.05%    3.00 ms   0.15%  <str as serde_json::value::index::Index>::index_into  mac-head-probe
+    1.00 ms   0.05%    3.00 ms   0.15%  mi_malloc_aligned  mac-head-probe
+    1.00 ms   0.05%    2.00 ms   0.10%  __rustc::__rust_dealloc  mac-head-probe
+    1.00 ms   0.05%    1.00 ms   0.05%  __posix_spawn  libsystem_kernel.dylib
+    1.00 ms   0.05%    1.00 ms   0.05%  serde_json::ser::format_escaped_str_contents::<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter>  mac-head-probe
+    1.00 ms   0.05%    1.00 ms   0.05%  OUTLINED_FUNCTION_41  mac-head-probe
+
+Note: Time Profiler assigns a statistical weight to each point sample.
+Note: Samples without a backtrace appear as [no stack] (1).

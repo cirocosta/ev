@@ -1,0 +1,35 @@
+/tmp/dot-ev-context-review.1Tdi5K/profile-base-plain: instruments, 2.41 s recorded, 2 tracks, 136 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        4  4.00 ms  Main Thread (0xb2a4ec) (mac-base-probe, pid: 47707)
+  >  2  points  time     1990   1.99 s  context::tests::matched_prepare_context_probe (0xb2a694) (mac-base-probe, pid: 47707)
+
+Selection: track 2, all of it: 1990 samples, 1.99 s
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 75)
+        own    own%      total   total%  function
+  684.00 ms  34.37%  684.00 ms   34.37%  lstat  libsystem_kernel.dylib
+  185.00 ms   9.30%  185.00 ms    9.30%  _platform_memmove  libsystem_platform.dylib
+  151.00 ms   7.59%  209.00 ms   10.50%  __rustc::__rust_alloc  mac-base-probe
+  118.00 ms   5.93%  118.00 ms    5.93%  _tlv_get_addr  libdyld.dylib
+  108.00 ms   5.43%  598.00 ms   30.05%  <alloc::string::String as core::clone::Clone>::clone  mac-base-probe
+   80.00 ms   4.02%  105.00 ms    5.28%  mi_malloc_aligned  mac-base-probe
+   76.00 ms   3.82%  126.00 ms    6.33%  mi_free  mac-base-probe
+   50.00 ms   2.51%   50.00 ms    2.51%  OUTLINED_FUNCTION_41  mac-base-probe
+   41.00 ms   2.06%   70.00 ms    3.52%  __rustc::__rust_dealloc  mac-base-probe
+   31.00 ms   1.56%   31.00 ms    1.56%  __rustc::__rust_no_alloc_shim_is_unstable_v2  mac-base-probe
+   29.00 ms   1.46%   44.00 ms    2.21%  <alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Dying, alloc::string::String, alloc::string::String, alloc::collections::btree::node::marker::LeafOrInternal>, alloc::collections::btree::node::marker::KV>>::drop_key_val  mac-base-probe
+   28.00 ms   1.41%   55.00 ms    2.76%  <str as serde_json::value::index::Index>::index_into  mac-base-probe
+   26.00 ms   1.31%     1.99 s  100.00%  ev_session::context::tests::matched_prepare_context_probe  mac-base-probe
+   26.00 ms   1.31%   29.00 ms    1.46%  <alloc::collections::btree::map::IntoIter<alloc::string::String, serde_json::value::Value>>::dying_next  mac-base-probe
+   25.00 ms   1.26%   25.00 ms    1.26%  mach_absolute_time  libsystem_kernel.dylib
+   24.00 ms   1.21%   24.00 ms    1.21%  DYLD-STUB$$memcpy  mac-base-probe
+   24.00 ms   1.21%   24.00 ms    1.21%  _platform_memcmp  libsystem_platform.dylib
+   22.00 ms   1.11%   45.00 ms    2.26%  core::ptr::drop_glue::<serde_json::value::Value>  mac-base-probe
+   21.00 ms   1.06%   21.00 ms    1.06%  OUTLINED_FUNCTION_32  mac-base-probe
+   18.00 ms   0.90%  150.00 ms    7.54%  <alloc::collections::btree::map::BTreeMap<_, _, _> as core::clone::Clone>::clone::clone_subtree::<alloc::string::String, serde_json::value::Value, alloc::alloc::Global>  mac-base-probe
+
+Note: Time Profiler assigns a statistical weight to each point sample.
+Note: Samples without a backtrace appear as [no stack] (1).
