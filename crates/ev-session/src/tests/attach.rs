@@ -94,7 +94,7 @@ fn follow(
             }
             Attached::Dormant(dormant) => {
                 followed.dormant += 1;
-                followed.replay(&dormant.replay, dormant.next);
+                followed.replay(&dormant.replay.concat(), dormant.next);
                 if stopping {
                     return followed;
                 }
@@ -116,14 +116,14 @@ fn a_viewer_reads_a_settled_session_without_loading_it() {
     let Attached::Dormant(dormant) = manager.attach(&id, 0).unwrap() else {
         panic!("a settled session loaded");
     };
-    assert_eq!(dormant.replay, journal);
+    assert_eq!(dormant.replay.concat(), journal);
     assert_eq!(dormant.next, lines(&journal).len() as u64);
     assert!(!lock(&manager.sessions).contains_key(&id));
     // from a cursor, and past the end.
     let Attached::Dormant(tail) = manager.attach(&id, 2).unwrap() else {
         panic!("a settled session loaded");
     };
-    assert_eq!(tail.replay, lines(&journal)[2..].concat());
+    assert_eq!(tail.replay.concat(), lines(&journal)[2..].concat());
     let error = manager.attach(&id, dormant.next + 1).err().unwrap();
     assert_eq!(error.code, ErrorCode::Cursor);
     // a load signals the viewer, which then subscribes from its cursor.
@@ -455,7 +455,7 @@ fn a_load_in_either_attach_window_reaches_the_viewer_once() {
             panic!("the loaded session attached dormant");
         };
         let mut followed = Followed::default();
-        followed.replay(&first.replay, first.next);
+        followed.replay(&first.replay.concat(), first.next);
         followed.replay(&live.replay.concat(), live.next);
         assert_eq!(
             followed.records,
@@ -490,7 +490,7 @@ fn a_dormant_read_syncs_what_no_sync_made_durable_first() {
         .unwrap();
     let second = dormant(&manager, &id, journal.len() as u64);
     assert_eq!(manager.dormancy.syncs.load(Ordering::Relaxed), 1);
-    assert_eq!(second.replay, tail.as_bytes());
+    assert_eq!(second.replay.concat(), tail.as_bytes());
     // synced once, it reads without syncing again.
     drop(second);
     dormant(&manager, &id, next);
@@ -521,7 +521,7 @@ fn mail_to_an_unloaded_session_reaches_its_viewers() {
     manager.receive_mail(&mail).unwrap();
     first.changed.recv_timeout(Duration::from_secs(5)).unwrap();
     let second = dormant(&manager, &id, first.next);
-    let records = lines(&second.replay);
+    let records = lines(&second.replay.concat());
     assert_eq!(records.len(), 1);
     assert_eq!(
         serde_json::from_slice::<Value>(&records[0]).unwrap()["type"],
@@ -573,7 +573,7 @@ fn a_dormant_read_decodes_only_records_no_read_has_seen() {
     // the unload marked where every record ends.
     let before = decoded();
     let viewer = dormant(&manager, &id, 0);
-    assert_eq!(lines(&viewer.replay).len(), records);
+    assert_eq!(lines(&viewer.replay.concat()).len(), records);
     assert_eq!(decoded() - before, 0);
     drop(viewer);
     // a record another process appended is checked once, then known.
@@ -586,7 +586,7 @@ fn a_dormant_read_decodes_only_records_no_read_has_seen() {
         .unwrap();
     let before = decoded();
     let viewer = dormant(&manager, &id, 0);
-    assert_eq!(lines(&viewer.replay).len(), records + 1);
+    assert_eq!(lines(&viewer.replay.concat()).len(), records + 1);
     assert_eq!(decoded() - before, 1);
     drop(viewer);
     manager.shutdown().unwrap();
@@ -615,16 +615,16 @@ fn a_dormant_read_stops_at_the_length_it_synced() {
     let first = dormant(&manager, &id, 0);
     *lock(&manager.dormancy.hook) = None;
     assert!(appended.load(Ordering::Acquire));
-    assert_eq!(lines(&first.replay).len(), records);
+    assert_eq!(lines(&first.replay.concat()).len(), records);
     assert_eq!(first.next, records as u64);
     // the next read syncs it, then returns it once.
     let syncs = manager.dormancy.syncs.load(Ordering::Relaxed);
     let next = dormant(&manager, &id, first.next);
     assert_eq!(manager.dormancy.syncs.load(Ordering::Relaxed), syncs + 1);
-    assert_eq!(lines(&next.replay).len(), 1);
+    assert_eq!(lines(&next.replay.concat()).len(), 1);
     assert_eq!(next.next, records as u64 + 1);
     let all = dormant(&manager, &id, 0);
-    assert_eq!(lines(&all.replay).len(), records + 1);
+    assert_eq!(lines(&all.replay.concat()).len(), records + 1);
     drop((first, next, all));
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
@@ -648,7 +648,7 @@ fn many_viewers_attach_again_from_the_end_without_reading_the_journal() {
         .collect();
     // the unload's summary serves each, and each reads only the new record.
     for viewer in &again {
-        assert_eq!(lines(&viewer.replay).len(), 1);
+        assert_eq!(lines(&viewer.replay.concat()).len(), 1);
     }
     let reread = manager.dormancy.read.load(Ordering::Relaxed) - read;
     assert!(reread < size, "8 viewers read {reread} bytes of {size}");
@@ -771,7 +771,7 @@ fn viewers_far_behind_read_from_a_sparse_mark_what_a_full_read_returns() {
             let viewer = dormant(manager, &id, after);
             let (replay, next) = Journal::read_after(&path, after).unwrap();
             assert_eq!(viewer.next, next, "after {after}");
-            assert_eq!(viewer.replay, replay, "after {after}");
+            assert_eq!(viewer.replay.concat(), replay, "after {after}");
             // from the mark at 32 records, not the start.
             if after == 40 {
                 let behind = lines_before(&fs::read_to_string(&path).unwrap(), 32) as u64;

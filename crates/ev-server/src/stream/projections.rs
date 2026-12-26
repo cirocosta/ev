@@ -181,21 +181,41 @@ fn replay(
             }
         }
         ev_session::Attached::Dormant(dormant) => {
-            let mut output: Option<Vec<u8>> = None;
-            let mut offset = 0;
-            for line in dormant.replay.split_inclusive(|&b| b == b'\n') {
-                if let Some(bytes) = walk.next(line, view, matchers)? {
-                    let out = output.get_or_insert_with(|| dormant.replay[..offset].to_vec());
-                    out.extend_from_slice(&bytes);
-                } else if let Some(out) = &mut output {
-                    out.extend_from_slice(line);
-                }
-                offset += line.len();
+            let mut pieces = Vec::new();
+            for read in std::mem::take(&mut dormant.replay) {
+                slices(walk, &read, view, matchers, &mut pieces)?;
             }
-            if let Some(output) = output {
-                dormant.replay = output;
-            }
+            dormant.replay = pieces;
         }
+    }
+    Ok(())
+}
+
+/// Adds the whole lines of `read` to `pieces`, each projected record in
+/// place. The runs of records between them stay slices of `read`: a long
+/// replay is not copied to change some of its records.
+fn slices(
+    walk: &mut Walk,
+    read: &Bytes,
+    view: EventView,
+    matchers: &Matchers,
+    pieces: &mut Vec<Bytes>,
+) -> Result<(), serde_json::Error> {
+    // `read` before `taken` is in `pieces`.
+    let (mut taken, mut end) = (0, 0);
+    while end < read.len() {
+        let start = end;
+        end = memchr::memchr(b'\n', &read[start..]).map_or(read.len(), |at| start + at + 1);
+        if let Some(bytes) = walk.next(&read[start..end], view, matchers)? {
+            if taken < start {
+                pieces.push(read.slice(taken..start));
+            }
+            pieces.push(bytes);
+            taken = end;
+        }
+    }
+    if taken < end {
+        pieces.push(read.slice(taken..));
     }
     Ok(())
 }
@@ -364,6 +384,46 @@ mod tests {
                 .collect();
             let expected: Vec<u64> = [1, 3, 6].into_iter().filter(|&i| i >= after).collect();
             assert_eq!(reused, expected, "after {after}");
+        }
+    }
+
+    /// Every arrangement of changed and unchanged records, projected
+    /// afresh and from what an earlier open kept.
+    #[test]
+    fn dormant_pieces_join_to_the_projection_of_the_whole_replay() {
+        let plain = "{\"type\":\"meta\",\"seq\":1}\n";
+        let changed =
+            "{\"type\":\"message\",\"message\":{\"text\":\"t\",\"replay\":{\"items\":[]}}}\n";
+        let (view, matchers) = (EventView::Compact, Matchers::new());
+        for count in 0..=6 {
+            for changes in 0..1u32 << count {
+                let is_changed = |n: usize| changes >> n & 1 == 1;
+                let read: String = (0..count)
+                    .map(|n| if is_changed(n) { changed } else { plain })
+                    .collect();
+                let read = Bytes::from(read);
+                let expected = super::super::project_lines(&read, view, &matchers)
+                    .unwrap()
+                    .unwrap_or_else(|| read.to_vec());
+                let mut kept = Kept::default();
+                for open in ["first", "reopen"] {
+                    let mut walk = Walk::new(kept.clone(), 0);
+                    let mut pieces = Vec::new();
+                    slices(&mut walk, &read, view, &matchers, &mut pieces).unwrap();
+                    assert_eq!(pieces.concat(), expected, "{open} of {changes:b}");
+                    // unchanged records are the bytes read, not copies.
+                    let within = |piece: &Bytes| read.as_ptr_range().contains(&piece.as_ptr());
+                    let shared = pieces.iter().filter(|piece| within(piece));
+                    assert_eq!(
+                        shared.map(Bytes::len).sum::<usize>(),
+                        (0..count).filter(|&n| !is_changed(n)).count() * plain.len()
+                    );
+                    kept.covered = walk.index;
+                    if let Some((run, _)) = walk.extension().filter(|(run, _)| !run.is_empty()) {
+                        kept.runs.push(Arc::new(run));
+                    }
+                }
+            }
         }
     }
 
