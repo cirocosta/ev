@@ -27,14 +27,6 @@ impl Line {
     pub fn is_blank(&self) -> bool {
         is_blank(&self.text)
     }
-
-    fn opens_flowchart(&self) -> bool {
-        let keyword = self.text.split_whitespace().next();
-        matches!(
-            keyword,
-            Some("flowchart" | "graph" | "swimlane" | "swimlane-beta")
-        )
-    }
 }
 
 fn is_blank(text: &str) -> bool {
@@ -50,6 +42,8 @@ pub fn prepare(source: &str) -> Result<Vec<Line>, Error> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut lines = Vec::new();
     let mut front_matter = false;
+    let mut keep_blank = false;
+    let mut keep_descriptions = false;
     let mut raw_lines = source.lines().enumerate();
     let mut closes = true;
     while let Some((i, raw)) = raw_lines.next() {
@@ -61,17 +55,22 @@ pub fn prepare(source: &str) -> Result<Vec<Line>, Error> {
         if front_matter {
             continue;
         }
-        if is_blank(text) && !lines.first().is_some_and(Line::opens_flowchart) {
+        if is_blank(text) && !keep_blank {
             continue;
         }
-        // event modeling reads its own descriptions, and only a flowchart's
-        // parser knows whether a quoted label is open.
-        let keeps =
-            |header: &Line| header.text.starts_with("eventmodeling") || header.opens_flowchart();
-        if !lines.first().is_some_and(keeps)
+        if !keep_descriptions
             && skips_description(text, &mut raw_lines, |(_, raw)| raw, &mut closes)
         {
             continue;
+        }
+        if lines.is_empty() {
+            // event modeling reads its own descriptions, and only a flowchart's
+            // parser knows whether a quoted label is open.
+            keep_blank = matches!(
+                text.split_whitespace().next(),
+                Some("flowchart" | "graph" | "swimlane" | "swimlane-beta")
+            );
+            keep_descriptions = keep_blank || text.starts_with("eventmodeling");
         }
         lines.push(Line {
             text: text.to_owned(),
