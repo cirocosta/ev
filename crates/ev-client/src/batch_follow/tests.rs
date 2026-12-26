@@ -366,6 +366,6 @@ async fn an_unnamed_answer_is_refused_before_batch_delivery() {
     let (transport, _seen, server) = serve(vec![ok(&format!("{SESSION}\n"))]).await;
     let (batches, result) = run(&transport, 0).await;
     assert!(matches!(result, Err(Error::Invalid(_))));
-    assert!(batches.is_empty());
+    assert_eq!(batches, [] as [Vec<Signal>; 0]);
     server.await.unwrap();
 }
