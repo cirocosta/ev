@@ -594,6 +594,38 @@ fn a_dormant_read_decodes_only_records_no_read_has_seen() {
 }
 
 #[test]
+fn a_journal_grown_after_its_length_was_checked_is_read_to_that_length() {
+    let (root, manager, id) = unloaded();
+    let path = manager.path(&id);
+    let journal = fs::read(&path).unwrap();
+    // another process leaves a hole far past the bound of a log.
+    let grown = path.clone();
+    *lock(&manager.dormancy.hook) = Some(Arc::new(move |_, at| {
+        if at == "opened" {
+            let file = fs::OpenOptions::new().write(true).open(&grown).unwrap();
+            file.set_len(1 << 40).unwrap();
+        }
+    }));
+    let read = manager.dormancy.read.load(Ordering::Relaxed);
+    let first = dormant(&manager, &id, 0);
+    *lock(&manager.dormancy.hook) = None;
+    assert_eq!(first.replay.concat(), journal);
+    let read = manager.dormancy.read.load(Ordering::Relaxed) - read;
+    assert_eq!(read, journal.len() as u64);
+    // the next open checks the new length, and refuses it.
+    assert!(manager.attach(&id, 0).is_err());
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(journal.len() as u64)
+        .unwrap();
+    drop(first);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_dormant_read_stops_at_the_length_it_synced() {
     let (root, manager, id) = unloaded();
     let records = manager.raw_events(&id).unwrap().len();
