@@ -105,6 +105,11 @@ tombstone before retiring files and unlinks the journal after removing blobs
 and the companion file. A retry checks under the manager fence that it still
 owns the same loaded session or tombstoned journal before removing anything.
 
+[Workspace binding](../crates/ev-session/src/lifecycle/workspace.rs) checks
+recorded volume, managed workspace, and discovery links before use. For
+managed projects it verifies the existing store without creating or syncing
+the managed root.
+
 ### Event types
 
 These are the main journal event types. The payload field usually has
