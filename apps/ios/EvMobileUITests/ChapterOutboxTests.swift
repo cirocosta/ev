@@ -200,7 +200,9 @@ final class ChapterOutboxTests: XCTestCase {
         )
         keep("schedules-retry-recovered", of: app)
     }
+}
 
+extension ChapterOutboxTests {
     func testDirectOpenKeepsEarlierChapterReadableAndOffersContinuation() async throws {
         let address = try await fixture(mode: "direct-open")
         let app = XCUIApplication()
