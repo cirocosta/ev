@@ -59,43 +59,45 @@ public struct Schedule: Decodable, Identifiable, Equatable, Sendable {
     public struct HistoryEntry: Decodable, Equatable, Sendable {
         public let run: Run
         public let observation: Observation
+    }
+}
 
-        public struct Run: Decodable, Equatable, Sendable {
-            public let occurrence: Occurrence
-            public let revision: UInt64
-            public let inputID: String
-            public let session: String
-            public let incarnation: String
-            public let admission: Admission
+public extension Schedule.HistoryEntry {
+    struct Run: Decodable, Equatable, Sendable {
+        public let occurrence: Schedule.Occurrence
+        public let revision: UInt64
+        public let inputID: String
+        public let session: String
+        public let incarnation: String
+        public let admission: Admission
 
-            private enum CodingKeys: String, CodingKey {
-                case occurrence, revision, session, incarnation, admission
-                case inputID = "input_id"
-            }
-
-            public struct Admission: Decodable, Equatable, Sendable {
-                public let seq: UInt64
-                public let lineage: String?
-            }
+        private enum CodingKeys: String, CodingKey {
+            case occurrence, revision, session, incarnation, admission
+            case inputID = "input_id"
         }
 
-        public struct Observation: Decodable, Equatable, Sendable {
-            public let delivery: String
-            public let deliverySeq: UInt64?
-            public let turn: String?
-            public let outcome: Outcome?
-            public let needsAttention: Bool?
+        public struct Admission: Decodable, Equatable, Sendable {
+            public let seq: UInt64
+            public let lineage: String?
+        }
+    }
 
-            private enum CodingKeys: String, CodingKey {
-                case delivery, turn, outcome
-                case deliverySeq = "delivery_seq"
-                case needsAttention = "needs_attention"
-            }
+    struct Observation: Decodable, Equatable, Sendable {
+        public let delivery: String
+        public let deliverySeq: UInt64?
+        public let turn: String?
+        public let outcome: Outcome?
+        public let needsAttention: Bool?
 
-            public struct Outcome: Decodable, Equatable, Sendable {
-                public let status: String
-                public let seq: UInt64
-            }
+        private enum CodingKeys: String, CodingKey {
+            case delivery, turn, outcome
+            case deliverySeq = "delivery_seq"
+            case needsAttention = "needs_attention"
+        }
+
+        public struct Outcome: Decodable, Equatable, Sendable {
+            public let status: String
+            public let seq: UInt64
         }
     }
 }
