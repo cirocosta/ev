@@ -74,6 +74,59 @@ fn a_directory_session_is_posted_with_its_id_and_comes_back_as_a_key() {
 }
 
 #[test]
+fn a_lost_plain_create_cannot_retry_on_a_replaced_registration() {
+    let local = FakeServer::start("local");
+    let name = "ssh:remote";
+    let original = FakeServer::start(name);
+    let replacement = FakeServer::start(name);
+    let register = |server: &FakeServer| {
+        local.set_machines(vec![
+            fake_server::machine("local", true, None),
+            fake_server::machine(name, false, Some(server.path())),
+        ]);
+    };
+    register(&original);
+    let path = "/v1/sessions";
+    original.set_route("POST", path, 0, serde_json::Value::Null);
+    let held = original.hold_next_route(path);
+    let source = ClientSource::new(ClientConfig::new("create-route-test").socket(local.path()));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        source.refresh_machine(name.into()).await.unwrap();
+        let route = source.registered_route(name).unwrap();
+        let request = Create {
+            id: "abc".into(),
+            cwd: "/work/repo".into(),
+            ..Create::default()
+        };
+        let create = || source.create_session(name.into(), Some(route.clone()), request.clone());
+        let first = tokio::spawn(create());
+        tokio::time::timeout(Duration::from_secs(5), held.entered)
+            .await
+            .expect("original create admitted")
+            .unwrap();
+        register(&replacement);
+        source.refresh_machine(name.into()).await.unwrap();
+        assert!(!route.is_current());
+        assert!(source.registered_route(name).unwrap().is_current());
+        held.release.send(()).unwrap();
+        assert!(first.await.unwrap().unwrap_err().is_uncertain());
+        let error = create().await.unwrap_err();
+        assert!(
+            error.to_string().contains("original machine connection"),
+            "{error}"
+        );
+    });
+    let seen = original.seen_where("POST", path);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].body["id"], "abc");
+    assert!(replacement.seen_where("POST", path).is_empty());
+}
+
+#[test]
 fn a_general_session_with_a_directory_is_refused_before_the_wire() {
     let (server, hub) = rig();
     let request = Create {

@@ -83,7 +83,8 @@ credentials. Capture only what session readers should see: captures persist afte
 If you try to replace or close Home, or quit Desk, while a plain session create is unresolved,
 Desk shows the original setup. **Continue setup** resumes it without creating another session.
 After a lost reply, **Retry** uses the original request and connection. **Discard setup** keeps
-the draft on Home without sending it; it does not cancel a session already created on the server.
+the draft in memory on Home without sending it. It does not cancel a session already created on the
+server. A later Quit can lose the draft; finish it or copy what you need before quitting.
 
 A source-backed start opens the conversation with your first message and setup progress. Network-source sessions
 are recorded before fetching; local-only sessions are recorded when ready. Enter queues ordered turns even in hidden tabs.
