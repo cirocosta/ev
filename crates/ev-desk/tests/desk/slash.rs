@@ -427,19 +427,19 @@ fn local_commands_run_and_clear_the_box() {
 }
 
 #[test]
-fn live_voice_strip_follows_the_room_and_preserves_typed_text() {
+fn live_voice_controls_follow_the_room_and_preserve_typed_text() {
     use ev_desk::{VoicePhase, VoiceState};
     let mut rig = Rig::with_journal(&calm());
     let key = rig.desk().active_key().unwrap().clone();
     typed(&mut rig, "a typed message");
     for (phase, wanted, absent) in [
-        (VoicePhase::Joining, "Joining Live Voice…", "Mute"),
-        (VoicePhase::Listening, "Mute", "Cut In"),
-        (VoicePhase::Speaking, "Cut In", "Rejoin"),
-        (VoicePhase::Muted, "Unmute", "Cut In"),
-        (VoicePhase::Ending, "Ending Live Voice…", "Mute"),
-        (VoicePhase::Interrupted, "Rejoin", "Mute"),
-        (VoicePhase::Error, "Live Voice stopped", "Cut In"),
+        (VoicePhase::Joining, "Cancel Live Voice", "Rejoin"),
+        (VoicePhase::Listening, "End Live Voice", "Rejoin"),
+        (VoicePhase::Speaking, "End Live Voice", "Cut In"),
+        (VoicePhase::Muted, "End Live Voice", "Unmute"),
+        (VoicePhase::Ending, "Ending Live Voice…", "Rejoin"),
+        (VoicePhase::Interrupted, "Rejoin", "End Live Voice"),
+        (VoicePhase::Error, "Live Voice stopped", "End Live Voice"),
     ] {
         rig.desk().stage_voice(VoiceState {
             key: Some(key.clone()),
@@ -456,7 +456,7 @@ fn live_voice_strip_follows_the_room_and_preserves_typed_text() {
 
 #[test]
 #[cfg(target_os = "macos")]
-fn switching_sessions_keeps_the_call_and_cancelling_a_move_preserves_both_drafts() {
+fn switching_sessions_keeps_the_call_in_its_own_composer() {
     use ev_desk::{VoicePhase, VoiceState};
     let journal = calm();
     let (mut rig, _) = Rig::with_children(&journal, "", &[("other", &journal)]);
@@ -469,19 +469,16 @@ fn switching_sessions_keeps_the_call_and_cancelling_a_move_preserves_both_drafts
         phase: VoicePhase::Speaking,
         ..VoiceState::default()
     });
-    rig.until_shown("Cut In");
+    rig.until_shown("End Live Voice");
     rig.desk().open_session(&other);
     rig.nudge();
-    rig.until_shown("Start Live Voice");
-    assert!(rig.center_of("Cut In").is_none());
+    rig.until_gone("End Live Voice");
+    assert!(rig.center_of("Start Live Voice").is_none());
     typed(&mut rig, "draft in the other session");
-    rig.click_label("Start Live Voice");
-    rig.until_shown("Continue");
-    rig.click_label("Cancel");
     assert_eq!(text(&mut rig), "draft in the other session");
     rig.desk().open_session(&owner);
     rig.nudge();
-    rig.until_shown("Cut In");
+    rig.until_shown("End Live Voice");
     assert_eq!(text(&mut rig), "draft in the call");
 }
 
@@ -540,9 +537,12 @@ fn a_command_that_cannot_run_yet_says_so_and_a_click_takes_a_chip() {
     rig.click_label("/voice");
     #[cfg(target_os = "macos")]
     {
-        assert!(rig.center_of("Continue").is_some());
-        rig.click_label("Cancel");
         assert!(rig.center_of("Continue").is_none());
+        assert!(
+            composer(&mut rig)
+                .notice()
+                .is_some_and(|notice| notice.contains("Connect to this session's owner first."))
+        );
     }
     #[cfg(not(target_os = "macos"))]
     assert_eq!(
@@ -909,15 +909,25 @@ fn long_remote_model_hints_scroll_to_the_last_name_without_moving_the_input() {
     assert_eq!(rig.composer_rect(), before, "after dismissing the picker");
 }
 
-// the button is offered on macOS only; before, it floated alone at the
-// pane's left edge above the box
-#[cfg(target_os = "macos")]
 #[test]
-fn the_voice_button_sits_inside_the_box_on_its_trailing_edge() {
-    let (mut rig, _bus) = Rig::with_bus(&calm());
-    rig.until_shown("Start Live Voice");
-    let (x, y, w, h) = rig.rect_of("Start Live Voice").expect("voice button");
+#[cfg(target_os = "macos")]
+fn ending_voice_at_the_trailing_edge_keeps_the_draft_and_its_keyboard() {
+    use ev_desk::{VoicePhase, VoiceState};
+    let mut rig = Rig::with_journal(&calm());
+    typed(&mut rig, "draft");
+    let before = rig.composer_rect();
+    assert!(rig.rect_of("Start Live Voice").is_none());
+    let key = rig.desk().active_key().unwrap().clone();
+    rig.desk().stage_voice(VoiceState {
+        key: Some(key),
+        attempt: 1,
+        phase: VoicePhase::Listening,
+        ..VoiceState::default()
+    });
+    rig.until_shown("End Live Voice");
+    let (x, y, w, h) = rig.rect_of("End Live Voice").expect("voice button");
     let field = rig.composer_rect();
+    assert_eq!(field, before);
     let inside =
         x >= field.x && x + w <= field.x + field.w && y >= field.y && y + h <= field.y + field.h;
     assert!(
@@ -930,4 +940,10 @@ fn the_voice_button_sits_inside_the_box_on_its_trailing_edge() {
         "on the box's trailing side: {:?} in {field:?}",
         (x, y, w, h)
     );
+    rig.click_label("End Live Voice");
+    rig.desk().stage_voice(VoiceState::default());
+    rig.until_gone("End Live Voice");
+    rig.type_text(" retained");
+    assert_eq!(text(&mut rig), "draft retained");
+    assert_eq!(rig.composer_rect(), before);
 }

@@ -241,9 +241,15 @@ async fn scenario() {
     let wav_a = scratch.path("a.wav");
     let wav_b = scratch.path("b.wav");
 
-    rig.desk().fixture_voice_action(&key_a, "start", &wav_a);
-    rig.desk().fixture_voice_action(&key_a, "confirm", &wav_a);
+    rig.desk().fixture_voice_output(&wav_a);
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("/voice");
+    rig.enter(false);
     let disabled = preflight(&a).await;
+    rig.until_shown("Cancel Live Voice");
+    assert!(rig.rect_of("Continue").is_none());
+    rig.enter(false); // a repeated submission keeps the same pending check
+    no_request(&a).await;
     assert!(!ev_voice::audio::room_owns_microphone());
     reply(disabled, "200 OK", "\"disabled\"").await;
     wait(&mut rig, "initial disabled result", |r| {
@@ -284,7 +290,6 @@ async fn scenario() {
     })
     .await;
     rig.desk().fixture_voice_action(&key_b, "start", &wav_b);
-    rig.desk().fixture_voice_action(&key_b, "confirm", &wav_b);
     let blocked = preflight(&b).await;
     pcm(&mut media, 1, 0x42).await;
     assert_eq!(rig.desk().fixture_voice_state().phase, VoicePhase::Speaking);
@@ -304,7 +309,6 @@ async fn scenario() {
     assert!(!wav_b.exists());
 
     rig.desk().fixture_voice_action(&key_b, "start", &wav_b);
-    rig.desk().fixture_voice_action(&key_b, "confirm", &wav_b);
     let stale = preflight(&b).await;
     rig.desk().fixture_voice_action(&key_b, "cancel", &wav_b);
     let _ = reply_if_open(stale, "\"ready\"").await;
@@ -378,7 +382,6 @@ async fn scenario() {
 
     // The explicit successful check still waits for exactly the pinned A release.
     rig.desk().fixture_voice_action(&key_b, "start", &wav_b);
-    rig.desk().fixture_voice_action(&key_b, "confirm", &wav_b);
     let ready = preflight(&b).await;
     let checked_b = ready.attempt.clone();
     reply(ready, "200 OK", "\"ready\"").await;

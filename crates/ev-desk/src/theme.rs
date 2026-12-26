@@ -193,6 +193,8 @@ pub mod role {
     pub const MODE_PLAN: u8 = slots::PLANNING;
     /// A goal's mode, likewise teal for now.
     pub const MODE_GOAL: u8 = slots::GOAL;
+    /// Live Voice temporarily colors the composer without changing its mode.
+    pub const MODE_VOICE: u8 = slots::LINK;
     /// A local fork draft, not a session mode.
     pub const MODE_FORK: u8 = slots::FORK;
     /// A human command on the session's machine.

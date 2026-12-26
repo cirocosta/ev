@@ -126,51 +126,10 @@ impl Desk {
         self.again = true;
     }
 
-    pub(crate) fn named_assistant_header(&mut self, ui: &mut Ui, at: usize) {
-        let Some(who) = self
-            .tabs
-            .get(at)
-            .and_then(|tab| self.named_identity(&tab.key))
-        else {
-            return;
-        };
-        let Some(entry) = self.named_assistants.entry(&who) else {
-            return;
-        };
-        let row = Style::row()
-            .size(Sizing::GROW, Sizing::FIT)
-            .align(Align::Start, Align::Center)
-            .gap(space::S8)
-            .padding(Edges::xy(space::S12, space::S4));
-        let mut edit = false;
-        ui.container(Id::new("named-assistant-header"), &row, |ui| {
-            let info = Style::column().size(Sizing::GROW, Sizing::FIT);
-            ui.container(Id::new("assistant-info"), &info, |ui| {
-                ui.label_truncated(
-                    Id::new("assistant-title"),
-                    &entry.title,
-                    &self.styles.ui_medium,
-                );
-                let subtitle = entry
-                    .config
-                    .project
-                    .as_ref()
-                    .map(|project| format!("{} · {project}", who.machine));
-                ui.label_truncated(
-                    Id::new("assistant-machine"),
-                    subtitle.as_deref().unwrap_or(&who.machine),
-                    &self.styles.label,
-                );
-            });
-            edit = button(
-                ui,
-                &self.styles,
-                None,
-                Id::new("assistant-details"),
-                Button::new(Kind::Secondary, "Assistant details"),
-            );
-        });
-        if edit && !self.named_assistants.dialog_open() {
+    pub(crate) fn edit_named_assistant(&mut self, who: Identity) {
+        if !self.named_assistants.dialog_open()
+            && let Some(entry) = self.named_assistants.entry(&who)
+        {
             self.show_named_form(Form::new(who.id, who.machine, Some(entry.config.clone())));
         }
     }

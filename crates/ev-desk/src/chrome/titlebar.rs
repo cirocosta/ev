@@ -142,7 +142,6 @@ fn one_of<'a>(
                 id: Id::new("tab").with(tab.serial),
                 label: tab.data.tab_label(),
                 lead: match tab.data.dot() {
-                    slots::IDLE if tab.data.assistant => Lead::Icon(Icon::Assistant),
                     slots::IDLE => Lead::None,
                     dot => Lead::Dot(dot),
                 },

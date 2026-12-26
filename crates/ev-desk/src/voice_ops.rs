@@ -3,23 +3,23 @@
 use std::sync::Arc;
 
 use ev_client::room::{Attempt, Control};
+use ev_draw::color::Paint;
 use ev_live::{DirectoryRoute, SessionKey, SessionSnap};
 use ev_protocol::voice_room::Availability;
-use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
+use ev_ui::{Align, Id, Role, Sizing, Style, Ui};
 use tokio::sync::oneshot;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::app::Desk;
 use crate::chrome::controls;
+use crate::icons::{self, Icon, Mark};
 use crate::slash::VoiceChoices;
-use crate::theme::{Styles, size, space};
+use crate::theme::{Styles, height, radius, role, space};
 use crate::voice::{Phase, Sound, State, Voice};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Act {
+pub enum Act {
     Start,
-    Confirm,
-    Cancel,
     Mute,
     Unmute,
     Cut,
@@ -30,12 +30,6 @@ struct Start {
     key: SessionKey,
     shown: Arc<SessionSnap>,
     draft: Option<u64>,
-}
-
-struct Prompt {
-    start: Start,
-    attempt: u64,
-    text: String,
 }
 
 type CheckedRoom = (Attempt, DirectoryRoute);
@@ -62,8 +56,6 @@ struct Receipt {
 
 #[derive(Default)]
 pub(crate) struct VoiceUi {
-    pub(super) explained: bool,
-    prompt: Option<Prompt>,
     checking: Option<Checking>,
     // A successful move check waits for the old attempt's release.
     next: Option<Next>,
@@ -83,6 +75,8 @@ pub(crate) fn choices(state: &State, key: &SessionKey) -> VoiceChoices {
         Phase::Listening | Phase::Speaking | Phase::Muted => {
             if state.muted {
                 VoiceChoices::Muted
+            } else if state.phase == Phase::Speaking {
+                VoiceChoices::Speaking
             } else {
                 VoiceChoices::Live
             }
@@ -118,117 +112,164 @@ pub(crate) fn label(phase: Phase) -> &'static str {
     }
 }
 
+// The outstanding check belongs to the destination, not a room that may
+// still be active in a different tab during a move.
+#[derive(Copy, Clone)]
+pub(crate) enum ComposerVoice<'a> {
+    Checking,
+    Room(&'a State, f32),
+}
+
 impl VoiceUi {
-    pub(crate) fn strip(
+    fn pending_for(&self, key: &SessionKey) -> bool {
+        self.checking.as_ref().is_some_and(|c| c.start.key == *key)
+            || self.next.as_ref().is_some_and(|n| n.start.key == *key)
+    }
+
+    pub(crate) fn composer<'a>(
         &self,
-        ui: &mut Ui,
-        styles: &Styles,
-        state: &State,
+        state: &'a State,
         key: &SessionKey,
-        meter_source: Option<&Voice>,
-    ) -> Option<Act> {
-        let row = Style::row()
-            .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges::xy(size::INSET, 0.0))
-            .gap(space::S4)
-            .align(Align::Start, Align::Center);
-        let mut action = None;
-        if self
-            .checking
-            .as_ref()
-            .is_some_and(|check| check.start.key == *key)
-        {
-            ui.container(Id::new("voice-preflight"), &row, |ui| {
-                ui.label(
-                    Id::new("checking"),
-                    "Checking Live Voice…",
-                    &styles.label,
-                    false,
-                );
-                action = buttons(ui, styles, &[("Cancel", Act::Cancel)]);
-            });
-            return action;
+        voice: Option<&Voice>,
+    ) -> Option<ComposerVoice<'a>> {
+        if self.pending_for(key) {
+            Some(ComposerVoice::Checking)
+        } else if state.key.as_ref() == Some(key) && state.phase != Phase::Off {
+            let level = voice
+                .filter(|_| meter_enabled(state))
+                .map_or(0.0, Voice::level);
+            Some(ComposerVoice::Room(state, level))
+        } else {
+            None
         }
-        if let Some(prompt) = self
-            .prompt
-            .as_ref()
-            .filter(|p| p.start.key == *key && p.attempt == state.attempt)
-        {
-            ui.container(
-                Id::new("voice-prompt"),
-                &Style::column()
-                    .size(Sizing::GROW, Sizing::FIT)
-                    .padding(Edges::xy(size::INSET, 0.0)),
-                |ui| {
-                    ui.label(
-                        Id::new("voice-disclosure"),
-                        &prompt.text,
-                        &styles.label,
-                        true,
-                    );
-                    ui.container(Id::new("actions"), &Style::row(), |ui| {
-                        action = buttons(
-                            ui,
-                            styles,
-                            &[("Continue", Act::Confirm), ("Cancel", Act::Cancel)],
-                        );
-                    });
-                },
-            );
-            return action;
-        }
-        // with no voice here the strip is empty: the box offers the start
-        if !live_here(state, key) {
-            return None;
-        }
-        ui.container(Id::new("live-voice"), &row, |ui| {
-            ui.label(Id::new("state"), label(state.phase), &styles.label, false);
-            if let Some(voice) = meter_source {
-                meter(ui, state, voice);
-            }
-            let mute = if state.muted {
-                ("Unmute", Act::Unmute)
-            } else {
-                ("Mute", Act::Mute)
-            };
-            action = match state.phase {
-                Phase::Joining => buttons(ui, styles, &[("Cancel", Act::End)]),
-                Phase::Speaking => {
-                    buttons(ui, styles, &[mute, ("Cut In", Act::Cut), ("End", Act::End)])
-                }
-                Phase::Listening | Phase::Muted => buttons(ui, styles, &[mute, ("End", Act::End)]),
-                Phase::Interrupted | Phase::Error => {
-                    buttons(ui, styles, &[("Rejoin", Act::Start), ("Dismiss", Act::End)])
-                }
-                Phase::Ending if !state.message.is_empty() => {
-                    buttons(ui, styles, &[("Retry release", Act::End)])
-                }
-                _ => None,
-            };
-        });
-        if !state.message.is_empty() {
-            detail(ui, styles, &state.message);
-        }
-        action
     }
 }
 
-/// Whether a voice room of this session is live in this window.
-pub(crate) fn live_here(state: &State, key: &SessionKey) -> bool {
-    state.key.as_ref() == Some(key) && state.phase != Phase::Off
-}
+impl ComposerVoice<'_> {
+    pub(crate) const WIDTH: f32 = 46.0;
 
-/// The error detail under the strip, lined up with it rather than the pane edge.
-fn detail(ui: &mut Ui, styles: &Styles, message: &str) {
-    ui.container(
-        Id::new("voice-detail-row"),
-        &Style::column()
-            .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges::xy(size::INSET, 0.0)),
-        |ui| {
-            ui.label(Id::new("voice-detail"), message, &styles.label, true);
-        },
-    );
+    pub(crate) fn tinted(self) -> bool {
+        !matches!(self, Self::Room(state, _) if matches!(state.phase, Phase::Ending | Phase::Interrupted | Phase::Error))
+    }
+
+    pub(crate) fn controls(
+        self,
+        ui: &mut Ui,
+        marks: &mut Vec<Mark>,
+        field: Option<Id>,
+    ) -> Option<Act> {
+        let (name, level, stop, icon, action) = match self {
+            Self::Checking => (
+                "Checking Live Voice…",
+                0.0,
+                "Cancel Live Voice",
+                Icon::Square,
+                Some(Act::End),
+            ),
+            Self::Room(state, level) => {
+                let (stop, icon, action) = match state.phase {
+                    Phase::Joining => ("Cancel Live Voice", Icon::Square, Some(Act::End)),
+                    Phase::Ending if !state.message.is_empty() => {
+                        ("Retry release", Icon::Square, Some(Act::End))
+                    }
+                    Phase::Ending => ("End Live Voice", Icon::Square, None),
+                    Phase::Interrupted | Phase::Error => {
+                        ("Dismiss Live Voice", Icon::X, Some(Act::End))
+                    }
+                    _ => ("End Live Voice", Icon::Square, Some(Act::End)),
+                };
+                (label(state.phase), level, stop, icon, action)
+            }
+        };
+        let ink = if self.tinted() {
+            role::MODE_VOICE
+        } else {
+            role::TEXT_3
+        };
+        ui.group(
+            Id::new("state"),
+            Role::Image,
+            name,
+            &Style::row()
+                .size(Sizing::Fixed(16.0), Sizing::Fixed(height::INLINE))
+                .gap(2.0)
+                .align(Align::Center, Align::Center),
+            |ui| {
+                for (i, h) in [4.0_f32, 7.0, 10.0, 6.0, 4.0].into_iter().enumerate() {
+                    let rise = if i % 2 == 0 { 6.0 } else { 3.0 };
+                    ui.container(
+                        Id::new("bar").with(i as u64),
+                        &Style::row()
+                            .size(
+                                Sizing::Fixed(1.5),
+                                Sizing::Fixed(h + rise * level.sqrt().min(1.0)),
+                            )
+                            .radius(1.0)
+                            .fill(Paint::indexed(ink)),
+                        |_| {},
+                    );
+                }
+            },
+        );
+        if level > 0.001 && ui.presentation_visible() {
+            ui.request_frame_at(ui.frame_time().now + std::time::Duration::from_millis(100));
+        }
+        let id = Id::new("stop");
+        let style = Style::row()
+            .size(Sizing::Fixed(28.0), Sizing::Fixed(28.0))
+            .radius(radius::CONTROL)
+            .align(Align::Center, Align::Center);
+        let mut glyph = |ui: &mut Ui| icons::declare(ui, marks, Id::new("glyph"), icon, 12.0, ink);
+        if let Some(action) = action {
+            let clicked = ui
+                .clickable(id, Role::Button, stop, &style, |ui, _| glyph(ui))
+                .clicked();
+            if let Some(field) = field {
+                ui.pointer_focus(id, field);
+            }
+            clicked.then_some(action)
+        } else {
+            ui.group(id, Role::Button, stop, &style, glyph);
+            None
+        }
+    }
+
+    pub(crate) fn recovery(self, ui: &mut Ui, styles: &Styles) -> Option<Act> {
+        let Self::Room(state, _) = self else {
+            return None;
+        };
+        let stopped = matches!(state.phase, Phase::Interrupted | Phase::Error);
+        if state.message.is_empty() && !stopped {
+            return None;
+        }
+        let mut action = None;
+        ui.container(
+            Id::new("voice-recovery"),
+            &Style::column()
+                .size(Sizing::GROW, Sizing::FIT)
+                .gap(space::S4),
+            |ui| {
+                let text = if state.message.is_empty() {
+                    label(state.phase)
+                } else {
+                    &state.message
+                };
+                ui.label(Id::new("detail"), text, &styles.label, true);
+                if stopped
+                    && controls::text_button(
+                        ui,
+                        Id::new("rejoin"),
+                        "Rejoin",
+                        &styles.label,
+                        ev_ui::Edges::xy(space::S8, space::S4),
+                    )
+                {
+                    action = Some(Act::Start);
+                }
+            },
+        );
+        action
+    }
 }
 
 fn meter_enabled(state: &State) -> bool {
@@ -246,53 +287,18 @@ pub(crate) fn reduce_motion() -> bool {
     false
 }
 
-fn meter(ui: &mut Ui, state: &State, voice: &Voice) {
-    if !ui.presentation_visible() || !meter_enabled(state) {
-        return;
-    }
-    let level = voice.level();
-    ui.container(
-        Id::new("meter"),
-        &Style::row()
-            .size(Sizing::Fixed(24.0), Sizing::Fixed(3.0))
-            .fill(ev_draw::color::Paint::indexed(crate::theme::slots::FILL_2)),
-        |ui| {
-            if level > 0.001 {
-                ui.container(
-                    Id::new("level"),
-                    &Style::row()
-                        .size(Sizing::Fixed(24.0 * level.sqrt().min(1.0)), Sizing::GROW)
-                        .fill(ev_draw::color::Paint::indexed(crate::theme::role::ACCENT)),
-                    |_| {},
-                );
-                ui.request_frame_at(ui.frame_time().now + std::time::Duration::from_millis(100));
-            }
-        },
-    );
-}
-
-fn buttons(ui: &mut Ui, styles: &Styles, items: &[(&'static str, Act)]) -> Option<Act> {
-    let mut picked = None;
-    for &(word, action) in items {
-        if controls::text_button(
-            ui,
-            Id::new(word),
-            word,
-            &styles.label,
-            Edges::xy(space::S8, space::S4),
-        ) {
-            picked = Some(action);
-        }
-    }
-    picked
-}
-
 impl Desk {
     /// Installs a fixed room publication for a window test, without opening devices.
     #[cfg(any(target_os = "macos", feature = "probe"))]
     pub fn stage_voice(&mut self, state: State) {
         self.voice = crate::voice::Voice::probe(state);
         self.cx.waker.wake();
+    }
+
+    /// Routes a scripted host’s next voice attempt to synthetic audio.
+    #[cfg(feature = "probe")]
+    pub fn fixture_voice_output(&mut self, output: &std::path::Path) {
+        self.voice_ui.fixture_output = Some(output.to_owned());
     }
 
     /// Runs the composer voice action with synthetic audio on a scripted host.
@@ -308,9 +314,7 @@ impl Desk {
             key,
             match action {
                 "start" => Act::Start,
-                "confirm" => Act::Confirm,
-                "cancel" => Act::Cancel,
-                "end" => Act::End,
+                "end" | "cancel" => Act::End,
                 _ => panic!("unknown fixture voice action"),
             },
             None,
@@ -388,8 +392,11 @@ impl Desk {
             "off" => Act::End,
             "mute" => Act::Mute,
             "unmute" => Act::Unmute,
+            "cut" => Act::Cut,
             _ => {
-                tab.data.composer.say("Use /voice on, off, mute, or unmute");
+                tab.data
+                    .composer
+                    .say("Use /voice on, off, mute, unmute, or cut");
                 return;
             }
         };
@@ -437,7 +444,7 @@ impl Desk {
         let here = state.key.as_ref() == Some(key);
         self.again = true;
         match action {
-            Act::Start | Act::Confirm => {
+            Act::Start => {
                 if self.tabs.get(at).unwrap().data.slot().load().closed {
                     return;
                 }
@@ -448,12 +455,12 @@ impl Desk {
                         draft,
                     },
                     &state,
-                    action == Act::Confirm,
                 );
                 return;
             }
-            Act::Cancel => {
+            Act::End if self.voice_ui.pending_for(key) => {
                 self.cancel_voice_start();
+                self.consume_voice_draft(key, draft);
                 return;
             }
             Act::End if here => {
@@ -469,11 +476,19 @@ impl Desk {
                         Phase::Listening | Phase::Speaking | Phase::Muted
                     ) =>
             {
-                self.voice.control(match action {
+                let queued = self.voice.control(match action {
                     Act::Mute => Control::Mute,
                     Act::Unmute => Control::Unmute,
                     _ => Control::Interrupt,
                 });
+                // Interrupt takes effect locally when queued; mute waits for
+                // the matching room publication.
+                if action == Act::Cut {
+                    if queued {
+                        self.consume_voice_draft(key, draft);
+                    }
+                    return;
+                }
             }
             _ => {
                 self.tabs
@@ -493,12 +508,23 @@ impl Desk {
         });
     }
 
-    fn request_voice(&mut self, start: Start, state: &State, confirm: bool) {
-        if !confirm {
-            self.cancel_voice_start();
+    fn request_voice(&mut self, start: Start, state: &State) {
+        // Do not restart the check or replace its route witness. The most
+        // recent explicit slash submission can still be consumed on join.
+        if let Some(pending) = self
+            .voice_ui
+            .checking
+            .as_mut()
+            .map(|c| &mut c.start)
+            .or_else(|| self.voice_ui.next.as_mut().map(|n| &mut n.start))
+            .filter(|s| s.key == start.key)
+        {
+            if start.draft.is_some() {
+                pending.draft = start.draft;
+            }
+            return;
         }
-        let moving = attached(state.phase);
-        if moving && state.key.as_ref() == Some(&start.key) {
+        if attached(state.phase) && state.key.as_ref() == Some(&start.key) {
             if matches!(
                 state.phase,
                 Phase::Speaking | Phase::Muted | Phase::Listening
@@ -507,46 +533,11 @@ impl Desk {
             }
             return;
         }
-        let start = if confirm {
-            let Some(prompt) = self
-                .voice_ui
-                .prompt
-                .take()
-                .filter(|p| p.start.key == start.key && p.attempt == state.attempt)
-            else {
-                return;
-            };
-            prompt.start
-        } else {
-            if moving || !self.voice_ui.explained {
-                let name = self.voice_name(&start.key);
-                let text = if let Some(old) = state.key.as_ref().filter(|_| moving) {
-                    format!(
-                        "End Live Voice in {} and start in {name}?",
-                        self.voice_name(old)
-                    )
-                } else {
-                    format!(
-                        "Start Live Voice in {name}? This Mac sends microphone audio to {}, which relays it to Codex. Final voice lines are saved in this session.",
-                        start.key.machine
-                    )
-                };
-                self.voice_ui.prompt = Some(Prompt {
-                    start,
-                    attempt: state.attempt,
-                    text,
-                });
-                return;
-            }
-            self.voice_ui.prompt = None;
-            start
-        };
-        self.voice_ui.explained = true;
+        self.cancel_voice_start();
         self.check_voice(start, state);
     }
 
     pub(super) fn cancel_voice_start(&mut self) {
-        self.voice_ui.prompt = None;
         self.voice_ui.checking = None;
         self.voice_ui.next = None;
     }
@@ -704,14 +695,6 @@ impl Desk {
             .is_some_and(|next| &next.start.key == key)
         {
             self.voice_ui.next = None;
-        }
-        if self
-            .voice_ui
-            .prompt
-            .as_ref()
-            .is_some_and(|p| p.start.key == *key)
-        {
-            self.voice_ui.prompt = None;
         }
         if self
             .voice_ui

@@ -2267,7 +2267,7 @@ impl Desk {
             planning_pending: None,
             open_turn: None,
             goes_on: false,
-            voice: false,
+            voice: None,
         };
         // kept in the page, so that a steady frame copies into room it has
         pending.box_was.clear();
