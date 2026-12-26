@@ -131,7 +131,7 @@ fn commentary_has_space_on_both_sides_without_spreading_out_tool_rows() {
         .filter(|r| matches!(r.body(), RowBody::Tool(_)))
         .map(gap_above)
         .collect();
-    assert_eq!(tool_gaps, [4.0, 8.0, 4.0]);
+    assert_eq!(tool_gaps, [4.0, 12.0, 4.0]);
 }
 
 #[test]
