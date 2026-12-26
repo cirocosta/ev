@@ -145,6 +145,9 @@ final class PullChangesModel {
     var shared: PullDiscussion?
     private(set) var placedReceipt: Int?
     private var placedGeneration: Int?
+    private(set) var imageViewer: String?
+    private var previewRead = 0
+    private(set) var previewRevisions: [Int: String] = [:]
 
     var placementTicket: Int? {
         guard placedReceipt == shared?.eligibleRevision else { return nil }
@@ -164,7 +167,10 @@ final class PullChangesModel {
         )
         self.shared = shared
     }
+}
 
+/// file loading and pagination.
+extension PullChangesModel {
     func open() async {
         if !loaded, !refreshing {
             await load(refreshDiscussion: false)
@@ -207,34 +213,7 @@ final class PullChangesModel {
                 discussion.cancel()
                 return nil
             }
-            // a new pair takes the old one's threads with it: they were
-            // placed for lines of another revision.
-            if first?.headSha != got.headSha || first?.baseSha != got.baseSha {
-                threads = [:]
-                threadsHidden = nil
-                // what was shown was for the old pair: this load's own
-                // read, older than a reload sent meanwhile, may place.
-                shown = 0
-                // and so were its preview revisions; an older read for the
-                // new pair must not be refused for the old pair's order.
-                previewRead = 0
-            }
-            snapshot += 1
-            committed = asked
-            first = got
-            loaded = true
-            files = got.items
-            next = got.next
-            nextPageFailed = false
-            rows = Dictionary(parsed) { _, last in last }
-            pending = nil
-            stale = false
-            error = nil
-            if asked == generation {
-                // the files and their rows are in: paging need not wait
-                // for the discussion, a read of its own.
-                refreshing = false
-            }
+            commitFirstPage(got, parsed: parsed, asked: asked)
             return Task { [weak self] in
                 let read: Result<GitHub.Detail, any Error>
                 do {
@@ -257,6 +236,37 @@ final class PullChangesModel {
             discussion.cancel()
             failed(error, asked: asked)
             return nil
+        }
+    }
+
+    private func commitFirstPage(_ got: GitHub.PullFiles, parsed: [(String, [Diff.Row])], asked: Int) {
+        // a new pair takes the old one's threads with it: they were
+        // placed for lines of another revision.
+        if first?.headSha != got.headSha || first?.baseSha != got.baseSha {
+            threads = [:]
+            threadsHidden = nil
+            // what was shown was for the old pair: this load's own
+            // read, older than a reload sent meanwhile, may place.
+            shown = 0
+            // and so were its preview revisions; an older read for the
+            // new pair must not be refused for the old pair's order.
+            previewRead = 0
+        }
+        snapshot += 1
+        committed = asked
+        first = got
+        loaded = true
+        files = got.items
+        next = got.next
+        nextPageFailed = false
+        rows = Dictionary(parsed) { _, last in last }
+        pending = nil
+        stale = false
+        error = nil
+        if asked == generation {
+            // the files and their rows are in: paging need not wait
+            // for the discussion, a read of its own.
+            refreshing = false
         }
     }
 
@@ -371,6 +381,18 @@ final class PullChangesModel {
         }
     }
 
+    /// Parses `files`' patches off the main actor; published only while
+    /// `current` still holds.
+    private func parse(_ files: [GitHub.PullFile], current: () -> Bool) async {
+        let parsed = await prepare(files)
+        guard current() else { return }
+        // one change to the rows, not one per file.
+        rows.merge(parsed) { _, new in new }
+    }
+}
+
+/// discussion placement and review anchors.
+extension PullChangesModel {
     /// Where a review comment on `row` of `path` goes: an added or
     /// unchanged line by its new number on the right, a removed one by its
     /// old number on the left, on the head and base the diff was read at.
@@ -456,10 +478,6 @@ final class PullChangesModel {
     /// against the same head and base as the files on screen. The pull
     /// request's own head and base are not that check: they were read
     /// before the discussion was.
-    private(set) var imageViewer: String?
-    private var previewRead = 0
-    private(set) var previewRevisions: [Int: String] = [:]
-
     private func place(
         _ read: Result<GitHub.Detail, any Error>, generation asked: Int, order: Int, pair: Pair? = nil,
         receipt: Int? = nil
@@ -519,14 +537,5 @@ final class PullChangesModel {
                 .append(ThreadPreview(thread))
         }
         return index
-    }
-
-    /// Parses `files`' patches off the main actor; published only while
-    /// `current` still holds.
-    private func parse(_ files: [GitHub.PullFile], current: () -> Bool) async {
-        let parsed = await prepare(files)
-        guard current() else { return }
-        // one change to the rows, not one per file.
-        rows.merge(parsed) { _, new in new }
     }
 }
