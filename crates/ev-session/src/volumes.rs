@@ -708,8 +708,8 @@ impl Manager {
     /// hold the volume's reader, so no fork can start meanwhile.
     fn check_settled(&self, volume: &Volume) -> Result<()> {
         if let Some(owner) = volume.labels.get("session") {
-            match self.capture_lifecycle(owner) {
-                Ok(events) if !validate_history(&events)?.closed => {
+            match self.capture_lifecycle_state(owner) {
+                Ok(state) if !state.closed => {
                     return Err(SessionError::conflict(format!(
                         "close session {owner} before using its volume"
                     )));

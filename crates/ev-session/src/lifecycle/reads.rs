@@ -50,7 +50,7 @@ impl Manager {
     /// Replay a journal without retaining every decoded record.
     /// Keep checking the physical records after an authoritative transition
     /// fails: capture previously reported read/JSON errors before fold errors.
-    pub(super) fn capture_lifecycle_state(&self, id: &str) -> Result<AuthoritativeState> {
+    pub(crate) fn capture_lifecycle_state(&self, id: &str) -> Result<AuthoritativeState> {
         let mut state = AuthoritativeState::default();
         if let Some(lines) = self.capture_loaded_lines(id) {
             for line in lines? {
