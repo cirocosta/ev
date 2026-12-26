@@ -35,6 +35,8 @@ pub(crate) struct Query {
 /// arbitrarily many terms, so keep only a fixed number of searchers.
 pub(super) struct Matcher<'q> {
     query: &'q Query,
+    /// The query's terms, sliced once for the pass.
+    words: Vec<&'q str>,
     finders: Option<[OnceCell<Finder<'q>>; 4]>,
 }
 
@@ -64,6 +66,7 @@ impl Query {
     pub(super) fn matcher(&self, prepare: bool) -> Matcher<'_> {
         Matcher {
             query: self,
+            words: self.words().collect(),
             finders: prepare.then(Default::default),
         }
     }
@@ -71,10 +74,10 @@ impl Query {
 
 impl<'q> Matcher<'q> {
     fn parts(&self) -> impl Iterator<Item = (&'q str, Option<&OnceCell<Finder<'q>>>)> {
-        self.query
-            .words()
+        self.words
+            .iter()
             .enumerate()
-            .map(|(i, word)| (word, self.finders.as_ref().and_then(|slots| slots.get(i))))
+            .map(|(i, &word)| (word, self.finders.as_ref().and_then(|slots| slots.get(i))))
     }
 }
 
@@ -177,6 +180,15 @@ fn boundary(key: &str, at: usize) -> bool {
             .is_some_and(|c| !c.is_alphanumeric())
 }
 
+/// `key` starts with `query`. A rank asks this of every candidate, and a
+/// typed term is a few bytes: those are compared here, without a call.
+fn starts_with(key: &[u8], query: &[u8]) -> bool {
+    if query.len() > 8 {
+        return key.starts_with(query);
+    }
+    key.len() >= query.len() && key.iter().zip(query).all(|(a, b)| a == b)
+}
+
 fn score<'q>(key: &str, query: &'q str, finder: Option<&OnceCell<Finder<'q>>>) -> Option<Match> {
     // both strings are folded. even a subsequence needs all the bytes
     // of the query, so skip needle setup for an oversized paste.
@@ -190,11 +202,8 @@ fn score<'q>(key: &str, query: &'q str, finder: Option<&OnceCell<Finder<'q>>>) -
         start,
         end: start + query.len(),
     };
-    if key == query {
-        return Some(contiguous(0, 0));
-    }
-    if key.starts_with(query) {
-        return Some(contiguous(1, 0));
+    if starts_with(key.as_bytes(), query.as_bytes()) {
+        return Some(contiguous(u8::from(key.len() != query.len()), 0));
     }
     // a single ASCII byte cannot overlap itself or span gaps. only
     // inspect word boundaries where the byte actually occurs.
@@ -441,6 +450,28 @@ mod tests {
             matcher.finders.unwrap()[0].get().unwrap().needle(),
             long.as_bytes()
         );
+    }
+
+    #[test]
+    fn a_start_is_the_standard_prefix_and_exact_means_the_whole_key() {
+        // lengths on both sides of the eight bytes compared in place, and
+        // characters that share leading bytes
+        let mut texts = vec![String::new()];
+        for piece in ["a", "ab", "é", "è", "λ", "\u{307}", "abcdefgh", "abcdefgi"] {
+            for n in [1, 2, 4, 9] {
+                texts.push(piece.repeat(n));
+                texts.push(format!("{}b", piece.repeat(n)));
+            }
+        }
+        for key in &texts {
+            for word in &texts {
+                let prefix = key.starts_with(word.as_str());
+                assert_eq!(starts_with(key.as_bytes(), word.as_bytes()), prefix);
+                let class = score(key, word).map(|found| found.class);
+                assert_eq!(class == Some(0), key == word, "{key:?} {word:?}");
+                assert_eq!(class == Some(1), prefix && key != word, "{key:?} {word:?}");
+            }
+        }
     }
 
     fn ranked(query: &str, rows: &[(&str, &str)]) -> Vec<usize> {
