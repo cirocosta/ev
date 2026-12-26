@@ -43,10 +43,6 @@ pub struct Notification {
 }
 
 impl Notification {
-    pub fn important(&self) -> bool {
-        self.level == "important"
-    }
-
     pub fn quiet(&self) -> bool {
         self.level == "quiet"
     }
@@ -308,7 +304,8 @@ mod tests {
             "version": 7,
         }))
         .unwrap();
-        assert!(n.important() && !n.read);
+        assert_eq!(n.level, "important");
+        assert!(!n.read);
         assert_eq!(n.actions[0].effect, "steer");
         let v = n.jev.unwrap();
         assert_eq!(v.evidence.unwrap().tool_results, 2);

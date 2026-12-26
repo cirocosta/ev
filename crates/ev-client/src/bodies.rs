@@ -386,12 +386,6 @@ pub struct Provider {
 }
 
 impl Models {
-    pub fn efforts_of(&self, provider: &str) -> &[String] {
-        self.provider(provider)
-            .and_then(|p| p.efforts.as_deref())
-            .unwrap_or(&self.efforts)
-    }
-
     pub fn efforts_for(&self, provider: &str, model: &str) -> &[String] {
         self.provider(provider)
             .and_then(|p| {

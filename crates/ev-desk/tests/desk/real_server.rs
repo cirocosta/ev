@@ -1,4 +1,4 @@
-//! The follow path against the real server: `Transport::follow_batches`
+//! The follow path against the real server: `Transport::follow_batches_resuming`
 //! through `ClientSource` to the `Hub`, with the real router on a socket
 //! of a temp directory this test made, and no fake in between.
 //!

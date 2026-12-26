@@ -88,10 +88,15 @@ async fn replaced_lineage_resets_before_connected_or_replay() {
 async fn run(transport: &Transport, after: u64) -> (Vec<Vec<Signal>>, Result<(), Error>) {
     let mut batches = Vec::new();
     let result = transport
-        .follow_batches("s1", after, CancellationToken::new(), |batch| {
-            batches.push(batch);
-            std::future::ready(ControlFlow::Continue(()))
-        })
+        .follow_batches_resuming(
+            "s1",
+            &mut FollowCursor::new(after),
+            CancellationToken::new(),
+            |batch| {
+                batches.push(batch);
+                std::future::ready(ControlFlow::Continue(()))
+            },
+        )
         .await;
     (batches, result)
 }
@@ -240,14 +245,19 @@ async fn complete_corrupt_records_end_batch_follow() {
         let (transport, _seen, server) = serve(vec![named(body, "same")]).await;
         let mut lost = false;
         let result = transport
-            .follow_batches("s1", 0, CancellationToken::new(), |batch| {
-                if batch.iter().any(|signal| matches!(signal, Signal::Lost(_))) {
-                    lost = true;
-                    std::future::ready(ControlFlow::Break(()))
-                } else {
-                    std::future::ready(ControlFlow::Continue(()))
-                }
-            })
+            .follow_batches_resuming(
+                "s1",
+                &mut FollowCursor::new(0),
+                CancellationToken::new(),
+                |batch| {
+                    if batch.iter().any(|signal| matches!(signal, Signal::Lost(_))) {
+                        lost = true;
+                        std::future::ready(ControlFlow::Break(()))
+                    } else {
+                        std::future::ready(ControlFlow::Continue(()))
+                    }
+                },
+            )
             .await;
         server.await.unwrap();
         assert!(
