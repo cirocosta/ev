@@ -1291,26 +1291,22 @@ fn whole_words(
     b: Range<usize>,
 ) -> (Range<usize>, Range<usize>) {
     let word = |c: char| c.is_alphanumeric() || c == '_';
-    let mut start = a.start.min(b.start);
-    let mut tail = (old.len() - a.end).min(new.len() - b.end);
-    let opens = |text: &str| text[start..].chars().next().is_some_and(word);
-    if opens(old) || opens(new) {
-        while let Some(c) = old[..start].chars().next_back().filter(|&c| word(c)) {
-            start -= c.len_utf8();
+    let opens = |text: &str, start| text[start..].chars().next().is_some_and(word);
+    let closes = |text: &str, end| text[..end].chars().next_back().is_some_and(word);
+    // the compared prefix and suffix can have different raw lengths
+    // on each side: a tab compared equal to four spaces.
+    let widen_start = opens(old, a.start) || opens(new, b.start);
+    let widen_end = closes(old, a.end) || closes(new, b.end);
+    let widen = |text: &str, mut range: Range<usize>| {
+        if widen_start {
+            range.start = text[..range.start].trim_end_matches(word).len();
         }
-    }
-    let closes = |text: &str| {
-        text[..text.len() - tail]
-            .chars()
-            .next_back()
-            .is_some_and(word)
+        if widen_end {
+            range.end = text.len() - text[range.end..].trim_start_matches(word).len();
+        }
+        range
     };
-    if closes(old) || closes(new) {
-        while let Some(c) = old[old.len() - tail..].chars().next().filter(|&c| word(c)) {
-            tail -= c.len_utf8();
-        }
-    }
-    (start..old.len() - tail, start..new.len() - tail)
+    (widen(old, a), widen(new, b))
 }
 
 fn unified_rows(patch: &Patch) -> Vec<Content> {
@@ -1525,6 +1521,15 @@ mod tests {
             pair("", "")
         );
         assert_eq!(marked("é = 1", "é = 22"), pair("1", "22"));
+    }
+
+    #[test]
+    fn diff_marks_keep_each_sides_utf8_offsets() {
+        assert_eq!(marked("x\téé-", "x    éé+"), ("-".into(), "+".into()));
+        assert_eq!(
+            marked("x\tcafé()", "x    cafès()"),
+            ("café".into(), "cafès".into())
+        );
     }
 
     #[test]
