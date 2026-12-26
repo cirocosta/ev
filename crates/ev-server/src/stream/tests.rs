@@ -605,7 +605,7 @@ async fn a_client_that_knows_no_reason_follows_past_it() {
         }
         write!(
             stream,
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nX-Ev-Lineage: fixture-life\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             received.len()
         )
         .unwrap();
