@@ -868,6 +868,23 @@ fn find_filters_the_journal_and_escape_clears_then_closes() {
 }
 
 #[test]
+fn escape_in_find_clears_the_query_without_dismissing_a_request_edit() {
+    let mut rig = transcript(&two_requests(), None);
+    rig.cmd('f', ev_host::code::F);
+    rig.nudge();
+    rig.type_text("WC -L");
+    rig.nudge();
+    rig.click_label("Request 2 of 2");
+    rig.nudge();
+    assert!(!shows(&rig, "Request 2 of 2"));
+    rig.click_label("Search the journal");
+    rig.nudge();
+    escape(&mut rig);
+    assert_eq!(page(&mut rig).searched(), Some(""));
+    assert!(!shows(&rig, "Request 2 of 2"));
+}
+
+#[test]
 fn enter_in_find_steps_through_the_matches_around_the_ends() {
     use ev_host::{Key, Modifiers, code};
     let mut rig = transcript(&two_requests(), None);

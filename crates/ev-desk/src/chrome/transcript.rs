@@ -391,12 +391,13 @@ impl Page {
         self.query.clear();
     }
 
-    /// Escape in the find field or the list: it empties the field, then
-    /// closes it. Returns false when there is no field.
+    /// Escape from the list: dismiss the number editor before search.
     fn escape(&mut self) -> bool {
-        if self.request_edit.take().is_some() {
-            return true;
-        }
+        self.request_edit.take().is_some() || self.escape_find()
+    }
+
+    /// Escape within find clears the query, then closes the empty field.
+    fn escape_find(&mut self) -> bool {
         let Some(find) = &mut self.find else {
             return false;
         };
@@ -1414,7 +1415,7 @@ fn find(ui: &mut Ui, styles: &Styles, floats: &mut FloatMarks, page: &mut Page, 
         ui.request_frame();
     }
     if out.escaped {
-        page.escape();
+        page.escape_find();
         ui.request_frame();
     } else if out.close {
         page.drop_find();
