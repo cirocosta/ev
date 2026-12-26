@@ -1582,6 +1582,13 @@ fn narrow_composer(running: bool) -> Rig {
     rig
 }
 
+fn lowercase_activity() -> Rig {
+    let (mut rig, bus) = Rig::with_bus_at(&head("idle", 4), NOW_MS);
+    bus.append(r#"{"seq":0,"time":"2026-10-18T10:00:02Z","type":"status","status":{"activity":"waiting for Model-X"}}"#);
+    rig.until_shown("Waiting for Model-X");
+    warmed(rig)
+}
+
 states! {
     a_steady_changes_page_allocates_nothing => changes_history();
     recovered_credential_settings_allocates_nothing => common::settings_recovery::recovered();
@@ -1600,6 +1607,7 @@ states! {
     missing_key_prompt_with_footer_allocates_nothing => narrow_credentials(false);
     missing_key_compaction_with_footer_allocates_nothing => narrow_credentials(true);
     a_narrow_running_composer_allocates_nothing => narrow_composer(true);
+    capitalizing_activity_allocates_nothing => lowercase_activity();
     a_narrow_idle_composer_allocates_nothing => narrow_composer(false);
     the_view_menu_open_allocates_nothing => view_menu_open();
     the_filter_menu_with_labels_allocates_nothing => filter_menu_with_labels();

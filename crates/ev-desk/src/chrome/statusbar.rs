@@ -1,7 +1,7 @@
 //! Window diagnostics float outside pane layout. Action feedback belongs
 //! above the input of its originating resource while that input is visible.
 
-use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use ev_draw::color::{Paint, PaletteIndex};
@@ -114,20 +114,20 @@ impl<'a> Work<'a> {
         }))
     }
 
-    fn words(&self) -> Cow<'_, str> {
+    fn words(self, scratch: &'a mut String) -> &'a str {
         let detail = match self {
             Self::Active(detail) => detail,
-            Self::Approval => return Cow::Borrowed("Waiting for approval"),
-            Self::Answer => return Cow::Borrowed("Waiting for an answer"),
+            Self::Approval => return "Waiting for approval",
+            Self::Answer => return "Waiting for an answer",
         };
         // Match iOS: change the first letter, not the spelling of a tool or model.
         if let Some(first) = detail.chars().next().filter(|c| c.is_lowercase()) {
-            let mut words = String::with_capacity(detail.len());
-            words.extend(first.to_uppercase());
-            words.push_str(&detail[first.len_utf8()..]);
-            Cow::Owned(words)
+            scratch.clear();
+            scratch.extend(first.to_uppercase());
+            scratch.push_str(&detail[first.len_utf8()..]);
+            scratch
         } else {
-            Cow::Borrowed(detail)
+            detail
         }
     }
 
@@ -157,6 +157,8 @@ pub(crate) fn shows_thinking(snap: &SessionSnap) -> bool {
 pub(crate) struct WorkFrames {
     pulses: Vec<Id>,
     elapsed: Vec<(Id, Time)>,
+    // UI labels copy their text, so both labels and all panes can share this.
+    scratch: String,
 }
 
 impl WorkFrames {
@@ -216,7 +218,11 @@ pub(crate) fn composer_work(
                 }
                 ui.container(id, &dot, |_| {});
                 let caption = ui.theme().caption;
-                ui.label_truncated(Id::new("activity"), &work.words(), &caption);
+                ui.label_truncated(
+                    Id::new("activity"),
+                    work.words(&mut frames.scratch),
+                    &caption,
+                );
                 if let Some(ms) = elapsed {
                     let id = Id::new("elapsed");
                     let quiet = ev_draw::text::TextStyle {
@@ -224,7 +230,9 @@ pub(crate) fn composer_work(
                         ..caption.with_paint(Paint::indexed(slots::FAINT))
                     };
                     let label = crate::feed::paint::fmt::seconds(ms / 1_000);
-                    ui.label(id, &label, &quiet, false);
+                    frames.scratch.clear();
+                    let _ = write!(frames.scratch, "{label}");
+                    ui.label(id, &frames.scratch, &quiet, false);
                     // sample on the next rounded second; the dot and its
                     // motion preference do not control the elapsed label.
                     if visible {

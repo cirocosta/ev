@@ -10,7 +10,7 @@ pub fn duration(ms: u64) -> String {
     if secs < 10 {
         return format!("{}.{}s", secs, (ms % 1000) / 100);
     }
-    seconds(secs)
+    seconds(secs).to_string()
 }
 
 /// A duration worth a place on a line: below a second it says nothing a
@@ -21,15 +21,17 @@ pub fn notable(ms: u64) -> Option<String> {
 }
 
 /// A time that is still running, in whole seconds: `4s`, `2m 5s`.
-pub fn seconds(secs: u64) -> String {
-    if secs < 60 {
-        return format!("{secs}s");
-    }
-    let (mins, rest) = (secs / 60, secs % 60);
-    if mins < 60 {
-        return format!("{mins}m {rest}s");
-    }
-    format!("{}h {}m", mins / 60, mins % 60)
+pub fn seconds(secs: u64) -> impl std::fmt::Display {
+    std::fmt::from_fn(move |out| {
+        if secs < 60 {
+            return write!(out, "{secs}s");
+        }
+        let (mins, rest) = (secs / 60, secs % 60);
+        if mins < 60 {
+            return write!(out, "{mins}m {rest}s");
+        }
+        write!(out, "{}h {}m", mins / 60, mins % 60)
+    })
 }
 
 /// A token count: `51`, `2.5k`, `1.2M`.
