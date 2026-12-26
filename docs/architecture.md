@@ -77,7 +77,9 @@ revalidate the exact journal prefix.
 [Session loading](../crates/ev-session/src/load.rs) replays and recovers a
 journal before publishing its owner. An ordinary load holds a reservation
 for that ID; a fork or volume retry uses the operation fence before checking
-its request identity.
+its request identity. [Loaded owner bookkeeping](../crates/ev-session/src/loaded.rs)
+registers and looks up live owners. It releases the owner map lock before
+reading a session's state or notifying catalog and attachment readers.
 
 When an idle owner [unloads](../crates/ev-session/src/unload.rs), the catalog
 can reuse its final durable row for the exact journal version. Background
