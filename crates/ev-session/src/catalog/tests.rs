@@ -1523,6 +1523,47 @@ fn a_restart_folds_only_what_changed() {
 }
 
 #[test]
+fn retirement_does_not_wait_for_the_catalog_state_lock() {
+    let w = world();
+    let id = w.session(1, "1");
+    let key = w.key(id);
+    let row = Entry {
+        title: "final".into(),
+        ..blank(id)
+    };
+    let state = lock(&w.catalog.state);
+    let (sent, received) = channel();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            w.catalog.retired(id, key, Some(row));
+            let _ = sent.send(());
+        });
+        let completed = received.recv_timeout(Duration::from_secs(1));
+        drop(state);
+        completed.expect("retirement waited for the catalog state lock");
+    });
+    assert_eq!(w.catalog.kept(id, key).unwrap().title, "final");
+}
+
+#[test]
+fn a_change_supersedes_an_unobserved_retirement() {
+    let w = world();
+    let id = w.session(1, "1");
+    let key = w.key(id);
+    let retirement = || Entry {
+        title: "retired".into(),
+        ..blank(id)
+    };
+    w.catalog.retired(id, key, Some(retirement()));
+    w.catalog.changed(id);
+    assert!(w.catalog.kept(id, key).is_none());
+    assert_eq!(w.catalog.describe(&id.to_string()).unwrap().title, "t1");
+    w.catalog.changed(id);
+    w.catalog.retired(id, key, Some(retirement()));
+    assert_eq!(w.catalog.kept(id, key).unwrap().title, "retired");
+}
+
+#[test]
 fn final_rows_reach_the_cache_at_shutdown() {
     let w = world();
     let a = w.session(1, "1");
