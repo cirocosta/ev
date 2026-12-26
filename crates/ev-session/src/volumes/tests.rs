@@ -1292,6 +1292,70 @@ fn archive_reclamation_waits_for_other_session_using_the_workspace() {
     assert!(!path.exists());
 }
 
+#[test]
+fn archive_cleanup_confirm_replays_the_interrupted_final_receipt() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let session = fixture.create(&id, &json!([])).unwrap();
+    let path = cwd(&session);
+    let handle = header(&session).handle;
+    let incarnation = text(&session.info(), "incarnation").to_owned();
+    fs::write(path.join("root.txt"), "scratch").unwrap();
+    let store = fixture.manager.volume_store().unwrap();
+    let reader = store.reader(&handle).unwrap();
+    let error = fixture
+        .manager
+        .archive_session(
+            &session,
+            "client",
+            ev_protocol::ArchiveRequest {
+                discard_owned_volume: true,
+                expected_incarnation: Some(incarnation.clone()),
+                ..Default::default()
+            },
+            |_| {},
+        )
+        .unwrap_err();
+    assert_eq!(error.reason, Some("archive_closed"));
+    drop(reader);
+
+    // Model the durable boundary after retirement, before deleting the
+    // tombstone. Only this disposable fixture's volume is involved.
+    let binding = Manager::archive_creation_binding(&lock(&session.inner).state).unwrap();
+    let retired = store.retire_created_now(&binding).unwrap().unwrap();
+    session
+        .append(
+            &mut lock(&session.inner),
+            "archive",
+            "archive",
+            json!({"keep_workspace":false,"complete":false,"volume_cleanup":"retired"}),
+            AppendClass::Finalization,
+        )
+        .unwrap();
+    drop(retired);
+    lock(&session.inner).journal.fail_sync_for("archive");
+    assert!(
+        fixture
+            .manager
+            .confirm_archive_cleanup_loaded(&session)
+            .is_err()
+    );
+    assert!(!path.exists());
+    assert_eq!(
+        lock(&session.inner).state.archive_volume_cleanup(),
+        Some("retired")
+    );
+    fixture
+        .manager
+        .confirm_archive_cleanup_loaded(&session)
+        .unwrap();
+    assert_eq!(
+        lock(&session.inner).state.archive_volume_cleanup(),
+        Some("reclaimed")
+    );
+    assert!(fixture.manager.read_transcript(&id, &incarnation).is_ok());
+}
+
 // A held volume reader is not an excuse to block all session admission.
 #[test]
 fn busy_session_volume_fork_does_not_stall_unrelated_loads() {
