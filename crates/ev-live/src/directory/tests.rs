@@ -109,6 +109,30 @@ fn pending_filter_hiding_matches_published_hiding() {
 }
 
 #[test]
+fn pending_search_checks_the_right_tree_after_depth_saturates() {
+    let mut listing = vec![summary("s0", None, Idle, 0)];
+    for n in 1..=256 {
+        let parent = format!("s{}", n - 1);
+        listing.push(summary(&format!("s{n}"), Some(&parent), Idle, 2));
+    }
+    listing.push(summary("neighbor", None, Idle, 1));
+    let mut directory = Directory::new();
+    directory.relist(&m(), &listing);
+    let snap = directory.snapshot();
+    let key = SessionKey::new("m", "s256");
+    // Following 255 parents stops one short of the root, at a child
+    // whose timestamp sorts before it.
+    assert_eq!(snap.top(snap.session(&key).unwrap()).depth, 1);
+    for (query, hidden) in [("s256", false), ("neighbor", true)] {
+        let filter = Filter {
+            query: query.into(),
+            ..Filter::default()
+        };
+        assert_eq!(snap.hiding_for(&key, &filter).unwrap().query, hidden);
+    }
+}
+
+#[test]
 fn label_choices_follow_unfiltered_sessions() {
     use ev_protocol::session_labels::Label;
 

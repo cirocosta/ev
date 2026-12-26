@@ -18,7 +18,7 @@ use crate::tree::Tree;
 
 use super::sidebar::query_excludes;
 use super::sidebar::{Filter, Hider};
-use super::{Directory, DirectorySnap, SessionKey, SessionStatus, Summary};
+use super::{Directory, DirectorySnap, SessionKey, SessionStatus, Summary, sibling_order};
 
 /// Where a session is, as a snapshot has it.
 #[derive(Clone, Debug)]
@@ -94,8 +94,9 @@ impl DirectorySnap {
 
     /// Where the session `key` is and what hides it, or `None` for a
     /// session the directory does not hold. It costs O(log n) and the
-    /// session's ancestors; a session a search leaves out costs a walk of
-    /// the rows too.
+    /// session's ancestors. A search that leaves a session out may also
+    /// need to scan its top session's descendants, or all rows if a
+    /// parent chain exceeds the depth limit.
     pub fn find(&self, key: &SessionKey) -> Option<Found> {
         let summary = Arc::clone(self.session(key)?);
         let top = self.top(&summary);
@@ -157,9 +158,21 @@ impl DirectorySnap {
     /// Whether the search keeps the tree of `top` for one of its sessions.
     /// What is closed and hidden cannot be what matches.
     fn tree_matches(&self, top: &Arc<Summary>, words: &[String], hide_closed: bool) -> bool {
+        // A root and all its descendants sort together. Probe by the root
+        // so the search lands at the start of its group.
+        let at = self
+            .rows
+            .partition_point(|row| sibling_order(self.top(row), top).is_lt());
+        // Depth saturates at 255. On a deeper chain, top() can still be a
+        // child, so check the key before trusting the search.
+        let start = if self.rows.get(at).is_some_and(|row| row.key == top.key) {
+            at
+        } else {
+            0
+        };
         let mut hider = Hider::default();
         self.rows
-            .iter()
+            .range(start..self.rows.len())
             .skip_while(|s| s.key != top.key)
             .enumerate()
             .take_while(|(at, s)| *at == 0 || s.depth > 0)
