@@ -4,6 +4,7 @@ import shlex
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from json import JSONDecodeError
 from subprocess import CompletedProcess
 from unittest.mock import Mock, patch
 
@@ -149,6 +150,11 @@ class PerfCompare(unittest.TestCase):
         self.assertEqual(
             parse_bench(text), [{"case": "a\u2028b\u2029c"}, {"case": "next"}]
         )
+
+    def test_parse_rejects_malformed_benchmark_records(self):
+        text = 'EV_BENCH {"a": 1}\nEV_BENCH {"a":\nEV_BENCH {"a": 2}\n'
+        with self.assertRaises(JSONDecodeError):
+            parse_bench(text)
 
     def test_rounds_take_min_time_and_median_counts(self):
         rounds = [
