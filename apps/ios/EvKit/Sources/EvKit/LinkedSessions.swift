@@ -24,14 +24,19 @@ public struct LinkedChild: Equatable, Identifiable, Sendable {
         default: false
         }
     }
-    public var local: Bool { machine == "" }
+
+    public var local: Bool {
+        machine == ""
+    }
 }
 
 public struct LinkedChildren: Sendable {
     private var order: [String] = []
     private var entries: [String: LinkedChild] = [:]
     public private(set) var revision: UInt64 = 0
-    public var rows: [LinkedChild] { order.compactMap { entries[$0] } }
+    public var rows: [LinkedChild] {
+        order.compactMap { entries[$0] }
+    }
 
     mutating func apply(_ record: DelegationRecord, seq: UInt64) {
         guard seq > 0, let id = record.child, LinkedStatusRequest.validID(id) else { return }
@@ -46,7 +51,9 @@ public struct LinkedChildren: Sendable {
         case "update":
             guard var child = entries[id], !child.finished else { return }
             child.status = record.status ?? ""
-            if let machine = record.machine, !machine.isEmpty { child.machine = machine }
+            if let machine = record.machine, !machine.isEmpty {
+                child.machine = machine
+            }
             child.revision = seq
             entries[id] = child
         default: return // pause is a delivery fact, not child activity.
@@ -112,7 +119,11 @@ public extension EvClient {
         r.cachePolicy = .reloadIgnoringLocalCacheData
         let response = try await send(r, as: LinkedStatusResponse.self)
         guard response.matches(selection) else {
-            throw EvError(status: 502, code: "invalid_result", message: "The server answered with another linked selection")
+            throw EvError(
+                status: 502,
+                code: "invalid_result",
+                message: "The server answered with another linked selection"
+            )
         }
         return response
     }
