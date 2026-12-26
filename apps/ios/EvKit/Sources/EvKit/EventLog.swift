@@ -38,9 +38,8 @@ public final class EventLog: Sendable {
     private let entries = OSAllocatedUnfairLock(initialState: [String: Entry]())
     /// A look for room is due at launch.
     private let growth = OSAllocatedUnfairLock(initialState: Growth(pruning: true))
-    /// How many lines reads have checked, for tests of how far a read
-    /// runs ahead of its reader.
-    let checked = OSAllocatedUnfairLock(initialState: 0)
+    /// Optional test witness for how far a read runs ahead of its reader.
+    private let checked: OSAllocatedUnfairLock<Int>?
     /// Runs a look for room away from whoever is writing: on a utility
     /// task, or when a test says.
     private let background: @Sendable (@escaping @Sendable () -> Void) -> Void
@@ -62,8 +61,10 @@ public final class EventLog: Sendable {
         directory: URL,
         limit: Int,
         pruneEvery: Int,
+        checked: OSAllocatedUnfairLock<Int>? = nil,
         background: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
     ) {
+        self.checked = checked
         self.directory = directory
         self.limit = limit
         self.pruneEvery = pruneEvery
@@ -212,7 +213,7 @@ public final class EventLog: Sendable {
             }
             return (read.lines(of: data), reading)
         }
-        checked.withLock { $0 += after.decoded - before.decoded }
+        checked?.withLock { $0 += after.decoded - before.decoded }
         reading = after
         return lines
     }
