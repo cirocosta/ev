@@ -129,10 +129,10 @@ class PerfCompare(unittest.TestCase):
             patch("perf_compare.time") as clock,
             redirect_stdout(log),
         ):
-            clock.monotonic.side_effect = [10, 10, 11]
-            wait_quiet(load=2, wait=1)
+            clock.monotonic.side_effect = [10, 10, 10.75]
+            wait_quiet(load=2, wait=0.75)
         path.assert_not_called()
-        clock.sleep.assert_called_once_with(1)
+        clock.sleep.assert_called_once_with(0.75)
         self.assertEqual(
             log.getvalue(), "warning: host still busy after 1s, running anyway\n"
         )

@@ -247,7 +247,7 @@ def wait_quiet(load, wait):
         if waited >= wait:
             print(f"warning: host still busy after {waited:.0f}s, running anyway")
             return
-        time.sleep(1)
+        time.sleep(min(1, wait - waited))
     if waited >= 1:
         print(f"waited {waited:.0f}s for a quiet host")
 
