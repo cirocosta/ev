@@ -381,6 +381,7 @@ pub struct Canvas<'a, 'b> {
     over: Vec<(Rect, u8, f32)>,
     // painters that reserve a blank footer keep it out of the fade extent
     painted_end: Option<f32>,
+    plain_prompt_bubble: bool,
 }
 
 impl<'a, 'b> Canvas<'a, 'b> {
@@ -400,6 +401,7 @@ impl<'a, 'b> Canvas<'a, 'b> {
             w: (col_w - indent).max(80.0),
             over: Vec::new(),
             painted_end: None,
+            plain_prompt_bubble: false,
         }
     }
 
@@ -715,8 +717,12 @@ pub(super) fn prepared_content_y(chunk: &Chunk) -> Option<(f32, f32)> {
     if chunk.instance_count() == 0 && chunk.images().is_empty() && chunk.image_content().is_none() {
         return None;
     }
-    let extent = chunk.hit_rect(CONTENT_EXTENT)?;
-    Some((extent.y, extent.max().y))
+    if let Some(extent) = chunk.hit_rect(CONTENT_EXTENT) {
+        return Some((extent.y, extent.max().y));
+    }
+    // the only painted row without a marker is a plain prompt bubble
+    let top = text::prompt_bubble_top(chunk.texts().first()?.origin.y);
+    Some((top, chunk.size().h))
 }
 
 impl FeedPrepare {
@@ -735,7 +741,13 @@ impl FeedPrepare {
         let mut c = Canvas::new(self, cx, row);
         let height = Self::paint(&mut c, row, syntax);
         let painted_end = c.painted_end.unwrap_or(height);
-        if painted_end > 0.0 {
+        // standalone prompt paragraphs can reuse their first text and
+        // snapped chunk height. Fall back if snapping changes the endpoint.
+        let implicit = c.plain_prompt_bubble
+            && text::prompt_bubble_top(gap + text::BUBBLE_PAD_Y).to_bits() == gap.to_bits()
+            && (gap + painted_end).to_bits() == c.snap(gap + height).max(1.0).to_bits();
+        if !implicit {
+            // even a zero extent must not decode as an unmarked bubble.
             // the builder applies the same shift as it did to the content
             c.cx.builder
                 .hit(Rect::new(0.0, 0.0, 0.0, painted_end), CONTENT_EXTENT);
@@ -814,5 +826,110 @@ impl FeedPrepare {
             RowBody::Attachments(items) => attach::attachments(c, items),
             RowBody::Thinking(head) => note::thinking(c, head),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feed::{FeedList, Folds};
+    use ev_draw::arena::{Arena, HeapBlocks};
+    use ev_draw::atlas::Atlas;
+    use ev_draw::chunk::ChunkBuilder;
+    use ev_draw::geom::Scale;
+    use ev_draw::text::FixedShaper;
+    use ev_live::{Fold, Row, RowId, Tree};
+    use ev_ui::surface::RowList;
+
+    fn text_rows(text: &str, role: Role) -> FeedList {
+        let rows: Tree<Row> = ev_live::row::internals::parse(text, role)
+            .blocks
+            .into_iter()
+            .enumerate()
+            .map(|(i, block)| Row {
+                id: RowId(i as u64 + 1),
+                rev: 1,
+                depth: 1,
+                fold: Fold::None,
+                body: Arc::new(RowBody::Text(block)),
+            })
+            .collect();
+        FeedList::new(rows, Arc::new(Folds::default()))
+    }
+
+    #[test]
+    fn prompt_fade_extent_matches_the_bubble_with_and_without_a_marker() {
+        let heap = Arc::new(HeapBlocks::new());
+        let arena = Arena::new(heap.clone(), 1 << 16);
+        let atlas = Atlas::default();
+        let prepare = FeedPrepare::new(
+            Styles::new(&FixedShaper),
+            Arc::new(ShapeCache::new(1 << 24)),
+        );
+        let list = text_rows("a short message", Role::User);
+        let row = list.get(0).unwrap();
+        assert!(gap_above(&row) > 0.0);
+        for (scale, marker) in [(1.0, false), (1.3, true)] {
+            let mut builder = ChunkBuilder::new();
+            let mut cx = PrepareCx {
+                builder: &mut builder,
+                shaper: &FixedShaper,
+                atlas: &atlas,
+                arena: &arena,
+                scale: Scale(scale),
+                width: 780.0,
+            };
+            let chunk = prepare.prepare(&row, &mut cx).chunk;
+            assert_eq!(
+                chunk.hit_rect(CONTENT_EXTENT).is_some(),
+                marker,
+                "scale {scale}"
+            );
+            let ink: Vec<_> = chunk
+                .back_ranges()
+                .flat_map(|range| heap.read(range))
+                .collect();
+            let [bubble] = ink.as_slice() else {
+                panic!("one prompt background")
+            };
+            let rect = bubble.rect();
+            assert_eq!(prepared_content_y(&chunk), Some((rect.y, rect.max().y)));
+        }
+    }
+
+    #[test]
+    fn an_empty_list_item_has_no_fade_extent_in_its_leading_gap() {
+        let arena = Arena::new(Arc::new(HeapBlocks::new()), 1 << 16);
+        let atlas = Atlas::default();
+        let prepare = FeedPrepare::new(
+            Styles::new(&FixedShaper),
+            Arc::new(ShapeCache::new(1 << 24)),
+        );
+        let list = text_rows(
+            "Before the list.\n\n1. ```sh\n   echo next\n   ```",
+            Role::Answer,
+        );
+        let row = (0..list.len())
+            .filter_map(|i| list.get(i))
+            .find(|row| {
+                matches!(row.body(), RowBody::Text(block) if
+                matches!(block.kind, BlockKind::ListItem { .. }) && block.text.is_empty())
+            })
+            .expect("a list item whose only child is a code fence");
+        assert!(gap_above(&row) > 0.0);
+        let mut builder = ChunkBuilder::new();
+        let mut cx = PrepareCx {
+            builder: &mut builder,
+            shaper: &FixedShaper,
+            atlas: &atlas,
+            arena: &arena,
+            scale: Scale(1.0),
+            width: 780.0,
+        };
+        let chunk = prepare.prepare(&row, &mut cx).chunk;
+        let number = chunk.texts().first().expect("the item number is painted");
+        assert_eq!(number.shaped.source(), Some("1."));
+        let extent = prepared_content_y(&chunk);
+        assert!(!extent.is_some_and(|(top, end)| top < end), "{extent:?}");
     }
 }

@@ -43,7 +43,7 @@ use crate::theme::{CODE_LINE, Styles, role, slots, space};
 /// line and below its last, corners of 20, and at least 48 of the column
 /// left free beside it.
 const BUBBLE_PAD: f32 = 14.0;
-const BUBBLE_PAD_Y: f32 = 10.0;
+pub(super) const BUBBLE_PAD_Y: f32 = 10.0;
 const BUBBLE_SPACER: f32 = 48.0;
 const BUBBLE_RADIUS: f32 = 20.0;
 /// The waveform of a bubble whose words were spoken, and the space after
@@ -79,6 +79,11 @@ fn block_top(row: &FeedRow, user: bool) -> f32 {
     } else {
         BUBBLE_PAD_Y
     }
+}
+
+/// Recover a standalone prompt bubble's top from its first text.
+pub(super) fn prompt_bubble_top(text_y: f32) -> f32 {
+    text_y - BUBBLE_PAD_Y
 }
 
 /// The height of the control that opens or closes a cut message.
@@ -737,6 +742,12 @@ pub(super) fn block(c: &mut Canvas, b: &TextBlock, syntax: &[SyntaxSpan]) -> f32
         if first && spoken_inset(b) > 0.0 {
             spoken_mark(c, slot::TEXT_DIM, (rect.x + inset, y), base.line_height);
         }
+        // a standalone prompt paragraph starts its first text one pad
+        // below the bubble top and paints the background to the row end
+        c.plain_prompt_bubble = b.role == Role::User
+            && body.hug
+            && !b.interrupted
+            && body.fit.is_some_and(|(_, lines)| lines > 0);
     } else if b.role == Role::Voice {
         spoken_mark(c, slot::ACCENT, (c.left, y), base.line_height);
         if let Some(end) = &mut c.painted_end {
