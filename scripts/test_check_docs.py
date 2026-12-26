@@ -143,6 +143,22 @@ class DocumentationChecks(unittest.TestCase):
         )
         self.assertEqual(len(check(self.root)), 2)
 
+    def test_local_links_follow_only_symlinks_within_the_checkout(self):
+        self.write("docs/inside.txt", "inside\n")
+        (self.root / "docs/inside-link.txt").symlink_to("inside.txt")
+        with tempfile.TemporaryDirectory() as outside:
+            target = Path(outside) / "outside.txt"
+            target.write_text("outside\n", encoding="utf-8")
+            (self.root / "docs/outside-link.txt").symlink_to(target)
+            self.write(
+                "docs/README.md",
+                "[inside](inside-link.txt)\n\n[outside](outside-link.txt)\n",
+            )
+            self.assertEqual(
+                check(self.root),
+                ["docs/README.md:3: missing local target outside-link.txt"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
