@@ -1250,6 +1250,33 @@ fn busy_session_volume(delete: bool) {
 }
 
 #[test]
+fn first_export_after_restart_uses_persisted_workspace_links() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let source = fixture
+        .create(
+            &id,
+            &json!([{"name":"api","repository":fixture.source,"branch":"main"}]),
+        )
+        .unwrap();
+    let handle = header(&source).handle;
+    fixture.close(&source);
+    drop(source);
+    fixture.manager.shutdown().unwrap();
+
+    let restarted = Manager::open((*fixture.manager.config).clone()).unwrap();
+    assert!(restarted.with_links(&id, |_, _| ()).is_none());
+    BEFORE_WORKING_REPLAY.set(Some(Box::new(|| {
+        panic!("first export replayed a journal with persisted workspace links");
+    })));
+    let result = restarted.export_volume(&handle, std::io::sink());
+    BEFORE_WORKING_REPLAY.take();
+    result.unwrap();
+    assert!(restarted.with_links(&id, |_, _| ()).is_some());
+    restarted.shutdown().unwrap();
+}
+
+#[test]
 fn forks_share_the_source_volume_and_keep_it_from_deletion() {
     let fixture = Fixture::new();
     let id = new_id();
