@@ -87,13 +87,34 @@ fn named_csv_rejects_bad_headers_and_records_without_partial_rows() {
         );
         assert!(matches!(data, ev_tools::codemode::Data::FromText));
     }
-    std::fs::write(&path, "one\n1\n").unwrap();
+}
+
+#[test]
+fn named_csv_rejects_line_windows_in_deferred_preflight() {
+    let directory = tempfile::tempdir().unwrap();
+    let tools = tools(directory.path());
+    let cancel = AtomicBool::new(false);
     for args in [
-        json!({"path":"cells.csv","format":"csv_header","start_line":2}),
-        json!({"path":"cells.csv","format":"csv_header","line_count":1}),
+        json!({"path":"missing.csv","format":"csv_header","start_line":2}),
+        json!({"path":"missing.csv","format":"csv_header","start_line":0}),
+        json!({"path":"missing.csv","format":"csv_header","line_count":1}),
+        json!({"path":"missing.csv","format":"csv_header","line_count":0}),
     ] {
-        let result = tools.execute(&call("read_file", args), &cancel);
-        assert!(result.failed && result.text.contains("requires the whole file"));
+        let read = call("read_file", args);
+        let Err(error) = tools.prepare_read(&read) else {
+            panic!("preflight accepted invalid window: {}", read.arguments);
+        };
+        assert!(error.to_string().contains("requires the whole file"));
+        for result in [
+            tools.execute(&read, &cancel),
+            tools.execute_structured(&read, &cancel).0,
+        ] {
+            assert!(
+                result.failed && result.text.contains("requires the whole file"),
+                "{}",
+                result.text
+            );
+        }
     }
 }
 
