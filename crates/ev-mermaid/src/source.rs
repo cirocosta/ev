@@ -129,6 +129,7 @@ pub fn setting(source: &str, key: &str) -> Option<bool> {
     if key.is_empty() {
         return None;
     }
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut front_matter = false;
     let mut found = None;
     for (i, raw) in source.lines().enumerate() {
@@ -251,6 +252,14 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn reads_layout_settings_after_a_bom() {
+        let front = "\u{feff}---\r\nhierarchicalNamespaces: false\r\n---\r\nclassDiagram\r\n";
+        assert_eq!(setting(front, "hierarchicalNamespaces"), Some(false));
+        let init = "\u{feff}%%{init: {\"hideEmptyMembersBox\": true}}%%\nclassDiagram\n";
+        assert_eq!(setting(init, "hideEmptyMembersBox"), Some(true));
     }
 
     #[test]
