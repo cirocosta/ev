@@ -235,7 +235,7 @@ impl HomeSemantics {
                     .cloned();
                 if let Some(range) = kept {
                     // as Escape on the token does
-                    refs.literal.push(range);
+                    refs.keep_literal(range);
                     *focus = true;
                 }
             }

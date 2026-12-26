@@ -4,20 +4,14 @@ Desk is ev's desktop workbench for conversations, workspace files, and repositor
 your computer; the owning server stores session history and runs tools. See [Remote work](remote.md)
 to connect another server, or [iOS](ios.md) to use a phone.
 
-Start with [sessions](#start-a-session) and [sending work](#send-a-message-or-run-work). For everyday
-navigation, see [the workbench](#organize-the-workbench) and [shortcuts](#settings-and-shortcuts).
-
 ## Install and open Desk
 
-On **macOS 14 or later**, `make install` installs `ev` and the `ev-view` wrapper in `~/.cargo/bin`
-and the app in `~/Applications` (override with `BINDIR` and `APPDIR`). Run `ev view` or open the app.
-Use `make install INSTALL_VIEW=` for the CLI alone; reinstall if you move it. `make macos-app` builds
-a self-contained, locally signed but not notarized bundle and zip in `dist/`.
+On **macOS 14 or later**, `make install` puts `ev` and `ev-view` in `~/.cargo/bin` and the app in `~/Applications`
+(override with `BINDIR` and `APPDIR`). Run `ev view` or open the app. For CLI only, use `make install INSTALL_VIEW=`; reinstall if moved.
+`make macos-app` builds a self-contained, locally signed but not notarized bundle and zip in `dist/`.
 
-On **Linux**, the experimental SDL2/OpenGL 4.3 X11 preview runs in the foreground; see the
-[development build](../README.md#run-a-local-development-build). Use `ev view --linux-preview --demo`
-(no server) or `ev view --linux-preview --socket /absolute/path/to/ev.sock`. Wayland and mixed-DPI
-are not covered.
+On **Linux**, the experimental foreground SDL2/OpenGL 4.3 X11 [preview](../README.md#run-a-local-development-build) runs with
+`ev view --linux-preview --demo` (no server) or `ev view --linux-preview --socket /absolute/path/to/ev.sock`. It doesn't cover Wayland or mixed DPI.
 
 | Command | Opens or prints |
 | --- | --- |
@@ -41,9 +35,8 @@ default) and starts the local server if absent. It asks that server which other 
 second launch with the same state, settings, `CODEX_HOME`, and `HOME` hands the request to the running
 workbench. If the CLI cannot find `ev-view`, install it beside `ev` or on `PATH`.
 
-A server started from Finder or the Dock normally uses your login shell's `PATH`; a running server's
-environment does not change. Check the owning server's environment for missing tools. Opt out with
-`open --env EV_LOGIN_PATH=0 ~/Applications/ev.app`.
+Finder or Dock launches normally use your login shell's `PATH`; opt out with `open --env EV_LOGIN_PATH=0 ~/Applications/ev.app`.
+For missing tools, check the owning server's environment. It doesn't change while running.
 
 ## Start a session
 
@@ -52,11 +45,9 @@ idle session. Opening Home doesn't create one. **Cmd-Shift-N** is for an existin
 selected machine, or a new persistent folder. An in-place directory is not a copy: the session edits
 that directory directly. See [Sessions](sessions.md) for what archiving does to each kind of workspace.
 
-On Home, enter comma-separated **Labels** such as `release, backend`. Labels organize sessions without
-changing the prompt or workspace. Desk trims spaces, preserves case, and reuses matching label identities,
-including labels migrated from work projects. Edit labels in **Details**. If the server lacks label support, Desk refuses the
-start or edit and retains your draft. **Retry** after an uncertain start preserves the original labels and
-creation request.
+Comma-separated **Labels** (`release, backend`) organize sessions without changing the prompt or workspace.
+Desk trims spaces, preserves case, and reuses matching labels, including migrated work-project labels. Edit them in **Details**.
+Without server label support, Desk refuses the start or edit and keeps the draft. **Retry** keeps the original request and labels.
 
 Use **Add context** or `@` to choose a machine, add a writable copy (`@repo:OWNER/NAME[#BRANCH]`), or
 use an in-place directory (`@dir:PATH` or `@PATH`; absolute or under `~/`). Without a branch, a
@@ -80,34 +71,26 @@ A second `#` after a Git branch pins a commit. Pull requests add a pinned head c
 discussion. Jira adds `issue.json`, not comments or attachments. The selected server uses its own
 credentials. Capture only what session readers should see: captures persist after upstream access changes.
 
-If you try to replace or close Home, or quit Desk, while a plain session create is unresolved,
-Desk shows the original setup. **Continue setup** resumes it without creating another session.
-After a lost reply, **Retry** uses the original request and connection. **Discard setup** keeps
-the draft in memory on Home without sending it. It does not cancel a session already created on the
-server.
+While a plain create is unresolved, replacing or closing Home or quitting opens its original setup.
+**Continue setup** resumes it; after a lost reply, **Retry** uses the original request and connection.
+**Discard setup** keeps the unsent draft on Home. It doesn't cancel a session the server already created.
 
-On normal **Quit**, Desk saves the unsent Home draft, even if you put the page away.
-Open Home after relaunch to resume it. Restoring the draft does not start a session or send a
-message. The draft keeps the message, labels, mode, source pills, literal text and the machine Home
-would have used, if known. A different default at relaunch does not replace that machine.
-A pull request staged from Changes needs its current route selected again. Images come
-back as named, unavailable selections in their original order, not as file paths or uploads.
-Remove them and attach the images again before starting.
+Normal host **Quit** saves Home, visible or parked. Open Home after relaunch to resume without starting or sending.
+It keeps the message, labels, mode, pills, literal text and effective machine, if known; a new default doesn't replace it.
+For a pull staged from Changes, reselect its current route. Images return as ordered, named, unavailable selections,
+not paths or uploads. Remove them and reattach before starting.
 
-Desk waits for the Workbench save. If the draft exceeds 1 MiB encoded or 256 image selections, or the
-writer fails, Quit is refused and the draft stays open. If a saved reference cannot be read,
-Home offers explicit discard instead of overwriting it. To recover it instead, restore the
-original payload and manifest and relaunch. Only normal host Quit waits for this save. Fallback
-shutdown, force quit, a crash, or interrupted submission does not guarantee recovery.
+Quit waits for the Workbench save. Above 1 MiB encoded or 256 image selections, or on writer failure, the draft stays open.
+If a reference is unreadable, explicitly discard it or restore the original payload and manifest and relaunch.
+Fallback shutdown, force quit, a crash, or interrupted submission doesn't guarantee recovery.
 
 A source-backed start opens the conversation with your first message and setup progress. Network-source sessions
 are recorded before fetching; local-only sessions are recorded when ready. Enter queues ordered turns even in hidden tabs.
 Unsubmitted text stays a draft; shell and slash commands wait. On refusal or uncertain create, unsent text returns.
 
-**Retry** prepares the same sources or resends a failed create with the same session ID. **Edit sources** opens a new
-start with those sources and your first message, leaving any recorded session alone. First send or clear other Home
-drafts (including labels or context only). Closing Desk doesn't cancel accepted setup; words still waiting for an
-unrecorded session aren't restored.
+**Retry** prepares the same sources or resends the create with the same session ID. **Edit sources** starts fresh with the same
+sources and first message, leaving recorded sessions alone. First send or clear other Home drafts (even labels or context only).
+Closing Desk doesn't cancel accepted setup; words waiting for an unrecorded session aren't restored.
 
 ## The assistant
 
@@ -116,8 +99,7 @@ optional project folder (fixed after creation), and instructions. Each assistant
 Open **Assistant details** from the tab's context menu, or from the palette (Cmd-K) while the assistant is on screen, to rename it or edit instructions for the next turn. If settings change elsewhere,
 select **Use latest revision** to refresh the form without losing your edits. Named assistants have no schedules or triggers.
 
-The assistant has no **Archive** action. Keep typing in the same tab, even after a restart.
-Desk carries your draft, images, and model choice forward. Scroll up to read or copy earlier messages.
+The assistant has no **Archive** action. After restart the tab keeps your draft, images, and model choice. Scroll up to read or copy older messages.
 
 ### The panel in the menu bar
 
@@ -126,15 +108,13 @@ On macOS, click ev's menu-bar waves. The number counts sessions waiting for appr
 Choose an assistant by name and machine: the local Default opens in quick chat; others open in Desk.
 The panel grows with the latest exchange. Scroll for older messages, or paste or drop images.
 
-- **Esc**, **Cmd-W**, or a click elsewhere hides the panel. A running turn goes
-  on; **Stop** in the header ends it.
+- **Esc**, **Cmd-W**, or a click elsewhere hides the panel without stopping a turn. **Stop** in the header ends it.
 - **Open in ev** continues in the main window. Files, changes, other sessions, and settings open there too.
 - Plain unsent text can follow you between windows if the other box is available.
   Drafts with images, a model or effort choice, or Plan or Goal mode stay where you wrote them.
 - **More** in the panel opens the native menu again.
 
-**Window > Assistant Panel** shows or hides the local Default's panel. The command has no default
-shortcut; [bind one](#settings-and-shortcuts) to `app.assistant_panel`.
+**Window > Assistant Panel** toggles the local Default's panel. To add a shortcut, [bind](#settings-and-shortcuts) `app.assistant_panel`.
 
 ## Send a message or run work
 
