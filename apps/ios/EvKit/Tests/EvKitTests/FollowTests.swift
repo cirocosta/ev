@@ -288,6 +288,7 @@ private struct Reopened {
     let client = ServerStub.client(log: EventLog(directory: dir)) { _, _ in .lines([live]) }
     let handoff = Handoff()
     var handoffs: [[UInt64]] = []
+    var names: [String?] = []
     var others = 0
     for await element in client.follow("s", after: 0, lineage: nil, handoff: handoff) {
         if case .connected = element {
@@ -295,11 +296,14 @@ private struct Reopened {
         }
         if case let .events(kept) = element {
             handoffs.append(kept.map(\.seq))
+        } else if case let .named(lineage) = element {
+            names.append(lineage)
         } else {
             others += 1
         }
     }
     #expect(others == 0)
+    #expect(names == ["fixture-life"])
     #expect(handoffs.allSatisfy { $0.count <= EvClient.keptSlice })
     #expect(handoffs.flatMap(\.self) == Array(1 ... 5000))
     #expect(handoff.held.peakRecords <= handoff.limits.records)

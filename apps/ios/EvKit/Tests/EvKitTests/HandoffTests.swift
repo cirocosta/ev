@@ -249,7 +249,9 @@ func aStoppedReaderHoldsTheDiskReadBack(count: Int) async throws {
     let first = ServerStub.client { _, _ in .lines(lines) }
     var transcript = Transcript()
     var folded: [UInt64] = []
+    var lineage: String?
     for await element in first.follow("s") {
+        if case let .named(named) = element { lineage = named }
         guard case let .event(e) = element else { continue }
         transcript.apply(e)
         folded.append(e.seq)
@@ -268,7 +270,7 @@ func aStoppedReaderHoldsTheDiskReadBack(count: Int) async throws {
         let after = query?.first { $0.name == "after" }?.value.flatMap { Int($0) } ?? 0
         return .lines(Array(lines[after...]))
     }
-    for await element in second.follow("s", after: transcript.cursor) {
+    for await element in second.follow("s", after: transcript.cursor, lineage: lineage) {
         guard case let .event(e) = element else { continue }
         if case .live = e.payload {
             break
