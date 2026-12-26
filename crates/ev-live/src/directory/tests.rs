@@ -651,9 +651,13 @@ fn random_batches_match_a_fresh_build_after_every_batch() {
                 (directory.running, directory.waiting, directory.len()),
                 (fresh.running, fresh.waiting, fresh.len())
             );
-            // the rows hold the very summaries the map holds.
+            // A batch can shift key positions before updating the sessions
+            // at those positions. Both trees must hold the map's summaries.
+            let snap = directory.snapshot();
+            assert_eq!(snap.index.len(), directory.len());
             for row in &directory.rows {
                 assert!(Arc::ptr_eq(row, &directory.by_key[&row.key].summary));
+                assert!(Arc::ptr_eq(row, snap.session(&row.key).unwrap()));
             }
         }
     }

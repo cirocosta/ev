@@ -644,6 +644,8 @@ struct Entry {
     summary: Arc<Summary>,
     /// The listing that last named the session.
     mark: u32,
+    /// Last position in the key index. Insertions and removals can shift it.
+    position: u32,
 }
 
 #[derive(Default)]
@@ -967,17 +969,20 @@ impl Directory {
         incoming.depth = self.depth_under(&incoming);
         self.count(incoming.status, true);
         let summary = Arc::new(incoming);
-        let old = self
+        let mut old = None;
+        let entry = self
             .by_key
-            .insert(
-                summary.key.clone(),
-                Entry {
-                    summary: Arc::clone(&summary),
-                    mark,
-                },
-            )
-            .map(|entry| entry.summary);
-        self.index_put(&summary);
+            .entry(summary.key.clone())
+            .and_modify(|entry| {
+                old = Some(std::mem::replace(&mut entry.summary, Arc::clone(&summary)));
+                entry.mark = mark;
+            })
+            .or_insert_with(|| Entry {
+                summary: Arc::clone(&summary),
+                mark,
+                position: u32::MAX,
+            });
+        self.index.put(entry, self.stale_order);
         if summary.is_assistant() {
             self.assistants.insert(summary.key.clone());
             self.assistants_snap = None;
@@ -1229,7 +1234,7 @@ impl Directory {
             });
             if let Some(entry) = self.by_key.get_mut(&moved.key) {
                 entry.summary = Arc::clone(&moved);
-                self.index_put(&moved);
+                self.index.put(entry, self.stale_order);
             }
             *slot = moved;
         }
