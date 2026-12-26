@@ -15,6 +15,8 @@ use std::{
 };
 
 pub(crate) const MAX_LOG_BYTES: u64 = 64 << 20;
+// assistants rotate at idle. leave room for work already admitted at that boundary.
+pub(super) const ASSISTANT_BYTES: u64 = 128 << 20;
 pub(crate) const ENDING_HEADROOM: u64 = (1 << 20) + (256 << 10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,6 +176,7 @@ pub(crate) struct Journal {
     /// authority's retained messages and with subscribers. The lines of
     /// one load share its buffer.
     lines: Vec<Bytes>,
+    assistant: std::sync::OnceLock<bool>,
     /// The file offset where each record ends, so viewers of the unloaded
     /// journal can read on from a record.
     ends: Vec<u64>,
@@ -212,6 +215,7 @@ impl Journal {
             file: (0, 0),
             lineage: crate::new_id(),
             size,
+            assistant: std::sync::OnceLock::new(),
             lines,
             ends,
             pending: None,
@@ -397,7 +401,7 @@ impl Journal {
         mut each: impl FnMut(&str, &Bytes) -> Result<()>,
         on_trim: impl FnOnce(),
     ) -> Result<(u64, Vec<Bytes>, Vec<u64>)> {
-        check_bounded(metadata)?;
+        check_bounded(file, metadata)?;
         let mut lines = Vec::new();
         let (ends, size) = scan_text(file, |text, line| {
             each(text, &line)?;
@@ -441,10 +445,21 @@ impl Journal {
         length: usize,
         class: AppendClass,
     ) -> Result<()> {
-        let limit = class.limit();
+        let end = self
+            .size
+            .saturating_add(before)
+            .saturating_add(length as u64);
+        let mut limit = class.limit();
+        if end > limit
+            && length as u64 <= MAX_LOG_BYTES
+            && let Some(first) = self.lines.first()
+            && *self.assistant.get_or_init(|| assistant_header(&first[..]))
+        {
+            limit += ASSISTANT_BYTES - MAX_LOG_BYTES;
+        }
         #[cfg(test)]
         let limit = self.limit.map_or(limit, |lower| lower.min(limit));
-        if self.size + before + length as u64 > limit {
+        if end > limit {
             return Err(SessionError::conflict(
                 "the session log reached its size limit; start a new session",
             ));
@@ -743,10 +758,10 @@ pub(super) fn open_bounded(path: &Path) -> Result<File> {
     open_bounded_with_metadata(path).map(|(file, _)| file)
 }
 
-fn open_bounded_with_metadata(path: &Path) -> Result<(File, std::fs::Metadata)> {
+pub(super) fn open_bounded_with_metadata(path: &Path) -> Result<(File, std::fs::Metadata)> {
     let file = open_passive(path)?;
     let metadata = file.metadata()?;
-    check_bounded(&metadata)?;
+    check_bounded(&file, &metadata)?;
     Ok((file, metadata))
 }
 
@@ -757,14 +772,46 @@ pub(super) fn open_passive(path: &Path) -> std::io::Result<File> {
     options.open(path)
 }
 
-/// Refuse a journal that is not a regular file within the size bound.
-fn check_bounded(metadata: &std::fs::Metadata) -> Result<()> {
-    if !metadata.is_file() || metadata.len() > MAX_LOG_BYTES + ENDING_HEADROOM {
-        return Err(SessionError::invalid(
-            "session journal must be a bounded regular file",
-        ));
+fn assistant_header(input: impl Read) -> bool {
+    use std::io::{BufRead as _, BufReader};
+    // skip instructions and skills even when the header exceeds the
+    // small discovery probe. only a valid first record gets extra space.
+    #[derive(serde::Deserialize)]
+    struct Header {
+        seq: u64,
+        #[serde(rename = "type")]
+        kind: String,
+        session: Description,
     }
-    Ok(())
+    #[derive(serde::Deserialize)]
+    struct Description {
+        assistant: ev_protocol::Assistant,
+    }
+    let mut line = Vec::new();
+    BufReader::new(input.take(MAX_LOG_BYTES))
+        .read_until(b'\n', &mut line)
+        .is_ok()
+        && line.last() == Some(&b'\n')
+        && serde_json::from_slice::<Header>(&line).is_ok_and(|event| {
+            event.seq == 1 && event.kind == "session" && event.session.assistant.chapter > 0
+        })
+}
+
+/// use the same bounded header probe on the writer and every cold read.
+pub(super) fn check_bounded(mut file: &File, metadata: &std::fs::Metadata) -> Result<()> {
+    if metadata.is_file() && metadata.len() <= MAX_LOG_BYTES + ENDING_HEADROOM {
+        return Ok(());
+    }
+    if metadata.is_file() && metadata.len() <= ASSISTANT_BYTES + ENDING_HEADROOM {
+        let assistant = assistant_header(file);
+        file.rewind()?;
+        if assistant {
+            return Ok(());
+        }
+    }
+    Err(SessionError::invalid(
+        "session journal must be a bounded regular file",
+    ))
 }
 
 /// Take `file`'s exclusive lock, held by the journal's one writer.

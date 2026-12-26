@@ -617,3 +617,41 @@ fn it_reads_changed_instructions_when_it_loads_again() {
     assert!(instructions(&manager).contains("say no"));
     manager.shutdown().unwrap();
 }
+
+#[test]
+fn an_active_assistant_has_room_to_finish_across_the_ordinary_limit() {
+    let fixture = fixture();
+    let first = get(&fixture.manager, CHAPTER_BYTES);
+    record(&first, "turn.start", "turn_start", json!({"id":"t1"}));
+    let owner = lock(&first.inner);
+    let journal = &owner.journal;
+    assert!(
+        journal
+            .check_capacity_after(
+                crate::journal::MAX_LOG_BYTES - journal.size,
+                1,
+                AppendClass::Normal
+            )
+            .is_ok()
+    );
+}
+
+#[test]
+fn cold_readers_grant_headroom_only_to_assistant_journals() {
+    use crate::journal::{ASSISTANT_BYTES, ENDING_HEADROOM, Journal, MAX_LOG_BYTES};
+    use std::io::Write as _;
+    let fixture = fixture();
+    let path = fixture.root.join("probe.jsonl");
+    for assistant in [false, true] {
+        let mut event = json!({"seq":1, "type":"session", "session":{"id":crate::new_id()}});
+        if assistant {
+            event["session"]["assistant"] = json!({"chapter":1});
+        }
+        let mut file = fs::File::create(&path).unwrap();
+        writeln!(file, "{event}").unwrap();
+        file.set_len(MAX_LOG_BYTES + ENDING_HEADROOM + 1).unwrap();
+        assert_eq!(Journal::reader_metadata(&path).is_ok(), assistant);
+        file.set_len(ASSISTANT_BYTES + ENDING_HEADROOM + 1).unwrap();
+        assert!(Journal::reader_metadata(&path).is_err());
+    }
+}

@@ -200,10 +200,10 @@ group before any write. Neither policy is a crash-atomic transaction: an
 uncertain write fences the session until repair, and crash recovery can
 find a prefix of whole records.
 
-The normal limit is 64 MiB; finalization records have 1.25 MiB of headroom,
-so a full session can settle open work. The
-[assistant](sessions.md#the-assistant) outlives the limit as a chain of
-sessions. Each header's `assistant` object gives the `chapter`, the
+Ordinary journals allow 64 MiB. [Assistant](sessions.md#the-assistant)
+journals rotate at 48 MiB when idle and allow up to 128 MiB for work
+in progress. Both reserve another 1.25 MiB for finalization.
+The assistant outlives any one journal as a chain of sessions. Each header's `assistant` object gives the `chapter`, the
 `previous` session, and an inherited `title`. Sync uses `File::sync_all` on
 Linux and plain `fsync`, not `F_FULLFSYNC`, on macOS; do not promise
 survival of acknowledged writes across power loss. An ordinary tool edit
