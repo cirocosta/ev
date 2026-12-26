@@ -138,10 +138,18 @@ impl Sessions for Source {
 
 impl Session {
     pub(super) fn catalog_row(&self, known: Option<LoadedKey>) -> Loaded<Value> {
+        self.catalog_row_with(known, || self.running_shells())
+    }
+
+    pub(super) fn catalog_row_with(
+        &self,
+        known: Option<LoadedKey>,
+        mut running_shells: impl FnMut() -> usize,
+    ) -> Loaded<Value> {
         self.summaries_read.store(uptime(), Ordering::Relaxed);
         loop {
             let version = self.summary_version.load(Ordering::Acquire);
-            let shells = self.running_shells();
+            let shells = running_shells();
             let key = LoadedKey {
                 instance: self.catalog_instance,
                 version,

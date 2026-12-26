@@ -44,43 +44,25 @@ fn shares_what_it_would_build(manager: &Manager) {
 #[test]
 fn loaded_row_and_reuse_key_share_one_shell_count() {
     // Model a shell finishing or starting between each observation.
-    #[derive(Default)]
-    struct ChangingRunner(std::sync::atomic::AtomicUsize);
-    impl ev_tools::worker::Runner for ChangingRunner {
-        fn run(
-            &self,
-            _: &ToolCall,
-            _: &AtomicBool,
-            _: ev_tools::Returns,
-        ) -> ev_tools::Result<(ev_tools::ToolResult, ev_tools::codemode::Data)> {
-            unreachable!("the listing does not execute tools")
-        }
-        fn shells(&self) -> Vec<ev_tools::shell::Info> {
-            Vec::new()
-        }
-        fn running_shells(&self) -> usize {
-            1 - self.0.fetch_add(1, Ordering::Relaxed) % 2
-        }
-        fn reserve_shell_id(&self, _: &str) {}
-        fn close(&self) {}
-    }
     let (root, manager, session) = fixture(&Script::new(vec![]));
-    let runner = Arc::new(ChangingRunner::default());
-    let tools = ev_tools::ToolSet::new(root.clone(), BTreeMap::new()).with_runner(runner.clone());
-    assert!(session.tools.set(Arc::new(tools)).is_ok());
+    let mut observations = 0;
     let mut known = None;
     for (index, expected) in [1, 0, 1].into_iter().enumerate() {
         let catalog::Loaded::Changed {
             key,
             entry: Some(row),
-        } = session.catalog_row(known)
+        } = session.catalog_row_with(known, || {
+            let count = 1 - observations % 2;
+            observations += 1;
+            count
+        })
         else {
             panic!("shell changes publish a row");
         };
         assert_eq!(row["shells"], expected);
         assert_eq!(key.shells, expected);
         known = Some(key);
-        assert_eq!(runner.0.load(Ordering::Relaxed), index + 1);
+        assert_eq!(observations, index + 1);
     }
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();

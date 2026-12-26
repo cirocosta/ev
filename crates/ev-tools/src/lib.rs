@@ -20,7 +20,6 @@ pub mod sessions;
 pub mod shell;
 pub mod skills;
 pub mod test_runs;
-pub mod worker;
 
 use ev_protocol::model::{Attachment, ToolCall, ToolSpec as Tool};
 use ev_protocol::{Facts, ShellFacts};
@@ -146,11 +145,6 @@ pub struct ToolSet {
     shells: shell::Manager,
     extensions: Vec<Arc<dyn ToolExtension>>,
     skills: Vec<ev_protocol::Skill>,
-    /// Runs the core tools elsewhere, such as in the session's pod.
-    runner: Option<Arc<dyn worker::Runner>>,
-    /// Where this server keeps the files of `directory`, when the tools
-    /// run in an instance that keeps them elsewhere.
-    server: Option<PathBuf>,
 }
 impl ToolSet {
     pub fn new(directory: PathBuf, environment: BTreeMap<String, String>) -> Self {
@@ -160,63 +154,12 @@ impl ToolSet {
             shells: shell::Manager::new(environment),
             extensions: Vec::new(),
             skills: Vec::new(),
-            runner: None,
-            server: None,
         }
     }
     /// Count shells starting and exiting in `changes`.
     #[must_use]
     pub fn with_shell_changes(mut self, changes: Arc<std::sync::atomic::AtomicU64>) -> Self {
         self.shells.count_changes(changes);
-        self
-    }
-    /// Name `directory`'s files on this server by their paths below
-    /// `server`, for tools that run in an instance whose workspace this
-    /// server holds at another path.
-    #[must_use]
-    pub fn with_server_directory(mut self, server: PathBuf) -> Self {
-        self.server = Some(server);
-        self
-    }
-    /// The path an approval names for `given`. On an instance whose files
-    /// the server holds elsewhere, the server's links decide what a `..`
-    /// names; one the kernel must resolve is shown as given.
-    fn shown(&self, given: &str) -> PathBuf {
-        let instance = resolve(&self.directory, given);
-        let Some(server) = self.server.as_ref().filter(|s| **s != self.directory) else {
-            return instance;
-        };
-        let raw = self.directory.join(given);
-        let Ok(relative) = raw.strip_prefix(&self.directory) else {
-            return instance;
-        };
-        if !relative.components().any(|c| c == Component::ParentDir) {
-            return instance;
-        }
-        let there = resolve(server, relative);
-        if let Some(mapped) = worker::map_path(server, &self.directory, &there) {
-            PathBuf::from(mapped)
-        } else if there.components().any(|c| c == Component::ParentDir) {
-            raw
-        } else {
-            instance
-        }
-    }
-    /// Where this server keeps `path`, a path the tools resolve: the path
-    /// itself, unless the instance keeps the workspace elsewhere; `None`
-    /// for a path outside that workspace, which the server lacks.
-    fn on_server(&self, path: &Path) -> Option<PathBuf> {
-        match &self.server {
-            Some(server) if *server != self.directory => {
-                worker::map_path(&self.directory, server, path).map(PathBuf::from)
-            }
-            _ => Some(path.to_path_buf()),
-        }
-    }
-    /// Send the core tools to `runner` instead of running them here.
-    #[must_use]
-    pub fn with_runner(mut self, runner: Arc<dyn worker::Runner>) -> Self {
-        self.runner = Some(runner);
         self
     }
     #[must_use]
@@ -238,49 +181,24 @@ impl ToolSet {
         self
     }
     pub fn reserve_shell_id(&self, id: &str) {
-        match &self.runner {
-            Some(runner) => runner.reserve_shell_id(id),
-            None => self.shells.reserve_id(id),
-        }
+        self.shells.reserve_id(id)
     }
     /// make an earlier chapter's running local shells available to the shell tool.
     pub fn inherit_shells(&mut self, chapter: u64, previous: &Self) {
         self.shells.inherit(chapter, &previous.shells);
     }
-    /// The background processes, wherever the core tools run.
+    /// The session's background processes.
     pub fn shells(&self) -> Vec<shell::Info> {
-        match &self.runner {
-            Some(runner) => runner.shells(),
-            None => self.shells.list(),
-        }
+        self.shells.list()
     }
-    /// How many background processes still run, wherever the core tools
-    /// run: a listing counts them for every session it describes.
+    /// How many background processes still run: a listing counts them for
+    /// every session it describes.
     pub fn running_shells(&self) -> usize {
-        match &self.runner {
-            Some(runner) => runner.running_shells(),
-            None => self.shells.running_count(),
-        }
+        self.shells.running_count()
     }
     /// Emergency cleanup for an owned local command after publication fails.
     pub fn abort_local_shell(&self, id: &str) {
-        if self.runner.is_none() {
-            self.shells.abort(id);
-        }
-    }
-    /// The shells as they are now, not as the last call left them; `None`
-    /// when a remote worker has no open connection to ask.
-    pub fn current_shells(&self) -> Option<Vec<shell::Info>> {
-        match &self.runner {
-            Some(runner) => runner.current_shells(),
-            None => Some(self.shells.list()),
-        }
-    }
-    /// Drop the connection to a remote worker; the next call opens another.
-    pub fn disconnect(&self) {
-        if let Some(runner) = &self.runner {
-            runner.close();
-        }
+        self.shells.abort(id);
     }
     pub fn begin_turn(&self) {
         for extension in &self.extensions {
@@ -316,9 +234,6 @@ impl ToolSet {
     pub fn close_extensions(&self) {
         for extension in &self.extensions {
             extension.close();
-        }
-        if let Some(runner) = &self.runner {
-            runner.close();
         }
     }
 
@@ -375,7 +290,7 @@ impl ToolSet {
                     ShellAction::Run => Some(format!(
                         "run {} in {}",
                         a.command,
-                        self.shown(&a.cwd).display()
+                        resolve(&self.directory, &a.cwd).display()
                     )),
                     ShellAction::Stop => Some(format!("stop {}", a.id)),
                     ShellAction::Poll | ShellAction::List => None,
@@ -387,29 +302,24 @@ impl ToolSet {
                 Ok(Some(format!(
                     "run {} in {}",
                     a.command,
-                    self.shown(&a.cwd).display()
+                    resolve(&self.directory, &a.cwd).display()
                 )))
             }
             "write_file" => {
                 let a: files::WriteArgs = decode(&call.arguments)?;
-                Ok(Some(format!("write {}", self.shown(&a.path).display())))
+                Ok(Some(format!(
+                    "write {}",
+                    resolve(&self.directory, &a.path).display()
+                )))
             }
             "edit_file" => {
                 let a: files::EditArgs = decode(&call.arguments)?;
                 a.hunks()?;
-                let path = self.shown(&a.path);
+                let path = resolve(&self.directory, &a.path);
                 let mut effect = format!("edit {}", path.display());
-                // the server holds the same files, maybe at another path;
-                // a link to them is named as the instance sees it.
-                if let Some(local) = self.on_server(&path)
-                    && std::fs::symlink_metadata(&local).is_ok_and(|m| m.file_type().is_symlink())
-                    && let Ok(target) = std::fs::canonicalize(local)
+                if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink())
+                    && let Ok(target) = std::fs::canonicalize(&path)
                 {
-                    let target = match &self.server {
-                        Some(server) => worker::map_path(server, &self.directory, &target)
-                            .map_or(target, PathBuf::from),
-                        None => target,
-                    };
                     let _ = write!(effect, " (a link to {})", target.display());
                 }
                 Ok(Some(effect))
@@ -455,23 +365,20 @@ impl ToolSet {
     }
 
     /// Whether the session must order this local mutation with human saves
-    /// through publication of its result. Runner-backed files live elsewhere.
+    /// through publication of its result.
     pub fn local_file_mutation(&self, call: &ToolCall) -> bool {
-        self.runner.is_none()
-            && matches!(
-                call.name.as_str(),
-                "write_file" | "edit_file" | "save_attachment"
-            )
+        matches!(
+            call.name.as_str(),
+            "write_file" | "edit_file" | "save_attachment"
+        )
     }
 
     /// Whether this tool's failed result proves it left no file content changed:
     /// local reads change nothing, and local writes fail at or before one atomic
-    /// rename. A shell, runner or extension can fail with its effects unknown,
+    /// rename. A shell or extension can fail with its effects unknown,
     /// and a result's `failed` cannot say which.
     pub fn failure_is_definite(&self, name: &str) -> bool {
-        self.runner.is_none()
-            && (ev_protocol::READ_ONLY_TOOLS.contains(&name)
-                || matches!(name, "write_file" | "edit_file"))
+        ev_protocol::READ_ONLY_TOOLS.contains(&name) || matches!(name, "write_file" | "edit_file")
     }
 
     pub fn execute(&self, call: &ToolCall, cancelled: &AtomicBool) -> ToolResult {
@@ -513,14 +420,6 @@ impl ToolSet {
                 codemode::Data::FromText,
             );
         }
-        if let Some(runner) = &self.runner
-            && worker::CORE.contains(&call.name.as_str())
-        {
-            return match runner.run(call, cancelled, Returns::Data) {
-                Ok((result, data)) => bounded(&call.name, cap(result), data),
-                Err(error) => (ToolResult::failure(error), codemode::Data::FromText),
-            };
-        }
         let (result, data) = match call.name.as_str() {
             "read_file" => with_data(decode(&call.arguments).and_then(|a| {
                 files::read_window(&self.directory, a, Returns::Data, &self.observations)
@@ -552,13 +451,6 @@ impl ToolSet {
         bounded(&call.name, cap(result), data)
     }
     fn run(&self, call: &ToolCall, cancelled: &AtomicBool, returns: Returns) -> Result<ToolResult> {
-        if let Some(runner) = &self.runner
-            && worker::CORE.contains(&call.name.as_str())
-        {
-            return runner
-                .run(call, cancelled, Returns::Text)
-                .map(|(result, _)| result);
-        }
         match call.name.as_str() {
             "read_file" => files::read(
                 &self.directory,
@@ -796,8 +688,7 @@ fn still_running(facts: ShellFacts, cancelled: &AtomicBool) -> ToolResult {
 }
 
 /// the effective explicit wait, after validation and alias normalization, for
-/// a call that starts a command. keep the original arguments for runner dispatch
-/// and alias notices; local and runner-backed calls share this admission check.
+/// a call that starts a command. Keep the original arguments for alias notices.
 fn command_yield(call: &ToolCall) -> Result<Option<u64>> {
     match call.name.as_str() {
         "shell" => {
@@ -1168,14 +1059,18 @@ mod tests {
         assert!(run(&tools, "read_file", json!({"path":"bad"})).failed);
     }
     #[test]
-    fn edit_approval_looks_for_links_where_the_server_keeps_the_files() {
+    fn edit_approval_names_local_links_and_preserves_kernel_resolution() {
         let directory = tempfile::tempdir().unwrap();
-        // canonical, so the link's target maps back on macOS's /var too.
-        let server = directory.path().canonicalize().unwrap();
-        fs::write(server.join("target"), "same").unwrap();
-        symlink("target", server.join("link")).unwrap();
-        symlink("/etc/hosts", server.join("away")).unwrap();
-        let edit = |tools: &ToolSet, path: &str| {
+        let root = directory.path().canonicalize().unwrap();
+        let tools = set(&root);
+        let outside = tempfile::tempdir().unwrap();
+        let outside = outside.path().canonicalize().unwrap();
+        fs::write(root.join("target"), "same").unwrap();
+        fs::write(outside.join("target"), "same").unwrap();
+        symlink("target", root.join("link")).unwrap();
+        symlink(outside.join("target"), root.join("away")).unwrap();
+        symlink(root.join("target"), outside.join("link")).unwrap();
+        let edit = |path: &str| {
             tools
                 .effect(&call(
                     "edit_file",
@@ -1184,57 +1079,50 @@ mod tests {
                 .unwrap()
                 .unwrap()
         };
-        // the instance's workspace is not on the server; its files are.
-        let instance = Path::new("/home/dev/.ev/s1/work");
-        let tools = set(instance).with_server_directory(server.clone());
         assert_eq!(
-            edit(&tools, "link"),
-            "edit /home/dev/.ev/s1/work/link (a link to /home/dev/.ev/s1/work/target)"
+            edit("target"),
+            format!("edit {}", root.join("target").display())
         );
-        assert_eq!(edit(&tools, "target"), "edit /home/dev/.ev/s1/work/target");
-        let hosts = fs::canonicalize("/etc/hosts").unwrap();
         assert_eq!(
-            edit(&tools, "away"),
+            edit("link"),
             format!(
-                "edit /home/dev/.ev/s1/work/away (a link to {})",
-                hosts.display()
+                "edit {} (a link to {})",
+                root.join("link").display(),
+                root.join("target").display()
             )
         );
-        // the server's own path, or one outside the workspace, is not
-        // what the instance names.
-        let own = server.join("link").display().to_string();
-        assert_eq!(edit(&tools, &own), format!("edit {own}"));
         assert_eq!(
-            edit(&tools, "../work/link"),
-            "edit /home/dev/.ev/s1/work/link (a link to /home/dev/.ev/s1/work/target)"
+            edit("away"),
+            format!(
+                "edit {} (a link to {})",
+                root.join("away").display(),
+                outside.join("target").display()
+            )
         );
-        // the same directory on both sides is probed as before.
-        let same = set(&server).with_server_directory(server.clone());
         assert_eq!(
-            edit(&same, &own),
-            format!("edit {own} (a link to {})", server.join("target").display())
+            edit(&outside.join("link").display().to_string()),
+            format!(
+                "edit {} (a link to {})",
+                outside.join("link").display(),
+                root.join("target").display()
+            )
         );
-        // a link on the server leaves the rest of the path to the kernel.
-        fs::create_dir_all(server.join("vendor/real/sub")).unwrap();
-        symlink(server.join("vendor/real/sub"), server.join("vendor/link")).unwrap();
-        let write = |tools: &ToolSet, path: &str| {
+        fs::create_dir_all(root.join("vendor/real/sub")).unwrap();
+        symlink(root.join("vendor/real/sub"), root.join("vendor/link")).unwrap();
+        let write = |path: &str| {
             tools
                 .effect(&call("write_file", json!({"path":path,"content":"x"})))
                 .unwrap()
                 .unwrap()
         };
         assert_eq!(
-            write(&tools, "vendor/link/../file"),
-            "write /home/dev/.ev/s1/work/vendor/link/../file"
+            write("vendor/link/../file"),
+            format!("write {}", root.join("vendor/link/../file").display())
         );
         assert_eq!(
-            write(&tools, "vendor/real/../file"),
-            "write /home/dev/.ev/s1/work/vendor/file"
+            write("vendor/real/../file"),
+            format!("write {}", root.join("vendor/file").display())
         );
-        let outside = tempfile::tempdir().unwrap();
-        let elsewhere = outside.path().canonicalize().unwrap().join("link");
-        symlink(server.join("target"), &elsewhere).unwrap();
-        assert!(edit(&same, &elsewhere.display().to_string()).contains("a link to"));
     }
     #[test]
     fn edit_applies_an_ordered_list_all_or_none() {
@@ -1681,6 +1569,24 @@ mod tests {
         assert!(output.contains("bytes omitted"));
         assert!(result.facts.unwrap().shell.unwrap().truncated);
     }
+    #[test]
+    fn structured_shell_keeps_a_finished_commands_result_over_its_encoded_size() {
+        let local = tempfile::tempdir().unwrap();
+        let tools = set(local.path());
+        // The shell's whole buffer survives structured encoding at its worst escaping.
+        let command = r"head -c 1048576 /dev/zero | tr '\0' '\001'; exit 3";
+        let (result, data) = tools.execute_structured(
+            &call("shell", json!({"command":command})),
+            &AtomicBool::new(false),
+        );
+        assert!(!result.failed, "{:.200}", result.text);
+        let codemode::Data::Json(text) = data else {
+            panic!("not an observation")
+        };
+        let observation: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(observation["exit_code"], 3);
+        assert_eq!(observation["output"].as_str().unwrap().len(), 1 << 20);
+    }
     /// Output past the shell's buffer keeps its first and last lines, and
     /// the result counts what the command wrote, not what was kept.
     #[test]
@@ -2017,8 +1923,7 @@ mod tests {
         check_structured_command_yields(&tools, directory.path());
     }
 
-    // shared with the worker test: invalid waits must not even reach a runner.
-    pub(crate) fn check_structured_command_yields(tools: &ToolSet, directory: &Path) {
+    fn check_structured_command_yields(tools: &ToolSet, directory: &Path) {
         let cancelled = AtomicBool::new(false);
         let mut violations = Vec::new();
         for name in ["shell", "experiment"] {
