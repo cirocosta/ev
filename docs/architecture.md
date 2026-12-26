@@ -84,6 +84,11 @@ private directory, attachment copy, and disk publication.
 staging and publication can run, revalidates the source, and records retry
 receipts.
 
+[Archive admission](../crates/ev-session/src/lifecycle/archive.rs) checks the
+request and its approved review before replaying pending writes, then checks
+admission again against the replayed state. Lifecycle owns the close fence and
+workspace cleanup.
+
 ### Event types
 
 These are the main journal event types. The payload field usually has
