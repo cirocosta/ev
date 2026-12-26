@@ -482,7 +482,7 @@ fn history_opens_conflicts_without_requesting_a_normal_patch() {
 }
 
 #[test]
-fn restored_conflict_roster_rejects_legacy_server_and_recovers() {
+fn restored_conflict_roster_stays_unavailable_until_verified_and_recovers() {
     use std::time::Duration;
 
     const EMPTY: &str = "No unresolved conflicts.";
@@ -513,24 +513,19 @@ fn restored_conflict_roster_rejects_legacy_server_and_recovers() {
         .serial;
     rig.desk().show_view(serial);
     rig.nudge();
-    let legacy = |rig: &mut Rig, index: usize| {
+    let refused = |rig: &mut Rig, index: usize| {
         wait_for(rig, &bus, index + 1);
         let operation = serde_json::to_value(&bus.git.lock().unwrap()[index].query.operation)
             .expect("wire operation");
-        let result = match operation["kind"].as_str() {
-            Some("worktree") => Ok(Answer::Worktree(vec![untracked("ordinary.txt")])),
-            Some("worktree_with_conflicts") => Err(ev_live::RequestError::new(
-                "unknown variant `worktree_with_conflicts`",
-            )),
-            _ => panic!("expected a roster request, got {operation}"),
-        };
+        assert_eq!(operation["kind"], "worktree_with_conflicts");
+        let result = Err(ev_live::RequestError::new("worktree changes unavailable"));
         queue_review_result(rig, &bus, index, result, None);
         rig.pump();
     };
-    legacy(&mut rig, 0);
+    refused(&mut rig, 0);
     assert!(
         rig.rect_of(EMPTY).is_none(),
-        "legacy roster cannot prove no conflicts"
+        "a refused roster cannot prove no conflicts"
     );
     assert!(rig.rect_of(UNAVAILABLE).is_some());
     assert!(rig.rect_of(STALE).is_none());
@@ -549,7 +544,7 @@ fn restored_conflict_roster_rejects_legacy_server_and_recovers() {
     // After a verified empty result, a failed live refresh is stale, not clean.
     rig.script.advance(Duration::from_secs(3));
     rig.nudge();
-    legacy(&mut rig, 2);
+    refused(&mut rig, 2);
     assert!(rig.rect_of(STALE).is_some());
     assert!(rig.rect_of("Last known list was empty.").is_some());
     assert!(rig.rect_of(EMPTY).is_none());

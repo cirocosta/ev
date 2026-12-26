@@ -306,24 +306,8 @@ impl Transport {
             .await
     }
 
-    /// Uploads an image to a session, for an input to name, and answers
-    /// how the server describes it, as [`Client::upload`] does: a POST of
-    /// the raw bytes to `/v1/sessions/{session}/blobs` with `mime` as the
-    /// content type. `progress` learns how many bytes were handed to the
-    /// connection, in chunks of 64 KiB. The deadline grows with the size,
-    /// a second for each 64 KiB past the first.
-    pub async fn upload(
-        &self,
-        session: &str,
-        mime: &str,
-        bytes: Arc<[u8]>,
-        progress: impl Fn(usize) + Send + Sync + 'static,
-    ) -> Result<ev_protocol::Attachment, Error> {
-        let path = format!("/v1/sessions/{session}/blobs");
-        self.upload_path(&path, mime, bytes, progress).await
-    }
-
-    /// Uploads only to the selected session incarnation; older servers reject this route.
+    /// Uploads to the selected session incarnation. Progress reports bytes handed to
+    /// the connection in 64 KiB chunks; the deadline grows with the body size.
     pub async fn upload_guarded(
         &self,
         session: &str,

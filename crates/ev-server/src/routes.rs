@@ -285,7 +285,6 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/sessions/{}/files/all", CLIENT, Empty, Blocking(sessions::all_files)),
         route(M::GET, "/v1/sessions/{}/image", CLIENT, Empty, Blocking(sessions::image)),
         route(M::GET, "/v1/sessions/{}/document/image", CLIENT, Empty, Blocking(sessions::document_image)),
-        route(M::POST, "/v1/sessions/{}/blobs", CLIENT, Read(ev_session::MAX_BLOB), Blocking(sessions::put_blob)),
         route(M::POST, "/v1/sessions/{}/incarnations/{}/blobs", CLIENT, Read(ev_session::MAX_BLOB), Blocking(sessions::put_blob_guarded)),
         route(M::GET, "/v1/sessions/{}/incarnations/{}/transcript", CLIENT, Empty, Blocking(sessions::read_transcript)),
         route(M::GET, "/v1/sessions/{}/incarnations/{}/records", CLIENT, Empty, Blocking(sessions::read_records)),
@@ -573,6 +572,21 @@ mod tests {
             assert_eq!(route.path, compiled.route.path);
             assert!(params.iter().all(|p| p == "p"), "{path}");
         }
+    }
+
+    #[test]
+    fn attachment_upload_requires_an_incarnation_in_the_route() {
+        let Err(error) = find(&Method::POST, "/v1/sessions/session/blobs") else {
+            panic!("retired attachment route is still registered");
+        };
+        assert_eq!(error.status, axum::http::StatusCode::NOT_FOUND);
+        let (route, _) = find(
+            &Method::POST,
+            "/v1/sessions/session/incarnations/life/blobs",
+        )
+        .unwrap();
+        assert_eq!(route.path, "/v1/sessions/{}/incarnations/{}/blobs");
+        assert!(find(&Method::GET, "/v1/sessions/session/blobs/ref").is_ok());
     }
 
     #[test]
