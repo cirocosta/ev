@@ -133,6 +133,10 @@ class PerfCompare(unittest.TestCase):
             (got["ns"], got["syncs_per_event"], got["allocs_per_event"]), want
         )
 
+    def test_counts_run_does_not_add_untimed_cases(self):
+        counted = [{**row(99, syncs_per_event=2.0), "case": "untimed"}]
+        self.assertEqual(combine([[row(10)]], counted), combine([[row(10)]]))
+
     def test_absent_count_is_reported_and_not_flagged(self):
         base = combine([[row(100, allocs_per_event=1.0)]])
         head = combine([[row(100)]], [row(1, syncs_per_event=2.0)])

@@ -73,8 +73,10 @@ def combine(rounds, counted=()):
         combined[key] = entry
     for row in counted:
         entry = combined.get((row["workload"], row["case"]))
+        if entry is None:
+            continue
         for name in SYSTEM:
-            if entry is not None and name in row:
+            if name in row:
                 entry[name] = row[name]
     return combined
 
