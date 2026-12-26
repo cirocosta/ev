@@ -193,6 +193,23 @@ impl Source {
         }
     }
 
+    fn from_input(input: &ev_protocol::VolumeInput) -> Option<Self> {
+        let (kind, url) = if !input.pull_request.is_empty() {
+            ("gh-pr", &input.pull_request)
+        } else if !input.jira.is_empty() {
+            ("jira", &input.jira)
+        } else {
+            ("git", &input.repository)
+        };
+        let Reading::Ready { mut source, .. } = read(&format!("{}={kind}:{url}", input.name))
+        else {
+            return None;
+        };
+        source.branch.clone_from(&input.branch);
+        source.commit.clone_from(&input.commit);
+        (source.valid_saved() && source.input() == *input).then_some(source)
+    }
+
     /// The input the server copies into the session, for a source.
     fn input(&self) -> ev_protocol::VolumeInput {
         let mut input = ev_protocol::VolumeInput {
@@ -923,6 +940,9 @@ pub(crate) struct Pill {
     pub(crate) id: u64,
     pub(crate) range: Range<usize>,
     pub(crate) source: Source,
+    /// inserted by Edit sources, not a word of the recorded message
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    attachment_only: bool,
 }
 
 /// Moves `items` for one edit that replaced `old[from..old_end]` with
@@ -1094,6 +1114,56 @@ impl Refs {
             literal,
             ..Self::default()
         })
+    }
+
+    /// Attach the recorded inputs before the prompt. Its @ words are literal:
+    /// the journal records inputs, not the original positions of their pills.
+    pub(crate) fn recorded(
+        inputs: &[ev_protocol::VolumeInput],
+        message: &str,
+    ) -> Result<(String, Self), String> {
+        let mut refs = Self::default();
+        let mut text = String::new();
+        for input in inputs {
+            let source = Source::from_input(input)
+                .filter(|s| {
+                    !refs
+                        .pills
+                        .iter()
+                        .any(|p| p.source.same_as(s) || p.source.name == s.name)
+                })
+                .ok_or_else(|| format!("Home cannot edit the recorded source '{}'.", input.name))?;
+            let start = text.len();
+            text.push_str(&source.label);
+            refs.pills.push(Pill {
+                id: refs.next_id,
+                range: start..text.len(),
+                source,
+                attachment_only: true,
+            });
+            refs.next_id += 1;
+            text.push(' ');
+        }
+        let offset = text.len();
+        refs.literal
+            .extend(tokens(message).map(|(a, b)| offset + a..offset + b));
+        text.push_str(message);
+        refs.known.clone_from(&text);
+        Ok((text, refs))
+    }
+
+    /// Omit only inserted pills and their separators, never matching words.
+    pub(crate) fn recorded_message(&self, text: &str) -> Option<String> {
+        let mut attached = self.pills.iter().filter(|p| p.attachment_only).peekable();
+        attached.peek()?;
+        let mut words = String::new();
+        let mut at = 0;
+        for pill in attached {
+            words.push_str(&text[at..pill.range.start]);
+            at = pill.range.end + usize::from(text[pill.range.end..].starts_with(' '));
+        }
+        words.push_str(&text[at..]);
+        Some(words)
     }
 
     /// Takes `message` as it is, with no pills: a text set from outside.
@@ -1421,6 +1491,7 @@ impl Refs {
                 id: self.next_id,
                 range: start..start + label.len(),
                 source,
+                attachment_only: false,
             });
             self.next_id += 1;
         }
@@ -1924,6 +1995,7 @@ mod tests {
             id: 42,
             range: 3..6,
             source,
+            attachment_only: false,
         };
         let text = "é app @raw";
         let literal = std::iter::once(7..11).collect::<Vec<_>>();

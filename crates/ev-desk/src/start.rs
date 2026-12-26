@@ -393,6 +393,8 @@ impl Start {
         let draft = self.message.text();
         if self.refs.only_pills(&self.message) {
             String::new()
+        } else if let Some(message) = self.refs.recorded_message(draft) {
+            message
         } else if draft.trim_start().starts_with('!') {
             // Preserve indentation; only a literal first character triggers shell mode.
             draft.to_owned()
@@ -2475,36 +2477,21 @@ impl Desk {
         let Some(tab) = self.tabs.get(tab_index) else {
             return;
         };
-        let rows = &tab.data.snapshot().rows;
-        let sources = rows.iter().take(64).find_map(|row| match &*row.body {
-            ev_live::RowBody::Setup(line) if line.sources.is_some() => {
-                Some(line.repository.clone())
-            }
-            _ => None,
-        });
-        let message = tab
-            .data
-            .message(0)
-            .map_or_else(String::new, |(range, role)| {
-                tab.data.message_source(range, role)
-            });
-        let Some(sources) = sources else {
+        let Some(failed) = &tab.data.snapshot().facts.failed_sources else {
             return;
         };
-        // the pills are written as the reader would type them; the message
-        // may name them already, as Start leaves their words in it
-        let missing: Vec<_> = sources
-            .split(", ")
-            .map(|source| format!("@{source}"))
-            .filter(|source| !message.contains(source.as_str()))
-            .collect();
-        let text = format!("{} {message}", missing.join(" "));
+        let (text, refs) =
+            match crate::chrome::refs::Refs::recorded(&failed.inputs, &failed.message) {
+                Ok(draft) => draft,
+                Err(why) => {
+                    self.notify(why);
+                    return;
+                }
+            };
         self.open_home();
         if let Some(start) = &mut self.start {
-            start.message.set_text(text.trim());
-            start.refs.reset(&start.message);
-            let all = 0..start.message.text().len();
-            start.refs.lift(&mut start.message, all);
+            start.message.set_text(&text);
+            start.refs = refs;
             start.focus = true;
         }
         self.again = true;

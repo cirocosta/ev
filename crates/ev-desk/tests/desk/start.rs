@@ -42,6 +42,8 @@ struct Ledger {
     live: AtomicBool,
     /// The events the server records from now on, by session id.
     streams: Arc<Mutex<std::collections::HashMap<String, Vec<ev_protocol::Event>>>>,
+    /// Recorded replay for the failed-source fixture, before its live marker.
+    failed_journal: Vec<ev_protocol::Event>,
     /// The sessions alpha lists.
     listed: Mutex<Vec<ev_live::Summary>>,
 }
@@ -66,9 +68,20 @@ impl Source for Starter {
                     () = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
                 }
             }
-            let _ = out
-                .send(common::started_session(&id, "fixture-incarnation"))
-                .await;
+            let mut batch = common::started_session(&id, "fixture-incarnation");
+            if id == "failed" {
+                let live = batch.signals.pop().unwrap();
+                batch.signals.pop(); // replace the session record with the fixture journal
+                batch.signals.extend(
+                    ledger
+                        .failed_journal
+                        .iter()
+                        .cloned()
+                        .map(|e| ev_live::Signal::Event(Box::new(e))),
+                );
+                batch.signals.push(live);
+            }
+            let _ = out.send(batch).await;
             loop {
                 tokio::select! {
                     () = cancel.cancelled() => return,
@@ -3161,6 +3174,86 @@ fn a_reader_element_of_a_started_draft_cannot_start_the_next() {
         "the old draft's Start acts on nothing"
     );
     assert_eq!(rig.desk().start_message(), Some("second task"));
+}
+
+fn edit_recorded_sources(inputs: &[ev_protocol::VolumeInput], message: &str) -> (Rig, Arc<Ledger>) {
+    use serde_json::json;
+    let mut journal = common::events::Journal::new(
+        json!({"id":"failed", "volume":{"handle":"h", "requested":inputs}}),
+    );
+    if !message.is_empty() {
+        journal.push(
+            1,
+            "input",
+            json!({"id":"first", "mode":"queue", "text":message}),
+        );
+    }
+    journal.push(
+        2,
+        "workspace_error",
+        json!({"phase":"fetch", "message":"Configure github.json to fetch this source"}),
+    );
+    let ledger = Arc::new(Ledger {
+        live: AtomicBool::new(true),
+        failed_journal: journal
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect(),
+        ..Ledger::default()
+    });
+    let (mut rig, ledger) = rig_over(ledger, None);
+    rig.desk().open_session(&SessionKey::new("alpha", "failed"));
+    rig.until_shown("Edit sources");
+    rig.click_label("Edit sources");
+    nothing_created(&ledger);
+    assert!(sent(&ledger).is_empty());
+    (rig, ledger)
+}
+
+#[test]
+fn edit_recorded_pr_resubmits_its_source_and_queued_message() {
+    let inputs = [ev_protocol::VolumeInput::parse(
+        "pr-2373=github-pr:https://github.com/cirocosta/ev/pull/2373",
+    )
+    .unwrap()];
+    let message = "ev#2373 review ev#2373 and keep @acme/literal";
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, message);
+    assert!(!rig.desk().start_message().unwrap().contains("github-pr:"));
+    rig.click_label("Start");
+    rig.settle("the new session receives the queued message", |_| {
+        !sent(&ledger).is_empty()
+    });
+    assert_eq!(ledger.volumes.lock().unwrap()[0].1.inputs, inputs);
+    assert!(created(&ledger).is_empty());
+    assert!(matches!(&sent(&ledger)[..], [Command::PlanQueue {text, ..}] if text == message));
+}
+
+#[test]
+fn edit_recorded_pins_and_jira_without_parsing_the_prompt() {
+    let inputs = ["code=git:https://github.com/acme/app.git#release/v2#0123456789012345678901234567890123456789", JIRA].map(|s| ev_protocol::VolumeInput::parse(s).unwrap());
+    let message = "  literal app, APP-42 and @git: not another source\n\n@acme/app ";
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, message);
+    rig.click_label("Start");
+    rig.settle("the new session receives the literal message", |_| {
+        !sent(&ledger).is_empty()
+    });
+    assert_eq!(ledger.volumes.lock().unwrap()[0].1.inputs, inputs);
+    assert!(
+        matches!(&sent(&ledger)[..], [Command::PlanQueue {text, ..}] if text == message),
+        "{:?}",
+        sent(&ledger)
+    );
+}
+
+#[test]
+fn edit_recorded_unsupported_source_leaves_the_failed_session_open() {
+    let inputs = [GIT, "bug=github-issue:https://github.com/acme/app/issues/1"]
+        .map(|s| ev_protocol::VolumeInput::parse(s).unwrap());
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, "keep bug");
+    rig.until_shown("Home cannot edit the recorded source 'bug'.");
+    assert!(rig.desk().start_message().is_none());
+    nothing_created(&ledger);
 }
 
 /// Fails the setup of a Start after `later` was entered behind it, then
