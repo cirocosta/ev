@@ -114,15 +114,13 @@ fn creation_ownership_does_not_follow_transfers_or_replacements() {
         &data_fd(&imported.path.join("nested")).unwrap(),
         &binding.generation
     ));
-    for _ in 0..2 {
-        volumes
-            .prepare_replace(&binding.handle, archive.as_slice(), 16 * 1024 * 1024)
-            .unwrap()
-            .commit()
-            .unwrap();
-        assert_eq!(stdfs::read(&header).unwrap(), original);
-        assert!(!confirms_creation(&volumes.root, &binding));
-    }
+    // A different directory at the same path is not the one published by
+    // the session, even if its metadata still names the original creation.
+    // This is an isolated temporary store, not a live replacement API.
+    stdfs::rename(&binding.path, binding.path.with_extension("original")).unwrap();
+    stdfs::create_dir(&binding.path).unwrap();
+    assert_eq!(stdfs::read(&header).unwrap(), original);
+    assert!(!confirms_creation(&volumes.root, &binding));
 }
 
 #[cfg(target_os = "linux")]
@@ -880,83 +878,6 @@ fn import_rejects_links_that_escape_through_other_links() {
     });
     assert!(volumes.import(&spec(), bytes.as_slice()).is_err());
     assert_eq!(volumes.list().unwrap(), []);
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn replayed_generation_does_not_replace_later_edits() {
-    let (_dir, volumes) = store();
-    let volume = volumes.create(&spec()).unwrap();
-    let source = volumes.create(&spec()).unwrap();
-    stdfs::write(source.path.join("sentinel"), "from guest").unwrap();
-    let mut archive = Vec::new();
-    volumes
-        .export(&volumes.reader(&source.handle).unwrap(), &mut archive)
-        .unwrap();
-    let replay = || {
-        volumes
-            .prepare_replace(&volume.handle, archive.as_slice(), 1 << 20)
-            .unwrap()
-            .commit_generation("ev-microvm-test")
-            .unwrap()
-    };
-    replay();
-    assert_eq!(
-        stdfs::read_to_string(volume.path.join("sentinel")).unwrap(),
-        "from guest"
-    );
-    stdfs::write(volume.path.join("sentinel"), "later edit").unwrap();
-    replay();
-    assert_eq!(
-        stdfs::read_to_string(volume.path.join("sentinel")).unwrap(),
-        "later edit"
-    );
-}
-
-#[test]
-fn replace_swaps_files_and_drops_escaping_links() {
-    let (_dir, volumes) = store();
-    let volume = volumes.create(&spec()).unwrap();
-    stdfs::write(volume.path.join("old"), "old").unwrap();
-    let source = volumes.create(&spec()).unwrap();
-    stdfs::write(source.path.join("new"), "new").unwrap();
-    symlink("/usr/bin/python3", source.path.join("python")).unwrap();
-    symlink("new", source.path.join("inside")).unwrap();
-    let mut archive = Vec::new();
-    volumes
-        .export(&volumes.reader(&source.handle).unwrap(), &mut archive)
-        .unwrap();
-    assert!(
-        volumes
-            .prepare_replace(&volume.handle, archive.as_slice(), 10)
-            .is_err()
-    );
-    assert!(volume.path.join("old").exists());
-    // nothing changes until the replacement is committed.
-    let prepared = volumes
-        .prepare_replace(&volume.handle, archive.as_slice(), 1 << 20)
-        .unwrap();
-    assert!(volume.path.join("old").exists());
-    drop(prepared);
-    assert!(volume.path.join("old").exists());
-    let dropped = volumes
-        .prepare_replace(&volume.handle, archive.as_slice(), 1 << 20)
-        .unwrap()
-        .commit()
-        .unwrap();
-    assert_eq!(dropped, 1);
-    assert!(!volume.path.join("old").exists());
-    assert_eq!(
-        stdfs::read_to_string(volume.path.join("new")).unwrap(),
-        "new"
-    );
-    assert!(volume.path.join("inside").is_symlink());
-    assert!(!volume.path.join("python").exists());
-    assert_eq!(volumes.list().unwrap().len(), 2);
-    assert_eq!(
-        stdfs::read_dir(volumes.root.join("init")).unwrap().count(),
-        0
-    );
 }
 
 #[test]
