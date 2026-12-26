@@ -666,24 +666,28 @@ fn session_counters_default_for_old_servers_and_decode_current_values() {
 }
 
 #[test]
-fn retired_pod_session_metadata_is_refused_but_diagnostics_remain_readable() {
-    let mut row = serde_json::json!({
+fn retired_session_metadata_is_refused_but_diagnostics_remain_readable() {
+    let row = serde_json::json!({
         "id":"a", "cwd":"/w", "status":"idle", "updated":"2026-10-18T10:00:00Z"
     });
     assert!(serde_json::from_value::<SessionInfo>(row.clone()).is_ok());
-    row["pod"] = serde_json::json!({"provider":"docker"});
-    assert!(
-        serde_json::from_value::<SessionInfo>(row)
-            .unwrap_err()
-            .to_string()
-            .contains("retired session ownership field: pod")
-    );
-    let diagnostic = serde_json::from_value::<SessionInfo>(serde_json::json!({
-        "id":"a", "cwd":"", "status":"closed", "updated":"2026-10-18T10:00:00Z",
-        "damaged":"retired session ownership field: pod"
-    }))
-    .unwrap();
-    assert_eq!(diagnostic.damaged, "retired session ownership field: pod");
+    for field in ["pod", "workspace", "discovery"] {
+        let mut retired = row.clone();
+        retired[field] = serde_json::json!({});
+        assert!(
+            serde_json::from_value::<SessionInfo>(retired)
+                .unwrap_err()
+                .to_string()
+                .contains(&format!("retired session ownership field: {field}"))
+        );
+        let message = format!("retired session ownership field: {field}");
+        let diagnostic = serde_json::from_value::<SessionInfo>(serde_json::json!({
+            "id":"a", "cwd":"", "status":"closed", "updated":"2026-10-18T10:00:00Z",
+            "damaged":message
+        }))
+        .unwrap();
+        assert_eq!(diagnostic.damaged, message);
+    }
 }
 
 #[test]

@@ -111,9 +111,7 @@ impl SessionFacts {
             cwd: shared_str(&session.cwd, prev.map(|p| &p.cwd)),
             native_file_root: session.created.is_some()
                 && session.cwd.starts_with('/')
-                && session.workspace.is_none()
-                && session.volume.is_none()
-                && session.discovery.is_none(),
+                && session.volume.is_none(),
             can_stop: state.can_stop(),
             title_edited: state.meta.title.is_some(),
             meta_title: shared(

@@ -1544,7 +1544,6 @@ pub fn archived() -> Staged {
             archive: Some(Arc::new(ev_live::ArchiveLine {
                 reviewed,
                 cleanup_pending: pending,
-                workspace_removed: reviewed && !pending,
                 summary: text.into(),
                 labels: labels.iter().map(|l| Arc::<str>::from(*l)).collect(),
                 repo: repo.into(),

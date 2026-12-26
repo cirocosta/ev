@@ -258,14 +258,12 @@ fn shell_activity() -> Journal {
 
 fn turns() -> Journal {
     let mut j = Journal::new(json!({"title": "Turns and notes",
-        "workspace": {"repository": "github.com/acme/deploy", "base_ref": "refs/heads/main",
-        "path": "/work/deploy", "branch": "ev/task/rollback", "id": "s", "alias": "origin",
-        "endpoint": "local", "endpoint_hash": "h", "request_hash": "h"}}));
-    j.push(1, "workspace_base", json!({"commit": "abc"}));
+        "cwd": "/work/deploy",
+        "volume": {"handle":"h","inputs":[{"name":"deploy","repository":"github.com/acme/deploy","branch":"main","commit":"abc"}]}}));
     j.push(
         2,
         "workspace_ready",
-        json!({"id": "s", "path": "/work/deploy", "branch": "ev/task/rollback", "commit": "abc"}),
+        json!({"id": "s", "path": "/work/deploy"}),
     );
     j.turn(
         1,

@@ -77,12 +77,12 @@ fn provenance_is_recorded_and_old_sessions_remain_empty() {
         1,
         "session",
         json!({"id":"s","cwd":"/work",
-        "workspace":{"repository":"repo","base_ref":"main","path":"/work","branch":"task"}}),
+        "volume":{"handle":"h","inputs":[{"name":"repo","repository":"repo","branch":"main","commit":"abc"}]}}),
     );
     let ready = event(
         2,
         "workspace_ready",
-        json!({"id":"s","path":"/work","branch":"task","commit":"abc",
+        json!({"id":"s","path":"/work",
         "instructions":"ready instructions","instruction_sources":[source]}),
     );
     let replay = Transcript::from_events(&[session, ready]);

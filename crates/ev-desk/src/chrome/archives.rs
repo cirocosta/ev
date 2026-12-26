@@ -527,15 +527,6 @@ fn detail(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
                                 words(ui, Id::new("repo"), &line.repo, &meta, text);
                             }
                             words(ui, Id::new("source"), &detail.source, &meta, text);
-                            if record.line().is_some_and(|l| l.workspace_removed) {
-                                words(
-                                    ui,
-                                    Id::new("removed"),
-                                    "Workspace removed \u{b7} Full session record retained",
-                                    &meta,
-                                    text,
-                                );
-                            }
                             words(
                                 ui,
                                 Id::new("kept"),

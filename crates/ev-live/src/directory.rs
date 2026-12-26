@@ -307,8 +307,6 @@ pub struct ArchiveLine {
     pub cleanup_pending: bool,
     /// An older archive that kept its workspace and cannot be reviewed.
     pub retained: bool,
-    /// The managed workspace was removed when the session was archived.
-    pub workspace_removed: bool,
     /// The approved summary; empty when there is none.
     pub summary: Arc<str>,
     pub labels: Arc<[Arc<str>]>,
@@ -340,10 +338,9 @@ impl ArchiveLine {
         let review = info.review.as_ref();
         Some(Arc::new(Self {
             reviewed: review.is_some(),
-            // a review or a managed workspace whose cleanup did not finish
-            cleanup_pending: !complete && (review.is_some() || info.workspace.is_some()),
+            // An incomplete reviewed archive can retry resource teardown.
+            cleanup_pending: !complete && review.is_some(),
             retained: complete && kept,
-            workspace_removed: info.workspace.is_some() && complete && !kept,
             summary: review.map_or("", |r| r.summary.as_str()).into(),
             labels: review
                 .map(|r| {

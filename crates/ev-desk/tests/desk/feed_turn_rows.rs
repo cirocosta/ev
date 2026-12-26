@@ -261,23 +261,16 @@ fn a_turn_with_no_api_key_ends_with_the_connection_and_a_compact_the_same_way() 
 
 #[test]
 fn the_workspace_line_comes_before_the_first_turn() {
-    let workspace = json!({"workspace": {"repository": "repo", "base_ref": "refs/heads/main",
-        "path": "/work", "branch": "ev/task/s", "id": "s", "alias": "origin",
-        "endpoint": "local", "endpoint_hash": "h", "request_hash": "h"}});
+    let workspace = json!({"cwd": "/work", "volume": {"handle":"h","inputs":[]}});
     let mut j = Journal::new(workspace.clone());
-    j.push(1, "workspace_base", json!({"commit": "abc"}));
-    j.push(
-        2,
-        "workspace_ready",
-        json!({"id": "s", "path": "/work", "branch": "ev/task/s", "commit": "abc"}),
-    );
+    j.push(2, "workspace_ready", json!({"id": "s", "path": "/work"}));
     j.turn(1, (3, 4), "one", "a", json!({"status": "done"}));
     let mut rig = Rig::with_journal(&j.text());
     let setup = rows_where(&mut rig, |b| matches!(b, RowBody::Setup(_)));
     let turn = rows_where(&mut rig, |b| matches!(b, RowBody::Turn(_)));
     assert!(setup[0].0 < turn[0].0, "before the first turn");
     let row = painted(&mut rig, setup[0].1);
-    assert_eq!(row.line(), "Working in /work \u{b7} repo @ ev/task/s");
+    assert_eq!(row.line(), "Working in /work");
     assert_eq!(
         row.text("Working in").expect("workspace").ink,
         Some(role::TEXT_2)
@@ -457,9 +450,9 @@ fn a_turn_that_shows_nothing_yet_says_thinking_where_its_first_row_comes() {
 
 #[test]
 fn editing_sources_leaves_a_put_away_draft_alone() {
-    let workspace = json!({"workspace": {"repository": "repo", "base_ref": "refs/heads/main",
-        "path": "/work", "branch": "ev/task/s", "id": "s", "alias": "origin",
-        "endpoint": "local", "endpoint_hash": "h", "request_hash": "h"}});
+    let workspace = json!({"cwd": "/work", "volume": {"handle":"h","requested":[
+        {"name":"app","repository":"https://github.com/acme/app.git","branch":"main"}
+    ]}});
     let mut j = Journal::new(workspace);
     j.push(
         1,

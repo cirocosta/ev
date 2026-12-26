@@ -177,10 +177,20 @@ pub struct SessionInfo {
     /// The session is a chapter of its server's assistant.
     #[serde(default)]
     pub assistant: Option<ev_protocol::Assistant>,
-    /// The managed workspace the session runs in, from servers with
-    /// projects.
-    #[serde(default)]
-    pub workspace: Option<ev_protocol::WorkspaceIntent>,
+    #[serde(
+        default,
+        rename = "workspace",
+        skip_serializing,
+        deserialize_with = "ev_protocol::refuse_retired_workspace"
+    )]
+    pub retired_workspace: (),
+    #[serde(
+        default,
+        rename = "discovery",
+        skip_serializing,
+        deserialize_with = "ev_protocol::refuse_retired_discovery"
+    )]
+    pub retired_discovery: (),
     #[serde(default)]
     pub provisioning: Option<ev_protocol::WorkspaceState>,
     /// The volume the session runs in and its inputs.
