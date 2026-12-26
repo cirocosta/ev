@@ -344,7 +344,7 @@ fn notes_between_turns_say_what_happened_in_the_products_words() {
         "\u{2715} | Discarded \"second task\": the server restarted",
         "\u{2709} | Mail from session abcdefghijkl (not delivered yet)",
         "\u{26A0} | Could not read event 10: missing planning",
-        "\u{2193} | Earlier messages compacted for the model",
+        "Earlier messages compacted for the model",
         "Session closed",
     ];
     for line in want {
