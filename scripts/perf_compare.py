@@ -284,7 +284,8 @@ def main():
     case = env("CASE") or "bench_server_"
     load, wait = float(env("LOAD") or 2.0), float(env("WAIT") or 120)
     warn, regress = float(env("WARN") or 5), float(env("REGRESS") or 10)
-    target = Path(env("CARGO_TARGET_DIR") or "target").resolve() / "perf-compare"
+    cargo_target = Path(env("CARGO_TARGET_DIR") or "target").resolve()
+    target = cargo_target / "perf-compare"
 
     commit = git("rev-parse", "--verify", f"{rev}^{{commit}}")
     dirty = bool(git("status", "--porcelain"))
@@ -295,9 +296,7 @@ def main():
     prepare_base(commit, target / "base")
     exes = {
         "base": build("base", target / "base", target / "base-target"),
-        "head": build(
-            "head", Path.cwd(), Path(env("CARGO_TARGET_DIR") or "target").resolve()
-        ),
+        "head": build("head", Path.cwd(), cargo_target),
     }
     runs = {"base": [], "head": []}
     for n in range(rounds):
