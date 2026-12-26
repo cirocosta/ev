@@ -49,20 +49,26 @@ struct LinkedObservations {
         receipts = receipts.filter { $0.value.expires > now }
     }
 
+    struct Read {
+        let request: LinkedStatusRequest
+        let scope: LinkedScope
+        let bindings: [LinkedChild]
+        let started: Instant
+    }
+
     mutating func receive(
-        _ response: LinkedStatusResponse?, request: LinkedStatusRequest,
-        scope: LinkedScope, currentScope: LinkedScope?, bindings: [LinkedChild],
-        current: [LinkedChild], started: Instant, now: Instant
+        _ response: LinkedStatusResponse?, for read: Read,
+        currentScope: LinkedScope?, current: [LinkedChild], now: Instant
     ) {
-        guard currentScope == scope else { return }
-        let expires = started.advanced(by: Self.ttl)
-        let rows = response.flatMap { $0.matches(request) ? $0.children : nil }
-        for binding in bindings where current.contains(binding) {
+        guard currentScope == read.scope else { return }
+        let expires = read.started.advanced(by: Self.ttl)
+        let rows = response.flatMap { $0.matches(read.request) ? $0.children : nil }
+        for binding in read.bindings where current.contains(binding) {
             receipts.removeValue(forKey: binding.id)
             guard now < expires, !binding.finished,
                   let status = rows?.first(where: { $0.session == binding.id })?.status,
                   status != .unknown else { continue }
-            receipts[binding.id] = Receipt(scope: scope, binding: binding, status: status, expires: expires)
+            receipts[binding.id] = Receipt(scope: read.scope, binding: binding, status: status, expires: expires)
         }
     }
 
@@ -363,7 +369,7 @@ struct LinkedSessionsSection: View {
         guard unsupported != current else { return }
         let batch = batches.take(model.linkedChildren)
         guard let request = current.request(batch.map(\.id)) else { return }
-        let started = ContinuousClock.now
+        let read = LinkedObservations.Read(request: request, scope: current, bindings: batch, started: .now)
         var response: LinkedStatusResponse?
         do {
             if let observe {
@@ -380,8 +386,7 @@ struct LinkedSessionsSection: View {
         guard !Task.isCancelled else { return }
         now = .now
         observations.receive(
-            response, request: request, scope: current, currentScope: scope,
-            bindings: batch, current: model.linkedChildren, started: started, now: now
+            response, for: read, currentScope: scope, current: model.linkedChildren, now: now
         )
     }
 
