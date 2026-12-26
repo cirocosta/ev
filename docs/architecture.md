@@ -83,8 +83,11 @@ reading a session's state or notifying catalog and attachment readers.
 
 When an idle owner [unloads](../crates/ev-session/src/unload.rs), the catalog
 can reuse its final durable row for the exact journal version. Background
-maintenance and clean shutdown persist disposable rows. The cache is not
-part of the journal format; a missing or incompatible cache costs refolds.
+maintenance and [clean shutdown](../crates/ev-session/src/shutdown.rs)
+persist disposable rows. Shutdown signals all loaded sessions before
+waiting on any of them, and keeps each journal open through resource cleanup.
+The cache is not part of the journal format; a missing or incompatible cache
+costs refolds.
 One manager writes the cache for a sessions directory.
 
 The [HTTP listing](../crates/ev-server/src/listing.rs) separately caches the
