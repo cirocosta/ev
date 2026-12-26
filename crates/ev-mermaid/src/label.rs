@@ -45,33 +45,41 @@ pub fn layout_markdown(text: &str, font: Font, measure: &dyn Measure, wrap: f64)
 /// marker opens before text and when it closes later, closes after text,
 /// and an underscore inside a word is a letter.
 fn strip_emphasis(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
+    // a marker can only open if its last occurrence starts after it.
+    let last_star = [text.rfind('*'), text.rfind("**")];
+    let last_underscore = [text.rfind('_'), text.rfind("__")];
     let mut out = String::with_capacity(text.len());
     // which of single and double markers are open.
     let mut open = [false, false];
-    let mut i = 0;
-    while i < chars.len() {
-        let ch = chars[i];
+    let mut previous = ' ';
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, ch)) = chars.next() {
+        let prev = std::mem::replace(&mut previous, ch);
         if ch == '*' || ch == '_' {
-            let double = chars.get(i + 1) == Some(&ch);
-            let len = if double { 2 } else { 1 };
+            let double = chars.peek().is_some_and(|&(_, next)| next == ch);
             let bit = usize::from(double);
-            let prev = if i > 0 { chars[i - 1] } else { ' ' };
-            let next = chars.get(i + len).copied().unwrap_or(' ');
-            let marker: String = std::iter::repeat_n(ch, len).collect();
-            let rest: String = chars[i + len..].iter().collect();
-            let can_open = !open[bit] && !next.is_whitespace() && rest.contains(&marker);
+            // each marker character is one byte.
+            let end = at + 1 + bit;
+            let next = text[end..].chars().next().unwrap_or(' ');
+            let last = if ch == '*' {
+                last_star
+            } else {
+                last_underscore
+            };
+            let can_open =
+                !open[bit] && !next.is_whitespace() && last[bit].is_some_and(|pos| pos >= end);
             let can_close = open[bit] && !prev.is_whitespace();
             let word = |c: char| c.is_alphanumeric() || c == '_';
             let wordy = ch == '_' && word(prev) && word(next);
             if (can_open || can_close) && !wordy {
                 open[bit] = can_open;
-                i += len;
+                if double {
+                    chars.next();
+                }
                 continue;
             }
         }
         out.push(ch);
-        i += 1;
     }
     out
 }
@@ -196,8 +204,9 @@ pub(crate) fn decode_entities(text: &str) -> String {
 /// Decodes an HTML entity (`&amp;`) or Mermaid's form (`#quot;`, `#35;`)
 /// at the start of `s`.
 fn entity(s: &str) -> Option<(char, usize)> {
-    let end = s.find(';')?;
-    if !(2..=10).contains(&end) {
+    // the semicolon must be at byte index 2 through 10.
+    let end = s.bytes().take(11).position(|b| b == b';')?;
+    if end < 2 {
         return None;
     }
     let body = &s[1..end];
@@ -246,12 +255,25 @@ mod tests {
     }
 
     #[test]
+    fn decodes_entities_at_the_byte_limit() {
+        let text = "é &#x001F600; &#x0001F600; &#é &amp;";
+        assert_eq!(decode_entities(text), "é 😀 &#x0001F600; &#é &");
+    }
+
+    #[test]
     fn drops_emphasis_markers() {
         assert_eq!(strip_emphasis("This **is** _Markdown_"), "This is Markdown");
         assert_eq!(
             strip_emphasis("snake_case and a * b"),
             "snake_case and a * b"
         );
+    }
+
+    #[test]
+    fn distinguishes_adjacent_and_unmatched_emphasis_markers() {
+        assert_eq!(strip_emphasis("**é***茶*"), "é茶");
+        assert_eq!(strip_emphasis("**é*"), "*é");
+        assert_eq!(strip_emphasis("é_茶 _水_ *空"), "é_茶 水 *空");
     }
 
     #[test]
