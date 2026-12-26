@@ -76,6 +76,12 @@ final class LineActionsTests: XCTestCase {
         keep("2-chosen-copied-dark", of: app)
         XCUIDevice.shared.appearance = .light
 
+        checkCommentSides(in: app, status: status, added: added, accessibility: accessibility)
+    }
+
+    private func checkCommentSides(
+        in app: XCUIApplication, status: XCUIElement, added: XCUIElement, accessibility: Bool
+    ) {
         // a removed line, by its old number, opens its comment.
         let removed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Removed line 174'")).firstMatch
         if accessibility {
@@ -161,6 +167,21 @@ final class LineActionsTests: XCTestCase {
         XCTAssertTrue(line.isSelected)
         keepScreen("short-ax5-landscape-selected")
 
+        checkRenamedFileDetails(in: app)
+        app.buttons["Jump to File"].tap()
+        app.buttons["parse.rs"].tap()
+        XCTAssertTrue(line.isSelected)
+
+        app.buttons["line-done"].tap()
+        app.buttons["Jump to File"].tap()
+        app.buttons["renamed_parser.rs"].tap()
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.79))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.47))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        keepScreen("renamed-ax5-landscape-after-hunk")
+    }
+
+    private func checkRenamedFileDetails(in app: XCUIApplication) {
         app.buttons["Jump to File"].tap()
         app.buttons["renamed_parser.rs"].tap()
         let renamed = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "renamed from src/")).firstMatch
@@ -205,17 +226,6 @@ final class LineActionsTests: XCTestCase {
         details.tap()
         checkCopiedPath(previousPath, from: previous, in: app)
         XCTAssertEqual(renamed.value as? String, "Shown")
-        app.buttons["Jump to File"].tap()
-        app.buttons["parse.rs"].tap()
-        XCTAssertTrue(line.isSelected)
-
-        app.buttons["line-done"].tap()
-        app.buttons["Jump to File"].tap()
-        app.buttons["renamed_parser.rs"].tap()
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.79))
-        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.47))
-        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
-        keepScreen("renamed-ax5-landscape-after-hunk")
     }
 
     private func checkCopiedPath(_ path: String, from row: XCUIElement, in app: XCUIApplication) {
