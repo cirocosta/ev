@@ -1,0 +1,12 @@
+/tmp/dot-ev2334-review.xOSU6f/retired-profile: instruments, 4.10 s recorded, 2 tracks, 186 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        4  4.00 ms  Main Thread (0xbb0a82) (perf-bin, pid: 92560)
+  >  2  points  time     4016   4.02 s  volumes::tests::dot_retired_history_export_cost (0xbb0c40) (perf-bin, pid: 92560)
+
+Selection: track 2, all of it: 0 samples, 0 ns
+Filter: focus "scan_working_in": 0 of 4016 samples, 0.00% of the weight
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+The selection holds no samples.

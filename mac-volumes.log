@@ -1,0 +1,55 @@
+    Finished `release` profile [optimized] target(s) in 0.09s
+     Running unittests src/lib.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/ev_session-9707f7ec171e2943)
+
+running 48 tests
+test volumes::tests::a_default_branch_is_fetched_only_when_its_tip_is_new ... ok
+test volumes::tests::a_pull_request_input_captures_discussion_and_pins_a_moved_head ... ok
+test volumes::tests::a_recorded_pull_request_input_finishes_without_github ... ok
+test volumes::tests::a_session_volume_lives_and_dies_with_its_session ... ok
+test volumes::tests::a_volume_request_keeps_the_retry_identity_older_sessions_recorded ... ok
+test volumes::tests::busy_session_volume_delete_does_not_stall_unrelated_loads ... ok
+test volumes::tests::busy_session_volume_fork_does_not_stall_unrelated_loads ... ok
+test volumes::tests::creation_ownership_denied_by_filesystem_still_replays_and_reuses ... ok
+test volumes::tests::creation_ownership_is_not_recovered_after_interrupted_publication ... ok
+test volumes::tests::creation_ownership_survives_reopening_a_non_git_workspace ... ok
+test volumes::tests::directory_copies_leave_out_what_git_ignores ... ok
+test volumes::tests::early::a_failed_source_keeps_the_queue_until_a_retry_succeeds ... ok
+test volumes::tests::early::a_restart_between_readiness_and_the_first_turn_keeps_the_queue ... ok
+test volumes::tests::early::a_restart_keeps_the_queue_and_goes_on_preparing ... ok
+test volumes::tests::early::a_retry_after_the_sources_resolved_keeps_their_commit ... ok
+test volumes::tests::early::a_wrong_local_source_records_no_session ... ok
+test volumes::tests::early::closing_stops_a_preparation_instead_of_waiting_for_it ... ok
+test volumes::tests::early::input_queued_while_sources_resolve_runs_once_they_are_ready ... ok
+test volumes::tests::early::plan_mode_is_admitted_and_a_shell_command_refused_while_preparing ... ok
+test volumes::tests::explicit_git_targets_are_part_of_retry_identity ... ok
+test volumes::tests::fenced_stored_blob_never_opens_writer_or_publishes ... ok
+test volumes::tests::first_export_after_restart_uses_persisted_workspace_links ... ok
+test volumes::tests::forks_share_the_source_volume_and_keep_it_from_deletion ... ok
+test volumes::tests::github_issues::captures_two_github_issues_beside_one_checkout_and_retries_offline ... ok
+test volumes::tests::github_issues::refuses_a_pull_or_echoed_credential_as_a_github_issue ... ok
+test volumes::tests::github_issues::refuses_to_reuse_a_tampered_github_issue_capture ... ok
+test volumes::tests::github_issues::refuses_wrong_origin_or_unlisted_github_issues_before_any_upstream_read ... ok
+test volumes::tests::historical_root_requests_finish_and_retry_without_resetting_files ... ok
+test volumes::tests::invalid_requests_record_nothing ... ok
+test volumes::tests::jira::a_session_recorded_before_its_capture_retains_it ... ok
+test volumes::tests::jira::a_session_whose_sources_failed_holds_no_other_capture ... ok
+test volumes::tests::jira::captures_projected_references_and_hashes_content_not_label_order ... ok
+test volumes::tests::jira::jira_retirement_does_not_wait_for_a_store_reader ... ok
+test volumes::tests::jira::jira_retirement_replay_allows_creates_and_rechecks_capture_references ... ok
+test volumes::tests::jira::missing_and_invalid_jira_settings_refuse_before_admission ... ok
+test volumes::tests::jira::recorded_mixed_inputs_survive_restart_offline_and_keep_capture_live ... ok
+test volumes::tests::jira::refuses_to_reuse_a_capture_with_invalid_files ... ok
+test volumes::tests::jira::refuses_wrong_origin_and_mixed_selectors_before_network_and_redacts_errors ... ok
+test volumes::tests::jira::rejects_unusable_references_before_publishing ... ok
+test volumes::tests::jira::transient_jira_responses_are_retryable_before_admission ... ok
+test volumes::tests::new_root_inputs_are_refused_before_any_acquisition ... ok
+test volumes::tests::outputs_become_inputs_once_their_session_closes ... ok
+test volumes::tests::prefetched_git_version_reuses_only_the_current_upstream_tip ... ok
+test volumes::tests::project_settings_accept_a_native_chat_fallback_without_a_model_list ... ok
+test volumes::tests::project_settings_keep_native_provider_model_inheritance ... ok
+test volumes::tests::project_settings_resolve_empty_provider_model_list ... ok
+test volumes::tests::sessions_from_one_version_share_its_volume_and_write_independently ... ok
+test volumes::tests::uppercase_commit_pins_are_refused_before_acquisition ... ok
+
+test result: ok. 48 passed; 0 failed; 0 ignored; 0 measured; 1144 filtered out; finished in 6.80s
+

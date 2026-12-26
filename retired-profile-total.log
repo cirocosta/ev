@@ -1,0 +1,52 @@
+/tmp/dot-ev2334-review.xOSU6f/retired-profile: instruments, 4.10 s recorded, 2 tracks, 186 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        4  4.00 ms  Main Thread (0xbb0a82) (perf-bin, pid: 92560)
+  >  2  points  time     4016   4.02 s  volumes::tests::dot_retired_history_export_cost (0xbb0c40) (perf-bin, pid: 92560)
+
+Selection: track 2, all of it: 4016 samples, 4.02 s
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (40 of 152)
+        own    own%      total  total%  function
+       0 ns   0.00%     3.18 s  79.06%  <ev_session::volumes::tests::dot_retired_history_export_cost::{closure#0} as core::ops::function::FnOnce<()>>::call_once  perf-bin
+       0 ns   0.00%     3.18 s  79.06%  test::__rust_begin_short_backtrace::<core::result::Result<(), alloc::string::String>, fn() -> core::result::Result<(), alloc::string::String>>  perf-bin
+       0 ns   0.00%     3.18 s  79.06%  test::run_test::{closure#0}  perf-bin
+       0 ns   0.00%     3.18 s  79.06%  std::sys::backtrace::__rust_begin_short_backtrace::<test::run_test::{closure#1}, ()>  perf-bin
+       0 ns   0.00%     3.18 s  79.06%  <std::thread::lifecycle::spawn_unchecked<test::run_test::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}  perf-bin
+       0 ns   0.00%     3.18 s  79.06%  <std::sys::thread::unix::Thread>::new::thread_start  perf-bin
+       0 ns   0.00%     3.18 s  79.06%  _pthread_start  libsystem_pthread.dylib
+       0 ns   0.00%     3.18 s  79.06%  thread_start  libsystem_pthread.dylib
+    1.00 ms   0.02%     3.17 s  79.01%  ev_session::volumes::tests::dot_retired_history_export_cost  perf-bin
+       0 ns   0.00%     3.15 s  78.49%  <ev_session::Manager>::exportable  perf-bin
+       0 ns   0.00%     3.14 s  78.14%  <ev_session::Manager>::settled_reader  perf-bin
+    1.00 ms   0.02%     3.12 s  77.64%  <ev_session::Manager>::working_in  perf-bin
+       0 ns   0.00%     3.09 s  76.92%  <ev_session::Manager>::readable_state  perf-bin
+    1.00 ms   0.02%     2.23 s  55.43%  <ev_session::Manager>::capture_lifecycle_state  perf-bin
+  301.00 ms   7.50%     2.22 s  55.18%  <ev_session::journal::Journal>::fold::<<ev_session::Manager>::capture_lifecycle_state::{closure#0}>  perf-bin
+    4.00 ms   0.10%     1.05 s  26.15%  <ev_protocol::authority::shape::Any as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>  perf-bin
+       0 ns   0.00%     1.05 s  26.15%  <serde_json::de::StreamDeserializer<serde_json::read::StrRead, ev_protocol::authority::shape::Any> as core::iter::traits::iterator::Iterator>::next  perf-bin
+    2.00 ms   0.05%     1.04 s  26.00%  <serde_json::read::StrRead as serde_json::read::Read>::parse_str  perf-bin
+     1.04 s  25.95%     1.04 s  25.95%  <serde_json::read::SliceRead>::skip_to_escape  perf-bin
+     1.01 s  25.10%     1.01 s  25.10%  read  libsystem_kernel.dylib
+       0 ns   0.00%     1.01 s  25.05%  <&std::fs::File as alloc::io::read::Read>::read_to_end  perf-bin
+       0 ns   0.00%  868.00 ms  21.61%  <ev_session::journal::Journal>::fold::<<ev_session::Manager>::readable_state::{closure#0}>  perf-bin
+  841.00 ms  20.94%  841.00 ms  20.94%  [no stack]
+  696.00 ms  17.33%  696.00 ms  17.33%  core::str::converts::from_utf8  perf-bin
+   48.00 ms   1.20%   48.00 ms   1.20%  __open  libsystem_kernel.dylib
+       0 ns   0.00%   48.00 ms   1.20%  <std::sys::fs::unix::File>::open_c  perf-bin
+       0 ns   0.00%   48.00 ms   1.20%  <std::fs::OpenOptions>::_open  perf-bin
+       0 ns   0.00%   31.00 ms   0.77%  ev_session::journal::open_bounded_with_metadata  perf-bin
+       0 ns   0.00%   13.00 ms   0.32%  <ev_session::Manager>::volume_store  perf-bin
+       0 ns   0.00%   13.00 ms   0.32%  core::fmt::write  perf-bin
+    9.00 ms   0.22%   12.00 ms   0.30%  serde_json::ser::format_escaped_str::<&mut <serde_json::value::Value as core::fmt::Display>::fmt::WriterFormatter, serde_json::ser::CompactFormatter>  perf-bin
+       0 ns   0.00%   12.00 ms   0.30%  <ev_store::volume::Volumes>::open::<std::path::PathBuf>  perf-bin
+       0 ns   0.00%   12.00 ms   0.30%  <serde_json::value::Value as serde_core::ser::Serialize>::serialize::<&mut serde_json::ser::Serializer<&mut <serde_json::value::Value as core::fmt::Display>::fmt::WriterFormatter>>  perf-bin
+       0 ns   0.00%   12.00 ms   0.30%  <serde_json::value::Value as core::fmt::Display>::fmt  perf-bin
+       0 ns   0.00%   12.00 ms   0.30%  <alloc::io::buffered::bufwriter::BufWriter<std::fs::File> as core::io::write::Write>::write_fmt  perf-bin
+       0 ns   0.00%   12.00 ms   0.30%  <ev_session::Manager>::retired_dependency_header  perf-bin
+       0 ns   0.00%   11.00 ms   0.27%  <ev_store::volume::Volumes>::reader  perf-bin
+       0 ns   0.00%   11.00 ms   0.27%  ev_session::volumes::passive_volume_header  perf-bin
+       0 ns   0.00%    8.00 ms   0.20%  <std::fs::DirBuilder>::_create  perf-bin
+       0 ns   0.00%    8.00 ms   0.20%  ev_store::fs::private_dir  perf-bin

@@ -1,0 +1,9 @@
+
+running 1 test
+
+test volumes::tests::dot_retired_history_export_cost ... retired_bytes=50356946 records=193 n=500 median_ns=7956250 p95_ns=8204166
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1192 filtered out; finished in 4.09s
+
+ev-profiler: 4020 samples on all tracks in /tmp/dot-ev2334-review.xOSU6f/retired-profile (the capture is /tmp/dot-ev2334-review.xOSU6f/retired-profile/recording.trace)
