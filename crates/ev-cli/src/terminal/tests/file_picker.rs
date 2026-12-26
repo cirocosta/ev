@@ -271,7 +271,7 @@ fn a_new_approval_drops_picker_keys_and_paste_until_the_next_paint() {
 }
 
 #[test]
-fn partial_pod_no_match_and_server_failure_stay_in_the_composer() {
+fn partial_no_match_and_server_failure_stay_in_the_composer() {
     let app = test_app();
     for (status, body, expected) in [
         (
@@ -283,7 +283,6 @@ fn partial_pod_no_match_and_server_failure_stay_in_the_composer() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let (mut ui, listener, replies) = fixture(&app, dir.path());
-        ui.session.pod = Some(ev_protocol::SessionPod::default());
         ui.draft.set("before after");
         key(&mut ui, KeyCode::Left);
         let req = query(&mut ui, &listener);
@@ -291,13 +290,13 @@ fn partial_pod_no_match_and_server_failure_stay_in_the_composer() {
         ui.receive(drained(&ui, &listener, &replies)).unwrap();
         let picker = ui.file_picker.as_ref().unwrap();
         let row = picker.layout(56, 1);
-        assert!(row.prompt.contains("pod"));
+        assert_eq!(row.prompt, "file> ");
         assert!(row.draft.starts_with(expected), "{}", row.draft);
         assert_eq!(row.status, "");
         key(&mut ui, KeyCode::Enter);
         open(&mut ui);
         let row = ui.file_picker.as_ref().unwrap().layout(56, 4);
-        assert_eq!(row.prompt, "file (pod)> ");
+        assert_eq!(row.prompt, "file> ");
         assert_eq!(row.draft, "bASil");
         key(&mut ui, KeyCode::Esc);
         ui.paste("!");
@@ -325,11 +324,10 @@ fn recovering_text_during_a_picker_keeps_late_query_paste_out_of_the_draft() {
 }
 
 #[test]
-fn a_one_row_pod_picker_keeps_the_position_and_partial_listing_visible() {
+fn a_one_row_picker_keeps_the_position_and_partial_listing_visible() {
     let app = test_app();
     let dir = tempfile::tempdir().unwrap();
     let (mut ui, listener, replies) = fixture(&app, dir.path());
-    ui.session.pod = Some(ev_protocol::SessionPod::default());
     let req = query(&mut ui, &listener);
     let files = (0..12)
         .map(|i| format!("a/basil-{i}界"))
@@ -342,7 +340,7 @@ fn a_one_row_pod_picker_keeps_the_position_and_partial_listing_visible() {
     ui.receive(drained(&ui, &listener, &replies)).unwrap();
     let picker = ui.file_picker.as_ref().unwrap();
     let row = picker.layout(36, 1);
-    assert_eq!(row.prompt, "1/8+ partial pod> ");
+    assert_eq!(row.prompt, "1/8+ partial> ");
     assert_eq!(row.draft, "a/basil-0界");
     assert_eq!(picker.layout(14, 1).prompt, "1/8+« ");
     assert_eq!(picker.layout(3, 1).prompt, "1");

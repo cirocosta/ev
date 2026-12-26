@@ -22,11 +22,11 @@ pub(super) struct Picker {
 }
 
 impl Picker {
-    fn new(pod: bool) -> Self {
+    fn new() -> Self {
         Self {
             line: Draft::default(),
             query: Draft::default(),
-            label: if pod { "file (pod)> " } else { "file> " }.into(),
+            label: "file> ".into(),
             stage: Stage::Query,
         }
     }
@@ -109,7 +109,7 @@ impl Picker {
         self.line = Draft::excerpt(&printable, 0);
     }
 
-    fn show_match(&mut self, pod: bool) {
+    fn show_match(&mut self) {
         if let Stage::Matches(found, index) = &self.stage {
             let shown = found.paths.len();
             self.label = format!("{}/{shown}", index + 1);
@@ -118,9 +118,6 @@ impl Picker {
             }
             if found.partial {
                 self.label.push_str(" partial");
-            }
-            if pod {
-                self.label.push_str(" pod");
             }
             self.label.push_str("> ");
             self.line.set(&found.paths[*index]);
@@ -144,7 +141,7 @@ impl Ui<'_> {
         let Some(mut picker) = self.file_picker.take() else {
             if ctrl && key.code == KeyCode::Char('t') {
                 if self.search.is_none() && self.search_blocked().is_none() {
-                    self.file_picker = Some(Picker::new(self.session.pod.is_some()));
+                    self.file_picker = Some(Picker::new());
                     self.painted_prompt.picker_changed();
                 }
                 return true;
@@ -161,7 +158,7 @@ impl Ui<'_> {
                     // dropping the loading ticket also rejects a late result.
                     picker = Picker {
                         line: picker.query,
-                        ..Picker::new(self.session.pod.is_some())
+                        ..Picker::new()
                     };
                     self.painted_prompt.picker_changed();
                 }
@@ -193,7 +190,7 @@ impl Ui<'_> {
                 };
                 if next != *index {
                     *index = next;
-                    picker.show_match(self.session.pod.is_some());
+                    picker.show_match();
                     self.painted_prompt.picker_changed();
                 }
             }
@@ -241,7 +238,7 @@ impl Ui<'_> {
             }),
             Ok(found) => {
                 picker.stage = Stage::Matches(found, 0);
-                picker.show_match(self.session.pod.is_some());
+                picker.show_match();
             }
             Err(error) => picker.notice(&format!("workspace files unavailable: {error}")),
         }

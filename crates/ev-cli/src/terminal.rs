@@ -399,13 +399,9 @@ fn generated_work_input(from: ev_protocol::WorkInput, text: &str) -> Option<Stri
     })
 }
 
-/// Where a session works: its directory, or for a pod session the pod,
-/// since the directory there is a copy only the pod changes.
+/// Where a session works: its recorded directory.
 fn place(session: &SessionInfo) -> String {
-    session
-        .pod
-        .as_ref()
-        .map_or_else(|| session.cwd.clone(), ev_protocol::SessionPod::place)
+    session.cwd.clone()
 }
 
 pub fn run(
@@ -690,7 +686,6 @@ impl<'a> Ui<'a> {
         } else {
             &session.permissions
         };
-        let location = if session.pod.is_some() { "pod" } else { "cwd" };
         let field = |s: &str| display_text(&crate::selection::single_line(s));
         let mode = if self.passive {
             "ev  ·  observing"
@@ -718,7 +713,7 @@ impl<'a> Ui<'a> {
         self.print_block(&feed::Block::new(
             feed::Kind::Banner,
             format!(
-                "  {title}\n  {location}: {}\n  session: {}\n  {keys}",
+                "  {title}\n  cwd: {}\n  session: {}\n  {keys}",
                 field(&place(session)),
                 field(&session.id)
             ),

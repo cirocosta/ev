@@ -40,11 +40,6 @@ impl Ui<'_> {
                 "Plan mode",
                 "ev: turn off Plan mode before running a shell command; draft kept",
             ))
-        } else if self.state.session.pod.is_some() || self.session.pod.is_some() {
-            Some((
-                "pod",
-                "ev: direct shell commands are unavailable in pod sessions; draft kept",
-            ))
         } else {
             None
         }

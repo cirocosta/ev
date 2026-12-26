@@ -248,11 +248,7 @@ impl ListedSession<'_> {
         layout: Option<&terminal::SessionRows>,
     ) -> std::io::Result<()> {
         let session = &self.session;
-        // a pod session runs on its machine's cluster context.
-        let machine = session.pod.as_ref().map_or_else(
-            || single_line(self.machine),
-            |pod| single_line(&format!("{}/{}", self.machine, pod.context)),
-        );
+        let machine = single_line(self.machine);
         if let Some(layout) = layout {
             return writeln!(out, "{}", layout.render(session, &machine));
         }

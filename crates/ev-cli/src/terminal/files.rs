@@ -15,9 +15,8 @@ const LIMIT: usize = 8;
 impl Ui<'_> {
     pub(super) fn search_files(&mut self, command: &str) -> crate::Result<()> {
         let phrase = command["/files".len()..].trim().to_owned();
-        let pod = self.session.pod.is_some();
         self.read_files(command, move |client, id| {
-            Ok(Update::Print(matches(&phrase, client.all_files(id)?, pod)))
+            Ok(Update::Print(matches(&phrase, client.all_files(id)?)))
         })
     }
 
@@ -152,7 +151,7 @@ impl FileMatches {
     }
 }
 
-fn matches(phrase: &str, listing: WorkspaceFiles, pod: bool) -> String {
+fn matches(phrase: &str, listing: WorkspaceFiles) -> String {
     let FileMatches {
         paths,
         count,
@@ -163,9 +162,6 @@ fn matches(phrase: &str, listing: WorkspaceFiles, pod: bool) -> String {
         query.push('…');
     }
     let mut text = format!("Files matching {query:?}");
-    if pod {
-        text.push_str(" (server copy of pod workspace)");
-    }
     if partial {
         text.push_str(" · partial workspace listing");
     }
@@ -270,7 +266,7 @@ mod tests {
             files,
             truncated: true,
         };
-        let text = matches("STRASSE  map", listing, false);
+        let text = matches("STRASSE  map", listing);
         let mut lines = text.lines();
         assert_eq!(
             lines.next(),
@@ -290,17 +286,17 @@ mod tests {
     }
 
     #[test]
-    fn empty_or_partial_pod_listings_name_the_scope_of_the_search() {
+    fn empty_or_partial_listings_name_the_scope_of_the_search() {
         let listing = WorkspaceFiles {
             files: vec!["other".into()],
             truncated: true,
         };
         assert_eq!(
-            matches("absent", listing, true),
-            "Files matching \"absent\" (server copy of pod workspace) · partial workspace listing\nNo matching paths in this listing."
+            matches("absent", listing),
+            "Files matching \"absent\" · partial workspace listing\nNo matching paths in this listing."
         );
         assert_eq!(
-            matches("absent", WorkspaceFiles::default(), false),
+            matches("absent", WorkspaceFiles::default()),
             "Files matching \"absent\"\nNo matching paths in this listing."
         );
     }
@@ -322,7 +318,6 @@ mod tests {
                 files,
                 truncated: false,
             },
-            false,
         );
         assert_eq!(
             text.lines().skip(1).collect::<Vec<_>>(),
