@@ -140,32 +140,29 @@ async fn duplex(
     media: &mut Media,
     frames: &mut mpsc::Receiver<device::Captured>,
 ) -> Result<(), Failure> {
+    // tolerate a short write delay without discarding a fresh 100 ms batch.
+    const WRITE_STALL: Duration = Duration::from_millis(120);
     let (mut reader, mut writer) = media.split();
-    let (latest, mut pending) = tokio::sync::watch::channel(None);
-    // Keep draining the hardware while a write is pending. A slow uplink may
-    // retain one frame in the socket and replace one unsent frame.
-    let collect = async {
-        while let Some(frame) = frames.recv().await {
-            latest.send_replace(Some(frame));
-        }
-        Err(lost(
-            device
-                .error()
-                .unwrap_or_else(|| "Voice microphone disconnected.".into()),
-        ))
-    };
     let send = async {
         let mut seq = 0;
         let mut next = tokio::time::Instant::now();
-        loop {
-            pending.changed().await.map_err(lost)?;
+        let mut stalled = false;
+        // macOS delivers several consecutive packets per callback. pace the
+        // bounded device queue in order unless the socket itself fell behind.
+        while let Some(mut frame) = frames.recv().await {
             tokio::time::sleep_until(next).await;
             {
+                let waiting = std::time::Instant::now();
                 let slot = writer.ready().await.map_err(lost)?;
-                let latest = pending.borrow_and_update();
-                let Some(frame) = latest.as_ref() else {
-                    continue;
-                };
+                if stalled || waiting.elapsed() >= WRITE_STALL {
+                    while let Ok(latest) = frames.try_recv() {
+                        frame = latest;
+                    }
+                    stalled = false;
+                }
+                if frames.is_closed() {
+                    break;
+                }
                 let g = c.gates.lock();
                 let Some(epoch) = g.capture else { continue };
                 if c.stop.is_cancelled()
@@ -187,8 +184,15 @@ async fn duplex(
             }
             next = (next + Duration::from_millis(20))
                 .max(tokio::time::Instant::now() + Duration::from_millis(15));
+            let writing = std::time::Instant::now();
             writer.flush().await.map_err(lost)?;
+            stalled = writing.elapsed() >= WRITE_STALL && !frames.is_empty();
         }
+        Err(lost(
+            device
+                .error()
+                .unwrap_or_else(|| "Voice microphone disconnected.".into()),
+        ))
     };
     let play = async {
         while let Some(bytes) = reader.receive().await.map_err(lost)? {
@@ -211,8 +215,26 @@ async fn duplex(
         }
         Ok(())
     };
+    // the server can keep a room alive with silence after the tap stops.
+    // even silent microphone frames update the meter's timestamp.
+    let watch_capture = async {
+        loop {
+            let generation = device.generation();
+            let since = std::time::Instant::now();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let g = c.gates.lock();
+            if g.capture.is_some()
+                && device.generation() == generation
+                && c.mic_level.lock().is_none_or(|level| level.at < since)
+            {
+                return Err(lost(
+                    "Live Voice can't get microphone audio in time. Check your input device and rejoin.",
+                ));
+            }
+        }
+    };
     tokio::select! {
-        result = collect => result,
+        result = watch_capture => result,
         result = send => result,
         result = play => result,
     }
@@ -268,17 +290,6 @@ fn adopt(c: &Call, s: &Snapshot, receipt: Option<(Control, u64)>) -> Option<Resu
         }
     });
     None
-}
-
-pub(super) fn meter(pcm: &[u8]) -> f32 {
-    let peak = pcm
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|v| i16::from_le_bytes(*v).unsigned_abs())
-        .max()
-        .unwrap_or(0);
-    (f32::from(peak) / 32768.0).sqrt()
 }
 
 #[cfg(test)]
