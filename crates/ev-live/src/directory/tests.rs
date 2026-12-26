@@ -497,6 +497,34 @@ fn a_relist_of_50k_with_500_changes_shares_arcs_and_diffs_small() {
 }
 
 #[test]
+fn an_only_child_stays_nested_but_an_orphan_moves_among_roots() {
+    let mut directory = Directory::new();
+    directory.relist(
+        &m(),
+        &[
+            summary("parent", None, Idle, 4),
+            summary("child", Some("parent"), Idle, 3),
+            summary("leaf", Some("child"), Idle, 2),
+            summary("orphan", Some("missing"), Idle, 1),
+        ],
+    );
+    directory.apply(&[
+        SummaryChange::Upsert(summary("child", Some("parent"), Approval, 6)),
+        SummaryChange::Upsert(summary("orphan", Some("missing"), Running, 5)),
+    ]);
+    assert_eq!(
+        order(&directory),
+        [
+            ("orphan".into(), 0),
+            ("parent".into(), 0),
+            ("child".into(), 1),
+            ("leaf".into(), 2),
+        ]
+    );
+    assert_eq!(directory.rows.get(2).unwrap().status, Approval);
+}
+
+#[test]
 fn moving_a_parent_with_children_does_not_re_sort() {
     let mut listing = big(5000);
     let mut directory = Directory::new();
