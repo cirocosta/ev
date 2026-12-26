@@ -130,6 +130,7 @@ impl StreamState {
         let mut build = |mut block: TextBlock, next: &mut usize| {
             let index = *next;
             block.opens = index == 0;
+            block.message_offset = index;
             *next += 1;
             let body = RowBody::Text(block);
             let slot = match self.rows.get_mut(index) {
@@ -488,6 +489,9 @@ mod tests {
                 rev
             });
             let mut expected = markdown::parse(&text[..end], Role::Answer).blocks;
+            for (index, block) in expected.iter_mut().enumerate() {
+                block.message_offset = index;
+            }
             if let Some(head) = expected.first_mut() {
                 head.opens = true;
             }

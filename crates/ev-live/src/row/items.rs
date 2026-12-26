@@ -111,7 +111,10 @@ pub(super) fn piece(key: u64, depth: u8, fold: Fold, body: RowBody) -> Piece {
 
 /// Text blocks as pieces; `first` is the part key of the first.
 pub fn text_pieces(blocks: Vec<TextBlock>, first: u64, depth: u8, out: &mut Vec<Piece>) {
-    for (at, block) in blocks.into_iter().enumerate() {
+    for (at, mut block) in blocks.into_iter().enumerate() {
+        if matches!(block.role, Role::User | Role::Answer | Role::Note) {
+            block.message_offset = at;
+        }
         out.push(piece(
             first + at as u64,
             depth,

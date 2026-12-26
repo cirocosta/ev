@@ -16,7 +16,94 @@ fn tab_opens_message_actions_and_escape_returns_to_the_trigger() {
     assert_eq!(rig.script.host().clipboard.as_deref(), Some("the prompt"));
 }
 
+#[test]
+fn continuation_mid_answer_keeps_one_keyboard_stop_and_copies_the_whole_answer() {
+    for width in [640.0, 1200.0] {
+        check_mid_answer(width);
+    }
+}
+
+fn check_mid_answer(width: f32) {
+    let answer = (0..80)
+        .map(|n| format!("Paragraph {n}."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let mut rig = Rig::with_journal(&journal(&[("go", &answer)]));
+    rig.resize(width, 700.0);
+    let rows = crate::common::screen::rows_where(
+        &mut rig,
+        |body| matches!(body, ev_live::RowBody::Text(b) if b.role == ev_live::row::model::Role::Answer),
+    );
+    let scroll = |rig: &mut Rig, id| {
+        rig.desk()
+            .feed()
+            .unwrap()
+            .view()
+            .surface_mut()
+            .scroll_to(ev_ui::surface::Anchor::Row { id, offset: 0.0 });
+        rig.nudge();
+        rig.nudge();
+    };
+    scroll(&mut rig, rows[40].1);
+    let surface = rig.desk().feed().unwrap().view().surface();
+    assert!(
+        surface
+            .shown_rows()
+            .any(|r| r.id == rows[40].1 && r.chunk.is_some())
+    );
+    assert!(!surface.shown_rows().any(|r| r.id == rows[0].1));
+    let row = surface.shown_rows().find(|r| r.id == rows[40].1).unwrap();
+    let point = crate::common::text_point(&row, 1);
+    rig.click(point.x, point.y);
+    let feed = rig.script.handler().focused_node_id();
+    assert!(feed.is_some(), "click focuses the feed");
+    rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+    assert!(
+        rig.center_of("Answer actions").is_some(),
+        "visible continuation has no keyboard action stop"
+    );
+    let geometry = rig.script.handler().geometry();
+    let triggers: Vec<_> = (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .filter(|n| n.label() == "Answer actions")
+        .map(|n| n.id())
+        .collect();
+    let [trigger] = triggers[..] else {
+        panic!("one action stop per message: {triggers:?}")
+    };
+    assert_eq!(
+        rig.script.handler().focused_node_id(),
+        Some(trigger),
+        "first Tab after a pointer click"
+    );
+    let previous = rig.script.handler().geometry().focus_step(trigger, false);
+    rig.key(Key::Tab, Modifiers::SHIFT, code::TAB);
+    assert_eq!(rig.script.handler().focused_node_id(), previous);
+    rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+    scroll(&mut rig, rows[50].1);
+    assert_eq!(rig.script.handler().focused_node_id(), Some(trigger));
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    assert!(rig.center_of("Show in Transcript").is_some());
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some(answer.as_str())
+    );
+    let turn =
+        crate::common::screen::rows_where(&mut rig, |b| matches!(b, ev_live::RowBody::Turn(_)))[0]
+            .0;
+    rig.desk()
+        .toggle_fold(turn)
+        .expect("hide the focused answer");
+    rig.nudge();
+    assert!(rig.center_of("Answer actions").is_none());
+    assert_eq!(rig.script.handler().focused_node_id(), feed);
+}
+
 pub(super) fn focus_trigger(rig: &mut Rig, label: &str) -> ev_ui::Id {
+    if rig.center_of(label).is_none() {
+        rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+    }
     super::transcript::await_label(rig, label);
     let geometry = rig.script.handler().geometry();
     let trigger = (0..geometry.len())
@@ -37,7 +124,6 @@ pub(super) fn focus_trigger(rig: &mut Rig, label: &str) -> ev_ui::Id {
 #[test]
 fn resetting_a_journal_invalidates_its_open_message_menu() {
     let (mut rig, bus) = Rig::with_bus(&journal(&[("old prompt", "answer")]));
-    super::transcript::await_label(&mut rig, "Message actions");
     let id = rig
         .desk()
         .feed()
@@ -61,7 +147,6 @@ fn resetting_a_journal_invalidates_its_open_message_menu() {
 #[test]
 fn control_clicking_an_answer_link_opens_actions_without_following_it() {
     let mut rig = Rig::with_journal(&journal(&[("go", "[here](https://example.com)")]));
-    super::transcript::await_label(&mut rig, "Answer actions");
     let feed = rig.desk().feed().unwrap();
     let id = feed
         .snapshot()
@@ -93,7 +178,6 @@ fn control_clicking_an_answer_link_opens_actions_without_following_it() {
 #[test]
 fn a_retired_route_keeps_local_copy_and_drops_journal_actions() {
     let (mut rig, bus) = Rig::with_bus(&journal(&[("the prompt", "an answer")]));
-    super::transcript::await_label(&mut rig, "Message actions");
     let id = rig
         .desk()
         .feed()
