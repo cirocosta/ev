@@ -1,0 +1,18 @@
+   Compiling ev-store v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/latest/crates/ev-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.83s
+     Running unittests src/lib.rs (/home/cirocosta/.cache/dot-ev2334.lSyMMY/target/debug/deps/ev_store-35412b8b8c234b28)
+
+running 10 tests
+test project::acquisition::tests::a_checkout_refuses_a_cache_with_missing_objects ... ok
+test project::acquisition::tests::a_failed_git_command_says_why_without_credentials ... ok
+test project::acquisition::tests::a_fetch_refuses_malformed_objects ... ok
+test project::acquisition::tests::a_fetch_takes_what_git_only_warns_of ... ok
+test project::acquisition::tests::a_symlinked_acquisition_root_is_refused ... ok
+test project::acquisition::tests::cancelling_git_reaps_the_child_before_returning ... ok
+test project::acquisition::tests::waiting_for_another_checkout_of_a_version_can_be_cancelled ... ok
+test project::source::local_tests::local_repositories_may_have_spaces ... ok
+test work_project::tests::compatibility_keeps_catalog_validation_strict ... ok
+test work_project::tests::retired_import_metadata_does_not_block_existing_catalogs ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 100 filtered out; finished in 0.28s
+
