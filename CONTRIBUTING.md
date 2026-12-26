@@ -36,11 +36,13 @@ has actually presented.
 ```sh
 make fmt check test
 make docs-check
+make test-scripts
 cargo test --locked -p ev-session --lib
 cargo test --locked -p ev-desk --features probe --test desk composer::
 ```
 
 `make check` checks formatting, crate boundaries, and strict Clippy.
+`make test-scripts` runs the Python tests in `scripts/`.
 Use `make test-short` for an iteration without the viewer crates and
 `make view-test` for the viewer and its dependencies. For Desk changes
 also run a default-feature release build on macOS:
