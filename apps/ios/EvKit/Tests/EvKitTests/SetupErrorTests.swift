@@ -52,11 +52,18 @@ private func listed(_ status: String, _ provisioning: String) throws -> SessionI
     let absent = try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"s","status":"idle"}"#.utf8))
     #expect(!absent.isAtWork && !absent.isProvisioned && absent.setupError == nil)
 
-    let validList = #"[{"id":"a","status":"idle"},{"id":"b","status":"provisioning","provisioning":{"ready":false,"error":{"phase":"composing","message":"disk full"}}}]"#
+    let validList = #"""
+    [{"id":"a","status":"idle"},
+     {"id":"b","status":"provisioning","provisioning":{"ready":false,
+      "error":{"phase":"composing","message":"disk full"}}}]
+    """#
     let rows = try JSONDecoder().decode([SessionInfo].self, from: Data(validList.utf8))
     #expect(rows.map(\.id) == ["a", "b"])
     #expect(rows[1].setback == .setupFailed("disk full"))
-    let invalidList = #"[{"id":"a","status":"idle"},{"id":"b","status":"provisioning","provisioning":{"ready":false,"error":"disk full"}}]"#
+    let invalidList = #"""
+    [{"id":"a","status":"idle"},
+     {"id":"b","status":"provisioning","provisioning":{"ready":false,"error":"disk full"}}]
+    """#
     #expect(throws: DecodingError.self) {
         try JSONDecoder().decode([SessionInfo].self, from: Data(invalidList.utf8))
     }
