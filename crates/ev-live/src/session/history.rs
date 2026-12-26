@@ -98,6 +98,13 @@ impl Publisher {
                 }
             }
         }
+        snap.history_more = self.history.waiting.is_none()
+            && self
+                .history
+                .oldest
+                .as_ref()
+                .and_then(|a| a.previous.as_deref())
+                .is_some_and(|id| id != &*self.folder.id);
         self.history.compose(snap);
     }
 }
@@ -127,10 +134,15 @@ impl History {
                                 block.text = "Image".into();
                             }
                         }
-                        for span in Arc::make_mut(&mut block.spans) {
-                            if matches!(span.target.as_deref(), Some(LinkTarget::Shell { .. })) {
-                                span.link = None;
-                                span.target = None;
+                        let shell = |span: &crate::row::model::Span| {
+                            matches!(span.target.as_deref(), Some(LinkTarget::Shell { .. }))
+                        };
+                        if block.spans.iter().any(shell) {
+                            for span in Arc::make_mut(&mut block.spans) {
+                                if shell(span) {
+                                    span.link = None;
+                                    span.target = None;
+                                }
                             }
                         }
                         RowBody::Text(block)
