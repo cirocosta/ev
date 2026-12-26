@@ -1,0 +1,108 @@
+pair=1 mode=index
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... candidate_handles=121862 index_bytes=1048576
+actual_bytes=125893293 request_us=57172.625 max_reader_lock_wait_us=352.959 observer_acquisitions=733
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.19s
+
+pair=1 mode=phase
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... candidate_handles=2 index_bytes=32
+actual_bytes=125893293 request_us=129.709 max_reader_lock_wait_us=0.167 observer_acquisitions=2
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1267 filtered out; finished in 0.13s
+
+pair=2 mode=phase
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... candidate_handles=2 index_bytes=32
+actual_bytes=125893293 request_us=42.375 max_reader_lock_wait_us=0.084 observer_acquisitions=1
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1267 filtered out; finished in 0.09s
+
+pair=2 mode=index
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... candidate_handles=121862 index_bytes=1048576
+actual_bytes=125893293 request_us=57344.333 max_reader_lock_wait_us=325.333 observer_acquisitions=733
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.15s
+
+pair=3 mode=index
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... candidate_handles=121862 index_bytes=1048576
+actual_bytes=125893293 request_us=57665.833 max_reader_lock_wait_us=323.291 observer_acquisitions=739
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.15s
+
+pair=3 mode=phase
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... candidate_handles=2 index_bytes=32
+actual_bytes=125893293 request_us=42.208 max_reader_lock_wait_us=0.125 observer_acquisitions=1
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1267 filtered out; finished in 0.09s
+
+pair=4 mode=phase
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... candidate_handles=2 index_bytes=32
+actual_bytes=125893293 request_us=45.250 max_reader_lock_wait_us=0.125 observer_acquisitions=1
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1267 filtered out; finished in 0.09s
+
+pair=4 mode=index
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... candidate_handles=121862 index_bytes=1048576
+actual_bytes=125893293 request_us=56848.500 max_reader_lock_wait_us=334.375 observer_acquisitions=727
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.15s
+
+pair=5 mode=index
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... candidate_handles=121862 index_bytes=1048576
+actual_bytes=125893293 request_us=57164.625 max_reader_lock_wait_us=346.375 observer_acquisitions=730
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.15s
+
+pair=5 mode=phase
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... candidate_handles=2 index_bytes=32
+actual_bytes=125893293 request_us=46.583 max_reader_lock_wait_us=0.083 observer_acquisitions=1
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1267 filtered out; finished in 0.09s
+
+pair=6 mode=phase
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... candidate_handles=2 index_bytes=32
+actual_bytes=125893293 request_us=43.000 max_reader_lock_wait_us=0.083 observer_acquisitions=1
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1267 filtered out; finished in 0.09s
+
+pair=6 mode=index
+
+running 1 test
+test assistant::tests::dot_loaded_predecessor_read_wait ... candidate_handles=121862 index_bytes=1048576
+actual_bytes=125893293 request_us=57239.584 max_reader_lock_wait_us=340.959 observer_acquisitions=732
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1266 filtered out; finished in 0.15s
+

@@ -1,0 +1,3 @@
+   Compiling ev-session v0.1.0 (/private/tmp/dot-ev2333-review.j2XJVu/phase/crates/ev-session)
+    Finished `release` profile [optimized] target(s) in 31.09s
+  Executable unittests src/lib.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/ev_session-e1b419ef4b8afcf1)
