@@ -392,6 +392,8 @@ pub enum ThinkingState {
 #[derive(Debug, PartialEq, Eq)]
 pub struct ThinkingHead {
     pub state: ThinkingState,
+    /// The temporary first row of a turn that has not shown work yet.
+    pub placeholder: bool,
     pub duration_ms: Option<u64>,
     /// The server stopped recording the text at its size limit.
     pub truncated: bool,

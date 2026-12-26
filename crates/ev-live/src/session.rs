@@ -236,6 +236,8 @@ pub struct SessionSnap {
     pub running: bool,
     /// Open turn from the authoritative fold, not retained replay rows.
     pub open_turn: Option<Arc<str>>,
+    /// Journal start time of that open turn, in Unix milliseconds.
+    pub open_turn_start_ms: Option<i64>,
     /// The running turn executes a shell command, not a model.
     pub human_shell_running: bool,
     pub title: Arc<str>,
@@ -423,6 +425,7 @@ impl SessionSnap {
             fork_seq: None,
             running: false,
             open_turn: None,
+            open_turn_start_ms: None,
             human_shell_running: false,
             title: Arc::clone(&empty),
             events: 0,
@@ -1268,6 +1271,10 @@ impl Folder {
         let state = &self.transcript.state;
         let settings = &state.session.settings;
         let usage = state.usage;
+        let open =
+            self.transcript.turns().next_back().filter(|turn| {
+                turn.end.is_none() && state.turn.as_deref() == Some(turn.id.as_str())
+            });
         let (approval_row, question_row) = if self.closed {
             (None, None)
         } else {
@@ -1292,12 +1299,8 @@ impl Folder {
                 .turn
                 .as_deref()
                 .map(|turn| shared_str(turn, prev.and_then(|p| p.open_turn.as_ref()))),
-            human_shell_running: running
-                && self
-                    .transcript
-                    .turns()
-                    .next_back()
-                    .is_some_and(|turn| turn.end.is_none() && turn.is_human_shell()),
+            open_turn_start_ms: open.map(|turn| turn.start.timestamp_millis()),
+            human_shell_running: running && open.is_some_and(ev_protocol::Turn::is_human_shell),
             title: self.title.clone().unwrap_or_else(|| self.opening_title()),
             events: self.events,
             lag,
