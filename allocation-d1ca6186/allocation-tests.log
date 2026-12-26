@@ -1,0 +1,106 @@
+   Compiling ev-protocol v0.1.0 (/private/tmp/dot-ev2332-rereview.ZoqbsC/allocation-head/crates/ev-protocol)
+   Compiling ev-visuals v0.1.0 (/private/tmp/dot-ev2332-rereview.ZoqbsC/allocation-head/crates/ev-visuals)
+   Compiling ev-mermaid v0.1.0 (/private/tmp/dot-ev2332-rereview.ZoqbsC/allocation-head/crates/ev-mermaid)
+   Compiling ev-remote v0.1.0 (/private/tmp/dot-ev2332-rereview.ZoqbsC/allocation-head/crates/ev-remote)
+   Compiling ev-browser v0.1.0 (/private/tmp/dot-ev2332-rereview.ZoqbsC/allocation-head/crates/ev-browser)
+   Compiling ev-computer v0.1.0 (/private/tmp/dot-ev2332-rereview.ZoqbsC/allocation-head/crates/ev-computer)
+   Compiling ev-mcp v0.1.0 (/private/tmp/dot-ev2332-rereview.ZoqbsC/allocation-head/crates/ev-mcp)
+   Compiling ev-edit v0.1.0 (/private/tmp/dot-ev2332-rereview.ZoqbsC/allocation-head/crates/ev-edit)
+   Compiling ev-raster v0.1.0 (/private/tmp/dot-ev2332-rereview.ZoqbsC/allocation-head/crates/ev-raster)
+   Compiling ev-validate v0.1.0 (/private/tmp/dot-ev2332-rereview.ZoqbsC/allocation-head/crates/ev-validate)
+   Compiling ev-client v0.1.0 (/private/tmp/dot-ev2332-rereview.ZoqbsC/allocation-head/crates/ev-client)
+   Compiling ev-provider v0.1.0 (/private/tmp/dot-ev2332-rereview.ZoqbsC/allocation-head/crates/ev-provider)
+   Compiling ev-voice v0.1.0 (/private/tmp/dot-ev2332-rereview.ZoqbsC/allocation-head/crates/ev-voice)
+   Compiling ev-tools v0.1.0 (/private/tmp/dot-ev2332-rereview.ZoqbsC/allocation-head/crates/ev-tools)
+   Compiling ev-store v0.1.0 (/private/tmp/dot-ev2332-rereview.ZoqbsC/allocation-head/crates/ev-store)
+   Compiling ev-dictation v0.1.0 (/private/tmp/dot-ev2332-rereview.ZoqbsC/allocation-head/crates/ev-dictation)
+   Compiling ev-live v0.1.0 (/private/tmp/dot-ev2332-rereview.ZoqbsC/allocation-head/crates/ev-live)
+   Compiling ev-session v0.1.0 (/private/tmp/dot-ev2332-rereview.ZoqbsC/allocation-head/crates/ev-session)
+   Compiling ev-desk v0.1.0 (/private/tmp/dot-ev2332-rereview.ZoqbsC/allocation-head/crates/ev-desk)
+   Compiling ev-server v0.1.0 (/private/tmp/dot-ev2332-rereview.ZoqbsC/allocation-head/crates/ev-server)
+    Finished `release` profile [optimized] target(s) in 1m 01s
+     Running tests/desk_no_alloc.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/desk_no_alloc-6ea05e7120d7df70)
+
+running 80 tests
+test a_changed_plan_line_allocates_nothing ... ok
+test a_closed_answered_question_allocates_nothing ... ok
+test a_closed_draft_editor_allocates_nothing ... ok
+test a_closed_session_allocates_nothing ... ok
+test a_closed_withdrawn_question_allocates_nothing ... ok
+test a_composer_with_an_active_goal_allocates_nothing ... ok
+test a_details_connection_loss_reason_allocates_nothing ... ok
+test a_details_missing_reason_allocates_nothing ... ok
+test a_diagram_source_fallback_allocates_nothing ... ok
+test a_failed_setup_with_a_held_message_allocates_nothing ... ok
+test a_file_tabs_find_bar_allocates_nothing ... ok
+test a_long_decided_mcp_approval_allocates_nothing ... ok
+test a_long_pending_mcp_approval_allocates_nothing ... ok
+test a_machine_page_waiting_for_refresh_allocates_nothing ... ok
+test a_narrow_idle_composer_allocates_nothing ... ok
+test a_narrow_running_composer_allocates_nothing ... ok
+test a_pan_frame_of_the_timeline_allocates_nothing ... ok
+test a_readonly_pending_question_allocates_nothing ... ok
+test a_ready_plan_line_allocates_nothing ... ok
+test a_refused_markdown_preview_allocates_nothing ... ok
+test a_scroll_frame_allocates_nothing ... ok
+test a_scroll_frame_in_a_long_markdown_preview_allocates_nothing ... ok
+test a_scroll_frame_with_a_lost_card_reply_allocates_nothing ... ok
+test a_searched_transcript_allocates_nothing ... ok
+test a_sidebar_search_allocates_nothing ... ok
+test a_slash_query_with_no_match_allocates_nothing ... ok
+test a_steady_changes_page_allocates_nothing ... ok
+test a_steady_frame_allocates_nothing ... ok
+test a_steady_pull_summary_frame_allocates_nothing ... ok
+test a_strip_that_overflows_allocates_nothing ... ok
+test a_terminal_tab_that_lost_its_connection_allocates_nothing ... ok
+test a_terminal_tab_whose_shell_died_on_a_signal_allocates_nothing ... ok
+test a_terminal_tab_with_a_screen_of_colors_allocates_nothing ... ok
+test a_warm_svg_crop_pose_frame_allocates_nothing ... ok
+test a_zoom_frame_of_the_timeline_allocates_nothing ... ok
+test an_accepted_approval_awaiting_journal_allocates_nothing ... ok
+test an_expanded_answered_question_allocates_nothing ... ok
+test an_expanded_markdown_diagram_allocates_nothing_and_goes_idle ... ok
+test an_expanded_withdrawn_question_allocates_nothing ... ok
+test an_idle_machine_page_allocates_nothing ... ok
+test an_idle_markdown_preview_allocates_nothing ... ok
+test an_idle_timeline_tab_with_a_span_picked_allocates_nothing ... ok
+test an_open_idle_draft_editor_allocates_nothing ... ok
+test an_open_idle_file_tab_allocates_nothing ... ok
+test an_uncertain_approval_awaiting_journal_allocates_nothing ... ok
+test attachment_chips_allocate_nothing ... ok
+test attachment_crop_boundary_frames_allocate_nothing ... ok
+test copying_a_near_limit_prompt_reserves_one_text_buffer ... ok
+test distinct_palette_scores_do_not_allocate_per_match ... ok
+test home_after_a_refused_start_allocates_nothing ... ok
+test home_allocates_nothing ... ok
+test home_with_a_chip_and_the_picker_open_allocates_nothing ... ok
+test home_with_sources_for_a_screen_reader_allocates_nothing ... ok
+test home_with_the_caret_in_a_ready_reference_allocates_nothing ... ok
+test home_with_the_permission_picker_open_allocates_nothing ... ok
+test missing_key_compaction_with_footer_allocates_nothing ... ok
+test missing_key_prompt_with_footer_allocates_nothing ... ok
+test pending_inputs_listed_allocate_nothing ... ok
+test progress_mails_for_an_uploading_chip_allocate_nothing_of_their_own ... ok
+test recovered_credential_settings_allocates_nothing ... ok
+test refused_credential_settings_notice_allocates_nothing ... ok
+test split_panes_steady_frames_allocate_nothing ... ok
+test the_archives_page_allocates_nothing ... ok
+test the_details_tab_with_sections_open_allocates_nothing ... ok
+test the_effort_choices_open_allocate_nothing ... ok
+test the_files_tab_with_a_folder_open_allocates_nothing ... ok
+test the_filter_menu_with_labels_allocates_nothing ... ok
+test the_find_bar_open_allocates_nothing ... ok
+test the_palette_with_a_typed_query_allocates_nothing ... ok
+test the_palette_with_an_empty_query_allocates_nothing ... ok
+test the_second_question_allocates_nothing ... ok
+test the_settings_defaults_tab_allocates_nothing ... ok
+test the_settings_general_tab_with_a_worker_allocates_nothing ... ok
+test the_settings_providers_tab_with_a_connection_allocates_nothing ... ok
+test the_settings_providers_tab_with_a_typed_key_allocates_nothing ... ok
+test the_settings_shortcuts_tab_allocates_nothing ... ok
+test the_slash_menu_on_a_slash_allocates_nothing ... ok
+test the_transcript_page_allocates_nothing ... ok
+test the_view_menu_open_allocates_nothing ... ok
+test warm_attachment_preview_gestures_allocate_nothing ... ok
+
+test result: ok. 80 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.29s
