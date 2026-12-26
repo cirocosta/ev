@@ -124,7 +124,9 @@ struct NewSessionView: View {
                 opening: $opening, error: $error
             ) { await start(live: true) }
         )
-        .modifier(BrokenControls())
+        #if DEBUG
+            .modifier(BrokenControls())
+        #endif
         // one soft tap as the idea leaves the composer.
         .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.6), trigger: started)
         .toolbar {
