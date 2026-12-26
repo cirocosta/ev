@@ -92,6 +92,9 @@ receipts.
 request and its approved review before replaying pending writes, then checks
 admission again against the replayed state. It uses the shared lifecycle close
 fence and coordinates workspace retention or removal after close.
+[Child cascade coordination](../crates/ev-session/src/lifecycle/cascade.rs)
+validates the confirmed child set and fences new parent work while an
+interrupt or archive stops owned children.
 
 [Session deletion](../crates/ev-session/src/lifecycle/deletion.rs) writes a
 tombstone before retiring files and unlinks the journal after removing blobs
