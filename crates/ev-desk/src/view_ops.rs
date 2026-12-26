@@ -363,7 +363,7 @@ impl Desk {
         });
         details.pending_goal = Some((serial, pending));
         crate::icons::clip_view_marks(&mut self.mark_clips, self.marks.len(), out.marks);
-        self.details_out(ui, serial, &key, &snap, &mut out);
+        self.details_out(ui, serial, &key, &mut out);
     }
 
     /// Whether a view can be opened now: a conversation is open and no

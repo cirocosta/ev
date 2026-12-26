@@ -145,7 +145,6 @@ impl Desk {
         ui: &mut Ui,
         serial: u64,
         key: &SessionKey,
-        snap: &ev_live::SessionSnap,
         out: &mut Out,
     ) {
         if out.switch_blocked {
