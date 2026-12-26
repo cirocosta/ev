@@ -74,6 +74,13 @@ impl GroupPath {
     pub(super) fn iter(self) -> impl Iterator<Item = usize> {
         [self.outer, self.commentary].into_iter().flatten()
     }
+
+    pub(super) fn without(self, other: Self) -> Self {
+        Self {
+            outer: self.outer.filter(|&g| other.outer != Some(g)),
+            commentary: self.commentary.filter(|&g| other.commentary != Some(g)),
+        }
+    }
 }
 
 /// A run of calls and thoughts. A commentary heads its own request;
