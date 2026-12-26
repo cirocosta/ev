@@ -99,7 +99,7 @@ main() {
     trap 'exit 130' INT
     trap 'exit 143' TERM
     artifacts=$(mktemp -d "$output/workers.XXXXXX")
-    container="ev-workers-$$-$(basename "$source_stage")"
+    container="ev-workers-$$-${source_stage##*/}"
     mkdir -p "$source_stage/source" "$cache"/{cargo,rustup,home,target,xdg,zig-global,zig-local,zigbuild}
     list_sources >"$source_stage/files"
     tar --null -T "$source_stage/files" -cf "$source_stage/source.tar"
