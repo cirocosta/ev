@@ -237,7 +237,7 @@ fn records(lines: &[u8], mut each: impl FnMut(Record<'_>)) {
 /// a record that is not an event with a time is skipped whole.
 #[derive(Deserialize)]
 struct Record<'a> {
-    #[serde(deserialize_with = "time")]
+    #[serde(deserialize_with = "ev_protocol::server_time")]
     time: Time,
     #[serde(rename = "type", borrow, default)]
     kind: Cow<'a, str>,
@@ -281,19 +281,6 @@ struct Approval<'a> {
 struct Ended<'a> {
     #[serde(borrow, default)]
     reason: Cow<'a, str>,
-}
-fn time<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Time, D::Error> {
-    struct Visitor;
-    impl serde::de::Visitor<'_> for Visitor {
-        type Value = Time;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("an RFC 3339 time")
-        }
-        fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Time, E> {
-            text.parse().map_err(E::custom)
-        }
-    }
-    deserializer.deserialize_str(Visitor)
 }
 fn restarted<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
     struct Visitor;

@@ -226,6 +226,7 @@ pub struct SessionInfo {
     /// The immutable session event's time; absent from older servers.
     #[serde(default)]
     pub created: Option<Time>,
+    #[serde(deserialize_with = "ev_protocol::server_time")]
     pub updated: Time,
     #[serde(default)]
     pub controller: String,
@@ -324,6 +325,7 @@ pub struct Ended {
     /// The turn that ended, from servers that name it.
     #[serde(default)]
     pub turn: String,
+    #[serde(deserialize_with = "ev_protocol::server_time")]
     pub time: Time,
     #[serde(default)]
     pub status: String,
