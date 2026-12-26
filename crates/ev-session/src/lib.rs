@@ -32,6 +32,8 @@ pub mod jira;
 mod journal;
 mod labels;
 mod lifecycle;
+mod linked_status;
+pub use linked_status::{LinkedObservation, LinkedStatus, MAX_LINKED_OBSERVATIONS};
 mod transcript_read;
 use lifecycle::CreateIdentity;
 mod operations;

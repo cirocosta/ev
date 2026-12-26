@@ -65,6 +65,7 @@ Settings writes compare `revision` (`409` if stale); malformed bodies return `40
 | `PUT /v1/assistants/{id}/instructions` | client | Replace the named assistant's instructions at the supplied revision. Answers the saved configuration. |
 | `GET /v1/sessions/{id}` | client | One session's entry of the list, with an `ETag`. Does not load the session. See [the session entry](http-api.md#the-session-entry). |
 | `DELETE /v1/sessions/{id}` | client | Deletes an archived session. An open one answers `409` with `archive the session before deleting it`. A repeat succeeds. |
+| `GET /v1/sessions/{id}/incarnations/{incarnation}/linked-status` | client | [Sample loaded local child workers](#linked-session-status), without loading or reading journals. |
 | `GET /v1/sessions/{id}/events` | client | NDJSON event stream. `after=N` is the cursor; `view=compact` opts into [smaller message records](http-api.md#event-streams). |
 | `POST /v1/sessions/{id}/commands` | client | Runs one [session command](#session-commands). For question cards and typed actions, see the separate [async question routes](#nonblocking-session-questions). |
 | `GET /v1/sessions/{id}/inputs/{input}` | client | [Admission and resolution status](#recover-input) for one input, without its text. |
@@ -152,6 +153,38 @@ The model receives each run under a header naming the schedule and saying the pe
 Creating or revising a schedule needs an interval of at least 60 seconds, or none for a timer, and an expiry at most 366 days away. The first run must be due before the expiry. At most 32 schedules can be active, paused ones included. New tickers stop at expiry or 256 admitted runs, whichever comes first. Admissions count even if the turn fails or needs approval. `history` contains up to 32 recent runs in admission order, oldest first, with separate journal-derived delivery and turn outcomes. A missing or replaced journal is unknown, and delivery alone is not completion.
 
 Session shells carry no marker that says a model is running them, so the server cannot tell a `create` or `revise` made by a run from one made by the person.
+
+## Linked session status
+
+`GET /v1/sessions/{parent}/incarnations/{incarnation}/linked-status?lineage={lineage}&children={id1},{id2}`
+samples already-loaded workers for the parent's current local delegations. The
+parent incarnation comes from the first journal record and the lineage from
+the event stream. All identities must be 32 lowercase hexadecimal characters;
+supply one to 20 distinct comma-separated child IDs. Invalid requests answer
+`400`.
+
+The uncached (`Cache-Control: no-store`) response is an object with
+`parent`, `incarnation`, `lineage` (the request identities), and
+`children`, one `{"session":"…","status":"…"}` per requested ID in that
+order. Status is one of:
+
+- `observed_running`: a current recorded turn owns an uncancelled worker.
+- `waiting_approval` or `waiting_question`: such a worker is waiting for
+  a blocking tool approval or recorded question. Native child runtimes
+  refuse direct user questions; the latter status defensively describes
+  a valid recorded question, not a new permission to ask.
+- `unknown`: the observation is unavailable or ambiguous, including a
+  mismatched or unavailable parent, absent, busy, cancelled, uncertain or
+  non-local child, a terminal or stopped delegation, or an unusable binding
+  (including a call ID over 255 bytes).
+
+This is a sampled observation, not an atomic snapshot, a claim of CPU
+activity or an admission fence. It neither loads sessions nor reads journals,
+does not wait for owner locks, and performs no recovery, writes or remote
+calls. The parent's durable delegation events remain the source of finished
+outcomes. Expire observations promptly, and treat missing or unsupported
+responses as unknown; an ordinary session entry's recorded running status is
+not a substitute.
 
 ## Session commands
 

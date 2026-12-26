@@ -75,9 +75,21 @@ async fn execute(
     }
     let mut query = HashMap::new();
     if let Some(raw) = head.uri.query() {
+        // Each valid byte may be percent encoded. Bound the new sampling
+        // query even before decoding its fields into owned strings.
+        const LINKED_QUERY_BYTES: usize =
+            3 * (33 * ev_session::MAX_LINKED_OBSERVATIONS - 1 + 32 + "lineage=&children=".len());
+        if raw.len() > LINKED_QUERY_BYTES && route.path == routes::LINKED_STATUS_PATH {
+            return refused(
+                &app,
+                Some(route),
+                ServerError::invalid("linked status query is too long"),
+            );
+        }
         for (key, value) in url::form_urlencoded::parse(raw.as_bytes()) {
             if query.insert(key.into_owned(), value.into_owned()).is_some()
-                && matches!(route.handler, Handler::SessionPage)
+                && (matches!(route.handler, Handler::SessionPage)
+                    || route.path == routes::LINKED_STATUS_PATH)
             {
                 return refused(
                     &app,

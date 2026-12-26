@@ -653,9 +653,9 @@ fn a_retry_shows_until_the_next_attempt_answers() {
 /// A provider that answers only once released, so a test can read the
 /// session's timing while the model call is still open.
 #[derive(Clone, Default)]
-struct Gated(Arc<(Mutex<bool>, std::sync::Condvar)>);
+pub(crate) struct Gated(Arc<(Mutex<bool>, std::sync::Condvar)>);
 impl Gated {
-    fn release(&self) {
+    pub(crate) fn release(&self) {
         *lock(&self.0.0) = true;
         self.0.1.notify_all();
     }
