@@ -233,6 +233,8 @@ def wait_quiet(load, wait):
         mem = {}
         for line in text.splitlines():
             name, _, rest = line.partition(":")
+            if name not in ("Dirty", "Writeback"):
+                continue
             fields = rest.split(maxsplit=1)
             if fields:
                 mem[name] = int(fields[0])

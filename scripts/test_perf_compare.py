@@ -92,7 +92,7 @@ class PerfCompare(unittest.TestCase):
             redirect_stdout(log),
         ):
             path.return_value.read_text.side_effect = [
-                "Dirty: 8192 kB\nWriteback: 8192 kB\n",
+                "Unrelated: unavailable\nDirty: 8192 kB\nWriteback: 8192 kB\n",
                 FileNotFoundError,
             ]
             clock.monotonic.side_effect = [0, 0, 1]
