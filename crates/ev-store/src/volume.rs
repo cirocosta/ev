@@ -673,7 +673,7 @@ fn remove_owned_retirement(parent: &Path, dead: &Path, generation: &str) -> Resu
             match directory(&dir, entry) {
                 Ok(child) => remove(&dir, entry, child, depth + 1)?,
                 Err(Errno::NOTDIR | Errno::LOOP) => {
-                    rf::unlinkat(&dir, entry, rf::AtFlags::empty()).map_err(io::Error::from)?
+                    rf::unlinkat(dir, entry, rf::AtFlags::empty()).map_err(io::Error::from)?;
                 }
                 Err(error) => return Err(io::Error::from(error).into()),
             }

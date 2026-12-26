@@ -1409,6 +1409,63 @@ fn archive_reclamation_resumes_durable_retirement_after_restart() {
     restarted.shutdown().unwrap();
 }
 
+#[test]
+fn archive_physical_removal_does_not_hold_session_admission_fence() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let session = fixture.create(&id, &json!([])).unwrap();
+    let incarnation = text(&session.info(), "incarnation").to_owned();
+    let (at_remove, reached) = std::sync::mpsc::sync_channel(0);
+    let (release, continue_removal) = std::sync::mpsc::sync_channel(1);
+    let manager = fixture.manager.clone();
+    let archive = std::thread::spawn(move || {
+        BEFORE_OWNED_REMOVAL.set(Some(Box::new(move || {
+            at_remove.send(()).unwrap();
+            continue_removal
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+        })));
+        manager
+            .archive_session(
+                &session,
+                "client",
+                ev_protocol::ArchiveRequest {
+                    discard_owned_volume: true,
+                    expected_incarnation: Some(incarnation),
+                    ..Default::default()
+                },
+                |_| {},
+            )
+            .unwrap();
+    });
+    reached.recv_timeout(Duration::from_secs(5)).unwrap();
+    let manager = fixture.manager.clone();
+    let source = fixture.source.clone();
+    let (done, admitted) = std::sync::mpsc::sync_channel(1);
+    let unrelated = std::thread::spawn(move || {
+        let result = manager.create(
+            &new_id(),
+            source.to_str().unwrap(),
+            Vec::new(),
+            crate::Settings {
+                provider: "codex".into(),
+                model: "test-model".into(),
+                permissions: "ask".into(),
+                ..Default::default()
+            },
+            None,
+        );
+        done.send(result.map(drop)).unwrap();
+    });
+    let result = admitted.recv_timeout(Duration::from_secs(2));
+    release.send(()).unwrap();
+    archive.join().unwrap();
+    unrelated.join().unwrap();
+    result
+        .expect("unrelated admission waited for physical removal")
+        .unwrap();
+}
+
 // A held volume reader is not an excuse to block all session admission.
 #[test]
 fn busy_session_volume_fork_does_not_stall_unrelated_loads() {
@@ -2015,9 +2072,9 @@ fn bench_owned_volume_archive() {
         assert_eq!(path.exists(), mode == "retain");
         archive_times.push(archive_time.as_micros());
         admission_times.push(admission_time.as_micros());
-        if mode == "retain" {
-            fixture.manager.delete(&id).unwrap();
-        }
+        // Remove the scratch owner journal in both modes outside the
+        // measured interval. Keep the same history count between rounds.
+        fixture.manager.delete(&id).unwrap();
     }
     archive_times.sort_unstable();
     admission_times.sort_unstable();
