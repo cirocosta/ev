@@ -105,15 +105,10 @@ pub struct Archive {
     pub complete: bool,
 }
 
-/// `PUT /v1/sessions/ID/archive`: the default removes an ev-managed owner
-/// workspace without a review.
+/// `PUT /v1/sessions/ID/archive` always retains workspace files.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Close {
-    /// Retain the managed workspace.
-    pub keep_workspace: bool,
-    /// One-request consent to discard; callers must never persist it.
-    pub force: bool,
-    /// Context approved before the managed workspace is removed.
+    /// Context approved for the archive.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<ArchiveReview>,
 }

@@ -948,28 +948,14 @@ impl App {
 
     fn close(input: &[String]) -> Result<()> {
         // --cwd chooses the directory whose last session `last` names.
-        let args = Args::plain(
-            input,
-            &["remote", "cwd"],
-            &["keep-workspace", "discard-workspace"],
-        )?;
-        let app = Self::find()?;
-        if args.words.len() != 1 || args.flag("keep-workspace") && args.flag("discard-workspace") {
-            return Err(Error::Usage(
-                "close requires one session ID and at most one of --keep-workspace or --discard-workspace"
-                    .into(),
-            ));
+        let args = Args::plain(input, &["remote", "cwd"], &[])?;
+        if args.words.len() != 1 {
+            return Err(Error::Usage("close requires one session ID".into()));
         }
+        let app = Self::find()?;
         let (client, session, machine) = app.locate(&args, &args.words[0])?;
         client.claim(&session.id)?;
-        client.close(
-            &session.id,
-            &ev_client::Close {
-                keep_workspace: args.flag("keep-workspace"),
-                force: args.flag("discard-workspace"),
-                review: None,
-            },
-        )?;
+        client.close(&session.id, &ev_client::Close::default())?;
         // last and a prefix do not say which session this was.
         say!("ev: closed {}", session.id);
         if let Some(volume) = &session.volume
@@ -984,13 +970,8 @@ impl App {
             );
         } else if let Some(volume) = &session.volume {
             // the volume outlives the session; say where its work is.
-            let discarded = if session.pod.is_some() && args.flag("discard-workspace") {
-                "the pod's changes were discarded; "
-            } else {
-                ""
-            };
             say!(
-                "ev: {discarded}the session's files are in volume {} at {}",
+                "ev: the session's files are in volume {} at {}",
                 volume.handle,
                 session.cwd
             );

@@ -1471,9 +1471,13 @@ async fn archive_checks_the_turn_the_client_observed() {
             assert_eq!(null.status(), StatusCode::BAD_REQUEST);
             for expected in [&before["turn"], &json!("stale")] {
                 let refused = request(
-                    app.clone(), "PUT", &archive,
-                    &json!({"expected_turn": expected, "force": true, "review": {"summary":"not approved"}}).to_string(),
-                ).await;
+                    app.clone(),
+                    "PUT",
+                    &archive,
+                    &json!({"expected_turn": expected, "review": {"summary":"not approved"}})
+                        .to_string(),
+                )
+                .await;
                 assert_eq!(refused.status(), StatusCode::CONFLICT);
                 assert_eq!(value(refused).await["code"], "archive_turn_mismatch");
                 let still_running = value(request(app.clone(), "GET", &path, "").await).await;
@@ -1519,7 +1523,7 @@ async fn archive_repairs_prior_metadata_failure_on_the_same_loaded_session() {
     assert!(!session.is_closed());
 
     let archive = format!("/v1/sessions/{id}/archive");
-    let body = r#"{"expected_incarnation":"workspace-test","expected_turn":"","force":true}"#;
+    let body = r#"{"expected_incarnation":"workspace-test","expected_turn":""}"#;
     let retry = request(app.clone(), "PUT", &archive, body).await;
     assert_eq!(retry.status(), StatusCode::OK, "{}", value(retry).await);
     assert!(Arc::ptr_eq(&session, &app.sessions.get(&id).unwrap()));
@@ -1543,9 +1547,7 @@ async fn archive_retries_a_failed_close_on_the_same_loaded_session() {
     let path = format!("/v1/sessions/{id}");
     let archive = format!("{path}/archive");
     let before = value(request(app.clone(), "GET", &path, "").await).await;
-    let body =
-        json!({"expected_incarnation":before["incarnation"],"expected_turn":"","force":true})
-            .to_string();
+    let body = json!({"expected_incarnation":before["incarnation"],"expected_turn":""}).to_string();
     let seq = session.last_seq();
     session.fail_next_journal_sync();
     let failed = request(app.clone(), "PUT", &archive, &body).await;
@@ -1704,11 +1706,8 @@ async fn check_archive_fences(
             json!("other-incarnation"),
             "archive_incarnation_mismatch",
         ),
-        (
-            "keep_workspace",
-            json!(!refreshed["keep_workspace"].as_bool().unwrap_or(false)),
-            "invalid",
-        ),
+        ("keep_workspace", json!(true), "invalid"),
+        ("force", json!(true), "invalid"),
     ] {
         let mut stale = refreshed.clone();
         stale[field] = wrong;
@@ -1753,10 +1752,7 @@ async fn archive_retries_close_after_refresh_observes_durable_turn_end() {
         assert_eq!(running["status"], "running");
         assert_ne!(running["turn"].as_str().unwrap(), "");
         let mut body = json!({"expected_incarnation":running["incarnation"],
-            "expected_turn":running["turn"], "force":true});
-        if fail_completion {
-            body["keep_workspace"] = json!(true);
-        }
+            "expected_turn":running["turn"]});
         if cascade {
             body["stop_children"] = json!({"incarnation":running["incarnation"],"children":[]});
         }
@@ -1848,7 +1844,7 @@ async fn archive_retries_close_after_refresh_observes_durable_turn_end() {
         assert_eq!(closes.len(), 1);
         assert_eq!(
             closes[0]["close"]["archive"],
-            json!({"expected_turn": running["turn"], "keep_workspace": fail_completion})
+            json!({"expected_turn": running["turn"], "keep_workspace": false})
         );
         assert_eq!(
             events
@@ -1931,6 +1927,12 @@ async fn archive_cleanup_only_preserves_the_existing_archive_decision() {
     .unwrap();
     assert_eq!(
         request(app.clone(), "DELETE", &path, "").await.status(),
+        StatusCode::OK
+    );
+    let archive = format!("/v1/sessions/{id}/archive");
+    let guard = r#"{"expected_turn":""}"#;
+    assert_eq!(
+        request(app.clone(), "PUT", &archive, guard).await.status(),
         StatusCode::OK
     );
     let reloaded = app.sessions.get(&id).unwrap();
@@ -7003,9 +7005,7 @@ async fn async_question_routes_fence_identical_cards_on_other_owners_and_archive
     );
     let archive = format!("/v1/sessions/{id}/archive");
     assert_eq!(
-        request(app.clone(), "PUT", &archive, r#"{"force":true}"#)
-            .await
-            .status(),
+        request(app.clone(), "PUT", &archive, "").await.status(),
         StatusCode::OK
     );
     let response = request(app.clone(), "POST", &reply_path, &op.to_string()).await;

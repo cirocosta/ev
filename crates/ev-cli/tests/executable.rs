@@ -528,13 +528,14 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
     // leaving a server behind; it would fail to start rather than run.
     fs::write(dir.path().join("state"), "").unwrap();
     for (args, expected) in [
+        (&["close"][..], "close requires one session ID"),
         (
-            &["close"][..],
-            "close requires one session ID and at most one of --keep-workspace or --discard-workspace",
+            &["close", "x", "--keep-workspace"],
+            "unknown option --keep-workspace",
         ),
         (
-            &["close", "x", "--keep-workspace", "--discard-workspace"],
-            "at most one of --keep-workspace or --discard-workspace",
+            &["close", "x", "--discard-workspace"],
+            "unknown option --discard-workspace",
         ),
         // an unset "$ID" must not reach the newest session.
         (&["close", ""], "session ID is empty"),

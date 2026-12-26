@@ -1171,11 +1171,7 @@ pub(super) async fn archive(
     } else {
         None
     };
-    let close = ev_client::Close {
-        keep_workspace: false,
-        force: step.force,
-        review,
-    };
+    let close = ev_client::Close { review };
     let closed = transport.close(&session.id, &close).await;
     inner.wake_listings();
     closed.map_err(|error| archive_error(&error))

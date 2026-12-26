@@ -40,13 +40,12 @@ impl Manager {
         session.close_resources(owner)
     }
 
-    pub fn archive(&self, id: &str, client: &str, keep: bool, force: bool) -> Result<()> {
+    pub fn archive(&self, id: &str, client: &str, keep: bool, _legacy_force: bool) -> Result<()> {
         self.archive_with(
             id,
             client,
             ArchiveRequest {
                 keep_workspace: keep,
-                force,
                 ..ArchiveRequest::default()
             },
         )
@@ -57,14 +56,13 @@ impl Manager {
         id: &str,
         client: &str,
         review: Value,
-        force: bool,
+        _legacy_force: bool,
     ) -> Result<()> {
         self.archive_with(
             id,
             client,
             ArchiveRequest {
                 review: Some(review),
-                force,
                 ..ArchiveRequest::default()
             },
         )
@@ -79,7 +77,29 @@ impl Manager {
         &self,
         session: &Arc<Session>,
         client: &str,
+        archive: ArchiveRequest,
+        drain: impl FnOnce(&Arc<Session>),
+    ) -> Result<()> {
+        self.archive_loaded_with_choice(session, client, archive, false, drain)
+    }
+
+    /// Public archive keeps files and does not ask for a workspace disposition.
+    pub fn archive_retaining_files(
+        &self,
+        session: &Arc<Session>,
+        client: &str,
+        archive: ArchiveRequest,
+        drain: impl FnOnce(&Arc<Session>),
+    ) -> Result<()> {
+        self.archive_loaded_with_choice(session, client, archive, true, drain)
+    }
+
+    fn archive_loaded_with_choice(
+        &self,
+        session: &Arc<Session>,
+        client: &str,
         mut archive: ArchiveRequest,
+        inherit_receipt: bool,
         drain: impl FnOnce(&Arc<Session>),
     ) -> Result<()> {
         let drain = || drain(session);
@@ -92,6 +112,9 @@ impl Manager {
         {
             let owner = lock(&session.inner);
             crate::refuse_disabled_reclaim(&owner.state)?;
+            if inherit_receipt {
+                archive.keep_workspace = historical_choice(&owner);
+            }
             // a chapter already closed can still be archived, then deleted.
             if !owner.state.closed {
                 crate::assistant::refuse_close(&owner.state.session)?;
@@ -345,6 +368,34 @@ impl Session {
         }
         Ok(())
     }
+}
+
+// Reuse a recorded bit, never a new workspace choice. The ordinary
+// admission checks still verify the turn, incarnation, controller and review.
+fn historical_choice(owner: &Inner) -> bool {
+    let pending = owner.journal.pending_first();
+    owner
+        .state
+        .archive_close
+        .as_ref()
+        .and_then(|close| close["keep_workspace"].as_bool())
+        .or_else(|| {
+            pending
+                .as_ref()
+                .and_then(|record| match text(record, "type") {
+                    "close" => record["close"]["archive"]["keep_workspace"].as_bool(),
+                    "archive" => record["archive"]["keep_workspace"].as_bool(),
+                    _ => None,
+                })
+        })
+        .or_else(|| {
+            owner
+                .state
+                .archive
+                .as_ref()
+                .and_then(|archive| archive["keep_workspace"].as_bool())
+        })
+        .unwrap_or(false)
 }
 
 // these records report prior activity; they do not admit a new input or turn.

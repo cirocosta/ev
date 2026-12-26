@@ -446,7 +446,7 @@ pub(crate) fn archive(call: &Call) -> Reply {
     };
     call.app
         .sessions
-        .archive_loaded(&session, &call.client, request, |session| {
+        .archive_retaining_files(&session, &call.client, request, |session| {
             call.app.terminals.close_session(session);
         })?;
     Ok(done())
@@ -464,10 +464,9 @@ pub(crate) fn retry_workspace(call: &Call) -> Reply {
     call.app.sessions.retry_preparation(call.param(0))?;
     Ok(done())
 }
-/// Confirms cleanup of an archived session's workspace, as archive decided.
+/// Retries teardown of an archived session's shells and tool resources.
 pub(crate) fn confirm_archive_cleanup(call: &Call) -> Reply {
     let session = call.app.sessions.get(call.param(0))?;
-    // a shell still in the workspace can keep its teardown from finishing.
     close_terminals_if_closed(call, &session);
     call.app.sessions.confirm_archive_cleanup_loaded(&session)?;
     Ok(done())
