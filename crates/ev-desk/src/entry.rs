@@ -463,7 +463,7 @@ fn perf(args: &[String]) -> u8 {
     use ev_gauge::Case;
 
     let (baseline, rest) = split_baseline(args);
-    let sets: [&[Case]; 8] = [
+    let sets: [&[Case]; 9] = [
         ev_draw::perf::CASES,
         ev_ui::perf::CASES,
         ev_ui::perf_surface::CASES,
@@ -473,6 +473,7 @@ fn perf(args: &[String]) -> u8 {
         &[],
         ev_live::perf::CASES,
         crate::perf::CASES,
+        crate::perf::REVIEW_CASES,
         crate::review::stack_perf::CASES,
         crate::review::stack_perf::ARRIVAL_CASES,
     ];
