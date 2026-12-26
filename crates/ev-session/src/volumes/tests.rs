@@ -1242,6 +1242,90 @@ fn archive_cleanup_confirm_replays_the_interrupted_retirement_receipt() {
 }
 
 #[test]
+fn missing_cwd_disjoint_requires_unambiguous_ancestry() {
+    let fixture = Fixture::new();
+    let workspace = fixture.root.join("workspace");
+    let sibling = fixture.root.join("sibling");
+    fs::create_dir(&workspace).unwrap();
+    fs::create_dir(&sibling).unwrap();
+    assert!(missing_cwd_disjoint(&sibling.join("missing"), &workspace));
+    assert!(!missing_cwd_disjoint(
+        &workspace.join("missing"),
+        &workspace
+    ));
+    assert!(!missing_cwd_disjoint(
+        &fixture.root.join("missing"),
+        &workspace
+    ));
+    assert!(!missing_cwd_disjoint(Path::new("relative"), &workspace));
+    assert!(!missing_cwd_disjoint(
+        &sibling.join("missing/../other"),
+        &workspace
+    ));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(workspace.join("absent"), sibling.join("dangling")).unwrap();
+        assert!(!missing_cwd_disjoint(
+            &sibling.join("dangling/child"),
+            &workspace
+        ));
+    }
+}
+
+#[test]
+fn archive_reclaims_with_missing_disjoint_in_place_cwd() {
+    let fixture = Fixture::new();
+    let historical_parent = fixture.root.join("historical-parent");
+    fs::create_dir(&historical_parent).unwrap();
+    let historical_path = historical_parent.join("historical");
+    fs::create_dir(&historical_path).unwrap();
+    let historical_id = new_id();
+    let historical = fixture
+        .manager
+        .create(
+            &historical_id,
+            historical_path.to_str().unwrap(),
+            Vec::new(),
+            crate::Settings {
+                provider: "codex".into(),
+                model: "test-model".into(),
+                permissions: "ask".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let before = historical.info();
+    let journal_before = fs::read(fixture.manager.path(&historical_id)).unwrap();
+    fs::remove_dir(&historical_path).unwrap();
+    let id = new_id();
+    let session = fixture.create(&id, &json!([])).unwrap();
+    let path = cwd(&session);
+    let incarnation = text(&session.info(), "incarnation").to_owned();
+    fixture
+        .manager
+        .archive_session(
+            &session,
+            "client",
+            ev_protocol::ArchiveRequest {
+                discard_owned_volume: true,
+                expected_incarnation: Some(incarnation.clone()),
+                ..Default::default()
+            },
+            |_| {},
+        )
+        .unwrap();
+    assert!(!path.exists());
+    assert_eq!(historical.info(), before);
+    assert_eq!(
+        fs::read(fixture.manager.path(&historical_id)).unwrap(),
+        journal_before
+    );
+    assert!(!historical.is_closed());
+    assert!(fixture.manager.read_transcript(&id, &incarnation).is_ok());
+}
+
+#[test]
 fn archive_reclamation_waits_for_other_session_using_the_workspace() {
     let fixture = Fixture::new();
     let id = new_id();
