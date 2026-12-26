@@ -102,9 +102,11 @@ impl Chat {
                 json!(text)
             }
         };
-        let mut messages = Vec::new();
+        let mut messages = Vec::with_capacity(request.messages.len() + 1);
         if !request.instructions.is_empty() {
-            messages.push(json!({"role":"system","content":text(&request.instructions)}));
+            let mut system = json!({"role":"system"});
+            system["content"] = text(&request.instructions);
+            messages.push(system);
         }
         let mut images = Budget::new(request);
         for message in images::messages(request) {
@@ -115,18 +117,19 @@ impl Chat {
                     text(&message.text)
                 }
             } else {
-                json!(images.parts(&message, true, self.config.vision, &self.config.model))
+                Value::Array(images.parts(&message, true, self.config.vision, &self.config.model))
             };
-            let mut projected = json!({"role":message.role,"content":content});
+            let mut projected = json!({"role":message.role});
+            projected["content"] = content;
             if !message.tool_call_id.is_empty() {
                 projected["tool_call_id"] = json!(message.tool_call_id);
             }
             if !message.tool_calls.is_empty() {
-                let mut calls = Vec::new();
+                let mut calls = Vec::with_capacity(message.tool_calls.len());
                 for call in &message.tool_calls {
                     calls.push(json!({"id":call.id,"type":"function","function":{"name":call.name,"arguments":serde_json::to_string(&call.arguments)?}}));
                 }
-                projected["tool_calls"] = json!(calls);
+                projected["tool_calls"] = Value::Array(calls);
             }
             if let Some(replay) = message.replay.as_ref().filter(|r| {
                 message.role == "assistant"
@@ -140,7 +143,7 @@ impl Chat {
                         .filter_map(|i| i[key].as_str())
                         .collect();
                     if !joined.is_empty() {
-                        projected[key] = json!(joined);
+                        projected[key] = Value::String(joined);
                     }
                 }
             }
@@ -149,8 +152,27 @@ impl Chat {
         if breakpoints {
             mark_breakpoints(&mut messages);
         }
-        let tools:Vec<_>=request.tools.iter().map(|t|json!({"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.parameters}})).collect();
-        let mut body = json!({"model":self.config.model,"messages":messages,"tools":tools,"stream":true,"stream_options":{"include_usage":true}});
+        let tools = request
+            .tools
+            .iter()
+            .map(|tool| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": tool.name,
+                        "description": tool.description,
+                        "parameters": tool.parameters,
+                    },
+                })
+            })
+            .collect();
+        let mut body = json!({
+            "model": self.config.model,
+            "stream": true,
+            "stream_options": {"include_usage": true},
+        });
+        body["messages"] = Value::Array(messages);
+        body["tools"] = Value::Array(tools);
         if let Some(limit) = output_limit {
             body["max_completion_tokens"] = json!(limit);
         }
