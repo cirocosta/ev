@@ -63,6 +63,22 @@ class PerfCompare(unittest.TestCase):
         clock.sleep.assert_called_once_with(1)
         self.assertEqual(log.getvalue(), "waited 1s for a quiet host\n")
 
+    def test_wait_quiet_warns_and_proceeds_at_the_deadline(self):
+        log = StringIO()
+        with (
+            patch("perf_compare.os.getloadavg", return_value=(2, 0, 0)),
+            patch("perf_compare.Path") as path,
+            patch("perf_compare.time") as clock,
+            redirect_stdout(log),
+        ):
+            path.return_value.read_text.return_value = ""
+            clock.monotonic.side_effect = [10, 10, 11]
+            wait_quiet(load=2, wait=1)
+        clock.sleep.assert_called_once_with(1)
+        self.assertEqual(
+            log.getvalue(), "warning: host still busy after 1s, running anyway\n"
+        )
+
     def test_parse_ignores_other_output(self):
         text = 'running 1 test\nEV_BENCH {"a": 1}\n| table |\nEV_BENCH {"a": 2}\n'
         self.assertEqual(parse_bench(text), [{"a": 1}, {"a": 2}])
