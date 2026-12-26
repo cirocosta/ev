@@ -173,7 +173,7 @@ impl Desk {
         {
             let view = self.views.list.remove(at);
             if let Body::Review(review) = view.body {
-                self.pull_drafts.extend(review.into_pull_draft());
+                self.pull_drafts.extend(review.into_pull_draft(serial));
             }
         }
         self.views.remove(serial);

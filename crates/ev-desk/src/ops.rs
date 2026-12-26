@@ -815,6 +815,10 @@ impl Desk {
     /// the first such file and says why. A quit and the window's close
     /// button ask the same question.
     pub(crate) fn quit_blocked(&mut self) -> bool {
+        if self.pull_recovery.is_some() {
+            self.again = true;
+            return true;
+        }
         // a deletion that runs would end without its report
         if self.deleting.is_some() {
             self.notify(crate::archives_ops::QUIT_DELETING.to_owned());
@@ -853,6 +857,9 @@ impl Desk {
                 details.reveal_edit();
             }
             self.notify("Finish the current Details edit before quitting.".to_owned());
+            return true;
+        }
+        if self.prompt_pull_recovery() {
             return true;
         }
         // unsaved Settings edits too: the page shows with its question,

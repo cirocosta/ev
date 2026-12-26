@@ -229,7 +229,63 @@ pub(super) struct Act {
     left: bool,
 }
 
+/// Only local draft state, never an authority to send.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct RecoveryStamp {
+    revision: u64,
+    operation: Option<(String, Stage, bool)>,
+}
+
+pub(super) struct Receipt<'a> {
+    pub write: &'a PullWrite,
+    pub scope: &'a Scope,
+    pub status: &'static str,
+}
+
 impl Act {
+    pub(super) fn blocks_quit(&self) -> bool {
+        !self.field.text().is_empty() || self.field.composition().is_some() || self.write.is_some()
+    }
+
+    pub(super) fn recovery_stamp(&self) -> RecoveryStamp {
+        RecoveryStamp {
+            revision: self.field.revision(),
+            operation: self
+                .write
+                .as_ref()
+                .map(|out| (out.write.id.clone(), out.stage, out.asked)),
+        }
+    }
+
+    pub(super) fn draft_text(&self) -> &str {
+        self.field.text()
+    }
+
+    pub(super) fn receipt(&self) -> Option<Receipt<'_>> {
+        let out = self.write.as_ref()?;
+        Some(Receipt {
+            write: &out.write,
+            scope: &out.scope,
+            status: if out.stage == Stage::Queued && !out.asked {
+                "Not yet sent"
+            } else {
+                "May have been applied"
+            },
+        })
+    }
+
+    /// Only the still-presented local draft/receipt can be discarded.
+    pub(super) fn discard_recovery(&mut self, stamp: &RecoveryStamp) -> bool {
+        if self.recovery_stamp() != *stamp {
+            return false;
+        }
+        self.field.set_text("");
+        self.write = None;
+        self.confirm = None;
+        self.said = None;
+        true
+    }
+
     /// Takes what a new read allows. A merge being confirmed is of one
     /// commit into one branch, in one of the ways offered: anything else
     /// closes the question.
@@ -305,7 +361,7 @@ impl Act {
         self.said = None;
         match self.write.take() {
             Some(out) if out.stage != Stage::Queued || out.asked => self.lost(out, None),
-            _ if self.field.text().trim().is_empty() => return None,
+            _ if self.field.text().is_empty() && self.field.composition().is_none() => return None,
             _ => {}
         }
         Some(self)

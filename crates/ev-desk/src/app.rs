@@ -328,6 +328,7 @@ pub struct Desk {
     pub(crate) panel_job: Option<(Option<SessionKey>, crate::panel::Job)>,
     /// What closed pull request tabs had not posted yet.
     pub(crate) pull_drafts: Vec<crate::review::PullDraft>,
+    pub(crate) pull_recovery: Option<crate::review::recovery::Recovery>,
     /// One-shot permission for a detached preview's read to select its editor.
     pub(crate) preview_return: Option<crate::md_preview_ops::PreviewReturn>,
     /// The row of the view menu the keyboard is on.
@@ -830,6 +831,7 @@ impl Desk {
             panel: panel.then(Default::default),
             panel_job: None,
             pull_drafts: Vec::new(),
+            pull_recovery: None,
             preview_return: None,
             view_menu_cursor: std::cell::Cell::new(0),
             view_menu_origin: None,
@@ -2171,7 +2173,13 @@ impl App for Desk {
         self.sync_voice();
         let blocked = self.expansion.begin_build();
         self.home_semantics.begin();
-        if self.expansion.take_preview_opened() {
+        if let Some(recovery) = &mut self.pull_recovery {
+            if recovery.take_opened() {
+                ui.without_input_replaying_edits(|ui| self.build_underlay(ui));
+            } else {
+                ui.without_focus_requests(|ui| self.build_underlay(ui));
+            }
+        } else if self.expansion.take_preview_opened() {
             ui.without_input_replaying_edits(|ui| self.build_underlay(ui));
         } else if blocked {
             let controls = self.preview_frame.press_controls();
@@ -2184,6 +2192,7 @@ impl App for Desk {
         self.declare_preview(ui);
         self.declare_expansion(ui);
         self.declare_canvas(ui);
+        self.declare_pull_recovery(ui);
         self.finish_shell_copy(ui);
         self.finish_transcript_reads();
         #[cfg(target_os = "macos")]
@@ -2370,6 +2379,14 @@ impl App for Desk {
             cx.handled();
             return;
         }
+        if let Some(recovery) = &self.pull_recovery
+            && crate::review::recovery::interactive(event)
+        {
+            if !recovery.owns(cx.geometry(), target) {
+                cx.handled();
+            }
+            return;
+        }
         if self.expansion_modal_input(cx, target, event) || self.canvas_input(cx, target, event) {
             return;
         }
@@ -2408,6 +2425,9 @@ impl App for Desk {
             self.drive_quit(cx.host());
             cx.handled();
             return;
+        }
+        if self.pull_recovery.is_some() && crate::review::recovery::interactive(event) {
+            return; // the modal, not app shortcuts or pane controls, owns these events
         }
         if self.expansion_owns_event(event) || self.canvas_owns_event(event) {
             cx.handled();
@@ -2552,6 +2572,7 @@ impl App for Desk {
             Command::Menu(id) => {
                 if let Some(action) = Action::from_menu(id)
                     && (self.canvas.is_none() || matches!(action, Action::Quit))
+                    && (self.pull_recovery.is_none() || matches!(action, Action::Quit))
                 {
                     self.run(action);
                 }
