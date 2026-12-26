@@ -67,7 +67,7 @@ impl Desk {
         self.open_transcript_at(key, turn, None);
     }
 
-    pub(crate) fn open_answer_transcript(
+    pub(crate) fn open_message_transcript(
         &mut self,
         key: &SessionKey,
         seq: u64,

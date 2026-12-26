@@ -69,7 +69,7 @@ fn click_context(rig: &mut Rig) {
 }
 
 /// Pumps until a node with `label` is on screen.
-fn await_label(rig: &mut Rig, label: &str) {
+pub(super) fn await_label(rig: &mut Rig, label: &str) {
     let started = std::time::Instant::now();
     while rig.center_of(label).is_none() {
         assert!(
@@ -98,14 +98,14 @@ fn turn_shown(rig: &mut Rig) -> Option<u32> {
 }
 
 #[test]
-fn the_answer_chip_opens_and_retargets_the_exact_journal_message() {
+fn the_message_menu_opens_and_retargets_the_exact_journal_message() {
     // Two answers in one turn, and a turn end: none is interchangeable.
-    let journal = common::journal(&[("prompt", "first answer")])
+    let journal = common::journal(&[("prompt\n\ncontinued prompt", "first answer")])
         .replace(r#""seq":6"#, r#""seq":7"#)
         .lines()
         .flat_map(|line| {
             let extra = line
-                .replace("first answer", "second answer")
+                .replace("first answer", "second answer\\n\\ncontinued answer")
                 .replace(r#""seq":5"#, r#""seq":6"#);
             [
                 Some(line.to_owned()),
@@ -118,7 +118,11 @@ fn the_answer_chip_opens_and_retargets_the_exact_journal_message() {
         .join("\n");
     let mut rig = Rig::with_journal(&journal);
     let mut shown = None;
-    for (text, seq) in [("first answer", 5), ("second answer", 6)] {
+    for (text, seq) in [
+        ("continued prompt", 4),
+        ("first answer", 5),
+        ("continued answer", 6),
+    ] {
         click_answer(&mut rig, text);
         read(&mut rig);
         assert_eq!(page(&mut rig).lens(), Lens::Journal);
@@ -131,25 +135,61 @@ fn the_answer_chip_opens_and_retargets_the_exact_journal_message() {
     }
 }
 
+#[test]
+fn an_attachment_only_prompt_selects_its_message_not_the_turn_cut() {
+    let text = common::journal(&[("", "done")]);
+    let mut records: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    records[3]["message"]["attachments"] = serde_json::json!([{"name":"notes.txt", "mime":"text/plain", "size":100, "ref":"a".repeat(64)}]);
+    let text = records
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut rig = Rig::with_journal(&text);
+    await_label(&mut rig, "Attachment actions");
+    let feed = rig.desk().feed().unwrap();
+    let id = feed
+        .snapshot()
+        .rows
+        .iter()
+        .find(|r| matches!(&*r.body, RowBody::Attachments(_)))
+        .unwrap()
+        .id
+        .0;
+    let row = feed
+        .view()
+        .surface()
+        .shown_rows()
+        .find(|r| r.id == id)
+        .unwrap();
+    let label = row.chunk.unwrap().texts().last().unwrap();
+    let at = (
+        row.rect.x + label.origin.x + 1.0,
+        row.rect.y + label.origin.y + 2.0,
+    );
+    rig.right_click(at.0, at.1);
+    rig.click_label("Show in Transcript");
+    read(&mut rig);
+    assert_eq!(page(&mut rig).picked(), Some(4));
+}
+
 fn click_answer(rig: &mut Rig, text: &str) {
-    let rect = {
-        let feed = rig.desk().feed().expect("conversation");
-        let row = feed
-            .snapshot()
-            .rows
-            .iter()
-            .find(|row| matches!(&*row.body, RowBody::Text(block) if &*block.text == text))
-            .expect("answer row")
-            .id
-            .0;
-        feed.view().surface().row_rect(row).expect("visible answer")
-    };
-    rig.send(ev_host::Event::Pointer(ev_host::Pointer::new(
-        ev_host::PointerKind::Moved,
-        (rect.x + 100.0, rect.y + rect.h - 6.0),
-    )));
-    rig.pump();
-    rig.click_label("Show answer in Transcript");
+    let row = rig
+        .desk()
+        .feed()
+        .expect("conversation")
+        .snapshot()
+        .rows
+        .iter()
+        .find(|row| matches!(&*row.body, RowBody::Text(block) if &*block.text == text))
+        .expect("message block")
+        .id
+        .0;
+    rig.message_menu(row);
+    rig.click_label("Show in Transcript");
 }
 
 #[test]
@@ -466,7 +506,6 @@ fn the_context_control_of_a_later_turn_opens_that_turns_context() {
 #[test]
 fn a_running_turns_prompt_carries_its_context_and_collapse_actions() {
     use common::screen::{self, rows_where};
-    use ev_host::{Event, Pointer, PointerKind};
 
     // the first nine records: the turn runs, it has no end yet
     let text = std::fs::read_to_string(format!("{FIXTURES}/idle.jsonl")).expect("fixture");
@@ -488,17 +527,8 @@ fn a_running_turns_prompt_carries_its_context_and_collapse_actions() {
         rows_where(&mut rig, |b| matches!(b, RowBody::TurnEnd(_))),
         []
     );
-    let hover = |rig: &mut Rig| {
-        let rect = screen::row(rig, prompt.1)
-            .expect("the prompt on screen")
-            .rect;
-        let at = (rect.x + rect.w - 40.0, rect.y + rect.h / 2.0);
-        rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, at)));
-        rig.pump();
-        rig.pump();
-    };
-    hover(&mut rig);
-    rig.click_label("Collapse turn");
+    rig.message_menu(prompt.1);
+    rig.click_label("Collapse Turn");
     rig.nudge();
     let open = |rig: &mut Rig| rig.desk().feed().unwrap().fold_open(turn.0);
     assert_eq!(open(&mut rig), Some(false), "the turn folds to its line");
@@ -507,8 +537,8 @@ fn a_running_turns_prompt_carries_its_context_and_collapse_actions() {
     rig.click(line.x + line.w / 2.0, line.y + line.h - 9.0);
     rig.nudge();
     assert_eq!(open(&mut rig), Some(true));
-    hover(&mut rig);
-    rig.click_label("Context");
+    rig.message_menu(prompt.1);
+    rig.click_label("Show Turn Context");
     rig.nudge();
     read(&mut rig);
     assert_eq!(page(&mut rig).lens(), Lens::Context);
@@ -624,8 +654,7 @@ fn a_turn_with_no_prompt_bubble_keeps_context_on_its_end_line() {
 
 #[test]
 fn a_prompt_sent_while_its_turn_runs_acts_on_that_turn() {
-    use common::screen::{self, rows_where};
-    use ev_host::{Event, Pointer, PointerKind};
+    use common::screen::rows_where;
 
     // the turn runs, and a second prompt steers it
     let text = std::fs::read_to_string(format!("{FIXTURES}/idle.jsonl")).expect("fixture");
@@ -655,14 +684,8 @@ fn a_prompt_sent_while_its_turn_runs_acts_on_that_turn() {
     });
     let turn = rows_where(&mut rig, |b| matches!(b, RowBody::Turn(_)))[0];
     let steered = users(&mut rig)[1];
-    let rect = screen::row(&mut rig, steered.1)
-        .expect("the steered prompt on screen")
-        .rect;
-    let at = (rect.x + rect.w - 40.0, rect.y + rect.h / 2.0);
-    rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, at)));
-    rig.pump();
-    rig.pump();
-    rig.click_label("Collapse turn");
+    rig.message_menu(steered.1);
+    rig.click_label("Collapse Turn");
     rig.nudge();
     assert_eq!(
         rig.desk().feed().unwrap().fold_open(turn.0),

@@ -849,19 +849,7 @@ fn unsent_review_comments_block_forking_without_consuming_the_draft() {
 
 /// Hovers the message whose row is `id` and clicks its control `label`.
 fn click_control(rig: &mut Rig, id: u64, label: &str) {
-    let rect = rig
-        .desk()
-        .feed()
-        .unwrap()
-        .view()
-        .surface()
-        .row_rect(id)
-        .expect("a rect");
-    rig.send(ev_host::Event::Pointer(ev_host::Pointer::new(
-        ev_host::PointerKind::Moved,
-        (rect.x + 200.0, rect.y + rect.h / 2.0),
-    )));
-    rig.pump();
+    rig.message_menu(id);
     let at = rig.center_of(label).unwrap_or_else(|| panic!("{label}"));
     rig.click(at.x, at.y);
 }
@@ -899,7 +887,7 @@ fn a_message_fork_button_forks_after_its_turn_and_leaves_the_draft() {
     let source = rig.desk().active_key().unwrap().clone();
     // the first turn's prompt forks after that turn, not at the latest
     let prompt = message_row(&mut rig, Role::User);
-    click_control(&mut rig, prompt, "Fork from this turn");
+    click_control(&mut rig, prompt, "Fork from This Turn");
     let request = called(&mut rig, &bus, 0);
     assert_eq!(bus.forks.lock().unwrap()[0].0, source);
     assert_eq!(request.seq, 9, "the first turn ends at its answer");
@@ -917,7 +905,7 @@ fn a_message_fork_button_forks_after_its_turn_and_leaves_the_draft() {
     assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "keep me");
     // an answer forks at its own message
     let answer = message_row(&mut rig, Role::Answer);
-    click_control(&mut rig, answer, "Fork from this answer");
+    click_control(&mut rig, answer, "Fork from This Answer");
     let request = called(&mut rig, &bus, 1);
     assert_eq!(request.seq, 9);
     assert_eq!(bus.sent(), [] as [ev_live::Command; 0]);
@@ -958,13 +946,13 @@ fn an_earlier_answer_forks_before_its_turns_prompt_button_would() {
     });
     // the earlier answer cuts at its own message
     let early = message_with(&mut rig, Role::Answer, "Looking first.");
-    click_control(&mut rig, early, "Fork from this answer");
+    click_control(&mut rig, early, "Fork from This Answer");
     assert_eq!(called(&mut rig, &bus, 0).seq, 14);
     confirm(&bus, 0, Ok(()));
     rig.settle("the fork finished", |desk| !desk.fork_busy());
     // the turn's prompt cuts after everything the turn said
     let prompt = message_with(&mut rig, Role::User, "second");
-    click_control(&mut rig, prompt, "Fork from this turn");
+    click_control(&mut rig, prompt, "Fork from This Turn");
     assert_eq!(called(&mut rig, &bus, 1).seq, 16);
 }
 
@@ -972,19 +960,7 @@ fn an_earlier_answer_forks_before_its_turns_prompt_button_would() {
 /// frames, so no frame after the click drains the replies it asked for.
 fn click_control_in_frames(rig: &mut Rig, id: u64, label: &str) {
     use ev_host::{Button, Event, Modifiers, Pointer, PointerKind};
-    let rect = rig
-        .desk()
-        .feed()
-        .unwrap()
-        .view()
-        .surface()
-        .row_rect(id)
-        .expect("a rect");
-    rig.send(Event::Pointer(Pointer::new(
-        PointerKind::Moved,
-        (rect.x + 200.0, rect.y + rect.h / 2.0),
-    )));
-    rig.pump();
+    rig.message_menu(id);
     let at = rig.center_of(label).unwrap_or_else(|| panic!("{label}"));
     let press = |kind| {
         Event::Pointer(Pointer {
@@ -1039,11 +1015,11 @@ fn a_message_fork_holds_the_one_slot_until_its_cut_is_known() {
     // the outbox has read its saved forks: the next fork reply is the cut
     rig.settle("the outbox is loaded", |desk| !desk.fork_busy());
     let answer = message_row(&mut rig, Role::Answer);
-    click_control_in_frames(&mut rig, answer, "Fork from this answer");
+    click_control_in_frames(&mut rig, answer, "Fork from This Answer");
     let held = hold_fork_reply(&mut rig);
     // a second fork, by its button or by /fork, waits for the first
     let prompt = message_row(&mut rig, Role::User);
-    click_control(&mut rig, prompt, "Fork from this turn");
+    click_control(&mut rig, prompt, "Fork from This Turn");
     assert_eq!(
         rig.desk().feed().unwrap().composer.notice(),
         Some("Wait for the fork operation to finish.")
@@ -1068,7 +1044,7 @@ fn a_cut_that_lands_after_its_tab_closed_forks_nothing() {
     rig.settle("the outbox is loaded", |desk| !desk.fork_busy());
     let source = rig.desk().active_key().unwrap().clone();
     let answer = message_row(&mut rig, Role::Answer);
-    click_control_in_frames(&mut rig, answer, "Fork from this answer");
+    click_control_in_frames(&mut rig, answer, "Fork from This Answer");
     let held = hold_fork_reply(&mut rig);
     // the tab closes and the same session opens again in a new one
     rig.desk().run(ev_desk::keys::Action::CloseTab);
@@ -1101,7 +1077,7 @@ fn a_message_fork_of_a_source_with_a_saved_intent_is_refused_at_once() {
     // slot or asks where to cut, so Retry stays offered
     rig.cmd('l', code::L);
     let answer = message_row(&mut rig, Role::Answer);
-    click_control_in_frames(&mut rig, answer, "Fork from this answer");
+    click_control_in_frames(&mut rig, answer, "Fork from This Answer");
     rig.pump();
     assert!(!rig.desk().fork_busy(), "no slot is held");
     assert_eq!(

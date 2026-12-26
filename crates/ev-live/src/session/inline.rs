@@ -118,20 +118,22 @@ impl Inline {
                         // child's workspace. Keep only the alt text here.
                         let mut alt = block.clone();
                         alt.kind = BlockKind::Paragraph;
-                        alt.answer_seq = None;
+                        alt.journal_seq = None;
                         if alt.text.is_empty() {
                             alt.text = Arc::from("Image");
                         }
                         Arc::new(RowBody::Text(alt))
                     }
-                    RowBody::Text(block) if block.answer_seq.is_some() => {
+                    RowBody::Text(block) if block.journal_seq.is_some() => {
                         Arc::new(RowBody::Text(crate::row::model::TextBlock {
-                            answer_seq: None,
+                            journal_seq: None,
                             ..block.clone()
                         }))
                     }
                     RowBody::Attachments(attachments) if attachments.source.is_none() => {
                         Arc::new(RowBody::Attachments(AttachmentsRow {
+                            opens: false,
+                            journal_seq: None,
                             source: Some(self.key.clone()),
                             items: Arc::clone(&attachments.items),
                         }))

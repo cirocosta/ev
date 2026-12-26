@@ -2390,6 +2390,10 @@ impl App for Desk {
         if self.expansion_modal_input(cx, target, event) || self.canvas_input(cx, target, event) {
             return;
         }
+        #[cfg(target_os = "macos")]
+        if self.control_feed_menu(cx, target, event) {
+            return;
+        }
         if self.preview_click_input(cx, event)
             || self.feed_pan_input(cx, target, event)
             || self.diagram_key_input(cx, target, event)
@@ -2503,7 +2507,10 @@ impl App for Desk {
                     && (self.row_menu.is_some() || self.link_menu.is_some())
                 {
                     self.row_menu = None;
-                    self.link_menu = None;
+                    if let Some(menu) = self.link_menu.take() {
+                        self.restore_to = Some(menu.back);
+                        self.restore_focus = true;
+                    }
                     cx.request_frame();
                 } else if key.state == ev_host::KeyState::Down
                     && key.key == ev_host::Key::Escape
