@@ -88,6 +88,47 @@ fn appends(journal: &mut Journal, events: &[Arc<Value>], count: usize) -> Vec<Sa
 
 #[test]
 #[ignore = "manual scoped performance comparison"]
+fn bench_server_journal_append_groups() {
+    const WARMUP: usize = 64;
+    // keep even the wider batch run below the normal journal limit.
+    const SAMPLES: usize = 512;
+    let records = perf::journal(&perf::id(1), "/work", 600, Mix::Real);
+    let lines: Vec<_> = records
+        .iter()
+        .map(|event| super::encode(event).unwrap())
+        .collect();
+    perf::header("pre-encoded journal groups, memory storage, one sample per batch");
+    for (width, case) in [(4, "4 records, memory"), (5, "5 records, memory")] {
+        let mut journal = journal(Box::new(Memory(Vec::new())));
+        let mut batches = lines.chunks_exact(width).cycle();
+        let samples = perf::repeat(WARMUP, SAMPLES, Duration::ZERO, || {
+            // exclude encoding and construction of the caller's batch.
+            let batch = batches.next().unwrap().to_vec();
+            let timer = Timer::start();
+            journal.append_lines(batch, AppendClass::Normal).unwrap();
+            timer.stop()
+        });
+        assert_eq!(journal.len(), (WARMUP + samples.len()) * width);
+        let measured_bytes = lines
+            .chunks_exact(width)
+            .cycle()
+            .skip(WARMUP)
+            .take(samples.len())
+            .flatten()
+            .map(bytes::Bytes::len)
+            .sum::<usize>();
+        perf::report(
+            "journal.append.group",
+            case,
+            width as u64,
+            (measured_bytes / samples.len()) as u64,
+            &samples,
+        );
+    }
+}
+
+#[test]
+#[ignore = "manual scoped performance comparison"]
 fn bench_server_journal_append() {
     let records = perf::journal(&perf::id(1), "/work", 600, Mix::Real);
     let events: Vec<_> = records.iter().cloned().map(Arc::new).collect();
