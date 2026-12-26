@@ -24,8 +24,8 @@ private func labelled(_ labels: [SessionLabel], revision: Int, life: String = "l
 
 @Test func aServerSaysWhetherItKeepsLabels() throws {
     let info = { (json: String) in try JSONDecoder().decode(ServerInfo.self, from: Data(json.utf8)) }
-    #expect(try info(#"{"api":9,"capabilities":["session-labels-v1"]}"#).hasSessionLabels)
-    #expect(try !info(#"{"api":9,"capabilities":["schedules-v1"]}"#).hasSessionLabels)
+    #expect(try info(#"{"api":10,"capabilities":["session-labels-v1"]}"#).hasSessionLabels)
+    #expect(try !info(#"{"api":10,"capabilities":["schedules-v1"]}"#).hasSessionLabels)
 }
 
 /// The id Desk makes from the same name (`edit_labels` in ev-desk).

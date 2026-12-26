@@ -46,14 +46,11 @@ pub struct SessionFacts {
     pub permissions: Arc<str>,
     /// When the session started; `None` for a log that does not say.
     pub created: Option<Time>,
-    /// The workspace inside the pod that runs the session's tools, for a
-    /// session that has one.
-    pub pod_workspace: Option<Arc<str>>,
     /// The session's working directory as its log records it, empty
-    /// before the log says. A session in a pod runs in `pod_workspace`.
+    /// before the log says.
     pub cwd: Arc<str>,
     /// The server resolves files directly in its filesystem, without a
-    /// session-specific workspace binding or pod snapshot.
+    /// session-specific workspace binding.
     pub native_file_root: bool,
     /// A turn is open or a delegation still runs: Stop does something.
     pub can_stop: bool,
@@ -114,16 +111,9 @@ impl SessionFacts {
             cwd: shared_str(&session.cwd, prev.map(|p| &p.cwd)),
             native_file_root: session.created.is_some()
                 && session.cwd.starts_with('/')
-                && session.pod.is_none()
                 && session.workspace.is_none()
                 && session.volume.is_none()
                 && session.discovery.is_none(),
-            pod_workspace: session.pod.as_ref().map(|pod| {
-                shared_str(
-                    pod.workspace(&session.cwd),
-                    prev.and_then(|p| p.pod_workspace.as_ref()),
-                )
-            }),
             can_stop: state.can_stop(),
             title_edited: state.meta.title.is_some(),
             meta_title: shared(

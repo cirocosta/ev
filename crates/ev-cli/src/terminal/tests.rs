@@ -391,13 +391,7 @@ fn session_status_reports_the_selected_place_settings_and_ended_usage() {
     );
 
     ui.args.set_remote("dev".into());
-    ui.session.pod = Some(ev_protocol::SessionPod {
-        provider: "docker".into(),
-        name: "build".into(),
-        context: "engine".into(),
-        workspace: "/work/shop".into(),
-        ..Default::default()
-    });
+    ui.session.cwd = "/work/shop".into();
     ui.state.session.settings = ev_protocol::Settings {
         provider: "fixture".into(),
         model: "small\nAccess".into(),
@@ -408,7 +402,7 @@ fn session_status_reports_the_selected_place_settings_and_ended_usage() {
     ui.state.usage.output_tokens = 140;
     assert_eq!(
         ui.session_status(),
-        "Session  abc  ·  dev\nPlace    container build on engine  ·  /work/shop\nModel    fixture / small Access  ·  effort high\nAccess   read-only\nReported tokens (ended turns)  4,200 input  ·  140 output"
+        "Session  abc  ·  dev\nPlace    /work/shop\nModel    fixture / small Access  ·  effort high\nAccess   read-only\nReported tokens (ended turns)  4,200 input  ·  140 output"
     );
 }
 
@@ -5519,7 +5513,7 @@ fn a_reconnected_peer_must_advertise_guarded_input_before_writes_resume() {
     ui.update(Update::InputCapabilities(0, Ok(()))).unwrap();
     assert!(!ui.input_capability_ready);
     let mut request = crate::test_http::accept(&listener, "GET /v1/info");
-    let response = r#"{"api":9}"#;
+    let response = r#"{"api":10}"#;
     respond(&mut request, "200 OK", response);
     drop(request);
     let failed = updates.recv_timeout(Duration::from_secs(5)).unwrap();

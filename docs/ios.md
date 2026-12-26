@@ -114,7 +114,7 @@ refused before it is sent.
 
 ## Send and recover safely
 
-The app uses [HTTP API](http-api.md) version 9. Guarded sends also
+The app uses [HTTP API](http-api.md) version 10. Guarded sends also
 require the `session-inputs-v3` capability and a session incarnation.
 If the capability is missing, keep the draft and upgrade the server.
 If an older session still lacks an incarnation, it remains readable;

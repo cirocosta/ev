@@ -26,7 +26,7 @@ import Testing
     let old = CapabilityAndPhotoStub.client(pairing: "old")
     let replacement = CapabilityAndPhotoStub.client(pairing: "new")
     let info = try JSONDecoder().decode(
-        ServerInfo.self, from: Data(#"{"api":9,"capabilities":["session-inputs-v3"]}"#.utf8)
+        ServerInfo.self, from: Data(#"{"api":10,"capabilities":["session-inputs-v3"]}"#.utf8)
     )
     let session = try JSONDecoder().decode(
         SessionInfo.self, from: Data(#"{"id":"s","status":"running","turn":"t1","incarnation":"life"}"#.utf8)
@@ -121,7 +121,7 @@ struct HeldStopTests {
         let old = HeldStopStub.makeClient(pairing: "old")
         let replacement = HeldStopStub.makeClient(pairing: "new")
         let info = try JSONDecoder().decode(
-            ServerInfo.self, from: Data(#"{"api":9,"capabilities":["session-inputs-v3"]}"#.utf8)
+            ServerInfo.self, from: Data(#"{"api":10,"capabilities":["session-inputs-v3"]}"#.utf8)
         )
         let row = try JSONDecoder().decode(
             SessionInfo.self, from: Data(#"{"id":"s","status":"running","turn":"t1","incarnation":"life"}"#.utf8)

@@ -145,7 +145,6 @@ impl Desk {
         ui: &mut Ui,
         serial: u64,
         key: &SessionKey,
-        snap: &ev_live::SessionSnap,
         out: &mut Out,
     ) {
         if out.switch_blocked {
@@ -158,7 +157,7 @@ impl Desk {
             ui.clipboard_set_at(&text, order);
         }
         if let Some(witness) = out.open_transcript.take() {
-            self.request_transcript(serial, key, snap, witness);
+            self.request_transcript(serial, key, witness);
         }
         if let Some(save) = out.save.take() {
             self.save_field(serial, key, save);
@@ -213,11 +212,10 @@ impl Desk {
         &mut self,
         serial: u64,
         key: &SessionKey,
-        snap: &ev_live::SessionSnap,
         witness: Result<TranscriptWitness, &'static str>,
     ) {
         let host = NoticeHost::Resource(Resource::View(serial));
-        if self.local.is_some() || snap.facts.pod_workspace.is_some() {
+        if self.local.is_some() {
             self.notify_at(
                 host,
                 "Open Transcript requires a session with native file access".into(),
@@ -286,9 +284,7 @@ impl Desk {
                 .and_then(|at| self.tabs.get(at))
                 .is_some_and(|tab| {
                     let snap = tab.data.slot().load();
-                    snap.facts.pod_workspace.is_none()
-                        && snap.transcript_owner()
-                            == Some((witness.incarnation.as_str(), &witness.origin))
+                    snap.transcript_owner() == Some((witness.incarnation.as_str(), &witness.origin))
                 })
     }
 

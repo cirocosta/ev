@@ -36,7 +36,6 @@ fn start() -> Vec<Signal> {
             "settings": {
                 "provider": "claude", "model": "m", "effort": "high", "permissions": "ask"
             },
-            "pod": {"provider": "docker", "name": "n", "workspace": "/pod/w"},
             "instruction_sources": [
                 {"path": "/w/AGENTS.md", "text": "a"}, {"path": "/w/B.md", "text": "b"}
             ],
@@ -46,7 +45,7 @@ fn start() -> Vec<Signal> {
 }
 
 #[test]
-fn a_session_event_gives_provider_permissions_pod_skills_and_sources() {
+fn a_session_event_gives_provider_permissions_directory_skills_and_sources() {
     let mut folder = Folder::new("0123456789abcdef0123".into());
     folder.apply(start());
     let snap = snap(&mut folder);
@@ -55,7 +54,6 @@ fn a_session_event_gives_provider_permissions_pod_skills_and_sources() {
     assert_eq!(&*facts.permissions, "ask");
     assert_eq!(&*snap.model, "m");
     assert_eq!(&*snap.effort, "high");
-    assert_eq!(facts.pod_workspace.as_deref(), Some("/pod/w"));
     assert_eq!(&*facts.cwd, "/w", "the directory the log records");
     assert_eq!(facts.instruction_sources, 2);
     assert_eq!(&*facts.skills.root, "/w");

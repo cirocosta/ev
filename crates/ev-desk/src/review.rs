@@ -1626,7 +1626,7 @@ impl Desk {
     pub(crate) fn repository_review_root(&self, owner: &SessionKey) -> Option<String> {
         let session = self.tabs.get(self.tabs.find(owner)?)?;
         let facts = &session.data.facts().facts;
-        (facts.pod_workspace.is_none() && facts.cwd.starts_with('/')).then(|| facts.cwd.to_string())
+        facts.cwd.starts_with('/').then(|| facts.cwd.to_string())
     }
 
     /// The tab that reads exactly `pull`, on `machine` at `root`, when one is
