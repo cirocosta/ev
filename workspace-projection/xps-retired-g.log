@@ -1,0 +1,19 @@
+   Compiling ev-protocol v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-protocol)
+   Compiling ev-client v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-client)
+   Compiling ev-store v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-store)
+   Compiling ev-tools v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-tools)
+   Compiling ev-provider v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-provider)
+   Compiling ev-voice v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-voice)
+   Compiling ev-remote v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-remote)
+   Compiling ev-session v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-session)
+   Compiling ev-server v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 34.34s
+     Running unittests src/lib.rs (/home/cirocosta/.cache/dot-ev2334.lSyMMY/target/debug/deps/ev_server-34b60ff3007dd998)
+
+running 3 tests
+test api::tests::retired_goal_turn_budget_requests_do_not_change_state ... ok
+test api::tests::retired_session_cannot_read_host_files_or_run_commands ... ok
+test api::tests::retired_volume_placement_is_refused_before_preparation ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 427 filtered out; finished in 0.01s
+

@@ -1,0 +1,25 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s
+     Running unittests src/lib.rs (/home/cirocosta/.cache/dot-ev2334.lSyMMY/target/debug/deps/ev_session-84bce3d1136693d2)
+
+running 18 tests
+test tests::listing::a_damaged_journal_blocks_no_delete_or_archive_of_another_session ... ok
+test tests::listing::a_damaged_journal_lists_as_a_row_and_stays_strict_to_load ... ok
+test tests::listing::a_damaged_journal_still_holds_the_workspace_it_works_in ... ok
+test tests::listing::a_dormant_point_read_sees_an_append_after_a_warm_listing ... ok
+test tests::listing::a_first_delete_after_restart_preloads_kept_dependency_rows ... ok
+test tests::listing::a_journal_that_cannot_be_opened_is_not_skipped_as_a_dependent ... ok
+test tests::listing::a_listing_during_a_create_lists_its_journal ... ok
+test tests::listing::a_replaced_journal_cannot_reuse_its_cached_links ... ok
+test tests::listing::a_volume_deletion_is_held_by_sessions_in_it_in_every_state ... ok
+test tests::listing::a_write_leaves_the_summary_current_for_readers_without_the_lock ... ok
+test tests::listing::archiving_without_workspace_removal_leaves_the_catalog_cold ... ok
+test tests::listing::deleting_a_parent_is_held_by_its_children_in_every_state ... ok
+test tests::listing::kept_summaries_follow_every_change_a_listing_shows ... ok
+test tests::listing::listings_share_the_summaries_that_did_not_change ... ok
+test tests::listing::loaded_row_and_reuse_key_share_one_shell_count ... ok
+test tests::listing::loading_and_unloading_move_the_generation ... ok
+test tests::listing::summaries_name_the_default_provider_for_legacy_sessions ... ok
+test tests::listing::unloaded_sessions_list_no_shells_rather_than_none ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 1174 filtered out; finished in 2.11s
+

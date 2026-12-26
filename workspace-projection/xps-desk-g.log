@@ -1,0 +1,6 @@
+    Checking ev-protocol v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-protocol)
+    Checking ev-client v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-client)
+    Checking ev-voice v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-voice)
+    Checking ev-live v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-live)
+    Checking ev-desk v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-desk)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.63s

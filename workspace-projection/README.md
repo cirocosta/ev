@@ -43,3 +43,17 @@ Peak RSS process median 689,684,480 → 689,520,640 bytes, approximately unchang
 Actual native Time Profiler captures of both benchmark binaries, with EV_MESSAGE_FOLD_ITERATIONS=64 and `ev-profiler record DIR --time-limit 8s -- BINARY`; raw Instruments time-profile XML gzipped and summary/top JSON included. Diff used `ev-profiler diff BEFORE AFTER --alias message-fold-base=message-fold-head --cost total --limit 20` to match module names. Base 827 samples over 872ms recorded; head 988 samples over 1.06s. Weighted shares (not measured function durations): AuthoritativeState::apply 51.75%→49.80%; prepare_event 7.98%→4.86%; retain 33.01%→31.07%. Absolute capture weight differs; do not claim a speedup from these shares. Instrumentation timings separately recorded; repeated uninstrumented measurements are the appropriate bounded comparison.
 
 Initial strict lint found one formatting-only warning (explicit unit-pattern): authority/text.rs uses `retired_workspace_base: _` rather than `()`. The append-only fix is head 2b9e7b846b23f324ef178e870a040447bd7443fa. Local integration on a31119a61d5e788b5f4bafc78c623edf3b3677f9 is 2a734b5a5024baf3482375ef3a041d936c23e411, tree 032808893514047d7e77ca92e624a30c7c33243a; precisely one unit-pattern token change from the tested c2cb2b2 tree. The source file SHA256 on both Mac and XPS is c3161ca3a72dcaf565086202b1062fff0f52d5d3e60eb8e52db1a3e2d880a01c. Tests and replay profiles above measure a017838/c2cb2b2 before the lint-only token change; no runtime behavior or performance gain implied by this correction.
+
+After final unit-pattern fix, strict Clippy on candidate 2a734b5 passed:
+`cargo clippy --locked --offline -p ev-protocol -p ev-client -p ev-live -p ev-session -p ev-tools --all-targets -- -D warnings`. Protocol tests rerun: 177 unit, 189 integration, 1 doc pass.
+
+After G #2341 landed on main e7380622ef395b80a32d9bc4f3bc7b180798cc81, both C commits cherry-picked cleanly (no conflicts or remote history rewrite): integration candidate f0bc38469e74f701390c4ea9670419aae01e439a, tree 316c721bd05bfb2c8a0073c4bb8ceccf4909bedd. Delta from 2a734b5 is exactly six G source paths; checksummed changed files and verified deleted files on XPS against Mac candidate in g-integration-sha256.txt. Targeted integration verification follows.
+
+Latest integration f0bc384 all tests green:
+- strict Clippy all-targets protocol/client/live/session/tools, no warnings, 12.14s
+- current `session_self` volume-identity 1/1; `volumes::tests` 48/48; `listing::` 18/18
+- server retired-contract refusal regressions 3/3; archive receipt preservation control 1/1
+- Linux Desk preview compile check passed
+- all prior full protocol/client/server tests and Mac scripted native-platform checks listed above. No performance claim beyond the measured branch workload.
+
+The XPS task checkout was disposable; all changed G files matched the integration candidate, compiler cache was task-owned/shared only. Mac task-owned C target (530 MiB) removed after preserving logs and saved benchmark binaries; no shared or active targets removed by this lane.

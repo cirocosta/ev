@@ -1,0 +1,8 @@
+    Checking ev-protocol v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-protocol)
+    Checking ev-client v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-client)
+    Checking ev-tools v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-tools)
+    Checking ev-provider v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-provider)
+    Checking ev-store v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-store)
+    Checking ev-live v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-live)
+    Checking ev-session v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-session)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 23.76s
