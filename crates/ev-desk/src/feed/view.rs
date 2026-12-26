@@ -30,6 +30,9 @@
 use std::sync::Arc;
 
 use ev_draw::color::Paint;
+use ev_draw::frame::Slot as DrawSlot;
+use ev_draw::geom::{Point, Rect};
+use ev_draw::instance::Instance;
 use ev_live::row::model::Role;
 use ev_live::{Hub, RowBody, SessionKey, SessionSnap, Slot, Status};
 use ev_ui::surface::{Anchor, Change, Surface};
@@ -1560,6 +1563,57 @@ impl FeedTab {
             self.stand_in = None;
         }
         self.stand_in.as_mut().unwrap_or(&mut self.view)
+    }
+
+    /// Soften the ink at the hard clip, without taking input or moving it.
+    pub(crate) fn paint_bottom_fade(&self, cx: &mut ev_ui::PaintCx) {
+        if self.view.visible_rect(cx).is_none() {
+            return;
+        }
+        let surface = self.view.surface();
+        let clip = self
+            .view
+            .presented_clip()
+            .intersect(surface.shown_viewport());
+        if clip.is_empty() {
+            return;
+        }
+        let bottom = clip.max().y;
+        let height = 18.0_f32.min(clip.h);
+        let band = Rect::new(clip.x, bottom - height, clip.w, height).intersect(clip);
+        let frame = cx.frame();
+        // Keep later slot IDs and Metal's retained-list slot count stable
+        // when only the transient fade toggles.
+        let slot = frame.slot(DrawSlot::new(Point::default(), band, 1.0));
+        if !surface.shown_rows().any(|row| {
+            if row.rect.y >= bottom
+                || row.rect.max().y <= bottom
+                || row.rect.intersect(clip).is_empty()
+            {
+                return false;
+            }
+            // A missing chunk paints a placeholder over the row's rect.
+            row.chunk.is_none_or(|chunk| {
+                super::paint::prepared_content_y(chunk).is_some_and(|(top, end)| {
+                    let seam = bottom - row.rect.y;
+                    top < seam && seam < end
+                })
+            })
+        }) {
+            return;
+        }
+
+        // reuse the tab edge's soft quad. Keep the ramp shallow and
+        // the other three sides far enough away to make it straight.
+        let blur = height / 1.5;
+        let quad = Rect::new(
+            clip.x - blur,
+            bottom - blur / 2.0,
+            clip.w + 2.0 * blur,
+            2.0 * blur,
+        );
+        let fill = Paint::indexed(ev_ui::slot::BACKGROUND);
+        frame.over(Instance::shadow(quad, fill, 0.0, blur), slot);
     }
 
     /// Paints what stands in for the feed, if anything does.

@@ -73,6 +73,7 @@ mod feed_credentials;
 mod feed_credentials_footer;
 mod feed_credentials_recovery;
 mod feed_expand;
+mod feed_fade;
 mod feed_follow;
 mod feed_group_edges;
 mod feed_group_failure;

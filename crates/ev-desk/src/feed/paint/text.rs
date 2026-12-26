@@ -646,12 +646,13 @@ pub(super) fn block(c: &mut Canvas, b: &TextBlock, syntax: &[SyntaxSpan]) -> f32
         0.0
     };
     let y = top_edge + top_pad;
+    let control = control(c.row);
     let mut body = Body {
         x,
         w,
         y,
         bubble,
-        hug: bubble && first && last && control(c.row).is_none(),
+        hug: bubble && first && last && control.is_none(),
         end: shown_end(c.row, b),
         fit: None,
     };
@@ -686,8 +687,12 @@ pub(super) fn block(c: &mut Canvas, b: &TextBlock, syntax: &[SyntaxSpan]) -> f32
         BlockKind::Image { .. } => image(c, b, &body),
         BlockKind::Diagram { .. } => visual::mermaid(c, b, (body.x, body.y, body.w)),
     };
+    // the block's padding is not trailing if the row paints across or below it
+    if bubble || b.interrupted || control.is_some() {
+        c.painted_end = None;
+    }
     let mut used = used;
-    if let Some(words) = control(c.row) {
+    if let Some(words) = control {
         // the control sits under the text, inside the bubble
         let at = y + used + 2.0;
         let width = c.width(&words, tint(st.small, slots::LINK)) + 8.0;
@@ -734,6 +739,9 @@ pub(super) fn block(c: &mut Canvas, b: &TextBlock, syntax: &[SyntaxSpan]) -> f32
         }
     } else if b.role == Role::Voice {
         spoken_mark(c, slot::ACCENT, (c.left, y), base.line_height);
+        if let Some(end) = &mut c.painted_end {
+            *end = end.max(y + f32::midpoint(base.line_height, SPOKEN_MARK));
+        }
     } else if b.role == Role::Note && b.opens && c.row.before() != Before::CommentaryHead {
         c.gutter_kind(
             Icon::MessageSquareText,
@@ -741,6 +749,9 @@ pub(super) fn block(c: &mut Canvas, b: &TextBlock, syntax: &[SyntaxSpan]) -> f32
             c.left,
             (y, base.line_height),
         );
+        if let Some(end) = &mut c.painted_end {
+            *end = end.max(y + f32::midpoint(base.line_height, super::GUTTER_KIND));
+        }
     }
     c.flush();
     bottom
@@ -997,6 +1008,7 @@ fn image(c: &mut Canvas, b: &TextBlock, body: &Body) -> f32 {
                 Placed::Failed(_)
             ) {
                 c.hit(rect, Hit::WorkspaceRaster);
+                c.painted_end = Some(rect.max().y);
                 return h + 8.0;
             }
         }

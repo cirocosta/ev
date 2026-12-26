@@ -86,7 +86,7 @@ pub fn turn(c: &mut Canvas, head: &TurnHead) -> f32 {
 /// The end of a turn.
 pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
     let st = c.st;
-    let mut top = edited::card(c, &end.edited);
+    let (mut top, card_end) = edited::card(c, &end.edited);
     let (x, right) = (c.left, c.right());
     // recovery guidance wraps in full, with its action below it
     if let Some(connection) = &end.missing_key {
@@ -115,6 +115,7 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
     }
     let failed = end.error.is_some() || end.missing_key.is_some();
     if !failed && !c.row.pointed() {
+        c.painted_end = Some(card_end);
         return top + END_LINE;
     }
     // a turn with no prompt bubble keeps its Context here, at the right;

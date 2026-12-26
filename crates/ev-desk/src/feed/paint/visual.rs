@@ -233,6 +233,10 @@ pub fn mermaid(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32
             let body = Rect::new(x + PAD, top + header, inner, dh * fit);
             c.cx.builder.hit(body, crate::feed::hit::EXPAND);
             tiles(c, (layout_key, diagram), (body, fit), row);
+            if !c.document {
+                // the pose clips even rounded-up tiles to the body
+                c.painted_end = Some(body.max().y);
+            }
             TOP + height
         }
     }

@@ -49,6 +49,7 @@ pub mod visual;
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use ev_draw::chunk::Chunk;
 use ev_draw::color::Paint;
 use ev_draw::geom::{Point, Rect, Size};
 use ev_draw::instance::Instance;
@@ -378,6 +379,8 @@ pub struct Canvas<'a, 'b> {
     /// Quads that go over the block's own background, which a painter
     /// puts down last (see [`Canvas::quad_over`]).
     over: Vec<(Rect, u8, f32)>,
+    // painters that reserve a blank footer keep it out of the fade extent
+    painted_end: Option<f32>,
 }
 
 impl<'a, 'b> Canvas<'a, 'b> {
@@ -396,6 +399,7 @@ impl<'a, 'b> Canvas<'a, 'b> {
             left: col_left + indent,
             w: (col_w - indent).max(80.0),
             over: Vec::new(),
+            painted_end: None,
         }
     }
 
@@ -702,6 +706,19 @@ impl Prepare for FeedPrepare {
     }
 }
 
+// Keep the content extent with the prepared chunk, not the live row: a
+// held chunk can outlive the row revision and its gap. A zero-width hit
+// can't receive input, and writing it last makes the lookup constant time.
+const CONTENT_EXTENT: u64 = u64::MAX;
+
+pub(super) fn prepared_content_y(chunk: &Chunk) -> Option<(f32, f32)> {
+    if chunk.instance_count() == 0 && chunk.images().is_empty() && chunk.image_content().is_none() {
+        return None;
+    }
+    let extent = chunk.hit_rect(CONTENT_EXTENT)?;
+    Some((extent.y, extent.max().y))
+}
+
 impl FeedPrepare {
     pub(crate) fn prepare_with_syntax(
         &self,
@@ -717,6 +734,12 @@ impl FeedPrepare {
         cx.builder.shift(gap);
         let mut c = Canvas::new(self, cx, row);
         let height = Self::paint(&mut c, row, syntax);
+        let painted_end = c.painted_end.unwrap_or(height);
+        if painted_end > 0.0 {
+            // the builder applies the same shift as it did to the content
+            c.cx.builder
+                .hit(Rect::new(0.0, 0.0, 0.0, painted_end), CONTENT_EXTENT);
+        }
         c.finish(gap + height)
     }
 
