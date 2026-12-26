@@ -328,6 +328,12 @@ and a merge by squash, merge commit, or rebase. **Approve** sends the text in th
 merge asks you to confirm. Both apply to the commit you are reading. If GitHub's answer is lost, **Check
 again** asks about the same write and does not send it twice.
 
+If Quit would lose a local comment or unanswered operation, Desk shows its recovery dialog, even
+for a closed PR tab or unavailable server. **Copy draft** copies all the text, and **Copy operation
+details** preserves the original write identity when present. Keep working or explicitly discard the
+local work, then quit again. Discarding a receipt does not undo an operation that may already have
+been applied; the dialog never sends anything.
+
 ### Monitor a pull request
 
 ```sh
