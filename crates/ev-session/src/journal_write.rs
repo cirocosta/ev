@@ -287,7 +287,7 @@ impl Session {
         let ReplayedRecords {
             kinds,
             queued_input,
-        } = self.replay_records(owner)?;
+        } = self.replay_records(owner, ReplayMode::SettleWork)?;
         if cause.is_some() || kinds.iter().any(|kind| kind == "delegation") {
             self.enable_remote_refill();
         }
@@ -344,14 +344,14 @@ impl Session {
     /// Callers must check whether the pending records belong to their operation.
     pub(super) fn replay_journal_only(&self, owner: &mut Inner) -> Result<()> {
         check_storage_replay(owner, ReplayMode::JournalOnly)?;
-        self.replay_records(owner)?;
+        self.replay_records(owner, ReplayMode::JournalOnly)?;
         if owner.state.turn.is_none() {
             owner.recovery_usage = ev_protocol::model::Usage::default();
         }
         Ok(())
     }
 
-    fn replay_records(&self, owner: &mut Inner) -> Result<ReplayedRecords> {
+    fn replay_records(&self, owner: &mut Inner, mode: ReplayMode) -> Result<ReplayedRecords> {
         // a group repairs as a unit: all of its records, then each applied
         // and published in order.
         if owner.journal.pending() {
@@ -364,14 +364,16 @@ impl Session {
         let retried = owner.journal.retry()?;
         // a shell receipt is not model work, even when it is the only
         // admitted record of a refused opening.
-        let queued_input = match retried.as_slice() {
-            [(event, _)]
+        let queued_input = match (mode, retried.as_slice()) {
+            (ReplayMode::SettleWork, [(event, _)])
                 if text(event, "type") == "input"
                     && text(&event["input"], "from") != ev_protocol::INPUT_FROM_HUMAN_SHELL =>
             {
                 Some(text(&event["input"], "id").to_owned())
             }
-            [(event, _)] => async_questions::as_operation(event).and_then(|op| op.input),
+            (ReplayMode::SettleWork, [(event, _)]) => {
+                async_questions::as_operation(event).and_then(|op| op.input)
+            }
             _ => None,
         };
         let mut kinds = Vec::with_capacity(retried.len());
