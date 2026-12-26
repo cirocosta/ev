@@ -303,6 +303,7 @@ fn profile_walk(
     let range = range.unwrap_or((i64::MIN, i64::MAX));
     let mut earliest = i64::MAX;
     let mut latest = i64::MIN;
+    let mut coverage = Vec::new();
     for turn in &root.turns {
         walk.visit()?;
         let Some(head) = turn.nodes.first() else {
@@ -320,7 +321,7 @@ fn profile_walk(
                 identity: None,
             })
         });
-        let mut coverage = Vec::new();
+        coverage.clear();
         context.add(
             frame.as_mut().unwrap_or(&mut output),
             &turn.nodes[1..],
