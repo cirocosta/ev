@@ -19,9 +19,8 @@
 //!   began. if the two overlap, neither is known to be newer: the row stays, but
 //!   is not trusted until a later look settles whether its journal exists.
 //!
-//! no port is called while a catalog lock is held. change notifications do
-//! not wait for state readers; retirement still installs its row under the
-//! state lock. hooks do no I/O. the read operations may
+//! no port is called while a catalog lock is held. hooks queue notices
+//! without waiting for state readers and do no I/O. the read operations may
 //! block on I/O, on another reader's flight and on the loaded source, so they
 //! must not run under session locks. [`Catalog::kept`] and
 //! [`Catalog::listing_generation`] are exempt: they never wait for a port.
@@ -729,6 +728,21 @@ pub struct Cache {
     pub projection_version: u32,
 }
 
+/// one undrained notice per id, with the common change path storing no row.
+struct Notices<E> {
+    changed: HashSet<SessionId>,
+    retired: BTreeMap<SessionId, (FileKey, Content<E>)>,
+}
+
+impl<E> Default for Notices<E> {
+    fn default() -> Self {
+        Self {
+            changed: HashSet::new(),
+            retired: BTreeMap::new(),
+        }
+    }
+}
+
 pub struct Catalog<S: Sessions> {
     sessions: S,
     directory: Box<dyn Directory>,
@@ -737,7 +751,7 @@ pub struct Catalog<S: Sessions> {
     cache_loaded: OnceLock<()>,
     state: Mutex<State<S::Entry>>,
     /// coalesces change notices without waiting for a state reader.
-    changes: Mutex<HashSet<SessionId>>,
+    notices: Mutex<Notices<S::Entry>>,
     /// signalled when a flight ends.
     landed: Condvar,
     generation: Arc<AtomicU64>,
@@ -779,7 +793,7 @@ impl<S: Sessions> Catalog<S> {
                 version: 0,
                 saved_version: 0,
             }),
-            changes: Mutex::default(),
+            notices: Mutex::default(),
             landed: Condvar::new(),
             generation: Arc::default(),
             folding: Mutex::new(0),
@@ -794,8 +808,13 @@ impl<S: Sessions> Catalog<S> {
     /// a session was created, forked, loaded, unloaded, deleted or appended to
     /// while unloaded. call after the change is visible through the ports.
     pub fn changed(&self, id: SessionId) {
-        lock(&self.changes).insert(id);
+        let superseded = {
+            let mut pending = lock(&self.notices);
+            pending.changed.insert(id);
+            pending.retired.remove(&id)
+        };
         self.touched();
+        drop(superseded);
     }
 
     /// apply notices before observing state or validating work begun outside
@@ -803,9 +822,20 @@ impl<S: Sessions> Catalog<S> {
     /// does not hold the inbox mutex.
     fn state_with_changes(&self) -> MutexGuard<'_, State<S::Entry>> {
         let mut state = lock(&self.state);
-        let changes = std::mem::take(&mut *lock(&self.changes));
-        for id in changes {
+        let Notices { changed, retired } = std::mem::take(&mut *lock(&self.notices));
+        for id in changed {
             state.note_change(id);
+        }
+        for (id, (key, content)) in retired {
+            let record = state.note_change(id);
+            let slot = Slot {
+                observed: record.revision,
+                // unchecked, so a load that raced this unload is still noticed.
+                source: Source::File { key, checked: None },
+                content: succeed(content, record.slot.as_deref()),
+            };
+            record.slot = Some(Arc::new(slot));
+            state.version += 1;
         }
         state
     }
@@ -824,19 +854,13 @@ impl<S: Sessions> Catalog<S> {
             self.sessions.set_watchers(&mut entry, 0);
             Content::Row(Shown::new(entry))
         });
-        {
-            let mut state = self.state_with_changes();
-            let record = state.note_change(id);
-            let slot = Slot {
-                observed: record.revision,
-                // unchecked, so a load that raced this unload is still noticed.
-                source: Source::File { key, checked: None },
-                content: succeed(content, record.slot.as_deref()),
-            };
-            record.slot = Some(Arc::new(slot));
-            state.version += 1;
-        }
+        let superseded = {
+            let mut pending = lock(&self.notices);
+            pending.changed.remove(&id);
+            pending.retired.insert(id, (key, content))
+        };
         self.touched();
+        drop(superseded);
     }
 
     // -------------------------------------------------------- operations
