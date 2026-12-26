@@ -51,7 +51,7 @@ func aRefusedSetupIsNotCountedRunning() async throws {
     let refused = try session(
         "r",
         "provisioning",
-        #"{"ready":false,"error":{"code":"pool_capacity","message":"no free slots"}}"#
+        #"{"ready":false,"error":{"message":"source unavailable"}}"#
     )
     let task = Task { await model.refresh() }
     await lists.settle(requests: 2)
