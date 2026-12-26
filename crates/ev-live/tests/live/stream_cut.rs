@@ -259,6 +259,8 @@ fn list_streams_each_prefix_with_the_full_parsers_rows() {
         "- **2 files**\n- **`src/lib.rs`**: code\n- `--flag` option",
         "Intro.\n\n- **café**\n- a `code_span`\n- * nested\n  - another",
         "- **done**\n- **open\n- `unclosed\n- still a sibling",
+        "- _one_\n- __two__\n- _open\n  continuation_\n  - nested",
+        "- __one__\n- _two_\n- ___\n- _ _ _\n- three",
         "- **one**\n- **two**\n- [link](https://example.org)",
         "- **one**\n- **two**\n- [x] done\n- **three**",
         "- **one**\n- **two**\n- * nested\n  - `child`",
