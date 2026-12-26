@@ -250,9 +250,9 @@ impl Transport {
     /// same allocation as before when nothing changed. A listing that is
     /// large decodes on the blocking pool.
     pub async fn list_again(&self, last: &mut Listed) -> Result<Arc<Vec<SessionInfo>>, Error> {
-        let tag = last.tag.clone();
+        let tag = last.tag.as_deref();
         let mut request = self.request(reqwest::Method::GET, SESSIONS);
-        if let Some(tag) = &tag {
+        if let Some(tag) = tag {
             request = request.header(reqwest::header::IF_NONE_MATCH, tag);
         }
         let mut reply = self.exchange(request, MAX_LISTING).await?;

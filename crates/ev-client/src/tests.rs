@@ -455,6 +455,35 @@ fn listing_again_reuses_an_unchanged_answer() {
     );
 }
 
+#[tokio::test]
+async fn async_listing_reuses_tagged_answers_and_clears_the_tag_when_absent() {
+    let body = r#"[{"id":"a","cwd":"/","status":"idle","updated":"2026-01-02T03:04:05Z"}]"#;
+    let tagged =
+        crate::scripted::ok(body).replacen("Content-Type:", "ETag: \"1\"\r\nContent-Type:", 1);
+    let (transport, mut seen, server) = crate::scripted::serve(vec![
+        tagged,
+        "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n".into(),
+        crate::scripted::ok(body),
+        crate::scripted::ok(body),
+    ])
+    .await;
+    let mut last = Listed::default();
+    let first = transport.list_again(&mut last).await.unwrap();
+    let again = transport.list_again(&mut last).await.unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &again));
+    assert_eq!(transport.list_again(&mut last).await.unwrap(), first);
+    assert_eq!(transport.list_again(&mut last).await.unwrap(), first);
+    for tag in [None, Some("\"1\""), Some("\"1\""), None] {
+        let request = seen.recv().await.unwrap();
+        let sent = request.head.lines().find_map(|line| {
+            let (name, value) = line.split_once(": ")?;
+            name.eq_ignore_ascii_case("if-none-match").then_some(value)
+        });
+        assert_eq!(sent, tag);
+    }
+    server.await.unwrap();
+}
+
 #[test]
 fn archive_review_allows_blank_summary_but_preserves_size_limit() {
     for summary in ["", " \n\t"] {
