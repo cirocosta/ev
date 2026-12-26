@@ -70,3 +70,59 @@ extension Composer {
         return (jpeg, "image/jpeg")
     }
 }
+
+extension Composer {
+    /// How many more images the draft can take: the server takes eight
+    /// per message, counting those still on their way.
+    var room: Int {
+        Self.room(attached: attachments.count, pending: pending)
+    }
+
+    /// Pin the destination at the tap, before a task or picker can outlive the session.
+    func captureIncarnation() -> String? {
+        do {
+            return try model.setupIncarnation()
+        } catch {
+            model.error = ErrorText(error)
+            return nil
+        }
+    }
+
+    /// Picked and pasted images, one queue: their places are held before
+    /// anything is awaited, so a paste while a pick uploads, or two quick
+    /// pastes, never take more than eight between them.
+    func add(_ loads: [() async -> Data?], to incarnation: String) {
+        let taken = min(loads.count, room)
+        if taken < loads.count {
+            model.error = "A message can have up to 8 images."
+        }
+        guard taken > 0 else { return }
+        pending += taken
+        Task { await upload(loads.prefix(taken), incarnation: incarnation) }
+    }
+
+    private func upload(_ loads: ArraySlice<() async -> Data?>, incarnation: String) async {
+        for (i, load) in loads.enumerated() {
+            defer { pending -= 1 }
+            guard let data = await load() else {
+                model.error = "This image could not be read."
+                continue
+            }
+            let photo: Photo
+            do {
+                photo = try await Self.prepare(data)
+            } catch {
+                // one the server would refuse: nothing was uploaded for
+                // it and no preview made. the rest still go.
+                model.error = ErrorText(error)
+                continue
+            }
+            if let attachment = await model.upload(
+                photo.bytes, mime: photo.mime, name: "photo-\(i + 1)", expectedIncarnation: incarnation
+            ), model.inputAvailable(incarnation) {
+                previews[attachment.ref] = photo.preview
+                attachments.append(attachment)
+            }
+        }
+    }
+}
