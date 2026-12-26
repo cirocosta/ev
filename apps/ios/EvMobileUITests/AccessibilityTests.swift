@@ -88,7 +88,10 @@ final class AccessibilityTests: XCTestCase {
             let app = XCUIApplication()
             app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? "", "EV_AUDIT_BROKEN": "1"]
             app.launch()
-            XCTAssertTrue(app.staticTexts["What would you like to do?"].waitForExistence(timeout: 30), "not the home page")
+            XCTAssertTrue(
+                app.staticTexts["What would you like to do?"].waitForExistence(timeout: 30),
+                "not the home page"
+            )
             let found = audit(app, page: "home")
             XCTAssertTrue(found.contains { !$0.hasSuffix(" (in bar)") }, "the audit let a 12-point unnamed button pass")
             XCTAssertTrue(found.contains { $0.hasSuffix(" (in bar)") }, "the audit let a broken button of the bar pass")
