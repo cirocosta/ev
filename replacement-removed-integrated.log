@@ -1,0 +1,612 @@
+revision fc4534494d2bd7539459e28663764265e3f87cec
+   Compiling ev-protocol v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-protocol)
+   Compiling ev-store v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.19s
+     Running unittests src/lib.rs (/home/cirocosta/.cache/dot-ev2334.lSyMMY/target/debug/deps/ev_store-35412b8b8c234b28)
+
+running 108 tests
+test fs::tests::refused_files_and_directories_are_named ... ok
+test instructions::tests::the_total_bound_counts_each_source_as_formatted ... ok
+test fs::tests::a_tree_ends_with_a_full_sync_of_its_root ... ok
+test interval::tests::anchored_ticks_coalesce_and_expire ... ok
+test interval::tests::a_record_names_its_format_version ... ok
+test interval::tests::a_timer_that_never_ran_expires ... ok
+test interval::tests::declined_owner_validation_leaves_no_record ... ok
+test interval::tests::creation_requires_existing_private_parent ... ok
+test interval::tests::creation_holds_owner_guard_through_publication ... ok
+test interval::tests::an_ended_schedule_says_why_and_stays_ended ... ok
+test interval::tests::create_granted_reopens_with_authorized_delivery ... ok
+test interval::tests::concurrent_granted_creation_keeps_only_the_winning_grant ... ok
+test interval::tests::create_granted_rejects_invalid_and_existing_records ... ok
+test interval::tests::a_timer_cannot_pause_or_become_a_ticker ... ok
+test interval::tests::binding_requires_current_grant_and_uses_its_instruction ... ok
+test interval::tests::deletion_fences_creation_during_publish ... ok
+test interval::tests::pause_discards_pending ... ok
+test interval::tests::pause_is_revision_aware_and_skips_ticks ... ok
+test interval::tests::resume_skips_ticks_without_an_intervening_advance ... ok
+test interval::tests::validates_and_handles_extreme_clock_values ... ok
+test interval::tests::deleted_schedule_cannot_recover_revoked_consent ... ok
+test notify::subscription_tests::a_corrupt_file_is_kept_aside_and_the_center_starts_empty ... ok
+test interval::tests::malformed_markers_fail_closed_without_hiding_unreadable_records ... ok
+test interval::tests::next_run_projects_elapsed_ticks_without_advancing_the_stored_cursor ... ok
+test interval::tests::a_clock_that_goes_backward_does_not_run_a_tick_twice ... ok
+test interval::tests::invalid_binding_does_not_consume_occurrence ... ok
+test notify::subscription_tests::a_row_the_same_write_prunes_gets_only_its_removal ... ok
+test notify::subscription_tests::a_turn_watched_to_its_end_is_not_raised_after_the_watcher_leaves ... ok
+test interval::tests::a_timer_waits_past_its_due_time_and_runs_once ... ok
+test notify::subscription_tests::forgetting_a_slot_drops_its_delivery_marker ... ok
+test interval::tests::bound_tick_cannot_be_recreated_and_completion_is_exact ... ok
+test notify::subscription_tests::subscription_does_not_keep_its_owner_alive ... ok
+test notify::subscription_tests::settling_leaves_a_later_state_alone_and_keys_name_one_action ... ok
+test interval::tests::expired_guard_requires_exact_expired_binding ... ok
+test interval::tests::dispatch_completion_preserves_intervening_schedule_changes ... ok
+test interval::tests::recovered_admission_counts_once_and_exhausts_budget_across_restart ... ok
+test notify::subscription_tests::reads_proceed_while_a_private_write_waits_on_disk ... ok
+test notify::subscription_tests::a_write_publishes_in_order_only_once_durable ... ok
+test notify::subscription_tests::idle_disconnects_release_channels_without_waiting_for_a_change ... ok
+test project::source::local_tests::local_repositories_may_have_spaces ... ok
+test project::acquisition::tests::a_symlinked_acquisition_root_is_refused ... ok
+test routine::tests::failed_directory_sync_does_not_publish_the_replacement ... ok
+test volume::perf::volume_copy_benchmark ... ignored, bounded filesystem performance experiment
+test routine::tests::failed_replacement_keeps_the_committed_result_and_history ... ok
+test volume::perf::volume_cross_filesystem_copy ... ignored, needs an owned writable directory on a second filesystem
+test volume::perf::volume_publish_benchmark ... ignored, bounded filesystem performance experiment
+test volume::perf::volume_repository_benchmark ... ignored, bounded real repository performance experiment
+test volume::reclaim::busy_and_same_header_replacement ... ok
+test routine::tests::failed_directory_sync_preserves_cold_result_and_history ... ok
+test volume::reclaim::changed_tombstone_marker_stops_partial_unlink ... ok
+test routine::tests::same_key_writes_publish_in_disk_order ... ok
+test volume::reclaim::deep_removal_yields_to_a_wide_peer_and_resumes_after_restart ... ignored, stress fixture requires more than 512 available file descriptors
+test volume::reclaim::nested_same_device_bind_is_not_traversed ... ignored, run only in an isolated private mount namespace with bind privileges
+test volume::reclaim::no_xdev_rejects_existing_mount_without_mutation ... ok
+test interval::tests::revise_preserves_admissions_and_replays_before_checking_a_binding ... ok
+test interval::tests::dispatch_guard_needs_the_exact_binding_under_current_consent ... ok
+test volume::reclaim::occupied_and_ambiguous_are_not_missing ... ok
+test volume::reclaim::dead_generation_survives_partial_cleanup_and_replacement ... ok
+test volume::tests::a_dropped_stage_leaves_nothing_behind ... ok
+test project::acquisition::tests::a_failed_git_command_says_why_without_credentials ... ok
+test volume::tests::archives_round_trip_awkward_trees ... ok
+test volume::tests::archives_round_trip_non_utf8_paths ... ok
+test volume::tests::checkouts_from_elsewhere_drop_links_that_leave_them ... ok
+test volume::tests::copies_are_independent_of_their_source ... ok
+test volume::tests::copies_keep_modification_times ... ok
+test volume::tests::copies_refuse_to_follow_links_out_of_a_volume ... ok
+test volume::tests::creation_inspection_does_not_create_store_or_lock ... ok
+test project::acquisition::tests::cancelling_git_reaps_the_child_before_returning ... ok
+test volume::tests::creation_inspection_shares_readers_but_does_not_wait_for_writers ... ok
+test volume::tests::creation_inspection_rejects_store_aliases ... ok
+test volume::tests::creation_is_idempotent_for_the_same_spec_only ... ok
+test volume::tests::a_failed_export_never_writes_a_trailer ... ok
+test volume::tests::a_strict_export_rejects_growth_or_disappearance_without_a_trailer ... ok
+test volume::tests::dropped_locks_release_volumes_while_a_forked_child_keeps_a_copy ... ok
+test volume::reclaim::over_depth_remains_retired_and_retry_cannot_progress ... ok
+test volume::tests::failed_nonce_write_still_publishes ... ok
+test volume::tests::git_objects_are_archived_after_the_refs_that_name_them ... ok
+test volume::tests::export_and_import_round_trip ... ok
+test volume::tests::file_copies_refuse_existing_destinations_and_source_symlinks ... ok
+test volume::reclaim::removal_yields_to_a_wide_peer_and_resumes_after_restart ... ok
+test volume::tests::host_directories_copy_into_a_staged_volume ... ok
+test volume::tests::import_rejects_dangling_links_that_climb_through_links ... ok
+test volume::tests::links_are_followed_through_other_links ... ok
+test volume::tests::archives_cut_short_are_refused_even_at_a_block_boundary ... ok
+test volume::tests::import_rejects_links_that_escape_through_other_links ... ok
+test volume::tests::import_rejects_escaping_and_special_entries ... ok
+test volume::reclaim::retries_after_each_retirement_write_boundary ... ok
+test volume::tests::parallel_directory_modes_finish_after_file_work ... ok
+test volume::tests::parallel_worker_panics_disconnect_and_join_without_publication ... ok
+test volume::tests::read_only_trees_are_still_removed ... ok
+test volume::tests::read_only_directories_import_with_their_children ... ok
+test volume::tests::partial_worker_spawn_failure_joins_and_allows_retry ... ok
+test work_project::tests::compatibility_keeps_catalog_validation_strict ... ok
+test work_project::tests::retired_import_metadata_does_not_block_existing_catalogs ... ok
+test volume::tests::recovery_discards_unpublished_and_dying_volumes_only_when_unlocked ... ok
+test volume::tests::staged_volumes_compose_inputs_and_publish_atomically ... ok
+test volume::tests::parallel_copy_failure_and_cancellation_join_before_cleanup ... ok
+test volume::tests::exports_leave_out_what_git_ignores ... ok
+test project::acquisition::tests::a_fetch_refuses_malformed_objects ... ok
+test project::acquisition::tests::a_fetch_takes_what_git_only_warns_of ... ok
+test project::acquisition::tests::a_checkout_refuses_a_cache_with_missing_objects ... ok
+test project::acquisition::tests::waiting_for_another_checkout_of_a_version_can_be_cancelled ... ok
+test routine::tests::cold_read_waits_for_same_key_write_to_publish ... ok
+test notify::subscription_tests::subscribers_follow_rows_pruned_by_age_or_past_the_cap ... ok
+test volume::tests::creation_ownership_does_not_follow_transfers_or_replacements ... ok
+test notify::subscription_tests::past_the_cap_the_oldest_actions_go_whatever_their_keys ... ok
+test notify::subscription_tests::notifications_pruned_past_the_cap_are_not_raised_again ... ok
+test volume::tests::readers_share_a_volume_and_keep_it_from_destruction ... ok
+
+test result: ok. 102 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 2.02s
+
+   Compiling ev-protocol v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-protocol)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.65s
+     Running unittests src/lib.rs (/home/cirocosta/.cache/dot-ev2334.lSyMMY/target/debug/deps/ev_protocol-f99e4b20dde209aa)
+
+running 178 tests
+test async_question::tests::validates_free_text_and_suggested_answers ... ok
+test authority::shape::tests::the_shape_keeps_the_role_it_borrowed ... ok
+test authority::tests::a_missing_credential_end_closes_the_turn_without_a_pause ... ok
+test authority::requests::tests::a_reply_without_its_record_count_ends_where_it_was_recorded ... ok
+test authority::tests::a_compaction_request_clears_a_pause_and_retires_by_discard ... ok
+test authority::tests::a_retry_clears_the_recorded_failure ... ok
+test authority::tests::a_delegation_result_is_retained_clipped_for_the_model ... ok
+test authority::requests::tests::a_reply_names_the_records_and_the_prompt_of_its_request ... ok
+test authority::tests::admission_tests::deferred_closure_matches_both_ids_and_keeps_admission_order ... ok
+test authority::tests::a_delegation_result_names_the_owned_items_its_report_skips ... ok
+test authority::tests::admission_tests::deferred_execution_facts_require_a_known_worker_lifetime ... ok
+test authority::tests::admission_tests::deferred_stages_and_ordinals_survive_closure ... ok
+test authority::requests::tests::a_checkpoint_stands_for_the_records_before_it_only_for_its_own_model ... ok
+test authority::tests::admission_tests::deferred_admission_rejects_mixing_and_invalid_metadata_without_mutation ... ok
+test authority::tests::admission_tests::marked_reads_admit_and_complete_in_reverse_order ... ok
+test authority::message::tests::written_messages_decode ... ok
+test authority::tests::admission_tests::deferred_open_hard_cap_allows_32_and_blocks_another_call ... ok
+test authority::tests::admission_tests::unrelated_payloads_cannot_replace_the_waiting_control_operation ... ok
+test authority::tests::admission_tests::workspace_and_archive_probes_treat_only_json_true_as_set ... ok
+test authority::tests::admission_tests::prepared_message_is_retained_without_redecoding_or_early_mutation ... ok
+test authority::tests::admission_tests::nested_calls_stay_out_of_context_and_close_in_order ... ok
+test authority::tests::admission_tests::strict_server_payloads_reject_malformed_types_without_mutation ... ok
+test authority::tests::admission_tests::not_started_execution_rejects_timestamp_extras ... ok
+test authority::tests::close_archive_and_delete_enforce_immutable_review_and_terminal_gate ... ok
+test authority::tests::compaction_started_admits_explicit_zero_usage_without_changing_history ... ok
+test authority::tests::companion_cannot_gain_execution_capabilities ... ok
+test authority::tests::admission_tests::nested_call_admission_rejects_orphans_duplicates_and_forbidden_tools ... ok
+test authority::tests::an_early_session_queues_input_but_runs_no_turn_before_its_sources ... ok
+test authority::tests::compaction_started_rejects_nonzero_or_malformed_usage_without_advancing ... ok
+test authority::tests::admission_tests::nested_call_admission_follows_the_turns_calls_and_answers ... ok
+test authority::tests::diagram_repair_checks_original_hash_and_replaces_active_instruction_with_history ... ok
+test authority::tests::human_notices_follow_all_pending_tool_results_and_replay_identically ... ok
+test authority::tests::meta_revisions_fold_from_record_seqs_and_requests_are_unique ... ok
+test authority::tests::model_history_retains_phase_and_opaque_replay ... ok
+test authority::tests::native_checkpoint_falls_back_to_original_history_after_model_switch ... ok
+test authority::shape::tests::fixture_messages_take_the_same_verdict ... ok
+test authority::tests::open_calls_use_answers_from_the_retained_model_messages ... ok
+test authority::tests::project_association_projects_without_rewriting_header_and_rejects_identity_reuse ... ok
+test authority::tests::legacy_turns_do_not_insert_notices_or_shift_compaction_indices ... ok
+test authority::tests::project_association_rejects_stale_revision ... ok
+test authority::tests::admission_tests::mcp_selection_projection_keeps_success_order_without_model_messages ... ok
+test authority::tests::open_calls_keep_positional_calls_and_their_arguments ... ok
+test authority::tests::rejected_input_delivery_preserves_queue_and_full_history ... ok
+test authority::tests::repeated_skills_share_only_exact_messages_within_the_selected_history ... ok
+test authority::tests::session_update_noop_receipts_index_on_both_replay_paths ... ok
+test authority::tests::skill_matches_do_not_pin_synthetic_values_or_decoded_bodies ... ok
+test authority::tests::strict_voice_rejects_viewer_tolerated_corruption ... ok
+test authority::tests::retired_workspace_records_are_refused_by_both_authority_paths ... ok
+test authority::tests::reclaim_fence_is_private_and_cannot_be_replaced_or_deleted ... ok
+test authority::tests::unknown_future_events_advance_but_live_pings_do_not ... ok
+test authority::tests::turn_notices_are_explicit_durable_boundaries ... ok
+test authority::text::tests::a_record_ending_in_its_type_reads_as_a_value_does ... ok
+test authority::text::tests::canonical_json_is_what_serde_json_writes ... ok
+test async_question::tests::rejects_oversized_bundles_even_within_character_limits ... ok
+test authority::tests::the_final_answer_is_the_last_assistant_message_of_a_done_turn ... ok
+test authority::tests::volume_sessions_require_current_input_fields ... ok
+test authority::voice_handoff::tests::handoff_bounds_unicode_without_dropping_session_identity ... ok
+test authority::voice_handoff::tests::handoff_keeps_work_state_and_excludes_nonconversation_context ... ok
+test authority::wire::tests::admission_refuses_only_malformed_known_kinds ... ok
+test command::tests::a_compaction_request_reaches_the_session_input ... ok
+test command::tests::a_client_cannot_say_who_wrote_its_input ... ok
+test authority::tests::skill_lookup_matches_the_latest_record_in_value_and_text_folds ... ok
+test authority::tests::volume_sessions_are_fenced_until_their_volume_is_ready ... ok
+test command::tests::goal_action_guards_round_trip_and_reject_null_or_unknown_fields ... ok
+test authority::tests::message_indices_match_a_scan_of_the_records ... ok
+test authority::tests::reused_decodes_match_fresh_ones ... ok
+test command::tests::incarnation_guard_is_request_only_and_refuses_null ... ok
+test command::tests::goal_expectations_are_explicit_and_reject_unknown_fields ... ok
+test command::tests::shell_and_interrupt_guards_round_trip_and_reject_null ... ok
+test command::tests::variants_refuse_unknown_fields_but_not_their_tag ... ok
+test coordination::tests::older_identity_does_not_prove_durable_close ... ok
+test coordination::tests::no_admission_response_retains_exact_rejected_request_on_wire ... ok
+test event::diagram_reference_tests::repair_references_decode_with_legacy_defaults ... ok
+test event::input_tests::directory_inputs_need_a_name ... ok
+test event::input_tests::git_commit_pins_require_lowercase_hexadecimal ... ok
+test event::input_tests::jira_inputs_require_an_exact_browse_address_without_secrets ... ok
+test event::tests::a_missing_credential_end_names_its_connection ... ok
+test event::tests::cache_writes_are_kept_only_when_reported ... ok
+test event::tests::a_ping_may_say_why_its_stream_attaches_again ... ok
+test authority::requests::tests::every_fixture_folds_with_one_answer_for_each_line ... ok
+test event::tests::readiness_does_not_carry_old_checkout_metadata ... ok
+test event::input_tests::pull_request_inputs_name_a_web_address ... ok
+test event::input_tests::github_issue_inputs_require_an_exact_credential_free_address ... ok
+test event::tests::commentary_before_tool_calls_is_available_to_label_the_run ... ok
+test event::tests::event_payloads_accept_newer_fields ... ok
+test event::tests::reply_description_keeps_choice_order_and_skips_missing_options ... ok
+test event::tests::retired_ownership_is_refused_not_projected_as_a_directory ... ok
+test event::tests::retired_workspace_base_is_not_projected ... ok
+test event::tests::shared_texts_leave_nothing_behind_once_dropped ... ok
+test event::tests::usage_adds_reported_costs ... ok
+test event::tests::turn_ends_of_old_journals_decode_and_keep_their_shape ... ok
+test git_review::tests::an_available_patch_keeps_the_older_wire_shape ... ok
+test git_review::tests::a_typed_reason_round_trips_and_an_unknown_one_stays_readable ... ok
+test git_review::tests::worktree_queries_require_the_conflict_aware_operation ... ok
+test github_pulls::tests::a_write_still_on_its_way_is_not_known ... ok
+test github_pulls::tests::a_write_names_its_kind_beside_its_fields ... ok
+test goal::tests::a_milestone_keeps_the_goal_working_without_resetting_tokens ... ok
+test github_pulls::tests::payloads_written_before_times_still_read ... ok
+test github_pulls::tests::times_come_from_the_field_the_server_writes_for_each_kind ... ok
+test goal::tests::goals_move_on_as_the_server_moves_them ... ok
+test identity::tests::owner_ids_are_validated ... ok
+test jitter::tests::a_seed_fixes_the_delays_and_new_sources_differ ... ok
+test jitter::tests::the_longest_intervals_do_not_overflow ... ok
+test jitter::tests::neighboring_seeds_draw_apart ... ok
+test jitter::tests::zero_and_one_unit_intervals_keep_their_bounds ... ok
+test review::tests::review_text_keeps_summary_location_quotes_and_safe_suggestion_fences ... ok
+test async_question::tests::serialized_budgets_include_utf8_and_json_escaping ... ok
+test shells::output_tests::scanning_shell_output_does_not_fill_the_decode_cache ... ok
+test shells::output_tests::outputs_read_as_serde_json_reads_them ... ok
+test shells::tests::only_the_latest_matching_observation_loses_its_output ... ok
+test shell_lifecycle::tests::lifecycle_admission_replay_and_closed_cleanup ... ok
+test state::diagram_tests::ordinary_messages_retain_only_primitive_references ... ok
+test review::tests::review_limits_use_utf8_bytes_and_allow_suggestion_only_comments ... ok
+test jitter::tests::a_backoff_stays_between_its_floor_and_twice_it ... ok
+test state::diagram_tests::repair_can_reference_an_earlier_assistant_in_the_active_turn ... ok
+test steps::tests::inferred_gaps_preserve_unusual_intervals ... ok
+test state::diagram_tests::outcomes_validate_references_and_success_allows_next_block ... ok
+test state::diagram_tests::repair_state_resets_at_next_turn ... ok
+test steps::tests::inferred_responses_keep_first_match_and_inclusive_tolerance ... ok
+test steps::tests::tool_steps_use_the_first_approval_and_clip_it_to_the_turn ... ok
+test state::diagram_tests::unsuccessful_retry_keeps_original_target_and_legacy_refs_work ... ok
+test jitter::tests::a_period_stays_in_its_upper_half ... ok
+test state::diagram_tests::invalid_requests_do_not_count ... ok
+test authority::tests::go_reference::retained_go_authority_fixtures_match_acceptance_and_projection ... ok
+test subagent_budget::replay_tests::authoritative_replay_disallows_child_ledgers_and_closed_root_admission ... ok
+test subagent_budget::tests::invalid_parent_ids_and_routes_do_not_mutate_the_ledger ... ok
+test subagent_budget::tests::lowering_never_cancels_work_and_refusal_is_an_immutable_decision ... ok
+test subagent_budget::replay_tests::historical_import_counts_above_limit_without_modifying_it_and_releases_normally ... ok
+test terminal::tests::appearance_names_round_trip_and_anything_else_is_dark ... ok
+test subagent_budget::replay_tests::closed_roots_only_import_verified_existing_work_and_release_it ... ok
+test subagent_budget::replay_tests::authoritative_replay_retains_admitted_refused_and_released_attempts ... ok
+test terminal::tests::dimension_bounds_include_total_cells ... ok
+test terminal::tests::hostile_lengths_never_allocate_from_claimed_length ... ok
+test terminal::tests::semantic_input_roundtrips_and_rejects_trailing_or_oversized_data ... ok
+test subagent_budget::replay_tests::authoritative_replay_validates_identity_routes_and_wire_limits ... ok
+test subagent_budget::replay_tests::authoritative_replay_rejects_forged_decisions_and_release_metadata ... ok
+test terminal::keys::tests::existing_xterm_key_semantics_are_preserved ... ok
+test thinking::tests::an_end_with_a_newer_field_closes_the_segment ... ok
+test thinking::tests::thinking_coalesces_without_response_or_model_messages ... ok
+test subagent_budget::replay_tests::historical_import_requires_an_unmarked_exact_root_direct_binding ... ok
+test thinking::tests::thinking_requires_active_turn_and_valid_payload ... ok
+test timing::tests::a_session_row_from_an_older_server_has_no_worst_sync ... ok
+test thinking::tests::unfinished_segment_is_interrupted_without_duration ... ok
+test timing::tests::metric_names_are_unique ... ok
+test timing::tests::every_metric_is_declared_and_every_declaration_written ... ok
+test timing::tests::the_docs_list_exactly_the_declared_metrics ... ok
+test subagent_budget::tests::shared_default_is_fifty_and_models_can_raise_it ... ok
+test timing::tests::the_response_round_trips_under_declared_names ... ok
+test shells::tests::single_pass_matches_two_pass_decoding ... ok
+test transcript::tests::diagram_repair_notes_are_local_and_never_fixing_after_turn_end ... ok
+test transcript::tests::delegation_lookup_reads_replayed_state_by_call ... ok
+test transcript::tests::diagram_repair_feedback_counts_once_for_compaction ... ok
+test transcript::tests::diagram_repair_outcomes_resolve_only_the_matching_request ... ok
+test transcript::tests::orphaned_peer_delivery_remains_visible_as_history ... ok
+test transcript::tests::diagram_repair_replay_is_append_only_and_forward_compatible ... ok
+test transcript::tests::peer_mail_payload_survives_event_decode ... ok
+test transcript::tests::source_labels_trim_only_their_trailing_separators ... ok
+test transcript::tests::peer_mail_receipt_is_updated_by_delivery ... ok
+test transcript::tests::source_versions_omit_missing_revisions_and_keep_input_order ... ok
+test transcript::tests::tool_result_preserves_attachments_on_replay ... ok
+test transcript::tests::parallel_results_retain_completion_sequence_with_equal_timestamps ... ok
+test transcript::tests::whitespace_assistant_has_no_row_source_or_response_pointer ... ok
+test voice_room::tests::legacy_voice_event_has_no_identity ... ok
+test transcript::tests::whitespace_assistant_keeps_tool_source_and_meaningful_text_unchanged ... ok
+test voice_room::tests::fixture_bytes_and_length ... ok
+test transcript::tests::delegations_overlay_as_a_walk_of_every_call_does ... ok
+test terminal::tests::render_state_roundtrip_and_every_truncation_rejects_invalid_boundaries ... ok
+test thinking::tests::turn_segment_budget_is_authoritative ... ok
+test thinking::tests::capture_bounds_are_authoritative ... ok
+test transcript::tests::a_delegation_visits_only_its_own_calls ... ok
+test authority::tests::delivered_attachment_lookup_survives_a_long_suffix_and_compaction ... ok
+test authority::message::tests::proposal_lines_preserve_identity_facts_and_result_flags ... ok
+test event::tests::server_times_decode_as_chrono_does ... ok
+test authority::shape::tests::every_field_takes_the_types_the_model_takes ... ok
+test thinking::tests::turn_byte_and_event_budgets_survive_segment_boundaries ... ok
+test authority::shape::tests::any_accepts_exactly_what_value_accepts ... ok
+test authority::message::tests::message_lines_fold_as_their_values_do ... ok
+test authority::text::tests::text_and_values_fold_alike ... ok
+
+test result: ok. 178 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.42s
+
+     Running tests/protocol/main.rs (/home/cirocosta/.cache/dot-ev2334.lSyMMY/target/debug/deps/protocol-7122e73c407ec095)
+
+running 189 tests
+test assistants::named_assistants_require_an_explicit_valid_owner_without_changing_default_wire ... ok
+test admission::a_delegation_start_admits_each_permission_mode_and_no_other ... ok
+test companion::a_refused_observation_adds_no_companion_usage ... ok
+test admission::prepared_prompt_retains_arbitrary_precision_parameters ... ok
+test admission::prepare_preserves_wrapped_decode_errors_and_strict_validation_precedence ... ok
+test admission::remote_reservation_proof_requires_a_pending_root_and_ends_at_dispatch ... ok
+test admission::latest_delivered_input_replays_and_excludes_queued_and_shell_input ... ok
+test companion::input_source_survives_rejected_duplicate_and_delivery ... ok
+test companion::distinct_milestones_share_evidence_and_amend_without_losing_identity ... ok
+test companion::companion_calls_fold_into_a_figure_apart_from_the_sessions_usage ... ok
+test admission::consumed_status_requires_matching_input_and_reason ... ok
+test admission::input_bound_to_a_turn_steers_it_and_nothing_else ... ok
+test admission::every_reply_a_failed_turn_took_is_uncertain ... ok
+test companion::observation_replay_upserts_and_retry_does_not_regress_sidebar ... ok
+test companion::reused_exchange_with_changed_payload_is_rejected ... ok
+test companion::operational_turn_sources_validate_exact_recorded_timestamps ... ok
+test admission::generated_async_reply_status_replays_delivery_and_interruption ... ok
+test delegation::accepted_input_resumes_paused_unfinished_delegations ... ok
+test delegation::a_delivery_holds_the_whole_report_as_an_older_fold_checks_it ... ok
+test companion::observation_owner_guards_preserve_closed_retry_identity ... ok
+test delegation::child_approval_survives_idle_and_parent_turn_end ... ok
+test companion::malformed_observations_are_atomic ... ok
+test companion::observation_sources_remain_sorted_across_recovery_gaps ... ok
+test directory::directory_listings_and_status_match_wire_shape ... ok
+test delegation::a_stop_marker_survives_later_status_updates ... ok
+test delegation::paused_children_stay_pending_in_any_status ... ok
+test file::human_edit_is_admitted_during_an_active_turn ... ok
+test delegation::the_model_reads_a_report_clipped_to_the_bound ... ok
+test companion::observations_without_a_call_fold_to_no_companion_usage ... ok
+test file::human_first_edit_replays_as_a_note_and_context_not_an_input_or_tool ... ok
+test companion::source_navigation_uses_sequences_for_inputs_calls_and_results_not_timestamps ... ok
+test companion::old_labels_default_projection_and_milestones_round_trip ... ok
+test delegation::a_compaction_request_leaves_paused_delegations_paused ... ok
+test fork_provenance::fork_origin_is_one_idle_boundary_matching_the_header ... ok
+test delegation::idle_result_updates_original_spawn_without_child_connection ... ok
+test delegation::a_delegation_that_owns_nothing_encodes_as_before ... ok
+test companion::summary_freshness_follows_source_not_observer_or_metadata_events ... ok
+test fork_provenance::fork_receipt_is_passive_and_keeps_existing_item_identities ... ok
+test fork_provenance::fork_receipts_reject_duplicates_and_invalid_identity ... ok
+test file::file_edit_validation_matches_server_facts ... ok
+test mail::mail_admission_binds_identity_recipient_and_lifetime ... ok
+test delegation::voice_input_resumes_delegation_and_generated_context_stays_hidden ... ok
+test file::missing_client_is_a_fold_error_not_a_save ... ok
+test mail::carriage_returns_start_quoted_lines ... ok
+test mail::older_payloads_and_newer_fields_still_decode ... ok
+test mail::transcript_never_shows_peer_mail_as_the_persons_message ... ok
+test mail::record_digest_pins_the_public_projection ... ok
+test delegation::invalid_delivery_is_atomic_and_pause_only_affects_existing_children ... ok
+test delegation::result_text_matches_go_delegation_text ... ok
+test mail::sent_mail_is_turn_bound_and_a_key_keeps_its_content ... ok
+test mail::delivery_needs_a_turn_the_exact_context_and_happens_once ... ok
+test mode_transitions::audits_emit_only_actual_lifecycle_changes_including_return_to_working ... ok
+test message_decode::line_records_decode_as_the_values_they_were_admitted_from ... ok
+test mode_transitions::accepted_plan_is_one_atomic_handoff_for_borrowed_and_owned_replay ... ok
+test message_decode::message_replay_retains_owned_model_and_original_evidence ... ok
+test mode_transitions::initial_off_and_same_state_updates_do_not_add_boundaries ... ok
+test mode_transitions::retained_fork_implementation_does_not_invent_a_mode_change ... ok
+test message_decode::malformed_message_evidence_is_rejected_without_mutation ... ok
+test mode_transitions::model_and_server_terminal_goal_changes_replay_once ... ok
+test mode_transitions::refused_and_duplicate_events_do_not_add_mode_notes ... ok
+test mode_transitions::in_turn_boundary_appends_without_changing_existing_item_identity ... ok
+test mail::sender_text_cannot_imitate_the_evidence_block ... ok
+test model_invariants::child_ids_keep_concatenation_and_hex_contract ... ok
+test message_decode::strict_message_decode_preserves_error_order_and_text ... ok
+test planning::a_compaction_request_keeps_the_presented_plan ... ok
+test goals::legacy_audit_journal_keeps_verification_but_no_turn_ceiling ... ok
+test mode_transitions::token_limit_edit_and_resume_agree_in_owned_and_borrowed_transcripts ... ok
+test planning::historical_goals_fold_in_planning_while_commands_require_pausing ... ok
+test mail::forged_header_fields_are_refused_before_admission ... ok
+test admission::input_status_replays_real_journal ... ok
+test planning::historical_non_goal_implementation_has_no_accepted_goal_document ... ok
+test planning::planning_command_requires_idle_open_session ... ok
+test mail::companions_refuse_mail ... ok
+test model_invariants::companion_ids_keep_the_domain_prefix_and_hex_contract ... ok
+test planning::builtin_planning_context_is_not_displayed_as_a_human_prompt ... ok
+test prompt::equal_prompts_share_their_instructions_and_tools_while_one_holds_them ... ok
+test mail::fork_history_keeps_delivered_mail_without_its_receipt ... ok
+test planning::presented_plan_folds_and_implementation_exits_atomically ... ok
+test planning::planning_activation_follows_the_closed_turn_in_both_transcript_folds ... ok
+test prompt::invalid_prompt_is_atomic ... ok
+test mode_transitions::lifecycle_ignores_edits_repeated_states_and_ordinary_audits ... ok
+test prompt::provenance_is_recorded_and_old_sessions_remain_empty ... ok
+test planning::accepted_plan_survives_goal_edits_and_replay_but_not_replacement ... ok
+test question::recommendations_are_explicit_and_backward_compatible ... ok
+test prompt::prompts_round_trip_and_replay_without_visible_items ... ok
+test mode_transitions::plan_changes_are_chronological_transcript_notes ... ok
+test planning::planning_command_waits_for_delegations_even_when_paused ... ok
+test setup::ready_setup_keeps_skill_metadata_without_loading_bodies ... ok
+test model_invariants::rejected_observation_keeps_the_existing_timeline ... ok
+test planning::planning_replay_keeps_document_after_exit_without_turn_or_input ... ok
+test setup::provisioning_error_code_survives_typed_decoding ... ok
+test planning::planning_fold_requires_payload_but_not_command_readiness ... ok
+test setup::live_workspace_frames_do_not_finish_setup ... ok
+test model_invariants::duplicate_checks_keep_milestone_error_precedence ... ok
+test setup::ordinary_session_has_no_setup ... ok
+test setup::catalog_comes_from_the_session_or_the_ready_workspace ... ok
+test planning::proposal_requires_correlated_success_and_is_invalidated_conservatively ... ok
+test setup::ready_setup_precedes_turns_and_replay_matches_incremental_fold ... ok
+test setup::retry_after_failure_reopens_setup_until_ready ... ok
+test setup::volume_setup_tracks_failure_and_retry_ready ... ok
+test setup::replay_preserves_persisted_setup_failure_details ... ok
+test shells::background_index_is_incremental_evidence_not_current_liveness ... ok
+test shells::capped_json_facts_and_truncation_gaps_are_not_output_fragments ... ok
+test shells::conflicting_origin_cannot_steal_session_process_id ... ok
+test shells::default_false_background_does_not_invent_completion ... ok
+test shells::escaped_json_identity_matches_known_process ... ok
+test shells::facts_status_is_authoritative_and_rejected_events_do_not_change_index ... ok
+test shells::failed_and_interrupted_observations_keep_evidence_but_skipped_do_not ... ok
+test streamed::offsets_past_usize_mark_a_gap ... ok
+test shells::result_sequence_not_call_order_and_experiment_origin ... ok
+test shells::incremental_cross_turn_chunks_empty_poll_stop_and_late_bytes ... ok
+test streamed::streamed_text_follows_frames_until_the_message ... ok
+test shells::failed_origin_removed_and_absent_status_not_inferred ... ok
+test setup::volume_setup_shows_inputs_and_failure ... ok
+test shells::legacy_run_and_repeated_results_preserve_first_observation_and_provenance ... ok
+test shells::identity_alone_does_not_make_incomplete_json_an_observation ... ok
+test shells::orphan_mismatch_and_unsuccessful_controls_stay_ordinary ... ok
+test shells::mismatched_pending_result_restores_ordinary_row_without_inventing_output ... ok
+test touched::spoken_lines_and_clearing_are_tracked ... ok
+test shells::partial_facts_leave_the_exit_code_to_the_observation ... ok
+test touched::mail_deliveries_touch_the_receipt_note ... ok
+test touched::tracking_is_not_content ... ok
+test touched::decisions_and_answers_touch_their_items ... ok
+test touched::thinking_deltas_and_an_interrupted_turn_end_are_covered ... ok
+test transcript::a_compaction_request_that_never_ran_is_a_discard ... ok
+test touched::resume_and_delivery_relabel_a_paused_child_in_place ... ok
+test transcript::a_compaction_request_opens_its_turn_instead_of_a_discard ... ok
+test transcript::a_fork_hides_subagent_results_its_source_delivered ... ok
+test shells::pending_known_controls_are_consumed_then_failed_controls_become_ordinary ... ok
+test shells::facts_without_complete_json_identity_keep_output_unavailable ... ok
+test transcript::a_journal_of_a_build_with_a_memory_still_folds ... ok
+test transcript::a_restarted_voice_reads_as_one ... ok
+test transcript::a_plan_names_its_current_step ... ok
+test transcript::a_spoken_line_waits_for_its_utterance ... ok
+test transcript::a_scheduled_message_shows_only_its_instruction ... ok
+test touched::delegation_overlays_touch_earlier_turns ... ok
+test transcript::an_undecodable_event_is_noted_and_stepped_over ... ok
+test touched::a_later_child_leaves_an_ended_child_alone ... ok
+test touched::forks_voice_and_the_rest_are_covered ... ok
+test touched::a_mail_note_between_turns_is_touched_by_a_later_delivery ... ok
+test transcript::a_named_session_wins_over_a_task ... ok
+test transcript::answers_keep_their_marks ... ok
+test transcript::an_answer_that_does_not_fit_is_refused ... ok
+test transcript::approval_is_paired_with_its_decision ... ok
+test transcript::a_call_without_cache_facts_reads_as_unknown_not_as_zero ... ok
+test transcript::compaction_pause_replays_and_clears_only_on_accepted_input ... ok
+test transcript::live_frames_are_ignored ... ok
+test transcript::inputs_keep_their_reviews ... ok
+test transcript::native_voice_replaces_a_corrected_line_in_its_original_turn ... ok
+test transcript::calls_of_one_message_run_one_after_another ... ok
+test transcript::child_ids_are_stable ... ok
+test transcript::old_steps_are_inferred_with_approvals_as_waits ... ok
+test transcript::out_of_order_events_are_refused ... ok
+test transcript::codemode_calls_show_after_their_parent_without_a_model_response ... ok
+test transcript::edge_cases_are_shown_and_do_not_stop_the_view ... ok
+test transcript::compaction_may_restart_before_a_native_checkpoint ... ok
+test transcript::interrupted_turn_keeps_its_status ... ok
+test transcript::meta_edits_fold_one_field_at_a_time ... ok
+test transcript::settings_switch_the_provider ... ok
+test transcript::multiturn_session_delivers_steer_and_queue_where_they_ran ... ok
+test transcript::subagent_bare_wait_has_no_child ... ok
+test transcript::plans_fold_to_the_latest_successful_call ... ok
+test transcript::subagent_rejected_task_has_no_child ... ok
+test transcript::subagent_models_has_no_child ... ok
+test transcript::subagent_sessions_wait_has_no_child ... ok
+test transcript::subagent_whitespace_task_has_no_child ... ok
+test transcript::fork_provenance_is_separate_from_subagent_parent_and_optional_on_old_logs ... ok
+test transcript::tests_facts_decode_tolerantly ... ok
+test transcript::questions_pair_with_their_answers ... ok
+test transcript::session_starts_at_its_first_event ... ok
+test transcript::fork_boundaries_preserve_message_event_sequences_in_both_fold_paths ... ok
+test transcript::skill_context_is_not_a_user_bubble ... ok
+test transcript::timed_steps_come_from_recorded_calls_and_runs ... ok
+test transcript::subagent_session_pairs_calls_with_results ... ok
+test transcript::subagent_stop_keeps_named_prefix ... ok
+test transcript::title_normalization_preserves_edges ... ok
+test transcript::tool_results_keep_their_facts ... ok
+test transcript::unknown_event_types_and_fields_fold_as_nothing ... ok
+test transcript::subagent_spawn_links_before_delegation ... ok
+test transcript::voice_lines_and_delegations_fold_into_the_transcript ... ok
+test transcript::turn_model_is_historical_and_does_not_follow_later_settings ... ok
+test transcript::real_logs_fold_without_errors ... ok
+test transcript::owned_events_fold_as_borrowed_ones_do ... ok
+test admission::borrowed_admission_matches_fold_and_never_changes_rejected_state ... ok
+test model_invariants::observation_indices_remain_canonical_and_bounded ... ok
+test transcript::title_matches_join_then_truncate ... ok
+test touched::every_fixture_is_covered ... ok
+test planning::implementation_shape_is_strict_and_envelope_is_bounded ... ok
+test shells::large_conflicting_identity_rejects_even_when_output_is_invalid ... ok
+
+test result: ok. 189 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+   Doc-tests ev_protocol
+
+running 1 test
+test crates/ev-protocol/src/state.rs - state::State (line 27) - compile fail ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+   Compiling ev-protocol v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-protocol)
+   Compiling ev-browser v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-browser)
+   Compiling ev-mcp v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-mcp)
+   Compiling ev-visuals v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-visuals)
+   Compiling ev-computer v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-computer)
+   Compiling ev-validate v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-validate)
+   Compiling ev-client v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-client)
+   Compiling ev-provider v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-provider)
+   Compiling ev-tools v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-tools)
+   Compiling ev-store v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-store)
+   Compiling ev-session v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-session)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 46.99s
+     Running unittests src/lib.rs (/home/cirocosta/.cache/dot-ev2334.lSyMMY/target/debug/deps/ev_session-84bce3d1136693d2)
+
+running 48 tests
+test volumes::tests::early::a_wrong_local_source_records_no_session ... ok
+test volumes::tests::a_volume_request_keeps_the_retry_identity_older_sessions_recorded ... ok
+test volumes::tests::creation_ownership_denied_by_filesystem_still_replays_and_reuses ... ok
+test volumes::tests::creation_ownership_is_not_recovered_after_interrupted_publication ... ok
+test volumes::tests::busy_session_volume_delete_does_not_stall_unrelated_loads ... ok
+test volumes::tests::busy_session_volume_fork_does_not_stall_unrelated_loads ... ok
+test volumes::tests::early::closing_stops_a_preparation_instead_of_waiting_for_it ... ok
+test volumes::tests::directory_copies_leave_out_what_git_ignores ... ok
+test volumes::tests::creation_ownership_survives_reopening_a_non_git_workspace ... ok
+test volumes::tests::fenced_stored_blob_never_opens_writer_or_publishes ... ok
+test volumes::tests::github_issues::refuses_a_pull_or_echoed_credential_as_a_github_issue ... ok
+test volumes::tests::github_issues::refuses_wrong_origin_or_unlisted_github_issues_before_any_upstream_read ... ok
+test volumes::tests::github_issues::refuses_to_reuse_a_tampered_github_issue_capture ... ok
+test volumes::tests::early::a_retry_after_the_sources_resolved_keeps_their_commit ... ok
+test volumes::tests::early::plan_mode_is_admitted_and_a_shell_command_refused_while_preparing ... ok
+test volumes::tests::early::a_restart_between_readiness_and_the_first_turn_keeps_the_queue ... ok
+test volumes::tests::jira::a_session_whose_sources_failed_holds_no_other_capture ... ok
+test volumes::tests::a_session_volume_lives_and_dies_with_its_session ... ok
+test volumes::tests::jira::a_session_recorded_before_its_capture_retains_it ... ok
+test volumes::tests::early::a_restart_keeps_the_queue_and_goes_on_preparing ... ok
+test volumes::tests::early::input_queued_while_sources_resolve_runs_once_they_are_ready ... ok
+test volumes::tests::explicit_git_targets_are_part_of_retry_identity ... ok
+test volumes::tests::early::a_failed_source_keeps_the_queue_until_a_retry_succeeds ... ok
+test volumes::tests::forks_share_the_source_volume_and_keep_it_from_deletion ... ok
+test volumes::tests::jira::jira_retirement_does_not_wait_for_a_store_reader ... ok
+test volumes::tests::first_export_after_restart_uses_persisted_workspace_links ... ok
+test volumes::tests::jira::captures_projected_references_and_hashes_content_not_label_order ... ok
+test volumes::tests::jira::missing_and_invalid_jira_settings_refuse_before_admission ... ok
+test volumes::tests::new_root_inputs_are_refused_before_any_acquisition ... ok
+test volumes::tests::jira::refuses_wrong_origin_and_mixed_selectors_before_network_and_redacts_errors ... ok
+test volumes::tests::jira::rejects_unusable_references_before_publishing ... ok
+test volumes::tests::invalid_requests_record_nothing ... ok
+test volumes::tests::jira::transient_jira_responses_are_retryable_before_admission ... ok
+test volumes::tests::project_settings_accept_a_native_chat_fallback_without_a_model_list ... ok
+test volumes::tests::jira::jira_retirement_replay_allows_creates_and_rechecks_capture_references ... ok
+test volumes::tests::project_settings_resolve_empty_provider_model_list ... ok
+test volumes::tests::project_settings_keep_native_provider_model_inheritance ... ok
+test volumes::tests::github_issues::captures_two_github_issues_beside_one_checkout_and_retries_offline ... ok
+test volumes::tests::uppercase_commit_pins_are_refused_before_acquisition ... ok
+test volumes::tests::a_pull_request_input_captures_discussion_and_pins_a_moved_head ... ok
+test volumes::tests::jira::refuses_to_reuse_a_capture_with_invalid_files ... ok
+test volumes::tests::a_recorded_pull_request_input_finishes_without_github ... ok
+test volumes::tests::historical_root_requests_finish_and_retry_without_resetting_files ... ok
+test volumes::tests::a_default_branch_is_fetched_only_when_its_tip_is_new ... ok
+test volumes::tests::jira::recorded_mixed_inputs_survive_restart_offline_and_keep_capture_live ... ok
+test volumes::tests::outputs_become_inputs_once_their_session_closes ... ok
+test volumes::tests::prefetched_git_version_reuses_only_the_current_upstream_tip ... ok
+test volumes::tests::sessions_from_one_version_share_its_volume_and_write_independently ... ok
+
+test result: ok. 48 passed; 0 failed; 0 ignored; 0 measured; 1144 filtered out; finished in 0.21s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.17s
+     Running unittests src/lib.rs (/home/cirocosta/.cache/dot-ev2334.lSyMMY/target/debug/deps/ev_session-84bce3d1136693d2)
+
+running 12 tests
+test tests::human_shell::recovery_retires_a_partial_shell_receipt_without_advancing_source ... ok
+test voice::recovery_tests::restart_ends_the_lost_attachment_and_preserves_its_discussion_once ... ok
+test peers::tests::stored_recipient_accepts_mail_without_loading_or_recovery ... ok
+test voice::recovery_tests::restart_preserves_the_identity_of_the_lost_room ... ok
+test tests::shell_lifecycle::shell_lifecycle_recovery_marks_idle_history_unknown_and_reserves_its_id ... ok
+test runtime::codemode::owner_tests::real_host_result_append_failure_drains_then_retains_explicit_recovery_work ... ok
+test tests::requests::recovery_keeps_the_usage_its_open_turn_recorded ... ok
+test peers::tests::released_local_recovery_neither_recreates_missing_child_nor_submits_unaccepted_task ... ok
+test github::tests::labels::stale_verified_create_is_not_labeled_before_recovery ... ok
+test tests::unload::an_idle_session_unloads_and_reloads_without_recovery ... ok
+test tests::failed_assistant_record_recovery_is_exact_and_retains_provider_usage ... ok
+test peers::tests::closed_legacy_parent_recovery_does_not_submit_an_unaccepted_child_task ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 1180 filtered out; finished in 0.11s
+
+   Compiling ev-protocol v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-protocol)
+   Compiling ev-client v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-client)
+   Compiling ev-store v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-store)
+   Compiling ev-tools v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-tools)
+   Compiling ev-provider v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-provider)
+   Compiling ev-voice v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-voice)
+   Compiling ev-session v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-session)
+   Compiling ev-remote v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-remote)
+   Compiling ev-server v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 45.15s
+     Running unittests src/lib.rs (/home/cirocosta/.cache/dot-ev2334.lSyMMY/target/debug/deps/ev_server-34b60ff3007dd998)
+
+running 5 tests
+test volumes::perf::volume_transfer_benchmark ... ignored, bounded loopback volume throughput experiment
+test volumes::tests::cancelled_volume_reads_are_terminal_not_retryable_interrupts ... ok
+test volumes::tests::cancellation_after_partial_extraction_drops_staging_and_releases_handle ... ok
+test volumes::tests::archive_chunks_have_a_hard_byte_bound ... ok
+test volumes::perf::raw_volume_http_roundtrip_and_truncation_preserve_retry ... ok
+
+test result: ok. 4 passed; 0 failed; 1 ignored; 0 measured; 426 filtered out; finished in 0.05s
+

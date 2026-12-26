@@ -1,0 +1,14 @@
+1c2d6722578cf6443fd4c40ef8d5334f24e64f12
+Test-only transplant from candidate (unchanged production code)
+ crates/ev-store/src/volume/tests.rs | 59 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 59 insertions(+)
+    Blocking waiting for file lock on build directory
+   Compiling ev-store v0.1.0 (/private/tmp/dot-ev-volume-replacement.tYcReQ/base/crates/ev-store)
+    Finished `release` profile [optimized] target(s) in 13.40s
+     Running unittests src/lib.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/ev_store-d21de1e26b420c8d)
+
+running 1 test
+test volume::tests::a_strict_export_rejects_growth_or_disappearance_without_a_trailer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 100 filtered out; finished in 0.00s
+

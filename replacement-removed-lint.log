@@ -1,0 +1,31 @@
+revision fc4534494d2bd7539459e28663764265e3f87cec
+format-ok
+    Checking smallvec v1.16.3
+    Checking percent-encoding v2.3.2
+    Checking rustix v1.1.5
+    Checking errno v0.3.14
+    Checking getrandom v0.2.17
+    Checking memchr v2.8.3
+    Checking futures-util v0.3.34
+    Checking getrandom v0.3.4
+    Checking filetime v0.2.29
+    Checking signal-hook-registry v1.4.8
+    Checking form_urlencoded v1.2.2
+    Checking tar v0.4.46
+    Checking nanorand v0.7.0
+    Checking icu_normalizer v2.3.0
+    Checking tokio v1.53.3
+    Checking flume v0.11.1
+    Checking idna_adapter v1.2.2
+    Checking serde_json v1.0.154
+    Checking idna v1.1.0
+    Checking url v2.5.8
+    Checking ev-protocol v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-protocol)
+    Checking fs-set-times v0.20.3
+    Checking rustix-linux-procfs v0.1.1
+    Checking tempfile v3.27.0
+    Checking cap-primitives v4.0.3
+    Checking tokio-util v0.7.20
+    Checking cap-std v4.0.3
+    Checking ev-store v0.1.0 (/home/cirocosta/.cache/dot-ev2334.lSyMMY/replacement-removed/crates/ev-store)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 8.07s

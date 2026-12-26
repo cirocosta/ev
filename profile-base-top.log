@@ -1,0 +1,35 @@
+/tmp/dot-ev-volume-replacement.tYcReQ/profile-base: instruments, 4.36 s recorded, 1 track, 132 functions
+
+     #  kind    unit  samples  weight  name
+  >  1  points  time     4352  4.35 s  Main Thread (0xbd90c7) (base, pid: 18561)
+
+Selection: track 1, all of it: 4352 samples, 4.35 s
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by total cost (25 of 132)
+        own    own%      total   total%  function
+       0 ns   0.00%     4.35 s  100.00%  start  dyld
+       0 ns   0.00%     4.35 s   99.95%  ev_store::volume::export::<core::io::util::Sink>  base
+       0 ns   0.00%     4.35 s   99.95%  strict_export_bench::main  base
+       0 ns   0.00%     4.35 s   99.95%  std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>  base
+       0 ns   0.00%     4.35 s   99.95%  std::rt::lang_start::<()>::{closure#0}  base
+       0 ns   0.00%     4.35 s   99.95%  std::rt::lang_start_internal  base
+       0 ns   0.00%     4.35 s   99.95%  main  base
+       0 ns   0.00%     4.34 s   99.82%  ev_store::volume::append_tree::<ev_store::volume::Fused<core::io::util::Sink>>  base
+   11.00 ms   0.25%     3.72 s   85.50%  ev_store::volume::append_file::<ev_store::volume::Fused<core::io::util::Sink>>  base
+    1.00 ms   0.02%     3.04 s   69.78%  <std::fs::OpenOptions>::_open  base
+    1.00 ms   0.02%     3.03 s   69.58%  <std::sys::fs::unix::File>::open_c  base
+     3.03 s  69.55%     3.03 s   69.55%  __open  libsystem_kernel.dylib
+    2.00 ms   0.05%  274.00 ms    6.30%  tar::builder::append  base
+    7.00 ms   0.16%  272.00 ms    6.25%  alloc::io::read::default_read_buf::<<ev_store::volume::Exact<core::io::util::Take<std::fs::File>> as alloc::io::read::Read>::read_buf::{closure#0}>  base
+       0 ns   0.00%  272.00 ms    6.25%  alloc::io::copy::copy::<&mut dyn alloc::io::read::Read, &mut dyn core::io::write::Write>  base
+  250.00 ms   5.74%  250.00 ms    5.74%  fstat  libsystem_kernel.dylib
+  223.00 ms   5.12%  223.00 ms    5.12%  read  libsystem_kernel.dylib
+    2.00 ms   0.05%  162.00 ms    3.72%  <alloc::vec::Vec<std::fs::DirEntry> as alloc::vec::spec_from_iter::SpecFromIter<std::fs::DirEntry, core::iter::adapters::GenericShunt<std::fs::ReadDir, core::result::Result<core::convert::Infallible, core::io::error::Error>>>>::from_iter  base
+       0 ns   0.00%  162.00 ms    3.72%  core::iter::adapters::try_process::<std::fs::ReadDir, std::fs::DirEntry, core::result::Result<core::convert::Infallible, core::io::error::Error>, <core::result::Result<alloc::vec::Vec<std::fs::DirEntry>, core::io::error::Error> as core::iter::traits::collect::FromIterator<core::result::Result<std::fs::DirEntry, core::io::error::Error>>>::from_iter<std::fs::ReadDir>::{closure#0}, alloc::vec::Vec<std::fs::DirEntry>>  base
+    2.00 ms   0.05%  158.00 ms    3.63%  <std::sys::fs::unix::ReadDir as core::iter::traits::iterator::Iterator>::next  base
+       0 ns   0.00%  158.00 ms    3.63%  <std::fs::ReadDir as core::iter::traits::iterator::Iterator>::next  base
+       0 ns   0.00%  152.00 ms    3.49%  readdir  libsystem_c.dylib
+  151.00 ms   3.47%  151.00 ms    3.47%  __getdirentries64  libsystem_kernel.dylib
+       0 ns   0.00%  127.00 ms    2.92%  __opendir2  libsystem_c.dylib
+       0 ns   0.00%  127.00 ms    2.92%  std::sys::fs::read_dir  base

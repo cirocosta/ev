@@ -1,0 +1,62 @@
+Audit baseline references:
+1c2d672:crates/ev-protocol/src/event.rs:90:pub const TYPE_WORKSPACE_BASE: &str = "workspace_base";
+1c2d672:crates/ev-store/src/volume.rs:256:    pub fn prepare_replace(
+1c2d672:crates/ev-store/src/volume.rs:495:pub struct ReplacementCleanup {
+1c2d672:crates/ev-store/src/volume.rs:509:    pub fn commit_deferred_cleanup_guarded<G>(
+1c2d672:crates/ev-store/src/volume.rs:513:    ) -> (Result<Option<usize>>, ReplacementCleanup) {
+1c2d672:crates/ev-store/src/volume.rs:543:        (result, ReplacementCleanup { _stage: self.next })
+1c2d672:crates/ev-store/src/volume.rs:549:    pub fn commit_generation(self, generation: &str) -> Result<usize> {
+1c2d672:crates/ev-store/src/volume.rs:567:            const WITNESS: &str = "user.ev.final-generation";
+1c2d672:crates/ev-store/src/volume.rs:786:pub fn snapshot_dir(directory: &Path, skip: &BTreeSet<PathBuf>, out: impl Write) -> Result<()> {
+1c2d672:crates/ev-store/src/volume/tests.rs:119:            .prepare_replace(&binding.handle, archive.as_slice(), 16 * 1024 * 1024)
+1c2d672:crates/ev-store/src/volume/tests.rs:898:            .prepare_replace(&volume.handle, archive.as_slice(), 1 << 20)
+1c2d672:crates/ev-store/src/volume/tests.rs:900:            .commit_generation("ev-microvm-test")
+1c2d672:crates/ev-store/src/volume/tests.rs:931:            .prepare_replace(&volume.handle, archive.as_slice(), 10)
+1c2d672:crates/ev-store/src/volume/tests.rs:937:        .prepare_replace(&volume.handle, archive.as_slice(), 1 << 20)
+1c2d672:crates/ev-store/src/volume/tests.rs:943:        .prepare_replace(&volume.handle, archive.as_slice(), 1 << 20)
+1c2d672:crates/ev-store/src/volume/tests.rs:1112:        snapshot_dir(&work, &BTreeSet::new(), &mut archive).unwrap();
+1c2d672:crates/ev-store/src/volume/tests.rs:1137:    snapshot_dir(&work, &BTreeSet::new(), &mut archive).unwrap();
+Final reference search (expect none):
+Current active bounds, creation ownership and refusal retained:
+HEAD:crates/ev-server/src/volumes.rs:144:        let archive = ev_store::volume::Bounded::new(
+HEAD:crates/ev-session/src/volumes.rs:945:                .publish_session(id, text(description, "incarnation"))
+HEAD:crates/ev-session/src/volumes.rs:1002:            && ev_store::volume::confirms_creation(&root.join("volumes"), &binding)
+HEAD:crates/ev-protocol/src/authority.rs:990:            "workspace_base" | "pod.restart" => Err(format!("retired workspace event: {}", e.kind)),
+HEAD:crates/ev-session/src/lifecycle/fork_history.rs:60:                | ev_protocol::TYPE_POD_RESTART
+Measured store subtree vs final integrated store subtree
+445963c97400b2d065c294eb0f55c781154ea243
+445963c97400b2d065c294eb0f55c781154ea243
+Current main and exact integrated tree:
+e343bf7483194fc5fcde79e383d5e365ca8ff9f5	refs/heads/main
+fc4534494d2bd7539459e28663764265e3f87cec
+3c84d85a5f93098c1aa9a6e80d9a5cbed85dd707
+3c84d85a5f93098c1aa9a6e80d9a5cbed85dd707
+ crates/ev-protocol/src/event.rs     |   1 -
+ crates/ev-store/src/volume.rs       | 212 +++---------------------------------
+ crates/ev-store/src/volume/tests.rs | 177 ++++++++++--------------------
+ 3 files changed, 72 insertions(+), 318 deletions(-)
+diff-check PASS
+Matched Mac benchmark binaries:
+3e39db57294fcc44027f743e7a76369f47112b442d7aa7c07a063ac7c2206dfe  /tmp/dot-ev-volume-replacement.tYcReQ/bin/base
+fceb005a8a86fc0faf5b3770d7ada834ba49e3a052245c98489396ea070e2a80  /tmp/dot-ev-volume-replacement.tYcReQ/bin/head
+MAC profiler binary and source:
+e83889fcb9b0996504e2754cf9765e5de3ebee60d042832bf5da3dd76483353b  /tmp/dot-ev2332-review.czASft/target/release/ev-profiler
+384f3fc42b9363c68314bda3465e528fc5cad42a
+Mac machine and toolchain:
+Darwin Mac 27.2.0 Darwin Kernel Version 27.2.0: Wed Oct 14 23:45:26 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_T8152 arm64
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+binary: rustc
+commit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67
+commit-date: 2026-10-13
+host: aarch64-apple-darwin
+release: 1.99.1
+LLVM version: 23.1.1
+XPS machine:
+Linux xps 7.0.0-30-generic #30-Ubuntu SMP PREEMPT_DYNAMIC Fri Jul 31 18:22:54 UTC 2026 x86_64 GNU/Linux
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+binary: rustc
+commit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67
+commit-date: 2026-10-13
+host: x86_64-unknown-linux-gnu
+release: 1.99.1
+LLVM version: 23.1.1

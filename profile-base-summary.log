@@ -1,0 +1,32 @@
+/tmp/dot-ev-volume-replacement.tYcReQ/profile-base: instruments, 4.36 s recorded, 1 track, 132 functions
+
+     #  kind    unit  samples  weight  name
+  >  1  points  time     4352  4.35 s  Main Thread (0xbd90c7) (base, pid: 18561)
+
+Selection: track 1, all of it: 4352 samples, 4.35 s
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 77)
+        own    own%      total  total%  function
+     3.03 s  69.55%     3.03 s  69.55%  __open  libsystem_kernel.dylib
+  250.00 ms   5.74%  250.00 ms   5.74%  fstat  libsystem_kernel.dylib
+  223.00 ms   5.12%  223.00 ms   5.12%  read  libsystem_kernel.dylib
+  151.00 ms   3.47%  151.00 ms   3.47%  __getdirentries64  libsystem_kernel.dylib
+  120.00 ms   2.76%  120.00 ms   2.76%  __open_nocancel  libsystem_kernel.dylib
+  109.00 ms   2.50%  109.00 ms   2.50%  close  libsystem_kernel.dylib
+   56.00 ms   1.29%   56.00 ms   1.29%  mach_absolute_time  libsystem_kernel.dylib
+   49.00 ms   1.13%   51.00 ms   1.17%  _xzm_free_main  libsystem_malloc.dylib
+   41.00 ms   0.94%   41.00 ms   0.94%  _platform_memset  libsystem_platform.dylib
+   30.00 ms   0.69%   30.00 ms   0.69%  _xzm_xzone_malloc_tiny  libsystem_malloc.dylib
+   19.00 ms   0.44%   19.00 ms   0.44%  _platform_memmove  libsystem_platform.dylib
+   18.00 ms   0.41%   18.00 ms   0.41%  stat  libsystem_kernel.dylib
+   18.00 ms   0.41%   18.00 ms   0.41%  <std::fs::File>::metadata  base
+   17.00 ms   0.39%   17.00 ms   0.39%  <deduplicated_symbol>  libsystem_malloc.dylib
+   11.00 ms   0.25%     3.72 s  85.50%  ev_store::volume::append_file::<ev_store::volume::Fused<core::io::util::Sink>>  base
+   10.00 ms   0.23%   11.00 ms   0.25%  <core::fmt::Formatter>::pad_integral  base
+   10.00 ms   0.23%   10.00 ms   0.23%  _platform_memcmp  libsystem_platform.dylib
+    9.00 ms   0.21%    9.00 ms   0.21%  _free  libsystem_malloc.dylib
+    8.00 ms   0.18%   73.00 ms   1.68%  alloc::fmt::format::format_inner  base
+    8.00 ms   0.18%   13.00 ms   0.30%  tar::header::copy_path_into_inner  base
+
+Note: Time Profiler assigns a statistical weight to each point sample.

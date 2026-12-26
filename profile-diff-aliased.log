@@ -1,0 +1,45 @@
+Before
+/tmp/dot-ev-volume-replacement.tYcReQ/profile-base: instruments, 4.36 s recorded, 1 track, 132 functions
+
+     #  kind    unit  samples  weight  name
+  >  1  points  time     4352  4.35 s  Main Thread (0xbd90c7) (base, pid: 18561)
+
+Selection: track 1, all of it: 4352 samples, 4.35 s
+Time is the statistical weight of samples, not a measured duration.
+
+After
+/tmp/dot-ev-volume-replacement.tYcReQ/profile-head: instruments, 4.34 s recorded, 1 track, 131 functions
+
+     #  kind    unit  samples  weight  name
+  >  1  points  time     4311  4.31 s  Main Thread (0xbd94dc) (head, pid: 18688)
+
+Selection: track 1, all of it: 4311 samples, 4.31 s
+Time is the statistical weight of samples, not a measured duration.
+
+Change in own cost, by share (25 of 94 changed; 66 unchanged)
+     before      after     change    share  function
+     3.03 s     3.05 s  +26.00 ms  +1.26pp  __open  libsystem_kernel.dylib
+  151.00 ms  115.00 ms  -36.00 ms  -0.80pp  __getdirentries64  libsystem_kernel.dylib
+  109.00 ms  126.00 ms  +17.00 ms  +0.42pp  close  libsystem_kernel.dylib
+   41.00 ms   26.00 ms  -15.00 ms  -0.34pp  _platform_memset  libsystem_platform.dylib
+  223.00 ms  207.00 ms  -16.00 ms  -0.32pp  read  libsystem_kernel.dylib
+   49.00 ms   36.00 ms  -13.00 ms  -0.29pp  _xzm_free_main  libsystem_malloc.dylib
+   19.00 ms    7.00 ms  -12.00 ms  -0.27pp  _platform_memmove  libsystem_platform.dylib
+    3.00 ms   11.00 ms   +8.00 ms  +0.19pp  <std::path::Components as core::iter::traits::iterator::Iterator>::next  head
+    8.00 ms    1.00 ms   -7.00 ms  -0.16pp  DYLD-STUB$$free  head
+   56.00 ms   49.00 ms   -7.00 ms  -0.15pp  mach_absolute_time  libsystem_kernel.dylib
+  250.00 ms  254.00 ms   +4.00 ms  +0.15pp  fstat  libsystem_kernel.dylib
+    5.00 ms   10.00 ms   +5.00 ms  +0.12pp  _malloc_zone_malloc  libsystem_malloc.dylib
+   10.00 ms    5.00 ms   -5.00 ms  -0.11pp  <core::fmt::Formatter>::pad_integral  head
+   10.00 ms    5.00 ms   -5.00 ms  -0.11pp  _platform_memcmp  libsystem_platform.dylib
+   11.00 ms    6.00 ms   -5.00 ms  -0.11pp  ev_store::volume::append_file::<ev_store::volume::Fused<core::io::util::Sink>>  head
+    7.00 ms   11.00 ms   +4.00 ms  +0.09pp  fstatfs  libsystem_kernel.dylib
+    4.00 ms    8.00 ms   +4.00 ms  +0.09pp  core::fmt::write  head
+    1.00 ms    5.00 ms   +4.00 ms  +0.09pp  <u32 as core::fmt::Octal>::fmt  head
+          -    4.00 ms   +4.00 ms  +0.09pp  ev_store::volume::append_tree::<ev_store::volume::Fused<core::io::util::Sink>>  head
+    7.00 ms    3.00 ms   -4.00 ms  -0.09pp  <alloc::raw_vec::RawVecInner>::finish_grow  head
+    7.00 ms    3.00 ms   -4.00 ms  -0.09pp  _realloc  libsystem_malloc.dylib
+    8.00 ms   11.00 ms   +3.00 ms  +0.07pp  alloc::fmt::format::format_inner  head
+    4.00 ms    7.00 ms   +3.00 ms  +0.07pp  __close_nocancel  libsystem_kernel.dylib
+    3.00 ms    6.00 ms   +3.00 ms  +0.07pp  <usize as core::fmt::Octal>::fmt  head
+    2.00 ms    5.00 ms   +3.00 ms  +0.07pp  <core::ffi::c_str::CStr>::from_bytes_with_nul  head
