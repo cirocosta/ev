@@ -211,24 +211,31 @@ private final class LabelStub: URLProtocol, @unchecked Sendable {
     #expect(throws: StartRefusal.self) { try older.labels([release], startingOn: hosts[0]) }
 }
 
-/// The list's ordinary create mapping can invent a fallback ID. That is
-/// not evidence of changed intent after an uncertain create.
-@MainActor @Test func aChangedRepresentativeNeedsEvidenceFromTheOriginalPairing() async throws {
-    let owner = try #require(URL(string: "http://owner.test:7448"))
-    let target = try #require(URL(string: "http://other.test:7448"))
-    let pairing = Endpoint(baseURL: owner, token: "", pairing: "original")
+@MainActor private struct LabelRetryFixture {
+    let owner: URL
+    let target: URL
     let lists = Lists()
-    let model = SessionsModel(clients: [EvClient(endpoint: pairing)], fetch: lists.fetch)
-    let chosen = SessionLabel(id: "project:" + String(repeating: "a", count: 32), name: "release")
+    let model: SessionsModel
+    let attempt: Attempt
     let sent = SessionLabel(id: "project:" + String(repeating: "b", count: 32), name: "release")
     let foreign = SessionLabel(id: "project:" + String(repeating: "c", count: 32), name: "release")
     let distinct = SessionLabel(id: "project:" + String(repeating: "d", count: 32), name: "release")
-    var attempt = Attempt.next(
-        after: nil, place: .ownFolder, project: nil, labels: [chosen], chosen: nil, target: owner
-    )
-    attempt.labels = [sent]
-    attempt.pairing = pairing
-    attempt.uncertain = true
+
+    init() throws {
+        let owner = try #require(URL(string: "http://owner.test:7448"))
+        self.owner = owner
+        target = try #require(URL(string: "http://other.test:7448"))
+        let pairing = Endpoint(baseURL: owner, token: "", pairing: "original")
+        model = SessionsModel(clients: [EvClient(endpoint: pairing)], fetch: lists.fetch)
+        let chosen = SessionLabel(id: "project:" + String(repeating: "a", count: 32), name: "release")
+        var attempt = Attempt.next(
+            after: nil, place: .ownFolder, project: nil, labels: [chosen], chosen: nil, target: owner
+        )
+        attempt.labels = [sent]
+        attempt.pairing = pairing
+        attempt.uncertain = true
+        self.attempt = attempt
+    }
 
     func poll(_ labels: [SessionLabel]?) async throws {
         let n = lists.requests.count
@@ -241,62 +248,72 @@ private final class LabelStub: URLProtocol, @unchecked Sendable {
         }
         await refresh.value
     }
+
     func match(_ label: SessionLabel) -> Attempt.Match {
         attempt.match(place: .ownFolder, project: nil, labels: [label], live: false, chosen: nil) {
             model.labelsForRetry([label], after: $0)
         }
     }
+
     func next(_ label: SessionLabel) -> Attempt {
         Attempt.next(
             after: attempt, place: .ownFolder, project: nil, labels: [label], chosen: nil, target: target
         ) { model.labelsForRetry([label], after: $0) }
     }
+}
 
-    // The original create may have landed after the last list. A fallback
+/// The list's ordinary create mapping can invent a fallback ID. That is
+/// not evidence of changed intent after an uncertain create.
+@MainActor @Test func aChangedRepresentativeNeedsEvidenceFromTheOriginalPairing() async throws {
+    let fixture = try LabelRetryFixture()
+    let (sent, foreign, distinct) = (fixture.sent, fixture.foreign, fixture.distinct)
+    let (attempt, model, owner) = (fixture.attempt, fixture.model, fixture.owner)
+
+    // the original create may have landed after the last list. A fallback
     // would be a new ID, even though the user has not selected a new label.
-    try await poll([])
-    #expect(match(foreign) == .unresolved)
-    #expect(next(foreign) == attempt)
+    try await fixture.poll([])
+    #expect(fixture.match(foreign) == .unresolved)
+    #expect(fixture.next(foreign) == attempt)
 
-    // A unique different name match, without the sent ID, is still not
+    // a unique different name match, without the sent ID, is still not
     // proof: the owner may not yet have listed the session just created.
-    try await poll([distinct])
-    #expect(match(foreign) == .unresolved)
-    #expect(next(foreign) == attempt)
+    try await fixture.poll([distinct])
+    #expect(fixture.match(foreign) == .unresolved)
+    #expect(fixture.next(foreign) == attempt)
 
-    // Now the owner has provided positive evidence of the sent ID.
-    try await poll([sent])
-    #expect(match(foreign) == .same)
-    #expect(next(foreign) == attempt)
+    // now the owner has provided positive evidence of the sent ID.
+    try await fixture.poll([sent])
+    #expect(fixture.match(foreign) == .same)
+    #expect(fixture.next(foreign) == attempt)
 
-    // The replacement tap was for the saved attempt. A poll while the
+    // the replacement tap was for the saved attempt. A poll while the
     // replacement is being saved can make the same representative distinct.
     let start = SessionStart()
     start.resumeChoice = (attempt.id, true)
     let tapped = start.payload(resuming: attempt, draft: Draft(text: "new draft", revision: 1), photos: DraftPhotos())
     #expect(tapped.replacing == attempt.id)
     try tapped.checkReplacement(resuming: attempt)
-    try await poll([sent, foreign])
-    #expect(match(foreign) == .different)
-    let afterPoll = match(foreign) == .same ? attempt : nil
+    try await fixture.poll([sent, foreign])
+    #expect(fixture.match(foreign) == .different)
+    let afterPoll = fixture.match(foreign) == .same ? attempt : nil
     #expect(throws: StartRefusal.self) { try tapped.checkReplacement(resuming: afterPoll) }
-    #expect(throws: StartRefusal.self) { try tapped.checkReplacement(resuming: next(foreign)) }
+    #expect(throws: StartRefusal.self) { try tapped.checkReplacement(resuming: fixture.next(foreign)) }
 
-    try await poll([sent, distinct])
-    #expect(match(distinct) == .different)
-    #expect(next(distinct).id != attempt.id)
-    #expect(match(foreign) == .unresolved, "two same-name IDs do not identify a foreign one")
+    try await fixture.poll([sent, distinct])
+    #expect(fixture.match(distinct) == .different)
+    #expect(fixture.next(distinct).id != attempt.id)
+    #expect(fixture.match(foreign) == .unresolved, "two same-name IDs do not identify a foreign one")
 
-    // A failed poll retains labels, but cannot prove changed intent.
-    try await poll(nil)
+    // a failed poll retains labels, but cannot prove changed intent.
+    try await fixture.poll(nil)
     #expect(model.labels(on: owner).count == 2)
-    #expect(match(distinct) == .unresolved)
-    #expect(next(distinct) == attempt)
+    #expect(fixture.match(distinct) == .unresolved)
+    #expect(fixture.next(distinct) == attempt)
 
-    // The same address under another pairing must not interpret this start.
+    // the same address under another pairing must not interpret this start.
     model.reconcile([EvClient(endpoint: Endpoint(baseURL: owner, token: "", pairing: "replacement"))])
-    try await poll([sent, distinct])
+    try await fixture.poll([sent, distinct])
     #expect(model.machines.first?.error == nil)
-    #expect(match(distinct) == .unresolved)
-    #expect(next(distinct) == attempt)
+    #expect(fixture.match(distinct) == .unresolved)
+    #expect(fixture.next(distinct) == attempt)
 }
