@@ -404,7 +404,8 @@ fn a_thought_previews_only_its_recorded_summary_in_the_available_width() {
     shell(&mut j, 3, "a", "ls", 0, None);
     let title = "Preparing the fixture and comparing both presentation widths";
     let summary = format!("**{title}**\n\nA separate detail stays in the disclosure.");
-    think(&mut j, "summary", &summary, Some(json!({})));
+    let streamed = format!("\n{summary}\n");
+    think(&mut j, "summary", &streamed, Some(json!({})));
     let (mut rig, bus) = Rig::with_bus(&j.text());
     let thoughts = rows_where(&mut rig, |b| matches!(b, RowBody::Thinking(_)));
     let [(_, legacy), (_, summarized)] = *thoughts.as_slice() else {
