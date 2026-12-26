@@ -128,6 +128,7 @@ impl Source for Hosted {
     ) -> ev_live::BoxFuture<'static, ()> {
         Box::pin(async move {
             let session = ev_live::Summary {
+                incarnation: None,
                 key: SessionKey::new("alpha", SESSION),
                 title: "A named session".into(),
                 status: ev_live::SessionStatus::Idle,

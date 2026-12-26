@@ -364,6 +364,7 @@ fn tied_scores_keep_tab_worker_and_corpus_order_when_narrowing() {
 
 fn summary(i: usize, title: &str) -> Arc<Summary> {
     Arc::new(Summary {
+        incarnation: None,
         key: key(i),
         title: title.into(),
         status: SessionStatus::Idle,

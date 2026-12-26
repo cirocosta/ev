@@ -417,6 +417,7 @@ mod tests {
 
     fn summary(n: usize, status: SessionStatus, parent: Option<usize>) -> Summary {
         Summary {
+            incarnation: None,
             key: SessionKey::new("m", &format!("s{n}")),
             title: format!("title {n}").into(),
             status,

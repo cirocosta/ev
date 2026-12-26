@@ -13,6 +13,7 @@ use super::{Bus, Fixture};
 /// named.
 pub fn summary(id: &str, parent: Option<&str>, updated_ms: i64) -> Summary {
     Summary {
+        incarnation: None,
         key: SessionKey::new("alpha", id),
         title: format!("title of {id}").into(),
         status: SessionStatus::Idle,

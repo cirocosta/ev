@@ -60,6 +60,7 @@ impl Server {
         let status = self.status.lock().unwrap();
         (1..=last)
             .map(|at| ev_live::Summary {
+                incarnation: None,
                 key: SessionKey::new("alpha", &chapter(at)),
                 title: title.clone().map_or_else(|| "Assistant".into(), Into::into),
                 status: if at < last {

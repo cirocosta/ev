@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 fn session(id: &str, title: &str, status: SessionStatus, updated: i64) -> Summary {
     Summary {
+        incarnation: None,
         key: SessionKey::new("alpha", id),
         title: title.into(),
         status,

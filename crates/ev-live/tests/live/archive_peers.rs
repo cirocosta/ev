@@ -79,6 +79,7 @@ fn session(
     parent: Option<(&str, &str)>,
 ) -> Summary {
     Summary {
+        incarnation: None,
         key: SessionKey::new(machine, id),
         title: id.into(),
         status,

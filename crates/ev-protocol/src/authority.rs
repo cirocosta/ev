@@ -886,6 +886,28 @@ impl AuthoritativeState {
     pub fn archive_complete(&self) -> bool {
         self.archive.as_ref().is_some_and(|a| flag(a, "complete"))
     }
+    /// Creation evidence recorded when this session's volume became ready.
+    #[must_use]
+    pub fn creation_ownership(&self) -> Option<&Value> {
+        self.creation_ownership.as_ref()
+    }
+
+    /// Current explicit archive cleanup of the session-owned volume.
+    #[must_use]
+    pub fn archive_volume_cleanup(&self) -> Option<&str> {
+        self.archive
+            .as_ref()
+            .and_then(|a| a["volume_cleanup"].as_str())
+            .or_else(|| {
+                (self.archive.is_none()
+                    && self
+                        .archive_close
+                        .as_ref()
+                        .is_some_and(|close| flag(close, "discard_owned_volume")))
+                .then_some("pending")
+            })
+    }
+
     /// Whether a managed workspace exists and has been prepared.
     #[must_use]
     pub fn workspace_ready(&self) -> bool {
@@ -1017,6 +1039,17 @@ impl AuthoritativeState {
             "diagram.repair" => self.check_diagram(payload(raw, "diagram_repair")?),
             "close" if self.archive_reclaim.is_some() => {
                 Err("archive reclaim receipt cannot be replaced".into())
+            }
+            "close" if flag(&raw["close"]["archive"], "discard_owned_volume") => {
+                if self.closed
+                    || self.turn.is_some()
+                    || !self.queue().is_empty()
+                    || !present(&self.session, "volume")
+                    || raw["close"]["archive"]["keep_workspace"] != false
+                {
+                    return Err("owned volume discard requires the first idle close".into());
+                }
+                Ok(())
             }
             "close" if raw["close"]["archive"]["keep_workspace"].is_object() => {
                 if self.closed || self.turn.is_some() || !self.queue().is_empty() {
@@ -1242,6 +1275,27 @@ impl AuthoritativeState {
         }
         if self.archive_complete() {
             return Err("archive cleanup already completed".into());
+        }
+        if a.get("volume_cleanup").is_some() || self.archive_volume_cleanup().is_some() {
+            if self.archive_reclaim.is_some()
+                || a.get("reclaim_phase").is_some()
+                || !present(&self.session, "volume")
+                || flag(a, "keep_workspace")
+                || !matches!(
+                    (
+                        self.archive_volume_cleanup(),
+                        a["volume_cleanup"].as_str(),
+                        flag(a, "complete")
+                    ),
+                    (Some("pending"), Some("retired"), false)
+                        | (Some("pending"), Some("absent"), true)
+                        | (Some("retired"), Some("reclaimed"), true)
+                )
+                || (text(a, "volume_cleanup") == "retired" && self.creation_ownership.is_none())
+            {
+                return Err("invalid session volume cleanup transition".into());
+            }
+            return Ok(());
         }
         let phase = a.get("reclaim_phase");
         if self.archive_reclaim.is_some() {

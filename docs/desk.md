@@ -418,7 +418,7 @@ Details edit also stops Quit: Desk reveals its editor, even for a closed tab, so
 edit or press Esc to discard it. Use separate state directories when running an older viewer.
 
 For finished work, use `/archive` or **Archive** from the session menu. Archiving stops work, closes the
-session and its unarchived children. It keeps history, directories you chose, and session volumes.
+session and its unarchived children. It keeps history and directories you chose, but discards EV-owned session workspaces, including uncommitted changes. Publish or copy work you want to keep before archiving.
 Unsaved file edits or a pending save can block archiving.
 
 Choose **Archive** at the bottom of the sidebar to open **Archives**. Search archived records, open **Full

@@ -2714,6 +2714,53 @@ async fn a_read_only_retry_is_not_handed_a_volume_session_that_can_write() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn archive_owned_volume_keeps_only_history_and_metadata() {
+    let (_root, app) = fixture(true);
+    let id = "0123456789abcdef0123456789abcdef";
+    let body = json!({"id":id,"inputs":[],"settings":{"provider":"codex","model":"m","permissions":"ask"}}).to_string();
+    let response = request(app.clone(), "POST", "/v1/volume-sessions", &body).await;
+    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let result: Value =
+        serde_json::from_slice(bytes.split(|b| *b == b'\n').rev().nth(1).unwrap()).unwrap();
+    assert_eq!(result["type"], "result", "{result}");
+    let session = &result["result"];
+    let cwd = std::path::PathBuf::from(session["cwd"].as_str().unwrap());
+    let handle = session["volume"]["handle"].as_str().unwrap();
+    let incarnation = session["incarnation"].as_str().unwrap();
+    std::fs::write(cwd.join("notes.md"), "ephemeral").unwrap();
+    let route = format!("/v1/sessions/{id}/archive");
+    assert_eq!(
+        request(app.clone(), "PUT", &route, "{}").await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert!(cwd.join("notes.md").is_file());
+    let request_body =
+        json!({"discard_owned_volume":true,"expected_incarnation":incarnation}).to_string();
+    let closed = request(app.clone(), "PUT", &route, &request_body).await;
+    assert_eq!(closed.status(), StatusCode::OK, "{}", value(closed).await);
+    assert!(!cwd.exists());
+    let shown = value(request(app.clone(), "GET", &format!("/v1/sessions/{id}"), "").await).await;
+    assert_eq!(shown["status"], "closed");
+    assert_eq!(shown["incarnation"], incarnation);
+    assert_eq!(shown["archive"]["volume_cleanup"], "reclaimed");
+    assert_eq!(shown["archive"]["complete"], true);
+    assert_eq!(
+        request(app.clone(), "GET", &format!("/v1/volumes/{handle}"), "")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert!(app.sessions.read_transcript(id, incarnation).is_ok());
+    assert_eq!(
+        request(app.clone(), "PUT", &route, &request_body)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn volume_outputs_stream_out_and_back_in() {
     let (root, app) = fixture(true);
     let id = "0123456789abcdef0123456789abcdef";
@@ -2735,14 +2782,9 @@ async fn volume_outputs_stream_out_and_back_in() {
     let response = request(app.clone(), "DELETE", &format!("/v1/volumes/{handle}"), "").await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
     claim(&app, id).await;
-    let closed = request(
-        app.clone(),
-        "PUT",
-        &format!("/v1/sessions/{id}/archive"),
-        "{}",
-    )
-    .await;
-    assert_eq!(closed.status(), StatusCode::OK, "{}", value(closed).await);
+    // An archive made before the owned-volume discard policy remains
+    // exportable; the current HTTP archive never retroactively reclaims it.
+    app.sessions.archive(id, "test", false).unwrap();
 
     let response = request(app.clone(), "GET", &stream, "").await;
     assert_eq!(response.headers()["Content-Type"], "application/x-tar");
@@ -5252,7 +5294,7 @@ async fn matches_recorded_session_http_contract() {
         std::collections::BTreeMap::new(),
     ));
     let cases: Vec<Value> =
-        serde_json::from_str(include_str!("../../tests/fixtures/http-v10.json")).unwrap();
+        serde_json::from_str(include_str!("../../tests/fixtures/http-v11.json")).unwrap();
     for case in cases {
         let body = if case["body"].is_null() {
             String::new()

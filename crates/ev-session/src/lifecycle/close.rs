@@ -95,7 +95,14 @@ impl Session {
         let mut close = Value::Null;
         let archiving = archive.is_some();
         if let Some(archive) = archive {
-            if let Some(turn) = &archive.expected_turn {
+            if archive.discard_owned_volume {
+                let turn = archive
+                    .expected_turn
+                    .as_deref()
+                    .or(owner.state.turn.as_deref())
+                    .unwrap_or_default();
+                close = json!({"archive":{"expected_turn":turn,"keep_workspace":false,"discard_owned_volume":true}});
+            } else if let Some(turn) = &archive.expected_turn {
                 close = json!({"archive":{"expected_turn":turn,"keep_workspace":archive.keep_workspace}});
             }
             Self::admit_archive(&owner, client, &archive)?;

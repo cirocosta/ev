@@ -235,6 +235,7 @@ fn queued_enter_uses_the_directory_of_the_adopting_frame() {
         snap.rows = (0..count)
             .map(|i| {
                 Arc::new(Summary {
+                    incarnation: None,
                     key: SessionKey::new("mac", &i.to_string()),
                     title: if i == 1_000 { "Quit" } else { "other" }.into(),
                     status: SessionStatus::Idle,

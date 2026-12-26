@@ -86,7 +86,7 @@ class Fixture(BaseHTTPRequestHandler):
         path = urlsplit(self.path)
         if path.path == "/v1/info":
             self.reply({
-                "api": 10,
+                "api": 11,
                 "name": "chapter-fixture",
                 "capabilities": ["assistant-v1", "session-inputs-v3"],
             })

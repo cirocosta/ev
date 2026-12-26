@@ -6,7 +6,7 @@
 
 /// The HTTP API version that every ev server and client speaks: `api` in
 /// `GET /v1/info`. Peers with another version refuse to talk.
-pub const API: u32 = 10;
+pub const API: u32 = 11;
 
 /// Input receipts and lookup, guarded setup, Plan selection, uploads, forks,
 /// targeted interrupts and control transfer on fresh input admission.
@@ -105,6 +105,8 @@ pub struct StopChildren {
 pub struct ArchiveRequest {
     #[serde(skip_deserializing)]
     pub keep_workspace: bool,
+    /// The current client's explicit permission to discard the owned volume.
+    pub discard_owned_volume: bool,
     pub review: Option<serde_json::Value>,
     /// The session entry's turn id, or an empty string for no active turn.
     #[serde(deserialize_with = "present_string")]

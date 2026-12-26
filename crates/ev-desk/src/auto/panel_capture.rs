@@ -114,6 +114,7 @@ impl Source for Fixture {
         out: Sender<DirectoryUpdate>,
     ) -> BoxFuture<'static, ()> {
         let chapter = |id: &str, earlier: Option<&str>, status| ev_live::Summary {
+            incarnation: None,
             key: SessionKey::new("local", id),
             title: "Assistant".into(),
             status,

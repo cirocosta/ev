@@ -36,7 +36,7 @@ public extension EvClient {
     /// The turn seen goes with the archive (none, for a session seen
     /// idle), so one that starts or takes the agreed one's place meanwhile
     /// is not stopped: the server refuses, and the answer is `turnMoved`.
-    /// Nothing is forced past a conflict. Workspace files are retained.
+    /// Nothing is forced past a conflict. Owned workspace files are discarded; existing directories and history are retained.
     ///
     /// Throws when the server refused for another reason and the session
     /// is still open.

@@ -386,6 +386,7 @@ fn home_composer_sends_labels_separately_from_the_first_message() {
 /// A session alpha lists under `label`.
 fn labelled_summary(label: ev_protocol::session_labels::Label) -> ev_live::Summary {
     ev_live::Summary {
+        incarnation: None,
         key: SessionKey::new("alpha", "older"),
         title: "older".into(),
         status: ev_live::SessionStatus::Idle,

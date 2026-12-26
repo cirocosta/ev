@@ -103,14 +103,19 @@ pub const LABEL_BLOCKED: &str = "blocked";
 pub struct Archive {
     pub keep_workspace: bool,
     pub complete: bool,
+    pub volume_cleanup: Option<String>,
 }
 
-/// `PUT /v1/sessions/ID/archive` always retains workspace files.
+/// `PUT /v1/sessions/ID/archive` retains history and can reclaim the owned volume.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Close {
     /// Context approved for the archive.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<ArchiveReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_incarnation: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub discard_owned_volume: bool,
 }
 
 /// The immutable, approved context retained after workspace cleanup.

@@ -15,8 +15,8 @@ contain your changes before upgrading. Keep a backup of the original
 state and workspace files.
 
 Upgrade the CLI, Desk, iOS client, and every connected server together.
-The removed routes and request fields are a breaking change to HTTP API 10;
-API 9 peers must not be treated as compatible.
+API 11 adds explicit archive intent for owned workspace reclamation.
+API 10 and earlier peers must not be treated as compatible.
 
 The new server supports sessions in ordinary directories and ev-owned
 volumes, including on full remote servers connected over SSH. It does not

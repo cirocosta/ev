@@ -492,6 +492,7 @@ mod tests {
     fn the_menu_names_who_needs_the_reader_and_who_works() {
         use SessionStatus::{Approval, Idle, Question, Running};
         let session = |machine: &str, id: &str, status, at, depth| Summary {
+            incarnation: None,
             key: SessionKey::new(machine, id),
             title: id.into(),
             status,

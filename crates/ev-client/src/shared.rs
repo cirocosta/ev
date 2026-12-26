@@ -435,9 +435,8 @@ impl Transport {
         Ok(info)
     }
 
-    /// Ends and archives a session, once, as [`Client::close`] does: a
-    /// pod session copies its workspace back first, so the call waits as
-    /// long as that may take, and a cut request is not sent again.
+    /// Ends and archives a session once. An acknowledged owned workspace
+    /// is reclaimed before success; a lost response is not retried here.
     pub async fn close(&self, session: &str, close: &crate::Close) -> Result<(), Error> {
         if let Some(review) = &close.review {
             review.validate().map_err(|e| Error::Invalid(e.into()))?;

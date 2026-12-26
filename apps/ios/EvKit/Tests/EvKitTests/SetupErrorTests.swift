@@ -41,7 +41,7 @@ private func listed(_ status: String, _ provisioning: String) throws -> SessionI
     #expect(ready.isProvisioned && ready.setupError == nil && ready.setback == nil && !ready.isAtWork)
 }
 
-/// API 10 provisioning errors are objects, not bare strings. Reject the
+/// API 11 provisioning errors are objects, not bare strings. Reject the
 /// malformed response rather than mistaking an unrecognized failure for active setup.
 @Test func provisioningRejectsRetiredErrorShape() throws {
     #expect(throws: DecodingError.self) {

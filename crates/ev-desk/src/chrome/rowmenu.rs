@@ -192,6 +192,7 @@ mod tests {
 
     fn summary(status: SessionStatus, pending: bool) -> Summary {
         Summary {
+            incarnation: None,
             key: SessionKey::new("alpha", "s"),
             title: "".into(),
             status,

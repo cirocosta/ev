@@ -93,6 +93,7 @@ impl Source for Scripted {
 
 fn session(id: &str, status: SessionStatus, parent: Option<&str>) -> Summary {
     Summary {
+        incarnation: None,
         key: SessionKey::new("alpha", id),
         title: format!("title {id}").as_str().into(),
         status,
