@@ -427,52 +427,6 @@ public extension GitHub {
             return shown.first { listed.contains($0.id) }?.id
         }
 
-        private mutating func fail(_ ticket: ListTicket, _ error: Error) {
-            let message = ErrorText(error) ?? ErrorText(summary: error.localizedDescription)
-            let status = (error as? EvError)?.status
-            // a warm list's 404 is the server's known denial too.
-            if ticket.query.warm, status == 503, (error as? EvError)?.reason == "github_warm_pulls_disabled" {
-                // switched off on the server: the unflagged list, for good.
-                unwarmed.insert(ticket.query.server)
-                query?.warm = false
-                _ = restart(refresh: false)
-            } else if (ticket.query.keepsFirstPage && Retained<Page>.loses(error))
-                || status == 403 || (ticket.query.warm && status == 404)
-            {
-                // a known denial: private rows go.
-                rows = []
-                next = nil
-                firstPage = nil
-                retryFirst = false
-                freshness = nil
-                revision = nil
-                live = false
-                again = false
-                demand = false
-                phase = .failed(message)
-            } else if ticket.query.warm, ticket.cursor > 1, status == 409 {
-                // the run was superseded: page 1 again, rows kept, then on.
-                live = false
-                again = true
-                demand = true
-            } else if ticket.query.keepsFirstPage, ticket.cursor == 1, !rows.isEmpty {
-                retryFirst = true
-                pageError = message
-            } else if rows.isEmpty {
-                next = ticket.cursor
-                phase = .failed(message)
-            } else if ticket.query.warm, ticket.cursor == 1 {
-                // the rows and their last check stay; the badge stops
-                // saying checking, or fresh.
-                live = false
-                freshness = Freshness(fetchedAt: freshness?.fetchedAt, stale: true, checking: false)
-                pageError = message
-            } else {
-                next = ticket.cursor
-                pageError = message
-            }
-        }
-
         /// Whether the page shown had no rows but more follow, or a warm
         /// page 1 is wanted again.
         public var wantsMore: Bool {
@@ -499,6 +453,54 @@ public extension GitHub {
             item.state = "merged"
             item.actions?.reopen = false
             return item
+        }
+    }
+}
+
+extension GitHub.ListModel {
+    private mutating func fail(_ ticket: GitHub.ListTicket, _ error: Error) {
+        let message = ErrorText(error) ?? ErrorText(summary: error.localizedDescription)
+        let status = (error as? EvError)?.status
+        // a warm list's 404 is the server's known denial too.
+        if ticket.query.warm, status == 503, (error as? EvError)?.reason == "github_warm_pulls_disabled" {
+            // switched off on the server: the unflagged list, for good.
+            unwarmed.insert(ticket.query.server)
+            query?.warm = false
+            _ = restart(refresh: false)
+        } else if (ticket.query.keepsFirstPage && GitHub.Retained<GitHub.Page>.loses(error))
+            || status == 403 || (ticket.query.warm && status == 404)
+        {
+            // a known denial: private rows go.
+            rows = []
+            next = nil
+            firstPage = nil
+            retryFirst = false
+            freshness = nil
+            revision = nil
+            live = false
+            again = false
+            demand = false
+            phase = .failed(message)
+        } else if ticket.query.warm, ticket.cursor > 1, status == 409 {
+            // the run was superseded: page 1 again, rows kept, then on.
+            live = false
+            again = true
+            demand = true
+        } else if ticket.query.keepsFirstPage, ticket.cursor == 1, !rows.isEmpty {
+            retryFirst = true
+            pageError = message
+        } else if rows.isEmpty {
+            next = ticket.cursor
+            phase = .failed(message)
+        } else if ticket.query.warm, ticket.cursor == 1 {
+            // the rows and their last check stay; the badge stops
+            // saying checking, or fresh.
+            live = false
+            freshness = GitHub.Freshness(fetchedAt: freshness?.fetchedAt, stale: true, checking: false)
+            pageError = message
+        } else {
+            next = ticket.cursor
+            pageError = message
         }
     }
 }

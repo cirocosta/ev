@@ -260,17 +260,12 @@ public extension GitHub {
             }
             switch status.phase {
             case "applied":
-                if submission.operation.kind == "review.create" {
-                    let states = ["COMMENT": "COMMENTED", "APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED"]
-                    guard let receipt = status.receipt, let id = receipt.id, id > 0,
-                          receipt.number == target.number, receipt.repository?.lowercased() == target.repository,
-                          let user = receipt.userId, user > 0,
-                          let commit = submission.operation.commitId, receipt.commitId == commit,
-                          let expected = states[submission.operation.event ?? ""], receipt.state == expected
-                    else {
-                        self.submission?.outcome = .unknown("The owner did not return a verified review receipt.")
-                        return false
-                    }
+                if submission.operation.kind == "review.create", !verifiesReview(
+                    status.receipt,
+                    for: submission.operation
+                ) {
+                    self.submission?.outcome = .unknown("The owner did not return a verified review receipt.")
+                    return false
                 }
                 if submission.operation.kind == "pull.create", submission.operation.labels?.isEmpty == false {
                     guard let receipt = status.receipt, let number = receipt.number, number > 0 else { return false }
@@ -299,6 +294,17 @@ public extension GitHub {
                 self.submission?.outcome = .pending
             }
             return false
+        }
+
+        private func verifiesReview(_ receipt: Receipt?, for operation: Operation) -> Bool {
+            let states = ["COMMENT": "COMMENTED", "APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED"]
+            guard let receipt, let id = receipt.id, id > 0,
+                  receipt.number == target.number, receipt.repository?.lowercased() == target.repository,
+                  let user = receipt.userId, user > 0,
+                  let commit = operation.commitId, receipt.commitId == commit,
+                  let expected = states[operation.event ?? ""], receipt.state == expected
+            else { return false }
+            return true
         }
 
         /// A failure to hear from the server about the write `id`: one that
