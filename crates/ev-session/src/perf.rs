@@ -666,6 +666,16 @@ pub enum Mix {
 /// A deterministic session journal of about `events` records (it ends at
 /// a turn boundary, so a load has nothing to recover).
 pub fn journal(id: &str, cwd: &str, events: usize, mix: Mix) -> Vec<Value> {
+    journal_with_rounds(id, cwd, events, mix, 25)
+}
+
+pub(crate) fn journal_with_rounds(
+    id: &str,
+    cwd: &str,
+    events: usize,
+    mix: Mix,
+    max_rounds: usize,
+) -> Vec<Value> {
     let mut g = Generator {
         rng: Rng(0x9e37_79b9_7f4a_7c15),
         mix,
@@ -685,7 +695,7 @@ pub fn journal(id: &str, cwd: &str, events: usize, mix: Mix) -> Vec<Value> {
     );
     while g.records.len() < events {
         let remaining = events - g.records.len();
-        g.turn((remaining.saturating_sub(7) / 2).clamp(1, 25));
+        g.turn((remaining.saturating_sub(7) / 2).clamp(1, max_rounds));
     }
     g.records
 }
