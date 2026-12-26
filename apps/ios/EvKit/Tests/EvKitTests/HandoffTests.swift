@@ -1,5 +1,6 @@
 @testable import EvKit
 import Foundation
+import os
 import Testing
 
 private let live = #"{"type":"live","live":{}}"#
@@ -96,7 +97,10 @@ func aStoppedReaderHoldsTheDiskReadBack(count: Int) async throws {
     let lines = (1 ... UInt64(count)).map { ($0, Data(big($0, size: sizes[Int($0) % 3]).utf8)) }
     seed.keep(key, lines, in: seed.kept(key).generation, lineage: "fixture-life")
 
-    let log = EventLog(directory: dir)
+    let checked = OSAllocatedUnfairLock(initialState: 0)
+    let log = EventLog(directory: dir, limit: 256 << 20, pruneEvery: 8 << 20, checked: checked) { work in
+        Task.detached(priority: .utility) { work() }
+    }
     let client = ServerStub.client(log: log) { _, _ in .lines([live]) }
     let handoff = Handoff()
     var seqs: [UInt64] = []
@@ -105,7 +109,7 @@ func aStoppedReaderHoldsTheDiskReadBack(count: Int) async throws {
         if case let .events(events) = element {
             if seqs.isEmpty {
                 try await Task.sleep(for: .milliseconds(300))
-                checkedWhileStopped = log.checked.withLock(\.self)
+                checkedWhileStopped = checked.withLock(\.self)
             }
             seqs += events.map(\.seq)
         }
@@ -115,10 +119,12 @@ func aStoppedReaderHoldsTheDiskReadBack(count: Int) async throws {
     }
     // the slice taken, the one waiting in the handoff, and the one its
     // producer read before it waited.
+    #expect(checkedWhileStopped > 0, "the observer saw no lines")
     #expect(checkedWhileStopped <= 4 * EvClient.keptSlice, "read ahead: \(checkedWhileStopped) lines")
     #expect(handoff.held.peakBytes > 0, "disk slices charged no bytes")
     #expect(handoff.held.peakBytes <= handoff.limits.bytes + 4096 + 200)
     #expect(seqs == Array(1 ... UInt64(count)))
+    #expect(checked.withLock(\.self) == count, "the observer did not see the complete read")
 }
 
 /// [dot]'s case on #1941: kept seq 2 is `{"seq":2,"type":17}`, which
