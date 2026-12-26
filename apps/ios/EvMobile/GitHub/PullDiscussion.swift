@@ -123,7 +123,14 @@ final class PullDiscussion {
     }
 
     private(set) var notice: [Int: String] = [:]
-    private var writes: (EvClient, GitHub.Repository, Int, URL, String)?
+
+    private struct WriteScope {
+        let client: EvClient
+        let number: Int
+        let credential: String
+    }
+
+    private var writes: WriteScope?
 
     private static func digest(_ value: String) -> String {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -150,15 +157,17 @@ final class PullDiscussion {
         )
         Self.journalRevisions.setObject(revision, forKey: key)
         journalRevision = revision
-        writes = (client, repository, number, file, Self.digest(client.endpoint.token))
+        writes = WriteScope(client: client, number: number, credential: Self.digest(client.endpoint.token))
     }
+}
 
-    fileprivate struct JournalSnapshot: Sendable {
+private extension PullDiscussion {
+    struct JournalSnapshot: Sendable {
         let order: Int
         let records: [Pending]
     }
 
-    fileprivate actor JournalWriter {
+    actor JournalWriter {
         let file: URL
         private var order = 0
 
@@ -229,7 +238,9 @@ final class PullDiscussion {
             return JournalSnapshot(order: order, records: records)
         }
     }
+}
 
+extension PullDiscussion {
     func record(root: Int, node: String? = nil) -> Pending? {
         pending.first { $0.operation.commentId == root && (node == nil || $0.operation.threadId == node) }
     }
@@ -251,11 +262,11 @@ final class PullDiscussion {
 
     func send(_ intent: Intent, placementIsCurrent: () -> Bool) async {
         guard placementIsCurrent(), self.intent(root: intent.root, target: intent.target) == intent,
-              let (client, _, number, _, credential) = writes, let submit, let journal = journalRevision else { return }
+              let scope = writes, let submit, let journal = journalRevision else { return }
         let operation = GitHub.Operation.setResolution(
-            number: number, root: intent.root, target: intent.target, resolved: intent.desired
+            number: scope.number, root: intent.root, target: intent.target, resolved: intent.desired
         )
-        let entry = Pending(operation: operation, credential: credential)
+        let entry = Pending(operation: operation, credential: scope.credential)
         guard !Task.isCancelled else { return }
         let root = intent.root
         journal.reservations[root] = operation.id
@@ -281,16 +292,11 @@ final class PullDiscussion {
         }
         journal.publish(admitted)
         guard admitted.records.contains(where: { $0.operation.id == operation.id }) else { return }
-        guard !Task.isCancelled, isOwner(), writes?.0 === client, journalRevision === journal,
+        guard !Task.isCancelled, isOwner(), writes?.client === scope.client, journalRevision === journal,
               journal.reservations[root] == operation.id, journal.value == epoch,
               shown.generation == intent.revision, placementIsCurrent()
         else {
-            if let cleared = try? await journal.writer.update({ records in
-                records.removeAll { $0.operation.id == operation.id }
-                return true
-            }) {
-                journal.publish(cleared); journal.value += 1
-            }
+            await discardAdmission(operation.id, from: journal)
             return
         }
         journal.busy.insert(operation.id)
@@ -303,9 +309,18 @@ final class PullDiscussion {
         await refresh(afterWrite: true)
     }
 
+    private func discardAdmission(_ id: String, from journal: JournalRevision) async {
+        if let cleared = try? await journal.writer.update({ records in
+            records.removeAll { $0.operation.id == id }
+            return true
+        }) {
+            journal.publish(cleared); journal.value += 1
+        }
+    }
+
     func check(_ entry: Pending) async {
         let id = entry.operation.id
-        guard isOwner(), let (_, _, _, _, credential) = writes, let lookup, entry.credential == credential,
+        guard isOwner(), let scope = writes, let lookup, entry.credential == scope.credential,
               let journal = journalRevision, canCheck(entry),
               pending.contains(where: { $0.operation.id == id }), journal.busy.insert(id).inserted else { return }
         defer { journal.busy.remove(id) }
@@ -316,13 +331,13 @@ final class PullDiscussion {
     }
 
     func canCheck(_ entry: Pending) -> Bool {
-        isOwner() && writes?.4 == entry.credential && !busy.contains(entry.operation.id)
+        isOwner() && writes?.credential == entry.credential && !busy.contains(entry.operation.id)
             && !((journalRevision?.reservations.values.contains(entry.operation.id)) ?? false)
     }
 
     private func settle(_ status: GitHub.OperationStatus, entry: Pending) async {
         let op = entry.operation
-        guard isOwner(), status.id == op.id, writes?.4 == entry.credential,
+        guard isOwner(), status.id == op.id, writes?.credential == entry.credential,
               let journal = journalRevision else { return }
         let applied = status.phase == "applied" && status.receipt?.number == op.number
             && status.receipt?.commentId == op.commentId && status.receipt?.threadId == op.threadId
@@ -348,7 +363,9 @@ final class PullDiscussion {
             notice[root] = status.error?.message ?? "The owner refused the change."
         }
     }
+}
 
+extension PullDiscussion {
     private func invalidate() {
         let next = shown.begin()
         if reading != nil {
@@ -411,30 +428,7 @@ final class PullDiscussion {
                     retriedJournalChange = true
                     continue
                 }
-                let displayed = result.flatMap { detail -> Result<GitHub.Detail, Error> in
-                    if let snapshot,
-                       let journal = journalRevision
-                    {
-                        journal.publish(snapshot); journal.uncertain.removeAll()
-                    }
-                    var detail = detail
-                    merges.observe(detail.item)
-                    detail.item = merges.shown(detail.item)
-                    return .success(detail)
-                }
-                if shown.apply(revision, displayed) {
-                    switch displayed {
-                    case .success:
-                        placementInvalidated = false
-                        readJournalRevision = snapshot == nil ? nil : journalAtStart
-                        receipt = revision
-                    case let .failure(error):
-                        if (error as? EvError)?.status == 409 || GitHub.Retained<GitHub.Detail>.loses(error) {
-                            placementInvalidated = true
-                            receipt = nil
-                        }
-                    }
-                }
+                publishRead(result, revision: revision, snapshot: snapshot, journalAtStart: journalAtStart)
                 break
             }
             reading = nil
@@ -442,5 +436,31 @@ final class PullDiscussion {
         }
         reading = task
         await task.value
+    }
+
+    private func publishRead(
+        _ result: Result<GitHub.Detail, Error>, revision: Int, snapshot: JournalSnapshot?, journalAtStart: Int?
+    ) {
+        let displayed = result.map { detail in
+            if let snapshot, let journal = journalRevision {
+                journal.publish(snapshot); journal.uncertain.removeAll()
+            }
+            var detail = detail
+            merges.observe(detail.item)
+            detail.item = merges.shown(detail.item)
+            return detail
+        }
+        guard shown.apply(revision, displayed) else { return }
+        switch displayed {
+        case .success:
+            placementInvalidated = false
+            readJournalRevision = snapshot == nil ? nil : journalAtStart
+            receipt = revision
+        case let .failure(error):
+            if (error as? EvError)?.status == 409 || GitHub.Retained<GitHub.Detail>.loses(error) {
+                placementInvalidated = true
+                receipt = nil
+            }
+        }
     }
 }
