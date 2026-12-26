@@ -94,7 +94,7 @@ Each server has a standing Default assistant. `PUT /v1/assistant` returns its op
 
 A journal has a size limit, so the conversation is kept in chapters. When an idle chapter reaches 48 MiB, the next open creates chapter N+1 with the same settings and directory, closes the one before, and names it in `previous`. While an `ask_async` card waits for an answer, the chapter goes on up to 56 MiB, as closing it closes the card. `title` is the name a person gave the assistant in an earlier chapter. Closed chapters stay readable.
 
-Check for the current chapter when opening the assistant, after a turn finishes and when the displayed chapter closes. Follow the new session automatically in the same tab. Desk loads earlier chat from closed sessions on demand. The server includes up to 24 KiB of recent conversation from the previous session in the model context until compaction. Use the returned session ID and incarnation for new input. Background shells stay with the chapter that started them and can record their exit after it closes.
+Check for the current chapter when opening the assistant, after a turn finishes and when the displayed chapter closes. Follow the new session automatically in the same tab. Desk loads earlier chat from closed sessions on demand. The server includes up to 24 KiB of recent conversation from the most recent session with chat in the model context until compaction. It checks at most nine predecessors, stopping at a missing or mismatched journal. Use the returned session ID and incarnation for new input. Background shells stay with the chapter that started them and can record their exit after it closes.
 
 ### Named assistants
 

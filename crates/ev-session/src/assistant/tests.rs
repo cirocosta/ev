@@ -711,6 +711,10 @@ fn a_short_follow_up_has_the_previous_exchange_even_after_restart() {
         );
     };
     check(&second);
+    // An idle rollover can happen before any new input is recorded.
+    let third = get(&fixture.manager, 1);
+    assert_ne!(second.id(), third.id());
+    check(&third);
     fixture.manager.shutdown().unwrap();
     let restarted = open(&fixture.root);
     let session = get(&restarted, CHAPTER_BYTES);
