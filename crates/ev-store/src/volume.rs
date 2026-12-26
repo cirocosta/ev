@@ -77,13 +77,8 @@ const CREATION_XATTR: &str = "user.ev.creation-ownership";
 pub fn confirms_creation(root: &Path, binding: &CreationOwnership) -> bool {
     fn inspect(root: &Path, binding: &CreationOwnership) -> Option<()> {
         use rustix::fs::{Mode, OFlags, open, openat};
-
-        if binding.version != 1 {
-            return None;
-        }
-        check_handle(&binding.handle).ok()?;
         let root = stdfs::canonicalize(root).ok()?;
-        if root.join("live").join(&binding.handle).join("data") != binding.path {
+        if !creation_path_matches(&root, binding) {
             return None;
         }
         let read = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
@@ -95,24 +90,43 @@ pub fn confirms_creation(root: &Path, binding: &CreationOwnership) -> bool {
         fs::check_file(&lock, Path::new(&binding.handle)).ok()?;
         // Busy is unproven for this passive check, not a reason to wait.
         lock.try_lock_shared().ok()?;
-        // released by unlocking: closing alone could leave it held by a child
-        // forked meanwhile, and `hold_now` would take that for a reader.
         let _shared = Lock(lock);
-        let live = openat(&root, "live", dir, mode).ok()?;
-        let handle = openat(&live, binding.handle.as_str(), dir, mode).ok()?;
-        let header = File::from(openat(&handle, METADATA, read, mode).ok()?);
-        fs::check_file(&header, Path::new(METADATA)).ok()?;
-        let bytes = fs::read_from_file(header, 1 << 20).ok()?;
-        let header: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-        let stored: CreationOwnership =
-            serde_json::from_value(header.get("creation_ownership")?.clone()).ok()?;
-        if &stored != binding || header["handle"].as_str()? != binding.handle {
-            return None;
-        }
-        let data = openat(&handle, "data", dir, mode).ok()?;
-        nonce_matches(&data, &binding.generation).then_some(())
+        inspect_creation(&root, "live", &binding.handle, binding)
     }
     inspect(root, binding).is_some()
+}
+
+fn creation_path_matches(root: &Path, binding: &CreationOwnership) -> bool {
+    binding.version == 1
+        && check_handle(&binding.handle).is_ok()
+        && crate::valid_hex(&binding.generation, 32)
+        && root.join("live").join(&binding.handle).join("data") == binding.path
+}
+
+/// Caller holds a shared or exclusive handle lease.
+fn inspect_creation(
+    root: &std::os::fd::OwnedFd,
+    state: &str,
+    name: &str,
+    binding: &CreationOwnership,
+) -> Option<()> {
+    use rustix::fs::{Mode, OFlags, openat};
+    let read = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let dir = read | OFlags::DIRECTORY;
+    let mode = Mode::empty();
+    let state = openat(root, state, dir, mode).ok()?;
+    let handle = openat(&state, name, dir, mode).ok()?;
+    let header = File::from(openat(&handle, METADATA, read, mode).ok()?);
+    fs::check_file(&header, Path::new(METADATA)).ok()?;
+    let bytes = fs::read_from_file(header, 1 << 20).ok()?;
+    let header: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let stored: CreationOwnership =
+        serde_json::from_value(header.get("creation_ownership")?.clone()).ok()?;
+    if &stored != binding || header["handle"].as_str()? != binding.handle {
+        return None;
+    }
+    let data = openat(&handle, "data", dir, mode).ok()?;
+    nonce_matches(&data, &binding.generation).then_some(())
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -346,6 +360,76 @@ impl Volumes {
         )
     }
 
+    /// Retire only the exact workspace that published this creation evidence.
+    /// The handle lease remains held until the caller finishes removing the
+    /// retired tree. A generation-specific tombstone cannot be mistaken for
+    /// an unrelated volume with a reused handle.
+    pub fn retire_created_now(
+        &self,
+        binding: &CreationOwnership,
+    ) -> Result<Option<CreatedRetirement>> {
+        let (lock, name, dead) = self.creation_retirement(binding)?;
+        let live = self.root.join("live").join(&binding.handle);
+        let live_exists = exists(&live)?;
+        let dead_exists = exists(&dead)?;
+        if live_exists && dead_exists {
+            return Err(Error::Conflict(
+                "both live and retired workspace exist".into(),
+            ));
+        }
+        if !live_exists && !dead_exists {
+            return Ok(None);
+        }
+        let root = data_fd(&self.root).map_err(io::Error::from)?;
+        let (state, entry) = if live_exists {
+            ("live", binding.handle.as_str())
+        } else {
+            ("dead", name.as_str())
+        };
+        if inspect_creation(&root, state, entry, binding).is_none() {
+            return Err(Error::Conflict(
+                "session volume creation ownership cannot be verified".into(),
+            ));
+        }
+        if live_exists {
+            stdfs::rename(live, &dead)?;
+        }
+        fs::sync(&self.root.join("live"))?;
+        fs::sync(&self.root.join("dead"))?;
+        Ok(Some(CreatedRetirement {
+            dead,
+            parent: self.root.join("dead"),
+            _lock: lock,
+        }))
+    }
+
+    /// Resume only a retirement already recorded durably by the session.
+    /// The generation-specific tombstone can have been partly unlinked;
+    /// never inspect, rename or remove a subsequently created live volume.
+    pub fn resume_created_retirement(
+        &self,
+        binding: &CreationOwnership,
+    ) -> Result<CreatedRetirement> {
+        let (lock, _, dead) = self.creation_retirement(binding)?;
+        Ok(CreatedRetirement {
+            dead,
+            parent: self.root.join("dead"),
+            _lock: lock,
+        })
+    }
+
+    fn creation_retirement(&self, binding: &CreationOwnership) -> Result<(Lock, String, PathBuf)> {
+        if !creation_path_matches(&self.root, binding) {
+            return Err(invalid("invalid session volume creation binding"));
+        }
+        let lock = self.try_lock_now(&binding.handle)?.ok_or_else(|| {
+            Error::Conflict("the volume is being copied or exported; retry".into())
+        })?;
+        let name = format!("{}-{}", binding.handle, binding.generation);
+        let dead = self.root.join("dead").join(&name);
+        Ok((lock, name, dead))
+    }
+
     fn retire_locked(
         &self,
         handle: &str,
@@ -476,6 +560,131 @@ pub struct Retired(PathBuf);
 impl Retired {
     pub fn remove(self) -> Result<()> {
         remove_tree(&self.0)
+    }
+}
+
+/// A generation-specific session workspace retired under its handle lease.
+pub struct CreatedRetirement {
+    dead: PathBuf,
+    parent: PathBuf,
+    _lock: Lock,
+}
+
+impl CreatedRetirement {
+    pub fn remove(self) -> Result<()> {
+        remove_owned_retirement(&self.parent, &self.dead)?;
+        fs::sync(&self.parent)
+    }
+}
+
+// The archive path is automatic, so never traverse a mounted or
+// substituted directory while deleting an owned workspace. Relative
+// descriptor operations also leave symlink targets untouched.
+fn remove_owned_retirement(parent: &Path, dead: &Path) -> Result<()> {
+    use rustix::{fs as rf, io::Errno};
+    use std::os::fd::{AsFd, OwnedFd};
+
+    fn directory(parent: &impl AsFd, name: &std::ffi::OsStr) -> rustix::io::Result<OwnedFd> {
+        let flags =
+            rf::OFlags::RDONLY | rf::OFlags::DIRECTORY | rf::OFlags::NOFOLLOW | rf::OFlags::CLOEXEC;
+        #[cfg(target_os = "linux")]
+        {
+            rf::openat2(
+                parent,
+                name,
+                flags,
+                rf::Mode::empty(),
+                rf::ResolveFlags::NO_XDEV,
+            )
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let child = rf::openat(parent, name, flags, rf::Mode::empty())?;
+            if rf::fstat(parent)?.st_dev != rf::fstat(&child)?.st_dev
+                || rf::fstatfs(parent)?.f_mntonname != rf::fstatfs(&child)?.f_mntonname
+            {
+                return Err(Errno::XDEV);
+            }
+            Ok(child)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = (parent, name, flags);
+            Err(Errno::NOTSUP)
+        }
+    }
+
+    fn same(parent: &impl AsFd, name: &std::ffi::OsStr, child: &impl AsFd) -> Result<()> {
+        let found =
+            rf::statat(parent, name, rf::AtFlags::SYMLINK_NOFOLLOW).map_err(io::Error::from)?;
+        let held = rf::fstat(child).map_err(io::Error::from)?;
+        if (found.st_dev, found.st_ino) != (held.st_dev, held.st_ino) {
+            return Err(Error::Conflict("retired workspace entry changed".into()));
+        }
+        Ok(())
+    }
+
+    fn remove(parent: &impl AsFd, name: &std::ffi::OsStr, fd: OwnedFd, depth: usize) -> Result<()> {
+        if depth >= 256 {
+            return Err(invalid("retired workspace directory depth limit exceeded"));
+        }
+        same(parent, name, &fd)?;
+        let mode = rf::fstat(&fd).map_err(io::Error::from)?.st_mode;
+        if mode & 0o700 != 0o700 {
+            rf::fchmod(&fd, rf::Mode::from_raw_mode((mode | 0o700) as _))
+                .map_err(io::Error::from)?;
+        }
+        let mut entries = rf::Dir::new(fd).map_err(io::Error::from)?;
+        while let Some(entry) = entries.next().transpose().map_err(io::Error::from)? {
+            use std::os::unix::ffi::OsStrExt as _;
+            let entry = entry.file_name();
+            if matches!(entry.to_bytes(), b"." | b"..") {
+                continue;
+            }
+            let entry = std::ffi::OsStr::from_bytes(entry.to_bytes());
+            let dir = entries.fd().map_err(io::Error::from)?;
+            same(parent, name, &dir)?;
+            match directory(&dir, entry) {
+                Ok(child) => remove(&dir, entry, child, depth + 1)?,
+                Err(Errno::NOTDIR | Errno::LOOP) => {
+                    rf::unlinkat(&dir, entry, rf::AtFlags::empty()).map_err(io::Error::from)?
+                }
+                Err(error) => return Err(io::Error::from(error).into()),
+            }
+        }
+        same(parent, name, &entries.fd().map_err(io::Error::from)?)?;
+        rf::unlinkat(parent, name, rf::AtFlags::REMOVEDIR).map_err(io::Error::from)?;
+        Ok(())
+    }
+
+    let root = data_fd(
+        parent
+            .parent()
+            .ok_or_else(|| invalid("invalid retirement parent"))?,
+    )
+    .map_err(io::Error::from)?;
+    let parent = directory(
+        &root,
+        parent
+            .file_name()
+            .ok_or_else(|| invalid("invalid retirement directory"))?,
+    )
+    .map_err(io::Error::from)?;
+    let name = dead
+        .file_name()
+        .ok_or_else(|| invalid("invalid retired workspace"))?;
+    match directory(&parent, name) {
+        Ok(fd) => remove(&parent, name, fd, 0),
+        Err(Errno::NOENT) => Ok(()),
+        Err(error) => Err(io::Error::from(error).into()),
+    }
+}
+
+fn exists(path: &Path) -> Result<bool> {
+    match stdfs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
     }
 }
 
