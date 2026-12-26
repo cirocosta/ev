@@ -350,7 +350,7 @@ its line in **Journal**. **Context** on your message shows the turn's first mode
   or **Not sent**, and use **Cmd-F** to find. **Esc** clears, then closes search.
 
 With the list focused, **Up/Down**, **Page Up/Page Down**, and **Home/End** move between lines.
-**Left/Right** change requests. Use the first or latest button, click a bar, or select **Request N of M** and type a number. **Enter** jumps; **Esc** cancels.
+**Left/Right** change requests. Use the first or latest button, or select **Request N of M** and type a number; **Enter** jumps and **Esc** cancels. With three or more requests, click a bar to open its first request.
 Select a line to read **Readable** text or **JSON**, **Copy**, or **Show in conversation**. Drag the split for more detail or rows.
 Claude Code builds its own requests: **Context** is empty, **Journal** is complete.
 
