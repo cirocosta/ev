@@ -209,6 +209,8 @@ pub struct FeedTab {
     label: String,
     /// The session is a machine's assistant, now or in an earlier chapter.
     pub(crate) assistant: bool,
+    checked_chapter_turns: u32,
+    pub(crate) recovered_assistant: bool,
     pub(crate) named_assistant_title: Option<Arc<str>>,
     /// The text field, drafts and requests of the session.
     pub composer: Composer,
@@ -402,6 +404,8 @@ impl FeedTab {
             watched: false,
             label: String::new(),
             assistant: false,
+            checked_chapter_turns: 0,
+            recovered_assistant: false,
             named_assistant_title: None,
             stand_in: None,
             setup_actions: super::paint::note::SetupActions::default(),
@@ -500,6 +504,22 @@ impl FeedTab {
         self.composer
             .attach
             .reconcile_restored(hub, &self.key, &self.slot);
+    }
+
+    /// ask once after a completed turn, including one replayed on restore.
+    /// a quick turn can finish between two directory updates.
+    pub(crate) fn check_chapter(&mut self) -> bool {
+        let snap = self.snapshot();
+        if snap.status != Status::Live
+            || snap.closed
+            || snap.running
+            || !snap.pending.is_empty()
+            || snap.totals.turns <= self.checked_chapter_turns
+        {
+            return false;
+        }
+        self.checked_chapter_turns = snap.totals.turns;
+        true
     }
 
     /// The snapshot shown.

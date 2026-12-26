@@ -25,7 +25,6 @@ use ev_ui::{Align, Anchor as Float, Edges, Id, PaintCx, Role, Side, Sizing, Styl
 
 use crate::app::{Desk, Notice, NoticeHost};
 use crate::chrome::composer::{self, Outcome, View, show};
-use crate::chrome::controls::{self, Button, Kind};
 use crate::chrome::message;
 use crate::chrome::search as search_bar;
 use crate::chrome::statusbar::{
@@ -656,7 +655,7 @@ impl Desk {
             .is_some_and(|tab| self.command_resource() == Some(Resource::Session(tab.serial)));
         let focus_feed = command && std::mem::take(&mut self.focus_feed);
         let unstarted = self.unstarted_assistant(index);
-        let mut go_earlier = false;
+        let mut earlier = None;
         let room = self.panel_room(index);
         let mut copy_candidates = Vec::new();
         if let Some(tab) = self.tabs.get_mut(index) {
@@ -723,6 +722,11 @@ impl Desk {
                 click.clone_from(&response.click);
                 let feed_id = response.response.id();
                 keys = feed_input(ui, feed_id, tab.data.searching(), tab.data.has_fold_focus());
+                if keys.moved && tab.data.snapshot().history_more
+                    && tab.data.view().layout().is_some_and(|l| l.scroll < 160.0)
+                {
+                    earlier = Some(tab.key.clone());
+                }
                 if keys.moved || response.selection_dragging {
                     tab.data.reader_scrolled();
                 }
@@ -787,12 +791,14 @@ impl Desk {
                 {
                     let (left, width) = tab.data.column(rect.w);
                     let at = (rect.x + left + width, rect.y);
+                    let history = tab.data.view().surface().row_index(hovered.head)
+                        .is_some_and(|at| at < tab.data.snapshot().history_len);
                     message::controls(
                         ui,
                         &mut self.float_marks,
                         Id::new("feed"),
                         at,
-                        hovered.head,
+                        (hovered.head, history),
                         hovered.role == ev_live::row::model::Role::Answer,
                         tab.data.answer_transcript(hovered.head).map(|(id, _, _)| id),
                     );
@@ -821,10 +827,23 @@ impl Desk {
                     let column = tab.data.column(area.w);
                     jump = jump_to_latest(ui, area, column, &mut self.float_marks);
                 }
-                if let Some(earlier) = unstarted
+                // A blank feed has no scroll range after a run of empty journals.
+                if tab.data.snapshot().history_more && tab.data.snapshot().rows.is_empty() {
+                    let anchor = Float::Inside {
+                        id: Id::new("feed"),
+                        x: Align::Center,
+                        y: Align::Center,
+                        offset: Point::default(),
+                    };
+                    ui.floating_clipped(Id::new("history"), anchor, Id::new("feed"), &Style::row(), |ui| {
+                        if ui.button(Id::new("earlier"), "Load earlier messages").clicked() {
+                            earlier = Some(tab.key.clone());
+                        }
+                    });
+                } else if unstarted
                     && let Some(area) = ui.rect(Id::new("feed"))
                 {
-                    go_earlier = assistant_words(ui, &self.styles, area.w, &tab.key.machine, earlier);
+                    assistant_words(ui, &self.styles, area.w, &tab.key.machine);
                 }
                 // where the find bar floats in the next frame
                 if let Some(area) = ui.rect(Id::new("feed")) {
@@ -838,11 +857,8 @@ impl Desk {
         if let Some(click) = click {
             self.feed_click_at(index, &click);
         }
-        if go_earlier
-            && let Some(key) = self.tabs.get(index).map(|tab| &tab.key)
-            && let Some(earlier) = self.earlier_chapter(key)
-        {
-            self.open_session(&earlier);
+        if let Some(key) = earlier {
+            self.wiring.hub().earlier_messages(&key);
         }
         // opening a linked session can evict an earlier registry entry:
         // the actions below find this tab again
@@ -886,23 +902,18 @@ impl Desk {
         self.composer_page(ui, index, pane_width, pane_height, &mut copy_candidates);
     }
 
-    /// Whether the tab holds an assistant nothing was said to yet: its
-    /// empty feed says nothing of what it is. Then whether the conversation
-    /// was in another session before.
-    fn unstarted_assistant(&self, index: usize) -> Option<bool> {
-        let tab = self.tabs.get(index)?;
+    fn unstarted_assistant(&self, index: usize) -> bool {
+        let Some(tab) = self.tabs.get(index) else {
+            return false;
+        };
         let shown = tab.data.snapshot();
         if shown.status != ev_live::Status::Live || !shown.rows.is_empty() || shown.closed {
-            return None;
+            return false;
         }
         let snap = self.wiring.directory().load();
-        let summary = snap.assistants.iter().find(|s| s.key == tab.key)?;
-        Some(
-            summary
-                .extra
-                .as_ref()
-                .is_some_and(|extra| extra.earlier.is_some()),
-        )
+        snap.assistants
+            .iter()
+            .any(|s| s.key == tab.key && s.extra.as_ref().is_none_or(|e| e.earlier.is_none()))
     }
 
     /// The find bar of the active conversation, over the feed as the
@@ -983,8 +994,13 @@ impl Desk {
             self.fork_controls(ui, index, inset);
         });
         let command = self.command_resource() == Some(Resource::Session(serial));
-        let goes_on = (self.tabs.get(index))
-            .is_some_and(|tab| tab.data.snapshot().closed && self.is_assistant(&tab.key));
+        let goes_on = self.tabs.get(index).is_some_and(|tab| {
+            tab.data.facts().closed && (tab.data.assistant || self.is_assistant(&tab.key))
+        });
+        let switching = goes_on
+            && self.tabs.get(index).is_some_and(|tab| {
+                self.following_assistant(&tab.key) || tab.data.recovered_assistant
+            });
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
@@ -1030,14 +1046,15 @@ impl Desk {
             .map(|goal| crate::slash::Stand::of(goal));
         let state = self.voice.state();
         let replying = tab.data.composer.replying.clone();
-        let view = View {
+        let mut view = View {
             pane_width,
             mode: composer::Mode::of(planning, stand),
             machine: Some(&tab.key.machine),
             question: snap.question.as_deref().or(replying.as_deref()),
             running: snap.running,
             shell_running: snap.human_shell_running,
-            closed: snap.closed,
+            work_above: false,
+            closed: snap.closed && !switching,
             goes_on,
             inset,
             pending: requests.pending(&tab.key),
@@ -1080,14 +1097,8 @@ impl Desk {
                     self.window_active.then_some(&self.voice),
                 );
             }
-            composer_work(
-                ui,
-                styles,
-                &snap,
-                inset,
-                self.window_active,
-                &mut self.work_pulses,
-            );
+            view.work_above =
+                composer_work(ui, &snap, inset, self.window_active, &mut self.work_pulses);
             out = show(ui, styles, composer, &view, marks, Some(slot), copy_feed);
         });
         if let Some(action) = voice_act.or(out.voice.then_some(crate::voice_ops::Act::Start)) {
@@ -1394,18 +1405,9 @@ impl Desk {
 /// The widest the words over an assistant's empty feed wrap.
 const ASSISTANT_WORDS: f32 = 360.0;
 
-/// What an assistant is and what to ask it, in the middle of its empty
-/// feed. One that was in another session before has a button that opens it:
-/// returns whether that was clicked.
-fn assistant_words(
-    ui: &mut Ui,
-    styles: &crate::theme::Styles,
-    area: f32,
-    machine: &str,
-    earlier: bool,
-) -> bool {
+/// What an assistant is and what to ask it in a new conversation.
+fn assistant_words(ui: &mut Ui, styles: &crate::theme::Styles, area: f32, machine: &str) {
     use crate::theme::{role, space};
-    let mut clicked = false;
     let at = Float::Inside {
         id: Id::new("feed"),
         x: Align::Center,
@@ -1450,14 +1452,9 @@ fn assistant_words(
                     &quiet,
                     true,
                 );
-                if earlier {
-                    let look = Button::new(Kind::Ghost, "Show earlier messages");
-                    clicked = controls::button(ui, styles, None, Id::new("earlier"), look);
-                }
             });
         },
     );
-    clicked
 }
 
 /// What the list says besides its rows: a notice for each machine that

@@ -5,6 +5,12 @@ use std::ops::ControlFlow;
 use std::path::PathBuf;
 
 #[test]
+fn url_escape_preserves_unreserved_ascii_and_encodes_utf8_bytes() {
+    assert_eq!(escape("AZaz09-._~"), "AZaz09-._~");
+    assert_eq!(escape("\0 /%+?é案"), "%00%20%2F%25%2B%3F%C3%A9%E6%A1%88");
+}
+
+#[test]
 fn info_tells_another_api_apart_from_an_unreadable_answer() {
     let api = ev_protocol::API;
     let other = api + 1;
@@ -463,7 +469,9 @@ async fn async_listing_reuses_tagged_answers_and_clears_the_tag_when_absent() {
     let (transport, mut seen, server) = crate::scripted::serve(vec![
         tagged,
         "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n".into(),
-        crate::scripted::ok(body),
+        crate::scripted::ok(
+            r#"[{"id":"b","cwd":"/","status":"idle","updated":"2026-01-02T03:04:05Z"}]"#,
+        ),
         crate::scripted::ok(body),
     ])
     .await;
@@ -471,7 +479,9 @@ async fn async_listing_reuses_tagged_answers_and_clears_the_tag_when_absent() {
     let first = transport.list_again(&mut last).await.unwrap();
     let again = transport.list_again(&mut last).await.unwrap();
     assert!(std::sync::Arc::ptr_eq(&first, &again));
-    assert_eq!(transport.list_again(&mut last).await.unwrap(), first);
+    let refreshed = transport.list_again(&mut last).await.unwrap();
+    assert_eq!(refreshed.len(), 1);
+    assert_eq!(refreshed[0].id, "b");
     assert_eq!(transport.list_again(&mut last).await.unwrap(), first);
     for tag in [None, Some("\"1\""), Some("\"1\""), None] {
         let request = seen.recv().await.unwrap();
@@ -731,6 +741,8 @@ fn decodes_refusals() {
     assert_eq!(err.reason(), None);
     for (field, expected) in [
         (r#", "reason":"future_reason""#, Some("future_reason")),
+        (r#", "reason":"""#, Some("")),
+        (r#", "reason":"\u754c""#, Some("界")),
         (r#", "reason":7"#, None),
         (r#", "reason":null"#, None),
         (r#", "reason":{}"#, None),
@@ -891,6 +903,13 @@ mod identity_tests {
         );
         assert_eq!(serde_json::from_value::<Legacy>(info).unwrap().api, 9);
     }
+}
+
+/// The method and path in a recorded HTTP request line.
+pub(super) fn method_and_path(line: &str) -> &str {
+    line.match_indices(' ')
+        .nth(1)
+        .map_or(line, |(end, _)| &line[..end])
 }
 
 pub(super) fn server(
@@ -1228,7 +1247,7 @@ fn session_changes_are_commands() {
     let requests = task.join().unwrap();
     let heads: Vec<_> = requests
         .iter()
-        .map(|(head, _)| head.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .map(|(head, _)| method_and_path(head))
         .collect();
     assert_eq!(
         heads,
@@ -1577,7 +1596,7 @@ fn the_async_session_calls_put_on_the_wire_what_the_blocking_ones_do() {
     assert_eq!(asynchronous, blocking, "the same requests and bodies");
     let paths: Vec<_> = asynchronous
         .iter()
-        .map(|(head, _)| head.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .map(|(head, _)| method_and_path(head))
         .collect();
     assert_eq!(
         paths,
@@ -1695,7 +1714,7 @@ fn the_async_file_calls_ask_for_what_the_blocking_ones_ask_for() {
     assert_eq!(asynchronous, blocking);
     let heads: Vec<_> = asynchronous
         .iter()
-        .map(|(head, _)| head.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .map(|(head, _)| method_and_path(head))
         .collect();
     assert_eq!(
         heads,

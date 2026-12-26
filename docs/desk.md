@@ -96,8 +96,8 @@ optional project folder (fixed after creation), and instructions. Each assistant
 Use **Assistant details** to rename it or edit instructions for the next turn. If settings change elsewhere,
 select **Use latest revision** to refresh the form without losing your edits. Named assistants have no schedules or triggers.
 
-The assistant has no **Archive** action. Desk carries your draft, images, and model choice to the next
-chapter. **Show earlier messages** opens the prior chapter; **Continue conversation** resumes the current one.
+The assistant has no **Archive** action. Keep typing in the same tab, even after a restart.
+Desk carries your draft, images, and model choice forward. Scroll up to read or copy earlier messages.
 
 ### The panel in the menu bar
 
@@ -177,10 +177,10 @@ blocks changing Plan mode. Presenting a plan isn't approval, and the `plan` tool
 separate. Pod sessions and the Claude Code adapter cannot present a plan for this handoff.
 
 To run a goal without a plan, type `/goal ` and an objective, then press Enter. Goals need server and
-provider support and can't include photos. The **Goal** section of Details shows usage and objective,
-and offers **Pause**, **Resume**, **Edit**, and **Clear**. A stopped or failed turn or a restart pauses
-the goal. Resuming preserves usage; manage an optional token cap through [goal
-commands](http-api-routes.md#goals).
+provider support and can't include photos. The composer shows **Goal active** even as you type. Enter still
+steers a running model turn. Under **Goal** in Details, see usage and objective or choose
+**Pause**, **Resume**, **Edit**, or **Clear**. A stop, failure, or restart pauses the goal.
+Resuming preserves usage. Set an optional token cap with [goal commands](http-api-routes.md#goals).
 
 ### Answer, approve, or attach an image
 
@@ -350,9 +350,9 @@ its line in **Journal**. **Context** on your message shows the turn's first mode
   or **Not sent**, and use **Cmd-F** to find. **Esc** clears, then closes search.
 
 With the list focused, **Up/Down**, **Page Up/Page Down**, and **Home/End** move between lines.
-**Left/Right** change requests. With three or more requests, click a bar to open its first request.
-Select a line to read **Readable** text or **JSON**, **Copy**, or **Show in conversation**. Drag the
-split for more detail or rows. Claude Code builds its own requests: **Context** is empty, **Journal** is complete.
+**Left/Right** change requests. Use the first or latest button, or select **Request N of M** and type a number; **Enter** jumps and **Esc** cancels. With three or more requests, click a bar to open its first request.
+Select a line to read **Readable** text or **JSON**, **Copy**, or **Show in conversation**. Drag the split for more detail or rows.
+Claude Code builds its own requests: **Context** is empty, **Journal** is complete.
 
 ## Inspect a session and its timeline
 

@@ -104,11 +104,20 @@ It differs from other sessions:
 - You cannot close or archive it.
 - It works in a private folder on the server, not in your project, and
   reads its instructions and skills again each time the server loads it.
-- A journal has a size limit, so the server keeps the conversation in
-  chapters. When an idle chapter passes 48 MiB, the next request starts a
-  new session in the same folder, with the same name and settings. The old
-  chapter closes, stays readable, and can then be archived and deleted. The
-  new one can read it.
+- Desk keeps one conversation open. Scroll up for earlier messages.
+  Recent prompts and replies carry over to the model automatically.
+  The assistant can look up older details in the original history.
+- The server stores the conversation in a series of journals. Desk
+  checks after each visible turn. When the assistant is idle and the
+  journal has reached 48 MiB, the next open starts a fresh journal in
+  the same folder with the same name and settings. A waiting question
+  can delay this until 56 MiB.
+- A running turn, queued input, a working goal or unfinished child work
+  can delay the switch. Assistant journals allow up to 128 MiB for long
+  turns. A single turn can still reach that limit. The server does
+  not repeat interrupted work automatically.
+- Background shells can keep running across chapters. See
+  [file and shell work](tools.md#file-and-shell-work).
 
 The assistant can also work on other sessions when you ask it to, as the
 sections below describe. It needs no control of its own session for these

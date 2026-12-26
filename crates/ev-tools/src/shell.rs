@@ -347,11 +347,21 @@ impl Counts {
 
 pub struct Manager {
     registry: Mutex<Registry>,
+    earlier: Vec<Earlier>,
     environment: BTreeMap<String, String>,
     sink: Option<LifecycleSink>,
     counts: Counts,
     complete_output: bool,
 }
+
+/// a shell keeps its original lifecycle sink and process group owner.
+/// later chapters borrow only the handles still running at handoff.
+struct Earlier {
+    id: String,
+    process: std::sync::Weak<Process>,
+    sink: Option<LifecycleSink>,
+}
+
 impl Manager {
     pub fn new(environment: BTreeMap<String, String>) -> Self {
         Self {
@@ -362,6 +372,7 @@ impl Manager {
                 dropped: VecDeque::new(),
             }),
             environment,
+            earlier: Vec::new(),
             sink: None,
             counts: Counts::default(),
             complete_output: false,
@@ -381,6 +392,17 @@ impl Manager {
     /// Count starts and exits in `changes` instead.
     pub fn count_changes(&mut self, changes: Arc<AtomicU64>) {
         self.counts.changes = changes;
+    }
+    pub(crate) fn inherit(&mut self, chapter: u64, previous: &Self) {
+        for process in &lock(&previous.registry).processes {
+            if process.running() {
+                self.earlier.push(Earlier {
+                    id: format!("{chapter}:{}", process.id),
+                    process: Arc::downgrade(process),
+                    sink: previous.sink.clone(),
+                });
+            }
+        }
     }
     pub fn reserve_id(&self, id: &str) {
         if let Some(id) = id.strip_prefix("sh").and_then(|s| s.parse::<u64>().ok()) {
@@ -421,7 +443,12 @@ impl Manager {
             if cancelled.load(Ordering::Acquire) {
                 return Err(ToolError("shell start interrupted".into()));
             }
-            let active = registry.processes.iter().filter(|p| p.running()).count();
+            let active = registry.processes.iter().filter(|p| p.running()).count()
+                + self
+                    .earlier
+                    .iter()
+                    .filter(|p| p.process.upgrade().is_some_and(|p| p.running()))
+                    .count();
             if active >= MAX_ACTIVE {
                 return Err(ToolError(format!(
                     "{active} shell processes are running; stop one first"
@@ -492,11 +519,14 @@ impl Manager {
         Ok(process.observe(wait, cancelled, self.complete_output))
     }
     pub fn poll(&self, id: &str, wait: Duration, cancelled: &AtomicBool) -> Result<Observation> {
-        Ok(self.get(id)?.observe(wait, cancelled, self.complete_output))
+        let (process, _) = self.resolve(id)?;
+        let mut result = process.observe(wait, cancelled, self.complete_output);
+        id.clone_into(&mut result.id);
+        Ok(result)
     }
     pub fn stop(&self, id: &str, force: bool, cancelled: &AtomicBool) -> Result<Observation> {
-        let process = self.get(id)?;
-        if let Some(sink) = &self.sink {
+        let (process, sink) = self.resolve(id)?;
+        if let Some(sink) = sink {
             sink(ShellLifecycle {
                 id: process.id.clone(),
                 time: chrono::Utc::now().into(),
@@ -504,7 +534,18 @@ impl Manager {
             })?;
         }
         process.stop(force);
-        Ok(process.observe(Duration::ZERO, cancelled, self.complete_output))
+        let mut result = process.observe(Duration::ZERO, cancelled, self.complete_output);
+        id.clone_into(&mut result.id);
+        Ok(result)
+    }
+    pub(crate) fn list_for_tool(&self) -> Vec<Info> {
+        let mut shells = self.list();
+        shells.extend(
+            self.earlier
+                .iter()
+                .filter_map(|p| Some(p.process.upgrade()?.info(p.id.clone()))),
+        );
+        shells
     }
     /// Cleanup only: stop this owned process even when the journal cannot
     /// record another request, as `close` does for its whole registry.
@@ -517,17 +558,7 @@ impl Manager {
         lock(&self.registry)
             .processes
             .iter()
-            .map(|p| Info {
-                id: p.id.clone(),
-                command: p.command.clone(),
-                dir: p.dir.clone(),
-                running: p.running(),
-                pid: u32::try_from(p.pid.as_raw()).expect("positive Unix pid"),
-                started: Some(p.started_wall),
-                exit_code: lock(&p.state.0)
-                    .exit_code
-                    .and_then(|code| i32::try_from(code).ok()),
-            })
+            .map(|p| p.info(p.id.clone()))
             .collect()
     }
     /// How many shells still run, without describing them.
@@ -546,7 +577,10 @@ impl Manager {
     /// waiting; set the flag first.
     pub fn wake(&self) {
         let processes: Vec<_> = lock(&self.registry).processes.iter().cloned().collect();
-        for process in processes {
+        for process in processes
+            .into_iter()
+            .chain(self.earlier.iter().filter_map(|p| p.process.upgrade()))
+        {
             // an observation between its flag check and its wait holds the
             // state lock, so taking it first loses no wakeup.
             drop(lock(&process.state.0));
@@ -580,6 +614,14 @@ impl Manager {
                 });
             }
         });
+    }
+    fn resolve(&self, id: &str) -> Result<(Arc<Process>, Option<&LifecycleSink>)> {
+        if let Some(previous) = self.earlier.iter().find(|p| p.id == id)
+            && let Some(process) = previous.process.upgrade()
+        {
+            return Ok((process, previous.sink.as_ref()));
+        }
+        Ok((self.get(id)?, self.sink.as_ref()))
     }
     fn get(&self, id: &str) -> Result<Arc<Process>> {
         let registry = self
@@ -800,6 +842,18 @@ impl Process {
     }
     fn running(&self) -> bool {
         lock(&self.state.0).ended.is_none()
+    }
+    fn info(&self, id: String) -> Info {
+        let state = lock(&self.state.0);
+        Info {
+            id,
+            command: self.command.clone(),
+            dir: self.dir.clone(),
+            running: state.ended.is_none(),
+            pid: u32::try_from(self.pid.as_raw()).expect("positive Unix pid"),
+            started: Some(self.started_wall),
+            exit_code: state.exit_code.and_then(|code| i32::try_from(code).ok()),
+        }
     }
     /// Whether it ended and its output was read, so dropping it loses
     /// nothing a later poll would show.

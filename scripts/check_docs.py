@@ -52,10 +52,8 @@ def anchors(tokens: list[Token]) -> set[str]:
         candidate = base
         if candidate in used:
             suffix = next_suffix.get(base, 1)
-            candidate = f"{base}-{suffix}"
-            while candidate in used:
+            while (candidate := f"{base}-{suffix}") in used:
                 suffix += 1
-                candidate = f"{base}-{suffix}"
             next_suffix[base] = suffix + 1
         used.add(candidate)
     return used
@@ -110,8 +108,12 @@ def check(root: Path) -> list[str]:
     @cache
     def summarize_document(path: Path) -> tuple[int, set[str], list[tuple[int, str]]]:
         text = path.read_text(encoding="utf-8")
+        # read_text normalizes CRLF and CR; Unicode separators stay in the line.
+        line_count = text.count("\n")
+        if text and not text.endswith("\n"):
+            line_count += 1
         tokens = parser.parse(text)
-        return len(text.splitlines()), anchors(tokens), list(links(tokens))
+        return line_count, anchors(tokens), list(links(tokens))
 
     def anchors_of(target: Path) -> set[str]:
         return summarize_document(target)[1]

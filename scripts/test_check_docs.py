@@ -60,6 +60,18 @@ class DocumentationChecks(unittest.TestCase):
         self.write("docs/README.md", "[bad](a%20b.md#missing)\n")
         self.assertIn("missing heading", check(self.root)[0])
 
+    def test_local_link_queries_do_not_change_path_or_heading_checks(self):
+        self.write("docs/other.md", "# Topic\n")
+        self.write(
+            "docs/README.md",
+            "# Guide\n\n[other](other.md?view=full#topic)\n\n"
+            "[self](?view=full#guide)\n\n[bad](other.md?view=full#absent)\n",
+        )
+        self.assertEqual(
+            check(self.root),
+            ["docs/README.md:7: missing heading other.md?view=full#absent"],
+        )
+
     def test_heading_suffixes_skip_anchors_allocated_by_other_titles(self):
         self.write("docs/README.md", "# A-2\n# A\n# A\n# A\n# A-1\n")
         self.write(
@@ -106,10 +118,23 @@ class DocumentationChecks(unittest.TestCase):
         self.assertEqual(check(self.root), [])
 
     def test_line_limit_is_inclusive_and_covers_root_entry_points(self):
-        self.write("README.md", "line\n" * 500)
+        readme = self.root / "README.md"
+        for newline in (b"\n", b"\r\n", b"\r"):
+            with self.subTest(newline=newline):
+                line = b"line" + newline
+                readme.write_bytes(line * 500)
+                self.assertEqual(check(self.root), [])
+                readme.write_bytes(line * 501)
+                self.assertEqual(
+                    check(self.root), ["README.md:501: 501 lines; limit is 500"]
+                )
+
+    def test_line_limit_counts_physical_lines(self):
+        at_limit = "line\n" * 499 + "line\u2028continues"
+        self.write("README.md", at_limit)
         self.assertEqual(check(self.root), [])
-        self.write("README.md", "line\n" * 501)
-        self.assertIn("README.md:501", check(self.root)[0])
+        self.write("README.md", at_limit + "\nlast line")
+        self.assertEqual(check(self.root), ["README.md:501: 501 lines; limit is 500"])
 
     def test_reference_labels_normalize_internal_whitespace(self):
         self.write(
@@ -142,6 +167,22 @@ class DocumentationChecks(unittest.TestCase):
             "docs/README.md", "[missing](absent.md)\n[outside](../../absent.md)\n"
         )
         self.assertEqual(len(check(self.root)), 2)
+
+    def test_local_links_follow_only_symlinks_within_the_checkout(self):
+        self.write("docs/inside.txt", "inside\n")
+        (self.root / "docs/inside-link.txt").symlink_to("inside.txt")
+        with tempfile.TemporaryDirectory() as outside:
+            target = Path(outside) / "outside.txt"
+            target.write_text("outside\n", encoding="utf-8")
+            (self.root / "docs/outside-link.txt").symlink_to(target)
+            self.write(
+                "docs/README.md",
+                "[inside](inside-link.txt)\n\n[outside](outside-link.txt)\n",
+            )
+            self.assertEqual(
+                check(self.root),
+                ["docs/README.md:3: missing local target outside-link.txt"],
+            )
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ The result is advice: times move with machine load, counts do not.
 
 import json
 import os
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -42,10 +43,11 @@ CARGO = [
 
 def parse_bench(text):
     """Returns the EV_BENCH objects in text, ignoring other output."""
+    prefix = "EV_BENCH "
     rows = []
     for line in text.splitlines():
-        if line.startswith("EV_BENCH "):
-            rows.append(json.loads(line[len("EV_BENCH ") :]))
+        if line.startswith(prefix):
+            rows.append(json.loads(line[len(prefix) :]))
     return rows
 
 
@@ -72,8 +74,10 @@ def combine(rounds, counted=()):
         combined[key] = entry
     for row in counted:
         entry = combined.get((row["workload"], row["case"]))
+        if entry is None:
+            continue
         for name in SYSTEM:
-            if entry is not None and name in row:
+            if name in row:
                 entry[name] = row[name]
     return combined
 
@@ -98,10 +102,11 @@ def compare(base, head, warn=5.0, regress=10.0):
     """
     out = []
     for key in sorted(base.keys() | head.keys()):
-        if key not in head or key not in base:
-            side = "base" if key in base else "head"
-            side_row = (base if key in base else head)[key]
-            ns = (side_row["ns"], None) if side == "base" else (None, side_row["ns"])
+        base_only = key not in head
+        if base_only or key not in base:
+            side = "base" if base_only else "head"
+            side_row = (base if base_only else head)[key]
+            ns = (side_row["ns"], None) if base_only else (None, side_row["ns"])
             # a new case has nothing to compare against; its counts are its budget.
             counts = [f"{n} {side_row[n]:g}" for n in COUNTS if n in side_row]
             out.append((key, *ns, None, [f"only in {side}", *counts], "only", False))
@@ -119,11 +124,12 @@ def compare(base, head, warn=5.0, regress=10.0):
         # counts only when the minimum rose too. The limit: a slowdown that
         # touches only slow samples (a tail) leaves the minimum alone and
         # reads as noisy, so a noisy row needs a rerun before either reading.
-        min_change = (
-            (h["ns_min"] - b["ns_min"]) / b["ns_min"] * 100 if b["ns_min"] else 100
-        )
-        if kind in ("slower", "warn") and min_change <= warn:
-            kind = "noisy"
+        if kind in ("slower", "warn"):
+            min_change = (
+                (h["ns_min"] - b["ns_min"]) / b["ns_min"] * 100 if b["ns_min"] else 100
+            )
+            if min_change <= warn:
+                kind = "noisy"
         if kind:
             flags.append(kind)
         changed = []
@@ -150,14 +156,15 @@ def fmt_ns(ns):
 
 def render(rows, show_all):
     shown = [r for r in rows if show_all or r[5]]
-    table = [("workload", "case", "base", "head", "change", "flags")]
-    for (workload, case), b, h, change, flags, _, _ in shown:
-        pct = "" if change is None else f"{change:+.1f}%"
-        table.append((workload, case, fmt_ns(b), fmt_ns(h), pct, "; ".join(flags)))
-    widths = [max(len(r[i]) for r in table) for i in range(5)]
     lines = []
-    for r in table if len(table) > 1 else []:
-        lines.append("  ".join(c.ljust(w) for c, w in zip(r, widths)) + "  " + r[5])
+    if shown:
+        table = [("workload", "case", "base", "head", "change", "flags")]
+        for (workload, case), b, h, change, flags, _, _ in shown:
+            pct = "" if change is None else f"{change:+.1f}%"
+            table.append((workload, case, fmt_ns(b), fmt_ns(h), pct, "; ".join(flags)))
+        widths = [max(len(r[i]) for r in table) for i in range(5)]
+        for r in table:
+            lines.append("  ".join(c.ljust(w) for c, w in zip(r, widths)) + "  " + r[5])
     kinds = [r[5] for r in rows]
     compared = len(rows) - kinds.count("only")
     lines.append(
@@ -169,7 +176,7 @@ def render(rows, show_all):
 
 
 def run(cmd, **kwargs):
-    print("+", " ".join(map(str, cmd)), file=sys.stderr, flush=True)
+    print("+", shlex.join(map(str, cmd)), file=sys.stderr, flush=True)
     return subprocess.run(cmd, check=False, **kwargs)
 
 
@@ -226,8 +233,9 @@ def wait_quiet(load, wait):
         mem = {}
         for line in text.splitlines():
             name, _, rest = line.partition(":")
-            if rest.split():
-                mem[name] = int(rest.split()[0])
+            fields = rest.split(maxsplit=1)
+            if fields:
+                mem[name] = int(fields[0])
         busy = busy or mem.get("Dirty", 0) + mem.get("Writeback", 0) >= 16 * 1024
         waited = time.monotonic() - start
         if not busy:
@@ -248,9 +256,10 @@ def bench(side, exes, scratch, case, cpus, load, wait, counts=False):
     """
     scratch.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, EV_PERF_DIR=str(scratch))
-    env.pop("EV_PERF_COUNTS", None)
     if counts:
         env["EV_PERF_COUNTS"] = "1"
+    else:
+        env.pop("EV_PERF_COUNTS", None)
     pin = ["taskset", "-c", cpus] if cpus and shutil.which("taskset") else []
     rows = []
     for exe in exes:
@@ -284,7 +293,8 @@ def main():
     case = env("CASE") or "bench_server_"
     load, wait = float(env("LOAD") or 2.0), float(env("WAIT") or 120)
     warn, regress = float(env("WARN") or 5), float(env("REGRESS") or 10)
-    target = Path(env("CARGO_TARGET_DIR") or "target").resolve() / "perf-compare"
+    cargo_target = Path(env("CARGO_TARGET_DIR") or "target").resolve()
+    target = cargo_target / "perf-compare"
 
     commit = git("rev-parse", "--verify", f"{rev}^{{commit}}")
     dirty = bool(git("status", "--porcelain"))
@@ -295,9 +305,7 @@ def main():
     prepare_base(commit, target / "base")
     exes = {
         "base": build("base", target / "base", target / "base-target"),
-        "head": build(
-            "head", Path.cwd(), Path(env("CARGO_TARGET_DIR") or "target").resolve()
-        ),
+        "head": build("head", Path.cwd(), cargo_target),
     }
     runs = {"base": [], "head": []}
     for n in range(rounds):

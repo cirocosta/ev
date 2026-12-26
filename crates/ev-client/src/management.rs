@@ -300,7 +300,7 @@ mod tests {
         let requests = task.join().unwrap();
         let heads: Vec<_> = requests
             .iter()
-            .map(|(head, _)| head.split(' ').take(2).collect::<Vec<_>>().join(" "))
+            .map(|(head, _)| crate::tests::method_and_path(head))
             .collect();
         assert_eq!(
             heads,

@@ -484,6 +484,54 @@ fn a_full_chapter_gives_way_to_the_next_once_it_is_idle() {
 }
 
 #[test]
+fn background_shells_survive_rollover_and_remain_controllable() {
+    let fixture = fixture();
+    let first = get(&fixture.manager, CHAPTER_BYTES);
+    let shell = |session: &Arc<Session>, arguments| {
+        let result = session.toolset().execute(
+            &ev_protocol::model::ToolCall {
+                id: "call".into(),
+                name: "shell".into(),
+                arguments,
+            },
+            &false.into(),
+        );
+        assert!(!result.failed, "{}", result.text);
+        serde_json::from_str::<Value>(&result.text).unwrap()
+    };
+    let launch = json!({"command":"echo ready; exec sleep 60","yield_ms":0});
+    assert_eq!(shell(&first, launch.clone())["id"], "sh1");
+    lock(&first.inner).journal.size = crate::journal::ASSISTANT_BYTES;
+    let second = get(&fixture.manager, CHAPTER_BYTES);
+    assert!(first.is_closed());
+    assert_eq!(first.running_shells(), 1);
+    assert_eq!(shell(&second, launch)["id"], "sh1");
+    let third = get(&fixture.manager, 1);
+    let list = shell(&third, json!({"action":"list"}));
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    for (id, owner) in [("1:sh1", &first), ("2:sh1", &second)] {
+        assert!(list.as_array().unwrap().iter().any(|s| s["id"] == id));
+        assert_eq!(
+            shell(&third, json!({"action":"poll","id":id,"yield_ms":0}))["id"],
+            id
+        );
+        shell(&third, json!({"action":"stop","id":id}));
+        crate::tests::wait(|| owner.running_shells() == 0);
+        assert!(
+            lock(&owner.inner).state.view.shell_processes["sh1"]
+                .end
+                .is_some()
+        );
+    }
+    drop(first);
+    drop(second);
+    assert_eq!(
+        fixture.manager.unload_idle(std::time::Duration::ZERO).len(),
+        2
+    );
+}
+
+#[test]
 fn a_question_that_waits_keeps_its_chapter_only_so_long() {
     let fixture = fixture();
     let first = get(&fixture.manager, CHAPTER_BYTES);
@@ -616,4 +664,108 @@ fn it_reads_changed_instructions_when_it_loads_again() {
     let manager = open(&fixture.root);
     assert!(instructions(&manager).contains("say no"));
     manager.shutdown().unwrap();
+}
+
+#[test]
+fn a_short_follow_up_has_the_previous_exchange_even_after_restart() {
+    use ev_protocol::authority::ReplayTarget;
+    let fixture = fixture();
+    let first = get(&fixture.manager, CHAPTER_BYTES);
+    let input = "a".repeat(32);
+    record(
+        &first,
+        "input",
+        "input",
+        json!({"id":input,"text":"which color?","mode":"queue"}),
+    );
+    record(&first, "turn.start", "turn_start", json!({"id":"t1"}));
+    record(
+        &first,
+        "message",
+        "message",
+        json!({"input":input,"role":"user","text":"which color?"}),
+    );
+    record(
+        &first,
+        "message",
+        "message",
+        json!({"role":"assistant","text":"blue"}),
+    );
+    record(
+        &first,
+        "turn.end",
+        "turn_end",
+        json!({"id":"t1","status":"done"}),
+    );
+    let second = get(&fixture.manager, 1);
+    let check = |session: &Arc<Session>| {
+        let (request, count) = session.request_without_tools(ReplayTarget::Text);
+        assert_eq!(count, 0);
+        assert_eq!(
+            request
+                .messages
+                .iter()
+                .map(|m| (m.role.as_str(), m.text.as_str()))
+                .collect::<Vec<_>>(),
+            [("user", "which color?"), ("assistant", "blue")]
+        );
+    };
+    check(&second);
+    // An idle rollover can happen before any new input is recorded.
+    let third = get(&fixture.manager, 1);
+    assert_ne!(second.id(), third.id());
+    check(&third);
+    fixture.manager.shutdown().unwrap();
+    let restarted = open(&fixture.root);
+    let session = get(&restarted, CHAPTER_BYTES);
+    check(&session);
+    record(
+        &session,
+        "compact",
+        "compact",
+        json!({"start":0,"summary":"the color was blue"}),
+    );
+    let (request, count) = session.request_without_tools(ReplayTarget::Text);
+    assert_eq!(count, 0);
+    assert_eq!(request.messages.len(), 1);
+    assert!(request.messages[0].text.contains("the color was blue"));
+    restarted.shutdown().unwrap();
+}
+
+#[test]
+fn an_active_assistant_has_room_to_finish_across_the_ordinary_limit() {
+    let fixture = fixture();
+    let first = get(&fixture.manager, CHAPTER_BYTES);
+    record(&first, "turn.start", "turn_start", json!({"id":"t1"}));
+    let owner = lock(&first.inner);
+    let journal = &owner.journal;
+    assert!(
+        journal
+            .check_capacity_after(
+                crate::journal::MAX_LOG_BYTES - journal.size,
+                1,
+                AppendClass::Normal
+            )
+            .is_ok()
+    );
+}
+
+#[test]
+fn cold_readers_grant_headroom_only_to_assistant_journals() {
+    use crate::journal::{ASSISTANT_BYTES, ENDING_HEADROOM, Journal, MAX_LOG_BYTES};
+    use std::io::Write as _;
+    let fixture = fixture();
+    let path = fixture.root.join("probe.jsonl");
+    for assistant in [false, true] {
+        let mut event = json!({"seq":1, "type":"session", "session":{"id":crate::new_id()}});
+        if assistant {
+            event["session"]["assistant"] = json!({"chapter":1});
+        }
+        let mut file = fs::File::create(&path).unwrap();
+        writeln!(file, "{event}").unwrap();
+        file.set_len(MAX_LOG_BYTES + ENDING_HEADROOM + 1).unwrap();
+        assert_eq!(Journal::reader_metadata(&path).is_ok(), assistant);
+        file.set_len(ASSISTANT_BYTES + ENDING_HEADROOM + 1).unwrap();
+        assert!(Journal::reader_metadata(&path).is_err());
+    }
 }

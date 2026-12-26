@@ -80,9 +80,11 @@ check: check-modules
 check-modules:
 	scripts/check-crates.sh
 
+DOCS_CHECK_PYTHON := uv run --with markdown-it-py==4.0.0 python -B
+
 docs-check:
-	uv run --with markdown-it-py==4.0.0 python -B -m unittest discover -s scripts -p test_check_docs.py
-	uv run --with markdown-it-py==4.0.0 python -B scripts/check_docs.py
+	$(DOCS_CHECK_PYTHON) -m unittest discover -s scripts -p test_check_docs.py
+	$(DOCS_CHECK_PYTHON) scripts/check_docs.py
 
 # deterministic tests use fake providers and scratch paths. Live integrations opt in.
 test: test-install

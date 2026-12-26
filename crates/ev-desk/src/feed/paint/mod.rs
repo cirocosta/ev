@@ -174,11 +174,8 @@ pub fn gap_above(row: &FeedRow) -> f32 {
             _ => S16,
         },
         RowBody::Group(g) if g.compact_off == g.compact_on => match before {
-            Before::Call
-            | Before::Detail
-            | Before::Commentary
-            | Before::CommentaryHead
-            | Before::Plan => S8,
+            Before::Call | Before::Detail | Before::Commentary | Before::CommentaryHead => S12,
+            Before::Plan => S16,
             _ => S24,
         },
         // keep a pause after commentary, not between successive calls
@@ -196,9 +193,8 @@ pub fn gap_above(row: &FeedRow) -> f32 {
         },
         RowBody::Tool(_) | RowBody::Child(_) | RowBody::Group(_) | RowBody::Thinking(_) => {
             match before {
-                Before::Commentary | Before::CommentaryHead | Before::Plan if row.nesting() > 1 => {
-                    S8
-                }
+                Before::Commentary if row.nesting() > 1 => S12,
+                Before::CommentaryHead | Before::Plan if row.nesting() > 1 => S8,
                 Before::Call | Before::Detail if row.nesting() > 1 => S4,
                 _ => S24,
             }
@@ -695,6 +691,9 @@ impl Prepare for FeedPrepare {
     type Row = FeedRow;
 
     fn estimate(&self, row: &FeedRow, width: f32) -> f32 {
+        if row.hidden_lead() {
+            return 0.0;
+        }
         self.gap_above(row) + self.estimate_content(row, width)
     }
 
@@ -710,18 +709,8 @@ impl FeedPrepare {
         syntax: &[Span],
         cx: &mut PrepareCx<'_>,
     ) -> Prepared {
-        if let Some(lead) = row.lead_note()
-            && let RowBody::Text(block) = row.body()
-        {
-            let (_, col_w) = self.column(cx.width);
-            let width = (col_w - indentation(row.nesting().saturating_sub(1), true)).max(80.0);
-            let c = Canvas::new(self, cx, row);
-            let tail = group::commentary_tail(width, lead.calls, lead.failed, lead.running, |s| {
-                c.width(s, c.st.faint)
-            });
-            if c.width(&block.text, group::commentary_style(&c.st)) <= tail.title_room {
-                return c.finish(0.0);
-            }
+        if row.hidden_lead() {
+            return Canvas::new(self, cx, row).finish(0.0);
         }
         let gap = self.gap_above(row);
         // the row paints below its gap
@@ -760,7 +749,7 @@ impl FeedPrepare {
                 self.document.then_some(width),
             ),
             RowBody::Tool(_) | RowBody::Child(_) => tool::height(row),
-            RowBody::Group(_) => group::HEIGHT,
+            RowBody::Group(head) => group::height(head),
             RowBody::Output(chunk) => detail::estimate_output(chunk, w),
             RowBody::Diff(chunk) => detail::estimate_diff(chunk, shown),
             RowBody::Tests(_) | RowBody::TestFile(_) => 26.0,

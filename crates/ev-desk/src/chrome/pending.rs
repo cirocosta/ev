@@ -19,8 +19,13 @@ use crate::chrome::controls::{IconButton, icon_button};
 use crate::icons::{Icon, Mark};
 use crate::theme::{bleed, height, icon::DOT, role, space};
 
-/// A line's height.
-const ROW: f32 = height::SMALL;
+/// The shared layout for a compact status line above the composer.
+pub(super) fn row_style() -> Style {
+    Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(height::SMALL))
+        .padding(Edges::xy(bleed::READING, 0.0))
+        .align(Align::Start, Align::Center)
+}
 
 /// The word a line starts with.
 pub fn label(input: &PendingInput, running: bool) -> &'static str {
@@ -135,16 +140,9 @@ pub fn show(
             removes,
         } in lines.chain(held)
         {
-            let line = Style::row()
-                .size(Sizing::GROW, Sizing::Fixed(ROW))
-                // the cross of the inline button ends on the text edge
-                .padding(Edges {
-                    left: bleed::READING,
-                    right: bleed::READING - (height::INLINE - IconButton::INLINE.icon) / 2.0,
-                    top: 0.0,
-                    bottom: 0.0,
-                })
-                .align(Align::Start, Align::Center);
+            let mut line = row_style();
+            // the cross of the inline button ends on the text edge
+            line.padding.right -= (height::INLINE - IconButton::INLINE.icon) / 2.0;
             ui.container(Id::new("line").with(n), &line, |ui| {
                 let dot = Style::row()
                     .size(Sizing::Fixed(DOT), Sizing::Fixed(DOT))

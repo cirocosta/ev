@@ -256,7 +256,10 @@ fn notifications_keep_snapshot_and_change_delivery_in_order() {
     center.mark_read(&[], true).unwrap();
     let frame = sub.receiver.recv().unwrap();
     assert_eq!(frame.kind, "upsert");
-    assert!(frame.notification.unwrap().read);
+    let notification = frame.notification.unwrap();
+    assert!(notification.read);
+    assert_eq!(frame.version, notification.version);
+    assert_eq!(frame.version, sub.snapshot.version + 1);
     // marking read again, or an unknown id, changes and sends nothing.
     let version = center.list().unwrap().version;
     center.mark_read(&[], true).unwrap();

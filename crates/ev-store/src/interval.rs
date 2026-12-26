@@ -391,6 +391,10 @@ enum StoredRecord {
     Present(Record),
 }
 
+fn persist(path: &Path, record: &Record) -> Result<()> {
+    fs::replace(path, &serde_json::to_vec_pretty(record)?)
+}
+
 /// Holds the schedule lock until the caller finishes admission.
 #[must_use]
 pub struct DispatchGuard {
@@ -408,15 +412,14 @@ impl DispatchGuard {
         admission: Option<AdmissionReceipt>,
     ) -> Result<()> {
         self.record.complete_binding(binding, admission)?;
-        let bytes = serde_json::to_vec_pretty(&self.record)?;
-        fs::replace(&self.path, &bytes)
+        persist(&self.path, &self.record)
     }
 
     /// Give the occurrence back. The caller holds the owner lock and has
     /// proved, under it, that the journal cannot hold this input.
     pub fn release(mut self, binding: &Binding, now: i64) -> Result<()> {
         self.record.release(binding, now)?;
-        fs::replace(&self.path, &serde_json::to_vec_pretty(&self.record)?)
+        persist(&self.path, &self.record)
     }
 }
 
@@ -718,7 +721,7 @@ impl Store {
             history: Vec::new(),
             budget,
         };
-        let result = fs::replace(&self.path, &serde_json::to_vec_pretty(&record)?);
+        let result = persist(&self.path, &record);
         drop(guard);
         result
     }
@@ -740,7 +743,7 @@ impl Store {
         }
         transition(&mut current)?;
         let record = current.ok_or_else(|| invalid("missing schedule"))?;
-        fs::replace(&self.path, &serde_json::to_vec_pretty(&record)?)
+        persist(&self.path, &record)
     }
 
     /// Store consent after the caller has authenticated and authorized the user.
@@ -825,7 +828,7 @@ impl Store {
         )?);
         record.interval = interval;
         record.last_edit = Some(edit);
-        fs::replace(&self.path, &serde_json::to_vec_pretty(&record)?)?;
+        persist(&self.path, &record)?;
         Ok(revision)
     }
 
@@ -1498,6 +1501,10 @@ mod tests {
         assert_eq!(store.revise(edit.clone(), 1).unwrap(), 2);
         let reopened = Store::open(&store.path);
         let updated = reopened.read().unwrap().unwrap();
+        assert_eq!(
+            std::fs::read(&store.path).unwrap(),
+            serde_json::to_vec_pretty(&updated).unwrap()
+        );
         assert_eq!(updated.history[0].input_id, old.input_id);
         assert_eq!(updated.history[0].revision, 1);
         assert_eq!(updated.budget.admitted, 1);

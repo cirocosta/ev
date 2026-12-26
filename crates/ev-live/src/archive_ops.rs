@@ -267,14 +267,13 @@ impl View {
 }
 
 /// The children of each session, by key, for a walk of subagent trees.
-fn children_of(dir: &View) -> FxHashMap<SessionKey, Vec<Arc<Summary>>> {
-    let mut children: FxHashMap<SessionKey, Vec<Arc<Summary>>> = FxHashMap::default();
+type Children<'a> = FxHashMap<&'a SessionKey, Vec<&'a Summary>>;
+
+fn children_of(dir: &View) -> Children<'_> {
+    let mut children = Children::default();
     for summary in &dir.rows {
         if let Parent::Found(parent) = dir.parent(summary) {
-            children
-                .entry(parent.key.clone())
-                .or_default()
-                .push(Arc::clone(summary));
+            children.entry(&parent.key).or_default().push(summary);
         }
     }
     children
@@ -290,15 +289,15 @@ pub(crate) fn archive_tree(dir: &View, key: &SessionKey) -> Option<Vec<SessionKe
         return Some(vec![key.clone()]);
     }
     let children = children_of(dir);
-    let mut order = vec![Arc::clone(root)];
-    let mut seen: FxHashSet<SessionKey> = FxHashSet::default();
-    seen.insert(key.clone());
+    let mut order = vec![root.as_ref()];
+    let mut seen: FxHashSet<&SessionKey> = FxHashSet::default();
+    seen.insert(key);
     let mut at = 0;
     while at < order.len() {
-        let parent = Arc::clone(&order[at]);
-        for child in children.get(&parent.key).into_iter().flatten() {
-            if child.status != SessionStatus::Closed && seen.insert(child.key.clone()) {
-                order.push(Arc::clone(child));
+        let parent = order[at];
+        for &child in children.get(&parent.key).into_iter().flatten() {
+            if child.status != SessionStatus::Closed && seen.insert(&child.key) {
+                order.push(child);
             }
         }
         at += 1;
@@ -455,7 +454,7 @@ fn damaged(summary: &Summary) -> bool {
 fn visit(
     key: &SessionKey,
     dir: &View,
-    children: &FxHashMap<SessionKey, Vec<Arc<Summary>>>,
+    children: &Children<'_>,
     active: &mut FxHashSet<SessionKey>,
     done: &mut FxHashSet<SessionKey>,
     out: &mut Vec<Arc<Summary>>,
@@ -627,14 +626,21 @@ pub(crate) fn recheck(
             return Err(LIVE_PARENT.into());
         }
     }
+    let mut planned_ids = None;
     for summary in &dir.rows {
         // a link nobody can follow that names a target's id may be a child
         let child_of_target = match dir.parent(summary) {
             Parent::Found(p) => planned.contains(&p.key),
-            Parent::Unlisted => summary
-                .parent
-                .as_ref()
-                .is_some_and(|p| plan.targets.iter().any(|t| t.id == p.id)),
+            Parent::Unlisted => summary.parent.as_ref().is_some_and(|p| {
+                planned_ids
+                    .get_or_insert_with(|| {
+                        plan.targets
+                            .iter()
+                            .map(|t| t.id.as_ref())
+                            .collect::<FxHashSet<_>>()
+                    })
+                    .contains(p.id.as_ref())
+            }),
             Parent::None | Parent::Orphan => false,
         };
         if child_of_target && !planned.contains(&summary.key) {

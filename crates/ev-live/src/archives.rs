@@ -17,6 +17,7 @@
 //! updated first, then by id. The search matches every word, in any case,
 //! in the title, the summary, a label, the machine or the repository.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -256,16 +257,18 @@ fn snapshot(
 ) -> ArchiveSnap {
     let lower = query.to_lowercase();
     let words: Vec<&str> = lower.split_whitespace().collect();
-    let rows: Vec<ArchiveRecord> = if words.is_empty() {
-        all.to_vec()
+    let rows: Cow<'_, [ArchiveRecord]> = if words.is_empty() {
+        Cow::Borrowed(all)
     } else {
         let texts =
             haystacks.get_or_insert_with(|| all.iter().map(ArchiveRecord::haystack).collect());
-        all.iter()
-            .zip(texts.iter())
-            .filter(|(_, text)| words.iter().all(|word| text.contains(word)))
-            .map(|(record, _)| record.clone())
-            .collect()
+        Cow::Owned(
+            all.iter()
+                .zip(texts.iter())
+                .filter(|(_, text)| words.iter().all(|word| text.contains(word)))
+                .map(|(record, _)| record.clone())
+                .collect(),
+        )
     };
     let changed = region(&before.rows, &rows);
     let (rows, index, machines) = if changed.is_none() {
@@ -286,7 +289,11 @@ fn snapshot(
             rest.iter()
                 .any(|r| r.summary.key.machine != first.summary.key.machine)
         });
-        (rows.into(), index.into(), machines)
+        let rows = match rows {
+            Cow::Borrowed(rows) => Arc::from(rows),
+            Cow::Owned(rows) => Arc::from(rows),
+        };
+        (rows, index.into(), machines)
     };
     ArchiveSnap {
         total: u32::try_from(all.len()).unwrap_or(u32::MAX),

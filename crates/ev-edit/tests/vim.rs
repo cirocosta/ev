@@ -471,6 +471,17 @@ fn visual_modes_select_and_operate() {
 }
 
 #[test]
+fn selection_copy_keeps_empty_block_rows_and_native_line_endings() {
+    let text = "éa\r\n\r\néb";
+    let mut d = doc(text);
+    assert_eq!(d.selected_text(), None);
+    d.vim_keys("<c-v>jjl");
+    assert_eq!(d.selected_text().as_deref(), Some("éa\n\néb"));
+    d.select_all();
+    assert_eq!(d.selected_text().as_deref(), Some(text));
+}
+
+#[test]
 fn p_replaces_a_visual_selection_in_one_step() {
     assert_eq!(run("one two", "yewvep"), "one one");
     assert_eq!(run("one two", "yewvepu"), "one two");

@@ -183,33 +183,39 @@ fn describe_sources(inputs: &[crate::VolumeInput]) -> String {
         } else if !input.directory.is_empty() {
             format!("{}=dir:{}", input.name, input.directory)
         } else if !input.repository.is_empty() {
-            format!("{}=git:{}#{}", input.name, input.repository, input.branch)
-                .trim_end_matches('#')
-                .to_owned()
+            let mut source = format!("{}=git:{}#{}", input.name, input.repository, input.branch);
+            source.truncate(source.trim_end_matches('#').len());
+            source
         } else if !input.pull_request.is_empty() {
             format!("{}=github-pr:{}", input.name, input.pull_request)
         } else {
-            format!("{}=volume:{}/{}", input.name, input.volume, input.path)
-                .trim_end_matches('/')
-                .to_owned()
+            let mut source = format!("{}=volume:{}/{}", input.name, input.volume, input.path);
+            source.truncate(source.trim_end_matches('/').len());
+            source
         }
     };
     inputs.iter().map(describe).collect::<Vec<_>>().join(", ")
 }
 
 fn source_versions(inputs: &[crate::VolumeInput]) -> String {
-    inputs
-        .iter()
-        .filter_map(|input| {
-            let revision = if input.jira.is_empty() && input.github_issue.is_empty() {
-                &input.commit
-            } else {
-                &input.volume
-            };
-            (!revision.is_empty()).then(|| format!("{}@{revision}", input.name))
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
+    let mut versions = String::new();
+    for input in inputs {
+        let revision = if input.jira.is_empty() && input.github_issue.is_empty() {
+            &input.commit
+        } else {
+            &input.volume
+        };
+        if revision.is_empty() {
+            continue;
+        }
+        if !versions.is_empty() {
+            versions.push_str(", ");
+        }
+        versions.push_str(&input.name);
+        versions.push('@');
+        versions.push_str(revision);
+    }
+    versions
 }
 
 /// The session's workspace setup, derived only from persisted events.
@@ -2227,6 +2233,46 @@ mod tests {
     thread_local! {
         /// How many times a delegation was shown on a call.
         pub(super) static VISITS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn source_labels_trim_only_their_trailing_separators() {
+        let inputs = [
+            crate::VolumeInput {
+                name: "code".into(),
+                repository: "/repo#".into(),
+                ..Default::default()
+            },
+            crate::VolumeInput {
+                name: "notes".into(),
+                volume: "v".into(),
+                path: "docs/案//".into(),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            describe_sources(&inputs),
+            "code=git:/repo, notes=volume:v/docs/案"
+        );
+    }
+
+    #[test]
+    fn source_versions_omit_missing_revisions_and_keep_input_order() {
+        let inputs = [
+            crate::VolumeInput {
+                name: "code".into(),
+                commit: "abc".into(),
+                ..Default::default()
+            },
+            crate::VolumeInput::default(),
+            crate::VolumeInput {
+                name: "issue".into(),
+                github_issue: "example#1".into(),
+                volume: "v".into(),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(source_versions(&inputs), "code@abc, issue@v");
     }
 
     /// Overlays the delegations on every tool call, as before.

@@ -21,6 +21,48 @@ fn named(manager: &Manager, id: &NamedAssistantId, limit: u64) -> Arc<Session> {
 }
 
 #[test]
+fn only_the_same_named_assistant_can_reach_earlier_shells() {
+    let fixture = fixture();
+    let manager = &fixture.manager;
+    let a = manager.create_assistant(&request("A", None)).unwrap().id;
+    let b = manager.create_assistant(&request("B", None)).unwrap().id;
+    let first = named(manager, &a, CHAPTER_BYTES);
+    let shell = |session: &Arc<Session>, arguments| {
+        session.toolset().execute(
+            &ToolCall {
+                id: "test".into(),
+                name: "shell".into(),
+                arguments,
+            },
+            &false.into(),
+        )
+    };
+    assert!(!shell(&first, json!({"command":"exec sleep 60","yield_ms":0})).failed);
+    let next = named(manager, &a, 1);
+    let _ = named(manager, &b, CHAPTER_BYTES);
+    let other = named(manager, &b, 1);
+    let stop = json!({"action":"stop","id":"1:sh1"});
+    assert!(shell(&other, stop.clone()).failed);
+    assert_eq!(shell(&other, json!({"action":"list"})).text, "[]");
+    assert_eq!(first.running_shells(), 1);
+    assert!(
+        shell(&next, json!({"action":"list"}))
+            .text
+            .contains("1:sh1")
+    );
+    let first_id = first.id();
+    drop(first);
+    assert!(
+        !manager
+            .unload_idle(std::time::Duration::ZERO)
+            .contains(&first_id)
+    );
+    manager.shutdown().unwrap();
+    let events = crate::Journal::snapshot(&manager.path(&first_id)).unwrap();
+    assert_eq!(events.last().unwrap()["shell_lifecycle"]["phase"], "exited");
+}
+
+#[test]
 fn named_assistants_keep_identity_cwd_and_chapter_ownership_over_restart() {
     let fixture = fixture();
     let manager = &fixture.manager;

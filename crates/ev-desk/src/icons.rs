@@ -58,6 +58,8 @@ pub enum Icon {
     MessageSquarePlus,
     /// A shell command.
     Terminal,
+    /// A program of tool calls.
+    Braces,
     /// A file read.
     FileText,
     /// A file edit.
@@ -148,7 +150,7 @@ pub enum Icon {
     Waveform,
 }
 
-const SOURCES: [(Icon, &str); 63] = [
+const SOURCES: [(Icon, &str); 64] = [
     (Icon::Archive, include_str!("../assets/icons/archive.svg")),
     (Icon::Settings, include_str!("../assets/icons/settings.svg")),
     (Icon::Mic, include_str!("../assets/icons/mic.svg")),
@@ -195,6 +197,7 @@ const SOURCES: [(Icon, &str); 63] = [
         include_str!("../assets/icons/message-square-plus.svg"),
     ),
     (Icon::Terminal, include_str!("../assets/icons/terminal.svg")),
+    (Icon::Braces, include_str!("../assets/icons/braces.svg")),
     (
         Icon::FileText,
         include_str!("../assets/icons/file-text.svg"),

@@ -317,6 +317,7 @@ impl Atlas {
                                     question: (at == 8).then_some(&self.question),
                                     running: matches!(at, 2 | 5 | 11),
                                     shell_running: false,
+                                    work_above: false,
                                     closed: at == 11 && self.closed,
                                     pending: 0,
                                     waiting: if at == 7 { &self.waiting } else { &[] },

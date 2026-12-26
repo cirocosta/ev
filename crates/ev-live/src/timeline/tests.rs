@@ -223,6 +223,26 @@ fn a_subagent_call_is_one_span_unless_details_open_it_into_its_child() {
     assert_rows_ordered(&open);
 }
 
+#[test]
+fn an_open_shell_call_gets_its_result_on_the_next_walk() {
+    let events = events("timed");
+    let (call, result) = (&events[4], &events[5]);
+    let mut transcript = Transcript::from_events(&events[..5]);
+    let entry = transcript.entries.len() - 1;
+    let mut log = TimelineLog::default();
+    log.watch(true);
+    log.current(&transcript, call.time);
+    let (id, end) = log.shell_calls.iter().next().expect("open shell call");
+    assert_eq!(*end, None);
+    let id = Arc::clone(id);
+
+    transcript.fold_owned(Box::new(result.clone()));
+    log.touched(entry);
+    log.current(&transcript, result.time);
+    assert_eq!(log.shell_calls.len(), 1);
+    assert_eq!(log.shell_calls.get(&id), Some(&Some(ms(result.time))));
+}
+
 fn lifetime(t: &mut Transcript, id: &str, start: i64, duration: Option<u64>) {
     let started = chrono::DateTime::from_timestamp_millis(start)
         .expect("time")

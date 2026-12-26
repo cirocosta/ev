@@ -581,8 +581,8 @@ pub enum Action {
     Stop,
 }
 
-/// What the box is for: Plan mode wins over a
-/// goal, which colors the box and names itself above the input.
+/// What the box is for: Plan mode wins over a goal. The border
+/// shows the mode; some modes also need a status line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
     #[default]
@@ -634,7 +634,7 @@ impl Mode {
             Self::Compose => None,
             Self::Plan => Some((None, role::MODE_PLAN)),
             Self::Fork => Some((Some("Fork · Files stay shared"), role::MODE_FORK)),
-            Self::Goal => Some((Some("Goal mode"), role::MODE_GOAL)),
+            Self::Goal => Some((None, role::MODE_GOAL)),
             Self::GoalPaused => Some((Some("Goal paused"), role::MODE_GOAL)),
             Self::GoalSpent => Some((Some("Goal budget reached"), role::MODE_GOAL)),
             Self::Shell => Some((Some("Shell mode"), role::MODE_SHELL)),
@@ -674,6 +674,8 @@ pub struct View<'a> {
     pub running: bool,
     /// The open turn is a shell command that cannot be steered.
     pub shell_running: bool,
+    /// The work rail above the composer already supplies its top inset.
+    pub(crate) work_above: bool,
     /// The session's journal holds a `close`.
     pub closed: bool,
     /// The conversation goes on in another session, which a button opens.
@@ -2644,7 +2646,7 @@ pub struct Outcome {
     pub leave_plan: bool,
     /// The box's voice button was clicked.
     pub voice: bool,
-    /// "Continue conversation" was clicked on a closed session.
+    /// an explicit history view offered a link back to the assistant.
     pub go_on: bool,
     /// What the reader did to the chips.
     pub chips: crate::chrome::chips::Out,
@@ -2656,9 +2658,6 @@ const VOICE_INSET: f32 = 9.0;
 
 /// What a closed session says where the composer was.
 pub const CLOSED: &str = "This session is closed";
-
-/// The same for a session an assistant's conversation has left.
-const MOVED_ON: &str = "This conversation has moved on.";
 
 pub(crate) const GOAL_ATTACHMENTS: &str =
     "Goals cannot include photos. Remove the photos to set a goal, or send them in a message.";
@@ -2717,9 +2716,7 @@ fn pair_form(ui: &Ui, composer: &mut Composer, question: Option<&Question>, edit
     }
 }
 
-/// Says that a closed session takes no message. Returns whether "Continue
-/// conversation" was clicked, which it offers when the conversation
-/// `goes_on` elsewhere.
+/// a directly opened historical record links back to its assistant.
 fn closed_line(ui: &mut Ui, styles: &Styles, outer: &Style, goes_on: bool) -> bool {
     let mut go_on = false;
     // a closed session accepts no input: the line takes the box's
@@ -2731,21 +2728,13 @@ fn closed_line(ui: &mut Ui, styles: &Styles, outer: &Style, goes_on: bool) -> bo
         .size(Sizing::grow_between(0.0, COLUMN), Sizing::FIT)
         .padding(Edges::xy(bleed::READING, metrics::TOP));
     ui.container(Id::new("composer"), outer, |ui| {
-        if goes_on {
-            let column = Style::row()
-                .size(Sizing::grow_between(0.0, COLUMN), Sizing::FIT)
-                .padding(Edges::xy(bleed::READING, metrics::TOP))
-                .align(Align::Start, Align::Center)
-                .gap(space::S12);
-            ui.container(Id::new("closed-column"), &column, |ui| {
-                ui.label(Id::new("closed"), MOVED_ON, &faint, false);
-                let look = Button::new(Kind::Ghost, "Continue conversation");
-                go_on = controls::button(ui, styles, None, Id::new("go-on"), look);
-            });
-            return;
-        }
         ui.container(Id::new("closed-column"), &column, |ui| {
-            ui.label(Id::new("closed"), CLOSED, &faint, false);
+            if goes_on {
+                let look = Button::new(Kind::Ghost, "Open assistant");
+                go_on = controls::button(ui, styles, None, Id::new("go-on"), look);
+            } else {
+                ui.label(Id::new("closed"), CLOSED, &faint, false);
+            }
         });
     });
     go_on
@@ -3113,7 +3102,10 @@ pub(crate) fn show(
     // no fill: the feed's ground shows behind the box; 12 above, 16 below.
     // The box is a box of the reading column: it hangs one reading bleed
     // outside the feed's column, so its text is on the column's edge
-    let outer = conversation_frame(view.inset);
+    let mut outer = conversation_frame(view.inset);
+    if view.work_above {
+        outer.padding.top = 0.0;
+    }
     let mut out = Outcome::default();
     if view.closed {
         out.go_on = closed_line(ui, styles, &outer, view.goes_on);
@@ -3163,11 +3155,23 @@ pub(crate) fn show(
                 }
                 return;
             }
+            // The placeholder also names the field for accessibility, even
+            // while the draft hides it. A new /goal still asks for an objective.
+            let active_goal =
+                mode == Mode::Goal && view.mode == Mode::Goal && composer.aim.is_none();
             let placeholder = if slash::fork_prompt(composer.field.text()).is_some() {
                 "Optional first prompt for the fork"
+            } else if active_goal && view.shell_running {
+                "Goal active · Shell command running; queue a message"
             } else if view.shell_running {
                 "Shell command running; queue a message"
-            } else if let Some(asks) = mode.placeholder().filter(|_| !view.running) {
+            } else if active_goal && view.running {
+                "Goal active · Steer the running turn, or / for commands"
+            } else if active_goal {
+                "Goal active · Send a message, or / for commands"
+            } else if let Some(asks) = mode.placeholder().filter(|_| {
+                !view.running && (mode != Mode::Goal || composer.aim == Some(Aim::Goal))
+            }) {
                 asks
             } else if view.running {
                 "Steer the running turn, or / for commands"
@@ -3225,6 +3229,10 @@ pub(crate) fn show(
             }
             let slash_on = !edit_requested && composer.slash.items.is_some();
             let mut style = field_style;
+            let goal_inset = style.padding.right;
+            if active_goal && !composer.field.is_empty() {
+                style.padding.right += 6.0 * ui.theme().caption.size;
+            }
             style.wants_tabs = slash_on;
             style.submit = if slash_on || edit_requested {
                 Submit::Never
@@ -3386,6 +3394,18 @@ pub(crate) fn show(
             // takes precedence over this restoration.
             if answer_focus == Some(true) {
                 ui.restore_control(field_id, None);
+            }
+            if active_goal && !composer.field.is_empty() {
+                let anchor = ev_ui::Anchor::Inside {
+                    id,
+                    x: Align::End,
+                    y: Align::Center,
+                    offset: ev_draw::geom::Point::new(-goal_inset, 0.0),
+                };
+                let caption = ui.theme().caption;
+                ui.floating_decoration(Id::new("active-goal"), anchor, &Style::row(), |ui| {
+                    ui.label(Id::new("goal"), "Goal active", &caption, false);
+                });
             }
             // the voice button floats inside the box's trailing edge,
             // where the padding keeps text from running under it

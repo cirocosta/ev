@@ -360,12 +360,24 @@ impl Session {
                 ev_protocol::ShellPhase::Exited { .. }
                     | ev_protocol::ShellPhase::TrackingLost { .. }
             );
+            let mut owner = lock(&session.inner);
+            // a later chapter can stop a retained shell even after the
+            // original journal has exhausted its normal write allowance.
             let class = if terminal {
                 AppendClass::ArchiveReplayableFinalization
+            } else if session.shell_chapter.get().is_some()
+                && matches!(event.phase, ev_protocol::ShellPhase::StopRequested { .. })
+                && owner
+                    .state
+                    .view
+                    .shell_processes
+                    .get(&event.id)
+                    .is_some_and(|shell| shell.end.is_none() && shell.stop_requests.is_empty())
+            {
+                AppendClass::Finalization
             } else {
                 AppendClass::Normal
             };
-            let mut owner = lock(&session.inner);
             let result = session.append(
                 &mut owner,
                 ev_protocol::TYPE_SHELL_LIFECYCLE,
@@ -447,6 +459,11 @@ impl Session {
                 }
                 for id in lock(&self.inner).state.view.shell_processes.keys() {
                     tools.reserve_shell_id(id);
+                }
+                if let Some(identity) = crate::assistant::owner(&description)
+                    && let Some(number) = description["assistant"]["chapter"].as_u64()
+                {
+                    self.inherit_shells(&mut tools, &identity, number);
                 }
                 Arc::new(tools)
             })
@@ -640,7 +657,24 @@ impl Session {
             )
         };
         // the records decode outside the session's lock.
-        let messages = RequestMessages::project(self, decoded, conversation, &records, repeated);
+        let mut messages =
+            RequestMessages::project(self, decoded, conversation, &records, repeated);
+        // a checkpoint or summary already incorporates the historical prefix.
+        if records.start == 0
+            && messages.len() == records.len()
+            && let Some(previous) = session["assistant"]["previous"].as_str()
+            && crate::valid_id(previous)
+            && self
+                .config
+                .directory
+                .join(format!("{previous}.jsonl"))
+                .is_file()
+        {
+            let history = self
+                .assistant_history
+                .get_or_init(|| self.previous_exchange(&session).unwrap_or_default());
+            messages.splice(..0, history.iter().cloned());
+        }
         // the prompt names only the tools this request offers.
         let lab = self.config.prompt_lab.as_deref();
         let (mut instructions, specs) = match offer {
@@ -1331,7 +1365,19 @@ impl Session {
             ));
         }
         self.activity("compacting");
-        let suffix_start = keep_boundary(&request.messages, 2);
+        // inherited messages are ordinary conversation for summarization,
+        // but no journal offset can restore them in the retained suffix.
+        let inherited = self
+            .assistant_history
+            .get()
+            .filter(|history| {
+                history
+                    .first()
+                    .zip(request.messages.first())
+                    .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+            })
+            .map_or(0, Vec::len);
+        let suffix_start = keep_boundary(&request.messages, 2).max(inherited);
         if suffix_start == 0 {
             return Err(SessionError::conflict(
                 "the latest tool exchange is too large to compact safely",
@@ -1370,11 +1416,11 @@ impl Session {
                 if cancel.load(Ordering::Acquire) || turn_cancel.load(Ordering::Acquire) {
                     return Err(SessionError::conflict("compaction cancelled"));
                 }
-                let checkpoints = request.messages.len() - records.len();
+                let checkpoints = request.messages.len() - records.len() - inherited;
                 let latest_input = lock(&self.inner)
                     .state
                     .last_input_in(records.start..start)
-                    .map(|index| index - records.start);
+                    .map(|index| inherited + index - records.start);
                 let summary = summary::request(&prefix, checkpoints, latest_input, window)?;
                 if named {
                     self.verify_named_project()?;

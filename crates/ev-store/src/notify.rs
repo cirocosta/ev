@@ -291,7 +291,7 @@ impl Center {
                 notification.read = true;
                 saved.version += 1;
                 notification.version = saved.version;
-                frames.push(upsert(notification.clone(), saved.version));
+                frames.push(upsert(notification.clone()));
             }
         }
         if !frames.is_empty() {
@@ -377,7 +377,7 @@ impl Center {
             }
             saved.version += 1;
             notification.version = saved.version;
-            frames.push(upsert(notification.clone(), saved.version));
+            frames.push(upsert(notification.clone()));
         }
         self.commit(&writer, saved, frames)
     }
@@ -535,10 +535,10 @@ fn list(saved: &Saved) -> List {
         notifications,
     }
 }
-fn upsert(notification: Notification, version: u64) -> Frame {
+fn upsert(notification: Notification) -> Frame {
     Frame {
         kind: "upsert".into(),
-        version,
+        version: notification.version,
         notification: Some(notification),
         notifications: Vec::new(),
         id: String::new(),
@@ -641,7 +641,7 @@ fn apply(saved: &mut Saved, slot: &str, change: Change) -> Frame {
     }
     next.version = saved.version;
     saved.notifications.push(next.clone());
-    upsert(next, saved.version)
+    upsert(next)
 }
 fn line(value: &str, limit: usize) -> String {
     let value = value

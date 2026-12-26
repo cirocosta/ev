@@ -428,6 +428,20 @@ fn a_deletion_is_refused_when_a_new_subagent_appeared_under_a_target() {
 }
 
 #[test]
+fn a_deletion_is_refused_when_an_unlisted_parent_names_a_target_id() {
+    refuse_after_the_listing_changes(
+        &["p"],
+        |l| {
+            let mut child = session("new", SessionStatus::Closed, None);
+            child.parent = Some(SessionKey::new("unlisted", "p"));
+            l.push(child);
+        },
+        |d| d.total == 3,
+        "A new subagent appeared; no sessions deleted. Refresh and confirm again",
+    );
+}
+
+#[test]
 fn a_deletion_is_refused_when_the_parent_of_a_target_went_live() {
     // only the subagent is deleted: its parent is closed at the plan,
     // and resumed after it

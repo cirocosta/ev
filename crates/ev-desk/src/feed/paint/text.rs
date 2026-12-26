@@ -32,8 +32,7 @@ use super::{table, visual};
 use crate::feed::clip::ClipKind;
 use crate::feed::copy::{CODE_ACTION_INSET, CODE_ACTION_SIZE, CODE_HEADER, code_head};
 use crate::feed::hit::Hit;
-use crate::feed::model::FeedRow;
-use crate::feed::model::Next;
+use crate::feed::model::{Before, FeedRow, Next};
 use crate::feed::search::Found;
 use crate::icons::Icon;
 use crate::text::run;
@@ -393,7 +392,7 @@ fn base_style(st: &Styles, role: Role) -> TextStyle {
         Role::User | Role::Said => st.bubble,
         Role::Answer => st.prose,
         Role::Thinking | Role::Voice => st.thought,
-        Role::Note => super::activity_text(st, slot::TEXT_DIM),
+        Role::Note => super::activity_text(st, slot::TEXT),
     }
 }
 
@@ -735,6 +734,13 @@ pub(super) fn block(c: &mut Canvas, b: &TextBlock, syntax: &[SyntaxSpan]) -> f32
         }
     } else if b.role == Role::Voice {
         spoken_mark(c, slot::ACCENT, (c.left, y), base.line_height);
+    } else if b.role == Role::Note && b.opens && c.row.before() != Before::CommentaryHead {
+        c.gutter_kind(
+            Icon::MessageSquareText,
+            slots::FAINT,
+            c.left,
+            (y, base.line_height),
+        );
     }
     c.flush();
     bottom

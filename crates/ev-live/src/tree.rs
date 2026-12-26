@@ -96,10 +96,12 @@ impl Log {
         };
         let keep = !(merged.old.is_empty() && merged.new.is_empty());
         regions.splice(lo..hi.max(lo), keep.then_some(merged));
-        let from = lo + usize::from(keep);
-        for later in &mut regions[from..] {
-            later.new.start = (later.new.start.cast_signed() + delta).cast_unsigned();
-            later.new.end = (later.new.end.cast_signed() + delta).cast_unsigned();
+        if delta != 0 {
+            let from = lo + usize::from(keep);
+            for later in &mut regions[from..] {
+                later.new.start = (later.new.start.cast_signed() + delta).cast_unsigned();
+                later.new.end = (later.new.end.cast_signed() + delta).cast_unsigned();
+            }
         }
         if regions.len() > MAX_REGIONS {
             regions.clear();

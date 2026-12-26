@@ -750,6 +750,89 @@ fn a_step_to_another_request_selects_its_first_new_row() {
 }
 
 #[test]
+fn request_navigation_jumps_to_endpoints_and_an_exact_number() {
+    use ev_host::{Key, Modifiers, code};
+
+    let mut rig = transcript(&journal(), None);
+    rig.desk().toggle_sidebar();
+    rig.resize(360.0, 800.0);
+    rig.nudge();
+    assert_eq!(page(&mut rig).request(), Some(3));
+    rig.click_label("First request");
+    rig.nudge();
+    assert_eq!(page(&mut rig).request(), Some(0));
+    rig.click_label("Request 1 of 4");
+    rig.nudge();
+    assert!(!shows(&rig, "Request 1 of 4"), "number editor did not open");
+    rig.type_text("0");
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    rig.nudge();
+    assert_eq!(page(&mut rig).request(), Some(0));
+    assert!(shows(&rig, "Enter a request from 1 to 4"));
+    rig.type_text("3");
+    rig.resize(800.0, 800.0);
+    rig.nudge();
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    rig.nudge();
+    assert_eq!(page(&mut rig).request(), Some(2));
+    rig.click_label("Context");
+    rig.nudge();
+    assert_eq!(page(&mut rig).request(), Some(2));
+    rig.click_label("Latest request");
+    rig.nudge();
+    assert_eq!(page(&mut rig).request(), Some(3));
+    assert_eq!(page(&mut rig).lens(), Lens::Context);
+    rig.click_label("Request 4 of 4");
+    rig.nudge();
+    rig.type_text("2");
+    escape(&mut rig);
+    assert_eq!(page(&mut rig).request(), Some(3));
+    assert!(shows(&rig, "Request 4 of 4"));
+}
+
+#[test]
+fn a_request_bar_closes_the_number_editor_and_updates_the_header() {
+    let mut rig = transcript(&journal(), None);
+    rig.click_label("Request 4 of 4");
+    rig.nudge();
+    assert!(!shows(&rig, "Request 4 of 4"));
+    rig.click_label("Request 2 \u{b7} 100 input tokens");
+    assert_eq!(page(&mut rig).request(), Some(1));
+    assert!(shows(&rig, "Request 2 of 4"));
+}
+
+#[test]
+fn a_request_number_remains_single_line() {
+    let mut rig = transcript(&journal(), None);
+    rig.click_label("Request 4 of 4");
+    rig.nudge();
+    rig.type_text("0");
+    rig.enter(true);
+    rig.type_text("3");
+    rig.enter(false);
+    assert_eq!(page(&mut rig).request(), Some(2));
+}
+
+#[test]
+fn request_paste_rejects_multiple_values_and_recovers_from_overflow() {
+    let mut rig = transcript(&journal(), None);
+    rig.click_label("Request 4 of 4");
+    rig.nudge();
+    for invalid in ["1\r\n2", "999,999,999,999,999,999,999"] {
+        rig.script.host_mut().clipboard = Some(invalid.into());
+        rig.cmd('v', ev_host::code::V);
+        rig.enter(false);
+        rig.nudge();
+        assert_eq!(page(&mut rig).request(), Some(3));
+        assert!(shows(&rig, "Enter a request from 1 to 4"));
+    }
+    rig.script.host_mut().clipboard = Some("2\r\n".into());
+    rig.cmd('v', ev_host::code::V);
+    rig.enter(false);
+    assert_eq!(page(&mut rig).request(), Some(1));
+}
+
+#[test]
 fn a_row_the_reader_chose_stays_through_a_step() {
     let mut rig = transcript(&two_requests(), Some(1));
     rig.click_label("You");
@@ -763,7 +846,7 @@ fn a_row_the_reader_chose_stays_through_a_step() {
 fn the_journal_says_what_each_line_was_to_the_request() {
     let rig = transcript(&two_requests(), None);
     for label in [
-        "Request 2: 4 of 9 lines sent, 1 partly",
+        "4 of 9 lines sent, 1 partly",
         "sent as line 4",
         "partly sent",
         "reply to #2",
@@ -801,6 +884,23 @@ fn find_filters_the_journal_and_escape_clears_then_closes() {
     assert!(rig.desk().views().shown.is_some());
     escape(&mut rig);
     assert!(rig.desk().views().shown.is_none(), "then back to the feed");
+}
+
+#[test]
+fn escape_in_find_clears_the_query_without_dismissing_a_request_edit() {
+    let mut rig = transcript(&two_requests(), None);
+    rig.cmd('f', ev_host::code::F);
+    rig.nudge();
+    rig.type_text("WC -L");
+    rig.nudge();
+    rig.click_label("Request 2 of 2");
+    rig.nudge();
+    assert!(!shows(&rig, "Request 2 of 2"));
+    rig.click_label("Search the journal");
+    rig.nudge();
+    escape(&mut rig);
+    assert_eq!(page(&mut rig).searched(), Some(""));
+    assert!(!shows(&rig, "Request 2 of 2"));
 }
 
 #[test]

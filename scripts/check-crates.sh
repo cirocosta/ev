@@ -3,14 +3,13 @@
 set -eu
 
 # check_crate CRATE LABEL ALLOWED: ALLOWED is a regex of the ev crates CRATE may reach.
-check_crate() {
+check_crate() (
     # capture first so Cargo failures cannot be hidden by the awk pipeline.
-    local tree
     tree=$(cargo tree --locked -p "$1" --edges normal,build,dev --prefix none --all-features)
     printf '%s\n' "$tree" | awk -v label="$2" -v allowed="^($3)\$" '
-        $1 ~ /^ev-/ && $1 !~ allowed { print label " depends on " $1 > "/dev/stderr"; bad = 1 }
-        END { exit bad }'
-}
+        $1 ~ /^ev-/ && $1 !~ allowed { print label " depends on " $1; bad = 1 }
+        END { exit bad }' >&2
+)
 
 check_crate ev-protocol protocol 'ev-protocol'
 check_crate ev-client client 'ev-client|ev-protocol'

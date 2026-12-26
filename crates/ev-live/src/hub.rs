@@ -1030,6 +1030,13 @@ impl Hub {
         }
     }
 
+    /// ask for one more page when the reader scrolls to the oldest messages.
+    pub fn earlier_messages(&self, session: &SessionKey) {
+        if let Some(entry) = self.inner.follows.lock().by_key.get(session) {
+            let _ = entry.locals.send(Local::Earlier);
+        }
+    }
+
     /// Pins one call's captions to this follow and the owner that admitted it.
     pub fn voice_captions(
         &self,

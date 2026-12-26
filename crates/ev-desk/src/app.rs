@@ -1318,7 +1318,7 @@ impl Desk {
     fn sync(&mut self, ui: &mut Ui) {
         self.sync_directory();
         self.sync_named_assistants(ui);
-        self.sync_assistants();
+        self.sync_assistants(ui);
         self.sync_transcripts();
         self.run_panel_job();
         self.sync_archives();

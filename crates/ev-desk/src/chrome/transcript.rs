@@ -18,7 +18,9 @@ use ev_draw::geom::Point;
 use ev_host::{Cursor, Event, Key, KeyState, Modifiers};
 use ev_live::SessionKey;
 use ev_live::journal::{self, Journal, JournalPage, JournalReader, Mark, bytes_text, grouped};
-use ev_ui::{Align, Anchor, Edges, Id, Role, Side, Sizing, Style, TextFieldState, Ui};
+use ev_ui::{
+    Align, Anchor, Edges, Id, Role, Side, Sizing, Style, TextFieldState, TextFieldStyle, Ui,
+};
 
 use super::controls::{self, Button, IconButton, Kind, button, segmented};
 use super::page_shell::typed;
@@ -39,6 +41,7 @@ const EDGE: f32 = space::S16;
 const BAR: f32 = 8.0;
 const TARGET: f32 = 12.0;
 const BARS: f32 = height::SMALL;
+const STACK_REQUESTS: f32 = 500.0;
 
 /// Which of the two lists shows.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -95,6 +98,13 @@ struct Find {
     focus: bool,
 }
 
+/// The request number being edited, not yet applied to the view.
+struct RequestEdit {
+    field: TextFieldState,
+    focus: bool,
+    error: Option<(usize, String)>,
+}
+
 /// The selected line's words, made when it is selected.
 #[derive(Default)]
 struct Detail {
@@ -140,6 +150,7 @@ pub struct Page {
     lens: Lens,
     filter: Filter,
     request: Option<usize>,
+    request_edit: Option<RequestEdit>,
     /// The turn the page was opened on, until its request is known.
     turn: Option<u32>,
     /// The request shown is the last one, and stays it.
@@ -167,7 +178,7 @@ pub struct Page {
     rows: Vec<Row>,
     /// The journal's lines the request had, whole and in part.
     had: (u64, u64),
-    /// "Request 3: 6 of 20 lines sent".
+    /// "6 of 20 lines sent" for the current request.
     count: String,
     bars: Bars,
     /// "2 of 5" while the find field has words, and what an empty list
@@ -237,6 +248,7 @@ impl Page {
             },
             filter: Filter::All,
             request: None,
+            request_edit: None,
             turn,
             follow: turn.is_none(),
             picked: None,
@@ -276,6 +288,7 @@ impl Page {
         self.follow = turn.is_none();
         self.turn = turn;
         self.request = None;
+        self.request_edit = None;
         self.upto = seq;
         if matches!(self.load, Load::Ready) && self.reached() < seq {
             self.load = Load::Reading;
@@ -348,6 +361,9 @@ impl Page {
         self.upto = 0;
         self.doubt = None;
         self.request = None;
+        self.grab |= self.request_edit.take().is_some();
+        self.follow = self.turn.is_none();
+        self.bars = Bars::default();
         self.picked = None;
         self.held = false;
         self.chose = false;
@@ -357,6 +373,7 @@ impl Page {
 
     /// Opens the journal's find field, or gives it the keyboard again.
     pub(crate) fn search(&mut self) {
+        self.request_edit = None;
         self.lens = Lens::Journal;
         let find = self.find.get_or_insert_default();
         find.focus = true;
@@ -374,9 +391,13 @@ impl Page {
         self.query.clear();
     }
 
-    /// Escape in the find field or the list: it empties the field, then
-    /// closes it. Returns false when there is no field.
+    /// Escape from the list: dismiss the number editor before search.
     fn escape(&mut self) -> bool {
+        self.request_edit.take().is_some() || self.escape_find()
+    }
+
+    /// Escape within find clears the query, then closes the empty field.
+    fn escape_find(&mut self) -> bool {
         let Some(find) = &mut self.find else {
             return false;
         };
@@ -491,10 +512,24 @@ impl Page {
 
     /// Shows request `at`.
     fn choose(&mut self, at: usize) {
+        debug_assert!(at < self.journal.requests().len());
+        self.request_edit = None;
         self.stepped = self.request != Some(at);
+        self.reveal |= self.stepped;
         self.request = Some(at);
         self.turn = None;
         self.follow = at + 1 == self.journal.requests().len();
+    }
+
+    fn edit_request(&mut self, at: usize) {
+        let mut field = TextFieldState::new();
+        field.set_text(&grouped((at + 1) as u64));
+        field.select(0, field.text().len());
+        self.request_edit = Some(RequestEdit {
+            field,
+            focus: true,
+            error: None,
+        });
     }
 
     /// Makes the rows and the words above them, when what they are made
@@ -555,7 +590,11 @@ impl Page {
         let request = self.request.and_then(|at| self.journal.requests().get(at));
         self.head = match (self.request, request) {
             (Some(at), Some(request)) => (
-                format!("Request {} of {}", at + 1, self.journal.requests().len()),
+                format!(
+                    "Request {} of {}",
+                    grouped((at + 1) as u64),
+                    grouped(self.journal.requests().len() as u64)
+                ),
                 rows::cost(&self.journal, at, request),
             ),
             _ => (String::new(), String::new()),
@@ -640,12 +679,8 @@ impl Page {
         self.had = (sent, partly);
         let total = grouped(self.journal.lines().len() as u64);
         self.count = match self.request {
-            Some(at) => {
-                let mut words = format!(
-                    "Request {}: {} of {total} lines sent",
-                    at + 1,
-                    grouped(sent)
-                );
+            Some(_) => {
+                let mut words = format!("{} of {total} lines sent", grouped(sent));
                 if partly > 0 {
                     // writing to a string cannot fail
                     let _ = write!(words, ", {} partly", grouped(partly));
@@ -1028,49 +1063,35 @@ fn header(ui: &mut Ui, styles: &Styles, marks: &mut Vec<IconMark>, page: &mut Pa
         })
         .gap(space::S4);
     ui.container(Id::new("transcript-head"), &column, |ui| {
-        ui.container(Id::new("controls"), &row, |ui| {
-            let on = usize::from(page.lens == Lens::Journal);
-            if let Some(at) = segmented(ui, styles, Id::new("lens"), &["Context", "Journal"], on) {
-                page.lens = if at == 0 {
-                    page.drop_find();
-                    Lens::Context
-                } else {
-                    Lens::Journal
-                };
-                page.reveal = true;
+        let stacked = width < STACK_REQUESTS;
+        if stacked {
+            ui.container(Id::new("lenses"), &row, |ui| {
+                lens_controls(ui, styles, page);
+            });
+        }
+        // Keep the navigator in the same scope so resizing preserves field focus.
+        if !stacked || page.request.is_some() {
+            ui.container(Id::new("controls"), &row, |ui| {
+                if !stacked {
+                    lens_controls(ui, styles, page);
+                    ui.spacer(Sizing::GROW, Sizing::Fixed(0.0));
+                }
+                request_navigation(ui, styles, marks, page);
+            });
+        }
+        if let Some((for_count, error)) = page
+            .request_edit
+            .as_mut()
+            .and_then(|edit| edit.error.as_mut())
+        {
+            let count = page.journal.requests().len();
+            if *for_count != count {
+                *for_count = count;
+                *error = request_error(count);
             }
-            ui.spacer(Sizing::GROW, Sizing::Fixed(0.0));
-            let Some(at) = page.request else {
-                return;
-            };
-            let last = page.journal.requests().len() - 1;
-            let step = |ui: &mut Ui, marks: &mut Vec<IconMark>, id, label, icon, enabled| {
-                let look = IconButton::CONTROL.enabled(enabled);
-                controls::icon_button(ui, marks, Id::new(id), label, icon, look)
-            };
-            if step(
-                ui,
-                marks,
-                "previous",
-                "Previous request",
-                Icon::ChevronLeft,
-                at > 0,
-            ) {
-                page.choose(at - 1);
-            }
-            let text = typed(styles, Type::UI, role::TEXT);
-            ui.label(Id::new("request"), &page.head.0, &text, false);
-            if step(
-                ui,
-                marks,
-                "next",
-                "Next request",
-                Icon::ChevronRight,
-                at < last,
-            ) {
-                page.choose(at + 1);
-            }
-        });
+            let text = typed(styles, Type::LABEL, role::TEXT_2);
+            ui.label(Id::new("request-error"), error, &text, true);
+        }
         if !page.head.1.is_empty() {
             let line = Style::row()
                 .size(Sizing::GROW, Sizing::Fixed(BARS))
@@ -1098,6 +1119,131 @@ fn header(ui: &mut Ui, styles: &Styles, marks: &mut Vec<IconMark>, page: &mut Pa
             }
         }
     });
+}
+
+fn lens_controls(ui: &mut Ui, styles: &Styles, page: &mut Page) {
+    let on = usize::from(page.lens == Lens::Journal);
+    if let Some(at) = segmented(ui, styles, Id::new("lens"), &["Context", "Journal"], on) {
+        page.request_edit = None;
+        page.lens = if at == 0 {
+            page.drop_find();
+            Lens::Context
+        } else {
+            Lens::Journal
+        };
+        page.reveal = true;
+    }
+}
+
+fn request_navigation(ui: &mut Ui, styles: &Styles, marks: &mut Vec<IconMark>, page: &mut Page) {
+    let Some(at) = page.request else { return };
+    let last = page.journal.requests().len() - 1;
+    let step = |ui: &mut Ui, marks: &mut Vec<IconMark>, id, label, icon, to: Option<usize>| {
+        let look = IconButton::CONTROL.enabled(to.is_some());
+        let clicked = controls::icon_button(ui, marks, Id::new(id), label, icon, look);
+        to.filter(|_| clicked)
+    };
+    let first = step(
+        ui,
+        marks,
+        "first",
+        "First request",
+        Icon::ArrowLeft,
+        (at > 0).then_some(0),
+    );
+    let previous = step(
+        ui,
+        marks,
+        "previous",
+        "Previous request",
+        Icon::ChevronLeft,
+        at.checked_sub(1),
+    );
+    let entered = request_number(ui, styles, page, at, last);
+    let next = step(
+        ui,
+        marks,
+        "next",
+        "Next request",
+        Icon::ChevronRight,
+        (at < last).then_some(at + 1),
+    );
+    let latest = step(
+        ui,
+        marks,
+        "latest",
+        "Latest request",
+        Icon::ArrowRight,
+        (at < last).then_some(last),
+    );
+    if let Some(to) = first.or(previous).or(entered).or(next).or(latest) {
+        page.choose(to);
+        ui.request_frame();
+    }
+}
+
+fn request_number(
+    ui: &mut Ui,
+    styles: &Styles,
+    page: &mut Page,
+    at: usize,
+    last: usize,
+) -> Option<usize> {
+    let Some(edit) = &mut page.request_edit else {
+        let spec = Button::new(Kind::Ghost, &page.head.0);
+        if button(ui, styles, None, Id::new("request"), spec) {
+            page.edit_request(at);
+            ui.request_frame();
+        }
+        return None;
+    };
+    let id = Id::new("request-number");
+    let mut style = TextFieldStyle::from_theme(ui.theme()).single_line();
+    controls::field_edge(&mut style);
+    style.padding = Edges::xy(space::S8, space::S4);
+    let room = Style::row().size(Sizing::Fixed(112.0), Sizing::FIT);
+    let mut request = None;
+    let mut close = false;
+    ui.container(Id::new("request-editor"), &room, |ui| {
+        if ui.focus_requests_allowed() && std::mem::take(&mut edit.focus) {
+            ui.focus(id);
+        }
+        let response = ui.text_field(id, &mut edit.field, "Request number", &style);
+        if response.changed {
+            edit.error = None;
+        }
+        if response.submitted {
+            let count = last + 1;
+            request = request_index(edit.field.text(), count);
+            if request.is_none() {
+                edit.error = Some((count, request_error(count)));
+                edit.field.select(0, edit.field.text().len());
+            }
+            ui.request_frame();
+        }
+        close = response.escaped || request.is_some();
+    });
+    if close {
+        page.request_edit = None;
+        page.grab = true;
+        ui.request_frame();
+    }
+    request
+}
+
+fn request_error(count: usize) -> String {
+    format!("Enter a request from 1 to {}", grouped(count as u64))
+}
+
+fn request_index(text: &str, count: usize) -> Option<usize> {
+    let text = text.trim();
+    let number = if text.contains(',') {
+        let number: usize = text.replace(',', "").parse().ok()?;
+        (grouped(number as u64) == text).then_some(number)?
+    } else {
+        text.parse().ok()?
+    };
+    (number <= count).then_some(number)?.checked_sub(1)
 }
 
 /// How much each request had, as bars to choose one by. Two requests are
@@ -1156,6 +1302,7 @@ fn strip(ui: &mut Ui, page: &mut Page, room: f32) -> Option<usize> {
     });
     if let Some(at) = chosen {
         page.choose(at);
+        ui.request_frame();
     }
     tip
 }
@@ -1268,7 +1415,7 @@ fn find(ui: &mut Ui, styles: &Styles, floats: &mut FloatMarks, page: &mut Page, 
         ui.request_frame();
     }
     if out.escaped {
-        page.escape();
+        page.escape_find();
         ui.request_frame();
     } else if out.close {
         page.drop_find();
@@ -1497,6 +1644,37 @@ mod tests {
         page.settle();
         page.make();
         (page, reader)
+    }
+
+    #[test]
+    fn a_restarted_page_follows_the_latest_request() {
+        let mut page = Page::new(SessionKey::new("m", "s"), None);
+        let mut reader = page.take_reader(10).unwrap();
+        let read = reader.read(&turns(1..=3));
+        page.read(reader, Ok(read), 10);
+        assert_eq!(page.request(), Some(2));
+        page.choose(0);
+        page.edit_request(0);
+        page.grab = false;
+        page.restart();
+        assert!(page.request_edit.is_none());
+        assert!(page.grab);
+        for (range, reached, want) in [(1..=1, 4, 0), (2..=3, 10, 2)] {
+            let mut reader = page.take_reader(10).unwrap();
+            let read = reader.read(&turns(range));
+            page.read(reader, Ok(read), reached);
+            assert_eq!(page.request(), Some(want));
+        }
+    }
+
+    #[test]
+    fn request_numbers_accept_only_valid_grouping_and_range() {
+        for text in ["1,234", "1234", " 1,234 "] {
+            assert_eq!(request_index(text, 1_234), Some(1233), "{text:?}");
+        }
+        for text in ["12,34", ",", "", "0", "1,235"] {
+            assert_eq!(request_index(text, 1_234), None, "{text:?}");
+        }
     }
 
     /// The journal of turns `turns`, three lines each, with one reply.

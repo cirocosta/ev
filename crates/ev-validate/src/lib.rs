@@ -83,7 +83,7 @@ pub fn closed_fences(markdown: &str) -> Result<Vec<Fence>, String> {
         return Err("visual validation request exceeds 4 MiB".into());
     }
     let mut blocks = Vec::new();
-    let mut current: Option<(String, String)> = None;
+    let mut current: Option<(&str, String)> = None;
     for (event, range) in Parser::new_ext(
         markdown,
         Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TABLES),
@@ -92,14 +92,11 @@ pub fn closed_fences(markdown: &str) -> Result<Vec<Fence>, String> {
     {
         match event {
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
-                let language = info
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                if matches!(language.as_str(), "mermaid" | "svg") {
-                    current = Some((language, String::new()));
-                }
+                let token = info.split_whitespace().next().unwrap_or("");
+                current = ["mermaid", "svg"]
+                    .into_iter()
+                    .find(|language| token.eq_ignore_ascii_case(language))
+                    .map(|language| (language, String::new()));
             }
             Event::Text(text) => {
                 if let Some((_, source)) = &mut current {
@@ -116,7 +113,7 @@ pub fn closed_fences(markdown: &str) -> Result<Vec<Fence>, String> {
                     }
                     let source = source.strip_suffix('\n').unwrap_or(&source).to_owned();
                     blocks.push(Fence {
-                        language,
+                        language: language.to_owned(),
                         source,
                         offset: range.start,
                     });
@@ -164,6 +161,7 @@ mod tests {
             );
             let result = blocks(&markdown);
             assert_eq!(result.len(), 1, "{markdown}");
+            assert_eq!(result[0].language, "svg");
             assert!(result[0].error.is_empty(), "{}", result[0].error);
         }
         for markdown in [
@@ -183,6 +181,7 @@ mod tests {
         );
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].index, 1);
+        assert_eq!(result[0].language, "mermaid");
         assert_eq!(result[0].source, "flowchart LR\nA --> B");
         assert_eq!(result[0].error, "");
         assert_eq!(result[1].index, 2);
@@ -222,23 +221,20 @@ mod tests {
             .is_err()
         );
     }
-}
 
-#[cfg(test)]
-mod diagnostic_bounds_tests {
     #[test]
     fn unicode_diagnostics_fit_the_go_protocol_byte_limit() {
         let source = format!(
             "<svg xmlns='http://www.w3.org/2000/svg'><{}/></svg>",
             "界".repeat(2000)
         );
-        let response = super::check(&super::Request {
-            version: super::VERSION,
+        let response = check(&Request {
+            version: VERSION,
             markdown: format!("```svg\n{source}\n```"),
         })
         .unwrap();
         let wire = serde_json::to_vec(&response).unwrap();
-        let decoded: super::Response = serde_json::from_slice(&wire).unwrap();
+        let decoded: Response = serde_json::from_slice(&wire).unwrap();
         assert_eq!(decoded.blocks.len(), 1);
         let diagnostic = &decoded.blocks[0].error;
         assert_ne!(diagnostic, "");

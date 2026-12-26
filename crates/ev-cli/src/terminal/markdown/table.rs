@@ -87,18 +87,20 @@ impl Table {
                         Alignment::Center => pad / 2,
                         _ => 0,
                     };
-                    line.push_str(&" ".repeat(before));
+                    line.extend(std::iter::repeat_n(' ', before));
                     line.push_str(&cell.paint(range, out.color));
-                    line.push_str(&" ".repeat(pad - before));
+                    line.extend(std::iter::repeat_n(' ', pad - before));
                 }
                 out.row(line.trim_end());
             }
             if index == 0 {
-                let rule = widths
-                    .iter()
-                    .map(|&width| "─".repeat(width))
-                    .collect::<Vec<_>>()
-                    .join("  ");
+                let mut rule = String::new();
+                for (i, &width) in widths.iter().enumerate() {
+                    if i != 0 {
+                        rule.push_str("  ");
+                    }
+                    rule.extend(std::iter::repeat_n('─', width));
+                }
                 out.row(&feed::paint(&rule, "2", out.color));
             }
         }

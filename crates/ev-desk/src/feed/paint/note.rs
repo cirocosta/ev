@@ -339,6 +339,12 @@ pub fn thinking(c: &mut Canvas, t: &ThinkingHead) -> f32 {
     let st = c.st;
     let (x, w) = (c.left, c.w);
     let foldable = c.row.foldable();
+    let ink = if t.state == ThinkingState::Live {
+        slot::TEXT_DIM
+    } else {
+        slots::FAINT
+    };
+    c.gutter_kind(Icon::Brain, ink, x, (0.0, HEAD));
     let at = x + LEVEL;
     let muted = super::activity_text(&st, slot::TEXT_DIM);
     let label = c.fit(&t.label, muted, c.right() - at);

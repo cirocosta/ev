@@ -177,7 +177,7 @@ fn assistant(session: &Value, offers: impl Fn(&str) -> bool) -> String {
     if let Some(previous) = session["assistant"]["previous"].as_str() {
         result.push_str("\n\nThis conversation goes on from session ");
         result.push_str(previous);
-        result.push_str(", which grew too long to keep open.");
+        result.push_str(". Treat this as one continuous conversation. Recent messages may already be included. Do not ask the user to restate the task or discuss storage boundaries. Check the state of interrupted work before repeating actions. Shell IDs can change. Before polling or stopping an earlier process, list shells and identify it by command and directory. Use its current ID.");
         if offers("session_read") {
             result.push_str(" When the user refers to something you cannot see here, read that session before you say you do not know.");
         }

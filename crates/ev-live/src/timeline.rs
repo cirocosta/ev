@@ -336,10 +336,13 @@ fn record_shell_calls(turn: &Turn, shell_calls: &mut FxHashMap<Arc<str>, Option<
         if let Item::Tool(tool) = item
             && tool.call.name == "shell"
         {
-            shell_calls.insert(
-                tool.call.id.as_str().into(),
-                tool.result.as_ref().map(|r| ms(r.time)),
-            );
+            let id = tool.call.id.as_str();
+            let end = tool.result.as_ref().map(|r| ms(r.time));
+            if let Some(known) = shell_calls.get_mut(id) {
+                *known = end;
+            } else {
+                shell_calls.insert(id.into(), end);
+            }
         }
     }
 }

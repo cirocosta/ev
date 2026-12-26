@@ -266,12 +266,36 @@ fn commentary_titles_the_group_both_open_and_closed() {
 }
 
 #[test]
+fn an_expanded_plain_note_wraps_once_and_folds_to_a_preview() {
+    use ev_desk::feed::hit::Hit;
+    let title = "Check the checkout and compare it with the remote before making any changes.";
+    let mut rig = commentary_rig(title);
+    rig.resize(640.0, 800.0);
+    let (_, group) = group(&mut rig);
+    for open in [true, false, true] {
+        let header = screen::painted(&mut rig, group);
+        assert_eq!(header.has(title), open);
+        assert_eq!(
+            screen::shown(&mut rig)
+                .iter()
+                .filter(|r| r.has("any changes."))
+                .count(),
+            usize::from(open)
+        );
+        assert!(header.has("1 call failed"));
+        assert!(!header.texts.iter().any(|t| t.text == "1 call"));
+        screen::click_on(&mut rig, group, Hit::Fold);
+    }
+    assert_hover_copy(&mut rig, group, title);
+}
+
+#[test]
 fn expansion_keeps_notes_the_title_cannot_show_in_full() {
     use ev_desk::feed::hit::Hit;
     use ev_live::row::model::Role;
 
     let long = format!("{} final detail", "Check the checkout. ".repeat(8));
-    let wide_only = "Check the checkout and compare it with the remote before making any changes.";
+
     for (note, ending, width, copied) in [
         (long.as_str(), "final detail", 1000.0, long.as_str()),
         (
@@ -280,7 +304,6 @@ fn expansion_keeps_notes_the_title_cannot_show_in_full() {
             1000.0,
             "Check the checkout.",
         ),
-        (wide_only, "any changes.", 640.0, wide_only),
     ] {
         let mut rig = commentary_rig(note);
         rig.resize(width, 800.0);

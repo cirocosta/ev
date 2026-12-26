@@ -424,22 +424,21 @@ fn expand_tabs(text: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// The byte of `text` that byte `at` of its tab-expanded form falls in,
-/// rounded down, or up when `up`.
-fn raw_offset(text: &str, at: usize, up: bool) -> usize {
-    let mut expanded = 0;
-    for (byte, c) in text.char_indices() {
-        let width = if c == '\t' { 4 } else { c.len_utf8() };
-        if at < expanded + width {
-            return if up && at > expanded {
-                byte + c.len_utf8()
-            } else {
-                byte
-            };
+/// A range on character boundaries in the expanded text, mapped back
+/// to the original bytes. A partially covered tab belongs to the range.
+fn raw_range(text: &str, mut range: Range<usize>) -> Range<usize> {
+    for tab in memchr::memchr_iter(b'\t', text.as_bytes()) {
+        // Earlier tabs have already been collapsed, so `tab` is now at
+        // its original position. Later tabs are still four bytes wide.
+        if range.end <= tab {
+            break;
         }
-        expanded += width;
+        if range.start > tab {
+            range.start = range.start.saturating_sub(3).max(tab);
+        }
+        range.end = range.end.saturating_sub(3).max(tab + 1);
     }
-    text.len()
+    range
 }
 
 /// The changed middle of two lines, as byte ranges of each, when they
@@ -470,10 +469,7 @@ fn changed(old: &str, new: &str) -> Option<(Range<usize>, Range<usize>)> {
 /// it, in bytes of each as written. None when they have little in common.
 pub fn changed_words(old: &str, new: &str) -> Option<(Range<usize>, Range<usize>)> {
     let (a, b) = changed(&expand_tabs(old), &expand_tabs(new))?;
-    let raw = |text: &str, range: Range<usize>| {
-        raw_offset(text, range.start, false)..raw_offset(text, range.end, true)
-    };
-    Some((raw(old, a), raw(new, b)))
+    Some((raw_range(old, a), raw_range(new, b)))
 }
 
 /// The changed words of a diff's lines: the removed and added lines of
@@ -849,9 +845,24 @@ mod tests {
         let chunk = &chunks(&facts)[0];
         assert_eq!(chunk.mark_of(1), Some(&(5..6)));
         assert_eq!(chunk.mark_of(2), Some(&(5..7)));
-        assert_eq!(raw_offset("\tab", 2, false), 0);
-        assert_eq!(raw_offset("\tab", 2, true), 1);
-        assert_eq!(raw_offset("\tab", 5, false), 2);
+    }
+
+    #[test]
+    fn expanded_diff_ranges_map_back_to_original_bytes() {
+        let text = "\té\t\tab";
+        // Tab padding belongs to its tab; multibyte text keeps its bytes.
+        let (starts, ends) = (
+            [0, 0, 0, 0, 1, 3, 3, 3, 3, 4, 4, 4, 4, 5, 6, 7],
+            [0, 1, 1, 1, 1, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 7],
+        );
+        let expanded = expand_tabs(text);
+        let boundaries = || (0..=expanded.len()).filter(|&at| expanded.is_char_boundary(at));
+        for (a, from) in boundaries().enumerate() {
+            for (b, to) in boundaries().enumerate().skip(a) {
+                assert_eq!(raw_range(text, from..to), starts[a]..ends[b]);
+            }
+        }
+        assert_eq!(raw_range("é界", 2..5), 2..5);
     }
 
     #[test]

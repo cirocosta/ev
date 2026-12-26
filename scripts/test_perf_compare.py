@@ -1,8 +1,22 @@
 """Checks for the benchmark comparison's parsing, combining, and flags."""
 
+import shlex
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from subprocess import CompletedProcess
+from unittest.mock import Mock, patch
 
-from perf_compare import combine, compare, parse_bench, render, unreported
+from perf_compare import (
+    bench,
+    combine,
+    compare,
+    parse_bench,
+    render,
+    run,
+    unreported,
+    wait_quiet,
+)
 
 
 def row(ns, ns_min=None, **counts):
@@ -25,8 +39,89 @@ def summary(rows):
 
 
 class PerfCompare(unittest.TestCase):
+    def test_run_logs_argument_boundaries_without_changing_the_command(self):
+        cmd = ["git", "worktree", "add", "target dir/it's here", ""]
+        log = StringIO()
+        with patch("perf_compare.subprocess.run") as execute, redirect_stderr(log):
+            self.assertIs(run(cmd, text=True), execute.return_value)
+        execute.assert_called_once_with(cmd, check=False, text=True)
+        self.assertTrue(log.getvalue().startswith("+ "))
+        self.assertEqual(shlex.split(log.getvalue()[2:]), cmd)
+
+    def test_bench_sets_the_counts_flag_only_for_counting_rounds(self):
+        finished = CompletedProcess(["bench-bin"], 0, "", "")
+        args = ("head", ["bench-bin"], Mock(), "case", "", 2, 0)
+        with (
+            patch.dict("perf_compare.os.environ", {"EV_PERF_COUNTS": "inherited"}),
+            patch("perf_compare.run", return_value=finished) as execute,
+            patch("perf_compare.wait_quiet") as quiet,
+        ):
+            bench(*args)
+            bench(*args, counts=True)
+        timed, counted = execute.call_args_list
+        self.assertNotIn("EV_PERF_COUNTS", timed.kwargs["env"])
+        self.assertEqual(counted.kwargs["env"]["EV_PERF_COUNTS"], "1")
+        quiet.assert_called_once_with(2, 0)
+
+    def test_bench_failure_reports_the_last_twenty_lines_of_each_stream(self):
+        stdout = [f"out {i}" for i in range(22)]
+        stderr = [f"err {i}" for i in range(22)]
+        failed = CompletedProcess(
+            ["bench-bin"], 7, "\n".join(stdout) + "\n", "\n".join(stderr) + "\n"
+        )
+        with patch("perf_compare.run", return_value=failed):
+            with self.assertRaises(SystemExit) as exit:
+                bench("head", ["bench-bin"], Mock(), "case", "", 2, 0, counts=True)
+        self.assertEqual(
+            str(exit.exception).splitlines(),
+            [
+                "head bench bench-bin exited 7:",
+                "stdout:",
+                *stdout[2:],
+                "stderr:",
+                *stderr[2:],
+            ],
+        )
+
+    def test_wait_quiet_counts_dirty_and_writeback_at_the_threshold(self):
+        log = StringIO()
+        with (
+            patch("perf_compare.os.getloadavg", return_value=(0, 0, 0)),
+            patch("perf_compare.Path") as path,
+            patch("perf_compare.time") as clock,
+            redirect_stdout(log),
+        ):
+            path.return_value.read_text.side_effect = [
+                "Dirty: 8192 kB\nWriteback: 8192 kB\n",
+                FileNotFoundError,
+            ]
+            clock.monotonic.side_effect = [0, 0, 1]
+            wait_quiet(load=2, wait=5)
+        clock.sleep.assert_called_once_with(1)
+        self.assertEqual(log.getvalue(), "waited 1s for a quiet host\n")
+
+    def test_wait_quiet_warns_and_proceeds_at_the_deadline(self):
+        log = StringIO()
+        with (
+            patch("perf_compare.os.getloadavg", return_value=(2, 0, 0)),
+            patch("perf_compare.Path") as path,
+            patch("perf_compare.time") as clock,
+            redirect_stdout(log),
+        ):
+            path.return_value.read_text.return_value = ""
+            clock.monotonic.side_effect = [10, 10, 11]
+            wait_quiet(load=2, wait=1)
+        clock.sleep.assert_called_once_with(1)
+        self.assertEqual(
+            log.getvalue(), "warning: host still busy after 1s, running anyway\n"
+        )
+
     def test_parse_ignores_other_output(self):
-        text = 'running 1 test\nEV_BENCH {"a": 1}\n| table |\nEV_BENCH {"a": 2}\n'
+        text = (
+            'running 1 test\nEV_BENCH {"a": 1}\n| table |\n'
+            'diagnostic: EV_BENCH {"a": 99}\nEV_BENCH\t{"a": 98}\n'
+            'EV_BENCH {"a": 2}\n'
+        )
         self.assertEqual(parse_bench(text), [{"a": 1}, {"a": 2}])
 
     def test_rounds_take_min_time_and_median_counts(self):
@@ -47,8 +142,8 @@ class PerfCompare(unittest.TestCase):
         self.assertEqual(flags(row(100), row(95)), [])
 
     def test_slowdown_needs_the_minimum_to_rise_too(self):
-        self.assertEqual(flags(row(100, 100), row(150, 101)), ["noisy"])
-        self.assertEqual(flags(row(100, 100), row(150, 150)), ["slower"])
+        self.assertEqual(flags(row(100, 100), row(150, 105)), ["noisy"])
+        self.assertEqual(flags(row(100, 100), row(150, 106)), ["slower"])
         self.assertEqual(flags(row(100, 100), row(108, 101)), ["noisy"])
 
     def test_count_change_is_flagged_but_jitter_is_not(self):
@@ -65,6 +160,19 @@ class PerfCompare(unittest.TestCase):
         self.assertEqual(result[5], "")
         self.assertIn(" 0 with count changes", summary([result]))
 
+    def test_quiet_rows_only_show_in_the_table_with_show_all(self):
+        timed = combine([[row(100)]])
+        rows = compare(timed, timed)
+        hidden = render(rows, False)
+        header, detail, totals = render(rows, True).splitlines()
+        self.assertEqual(
+            header.split(), ["workload", "case", "base", "head", "change", "flags"]
+        )
+        self.assertEqual(
+            detail.split(), ["w", "c", "100.00", "ns", "100.00", "ns", "+0.0%"]
+        )
+        self.assertEqual(hidden, totals)
+
     def test_summary_counts_marked_count_changes(self):
         base, head = row(100, allocs_per_event=1.0), row(100, allocs_per_event=2.0)
         rows = compare(combine([[base]]), combine([[head]]))
@@ -79,6 +187,10 @@ class PerfCompare(unittest.TestCase):
             (got["ns"], got["syncs_per_event"], got["allocs_per_event"]), want
         )
 
+    def test_counts_run_does_not_add_untimed_cases(self):
+        counted = [{**row(99, syncs_per_event=2.0), "case": "untimed"}]
+        self.assertEqual(combine([[row(10)]], counted), combine([[row(10)]]))
+
     def test_absent_count_is_reported_and_not_flagged(self):
         base = combine([[row(100, allocs_per_event=1.0)]])
         head = combine([[row(100)]], [row(1, syncs_per_event=2.0)])
@@ -88,9 +200,9 @@ class PerfCompare(unittest.TestCase):
 
     def test_row_on_one_side(self):
         (result,) = compare(combine([[row(100)]]), {})
-        self.assertEqual((result[4], result[5]), (["only in base"], "only"))
+        self.assertEqual(result[1:6], (100, None, None, ["only in base"], "only"))
         (result,) = compare({}, combine([[row(100)]]))
-        self.assertEqual((result[4], result[5]), (["only in head"], "only"))
+        self.assertEqual(result[1:6], (None, 100, None, ["only in head"], "only"))
         self.assertIn("0 compared", summary([result]))
 
     def test_row_on_one_side_lists_its_counts(self):

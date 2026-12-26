@@ -3,3 +3,4 @@
 /.signing.local.mk
 /dist/
 /target/
+__pycache__/

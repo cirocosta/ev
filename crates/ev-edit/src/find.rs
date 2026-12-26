@@ -95,11 +95,13 @@ impl Worker {
                         }
                     };
                     let cancelled = || me.generation.load(Ordering::Relaxed) != request.generation;
-                    let mut ranges = request.text.find_all(&request.query, 0, &cancelled);
+                    let ranges =
+                        request
+                            .text
+                            .find_up_to(&request.query, 0, MAX_MATCHES, &cancelled);
                     if cancelled() {
                         continue;
                     }
-                    ranges.truncate(MAX_MATCHES);
                     *me.out.lock().unwrap_or_else(PoisonError::into_inner) = Some(Results {
                         revision: request.revision,
                         query: request.query,

@@ -1,6 +1,7 @@
 //! Layout for a completed reply. Only the composer changes after these rows print.
 mod table;
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
@@ -53,13 +54,22 @@ impl Line {
         }
     }
 
-    fn paint(&self, range: Range<usize>, color: bool) -> String {
+    fn paint(&self, range: Range<usize>, color: bool) -> Cow<'_, str> {
         if !color {
-            return self.text[range].to_owned();
+            return Cow::Borrowed(&self.text[range]);
+        }
+        let first = self
+            .spans
+            .partition_point(|(span, _)| span.end <= range.start);
+        if self
+            .spans
+            .get(first)
+            .is_none_or(|(span, _)| span.start >= range.end)
+        {
+            return Cow::Borrowed(&self.text[range]);
         }
         let mut out = String::new();
         let mut pos = range.start;
-        let first = self.spans.partition_point(|(span, _)| span.end <= pos);
         for (span, style) in &self.spans[first..] {
             if span.start >= range.end {
                 break;
@@ -70,7 +80,7 @@ impl Line {
             out.push_str(&feed::paint(&self.text[start..pos], style, true));
         }
         out.push_str(&self.text[pos..range.end]);
-        out
+        Cow::Owned(out)
     }
 }
 
@@ -367,6 +377,17 @@ fn render_document(source: &str, width: usize, color: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_segments_are_borrowed_even_with_color_enabled() {
+        let mut line = Line::default();
+        line.push("before", &[]);
+        line.push("bold", &["1"]);
+        line.push("after", &[]);
+        assert!(matches!(line.paint(0..6, true), Cow::Borrowed("before")));
+        assert!(matches!(line.paint(10..15, true), Cow::Borrowed("after")));
+        assert_eq!(line.paint(5..11, true), "e\x1b[1mbold\x1b[0ma");
+    }
 
     #[test]
     fn separate_answers_and_commands_keep_their_line_breaks() {

@@ -236,12 +236,25 @@ fn check_grid(window: &mut Window, narrow: bool) -> (u64, u64) {
             near(line.left, 0.0);
         }
     }
-    assert_eq!(commentary.lines.lines.len(), 1);
+    assert_eq!(commentary.lines.lines.len() > 1, narrow);
+    assert!(
+        commentary
+            .shaped
+            .source()
+            .unwrap()
+            .ends_with("another startup mode.")
+    );
     near(verb.origin.y, 8.0);
     near(title.origin.y, 8.0);
     near(text("Thought").1.origin.y, 8.0);
     near(note.rect.y, thinking.rect.y + thinking.rect.h);
-    assert!(read.rect.y >= note.rect.y + note.rect.h - 0.51);
+    // Surface retains one point for the suppressed lead's row id.
+    near(read.rect.y, note.rect.y + note.rect.h + 1.0);
+    near(commentary.origin.y, 12.0);
+    near(
+        read.rect.y + verb.origin.y - (note.rect.y + commentary.origin.y + commentary.lines.size.h),
+        9.0,
+    );
     near(plan.rect.y, search.rect.y + search.rect.h);
     near(second_thinking.rect.y, plan.rect.y + plan.rect.h);
     assert!(title.origin.x + title.lines.size.w + 7.5 <= count.origin.x);

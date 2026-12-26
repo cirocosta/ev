@@ -567,7 +567,7 @@ impl Summarizer {
             ..Acc::default()
         };
         let recorded_before = self.memo.acc.recorded;
-        let mut running_reads = FxHashMap::default();
+        let mut running_reads = Arc::default();
         let mut items = 0;
         let mut finishing = true;
         let mut number = self.memo.turns;
@@ -598,7 +598,7 @@ impl Summarizer {
                 let memo = &mut self.memo;
                 add(
                     &mut memo.acc,
-                    Arc::make_mut(&mut memo.reads),
+                    &mut memo.reads,
                     turn,
                     number,
                     cwd,
@@ -660,7 +660,7 @@ impl Summarizer {
             calls,
             calls_watched: self.watching,
             reads: Arc::clone(&memo.reads),
-            running_reads: Arc::new(running_reads),
+            running_reads,
         }
     }
 }
@@ -825,7 +825,7 @@ fn segments(parts: [&Timeline; 2], n: usize) -> Vec<(Activity, f32)> {
 /// Adds one turn to `acc`.
 fn add(
     acc: &mut Acc,
-    reads: &mut FxHashMap<Arc<str>, ReadActivity>,
+    reads: &mut Arc<FxHashMap<Arc<str>, ReadActivity>>,
     turn: &Turn,
     number: usize,
     cwd: &str,
@@ -1098,7 +1098,7 @@ fn stretches(out: &mut Timeline, start: Time, end: Time, busy: &mut [(Time, Time
 }
 
 fn add_read(
-    reads: &mut FxHashMap<Arc<str>, ReadActivity>,
+    reads: &mut Arc<FxHashMap<Arc<str>, ReadActivity>>,
     tool: &ToolCallItem,
     turn: usize,
     cwd: &str,
@@ -1123,13 +1123,16 @@ fn add_read(
     let lines = read
         .filter(|read| read.start > 0 && read.end >= read.start)
         .map(|read| (read.start, read.end));
-    let activity = reads.entry(path.into()).or_insert(ReadActivity {
-        count: 0,
-        turn,
-        lines,
-        seq: result.seq,
-        completed: result.time,
-    });
+    // keep older summaries sharing this map until a read actually changes it.
+    let activity = Arc::make_mut(reads)
+        .entry(path.into())
+        .or_insert(ReadActivity {
+            count: 0,
+            turn,
+            lines,
+            seq: result.seq,
+            completed: result.time,
+        });
     activity.count += 1;
     if (result.seq, result.time) >= (activity.seq, activity.completed) {
         activity.seq = result.seq;
@@ -1698,6 +1701,59 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_without_a_counted_read_keeps_the_shared_reads() {
+        let mut follow = Follow::new();
+        let mut seq = 1;
+        follow.push(
+            &serde_json::from_value(json!({"seq":seq,"time":now(),"type":"session",
+            "session":{"id":"fixture","cwd":"/workspace"}}))
+            .unwrap(),
+        );
+        let mut first = None::<Arc<SessionSummary>>;
+        for (n, (tool, failed)) in [
+            ("read_file", false),
+            ("shell", false),
+            ("read_file", true),
+            ("read_file", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = format!("t{n}");
+            let events = [
+                ("turn.start", json!({"id":id})),
+                (
+                    "message",
+                    json!({"role":"assistant","tool_calls":[
+                    {"id":id,"name":tool,"arguments":{"path":"a.rs"}}]}),
+                ),
+                (
+                    "message",
+                    json!({"role":"tool","tool_call_id":id,"text":"done","failed":failed}),
+                ),
+                ("turn.end", json!({"id":id,"status":"done"})),
+            ]
+            .map(|(kind, body)| {
+                seq += 1;
+                let mut event = json!({"seq":seq,"time":now(),"type":kind});
+                event[kind.replace('.', "_")] = body;
+                serde_json::from_value(event).unwrap()
+            });
+            let got = follow.push_all(&events);
+            assert_eq!(*got, summarize(&follow.t, now()));
+            if let Some(first) = &first {
+                if n < 3 {
+                    assert!(Arc::ptr_eq(&first.reads, &follow.z.memo.reads), "turn {n}");
+                }
+                assert_eq!(first.read("a.rs").unwrap().count, 1);
+            } else {
+                first = Some(Arc::clone(&got));
+            }
+            assert_eq!(got.read("a.rs").unwrap().count, if n == 3 { 2 } else { 1 });
+        }
+    }
+
+    #[test]
     fn a_memo_takes_in_a_childs_change_to_a_finished_turn() {
         let mut follow = Follow::new();
         for e in fixture("subagent") {
@@ -1939,7 +1995,7 @@ mod tests {
                 "other" => tool.call.name = "write_file".into(),
                 _ => {}
             }
-            let mut reads = FxHashMap::default();
+            let mut reads = Arc::default();
             add_read(&mut reads, &tool, 1, "/workspace");
             assert_eq!(reads.len(), usize::from(status == "success"), "{status}");
         }
@@ -1947,7 +2003,7 @@ mod tests {
 
     #[test]
     fn aliases_merge_and_latest_read_replaces_location() {
-        let mut reads = FxHashMap::default();
+        let mut reads = Arc::default();
         let done = read_tool("file", json!({})).result.unwrap().time;
         let read = |at: &FxHashMap<Arc<str>, ReadActivity>| at["file"];
         add_read(
@@ -2020,7 +2076,7 @@ mod tests {
         a.result.as_mut().unwrap().seq = 5;
         b.result.as_mut().unwrap().seq = 4;
         b.result.as_mut().unwrap().time += chrono::Duration::seconds(1);
-        let mut reads = FxHashMap::default();
+        let mut reads = Arc::default();
         add_read(&mut reads, &a, 1, "/workspace");
         add_read(&mut reads, &b, 1, "/workspace");
         assert_eq!(reads["file"].lines, Some((8, 9)));

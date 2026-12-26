@@ -116,6 +116,24 @@ test_docker_preflight() {
     echo 'PASS explicit Docker requirement fails before a partial install'
 }
 
+test_worker_job_validation() {
+    local jobs status
+    for jobs in 0 00 1.5; do
+        status=0
+        WORKER_JOBS=$jobs bash "$root/scripts/build-workers.sh" >"$work/stdout" 2>"$work/stderr" || status=$?
+        [ "$status" -eq 2 ] || fail "WORKER_JOBS=$jobs did not return a usage error"
+        grep -Fx 'WORKER_JOBS must be a positive integer' "$work/stderr" >/dev/null || fail "WORKER_JOBS=$jobs diagnostic missing"
+        [ ! -e "$work/docker.log" ] || fail "WORKER_JOBS=$jobs accessed Docker"
+    done
+    echo 'PASS zero and fractional worker jobs fail before contacting Docker'
+
+    status=0
+    WORKER_JOBS=007 bash "$root/scripts/build-workers.sh" >"$work/stdout" 2>"$work/stderr" || status=$?
+    [ "$status" -eq 1 ] || fail 'valid worker jobs did not reach the failing Docker preflight'
+    [ -f "$work/docker.log" ] && [ "$(cat "$work/docker.log")" = info ] || fail 'valid worker jobs did not call Docker info'
+    echo 'PASS positive worker jobs with leading zeros reach Docker preflight'
+}
+
 test_conflicting_workers() {
     if run_make install INSTALL_WORKERS=0 "WORKER_ARTIFACTS=$work/prebuilt workers"; then fail 'explicit disabled bundles accepted artifacts'; fi
     [ ! -e "$BINDIR" ] && [ ! -e "$work/cargo.log" ] || fail 'conflicting options caused installation effects'
@@ -185,7 +203,7 @@ main() {
     # test-local-app-install.sh covers the app that macOS adds by default.
     export INSTALL_VIEW=
     for test in test_dev_install test_plain_install test_direct_installer test_prebuilt_workers \
-        test_docker_preflight test_conflicting_workers test_worker_production test_cli_profiles test_package_profiles; do
+        test_docker_preflight test_worker_job_validation test_conflicting_workers test_worker_production test_cli_profiles test_package_profiles; do
         reset
         "$test"
     done

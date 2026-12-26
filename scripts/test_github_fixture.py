@@ -13,7 +13,10 @@ class GitHubFixtureTests(unittest.TestCase):
         fixture = runpy.run_path(str(Path(__file__).with_name("github-fixture.py")))
         repo = fixture["REPO"]
         with ThreadingHTTPServer(("127.0.0.1", 0), fixture["Handler"]) as server:
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            # avoid waiting for the default half-second shutdown poll.
+            thread = threading.Thread(
+                target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+            )
             thread.start()
             try:
 
@@ -35,6 +38,11 @@ class GitHubFixtureTests(unittest.TestCase):
                     return {row["number"] for row in request("GET", path, 200)}
 
                 self.assertIn(42, numbers("/pulls?state=open"))
+                with self.subTest(merge="stale head"):
+                    request("PUT", "/pulls/42/merge", 409, {"sha": "0" * 40})
+                    self.assertIn(42, numbers("/pulls?state=open"))
+                    self.assertNotIn(42, numbers("/pulls?state=closed"))
+
                 merge = request("PUT", "/pulls/42/merge", 200, {"sha": fixture["HEAD"]})
                 self.assertTrue(merge["merged"])
                 self.assertNotIn(42, numbers("/pulls?state=open"))
