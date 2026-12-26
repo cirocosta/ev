@@ -1,0 +1,19 @@
+
+running 1 test
+test assistant::tests::bench_server_assistant_history ... 
+== assistant history: previous exchange before the first model request
+   scratch /var/folders/qr/p5mn6_y161972111p0kqt0sm0000gn/T/ (unknown)
+workload                           case                           n  events     bytes       min    median       p90 per-event      MB/s allocs/ev allocB/ev syncs/ev   rd/ev   wr/ev  csw/ev
+assistant.history                  many turns cold               43       1     41.8M   46.09ms   46.77ms   47.11ms   46.77ms     937.1 192840.0  80528896        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":80528896.0,"allocs_per_event":192840.0,"bytes":43783496,"case":"many turns cold","events":1,"mb_per_s":937.063252996899,"ns_median":46774375,"ns_min":46092042,"ns_p90":47111250,"ns_per_event":46774375.0,"samples":43,"workload":"assistant.history"}
+assistant.history                  many turns loaded             43       1     41.8M    1.58ms    1.65ms    1.69ms    1.65ms   26492.9  37241.0   9272864        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":9272864.0,"allocs_per_event":37241.0,"bytes":43783496,"case":"many turns loaded","events":1,"mb_per_s":26492.900303876973,"ns_median":1645667,"ns_min":1577875,"ns_p90":1689333,"ns_per_event":1645667.0,"samples":43,"workload":"assistant.history"}
+assistant.history                  one long turn cold            27       1     43.3M   73.63ms   74.31ms   78.04ms   74.31ms     603.6 817285.0 224423899        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":224423899.0,"allocs_per_event":817285.0,"bytes":45401456,"case":"one long turn cold","events":1,"mb_per_s":603.5689770933491,"ns_median":74307500,"ns_min":73629416,"ns_p90":78038875,"ns_per_event":74307500.0,"samples":27,"workload":"assistant.history"}
+assistant.history                  one long turn loaded          27       1     43.3M   29.05ms   29.25ms   29.51ms   29.25ms    1549.1 672600.0 168566029        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":168566029.0,"allocs_per_event":672600.0,"bytes":45401456,"case":"one long turn loaded","events":1,"mb_per_s":1549.137625028366,"ns_median":29253417,"ns_min":29045542,"ns_p90":29513333,"ns_per_event":29253417.0,"samples":27,"workload":"assistant.history"}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1292 filtered out; finished in 8.62s
+
+ev-profiler: 8539 samples on all tracks in /tmp/dot-ev2333-review.j2XJVu/bench-profile (the capture is /tmp/dot-ev2333-review.j2XJVu/bench-profile/recording.trace)

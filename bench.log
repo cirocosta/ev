@@ -1,0 +1,33 @@
+   Compiling ev-protocol v0.1.0 (/private/tmp/dot-ev2333-review.j2XJVu/bench/crates/ev-protocol)
+   Compiling ev-remote v0.1.0 (/private/tmp/dot-ev2333-review.j2XJVu/bench/crates/ev-remote)
+   Compiling ev-computer v0.1.0 (/private/tmp/dot-ev2333-review.j2XJVu/bench/crates/ev-computer)
+   Compiling ev-visuals v0.1.0 (/private/tmp/dot-ev2333-review.j2XJVu/bench/crates/ev-visuals)
+   Compiling ev-browser v0.1.0 (/private/tmp/dot-ev2333-review.j2XJVu/bench/crates/ev-browser)
+   Compiling ev-mcp v0.1.0 (/private/tmp/dot-ev2333-review.j2XJVu/bench/crates/ev-mcp)
+   Compiling ev-mermaid v0.1.0 (/private/tmp/dot-ev2333-review.j2XJVu/bench/crates/ev-mermaid)
+   Compiling ev-validate v0.1.0 (/private/tmp/dot-ev2333-review.j2XJVu/bench/crates/ev-validate)
+   Compiling ev-client v0.1.0 (/private/tmp/dot-ev2333-review.j2XJVu/bench/crates/ev-client)
+   Compiling ev-store v0.1.0 (/private/tmp/dot-ev2333-review.j2XJVu/bench/crates/ev-store)
+   Compiling ev-tools v0.1.0 (/private/tmp/dot-ev2333-review.j2XJVu/bench/crates/ev-tools)
+   Compiling ev-provider v0.1.0 (/private/tmp/dot-ev2333-review.j2XJVu/bench/crates/ev-provider)
+   Compiling ev-session v0.1.0 (/private/tmp/dot-ev2333-review.j2XJVu/bench/crates/ev-session)
+    Finished `release` profile [optimized] target(s) in 54.06s
+     Running unittests src/lib.rs (/tmp/dot-ev2332-review.czASft/target/release/deps/ev_session-78073def36344899)
+
+running 1 test
+test assistant::tests::bench_server_assistant_history ... 
+== assistant history: previous exchange before the first model request
+   scratch /var/folders/qr/p5mn6_y161972111p0kqt0sm0000gn/T/ (unknown)
+workload                           case                           n  events     bytes       min    median       p90 per-event      MB/s allocs/ev allocB/ev syncs/ev   rd/ev   wr/ev  csw/ev
+assistant.history                  many turns cold               42       1     41.8M   46.72ms   46.96ms   47.37ms   46.96ms     930.4 192840.0  80528896        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":80528896.0,"allocs_per_event":192840.0,"bytes":43783496,"case":"many turns cold","events":1,"mb_per_s":930.3990956961175,"ns_median":46957333,"ns_min":46718958,"ns_p90":47368250,"ns_per_event":46957333.0,"samples":42,"workload":"assistant.history"}
+assistant.history                  many turns loaded             43       1     41.8M    1.61ms    1.66ms    1.69ms    1.66ms   26308.9  37241.0   9272864        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":9272864.0,"allocs_per_event":37241.0,"bytes":43783496,"case":"many turns loaded","events":1,"mb_per_s":26308.91732526636,"ns_median":1663958,"ns_min":1611208,"ns_p90":1689000,"ns_per_event":1663958.0,"samples":43,"workload":"assistant.history"}
+assistant.history                  one long turn cold            27       1     43.3M   74.51ms   74.95ms   75.22ms   74.95ms     605.5 817285.0 224423899        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":224423899.0,"allocs_per_event":817285.0,"bytes":45401456,"case":"one long turn cold","events":1,"mb_per_s":605.4560601938249,"ns_median":74948667,"ns_min":74507500,"ns_p90":75215958,"ns_per_event":74948667.0,"samples":27,"workload":"assistant.history"}
+assistant.history                  one long turn loaded          27       1     43.3M   29.18ms   29.33ms   29.49ms   29.33ms    1545.6 672600.0 168566029        -       -       -       -
+EV_BENCH {"alloc_bytes_per_event":168566029.0,"allocs_per_event":672600.0,"bytes":45401456,"case":"one long turn loaded","events":1,"mb_per_s":1545.6409153117545,"ns_median":29334208,"ns_min":29184583,"ns_p90":29492416,"ns_per_event":29334208.0,"samples":27,"workload":"assistant.history"}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1292 filtered out; finished in 8.59s
+
