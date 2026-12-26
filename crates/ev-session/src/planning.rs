@@ -1,8 +1,10 @@
-//! Saved proposals and their single-record same-session handoff.
-use crate::input::{Admission, recorded};
+//! Plan mode selection, saved proposals, and their same-session handoff.
+
+use crate::input::{Admission, check_incarnation, recorded};
 use crate::journal::AppendClass;
 use crate::{
-    Arc, AtomicBool, Inner, Input, Ordering, Result, Session, SessionError, json, lock, text,
+    Arc, AtomicBool, Inner, Input, Ordering, Result, Session, SessionError, check_loaded, json,
+    lock, text,
 };
 use ev_protocol::model::{ToolCall, ToolSpec};
 
@@ -19,6 +21,64 @@ pub(crate) fn spec() -> ToolSpec {
 }
 
 impl Session {
+    /// Set Plan mode without starting a turn.
+    /// If a turn is active, the change takes effect when it ends.
+    pub fn planning(&self, client: &str, enabled: bool) -> Result<()> {
+        self.planning_receipt(client, enabled, None).map(drop)
+    }
+
+    /// Select Plan mode and return the journal sequence and lineage.
+    pub fn planning_receipt(
+        &self,
+        client: &str,
+        enabled: bool,
+        expected: Option<&str>,
+    ) -> Result<(u64, String)> {
+        if let Some(expected) = expected {
+            self.check_incarnation(expected)?;
+        }
+        // the mode only shapes the first turn, which waits for the sources.
+        let preparing =
+            |owner: &Inner| owner.state.prepares_sources() && owner.state.workspace_pending();
+        if !preparing(&lock(&self.inner)) {
+            self.verify_workspace()?;
+        }
+        let mut owner = lock(&self.inner);
+        check_incarnation(&owner, expected, "session_incarnation_mismatch")?;
+        self.action(&owner, client)?;
+        check_loaded(&owner)?;
+        if let Some(why) = owner.state.view.planning_selection_blocker() {
+            return Err(SessionError::conflict(why));
+        }
+        // An accepted implementation must open before a mode change can affect it.
+        if owner
+            .state
+            .queue()
+            .iter()
+            .any(|input| input.implementation.is_some())
+        {
+            return Err(SessionError::conflict(
+                "wait for the accepted implementation to start",
+            ));
+        }
+        if owner.saving && !preparing(&owner) {
+            return Err(SessionError::conflict(
+                "wait for the file save before changing Plan mode",
+            ));
+        }
+        if owner.state.view.planning_selected() == enabled {
+            return Ok((owner.state.last_seq, owner.journal.lineage.clone()));
+        }
+        self.append(
+            &mut owner,
+            "planning",
+            "planning",
+            json!({"enabled":enabled,"client":client}),
+            AppendClass::Normal,
+        )?;
+        Ok((owner.state.last_seq, owner.journal.lineage.clone()))
+    }
+
     pub(crate) fn native_planning(&self, session: &serde_json::Value) -> bool {
         if session["pod"].is_object() {
             return false;
@@ -39,7 +99,7 @@ impl Session {
     }
 
     fn presentation_ready(owner: &Inner, turn: &str, cancel: &AtomicBool) -> Result<()> {
-        crate::check_loaded(owner)?;
+        check_loaded(owner)?;
         if owner.ending()
             || cancel.load(Ordering::Acquire)
             || owner.saving
