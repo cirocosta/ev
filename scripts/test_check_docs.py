@@ -106,10 +106,16 @@ class DocumentationChecks(unittest.TestCase):
         self.assertEqual(check(self.root), [])
 
     def test_line_limit_is_inclusive_and_covers_root_entry_points(self):
-        self.write("README.md", "line\n" * 500)
-        self.assertEqual(check(self.root), [])
-        self.write("README.md", "line\n" * 501)
-        self.assertIn("README.md:501", check(self.root)[0])
+        readme = self.root / "README.md"
+        for newline in (b"\n", b"\r\n", b"\r"):
+            with self.subTest(newline=newline):
+                line = b"line" + newline
+                readme.write_bytes(line * 500)
+                self.assertEqual(check(self.root), [])
+                readme.write_bytes(line * 501)
+                self.assertEqual(
+                    check(self.root), ["README.md:501: 501 lines; limit is 500"]
+                )
 
     def test_line_limit_counts_physical_lines(self):
         at_limit = "line\n" * 499 + "line\u2028continues"
