@@ -1296,6 +1296,7 @@ impl Drop for Subscription {
         }
     }
 }
+#[derive(Clone, Copy)]
 enum GroupRefusal {
     KeepAdmittedPrefix,
     RejectGroup,
