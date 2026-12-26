@@ -318,25 +318,34 @@ async fn an_events_response_names_its_lineage_before_the_replay() {
     let (root, app, session) = fixture();
     title(&session, "first");
     let cursor = records(&journal(&root)).len() as u64;
-    // from the start, and from a cursor with a suffix still to replay.
-    for after in [0, cursor - 1] {
-        let response = events(app.clone(), session_id(), after, EventView::Full)
-            .await
-            .unwrap();
-        let header = response.headers()["x-ev-lineage"]
-            .to_str()
-            .unwrap()
-            .to_owned();
-        let mut body = response.into_body();
-        let (replay, live) = read_live(&mut body).await;
-        assert_ne!(
-            replay,
-            Vec::<Value>::new(),
-            "a replay before live from {after}"
-        );
-        assert_eq!(live["live"]["lineage"], json!(header));
+    let mut session = Some(session);
+    for dormant in [false, true] {
+        if dormant {
+            drop(session.take());
+            unload(&app);
+        }
+        // Both views, from the start and from a nonzero cursor.
+        for view in [EventView::Full, EventView::Compact] {
+            for after in [0, cursor - 1] {
+                let response = events(app.clone(), session_id(), after, view)
+                    .await
+                    .unwrap();
+                let header = response.headers()["x-ev-lineage"]
+                    .to_str()
+                    .unwrap()
+                    .to_owned();
+                assert!(!header.is_empty());
+                let mut body = response.into_body();
+                let (replay, live) = read_live(&mut body).await;
+                assert_ne!(
+                    replay,
+                    Vec::<Value>::new(),
+                    "a replay before live from {after}"
+                );
+                assert_eq!(live["live"]["lineage"], json!(header));
+            }
+        }
     }
-    drop(session);
     app.sessions.shutdown().unwrap();
 }
 
