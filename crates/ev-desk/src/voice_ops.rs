@@ -98,7 +98,7 @@ pub(crate) fn label(phase: Phase) -> &'static str {
 #[derive(Copy, Clone)]
 pub(crate) enum ComposerVoice<'a> {
     Checking,
-    Room(&'a State, f32),
+    Room(&'a State, Option<[f32; 5]>),
 }
 
 impl VoiceUi {
@@ -146,7 +146,7 @@ impl VoiceUi {
         } else if state.key.as_ref() == Some(key) && state.phase != Phase::Off {
             let level = voice
                 .filter(|_| meter_enabled(state))
-                .map_or(0.0, Voice::level);
+                .and_then(Voice::waveform);
             Some(ComposerVoice::Room(state, level))
         } else {
             None
@@ -170,7 +170,7 @@ impl ComposerVoice<'_> {
         let (name, level, stop, icon, action) = match self {
             Self::Checking => (
                 "Checking Live Voice…",
-                0.0,
+                None,
                 "Cancel Live Voice",
                 Icon::Square,
                 Some(Act::End),
@@ -211,15 +211,13 @@ impl ComposerVoice<'_> {
                     icons::declare(ui, marks, Id::new("muted"), Icon::MicOff, 14.0, ink);
                     return;
                 }
+                let bars = level.unwrap_or_default();
                 for (i, h) in [4.0_f32, 7.0, 10.0, 6.0, 4.0].into_iter().enumerate() {
-                    let rise = if i % 2 == 0 { 6.0 } else { 3.0 };
+                    let rise = [9.0, 11.0, 10.0, 11.0, 9.0][i];
                     ui.container(
                         Id::new("bar").with(i as u64),
                         &Style::row()
-                            .size(
-                                Sizing::Fixed(1.5),
-                                Sizing::Fixed(h + rise * level.sqrt().min(1.0)),
-                            )
+                            .size(Sizing::Fixed(1.5), Sizing::Fixed(h + rise * bars[i]))
                             .radius(1.0)
                             .fill(Paint::indexed(ink)),
                         |_| {},
@@ -227,8 +225,8 @@ impl ComposerVoice<'_> {
                 }
             },
         );
-        if level > 0.001 && ui.presentation_visible() {
-            ui.request_frame_at(ui.frame_time().now + std::time::Duration::from_millis(100));
+        if level.is_some() && ui.presentation_visible() {
+            ui.request_frame();
         }
         let id = Id::new("stop");
         let style = Style::row()
@@ -365,7 +363,7 @@ impl Desk {
                     .is_visible(crate::panes::Resource::Session(tab.serial))
             })
             && meter_enabled(&state)
-            && self.voice.level() > 0.001
+            && self.voice.waveform().is_some()
     }
 
     pub(crate) fn voice_target(&self) -> Option<&SessionKey> {

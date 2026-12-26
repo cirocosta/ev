@@ -2,6 +2,37 @@ import Foundation
 import AVFoundation
 import CoreAudio
 
+func captureConverter(from source: AVAudioFormat, room: Bool) -> AVAudioConverter {
+    guard let pcm = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24000, channels: 1, interleaved: true),
+          let converter = AVAudioConverter(from: source, to: pcm) else { exit(2) }
+    // macOS voice processing can expose the processed mic on several
+    // discrete channels. automatic mixing can map mono to silence (-1).
+    if room && source.channelCount > 1 {
+        converter.channelMap = [0]
+    }
+    return converter
+}
+
+#if EV_TEST_CAPTURE
+// exercise the voice processing layout without opening any audio devices.
+let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | 7)!
+let source = AVAudioFormat(standardFormatWithSampleRate: 48000, channelLayout: layout)
+let converter = captureConverter(from: source, room: true)
+let input = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: 4800)!
+input.frameLength = input.frameCapacity
+for channel in 0 ..< 7 {
+    input.floatChannelData![channel].update(repeating: channel == 0 ? 0.25 : 0, count: 4800)
+}
+let output = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: 2400)!
+var supplied = false
+let status = converter.convert(to: output, error: nil) { _, status in
+    if supplied { status.pointee = .noDataNow; return nil }
+    supplied = true
+    status.pointee = .haveData
+    return input
+}
+guard status != .error, output.frameLength > 500, output.int16ChannelData![0][500] > 8000 else { exit(1) }
+#else
 // all callback buffers are bounded; pipe writes happen on the capture worker.
 final class AudioState {
     let gate=NSLock()
@@ -97,13 +128,12 @@ if room {
     do { try input.setVoiceProcessingEnabled(true) }
     catch { state.fail("voice processing is unavailable for these audio devices") }
 }
-guard let pcm=AVAudioFormat(commonFormat:.pcmFormatInt16,sampleRate:24000,channels:1,interleaved:true) else{exit(2)}
 // installs the capture tap for the input node's current format. a room
 // reinstalls it when voice processing reconfigures the same devices.
 @Sendable @discardableResult func installCapture() -> [Double] {
     let source = input.outputFormat(forBus: 0)
     guard source.sampleRate > 0, source.channelCount > 0 else { state.fail("no microphone available") }
-    guard let converter=AVAudioConverter(from:source,to:pcm) else{exit(2)}
+    let converter = captureConverter(from: source, room: room)
     var convertedGeneration: UInt64?
     var scratch: AVAudioPCMBuffer?
     input.installTap(onBus:0,bufferSize:1024,format:source){buffer,when in
@@ -118,7 +148,7 @@ guard let pcm=AVAudioFormat(commonFormat:.pcmFormatInt16,sampleRate:24000,channe
         }
         let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * 24000 / source.sampleRate) + 8)
         if capacity > scratch?.frameCapacity ?? 0 {
-            scratch = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: capacity)
+            scratch = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: capacity)
         }
         guard let converted = scratch else { return }
         var supplied=false;var error:NSError?
@@ -184,3 +214,4 @@ DispatchQueue.global().async{
     engine.stop();exit(0)
 }
 RunLoop.main.run()
+#endif

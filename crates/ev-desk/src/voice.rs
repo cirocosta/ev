@@ -8,7 +8,7 @@ use ev_voice::audio::{
 };
 use parking_lot::Mutex;
 mod media;
-use media::{conversation, meter};
+use media::conversation;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -81,24 +81,55 @@ struct MuteGate {
 
 #[derive(Clone, Copy)]
 struct Level {
-    sample: f32,
     at: Instant,
+    start: [f32; 5],
+    recent: [f32; 5],
 }
 
 impl Level {
-    fn current(level: Option<Self>, now: Instant) -> f32 {
-        level
-            .filter(|v| now.duration_since(v.at) < Duration::from_millis(120))
-            .map_or(0.0, |v| v.sample)
+    // follow the same -50 to -12 dB speech range as the iOS room.
+    #[allow(clippy::cast_possible_truncation)]
+    fn loudness(pcm: &[u8]) -> f32 {
+        let rms = ev_voice::audio::level(pcm) as f32;
+        ((20.0 * rms.log10() + 50.0) / 38.0).clamp(0.0, 1.0)
+    }
+
+    // interpolate from the last packet, so the display can run faster than
+    // the audio. stagger recent samples from the centre out to show syllables.
+    fn bars(self, now: Instant) -> Option<[f32; 5]> {
+        let dt = now.duration_since(self.at).as_secs_f32();
+        let fade = (-9.0 * (dt - 0.03).max(0.0)).exp();
+        let mut bars = self.start;
+        for (bar, index) in bars.iter_mut().zip([3, 1, 0, 2, 4]) {
+            let target = self.recent[index];
+            let rate = if target > *bar { 38.0 } else { 9.0 };
+            *bar += (target - *bar) * (1.0 - (-rate * dt.min(0.03)).exp());
+            *bar *= fade;
+        }
+        let rising = dt < 0.03 && self.recent.iter().any(|&sample| sample > 0.0);
+        (rising || bars.iter().any(|&bar| bar > 0.01)).then_some(bars)
+    }
+
+    fn push(level: &mut Option<Self>, sample: f32, at: Instant) -> bool {
+        let start = level.and_then(|v| v.bars(at));
+        let mut recent = level
+            .filter(|v| at.duration_since(v.at) < Duration::from_millis(100))
+            .map_or([0.0; 5], |v| v.recent);
+        recent.rotate_right(1);
+        recent[0] = sample;
+        *level = Some(Self {
+            at,
+            start: start.unwrap_or_default(),
+            recent,
+        });
+        start.is_none() && sample > 0.0
     }
 }
 
 impl Call {
     fn update_level(&self, channel: &Mutex<Option<Level>>, pcm: &[u8]) {
-        let sample = meter(pcm);
-        let at = Instant::now();
-        let prior = channel.lock().replace(Level { sample, at });
-        if sample >= 0.10 && Level::current(prior, at) < 0.10 {
+        let sample = Level::loudness(pcm);
+        if Level::push(&mut channel.lock(), sample, Instant::now()) {
             (self.wake)();
         }
     }
@@ -203,12 +234,18 @@ impl Voice {
         }
     }
 
-    pub fn level(&self) -> f32 {
+    pub(crate) fn waveform(&self) -> Option<[f32; 5]> {
+        let call = self.call.as_ref()?;
         let now = Instant::now();
-        self.call.as_ref().map_or(0.0, |c| {
-            Level::current(*c.mic_level.lock(), now)
-                .max(Level::current(*c.speaker_level.lock(), now))
-        })
+        let mic = *call.mic_level.lock();
+        let speaker = *call.speaker_level.lock();
+        match (
+            mic.and_then(|v| v.bars(now)),
+            speaker.and_then(|v| v.bars(now)),
+        ) {
+            (Some(a), Some(b)) => Some(std::array::from_fn(|i| a[i].max(b[i]))),
+            (a, b) => a.or(b),
+        }
     }
 
     pub fn state(&self) -> Arc<State> {

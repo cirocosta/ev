@@ -70,7 +70,9 @@ pub struct Captured {
 impl Captured {
     /// Drop accumulated room speech after the transport or task stalls.
     pub fn is_fresh(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.captured_at) < Duration::from_millis(100)
+        // a macOS tap can batch 100 ms of audio. allow another 60 ms for
+        // device latency, conversion and scheduling, including any IPC delay.
+        now.saturating_duration_since(self.captured_at) < Duration::from_millis(160)
     }
 }
 enum Command {
@@ -166,7 +168,10 @@ impl Device {
             changed: Condvar::new(),
             error: Mutex::new(None),
         });
-        let (capture_tx, capture) = mpsc::channel(8);
+        // a room can have a five-packet batch in flight and three more
+        // arrive during a 250 ms socket write. keep the newest available
+        // for recovery. the sender still checks age before submission.
+        let (capture_tx, capture) = mpsc::channel(if room { 20 } else { 8 });
         #[allow(unused_mut)] // the macOS branch attaches native worker handles.
         let mut device = Self {
             shared: shared.clone(),
@@ -523,11 +528,25 @@ fn packet(kind: u8, payload: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn room_converter_preserves_multichannel_microphone_signal() {
+        let status = std::process::Command::new("/usr/bin/swift")
+            .args(["-D", "EV_TEST_CAPTURE", "assets/duplex.swift"])
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "room microphone conversion failed: {status}"
+        );
+    }
+
     #[test]
     fn helper_backlog_counts_against_capture_age() {
         let now = Instant::now();
         let uptime = Duration::from_secs(5);
-        let stamp = 4_920_000_000;
+        let stamp = 4_860_000_000;
         let frame = Captured {
             pcm: Vec::new(),
             generation: 0,

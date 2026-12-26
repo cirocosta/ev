@@ -382,15 +382,14 @@ once. Detached processes appear only in Chart.
 
 ## Talk to a session or dictate into an app
 
-**Live Voice** talks to an established session. Enter `/voice` (or `/voice on`) to start. Both suggestions
-name the machine that receives your microphone audio, relays it to Codex, and saves final lines in this
-session. They also say when starting here ends a call in another session. macOS asks for microphone
-access if needed. You can type while talking.
-While the owner check is pending, `/voice off` cancels it. A muted microphone shows a crossed-out
-microphone in place of the waveform. The blue composer border and waveform show the room is open; click
-the square button or enter `/voice off` to end it. Use `/voice mute`, `/voice unmute`, or `/voice cut`
-to control the call. Switching tabs doesn't move the call. Use the menu-bar item to return to it, or
-**Rejoin** after an interruption. Closing the owning tab ends the call.
+**Live Voice** starts in an existing session with `/voice` or `/voice on`. Each suggestion names the machine
+that relays audio to Codex and saves final lines here. It warns if starting ends another call. macOS asks
+for microphone access if needed. You can type while talking. The blue border marks the open room.
+The bars follow speech and replies unless Reduce Motion is on. A crossed-out mic means muted.
+Use `/voice mute`, `/voice unmute`, or `/voice cut`. Click the square or enter `/voice off` to end the call.
+`/voice off` also cancels a pending owner check. Switching tabs keeps the call on its original tab.
+Return via the menu bar. Closing that tab ends the call. If microphone audio stops, check the input in
+System Settings > Sound. Choose **Rejoin** after an interruption.
 
 **System-wide dictation** types into the focused macOS app; it is not a session or live conversation. In
 Settings > General enable it and save, then grant Microphone and Accessibility to ev. Hold

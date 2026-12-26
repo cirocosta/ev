@@ -500,3 +500,25 @@ fn cut_in_drops_audio_until_its_receipt_and_rejects_the_interrupted_epoch() {
         assert_eq!(pcm, expected);
     });
 }
+
+#[test]
+fn waveform_tracks_speech_between_packets_and_settles_in_silence() {
+    let at = Instant::now();
+    let ms = |t| at + Duration::from_millis(t);
+    let mut level = None;
+    let quiet = Level::loudness(&[0; 960]);
+    let loud = Level::loudness(&i16::MAX.to_le_bytes());
+    assert!(!Level::push(&mut level, quiet, at));
+    assert!(level.unwrap().bars(at).is_none());
+    assert!(Level::push(&mut level, loud, ms(20)));
+    let rising = level.unwrap().bars(ms(28)).unwrap();
+    let higher = level.unwrap().bars(ms(36)).unwrap();
+    assert!(rising[2] > 0.0 && higher[2] > rising[2]);
+    assert_eq!(higher[1], 0.0);
+    assert!(!Level::push(&mut level, quiet, ms(40)));
+    let trailing = level.unwrap().bars(ms(56)).unwrap();
+    assert!(trailing[1] > 0.0 && trailing[2] > 0.0);
+    assert!(level.unwrap().bars(ms(130)).unwrap()[2] < trailing[2]);
+    assert!(level.unwrap().bars(ms(800)).is_none());
+    assert!(Level::push(&mut level, loud, ms(810)));
+}
