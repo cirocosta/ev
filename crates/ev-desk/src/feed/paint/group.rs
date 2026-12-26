@@ -15,14 +15,22 @@ use crate::icons::Icon;
 use crate::theme::{slots, space};
 
 const PAD: f32 = space::S2;
-pub(super) const HEIGHT: f32 = LINE + 2.0 * PAD;
+const HEIGHT: f32 = LINE + 2.0 * PAD;
+
+pub(super) fn height(head: &GroupHead) -> f32 {
+    if head.compact_on == head.compact_off {
+        LINE
+    } else {
+        HEIGHT
+    }
+}
 
 fn summary_title_room(width: f32) -> f32 {
     width - 2.0 * LEVEL - space::S8
 }
 
 pub(super) fn commentary_style(st: &super::Styles) -> super::TextStyle {
-    super::activity_text(st, slot::TEXT)
+    super::activity_text(st, slot::TEXT_DIM)
 }
 
 fn failures(n: u32) -> String {
@@ -87,11 +95,12 @@ pub(super) fn commentary_tail(
 fn commentary(c: &mut Canvas, head: &GroupHead) {
     let style = commentary_style(&c.st);
     let left = c.left + LEVEL;
+    c.gutter_kind(Icon::MessageSquareText, slots::FAINT, c.left, (0.0, LINE));
     let tail = commentary_tail(c.w, head.calls, head.failed, head.running, |s| {
         c.width(s, c.st.faint)
     });
     let label = c.fit(head.title(), style, tail.title_room);
-    c.label(&label, style, left, PAD);
+    c.label(&label, style, left, 0.0);
 
     let chevron = if c.row.open() {
         Icon::ChevronDown
@@ -101,23 +110,23 @@ fn commentary(c: &mut Canvas, head: &GroupHead) {
     let mut edge = c.right() - super::GUTTER_CHEVRON;
     c.icon(
         chevron,
-        Point::new(edge, PAD + (LINE - super::GUTTER_CHEVRON) / 2.0),
+        Point::new(edge, (LINE - super::GUTTER_CHEVRON) / 2.0),
         super::GUTTER_CHEVRON,
         slots::FAINT,
     );
     edge -= space::S4;
     if !tail.count.is_empty() {
-        edge -= c.label_right(&tail.count, tint(c.st.faint, slot::TEXT_DIM), edge, PAD) + space::S8;
+        edge -= c.label_right(&tail.count, tint(c.st.faint, slot::TEXT_DIM), edge, 0.0) + space::S8;
     }
     if head.running {
         edge -= LEVEL;
-        c.gutter_kind(Icon::Loader, slot::TEXT_DIM, edge, (PAD, LINE));
+        c.gutter_kind(Icon::Loader, slot::TEXT_DIM, edge, (0.0, LINE));
     }
     if head.failed > 0 {
         if tail.failure.is_empty() {
-            c.gutter_kind(Icon::CircleAlert, slots::FAILED, edge - LEVEL, (PAD, LINE));
+            c.gutter_kind(Icon::CircleAlert, slots::FAILED, edge - LEVEL, (0.0, LINE));
         } else {
-            c.label_right(&tail.failure, tint(c.st.faint, slots::FAILED), edge, PAD);
+            c.label_right(&tail.failure, tint(c.st.faint, slots::FAILED), edge, 0.0);
         }
     }
 }
@@ -129,12 +138,13 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
     let st = c.st;
     let (x, right) = (c.left, c.right());
     let top = PAD;
-    let bounds = Rect::new(x - PAD, 0.0, c.w + 2.0 * PAD, HEIGHT);
+    let height = height(head);
+    let bounds = Rect::new(x - PAD, 0.0, c.w + 2.0 * PAD, height);
     // no frame: a box would compete with the prose around it.
     if head.compact_on == head.compact_off {
         commentary(c, head);
         c.hit(bounds, Hit::Fold);
-        return HEIGHT;
+        return height;
     }
     let text = top + (LINE - LABEL) / 2.0;
     // one glyph in the gutter: the fold chevron
