@@ -871,6 +871,21 @@ fn bench_server_provider_payload() {
             bytes,
             serde_json::to_vec(&codex.body(&request).unwrap()).unwrap()
         );
+        if request.messages[0].attachments.is_empty() {
+            let samples = perf::repeat(2, 10, Duration::from_secs(2), || {
+                let fresh = codex::Codex::new(codex_config(&root, &settings)).unwrap();
+                let timer = Timer::start();
+                black_box(fresh.encode(&request, false).unwrap());
+                timer.stop()
+            });
+            perf::report(
+                "request.payload",
+                "text codex encode, first call",
+                1,
+                bytes.len() as u64,
+                &samples,
+            );
+        }
         let samples = perf::repeat(2, 10, Duration::from_secs(2), || {
             let timer = Timer::start();
             black_box(codex.encode(&request, false).unwrap());
