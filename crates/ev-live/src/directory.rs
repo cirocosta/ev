@@ -40,6 +40,7 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use crate::tree::{Change, Tree};
 
 mod find;
+mod labels;
 mod order;
 mod sidebar;
 #[cfg(test)]
@@ -661,7 +662,7 @@ pub struct Directory {
     /// when it went on in the next.
     assistants: BTreeSet<SessionKey>,
     assistants_snap: Option<Arc<[Arc<Summary>]>>,
-    label_choices_snap: Option<Arc<[ev_protocol::session_labels::Label]>>,
+    label_choices: labels::Choices,
     /// Members of parent cycles, and the member of each at which it is
     /// broken (a root).
     cycles: FxHashSet<SessionKey>,
@@ -733,26 +734,7 @@ impl Directory {
         } else {
             Arc::from(&self.changed[..])
         };
-        let label_choices = Arc::clone(self.label_choices_snap.get_or_insert_with(|| {
-            let mut labels = BTreeMap::new();
-            for summary in &self.rows {
-                for label in summary.labels().unwrap_or_default() {
-                    labels
-                        .entry(label.id.as_str())
-                        .and_modify(|kept: &mut &ev_protocol::session_labels::Label| {
-                            // a server without the project lists its id.
-                            let rank = |label: &ev_protocol::session_labels::Label| {
-                                label.unnamed_project().is_some()
-                            };
-                            if (rank(label), &label.name) < (rank(kept), &kept.name) {
-                                *kept = label;
-                            }
-                        })
-                        .or_insert(label);
-                }
-            }
-            labels.into_values().cloned().collect()
-        }));
+        let label_choices = self.label_choices.snapshot();
         let machines = Arc::clone(self.machines_snap.get_or_insert_with(|| {
             self.machines
                 .iter()
@@ -996,13 +978,7 @@ impl Directory {
             self.assistants.insert(summary.key.clone());
             self.assistants_snap = None;
         }
-        // Unknown and explicitly empty sets both contribute nothing to the
-        // menu; keep their distinct meanings in the sidebar filter itself.
-        let old_labels = old.as_deref().and_then(Summary::labels).unwrap_or_default();
-        let new_labels = summary.labels().unwrap_or_default();
-        if !std::ptr::eq(old_labels, new_labels) && old_labels != new_labels {
-            self.label_choices_snap = None;
-        }
+        self.label_choices.replace(old.as_deref(), Some(&summary));
         if let Some(old) = &old {
             self.count(old.status, false);
             // a status change does not move the link: skip the sets.
@@ -1034,9 +1010,7 @@ impl Directory {
         if self.assistants.remove(key) {
             self.assistants_snap = None;
         }
-        if !entry.summary.labels().unwrap_or_default().is_empty() {
-            self.label_choices_snap = None;
-        }
+        self.label_choices.replace(Some(&entry.summary), None);
         self.touch(&entry.summary);
         self.count(entry.summary.status, false);
         self.child_of(entry.summary.parent.as_ref(), key, false);
