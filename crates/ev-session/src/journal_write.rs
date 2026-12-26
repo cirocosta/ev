@@ -175,20 +175,14 @@ impl Session {
             encoded.push(line);
             admitted.push((kind, event));
         }
-        if matches!(on_refusal, GroupRefusal::RejectGroup)
-            && let Some(error) = refused.take()
+        if admitted.is_empty()
+            || (matches!(on_refusal, GroupRefusal::RejectGroup) && refused.is_some())
         {
+            let error = refused.expect("a refused record");
             if damaged || !admitted.is_empty() {
                 Self::restore_durable(owner, &error);
             }
             return Err(error);
-        }
-        if admitted.is_empty() {
-            let refused = refused.expect("a refused record");
-            if damaged {
-                Self::restore_durable(owner, &refused);
-            }
-            return Err(refused);
         }
         let lines = match owner.journal.append_lines(encoded, class) {
             Ok(lines) => lines,
