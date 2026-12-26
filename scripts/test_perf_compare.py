@@ -196,9 +196,9 @@ class PerfCompare(unittest.TestCase):
 
     def test_row_on_one_side(self):
         (result,) = compare(combine([[row(100)]]), {})
-        self.assertEqual((result[4], result[5]), (["only in base"], "only"))
+        self.assertEqual(result[1:6], (100, None, None, ["only in base"], "only"))
         (result,) = compare({}, combine([[row(100)]]))
-        self.assertEqual((result[4], result[5]), (["only in head"], "only"))
+        self.assertEqual(result[1:6], (None, 100, None, ["only in head"], "only"))
         self.assertIn("0 compared", summary([result]))
 
     def test_row_on_one_side_lists_its_counts(self):

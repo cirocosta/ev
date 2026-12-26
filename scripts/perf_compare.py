@@ -101,10 +101,11 @@ def compare(base, head, warn=5.0, regress=10.0):
     """
     out = []
     for key in sorted(base.keys() | head.keys()):
-        if key not in head or key not in base:
-            side = "base" if key in base else "head"
-            side_row = (base if key in base else head)[key]
-            ns = (side_row["ns"], None) if side == "base" else (None, side_row["ns"])
+        base_only = key not in head
+        if base_only or key not in base:
+            side = "base" if base_only else "head"
+            side_row = (base if base_only else head)[key]
+            ns = (side_row["ns"], None) if base_only else (None, side_row["ns"])
             # a new case has nothing to compare against; its counts are its budget.
             counts = [f"{n} {side_row[n]:g}" for n in COUNTS if n in side_row]
             out.append((key, *ns, None, [f"only in {side}", *counts], "only", False))
