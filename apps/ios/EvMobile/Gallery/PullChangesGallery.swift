@@ -60,7 +60,8 @@
             }
             let json: [String: Any] = [
                 "items": items,
-                "changed_files": items.count, "additions": baseline ? 2 : long ? 1 : 3, "deletions": baseline ? 2 : long ? 0 : 1,
+                "changed_files": items.count, "additions": baseline ? 2 : long ? 1 : 3,
+                "deletions": baseline ? 2 : long ? 0 : 1,
                 "head_sha": "4f1c2b7e9a0d3c5e6f708192a3b4c5d6e7f80912",
                 "base_sha": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
             ]
