@@ -1,0 +1,222 @@
+{
+  "schema": 2,
+  "command": "top",
+  "recording": {
+    "path": "/tmp/dot-ev2338-c.JBCweJ/profile-base",
+    "format": "instruments",
+    "origin_ns": "711442333",
+    "duration_ns": 871999418,
+    "functions": 126,
+    "tracks": [
+      {
+        "number": 1,
+        "name": "Main Thread (0xbcf6f3) (message-fold-base, pid: 11726)",
+        "kind": "points",
+        "unit": "time",
+        "event": null,
+        "process": "message-fold-base",
+        "pid": 11726,
+        "tid": 12383987,
+        "samples": 827,
+        "marks": 0,
+        "weight": 827000000,
+        "extent_ns": [
+          0,
+          871999418
+        ],
+        "cpu": null
+      }
+    ],
+    "preferred": null,
+    "notes": [
+      "Time Profiler assigns a statistical weight to each point sample.",
+      "Samples without a backtrace appear as [no stack] (74)."
+    ]
+  },
+  "selection": {
+    "tracks": [
+      1
+    ],
+    "compatible": [],
+    "kind": "points",
+    "unit": "time",
+    "event": null,
+    "range": [
+      0,
+      871999418
+    ],
+    "explicit": false,
+    "samples": 827,
+    "marks": 0,
+    "weight": 827000000,
+    "filter": null,
+    "during": null,
+    "windows": null
+  },
+  "functions": {
+    "sort": "total",
+    "count": 126,
+    "rows": [
+      {
+        "name": "start",
+        "module": "dyld",
+        "file": "",
+        "line": 0,
+        "own": 0,
+        "total": 752000000
+      },
+      {
+        "name": "message_fold::main",
+        "module": "message-fold-base",
+        "file": "",
+        "line": 0,
+        "own": 1000000,
+        "total": 750000000
+      },
+      {
+        "name": "std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>",
+        "module": "message-fold-base",
+        "file": "",
+        "line": 0,
+        "own": 0,
+        "total": 750000000
+      },
+      {
+        "name": "std::rt::lang_start::<()>::{closure#0}",
+        "module": "message-fold-base",
+        "file": "",
+        "line": 0,
+        "own": 0,
+        "total": 750000000
+      },
+      {
+        "name": "std::rt::lang_start_internal",
+        "module": "message-fold-base",
+        "file": "",
+        "line": 0,
+        "own": 0,
+        "total": 750000000
+      },
+      {
+        "name": "main",
+        "module": "message-fold-base",
+        "file": "",
+        "line": 0,
+        "own": 0,
+        "total": 750000000
+      },
+      {
+        "name": "<ev_protocol::authority::AuthoritativeState>::apply",
+        "module": "message-fold-base",
+        "file": "",
+        "line": 0,
+        "own": 1000000,
+        "total": 428000000
+      },
+      {
+        "name": "core::ptr::drop_glue::<serde_json::value::Value>",
+        "module": "message-fold-base",
+        "file": "",
+        "line": 0,
+        "own": 8000000,
+        "total": 315000000
+      },
+      {
+        "name": "core::ptr::drop_glue::<alloc::collections::btree::map::IntoIter<alloc::string::String, serde_json::value::Value>>",
+        "module": "message-fold-base",
+        "file": "",
+        "line": 0,
+        "own": 1000000,
+        "total": 314000000
+      },
+      {
+        "name": "core::ptr::drop_glue::<alloc::vec::Vec<ev_protocol::authority::MessageRecord>>",
+        "module": "message-fold-base",
+        "file": "",
+        "line": 0,
+        "own": 0,
+        "total": 311000000
+      },
+      {
+        "name": "core::ptr::drop_glue::<ev_protocol::authority::AuthoritativeState>",
+        "module": "message-fold-base",
+        "file": "",
+        "line": 0,
+        "own": 0,
+        "total": 311000000
+      },
+      {
+        "name": "<alloc::sync::Arc<serde_json::value::Value>>::drop_slow",
+        "module": "message-fold-base",
+        "file": "",
+        "line": 0,
+        "own": 0,
+        "total": 310000000
+      },
+      {
+        "name": "<ev_protocol::authority::AuthoritativeState>::apply_prepared",
+        "module": "message-fold-base",
+        "file": "",
+        "line": 0,
+        "own": 2000000,
+        "total": 288000000
+      },
+      {
+        "name": "<ev_protocol::authority::AuthoritativeState>::retain",
+        "module": "message-fold-base",
+        "file": "",
+        "line": 0,
+        "own": 3000000,
+        "total": 273000000
+      },
+      {
+        "name": "<alloc::collections::btree::map::BTreeMap<_, _, _> as core::clone::Clone>::clone::clone_subtree::<alloc::string::String, serde_json::value::Value, alloc::alloc::Global>",
+        "module": "message-fold-base",
+        "file": "",
+        "line": 0,
+        "own": 11000000,
+        "total": 247000000
+      },
+      {
+        "name": "_xzm_free_main",
+        "module": "libsystem_malloc.dylib",
+        "file": "",
+        "line": 0,
+        "own": 215000000,
+        "total": 215000000
+      },
+      {
+        "name": "<alloc::vec::Vec<serde_json::value::Value> as core::clone::Clone>::clone",
+        "module": "message-fold-base",
+        "file": "",
+        "line": 0,
+        "own": 0,
+        "total": 202000000
+      },
+      {
+        "name": "<alloc::string::String as core::clone::Clone>::clone",
+        "module": "message-fold-base",
+        "file": "",
+        "line": 0,
+        "own": 10000000,
+        "total": 165000000
+      },
+      {
+        "name": "<ev_protocol::authority::AuthoritativeState>::prepare",
+        "module": "message-fold-base",
+        "file": "",
+        "line": 0,
+        "own": 0,
+        "total": 135000000
+      },
+      {
+        "name": "_xzm_xzone_malloc_freelist_outlined",
+        "module": "libsystem_malloc.dylib",
+        "file": "",
+        "line": 0,
+        "own": 122000000,
+        "total": 126000000
+      }
+    ]
+  }
+}

@@ -1,0 +1,2 @@
+{"case":"session_400_turns","events":4001,"iterations":20,"median_ns":4493458,"min_ns":4381750}
+{"case":"provider_replay","events":66,"iterations":20,"median_ns":1257875,"min_ns":1167958}

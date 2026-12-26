@@ -1,0 +1,222 @@
+{
+  "schema": 2,
+  "command": "summary",
+  "recording": {
+    "path": "/tmp/dot-ev2338-c.JBCweJ/profile-head",
+    "format": "instruments",
+    "origin_ns": "624459041",
+    "duration_ns": 1064999626,
+    "functions": 155,
+    "tracks": [
+      {
+        "number": 1,
+        "name": "Main Thread (0xbcf9e5) (message-fold-head, pid: 11774)",
+        "kind": "points",
+        "unit": "time",
+        "event": null,
+        "process": "message-fold-head",
+        "pid": 11774,
+        "tid": 12384741,
+        "samples": 988,
+        "marks": 0,
+        "weight": 988000000,
+        "extent_ns": [
+          0,
+          1064999626
+        ],
+        "cpu": null
+      }
+    ],
+    "preferred": null,
+    "notes": [
+      "Time Profiler assigns a statistical weight to each point sample.",
+      "Samples without a backtrace appear as [no stack] (98)."
+    ]
+  },
+  "selection": {
+    "tracks": [
+      1
+    ],
+    "compatible": [],
+    "kind": "points",
+    "unit": "time",
+    "event": null,
+    "range": [
+      0,
+      1064999626
+    ],
+    "explicit": false,
+    "samples": 988,
+    "marks": 0,
+    "weight": 988000000,
+    "filter": null,
+    "during": null,
+    "windows": null
+  },
+  "functions": {
+    "sort": "own",
+    "count": 83,
+    "rows": [
+      {
+        "name": "_xzm_free_main",
+        "module": "libsystem_malloc.dylib",
+        "file": "",
+        "line": 0,
+        "own": 244000000,
+        "total": 244000000
+      },
+      {
+        "name": "_xzm_xzone_malloc_freelist_outlined",
+        "module": "libsystem_malloc.dylib",
+        "file": "",
+        "line": 0,
+        "own": 136000000,
+        "total": 141000000
+      },
+      {
+        "name": "<alloc::collections::btree::map::IntoIter<alloc::string::String, serde_json::value::Value>>::dying_next",
+        "module": "message-fold-head",
+        "file": "",
+        "line": 0,
+        "own": 98000000,
+        "total": 142000000
+      },
+      {
+        "name": "[no stack]",
+        "module": "",
+        "file": "",
+        "line": 0,
+        "own": 98000000,
+        "total": 98000000
+      },
+      {
+        "name": "_platform_memmove",
+        "module": "libsystem_platform.dylib",
+        "file": "",
+        "line": 0,
+        "own": 64000000,
+        "total": 64000000
+      },
+      {
+        "name": "_xzm_xzone_malloc_tiny",
+        "module": "libsystem_malloc.dylib",
+        "file": "",
+        "line": 0,
+        "own": 64000000,
+        "total": 64000000
+      },
+      {
+        "name": "<deduplicated_symbol>",
+        "module": "libsystem_malloc.dylib",
+        "file": "",
+        "line": 0,
+        "own": 27000000,
+        "total": 27000000
+      },
+      {
+        "name": "core::ptr::drop_glue::<serde_json::value::Value>",
+        "module": "message-fold-head",
+        "file": "",
+        "line": 0,
+        "own": 19000000,
+        "total": 391000000
+      },
+      {
+        "name": "_malloc_zone_malloc",
+        "module": "libsystem_malloc.dylib",
+        "file": "",
+        "line": 0,
+        "own": 15000000,
+        "total": 15000000
+      },
+      {
+        "name": "<alloc::string::String as core::clone::Clone>::clone",
+        "module": "message-fold-head",
+        "file": "",
+        "line": 0,
+        "own": 14000000,
+        "total": 97000000
+      },
+      {
+        "name": "<str as serde_json::value::index::Index>::index_into",
+        "module": "message-fold-head",
+        "file": "",
+        "line": 0,
+        "own": 13000000,
+        "total": 15000000
+      },
+      {
+        "name": "DYLD-STUB$$free",
+        "module": "message-fold-head",
+        "file": "",
+        "line": 0,
+        "own": 13000000,
+        "total": 13000000
+      },
+      {
+        "name": "_free",
+        "module": "libsystem_malloc.dylib",
+        "file": "",
+        "line": 0,
+        "own": 11000000,
+        "total": 11000000
+      },
+      {
+        "name": "_platform_memcmp",
+        "module": "libsystem_platform.dylib",
+        "file": "",
+        "line": 0,
+        "own": 11000000,
+        "total": 11000000
+      },
+      {
+        "name": "<alloc::collections::btree::map::BTreeMap<_, _, _> as core::clone::Clone>::clone::clone_subtree::<alloc::string::String, serde_json::value::Value, alloc::alloc::Global>",
+        "module": "message-fold-head",
+        "file": "",
+        "line": 0,
+        "own": 10000000,
+        "total": 278000000
+      },
+      {
+        "name": "<&serde_json::map::Map<alloc::string::String, serde_json::value::Value> as serde_core::de::Deserializer>::deserialize_any::<<ev_protocol::event::Event as serde_core::de::Deserialize>::deserialize::__Visitor>",
+        "module": "message-fold-head",
+        "file": "",
+        "line": 0,
+        "own": 7000000,
+        "total": 63000000
+      },
+      {
+        "name": "<&serde_json::map::Map<alloc::string::String, serde_json::value::Value> as serde_core::de::Deserializer>::deserialize_any::<<ev_protocol::event::Message as serde_core::de::Deserialize>::deserialize::__Visitor>",
+        "module": "message-fold-head",
+        "file": "",
+        "line": 0,
+        "own": 7000000,
+        "total": 31000000
+      },
+      {
+        "name": "mach_msg2_trap",
+        "module": "libsystem_kernel.dylib",
+        "file": "",
+        "line": 0,
+        "own": 7000000,
+        "total": 7000000
+      },
+      {
+        "name": "<ev_protocol::authority::AuthoritativeState>::apply_prepared",
+        "module": "message-fold-head",
+        "file": "",
+        "line": 0,
+        "own": 6000000,
+        "total": 346000000
+      },
+      {
+        "name": "<<ev_protocol::authority::shape::Any as serde_core::de::Deserialize>::deserialize::Check as serde_core::de::Visitor>::visit_map::<&mut serde_json::value::de::MapRefDeserializer>",
+        "module": "message-fold-head",
+        "file": "",
+        "line": 0,
+        "own": 6000000,
+        "total": 19000000
+      }
+    ]
+  }
+}

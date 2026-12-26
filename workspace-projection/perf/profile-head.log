@@ -1,0 +1,3 @@
+{"case":"session_400_turns","events":4001,"iterations":64,"median_ns":6137334,"min_ns":4706083}
+{"case":"provider_replay","events":66,"iterations":64,"median_ns":1759500,"min_ns":1485000}
+ev-profiler: 988 samples on all tracks in /tmp/dot-ev2338-c.JBCweJ/profile-head (the capture is /tmp/dot-ev2338-c.JBCweJ/profile-head/recording.trace)

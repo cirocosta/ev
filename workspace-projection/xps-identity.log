@@ -1,0 +1,20 @@
+   Compiling ev-protocol v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-protocol)
+   Compiling ev-computer v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-computer)
+   Compiling ev-browser v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-browser)
+   Compiling ev-visuals v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-visuals)
+   Compiling ev-mcp v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-mcp)
+   Compiling ev-mermaid v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-mermaid)
+   Compiling ev-validate v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-validate)
+   Compiling ev-tools v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-tools)
+   Compiling ev-store v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-store)
+   Compiling ev-client v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-client)
+   Compiling ev-provider v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-provider)
+   Compiling ev-session v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-session)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 36.31s
+     Running unittests src/lib.rs (/home/cirocosta/.cache/dot-ev2334.lSyMMY/target/debug/deps/ev_session-84bce3d1136693d2)
+
+running 1 test
+test peers::tests::identity_names_the_volume_copies_this_session_owns ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1191 filtered out; finished in 0.01s
+

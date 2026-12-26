@@ -1,0 +1,104 @@
+   Compiling syn v2.0.119
+    Checking getrandom v0.2.17
+   Compiling displaydoc v0.2.7
+    Checking generic-array v0.14.7
+    Checking rustix v1.1.5
+    Checking serde v1.0.229
+    Checking tokio v1.53.3
+    Checking zeroize v1.9.1
+    Checking num-traits v0.2.19
+    Checking futures-util v0.3.34
+    Checking subtle v2.6.1
+    Checking futures-channel v0.3.34
+    Checking uuid v1.28.0
+    Checking zerocopy v0.8.63
+    Checking nix v0.31.3
+    Checking time v0.3.55
+    Checking ring v0.17.14
+    Checking rustls-pki-types v1.15.1
+    Checking nanorand v0.7.0
+    Checking ev-visuals v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-visuals)
+    Checking flume v0.11.1
+    Checking ev-mermaid v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-mermaid)
+    Checking pem v4.0.0
+    Checking webpki-roots v1.0.11
+    Checking serde_urlencoded v0.7.1
+    Checking webpki-roots v0.26.11
+    Checking zcheapstr v1.2.0
+    Checking zvariant_utils v4.2.0
+    Checking serde_yaml v0.9.34+deprecated
+    Checking ev-gauge v0.1.0 (https://github.com/cirocosta/ev-ui.git?rev=a061cc55eaa3be05413783af47654284af37727c#a061cc55)
+    Checking crypto-common v0.1.7
+    Checking block-buffer v0.10.4
+    Checking chrono v0.4.45
+    Checking moxcms v0.8.1
+    Checking yasna v0.6.0
+    Checking tinystr v0.8.4
+    Checking zerotrie v0.2.5
+    Checking icu_locale_core v2.3.0
+    Checking icu_collections v2.3.0
+    Checking digest v0.10.7
+    Checking sha2 v0.10.9
+    Checking sha1 v0.10.7
+    Checking rustls-webpki v0.103.15
+    Checking rcgen v0.14.10
+    Checking command-fds v0.3.3
+    Checking icu_provider v2.3.1
+    Checking rustls v0.23.46
+    Checking icu_normalizer v2.3.0
+    Checking icu_properties v2.3.0
+    Checking ev-validate v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-validate)
+    Checking idna_adapter v1.2.2
+    Checking idna v1.1.0
+    Checking url v2.5.8
+    Checking image v0.25.10
+   Compiling tracing-attributes v0.1.31
+   Compiling enumflags2_derive v0.7.12
+    Checking ppv-lite86 v0.2.21
+    Checking ev-protocol v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-protocol)
+    Checking hyper v1.12.0
+    Checking tokio-util v0.7.20
+    Checking async-compression v0.4.51
+    Checking tower v0.5.3
+    Checking tempfile v3.27.0
+    Checking polling v3.11.0
+    Checking rustix-linux-procfs v0.1.1
+    Checking fs-set-times v0.20.3
+    Checking gethostname v1.1.0
+   Compiling enumflags2 v0.7.12
+    Checking rand_chacha v0.9.0
+    Checking x11rb v0.13.2
+    Checking cap-primitives v4.0.3
+    Checking async-io v2.6.0
+    Checking ev-browser v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-browser)
+    Checking tokio-rustls v0.26.6
+    Checking zvariant v5.15.1
+    Checking rand v0.9.5
+    Checking tower-http v0.6.11
+    Checking async-signal v0.2.14
+    Checking cap-std v4.0.3
+    Checking async-process v2.5.0
+    Checking tracing v0.1.44
+    Checking hyper-util v0.1.21
+    Checking tungstenite v0.28.0
+    Checking tokio-tungstenite v0.28.0
+    Checking hyper-rustls v0.27.10
+    Checking reqwest v0.12.28
+    Checking zbus_names v4.3.5
+    Checking ev-mcp v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-mcp)
+   Compiling zbus_macros v5.19.0
+    Checking zbus v5.19.0
+    Checking ev-computer v0.1.0 (/home/cirocosta/.cache/dot-ev2338-c.LN6ob3/crates/ev-computer)
+error: matching over `()` is more explicit
+   --> crates/ev-protocol/src/authority/text.rs:143:33
+    |
+143 |         retired_workspace_base: _,
+    |                                 ^ help: use `()` instead of `_`: `()`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#ignored_unit_patterns
+    = note: `-D clippy::ignored-unit-patterns` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::ignored_unit_patterns)]`
+
+error: could not compile `ev-protocol` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `ev-protocol` (lib test) due to 1 previous error

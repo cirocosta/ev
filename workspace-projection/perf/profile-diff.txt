@@ -1,0 +1,44 @@
+Before
+/tmp/dot-ev2338-c.JBCweJ/profile-base: instruments, 872.00 ms recorded, 1 track, 126 functions
+
+     #  kind    unit  samples     weight  name
+  >  1  points  time      827  827.00 ms  Main Thread (0xbcf6f3) (message-fold-base, pid: 11726)
+
+Selection: track 1, all of it: 827 samples, 827.00 ms
+Time is the statistical weight of samples, not a measured duration.
+
+After
+/tmp/dot-ev2338-c.JBCweJ/profile-head: instruments, 1.06 s recorded, 1 track, 155 functions
+
+     #  kind    unit  samples     weight  name
+  >  1  points  time      988  988.00 ms  Main Thread (0xbcf9e5) (message-fold-head, pid: 11774)
+
+Selection: track 1, all of it: 988 samples, 988.00 ms
+Time is the statistical weight of samples, not a measured duration.
+
+The selections differ in weight (827.00 ms, 988.00 ms): share shows the mix, change shows the cost.
+
+Total cost includes callees: one change shows in every function above it; rows do not add up.
+
+Change in total cost, by share (20 of 193 changed; 0 unchanged)
+     before      after     change     share  function
+  165.00 ms   97.00 ms  -68.00 ms  -10.13pp  <alloc::string::String as core::clone::Clone>::clone  message-fold-head
+   30.00 ms          -  -30.00 ms   -3.63pp  <&serde_json::value::Value as serde_core::de::Deserializer>::deserialize_option::<serde_core::de::impls::OptionVisitor<ev_protocol::authority::shape::ReplayShape>>  message-fold-head  (gone)
+   29.00 ms          -  -29.00 ms   -3.51pp  serde_json::value::de::visit_array_ref::<<ev_protocol::authority::shape::Each<_> as serde_core::de::Deserialize>::deserialize::Check<ev_protocol::authority::shape::Any>>  message-fold-head  (gone)
+   28.00 ms          -  -28.00 ms   -3.39pp  <serde_json::value::de::SeqRefDeserializer as serde_core::de::SeqAccess>::next_element_seed::<core::marker::PhantomData<ev_protocol::authority::shape::Any>>  message-fold-head  (gone)
+   66.00 ms   48.00 ms  -18.00 ms   -3.12pp  <ev_protocol::authority::AuthoritativeState>::prepare_event  message-fold-head
+   94.00 ms  142.00 ms  +48.00 ms   +3.01pp  <alloc::collections::btree::map::IntoIter<alloc::string::String, serde_json::value::Value>>::dying_next  message-fold-head
+    5.00 ms   32.00 ms  +27.00 ms   +2.63pp  <deduplicated_symbol>  message-fold-head
+   33.00 ms   15.00 ms  -18.00 ms   -2.47pp  <str as serde_json::value::index::Index>::index_into  message-fold-head
+  135.00 ms  137.00 ms   +2.00 ms   -2.46pp  <ev_protocol::authority::AuthoritativeState>::prepare  message-fold-head
+  428.00 ms  492.00 ms  +64.00 ms   -1.96pp  <ev_protocol::authority::AuthoritativeState>::apply  message-fold-head
+  273.00 ms  307.00 ms  +34.00 ms   -1.94pp  <ev_protocol::authority::AuthoritativeState>::retain  message-fold-head
+   68.00 ms   64.00 ms   -4.00 ms   -1.74pp  _platform_memmove  libsystem_platform.dylib
+  247.00 ms  278.00 ms  +31.00 ms   -1.73pp  <alloc::collections::btree::map::BTreeMap<_, _, _> as core::clone::Clone>::clone::clone_subtree::<alloc::string::String, serde_json::value::Value, alloc::alloc::Global>  message-fold-head
+          -   17.00 ms  +17.00 ms   +1.72pp  <&serde_json::value::Value as serde_core::de::Deserializer>::deserialize_any::<<ev_protocol::authority::shape::Any as serde_core::de::Deserialize>::deserialize::Check>  message-fold-head  (new)
+   30.00 ms   21.00 ms   -9.00 ms   -1.50pp  <&serde_json::map::Map<alloc::string::String, serde_json::value::Value> as serde_core::de::Deserializer>::deserialize_any::<<ev_protocol::authority::shape::ReplayShape as serde_core::de::Deserialize>::deserialize::__Visitor>  message-fold-head
+  315.00 ms  391.00 ms  +76.00 ms   +1.49pp  core::ptr::drop_glue::<serde_json::value::Value>  message-fold-head
+  215.00 ms  244.00 ms  +29.00 ms   -1.30pp  _xzm_free_main  libsystem_malloc.dylib
+   18.00 ms    9.00 ms   -9.00 ms   -1.27pp  <ev_protocol::authority::message::MessageFields>::of  message-fold-head
+  311.00 ms  384.00 ms  +73.00 ms   +1.26pp  core::ptr::drop_glue::<alloc::vec::Vec<ev_protocol::authority::MessageRecord>>  message-fold-head
+  311.00 ms  384.00 ms  +73.00 ms   +1.26pp  core::ptr::drop_glue::<ev_protocol::authority::AuthoritativeState>  message-fold-head
