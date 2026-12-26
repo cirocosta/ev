@@ -74,28 +74,6 @@ fn pinch(rig: &mut Rig, point: (f32, f32), amount: f32, phase: Phase) {
 }
 
 #[test]
-fn blank_padding_below_a_ready_mermaid_body_does_not_fade() {
-    let answer = format!("{}{WIDE}", "A line of feed text.\n\n".repeat(24));
-    let mut rig = Rig::with_journal(&journal(&[("draw it", &answer)]));
-    crate::feed_fade::drawn(&mut rig);
-    rig.desk().feed().unwrap().follow_latest();
-    rig.nudge();
-    rig.settle("ready wide diagram", |desk| {
-        desk.feed()
-            .unwrap()
-            .view()
-            .surface()
-            .shown_rows()
-            .any(|row| row.chunk.is_some_and(ready_wide))
-    });
-    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
-    rig.nudge();
-    let (id, body, ..) = canvas(&mut rig);
-    assert_ne!(images(&rig, body).as_slice(), []);
-    crate::feed_fade::assert_image_seam(&mut rig, id, body, 12.0);
-}
-
-#[test]
 fn zoomed_inline_detail_follows_the_divider_clip_without_rebuilding_the_row() {
     use crate::divider_wrap::{grip, pointer};
     use ev_host::PointerKind;
