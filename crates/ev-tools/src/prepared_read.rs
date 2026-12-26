@@ -28,7 +28,11 @@ impl ToolSet {
             ));
         }
         let read = match call.name.as_str() {
-            "read_file" => Read::File(decode(&call.arguments)?),
+            "read_file" => {
+                let args: files::ReadArgs = decode(&call.arguments)?;
+                args.validate()?;
+                Read::File(args)
+            }
             "glob_files" => {
                 let args: search::GlobArgs = decode(&call.arguments)?;
                 args.validate_recipe()?;

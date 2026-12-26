@@ -13,15 +13,8 @@ const MAX_COLUMNS: usize = 4096;
 pub(super) fn read(
     path: &Path,
     target: &Path,
-    start: u64,
-    count: u64,
     returns: Returns,
 ) -> Result<(ToolResult, Option<Value>)> {
-    if start > 1 || count != 0 {
-        return Err(ToolError(
-            "csv_header requires the whole file: start at line 1 and omit line_count".into(),
-        ));
-    }
     let limit = if returns == Returns::Data {
         MAX_DATA
     } else {
