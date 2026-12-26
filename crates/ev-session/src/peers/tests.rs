@@ -3679,7 +3679,7 @@ fn an_unresolved_remote_target_finishes_without_reserving_capacity() {
     }
     fixture
         .manager
-        .archive(&id_of(&parent), "client", true, false)
+        .archive(&id_of(&parent), "client", true)
         .unwrap();
 }
 
@@ -3765,7 +3765,7 @@ fn stopping_while_resolving_prevents_admission_and_survives_restart() {
                 .reservations
                 .is_empty()
         );
-        reopened.archive(&id, "client", true, false).unwrap();
+        reopened.archive(&id, "client", true).unwrap();
         assert_eq!(
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
@@ -3975,7 +3975,7 @@ fn lifecycle_fences_nested_work_without_setting_closing_and_shutdown_remains_res
     assert!(
         fixture
             .manager
-            .archive(&id_of(&root), "client", true, false)
+            .archive(&id_of(&root), "client", true)
             .is_err()
     );
     for session in [&root, &child] {

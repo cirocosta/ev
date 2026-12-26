@@ -40,7 +40,8 @@ impl Manager {
         session.close_resources(owner)
     }
 
-    pub fn archive(&self, id: &str, client: &str, keep: bool, _legacy_force: bool) -> Result<()> {
+    /// Archive with an explicit historical receipt choice.
+    pub fn archive(&self, id: &str, client: &str, keep: bool) -> Result<()> {
         self.archive_with(
             id,
             client,
@@ -51,13 +52,7 @@ impl Manager {
         )
     }
 
-    pub fn archive_reviewed(
-        &self,
-        id: &str,
-        client: &str,
-        review: Value,
-        _legacy_force: bool,
-    ) -> Result<()> {
+    pub fn archive_reviewed(&self, id: &str, client: &str, review: Value) -> Result<()> {
         self.archive_with(
             id,
             client,

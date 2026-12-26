@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
 struct Wire {
-    /// What the source was asked, in order: `archive id claim force owner`
+    /// What the source was asked, in order: `archive id claim owner`
     /// or `delete id`.
     calls: Vec<String>,
     archive_fails: HashMap<String, ArchiveError>,

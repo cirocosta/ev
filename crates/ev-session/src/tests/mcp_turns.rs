@@ -236,7 +236,7 @@ fn unload_close_and_archive_stop_the_server() {
     let mut scene = Scene::new();
     let pid = first_turn(&mut scene);
     let id = scene.session.id();
-    scene.manager.archive(&id, "client", true, false).unwrap();
+    scene.manager.archive(&id, "client", true).unwrap();
     assert!(!alive(pid), "archive");
     scene.end();
 }

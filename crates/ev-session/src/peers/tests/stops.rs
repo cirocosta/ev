@@ -1270,7 +1270,7 @@ fn stop_releases_an_undispatched_reservation_after_restart() {
         let manager = Manager::open(restarted).unwrap();
         let parent = manager.get(&id).unwrap();
         assert_eq!(status_of(&parent, &child), "interrupted");
-        manager.archive(&id, "client", true, false).unwrap();
+        manager.archive(&id, "client", true).unwrap();
         assert!(parent.subagent_budget_snapshot().unwrap().reservations[&child].is_released());
         assert_eq!(resolutions.load(Ordering::Acquire), 0);
         manager.shutdown().unwrap();

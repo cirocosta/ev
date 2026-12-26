@@ -423,7 +423,7 @@ fn terminal_drain_is_bound_to_the_archived_incarnation() {
     let old = test_session(&app);
     let request = create(&"2".repeat(32));
     app.sessions
-        .archive(&request.session, "test", false, false)
+        .archive(&request.session, "test", false)
         .unwrap();
     app.sessions.delete(&request.session).unwrap();
     let replacement = app
