@@ -1,0 +1,35 @@
+/tmp/dot-ev-context-identity.vOfJt4/profile-base-first: instruments, 1.57 s recorded, 2 tracks, 137 functions
+
+     #  kind    unit  samples   weight  name
+     1  points  time        4  4.00 ms  Main Thread (0xb313dd) (mac-base-probe, pid: 50540)
+  >  2  points  time     1533   1.53 s  context::tests::matched_prepare_context_probe (0xb315c8) (mac-base-probe, pid: 50540)
+
+Selection: track 2, all of it: 1533 samples, 1.53 s
+1 more track measures the same: --track all
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (20 of 84)
+        own    own%      total  total%  function
+  353.00 ms  23.03%  353.00 ms  23.03%  lstat  libsystem_kernel.dylib
+  133.00 ms   8.68%  133.00 ms   8.68%  _platform_memmove  libsystem_platform.dylib
+   81.00 ms   5.28%  108.00 ms   7.05%  __rustc::__rust_alloc  mac-base-probe
+   81.00 ms   5.28%   93.00 ms   6.07%  mi_malloc_aligned  mac-base-probe
+   79.00 ms   5.15%   79.00 ms   5.15%  _tlv_get_addr  libdyld.dylib
+   66.00 ms   4.31%   95.00 ms   6.20%  mi_free  mac-base-probe
+   65.00 ms   4.24%   65.00 ms   4.24%  core::str::converts::from_utf8  mac-base-probe
+   46.00 ms   3.00%  313.00 ms  20.42%  <alloc::string::String as core::clone::Clone>::clone  mac-base-probe
+   39.00 ms   2.54%  402.00 ms  26.22%  <serde_json::value::Value as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::SliceRead>>  mac-base-probe
+   36.00 ms   2.35%   36.00 ms   2.35%  <serde_json::read::SliceRead>::skip_to_escape  mac-base-probe
+   30.00 ms   1.96%   58.00 ms   3.78%  <deduplicated_symbol>  mac-base-probe
+   29.00 ms   1.89%   32.00 ms   2.09%  <alloc::collections::btree::map::IntoIter<alloc::string::String, serde_json::value::Value>>::dying_next  mac-base-probe
+   29.00 ms   1.89%   29.00 ms   1.89%  OUTLINED_FUNCTION_41  mac-base-probe
+   29.00 ms   1.89%   29.00 ms   1.89%  _platform_memcmp  libsystem_platform.dylib
+   28.00 ms   1.83%   28.00 ms   1.83%  __rustc::__rust_no_alloc_shim_is_unstable_v2  mac-base-probe
+   26.00 ms   1.70%   47.00 ms   3.07%  __rustc::__rust_dealloc  mac-base-probe
+   25.00 ms   1.63%   49.00 ms   3.20%  <str as serde_json::value::index::Index>::index_into  mac-base-probe
+   25.00 ms   1.63%   25.00 ms   1.63%  OUTLINED_FUNCTION_32  mac-base-probe
+   22.00 ms   1.44%  385.00 ms  25.11%  <<serde_json::value::Value as serde_core::de::Deserialize>::deserialize::ValueVisitor as serde_core::de::Visitor>::visit_map::<serde_json::de::MapAccess<serde_json::read::SliceRead>>  mac-base-probe
+   21.00 ms   1.37%   52.00 ms   3.39%  <alloc::collections::btree::map::entry::VacantEntry<alloc::string::String, serde_json::value::Value>>::insert_entry  mac-base-probe
+
+Note: Time Profiler assigns a statistical weight to each point sample.
+Note: Samples without a backtrace appear as [no stack] (1).

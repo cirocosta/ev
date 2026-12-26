@@ -1,0 +1,3 @@
+# EV #2250 independent journal-line identity review
+
+Exact immediate parent `6ed7708dfe62cc0ebd1e99dfdd09793b73b66e70` vs landed `ec93c021a82064f10998b30ec0ac86dad81fb5ae`. Same `context-probe.rs` test-only local prepare_context workload on both, direct `identity-probe.rs` controls on head only. Real journal fixtures, no provider, user sessions or credentials. Mac Release direct ABBA and paired owned-only EV Profiler first-cache captures; XPS matched Release ABBA has CPU phase variation, so ranges are informational. Check SHA256SUMS. Exact source and original XML exports included, no raw trace bundles or binaries. These observations are CPU preparation, not provider latency/UI FPS. Production source unchanged.

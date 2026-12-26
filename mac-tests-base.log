@@ -1,0 +1,18 @@
+
+running 13 tests
+test context::tests::bench_prepare_captured_skill ... ignored, manual scoped performance comparison
+test context::tests::cancelled_context_does_not_publish_guidance ... ok
+test context::tests::captured_skill_survives_compaction_and_source_deletion_without_duplicate_delivery ... ok
+test context::tests::first_requests_preserve_versions_when_another_decoder_is_busy ... ok
+test context::tests::forked_planning_history_does_not_authorize_new_work ... ok
+test context::tests::latest_skill_delivery_keeps_the_same_outbound_messages_after_reload ... ok
+test context::tests::matched_prepare_context_probe ... ignored
+test context::tests::planning_guidance_is_capability_gated_and_reinjected_after_compaction ... ok
+test context::tests::selection_rejects_ambiguity_and_ignores_embedded_or_unknown_names ... ok
+test context::tests::skill_references_require_the_exact_version_in_the_selected_history ... ok
+test context::tests::steering_loads_a_new_skill_and_planning_off_restores_current_policy ... ok
+test context::tests::turn_requests_follow_appends_restarts_and_turn_changes ... ok
+test context::tests::warm_skill_notices_follow_the_unchanged_raw_prefix ... ok
+
+test result: ok. 11 passed; 0 failed; 2 ignored; 0 measured; 1260 filtered out; finished in 0.24s
+

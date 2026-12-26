@@ -1,0 +1,10 @@
+
+running 1 test
+
+test context::tests::matched_prepare_context_probe ... context_probe first scenario=plain-first ns=61875 allocs=324 bytes=23707
+context_probe scenario=plain-first calls=500000 ns_p50=2958 ns_p95=3042 ns_min=2708 ns_max=82209 allocs_p50=173 allocs_min=173 allocs_max=173 bytes_p50=11621 bytes_min=11621 bytes_max=11621 journal_records=4 messages=1
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1272 filtered out; finished in 1.57s
+
+ev-profiler: 1537 samples on all tracks in /tmp/dot-ev-context-identity.vOfJt4/profile-base-first (the capture is /tmp/dot-ev-context-identity.vOfJt4/profile-base-first/recording.trace)
