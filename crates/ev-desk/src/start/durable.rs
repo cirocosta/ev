@@ -136,6 +136,12 @@ impl Desk {
                     &s.reselect_pull,
                 )
             };
+        if !Refs::valid_spans(text, &refs.pills, &refs.literal) {
+            return Err(
+                "Home reference spans do not match the draft. Edit the references before quitting."
+                    .into(),
+            );
+        }
         let pull = pull.filter(|(_, url)| refs.pills.iter().any(|p| &p.source.url == url));
         if self.home_images.chips().len() > MAX_IMAGES {
             return Err("Home can keep at most 256 image descriptors".into());

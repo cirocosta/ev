@@ -461,6 +461,36 @@ fn durable_editor_extended_literal_survives_quit() {
 }
 
 #[test]
+fn durable_editor_escape_before_an_attached_pill_survives_quit() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(dir.path());
+    let (mut rig, ledger) = rig_with_records(Some(records.clone()));
+    rig.type_text("@code=git:git@gitlab.com:team/app.git#topic ");
+    assert_eq!(rig.desk().start_message(), Some("app "));
+    rig.key(Key::Home, Modifiers::NONE, code::HOME);
+    rig.type_text("@acme/");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    let words = Some("@acme/app ");
+    assert_eq!(rig.desk().start_message(), words);
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records));
+    assert_eq!(rig.desk().start_message(), words);
+    assert!(ledger.volumes.lock().unwrap().is_empty());
+    rig.click_label("Start");
+    rig.settle("explicit volume create", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    let volumes = ledger.volumes.lock().unwrap();
+    let [input] = volumes[0].1.inputs.as_slice() else {
+        panic!("one source")
+    };
+    assert_eq!(
+        (&*input.name, &*input.repository, &*input.branch),
+        ("code", "git@gitlab.com:team/app.git", "topic")
+    );
+}
+
+#[test]
 fn durable_editor_branch_with_hash_survives_quit() {
     let dir = tempfile::tempdir().unwrap();
     let records = ev_desk::record::Records::new(dir.path());
