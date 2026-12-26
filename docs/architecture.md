@@ -75,6 +75,12 @@ encoded response. Its deadline cannot extend the catalog's earliest journal
 or directory recheck, even when decorations change. A dormant point read
 checks its journal's file identity instead of waiting for listing expiry.
 
+[Fork history](../crates/ev-session/src/lifecycle/fork_history.rs) copies
+the selected journal prefix into an independent branch. It keeps conversation
+history without transferring authority over open work.
+[Lifecycle](../crates/ev-session/src/lifecycle.rs) still owns source
+revalidation, attachment staging, publication, and retry receipts.
+
 ### Event types
 
 These are the main journal event types. The payload field usually has
