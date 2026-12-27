@@ -219,9 +219,14 @@ fn request(
         appearance.as_str()
     );
     let mut request = websocket::request(endpoint, client, &path)?;
-    // a local socket carries a megabyte faster than it is deflated; a
-    // remote path is where the bytes cost.
-    if matches!(endpoint, Endpoint::Remote { .. }) {
+    // compression pays for its CPU cost on network paths, not local ones.
+    let host = request.uri().host().unwrap_or_default();
+    let loopback = host.trim_end_matches('.').eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback());
+    if !matches!(endpoint, Endpoint::Socket(_)) && !loopback {
         request.headers_mut().insert(
             wire::DEFLATE_HEADER,
             tokio_tungstenite::tungstenite::http::HeaderValue::from_static("1"),
@@ -465,6 +470,40 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn terminal_compression_depends_on_address_not_discovery() {
+        let discovered = crate::machine_client(
+            &serde_json::from_value(serde_json::json!({
+                "name": "discovered", "url": "http://100.70.24.49:7448"
+            }))
+            .unwrap(),
+            "test",
+        )
+        .unwrap();
+        for (endpoint, compressed) in [
+            (discovered.endpoint, true),
+            (Endpoint::Tcp("tailnet.example:7448".into()), true),
+            (Endpoint::Tcp("[fd7a:115c:a1e0::1]:7448".into()), true),
+            (Endpoint::Tcp("[::1]:7448".into()), false),
+            (Endpoint::Tcp("[::ffff:127.0.0.1]:7448".into()), false),
+            (Endpoint::Tcp("127.0.0.2:7448".into()), false),
+            (Endpoint::Tcp("localhost:7448".into()), false),
+            (
+                Client::remote("https://127.0.0.1:7448", "secret", "test")
+                    .unwrap()
+                    .endpoint,
+                false,
+            ),
+        ] {
+            let r = request(&endpoint, "test", "0123", wire::Appearance::Light).unwrap();
+            assert_eq!(
+                r.headers().contains_key(wire::DEFLATE_HEADER),
+                compressed,
+                "{endpoint:?}"
+            );
+        }
+    }
+
     fn tls_fixture() -> (Arc<rustls::ServerConfig>, Arc<rustls::ClientConfig>) {
         let rcgen::CertifiedKey { cert, signing_key } =
             rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
