@@ -89,6 +89,9 @@ pub fn verb(call: &ToolCall, result: Option<&ToolResult>) -> Cow<'static, str> {
     {
         return Cow::Borrowed("Created");
     }
+    if let Some(action) = super::github_tool(&call.name) {
+        return phrase(result, action.words(call, result));
+    }
     let words = match call.name.as_str() {
         "read_file" | "mcp__atlassian__getJiraIssue" => ("read", "Reading", "Read"),
         "write_file" => ("write", "Writing", "Wrote"),
@@ -385,6 +388,9 @@ pub fn state(call: &ToolCall, result: Option<&ToolResult>) -> (ToolState, Option
     }
     if result.failed {
         return (ToolState::Failed, Some(first_line(&result.text, "failed")));
+    }
+    if super::github_tool::watch_interrupted(call, Some(result)) {
+        return (ToolState::Interrupted, None);
     }
     if call.name == ev_protocol::SUBAGENT_TOOL && ev_protocol::delegation_pending(&result.text) {
         return (ToolState::Background, None);

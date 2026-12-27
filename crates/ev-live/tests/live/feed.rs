@@ -953,6 +953,133 @@ fn every_tools_verbs_follow_the_outcome() {
 }
 
 #[test]
+fn github_rows_name_the_action_and_show_only_safe_subjects() {
+    let mut feed = Feed::new();
+    for (id, name, args) in [
+        (
+            "pr",
+            "mcp__ev_github__get_pull_request",
+            json!({"number":2430,"repository":"octo/project"}),
+        ),
+        (
+            "body",
+            "mcp__ev_github__get_body",
+            json!({"number":2430,"section":"pull","body":"private"}),
+        ),
+        ("ci", "mcp__ev_github__get_checks", json!({"number":2430})),
+        (
+            "job",
+            "mcp__ev_github__get_job_log",
+            json!({"job_id":301,"query":"private"}),
+        ),
+        ("other", "mcp__another__get_checks", json!({"number":2430})),
+        (
+            "unknown",
+            "mcp__ev_github__future_tool",
+            json!({"number":2430}),
+        ),
+    ] {
+        feed.call(id, name, args);
+    }
+    let snap = feed.snap();
+    let lines: Vec<_> = snap
+        .rows
+        .iter()
+        .filter_map(|row| match &*row.body {
+            RowBody::Tool(line) => {
+                Some((line.name.as_ref(), line.verb.as_ref(), line.hint.as_ref()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ("mcp__ev_github__get_pull_request", "Reading PR", "#2430"),
+            (
+                "mcp__ev_github__get_body",
+                "Reading PR description",
+                "#2430"
+            ),
+            ("mcp__ev_github__get_checks", "Reading CI checks", "#2430"),
+            (
+                "mcp__ev_github__get_job_log",
+                "Reading Actions log",
+                "job #301"
+            ),
+            (
+                "mcp__another__get_checks",
+                "Calling",
+                "get_checks on another"
+            ),
+            (
+                "mcp__ev_github__future_tool",
+                "Calling",
+                "future_tool on ev_github"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn github_writes_only_use_completion_language_with_an_applied_receipt() {
+    let call = tool_call("mcp__ev_github__merge_pull_request", json!({"number":2430}));
+    let mut result = tool_result(false, false, false);
+    assert_eq!(verb(&call, None), "Merging PR");
+    for text in ["ok", r#"{"phase":"unknown"}"#, r#"{"phase":"rejected"}"#] {
+        result.text = text.into();
+        assert_eq!(verb(&call, Some(&result)), "Requested PR merge");
+    }
+    result.text = r#"{"phase":"applied","receipt":{"merged":true}}"#.into();
+    assert_eq!(verb(&call, Some(&result)), "Merged PR");
+    result.failed = true;
+    assert_eq!(verb(&call, Some(&result)), "Attempted to merge PR");
+}
+
+#[test]
+fn github_watch_interrupted_without_a_new_read() {
+    let mut feed = Feed::new();
+    feed.call(
+        "watch",
+        "mcp__ev_github__watch_pull_request",
+        json!({"number":2430}),
+    );
+    feed.result(
+        "watch",
+        r#"{"version":"seen","changed":null,"interrupted":true}"#,
+    );
+    let snap = feed.snap();
+    let line = snap
+        .rows
+        .iter()
+        .find_map(|row| match &*row.body {
+            RowBody::Tool(line) => Some(line),
+            _ => None,
+        })
+        .expect("watch row");
+    assert_eq!(&*line.verb, "Attempted to watch PR");
+    assert_eq!(line.state, ToolState::Interrupted);
+}
+
+#[test]
+fn github_idempotent_write_receipts_do_not_claim_a_transition() {
+    let mut receipt = tool_result(false, false, false);
+    let ready = tool_call("mcp__ev_github__mark_pull_ready", json!({"number":2430}));
+    receipt.text = r#"{"phase":"applied","receipt":{"ready_outcome":"already_ready"}}"#.into();
+    assert_eq!(verb(&ready, Some(&receipt)), "PR was already ready");
+    receipt.text = r#"{"phase":"applied","receipt":{"ready_outcome":"ready_on_github"}}"#.into();
+    assert_eq!(verb(&ready, Some(&receipt)), "Marked PR ready");
+    let thread = tool_call(
+        "mcp__ev_github__set_thread_resolution",
+        json!({"resolved":false}),
+    );
+    receipt.text = r#"{"phase":"applied","receipt":{"resolved":false}}"#.into();
+    assert_eq!(verb(&thread, Some(&receipt)), "Confirmed thread open");
+    receipt.text = r#"{"phase":"applied","receipt":{"resolved":true}}"#.into();
+    assert_eq!(verb(&thread, Some(&receipt)), "Confirmed thread resolved");
+}
+
+#[test]
 fn goal_and_plan_calls_say_what_they_did_not_their_json() {
     let mut feed = Feed::new();
     feed.call("c1", "get_goal", json!({}));

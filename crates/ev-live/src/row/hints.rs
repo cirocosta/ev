@@ -94,6 +94,9 @@ pub fn shared_hint(item: &ToolCallItem, cwd: &str) -> std::sync::Arc<str> {
 /// The hint of a call's line, relative to the session's directory `cwd`.
 pub fn hint(item: &ToolCallItem, cwd: &str) -> String {
     let call = &item.call;
+    if let Some(action) = super::github_tool(&call.name) {
+        return action.hint(call);
+    }
     match call.name.as_str() {
         "mcp_search" => atom(argument(call, "query")),
         "mcp_select_tool" => on_server(argument(call, "tool"), argument(call, "server"))
@@ -427,6 +430,9 @@ fn agent_targets(call: &ToolCall) -> String {
 /// The whole of what a call does as its arguments give it: the full
 /// command, the path, the query; no hint is cut.
 pub fn full_hint(call: &ToolCall, cwd: &str) -> String {
+    if super::github_tool(&call.name).is_some() {
+        return call.name.clone();
+    }
     let path = || workspace_path(argument(call, "path"), cwd);
     match call.name.as_str() {
         name if name.starts_with("mcp__") || matches!(name, "mcp_search" | "mcp_select_tool") => {

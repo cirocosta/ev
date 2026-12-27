@@ -17,7 +17,10 @@ use ev_draw::frame::Slot;
 use ev_draw::geom::{Point, Rect, Scale};
 use ev_draw::instance::Instance;
 use ev_draw::text::FontId;
+use ev_live::row::GithubGlyph;
 use ev_ui::{Id, PaintCx, Sizing, Style, Ui};
+
+mod github;
 
 /// An icon of the chrome.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -148,6 +151,8 @@ pub enum Icon {
     GitMerge,
     /// A commit.
     GitCommit,
+    /// GitHub's mark with an action in the corner.
+    Github(GithubGlyph),
     /// Labels.
     Tag,
     /// Copies a link.
@@ -411,7 +416,7 @@ impl FloatMarks {
 /// The atlas slot of `icon` at `px` device pixels: rasterized once per
 /// size, on the first ask.
 pub fn slot_of(atlas: &Atlas, icon: Icon, px: u32) -> GlyphSlot {
-    let at = index(icon);
+    let (at, svg) = source_of(icon);
     let key = GlyphKey {
         font: ICON_FONT,
         glyph: u32::try_from(at).unwrap_or(0),
@@ -420,7 +425,7 @@ pub fn slot_of(atlas: &Atlas, icon: Icon, px: u32) -> GlyphSlot {
     };
     atlas.glyph(key, &mut |bitmap| {
         // the SVG is parsed on a miss only, and an atlas hit is a lookup
-        let Some(raster) = ev_raster::svg::prepare(SOURCES[at].1)
+        let Some(raster) = ev_raster::svg::prepare(svg)
             .ok()
             .and_then(|svg| svg.render(px, px).ok())
         else {
@@ -437,8 +442,17 @@ pub fn slot_of(atlas: &Atlas, icon: Icon, px: u32) -> GlyphSlot {
     })
 }
 
-fn index(icon: Icon) -> usize {
-    SOURCES.iter().position(|(i, _)| *i == icon).unwrap_or(0)
+fn source_of(icon: Icon) -> (usize, &'static str) {
+    if let Icon::Github(glyph) = icon {
+        let (at, (_, svg)) = github::SOURCES
+            .iter()
+            .enumerate()
+            .find(|(_, (g, _))| *g == glyph)
+            .expect("a source for every GitHub glyph");
+        return (SOURCES.len() + at, svg);
+    }
+    let at = SOURCES.iter().position(|(i, _)| *i == icon).unwrap_or(0);
+    (at, SOURCES[at].1)
 }
 
 /// An icon `size` points square with its top-left corner at `at`, in the
@@ -609,7 +623,31 @@ mod tests {
     #[test]
     fn sources_are_listed_once() {
         for (at, (icon, _)) in SOURCES.iter().enumerate() {
-            assert_eq!(index(*icon), at);
+            assert_eq!(source_of(*icon).0, at);
         }
+        for (at, (glyph, _)) in github::SOURCES.iter().enumerate() {
+            assert_eq!(source_of(Icon::Github(*glyph)).0, SOURCES.len() + at);
+        }
+    }
+
+    #[test]
+    fn github_masks_have_distinct_native_size_glyphs_and_a_clear_cutout() {
+        let mut masks = std::collections::HashSet::new();
+        for &(glyph, source) in github::SOURCES {
+            let svg = ev_raster::svg::prepare(source).expect("a valid GitHub SVG");
+            let image = svg.render(16, 16).expect("native-size mask");
+            assert!(image.rgba.as_chunks::<4>().0.iter().any(|p| p[3] > 200));
+            assert!(masks.insert(image.rgba), "duplicate action mask: {glyph:?}");
+        }
+
+        let (_, svg) = source_of(Icon::Github(GithubGlyph::OpenPull));
+        let image = ev_raster::svg::prepare(svg)
+            .unwrap()
+            .render(82, 82)
+            .unwrap();
+        let alpha = |x: usize, y: usize| image.rgba[(y * 82 + x) * 4 + 3];
+        assert_eq!(alpha(32, 4), 255, "Octocat stays visible");
+        assert_eq!(alpha(60, 40), 0, "the bite cuts through the mark");
+        assert_eq!(alpha(60, 60), 255, "the badge stays visible");
     }
 }
