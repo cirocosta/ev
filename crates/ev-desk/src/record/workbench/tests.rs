@@ -65,12 +65,12 @@ fn current_workbench_reads_tabs_and_drafts() {
 }
 
 #[test]
-fn canonical_references_do_not_parse_as_legacy_files_and_keep_unknown_fields() {
+fn canonical_references_keep_unknown_fields() {
     let references = [
-        json!({"file":{"machine":"mac","root":"/work","path":"src/../a.rs", "future":7}, "tab_color":"blue", "owner":["mac","a"], "changes":["mac","b"]}),
+        json!({"file":{"machine":"mac","root":"/work","path":"src/../a.rs","session":["mac","a"], "future":7}, "tab_color":"blue", "owner":["mac","a"], "changes":["mac","b"]}),
         json!({"view":{"kind":"details","session":["mac","a"],"future":7}, "tab_color":"blue", "owner":["mac","a"]}),
         json!({"view":{"kind":"timeline","session":["mac","a"]}, "changes":["mac","a"]}),
-        json!({"view":{"kind":"files","machine":"mac","root":"/work"}}),
+        json!({"view":{"kind":"files","machine":"mac","root":"/work","session":["mac","a"]}}),
     ];
     for value in references {
         let tab: Tab = serde_json::from_value(value.clone()).unwrap();
