@@ -91,7 +91,7 @@ impl Session {
             ));
         }
         if take_control && owner.broken.is_some() {
-            return self.repair_blocking_reply(owner, false, matches);
+            return self.repair_blocking_reply(owner, matches);
         }
         let queries: Vec<ev_protocol::Query> = serde_json::from_value(
             owner

@@ -242,14 +242,13 @@ impl Session {
     }
     /// Settle an uncertain blocking reply during a takeover request, without
     /// transferring control. Recovery can end the turn, so require an exact
-    /// match for the first uncertain record and no other blocking prompt.
+    /// match for the first uncertain record.
     pub(super) fn repair_blocking_reply(
         &self,
         owner: &mut Inner,
-        other_pending: bool,
         matches: impl FnOnce(&Value) -> bool,
     ) -> Result<()> {
-        if !other_pending && owner.journal.pending_first().as_ref().is_some_and(matches) {
+        if owner.journal.pending_first().as_ref().is_some_and(matches) {
             return self.repair_storage(owner);
         }
         check_loaded(owner)
