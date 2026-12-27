@@ -218,8 +218,16 @@ An empty line repeats the last command. `help` prints this list.
 `print` accepts any expression of the language and can call the program's
 functions. It does not call tools: `call`, `try-call` and `defer` are
 refused, which leaves `resolve` no read to run. It works on copies of the
-variables, so it cannot change the run. A loop counts as a frame: `backtrace` shows which item a `map`, `filter`,
-`reduce`, `sum`, `sort-by` or `group-by` is at, and `finish` leaves it.
+variables, so it cannot change the run. A loop counts as a frame:
+`backtrace` shows which item a `map`, `filter`, `reduce`, `sum`, `sort-by`
+or `group-by` is at, and `finish` leaves it.
+
+`stepi` stops between the operations of one form, where a variable can be
+mid-update. When an `assoc` result goes straight back into the variable it
+read, as a `reduce` accumulator's does, the variable is emptied before the
+`assoc` and filled after it, which updates the object in place without a
+copy. Between those two operations `print` and `info locals` show the
+variable as `null`. `step` and `next` do not stop there.
 
 ## Program corpus and benchmark
 
