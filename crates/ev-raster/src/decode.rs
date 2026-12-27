@@ -504,32 +504,83 @@ mod tests {
         assert_eq!((original.width, original.height), (64, 3000));
         assert!(near(pixel(&original, 4, 100), [0, 0, 255, 255], 40));
         assert!(near(pixel(&original, 60, 100), [255, 0, 0, 255], 40));
+
+        // Both the rotated source and its downscaled result carry the proof.
+        // Declining the original changes neither the overview nor its bounds.
+        for keep in [false, true] {
+            let (display, detail) = decode_with_detail_display(
+                &jpeg,
+                &Limits::default(),
+                |source, output| {
+                    assert_eq!((source.width, source.height), (64, 3000));
+                    assert_eq!(output, (44, 2048));
+                },
+                |source| {
+                    assert_eq!((source.width, source.height), (64, 3000));
+                    keep
+                },
+            )
+            .unwrap();
+            assert_eq!(display.into_parts(), (overview.clone(), true));
+            assert_eq!(
+                detail.map(DecodedRaster::into_parts),
+                keep.then(|| (original.clone(), true))
+            );
+        }
     }
 
     #[test]
     fn display_opacity_is_proven_by_final_color_type_not_file_format() {
-        use image::{GrayImage, Luma, Rgb, RgbImage};
+        use image::{GrayImage, ImageBuffer, Luma, LumaA, Rgb, RgbImage};
 
         let (w, h) = (2050, 4);
         let fixtures = [
             (
                 DynamicImage::ImageRgb8(RgbImage::from_pixel(w, h, Rgb([231, 111, 19]))),
                 true,
+                [231, 111, 19, 255],
             ),
             (
                 DynamicImage::ImageLuma8(GrayImage::from_pixel(w, h, Luma([73]))),
                 true,
+                [73, 73, 73, 255],
             ),
             (
                 DynamicImage::ImageRgba8(RgbaImage::from_pixel(w, h, Rgba([231, 111, 19, 255]))),
                 false,
+                [231, 111, 19, 255],
             ),
             (
                 DynamicImage::ImageRgba8(RgbaImage::from_pixel(w, h, Rgba([231, 111, 19, 128]))),
                 false,
+                [231, 111, 19, 128],
+            ),
+            (
+                DynamicImage::ImageRgb16(ImageBuffer::from_pixel(w, h, Rgb([65535, 32768, 0]))),
+                true,
+                [255, 128, 0, 255],
+            ),
+            (
+                DynamicImage::ImageRgba16(ImageBuffer::from_pixel(
+                    w,
+                    h,
+                    Rgba([65535, 32768, 0, 32768]),
+                )),
+                false,
+                [255, 128, 0, 128],
+            ),
+            (
+                DynamicImage::ImageLumaA8(ImageBuffer::from_pixel(w, h, LumaA([73, 128]))),
+                false,
+                [73, 73, 73, 128],
+            ),
+            (
+                DynamicImage::ImageLumaA16(ImageBuffer::from_pixel(w, h, LumaA([32768, 65535]))),
+                false,
+                [128, 128, 128, 255],
             ),
         ];
-        for (image, opaque) in fixtures {
+        for (image, opaque, expected) in fixtures {
             let mut bytes = Cursor::new(Vec::new());
             image.write_to(&mut bytes, ImageFormat::Png).unwrap();
             let bytes = bytes.into_inner();
@@ -546,9 +597,14 @@ mod tests {
                 assert_eq!(raster, old);
                 assert!(!raster.premultiplied);
                 assert_eq!(proven, opaque);
-                if proven {
-                    assert!(raster.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
-                }
+                assert!(
+                    raster
+                        .rgba
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|px| *px == expected)
+                );
             }
             // The still image path used by canvas export stays straight.
             let canvas =
