@@ -238,6 +238,35 @@ fn a_batch_too_large_to_keep_is_refused_before_github_is_asked() {
 }
 
 #[test]
+fn the_largest_batch_accepted_is_still_known_after_a_restart() {
+    const LIMIT: usize = 128 << 10;
+    let fixture = Fixture::start(route);
+    let home = home();
+    let of = |bytes: usize| {
+        let comment = |bytes| json!({"path": "src/a.rs", "side": "RIGHT", "line": 3, "body": "x".repeat(bytes)});
+        json!([comment(50_000), comment(50_000), comment(bytes)])
+    };
+    let rest = LIMIT - of(0).to_string().len();
+    preview(&fixture, &home, &review("COMMENT", &of(rest + 1))).expect_err("one byte over");
+    let args = review("COMMENT", &of(rest));
+    let cancel = AtomicBool::new(false);
+    for _ in 0..2 {
+        // each a new server: the second only has the record to answer from,
+        // and refuses the id if the comments it kept are not these.
+        let mcp = GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
+        mcp.approval_preview("submit_review", &args, &cancel)
+            .unwrap()
+            .unwrap();
+        let status = mcp.call("submit_review", &args, &cancel).unwrap();
+        assert_eq!(status.data.unwrap()["phase"], "applied");
+        let id = args["operation_id"].as_str().unwrap();
+        let known = run(service(&fixture, home.path(), "t1").operation(id)).unwrap();
+        assert_eq!(known["phase"], "applied", "{known}");
+    }
+    assert_eq!(fixture.count("POST", REVIEWS), 1);
+}
+
+#[test]
 fn malformed_comments_never_reach_github() {
     let fixture = Fixture::start(route);
     let home = home();
