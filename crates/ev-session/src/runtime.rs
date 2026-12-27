@@ -846,6 +846,8 @@ impl Session {
         if compact {
             return self.compact_on_request(compaction, connection, target, &tools, cancel);
         }
+        let mut tool_settings = settings.clone();
+        provider.model().clone_into(&mut tool_settings.model);
         let mut reasoning_base = match self.pin_reasoning(connection, provider.as_ref(), cancel) {
             Ok(base) => base,
             Err(error) => return (Usage::default(), Some(error.to_string())),
@@ -1053,7 +1055,7 @@ impl Session {
                     &tools,
                     &message.tool_calls,
                     (&request.tools, through),
-                    settings,
+                    &tool_settings,
                     cancel,
                 );
                 drop(tools_regime);

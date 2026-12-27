@@ -233,6 +233,9 @@ impl Scene {
         Self::with(|_, _| {})
     }
     fn with(setup: impl FnOnce(&mut Config, &Path)) -> Self {
+        Self::with_settings(settings_for_test(), setup)
+    }
+    fn with_settings(settings: Settings, setup: impl FnOnce(&mut Config, &Path)) -> Self {
         let recording = Recording::default();
         let root = std::env::temp_dir().join(format!("ev-prefix-{}", new_id()));
         fs::create_dir(&root).unwrap();
@@ -248,7 +251,7 @@ impl Scene {
                 &new_id(),
                 root.to_str().unwrap(),
                 vec!["PATH=/usr/bin:/bin".into()],
-                settings_for_test(),
+                settings,
                 None,
             )
             .unwrap();
@@ -785,6 +788,49 @@ fn nested_mcp_selections_survive_reload_and_fork_after_outer_failure() {
         assert_eq!(scene.offered(), ["mcp__local__zulu"]);
         scene.end();
     }
+}
+
+#[test]
+fn regression_selection_errors_do_not_evict_definitions_on_reload() {
+    let mut scene = Scene::new();
+    mcp_server(&scene.root);
+    let mut names = vec!["zulu".to_owned()];
+    names.extend((0..31).map(|i| format!("missing-{i}-{}", "x".repeat(1100))));
+    scene.turn(
+        input("select"),
+        vec![
+            calls(&[("mcp_select_tool", json!({"server":"local","tools":names}))]),
+            reply("selected"),
+        ],
+    );
+    assert_eq!(scene.offered(), ["mcp__local__zulu"]);
+    scene = scene.reload();
+    scene.turn(input("use after reload"), vec![reply("done")]);
+    assert_eq!(scene.offered(), ["mcp__local__zulu"]);
+    scene.end();
+}
+
+#[test]
+fn regression_subagent_inherits_resolved_turn_model() {
+    let mut settings = settings_for_test();
+    settings.model.clear();
+    let scene = Scene::with_settings(settings, |_, _| {});
+    lock(&scene.recording.replies).push_back(calls(&[(
+        "subagent",
+        json!({"task":"test","model":"inherit","provider":"override","effort":"high"}),
+    )]));
+    scene.session.submit("client", input("delegate")).unwrap();
+    let launch = || {
+        scene.session.events().into_iter().find_map(|mut event| {
+            (event["delegation"]["action"] == "start").then(|| event["delegation"].take())
+        })
+    };
+    wait(|| launch().is_some());
+    let intent = launch().unwrap();
+    scene.end();
+    assert_eq!(intent["model"], "test-model");
+    assert_eq!(intent["provider"], "override");
+    assert_eq!(intent["effort"], "high");
 }
 
 #[test]
