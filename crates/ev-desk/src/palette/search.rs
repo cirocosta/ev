@@ -35,9 +35,12 @@ pub(crate) struct Query {
 /// arbitrarily many terms, so keep only a fixed number of searchers.
 pub(super) struct Matcher<'q> {
     query: &'q Query,
-    /// Slice terms once for repeated ranking. The footer visits only one candidate.
-    words: Vec<&'q str>,
-    finders: Option<[OnceCell<Finder<'q>>; 4]>,
+    prepared: Option<[Term<'q>; 4]>,
+}
+
+struct Term<'q> {
+    word: &'q str,
+    finder: OnceCell<Finder<'q>>,
 }
 
 impl Query {
@@ -66,25 +69,27 @@ impl Query {
     pub(super) fn matcher(&self, prepare: bool) -> Matcher<'_> {
         Matcher {
             query: self,
-            words: if prepare {
-                self.words().collect()
-            } else {
-                Vec::new()
-            },
-            finders: prepare.then(Default::default),
+            prepared: prepare.then(|| {
+                let mut words = self.words();
+                std::array::from_fn(|_| Term {
+                    word: words.next().unwrap_or_default(),
+                    finder: OnceCell::new(),
+                })
+            }),
         }
     }
 }
 
 impl<'q> Matcher<'q> {
     fn parts(&self) -> impl Iterator<Item = (&'q str, Option<&OnceCell<Finder<'q>>>)> {
-        let inline = self.finders.is_none().then_some(self.query);
-        self.words
-            .iter()
-            .copied()
-            .chain(inline.into_iter().flat_map(Query::words))
-            .enumerate()
-            .map(|(i, word)| (word, self.finders.as_ref().and_then(|slots| slots.get(i))))
+        // The query owns the complete list, including duplicates. Slice
+        // words outside the prepared prefix only if ranking reaches them.
+        self.query.tokens.iter().enumerate().map(|(i, span)| {
+            match self.prepared.as_ref().and_then(|terms| terms.get(i)) {
+                Some(term) => (term.word, Some(&term.finder)),
+                None => (&self.query.text[span.clone()], None),
+            }
+        })
     }
 }
 
@@ -422,22 +427,32 @@ mod tests {
         let paste = Query::new(&"x".repeat(65_536));
         let matcher = paste.matcher(true);
         assert!(fields.rank(&matcher).is_none());
-        assert!(matcher.finders.unwrap()[0].get().is_none());
+        assert!(matcher.prepared.unwrap()[0].finder.get().is_none());
         assert_eq!(highlights("xxx", &paste), Vec::<Range<usize>>::new());
     }
 
     #[test]
-    fn one_shot_matching_keeps_duplicate_terms_without_allocating() {
+    fn matching_keeps_duplicate_terms_without_allocating() {
         use ev_gauge::alloc::{installed, thread_counts};
         assert!(installed());
         let fields = Fields::new("alpha", "beta");
-        for count in [1, 4, 65_536] {
-            let query = Query::new(&"b ".repeat(count));
+        // "et" needs a substring finder. "b" takes the single-byte path.
+        for (term, count) in [
+            ("et ", 0),
+            ("et ", 1),
+            ("et ", 4),
+            ("et ", 5),
+            ("b ", 65_536),
+        ] {
+            let query = Query::new(&term.repeat(count));
             let before = thread_counts();
             let rank = fields.rank(&query.matcher(false)).unwrap();
             assert_eq!(thread_counts(), before);
             assert_eq!(rank.metadata, count);
-            assert_eq!(fields.rank(&query.matcher(true)), Some(rank));
+            let before = thread_counts();
+            let prepared = fields.rank(&query.matcher(true)).unwrap();
+            assert_eq!(thread_counts(), before, "{count} terms");
+            assert_eq!(prepared, rank);
         }
     }
 
@@ -469,7 +484,7 @@ mod tests {
         let matcher = query.matcher(true);
         assert!(fields.rank(&matcher).is_some());
         assert_eq!(
-            matcher.finders.unwrap()[0].get().unwrap().needle(),
+            matcher.prepared.unwrap()[0].finder.get().unwrap().needle(),
             long.as_bytes()
         );
     }
