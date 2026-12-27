@@ -245,8 +245,8 @@ impl<'a> Machine<'a> {
     }
 
     /// The machine's parts come as separate arguments, each known to alias
-    /// no other, so the loop keeps the locals' and constants' addresses in
-    /// registers across the calls it makes, as it would for its own locals.
+    /// no other, so a call the loop makes with one of them cannot have
+    /// changed the rest, and the loop need not read those again after it.
     #[expect(
         clippy::too_many_lines,
         clippy::too_many_arguments,
@@ -269,7 +269,8 @@ impl<'a> Machine<'a> {
         loop {
             // the running function's locals, as a slice: only a call or a
             // return moves or grows them, and those leave the inner loop, so
-            // inside it the slice stays in registers like a function's own.
+            // inside it the slice is fixed, and an access to a local does
+            // not go back to the vector that a call resizes.
             let window = &mut locals[base..];
             let entered = loop {
                 let Some(&op) = ops.get(pc) else {
