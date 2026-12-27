@@ -49,7 +49,7 @@ fn home(width: f32) -> Rig {
     rig
 }
 
-const PICKERS: [&str; 3] = ["synthetic", "medium", "Permissions: ask"];
+const PICKERS: [&str; 2] = ["synthetic", "medium"];
 
 /// The right edge of the card's inside, where its field ends.
 fn edge(rig: &Rig) -> f32 {
@@ -119,7 +119,7 @@ fn with_less_room_the_hint_gives_way_and_the_controls_keep_a_row() {
 }
 
 #[test]
-fn at_the_narrowest_each_control_takes_a_row_and_start_sits_at_the_right() {
+fn controls_fit_in_the_narrow_footer() {
     // the pickers still fit side by side, Start under them
     let rig = home(736.0);
     nothing_past_the_edge(&rig, 736.0);
@@ -138,21 +138,8 @@ fn at_the_narrowest_each_control_takes_a_row_and_start_sits_at_the_right() {
         line.y + line.h <= message_box(&rig).y,
         "the line over the box"
     );
-    assert!(start.y >= picker.y + picker.h, "Start under the pickers");
-    // they do not: each picker on a row of its own
-    let rig = home(640.0);
-    nothing_past_the_edge(&rig, 640.0);
-    let mut below = 0.0;
-    for label in PICKERS {
-        let r = rect(&rig, label);
-        assert!(r.y >= below, "{label} at {} is under the one before", r.y);
-        below = r.y + r.h;
-    }
-    let start = rect(&rig, "Start");
-    let machine = rect(&rig, "Change machine");
     assert!(
-        machine.y + machine.h <= message_box(&rig).y,
-        "the line over the box"
+        start.y + start.h >= picker.y,
+        "Start is not above the pickers"
     );
-    assert!(start.y >= below, "Start last");
 }

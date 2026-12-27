@@ -1509,7 +1509,6 @@ fn close_retries_owned_cleanup_from_a_fresh_client_without_restarting() {
         .create(&ev_client::Create {
             id: ev_client::new_input_id(),
             cwd: owner.cwd.clone(),
-            permissions: "ask".into(),
             ..Default::default()
         })
         .unwrap();
@@ -2219,7 +2218,6 @@ fn human_session(root: &Path) -> String {
         .create(&ev_client::Create {
             id: ev_client::new_input_id(),
             cwd: root.canonicalize().unwrap().display().to_string(),
-            permissions: "ask".into(),
             ..ev_client::Create::default()
         })
         .unwrap();

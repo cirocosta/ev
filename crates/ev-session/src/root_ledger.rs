@@ -315,7 +315,6 @@ pub(crate) fn binding_from_journal(
         || start.machine != binding.machine
         || start.task != binding.task
         || start.cwd != binding.cwd
-        || start.permissions != binding.permissions
         || start.tree_budget != binding.tree_budget
         || start.max_active_subagents != binding.max_active_subagents
         || ev_protocol::child_id(&state.session.id, call) != child.session

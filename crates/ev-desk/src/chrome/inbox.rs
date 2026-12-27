@@ -163,12 +163,7 @@ fn card(ui: &mut Ui, styles: &Styles, card: &Card, at: usize, out: &mut Out) {
                 ui.label(Id::new("ago"), &card.ago, &styles.caption, false);
             });
             if !note.detail.is_empty() && note.question.is_none() {
-                let detail = if note.kind == "approval" {
-                    asked(&note.detail)
-                } else {
-                    &note.detail
-                };
-                ui.label_truncated(Id::new("detail"), detail, &styles.label);
+                ui.label_truncated(Id::new("detail"), &note.detail, &styles.label);
             }
             ui.label_truncated(Id::new("place"), &card.place, &styles.caption);
             if !note.done.is_empty() {
@@ -232,58 +227,9 @@ fn buttons(ui: &mut Ui, styles: &Styles, card: &Card, at: usize, out: &mut Out) 
         } else {
             &action.label
         };
-        // approving answers what waits (amber); every other action is
-        // secondary, even one the server marks primary: the panel shows
-        // one filled kind
-        let kind = if action.effect == "approve" {
-            Kind::Attention
-        } else {
-            Kind::Secondary
-        };
-        let spec = Button::new(kind, label).enabled(!card.busy);
+        let spec = Button::new(Kind::Secondary, label).enabled(!card.busy);
         if button(ui, styles, None, Id::new("act").with(index as u64), spec) {
             out.act = Some((at, index));
         }
-    }
-}
-
-/// What an approval notification asks to allow: its detail is the
-/// session's title, `: `, the tool and its hint, and the title could use
-/// up the one line the card has, so the tool and the command lead. The
-/// title is whatever precedes the first `: ` that a tool name follows; a
-/// detail with no such place stays whole.
-fn asked(detail: &str) -> &str {
-    let mut from = 0;
-    while let Some(at) = detail[from..].find(": ") {
-        let rest = &detail[from + at + 2..];
-        let tool = rest.split(' ').next().unwrap_or_default();
-        if !tool.is_empty()
-            && tool.chars().all(|c| {
-                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.' | '-')
-            })
-        {
-            return rest;
-        }
-        from += at + 2;
-    }
-    detail
-}
-
-#[cfg(test)]
-mod tests {
-    use super::asked;
-
-    #[test]
-    fn an_approval_card_leads_with_the_tool_and_the_command_not_the_title() {
-        assert_eq!(
-            asked("Fix the flaky scheduler test: shell rm -rf build"),
-            "shell rm -rf build"
-        );
-        // a title that holds a colon of its own
-        assert_eq!(
-            asked("Run these: 'touch a' and then: shell run touch hello.txt in /tmp/proj"),
-            "shell run touch hello.txt in /tmp/proj"
-        );
-        assert_eq!(asked("no tool here"), "no tool here");
     }
 }

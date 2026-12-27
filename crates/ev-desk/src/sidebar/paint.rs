@@ -48,7 +48,6 @@ const TITLE_MIN: f32 = 120.0;
 /// second ink, an unreachable machine faint, and nothing at rest.
 pub fn mark_word(mark: Mark) -> Option<(&'static str, u8)> {
     Some(match mark {
-        Mark::Approval => ("Approval", role::ACCENT),
         Mark::Question => ("Question", role::QUESTION),
         Mark::Working => ("Working", role::TEXT_2),
         Mark::Offline => ("Offline", role::TEXT_3),

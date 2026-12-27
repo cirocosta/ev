@@ -753,10 +753,11 @@ fn write_args(args: &Value, kind: &str) -> Result<(String, OperationRequest)> {
                 "use operation_id; the tool selects the write kind".into(),
             ));
         }
-        if let Some(head) = args.remove("head_sha")
-            && args.insert("commit_id".into(), head).is_some()
-        {
-            return Err(Error::Message("supply only head_sha".into()));
+        if args.contains_key("commit_id") {
+            return Err(Error::Message("unknown argument commit_id".into()));
+        }
+        if let Some(head) = args.remove("head_sha") {
+            args.insert("commit_id".into(), head);
         }
         let id = args
             .remove("operation_id")
@@ -773,9 +774,6 @@ fn write_args(args: &Value, kind: &str) -> Result<(String, OperationRequest)> {
         let (fields, required) = write_schema(kind);
         let mut keys = keys.clone();
         keys.retain(|key, _| !UNADVERTISED.contains(&key.as_str()));
-        if let Some(sha) = keys.remove("commit_id") {
-            keys.entry("head_sha").or_insert(sha);
-        }
         let mut errors = field_errors(tool, &keys, &fields, &required, true);
         if errors.is_empty() {
             errors.push(error.to_string().replace("commit_id", "head_sha"));
@@ -1979,7 +1977,7 @@ mod tests {
 
     #[test]
     fn merge_arguments_report_all_errors_before_dispatch() {
-        let error = write_args(&json!({"repository":"o/r","operation_id":"ab".repeat(16), "number":3, "commit_id":"short", "base":"main", "merge_method":"sqash"}), "pull.merge").err().unwrap().to_string();
+        let error = write_args(&json!({"repository":"o/r","operation_id":"ab".repeat(16), "number":3, "head_sha":"short", "base":"main", "merge_method":"sqash"}), "pull.merge").err().unwrap().to_string();
         for phrase in [
             "Nothing was sent",
             "merge_pull_request",
@@ -1990,6 +1988,15 @@ mod tests {
         ] {
             assert!(error.contains(phrase), "missing {phrase}: {error}");
         }
+    }
+
+    #[test]
+    fn merge_tool_rejects_commit_id() {
+        let mut args = merge_args();
+        args["commit_id"] = args["head_sha"].clone();
+        assert!(write_args(&args, "pull.merge").is_err());
+        args.as_object_mut().unwrap().remove("head_sha");
+        assert!(write_args(&args, "pull.merge").is_err());
     }
 
     fn held_write_fixture() -> Fixture {
@@ -2017,7 +2024,7 @@ mod tests {
 
     fn merge_args() -> Value {
         json!({"repository":"o/r", "operation_id":"ab".repeat(16), "number":3,
-            "base":"main", "commit_id":"1".repeat(40), "merge_method":"squash", "checks":"any"})
+            "base":"main", "head_sha":"1".repeat(40), "merge_method":"squash", "checks":"any"})
     }
 
     fn interrupt_before_claim(tool: &str, args: &Value, read: &str, method: &str, write: &str) {

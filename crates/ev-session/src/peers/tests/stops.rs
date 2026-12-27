@@ -640,7 +640,6 @@ impl TwoServers {
         let settings = Settings {
             provider: "test".into(),
             model: "stopper".into(),
-            permissions: "full-access".into(),
             ..Default::default()
         };
         let parent = near

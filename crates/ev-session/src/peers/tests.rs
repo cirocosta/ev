@@ -4,7 +4,7 @@ mod subagents;
 
 use super::*;
 use crate::tests::Script;
-use crate::{Config, Decision, Input, Parent, RuntimeFactory, Settings, new_id};
+use crate::{Config, Input, Parent, RuntimeFactory, Settings, new_id};
 use ev_protocol::model::{Message, ToolCall};
 use ev_provider::{Error, Provider};
 use std::{
@@ -60,15 +60,6 @@ impl Fixture {
             .clone()
     }
     fn session(&self, model: &str, id: &str, parent: Option<Parent>) -> Arc<Session> {
-        self.session_with_permissions(model, id, parent, "full-access")
-    }
-    fn session_with_permissions(
-        &self,
-        model: &str,
-        id: &str,
-        parent: Option<Parent>,
-        permissions: &str,
-    ) -> Arc<Session> {
         self.script(model);
         self.manager
             .create(
@@ -78,7 +69,6 @@ impl Fixture {
                 Settings {
                     provider: "test".into(),
                     model: model.into(),
-                    permissions: permissions.into(),
                     ..Settings::default()
                 },
                 parent,
@@ -369,7 +359,6 @@ fn delegated_metadata_checks_each_targets_revisions_and_controller() {
             Ok(Settings {
                 provider: "test".into(),
                 model: "assistant".into(),
-                permissions: "full-access".into(),
                 ..Settings::default()
             })
         })
@@ -1031,7 +1020,6 @@ fn submit_assistant(fixture: &Fixture) -> Arc<Session> {
             Ok(Settings {
                 provider: "test".into(),
                 model: "submitter".into(),
-                permissions: "full-access".into(),
                 ..Settings::default()
             })
         })
@@ -1147,7 +1135,6 @@ fn stored_recipient_accepts_mail_without_loading_or_recovery() {
                 Settings {
                     provider: "test".into(),
                     model: "stored".into(),
-                    permissions: "full-access".into(),
                     ..Settings::default()
                 },
                 None,
@@ -1717,7 +1704,6 @@ fn unloaded_mail_write_and_a_concurrent_load_both_complete_once() {
                     Settings {
                         provider: "test".into(),
                         model: "race".into(),
-                        permissions: "full-access".into(),
                         ..Settings::default()
                     },
                     None,
@@ -1760,7 +1746,6 @@ fn unloads_racing_mail_keep_every_receipt() {
                 Settings {
                     provider: "test".into(),
                     model: "race".into(),
-                    permissions: "full-access".into(),
                     ..Settings::default()
                 },
                 None,
@@ -1898,7 +1883,6 @@ impl crate::RemoteChildren for Machines {
             Settings {
                 provider: text(&description, "provider").into(),
                 model: text(&description, "model").into(),
-                permissions: text(&description, "permissions").into(),
                 ..Default::default()
             },
             Some(parent),
@@ -1957,9 +1941,6 @@ impl crate::RemoteChildren for Machines {
     }
     fn report(&self, handle: &crate::RemoteHandle, _: &AtomicBool) -> Result<Option<String>> {
         self.manager(&handle.machine)?.task_report(&handle.session)
-    }
-    fn decide(&self, _: &crate::RemoteHandle, _: Decision, _: &AtomicBool) -> Result<()> {
-        Err(SessionError::unavailable("unused"))
     }
     fn request_stop(&self, handle: &crate::RemoteHandle, cancel: &AtomicBool) -> Result<bool> {
         if self.3.load(Ordering::Acquire) {
@@ -2058,7 +2039,6 @@ fn remote_child_verifies_its_parent_and_mails_a_sibling_across_machines() {
     let settings = |model: &str| Settings {
         provider: "test".into(),
         model: model.into(),
-        permissions: "full-access".into(),
         ..Settings::default()
     };
     let cwd = root.to_str().unwrap();
@@ -2498,7 +2478,6 @@ fn unloaded_mail_shows_in_the_next_listing() {
                 Settings {
                     provider: "test".into(),
                     model: "listed".into(),
-                    permissions: "full-access".into(),
                     ..Settings::default()
                 },
                 None,
@@ -2544,7 +2523,6 @@ fn unloaded_mail_leaves_loads_of_other_sessions_running() {
                     Settings {
                         provider: "test".into(),
                         model: "other".into(),
-                        permissions: "full-access".into(),
                         ..Settings::default()
                     },
                     None,
@@ -3072,7 +3050,6 @@ fn remote_follower_reserves_before_launch_and_lost_reply_retries_released_work_w
             Settings {
                 provider: "test".into(),
                 model: "root".into(),
-                permissions: "full-access".into(),
                 ..Default::default()
             },
             None,
@@ -3135,7 +3112,6 @@ fn remote_follower_reserves_before_launch_and_lost_reply_retries_released_work_w
                 directory.to_str().unwrap(),
                 vec![],
                 Settings {
-                    permissions: "full-access".into(),
                     ..Default::default()
                 },
                 Some(Parent {

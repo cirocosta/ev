@@ -152,41 +152,6 @@ fn a_tool_output_folds_and_unfolds_and_its_row_grows() {
 }
 
 #[test]
-fn the_approve_button_sends_a_decide_request_and_the_approval_goes() {
-    let params = ev_live::Params {
-        approval_every: 1,
-        replay_events: 40,
-        events_per_sec: 100.0,
-        ..calm()
-    };
-    let mut rig = Rig::new(params, 1);
-    rig.settle("an approval waits", |desk| {
-        desk.feed().is_some_and(|f| f.snapshot().approval.is_some())
-    });
-    rig.pump();
-    let asked = rig
-        .desk()
-        .feed()
-        .and_then(|f| f.snapshot().approval.as_ref().map(|a| a.call_id.clone()))
-        .expect("the approval that waits");
-    let _deny = rig.decide_point(false);
-    rig.decide(true);
-    // the journal writes the decision, and that approval leaves the
-    // snapshot. Every tool round asks again, so the next one can already
-    // wait when a frame looks: the barrier is that this call is gone, not
-    // that nothing waits.
-    rig.settle("the approval was decided", |desk| {
-        desk.feed().is_some_and(|f| {
-            f.snapshot()
-                .approval
-                .as_ref()
-                .is_none_or(|a| a.call_id != asked)
-        })
-    });
-    assert!(rig.desk().requests().sessions().len() <= 1);
-}
-
-#[test]
 fn an_explicitly_collapsed_sidebar_without_persistence_stays_collapsed() {
     let (mut setup, firehose) = showcase::setup(calm(), 0);
     setup.persist = None;

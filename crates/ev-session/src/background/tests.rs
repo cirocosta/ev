@@ -49,7 +49,6 @@ fn source_session(manager: &Manager, root: &Path) -> Arc<Session> {
             vec![],
             Settings {
                 provider: "test".into(),
-                permissions: "full-access".into(),
                 ..Default::default()
             },
             None,
@@ -99,7 +98,6 @@ fn general_session(manager: &Manager) -> Arc<Session> {
             vec![],
             Settings {
                 provider: "test".into(),
-                permissions: "full-access".into(),
                 ..Default::default()
             },
             None,
@@ -539,7 +537,6 @@ fn ordinary_audit_uses_latest_turn_request_instead_of_first_session_input() {
             root.to_str().unwrap(),
             vec![],
             Settings {
-                permissions: "ask".into(),
                 ..Default::default()
             },
             None,
@@ -570,7 +567,6 @@ fn shutdown_cancels_inflight_audit_and_joins_worker() {
             root.to_str().unwrap(),
             vec![],
             Settings {
-                permissions: "ask".into(),
                 ..Default::default()
             },
             None,
@@ -643,7 +639,6 @@ fn decisions_disabled_while_waiting_for_shared_slot_does_not_dispatch_or_spend()
             root.to_str().unwrap(),
             vec![],
             Settings {
-                permissions: "ask".into(),
                 ..Default::default()
             },
             None,
@@ -744,7 +739,6 @@ fn already_audited_cold_session_is_not_loaded_by_periodic_tick() {
             root.to_str().unwrap(),
             vec![],
             Settings {
-                permissions: "ask".into(),
                 ..Default::default()
             },
             None,
@@ -1147,7 +1141,6 @@ fn ticks_unload_settled_sessions_and_leave_them_unloaded() {
                 vec![],
                 Settings {
                     provider: "test".into(),
-                    permissions: "full-access".into(),
                     ..Default::default()
                 },
                 None,
@@ -1572,7 +1565,6 @@ fn turned_session(manager: &Manager, root: &Path) -> Arc<Session> {
             Settings {
                 provider: "test".into(),
                 model: "test-model".into(),
-                permissions: "full-access".into(),
                 ..Default::default()
             },
             None,

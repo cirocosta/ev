@@ -965,18 +965,9 @@ impl Desk {
         {
             tab.data.follow_latest();
         }
-        // what answering the approval on the feed's row asks of the reader
-        let note = ui.state::<composer::decision::Note>(Id::new("approval-note"));
-        let note = note.text(
-            tab.data.composer.other_controller(),
-            tab.data.composer.decision_note(),
-        );
         let shown = tab.data.snapshot();
         let waits = crate::feed::model::Waits {
-            approval: shown.approval_row.filter(|_| !shown.closed),
             question: shown.question_row.filter(|_| !shown.closed),
-            busy: tab.data.composer.decision_row(),
-            note,
             cards: self.questions.cards(&tab.key),
             revision: 0,
         };

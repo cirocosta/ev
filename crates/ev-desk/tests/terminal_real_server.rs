@@ -143,7 +143,6 @@ fn scenario(scratch: &std::path::Path) {
             cwd: work.display().to_string(),
             provider: "codex".into(),
             model: "gpt-5.5".into(),
-            permissions: "full-access".into(),
             ..ev_client::Create::default()
         })
         .expect("a session");

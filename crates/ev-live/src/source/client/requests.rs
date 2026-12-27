@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use ev_client::{Error, SubmitOptions, Transport};
 use ev_protocol::command::{self, Command as Wire};
-use ev_protocol::{Answer, Decision, Input};
+use ev_protocol::{Answer, Input};
 
 use super::{Inner, transport_of};
 use crate::directory::SessionKey;
@@ -63,7 +63,6 @@ pub(super) async fn run_labels(
     route: crate::DirectoryRoute,
 ) -> Result<ev_protocol::session_labels::Receipt, RequestError> {
     let transport = session_transport(&inner, &session.machine, Some(&route)).await?;
-    require_label_support(transport.info().await)?;
     let result = transport
         .set_labels(&session.id, &request)
         .await
@@ -79,7 +78,6 @@ async fn input_route(
     inner: &Inner,
     session: &SessionKey,
     binding: Option<&crate::SubmitBinding>,
-    guarded_answer: bool,
 ) -> Result<super::registry::Routed, RequestError> {
     let machine = &session.machine;
     let route = if let Some(binding) = binding {
@@ -108,12 +106,6 @@ async fn input_route(
     }
     if !inner.registry.holds_capabilities(machine, &route) {
         return Err(RequestError::new(crate::source::START_ROUTE_LOST));
-    }
-    if guarded_answer && !support.guarded_answer {
-        inner.registry.recheck_capabilities(machine, &route);
-        return Err(RequestError::new(
-            "Upgrade the server to decline this question safely; nothing was sent",
-        ));
     }
     Ok(route)
 }
@@ -151,8 +143,7 @@ pub(super) async fn run_submit(
             "This command does not support a session binding.",
         ));
     }
-    let guarded_answer = matches!(command, Command::DeclineQuestion { .. });
-    let transport = input_route(&inner, &session, Some(&binding), guarded_answer)
+    let transport = input_route(&inner, &session, Some(&binding))
         .await?
         .transport;
     let result = if let Command::Planning { enabled } = command {
@@ -282,18 +273,6 @@ async fn send(
                 expected_incarnation: expected.map(str::to_owned),
             });
             transport.command(session, &shell).await.map(drop)
-        }
-        Command::Decide {
-            approval,
-            approved,
-            reason,
-        } => {
-            let decision = Decision {
-                approval,
-                approved,
-                reason,
-            };
-            transport.decide(session, &decision).await
         }
         Command::Answer { question, answers } => {
             let answer = Answer {
@@ -709,12 +688,6 @@ pub(super) async fn create_session(
     create: ev_client::Create,
 ) -> Result<crate::CreatedSession, RequestError> {
     let transport = session_transport(&inner, &machine, route.as_ref()).await?;
-    if create.labels.is_some() {
-        require_label_support(transport.info().await)?;
-        if route.as_ref().is_some_and(|r| !r.is_current()) {
-            return Err(RequestError::new(crate::source::START_ROUTE_LOST));
-        }
-    }
     // a create is safe to ask again under its id, so what can follow the
     // server's act (a lost answer, an unreadable 200, a proxy's word) is
     // uncertain: the session may exist, and a retry answers it
@@ -732,21 +705,6 @@ pub(super) async fn create_session(
         },
         incarnation: info.incarnation,
     })
-}
-
-fn require_label_support(info: Result<ev_client::Info, Error>) -> Result<(), RequestError> {
-    let info = info.map_err(|error| failure(&error, false, false))?;
-    if info.api != ev_protocol::API
-        || !info
-            .capabilities
-            .iter()
-            .any(|cap| cap == ev_protocol::session_labels::CAPABILITY)
-    {
-        return Err(RequestError::new(
-            "This server does not support session labels. Upgrade it or clear the Labels field.",
-        ));
-    }
-    Ok(())
 }
 
 pub(super) async fn has_assistant(
@@ -877,12 +835,6 @@ pub(super) async fn create_volume_session(
         } else {
             client.ok_or_else(moved)?
         };
-        if create.labels.is_some() {
-            require_label_support(client.info())?;
-            if route.as_ref().is_some_and(|route| !route.is_current()) {
-                return Err(moved());
-            }
-        }
         client
             .create_volume_session_early(&create, |step| {
                 if let Some(step) = step {
@@ -1009,7 +961,7 @@ async fn fork_work(
     if binding.is_some_and(|b| b.incarnation() != source_incarnation.as_deref()) {
         return Err(RequestError::new("The selected source session changed."));
     }
-    let route = input_route(inner, &source, binding, false).await?;
+    let route = input_route(inner, &source, binding).await?;
     let client = inner
         .registry
         .client_on_route(&source.machine, &route)
@@ -1515,12 +1467,7 @@ pub(super) async fn github_pulls(
                 .map(Reply::Written)
                 .map_err(client_error);
         }
-        Request::Write(scope, mut write) if scope.machine == machine && scope.route == current => {
-            // nothing was sent yet, so a failure to ask is a plain refusal
-            let known = route.capabilities().await.map_err(client_error)?;
-            if !known.pull_write_viewer {
-                write.expected_login = None;
-            }
+        Request::Write(scope, write) if scope.machine == machine && scope.route == current => {
             // the write went out through this route: what became of it is
             // worth hearing even if the route has been replaced since.
             return route
@@ -1775,7 +1722,7 @@ pub(super) async fn upload(
         .incarnation()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| failed("The session incarnation is unavailable."))?;
-    let route = input_route(&inner, &session, Some(&binding), false)
+    let route = input_route(&inner, &session, Some(&binding))
         .await
         .map_err(|error| failed(&error.to_string()))?;
     let mut attachment = route

@@ -140,7 +140,6 @@ fn settings() -> Settings {
     Settings {
         provider: "codex".into(),
         model: "test-model".into(),
-        permissions: "ask".into(),
         ..Settings::default()
     }
 }

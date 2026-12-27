@@ -152,25 +152,8 @@ pub struct App {
     pub client_id: String,
 }
 
-/// The server's assistant. Only a server that has one is asked, so that an
-/// older one is named as the reason.
 fn assistant(client: &Client) -> Result<SessionInfo> {
-    require_assistant(client)?;
     Ok(client.assistant()?)
-}
-
-fn require_assistant(client: &Client) -> Result<()> {
-    let info = client.info()?;
-    if !info
-        .capabilities
-        .iter()
-        .any(|capability| capability == ev_protocol::ASSISTANT_CAPABILITY)
-    {
-        return Err(Error::Message(
-            "that server has no assistant; upgrade ev there and restart it".into(),
-        ));
-    }
-    Ok(())
 }
 
 fn open_assistant(client: &Client) -> Result<SessionInfo> {
@@ -181,7 +164,6 @@ fn open_assistant(client: &Client) -> Result<SessionInfo> {
     {
         return Ok(session);
     }
-    require_assistant(client)?;
     Err(Error::Message(
         "no open assistant chapter on the selected server".into(),
     ))
@@ -1619,9 +1601,6 @@ fn run_turn(
         guard: &SUBMIT,
         expected,
     };
-    if detach {
-        turn_control::require_detach(client, args, session)?;
-    }
     let result = follow_turn(client, &session.id, submission, &resume, bound, observe);
     // the signal's watcher owns the exit; this bound outlives only its death.
     if STOPPING.load(Ordering::Acquire) {

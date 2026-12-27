@@ -93,7 +93,6 @@ async fn actual_background_shell_metrics_reach_machine_http_client() {
             Settings {
                 provider: "test".into(),
                 model: "test-model".into(),
-                permissions: "full-access".into(),
                 ..Settings::default()
             },
             None,

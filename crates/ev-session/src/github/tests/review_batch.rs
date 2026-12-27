@@ -49,7 +49,7 @@ fn route(world: &mut World, request: &Request, url: &str) -> Reply {
 
 fn review(event: &str, comments: &Value) -> Value {
     let mut args = json!({"repository": "o/r", "operation_id": "b7".repeat(16), "number": 3,
-        "commit_id": HEAD, "event": event, "review_login": "owner", "body": "two findings"});
+        "head_sha": HEAD, "event": event, "review_login": "owner", "body": "two findings"});
     if !comments.is_null() {
         args["comments"] = comments.clone();
         args["base_sha"] = json!(BASE);
@@ -142,6 +142,8 @@ fn misplaced_comments_are_all_named_before_sending() {
     fields.remove("repository");
     let id = fields.remove("operation_id").unwrap();
     fields.insert("id".into(), id);
+    let head = fields.remove("head_sha").unwrap();
+    fields.insert("commit_id".into(), head);
     fields.insert("kind".into(), json!("review.create"));
     let status = run(service(&fixture, home.path(), "t1").submit(
         OWNER,
@@ -259,6 +261,8 @@ fn an_unreadably_large_record_is_not_written_or_sent() {
     fields.remove("repository");
     let id = fields.remove("operation_id").unwrap();
     fields.insert("id".into(), id.clone());
+    let head = fields.remove("head_sha").unwrap();
+    fields.insert("commit_id".into(), head);
     fields.insert("kind".into(), json!("review.create"));
     let service = service(&fixture, home.path(), "t1");
     let result = run(service.submit(OWNER, REPO, "ios", serde_json::from_value(request).unwrap()));

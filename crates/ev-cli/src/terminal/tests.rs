@@ -396,7 +396,6 @@ fn session_status_reports_the_selected_place_settings_and_ended_usage() {
         provider: "fixture".into(),
         model: "small\nAccess".into(),
         effort: "high".into(),
-        ..Default::default()
     };
     ui.state.usage.input_tokens = 4200;
     ui.state.usage.output_tokens = 140;
@@ -4653,7 +4652,6 @@ fn settings_notices_compare_the_requested_fields() {
         provider: "current-provider".into(),
         model: "current-model".into(),
         effort: "high".into(),
-        ..Default::default()
     };
     for (change, applies) in [
         (serde_json::json!({"provider":"old-provider"}), false),
@@ -4873,7 +4871,7 @@ fn a_session_without_an_incarnation_cannot_borrow_one_from_replay() {
 }
 
 #[test]
-fn a_reconnected_peer_must_advertise_guarded_input_before_writes_resume() {
+fn a_reconnected_peer_must_match_api_before_writes_resume() {
     let (_dir, listener, client) = socket_client();
     let app = test_app();
     let (sender, updates) = mpsc::sync_channel(16);
@@ -4893,8 +4891,8 @@ fn a_reconnected_peer_must_advertise_guarded_input_before_writes_resume() {
     ui.update(Update::InputCapabilities(0, Ok(()))).unwrap();
     assert!(!ui.input_capability_ready);
     let mut request = crate::test_http::accept(&listener, "GET /v1/info");
-    let response = r#"{"api":11}"#;
-    respond(&mut request, "200 OK", response);
+    let response = format!(r#"{{"api":{}}}"#, ev_protocol::API - 1);
+    respond(&mut request, "200 OK", &response);
     drop(request);
     let failed = updates.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(matches!(

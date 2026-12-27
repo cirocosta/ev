@@ -292,7 +292,6 @@ impl Manager {
         environment: Vec<String>,
     ) -> Result<Arc<Session>> {
         description["incarnation"] = json!(new_id());
-        description["settings"]["permissions"] = json!("full-access");
         let journal = Journal::create(&self.path(id))?;
         let session = Session::new(self, journal, environment);
         {

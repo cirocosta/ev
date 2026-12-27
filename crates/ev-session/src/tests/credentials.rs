@@ -29,7 +29,6 @@ fn keyless_session() -> (PathBuf, Manager, Arc<Session>) {
             Settings {
                 provider: "local".into(),
                 model: "m".into(),
-                permissions: "full-access".into(),
                 ..Settings::default()
             },
             None,

@@ -2,7 +2,7 @@
 //! on the runtime so the UI pays only for the rows in view.
 //!
 //! Contract: rows are in path order. Siblings sort by attention first
-//! (approval or question), then running, then `updated` descending, then
+//! (question), then running, then `updated` descending, then
 //! key; a child follows its parent directly (depth + 1) and an orphan
 //! whose parent is not listed is a root. A new listing reuses the
 //! `Arc<Summary>` of each session whose fields did not change, and edits
@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use ev_client::{SESSION_APPROVAL, SESSION_CLOSED, SESSION_QUESTION, SESSION_RUNNING, SessionInfo};
+use ev_client::{SESSION_CLOSED, SESSION_QUESTION, SESSION_RUNNING, SessionInfo};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use crate::tree::{Change, Tree};
@@ -167,7 +167,6 @@ impl Interner {
 pub enum SessionStatus {
     Idle,
     Running,
-    Approval,
     Question,
     Closed,
 }
@@ -177,7 +176,6 @@ impl SessionStatus {
     pub fn from_name(name: &str) -> Self {
         match name {
             SESSION_RUNNING => Self::Running,
-            SESSION_APPROVAL => Self::Approval,
             SESSION_QUESTION => Self::Question,
             SESSION_CLOSED => Self::Closed,
             _ => Self::Idle,
@@ -187,7 +185,7 @@ impl SessionStatus {
     /// Sessions that wait for a person sort first, then running ones.
     fn rank(self) -> u8 {
         match self {
-            Self::Approval | Self::Question => 0,
+            Self::Question => 0,
             Self::Running => 1,
             Self::Idle | Self::Closed => 2,
         }
@@ -216,16 +214,6 @@ pub struct LastTurn {
     pub end: TurnEnd,
     /// The error that ended a failed turn.
     pub error: Option<Arc<str>>,
-}
-
-/// The approval that waits, as a listing shows it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ApprovalLine {
-    pub tool: Arc<str>,
-    pub effect: Arc<str>,
-    /// The call's arguments in one line.
-    pub hint: Arc<str>,
-    pub required: bool,
 }
 
 /// What the label routine says of a session, as the sidebar shows it.
@@ -278,14 +266,12 @@ pub struct Summary {
 }
 
 /// The facts of a summary that a session has only at times: while a turn
-/// runs, an approval or a question waits, or the server's label routine
+/// runs, a question waits, or the server's label routine
 /// and plan have something to say.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Extra {
     /// When the running turn started.
     pub started_ms: Option<i64>,
-    /// The approval that waits for the reader.
-    pub approval: Option<ApprovalLine>,
     /// The first question that waits for the reader.
     pub question: Option<Arc<str>>,
     pub label: Option<LabelLine>,
@@ -462,12 +448,6 @@ impl Extra {
     fn of(info: &SessionInfo, strings: &mut Interner) -> Option<Arc<Self>> {
         let extra = Self {
             started_ms: info.started.map(|t| t.timestamp_millis()),
-            approval: info.approval.as_ref().map(|a| ApprovalLine {
-                tool: strings.intern(&a.tool),
-                effect: a.effect.as_str().into(),
-                hint: a.hint.as_str().into(),
-                required: a.required,
-            }),
             question: info.question.as_ref().map(|q| {
                 q.questions
                     .first()

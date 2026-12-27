@@ -770,18 +770,7 @@ pub struct Edited {
     pub time: Option<Time>,
 }
 
-/// The permission mode that refuses every call with an effect outside the
-/// session's own journal, and asks no one.
-pub const PERMISSIONS_READ_ONLY: &str = "read-only";
-
-/// Whether `mode` names a permission mode. A session keeps the mode it
-/// starts with.
-pub fn valid_permissions(mode: &str) -> bool {
-    matches!(mode, "ask" | "full-access" | PERMISSIONS_READ_ONLY)
-}
-
-/// Who runs a session's turns, with which model, and how tools are
-/// approved. An empty provider is codex, ev's own loop.
+/// Who runs a session's turns, and with which model.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -791,8 +780,6 @@ pub struct Settings {
     pub model: String,
     #[serde(default)]
     pub effort: String,
-    #[serde(default)]
-    pub permissions: String,
 }
 
 /// Text a client submitted, with the id the client chose for it.
@@ -1940,7 +1927,6 @@ pub struct DelegationChange {
     pub machine: String,
     pub task: String,
     pub cwd: String,
-    pub permissions: String,
     pub status: String,
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1996,7 +1982,6 @@ pub struct DelegationState {
     pub machine: String,
     pub task: String,
     pub cwd: String,
-    pub permissions: String,
     pub status: String,
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -916,10 +916,6 @@ mod tests {
         assert!(!planning.enabled);
         assert!(planning.proposal.is_none());
         assert_eq!(owner.state.queue(), std::slice::from_ref(&input));
-        assert_eq!(
-            text(&owner.state.session["settings"], "permissions"),
-            "full-access"
-        );
         drop(owner);
         std::fs::remove_file(f.root.join(&f.path)).unwrap();
         f.session.submit("other-controller", input.clone()).unwrap();

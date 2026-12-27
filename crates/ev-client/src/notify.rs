@@ -33,7 +33,7 @@ pub struct Notification {
     pub updated: Time,
     #[serde(default)]
     pub read: bool,
-    /// How an action answered it, such as `Approved`.
+    /// How an action settled it.
     #[serde(default)]
     pub done: String,
     #[serde(default)]
@@ -58,8 +58,7 @@ pub struct Target {
     pub repo: String,
 }
 
-/// One way to answer a notification. `effect` is `open`, `approve`,
-/// `deny`, `answer`, `steer`, `retry`, or `dismiss`.
+/// One way to answer a notification. `effect` is `open`, `answer`, `steer`, `retry`, or `dismiss`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Action {
@@ -67,7 +66,6 @@ pub struct Action {
     pub label: String,
     pub effect: String,
     pub primary: bool,
-    pub approval: String,
     pub question: String,
     pub option: usize,
     pub text: String,

@@ -741,7 +741,6 @@ impl Desk {
                 && summary.parent.is_none()
                 && seen.unread(summary);
             let rank = match mark_of(summary, &row.descendants, false, unread) {
-                Mark::Approval => 0,
                 Mark::Question => 1,
                 Mark::NewResult => 2,
                 _ => return,
@@ -753,7 +752,6 @@ impl Desk {
         // the assistants have rows of their own, in the header
         for summary in snap.assistants.iter() {
             let rank = match summary.status {
-                ev_live::SessionStatus::Approval => 0,
                 ev_live::SessionStatus::Question => 1,
                 _ => continue,
             };

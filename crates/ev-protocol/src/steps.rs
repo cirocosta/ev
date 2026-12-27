@@ -250,6 +250,7 @@ mod tests {
                         ..Default::default()
                     },
                     result: None,
+                    recorded_approval: None,
                     human_shell: false,
                     child: None,
                 }),

@@ -264,7 +264,6 @@ impl Atlas {
                                                     "gpt-6.1-sol".into(),
                                                 )),
                                                 effort: Some("low".into()),
-                                                ..picker::Out::default()
                                             });
                                         }
                                     }

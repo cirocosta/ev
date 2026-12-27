@@ -12,7 +12,6 @@ const MAX_CALL_BYTES: usize = 255;
 pub enum LinkedStatus {
     Unknown,
     ObservedRunning,
-    WaitingApproval,
     WaitingQuestion,
 }
 
@@ -179,9 +178,7 @@ fn child_status(owner: &Inner, parent: &str, child: &str, call: &str) -> LinkedS
     {
         return LinkedStatus::Unknown;
     }
-    if owner.state.approval.is_some() {
-        LinkedStatus::WaitingApproval
-    } else if owner.state.question.is_some() {
+    if owner.state.question.is_some() {
         LinkedStatus::WaitingQuestion
     } else {
         LinkedStatus::ObservedRunning

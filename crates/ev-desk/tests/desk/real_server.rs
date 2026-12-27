@@ -135,7 +135,7 @@ impl Server {
         let client = self.client("probe");
         blocking(move || {
             let host = client.info().expect("info").host.expect("a host");
-            host.sessions.running + host.sessions.approval + host.sessions.idle
+            host.sessions.running + host.sessions.question + host.sessions.idle
         })
         .await
     }
@@ -194,7 +194,6 @@ fn create(client: &Client, work: &Path, n: u64) -> String {
             cwd: work.display().to_string(),
             provider: "codex".into(),
             model: "gpt-5.5".into(),
-            permissions: "full-access".into(),
             ..ev_client::Create::default()
         })
         .expect("a session");

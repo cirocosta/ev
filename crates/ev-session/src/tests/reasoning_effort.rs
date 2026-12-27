@@ -108,7 +108,6 @@ fn fixture_for(model: &str) -> (Capture, PathBuf, Manager, Arc<Session>) {
             provider: "codex".into(),
             model: model.into(),
             effort: "medium".into(),
-            ..settings_for_test()
         },
     );
     (capture, root, manager, session)

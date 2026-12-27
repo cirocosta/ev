@@ -234,7 +234,7 @@ impl Surface<'_> {
             ProcessStatus::Completed | ProcessStatus::Failed(_) => "Ran",
             ProcessStatus::Running => "Started",
             ProcessStatus::NotReported => "Observed",
-            ProcessStatus::Awaiting | ProcessStatus::AwaitingApproval => "Requested",
+            ProcessStatus::Awaiting => "Requested",
         };
         match (experiment, action) {
             (false, "Observed") => "Observed command".into(),
@@ -250,7 +250,7 @@ impl Surface<'_> {
             ProcessStatus::Completed | ProcessStatus::NotReported => (ToolState::Done, None),
             ProcessStatus::Failed(code) => (ToolState::Failed, Some(format!("exit {code}"))),
             ProcessStatus::Running => (ToolState::Background, None),
-            ProcessStatus::Awaiting | ProcessStatus::AwaitingApproval => (ToolState::Running, None),
+            ProcessStatus::Awaiting => (ToolState::Running, None),
         }
     }
 }

@@ -30,8 +30,6 @@ use super::{SessionKey, SessionStatus, Summary, TurnEnd, sibling_order};
 /// are counted separately; they are not actions for the reader to take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Attention {
-    /// An approval waits.
-    Approval,
     /// A question waits.
     Question,
     /// A turn runs.
@@ -44,7 +42,6 @@ impl Attention {
     /// What `summary` asks by its state.
     pub fn of(summary: &Summary) -> Self {
         match summary.status {
-            SessionStatus::Approval => Self::Approval,
             SessionStatus::Question => Self::Question,
             SessionStatus::Running => Self::Running,
             SessionStatus::Idle | SessionStatus::Closed => Self::Quiet,

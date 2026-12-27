@@ -157,7 +157,7 @@ fn listed(snap: &DirectorySnap, menu: &mut StatusMenu) {
     let mut working: Vec<&Arc<Summary>> = Vec::new();
     for summary in &snap.rows {
         match summary.status {
-            SessionStatus::Approval | SessionStatus::Question if !lost(&summary.key) => {
+            SessionStatus::Question if !lost(&summary.key) => {
                 waiting.push(summary);
             }
             // a session's own helpers are part of its work
@@ -488,7 +488,7 @@ mod tests {
 
     #[test]
     fn the_menu_names_who_needs_the_reader_and_who_works() {
-        use SessionStatus::{Approval, Idle, Question, Running};
+        use SessionStatus::{Idle, Question, Running};
         let session = |machine: &str, id: &str, status, at, depth| Summary {
             incarnation: None,
             key: SessionKey::new(machine, id),
@@ -511,7 +511,7 @@ mod tests {
             session("local", "helper", Running, 10, 1),
             session("local", "idle", Idle, 11, 0),
             session("local", "asks", Question, 2, 0),
-            session("local", long, Approval, 3, 0),
+            session("local", long, Question, 3, 0),
         ];
         rows.sort_by(|a, b| a.key.id.cmp(&b.key.id));
         directory.relist(&local, &rows);

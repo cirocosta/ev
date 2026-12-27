@@ -658,44 +658,6 @@ fn the_work_rail_ticks_without_running_the_display_clock() {
 }
 
 #[test]
-fn the_work_rail_yields_to_an_approval_then_leaves_at_turn_end() {
-    let running = head("idle", 4);
-    let (mut rig, bus) = Rig::with_bus(&running);
-    rig.resize(420.0, 700.0);
-    rig.nudge();
-    let (x, y, w, _) = rig.rect_of("Working").expect("the live work rail");
-    assert!(x >= 0.0 && x + w <= 420.0);
-    let (_, composer_y, _, _) = rig
-        .rect_of("Steer the running turn, or / for commands")
-        .expect("the composer");
-    assert!(y < composer_y);
-
-    let finished = calm_session();
-    let approval = finished
-        .lines()
-        .skip(4)
-        .take(2)
-        .collect::<Vec<_>>()
-        .join("\n");
-    bus.append(&approval);
-    rig.settle("approval", |desk| {
-        desk.feed().is_some_and(|f| f.facts().approval.is_some())
-    });
-    rig.nudge();
-    assert!(rig.center_of("Waiting for approval").is_some());
-    assert!(rig.center_of("Working").is_none());
-
-    let end = finished.lines().skip(6).collect::<Vec<_>>().join("\n");
-    bus.append(&end);
-    rig.settle("turn ended", |desk| {
-        desk.feed().is_some_and(|f| !f.facts().running)
-    });
-    rig.nudge();
-    assert!(rig.center_of("Waiting for approval").is_none());
-    assert!(rig.center_of("Working").is_none());
-}
-
-#[test]
 fn enter_steers_cmd_enter_queues_and_escape_stops_a_running_turn() {
     let (mut rig, bus) = Rig::with_bus(&head("idle", 4));
     assert!(rig.desk().feed().expect("feed").snapshot().running);
@@ -1088,26 +1050,6 @@ fn escape_stops_a_running_turn_and_otherwise_returns_to_the_feed() {
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     rig.type_text("lost");
     assert_eq!(rig.composer_text(), "kept");
-}
-
-#[test]
-fn approve_and_deny_send_the_decision() {
-    for approved in [true, false] {
-        let (mut rig, bus) = Rig::with_bus(&head("idle", 6));
-        // the buttons are on the feed's approval row, not in the composer
-        assert!(rig.center_of("Approve").is_none() && rig.center_of("Deny").is_none());
-        rig.decide(approved);
-        settle_sent(&mut rig, &bus, 1);
-        let Command::Decide {
-            approval,
-            approved: sent,
-            ..
-        } = bus.sent().remove(0)
-        else {
-            panic!("a decision");
-        };
-        assert_eq!((approval.as_str(), sent), ("a1", approved));
-    }
 }
 
 const ANSWER_FIELD: &str = "Write an answer or add detail to your choice";

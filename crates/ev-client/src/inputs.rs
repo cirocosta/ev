@@ -5,7 +5,6 @@ use std::time::Duration;
 
 impl crate::Info {
     /// Check the selected owner's API before sending guarded setup or input.
-    /// Same-version servers without this capability remain readable.
     pub fn require_session_inputs(&self) -> Result<(), Error> {
         if self.api != ev_protocol::API {
             let update = if self.api < ev_protocol::API {
@@ -17,16 +16,6 @@ impl crate::Info {
                 "server API {} is incompatible with API {}, upgrade the {update} before sending",
                 self.api,
                 ev_protocol::API
-            )));
-        }
-        if !self
-            .capabilities
-            .iter()
-            .any(|cap| cap == ev_protocol::SESSION_INPUTS_CAPABILITY)
-        {
-            return Err(Error::Invalid(format!(
-                "update the ev server to send input (requires {})",
-                ev_protocol::SESSION_INPUTS_CAPABILITY
             )));
         }
         Ok(())

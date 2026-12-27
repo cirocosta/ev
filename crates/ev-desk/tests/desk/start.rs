@@ -1793,8 +1793,6 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
     rig.click_label("test-model");
     rig.click_label("medium");
     rig.click_label("high");
-    rig.click_label("Permissions: ask");
-    rig.click_label("Read-only");
     ledger
         .failures
         .lock()
@@ -1837,7 +1835,6 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
             provider: "codex".into(),
             model: "test-model".into(),
             effort: "high".into(),
-            permissions: "read-only".into(),
         }
     );
     assert!(serde_json::to_value(request).unwrap().get("pod").is_none());
@@ -3290,7 +3287,7 @@ fn recovered_items_publish_their_clipped_buttons_even_when_only_context_scrolls(
         }
     };
     check(&rig);
-    rig.resize(640., 420.);
+    rig.resize(640., 390.);
     check(&rig);
     let button = rig
         .script
@@ -3582,12 +3579,13 @@ fn escape_on_home_closes_an_open_menu_before_the_page() {
     let (mut rig, _ledger) = rig();
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     rig.click_label("New session");
-    rig.click_label("Default permissions");
+    rig.click_label("Server default model");
+    rig.settle("Home has its model list", |desk| desk.start_lists_in());
     // Cmd-N on Home puts the keyboard back in the box, the menu still up
     rig.cmd('n', code::N);
-    assert!(rig.center_of("Read-only").is_some(), "the menu is open");
+    assert!(rig.center_of("test-model").is_some(), "the menu is open");
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
-    assert!(rig.center_of("Read-only").is_none(), "the menu closed");
+    assert!(rig.center_of("test-model").is_none(), "the menu closed");
     assert_eq!(page(&mut rig), Some("home"), "and the page stays");
 }
 

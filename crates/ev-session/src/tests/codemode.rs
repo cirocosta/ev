@@ -28,11 +28,6 @@ fn outer(session: &Session, id: &str) -> Value {
         .find(|e| text(&e["message"], "tool_call_id") == id)
         .map_or_else(|| panic!("no result for {id}"), |e| e["message"].clone())
 }
-fn ask(session: &Session) {
-    let mut owner = lock(&session.inner);
-    owner.state.session["settings"]["permissions"] = json!("ask");
-    owner.state.view.session.settings.permissions = "ask".into();
-}
 
 #[test]
 fn program_reduces_tool_data_without_sending_it_to_the_model() {
@@ -438,7 +433,6 @@ fn programs_iterate_search_results_without_approval_in_ask_mode() {
         (reduce total 0 f files (+ total (len (json (get (call "read_file" {"path":(concat "parts/" f)}) "data" "content"))))))"#;
     let script = Script::new(vec![program("outer", source)]);
     let (root, manager, session) = fixture(&script);
-    ask(&session);
     fs::create_dir(root.join("parts")).unwrap();
     for (name, rows) in [("a.json", "[1,2]"), ("b.json", "[3]")] {
         fs::write(root.join("parts").join(name), rows).unwrap();
@@ -624,7 +618,6 @@ fn deferred_stages_read_concrete_paths_in_ask_mode_without_leaking_intermediates
         (map reply replies (len (get reply "data" "content"))))"#;
     let script = Script::new(vec![program("outer", source)]);
     let (root, manager, session) = fixture(&script);
-    ask(&session);
     let private_content = "PRIVATE-DEFERRED-CONTENT\n";
     fs::write(root.join("index.json"), r#"["second.txt","first.txt"]"#).unwrap();
     fs::write(root.join("first.txt"), private_content).unwrap();

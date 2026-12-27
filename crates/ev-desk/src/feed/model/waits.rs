@@ -8,15 +8,11 @@ use ev_live::RowId;
 pub(crate) enum Action {
     ReadOnly,
     Ready,
-    Busy,
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct Waits {
-    pub approval: Option<RowId>,
     pub question: Option<RowId>,
-    pub busy: Option<RowId>,
-    pub note: Option<Arc<str>>,
     /// What this window is doing about each nonblocking question card,
     /// by the card's row. Shared until a card's state changes.
     pub cards: Arc<Cards>,
@@ -56,18 +52,10 @@ pub enum Phase {
 
 impl Waits {
     pub fn same(&self, other: &Self) -> bool {
-        self.approval == other.approval
-            && self.question == other.question
-            && self.busy == other.busy
-            && Arc::ptr_eq(&self.cards, &other.cards)
-            && match (&self.note, &other.note) {
-                (None, None) => true,
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                _ => false,
-            }
+        self.question == other.question && Arc::ptr_eq(&self.cards, &other.cards)
     }
 
-    pub fn targets(&self) -> [Option<RowId>; 2] {
-        [self.approval, self.question]
+    pub fn targets(&self) -> [Option<RowId>; 1] {
+        [self.question]
     }
 }

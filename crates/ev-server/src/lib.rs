@@ -902,7 +902,6 @@ mod tests {
                 cwd.to_str().unwrap(),
                 vec!["PATH=/usr/bin:/bin".into()],
                 ev_protocol::Settings {
-                    permissions: "ask".into(),
                     ..ev_protocol::Settings::default()
                 },
                 None,

@@ -478,6 +478,17 @@ pub fn build(
         Item::Approval {
             approval, decision, ..
         } => {
+            if let Some(call) = ev_protocol::approval_call(&cx.turn.items[..at], approval)
+                && call_of(cx, at, &approval.call_id).is_some_and(|call| call.row.is_some())
+                && matches!(&cx.turn.items[call], Item::Tool(_))
+            {
+                return Built::new(
+                    RowId::of(Kind::Approval, mix(cx.key, text_key(&approval.id))),
+                    Class::Hidden,
+                    out,
+                    start,
+                );
+            }
             let call = call_of(cx, at, &approval.call_id);
             let tool = call
                 .as_ref()
@@ -669,20 +680,8 @@ fn build_tool(
     if reported.is_none() && matches!(call.name.as_str(), "shell" | "experiment") {
         previews.remove(location);
     }
-    let mut surface =
+    let surface =
         process.map(|process| previews.surface(process, || hints::shared_hint(tool, cx.cwd)));
-    // only a turn that ended can retain an undecided approval after
-    // the session stopped waiting. skip the scan on ordinary appends.
-    if let Some(surface) = surface.as_mut()
-        && surface.status == ProcessStatus::Awaiting
-        && (cx.turn.end.is_some() || cx.transcript.state.approval.is_some())
-        && cx.turn.items.iter().any(|item| {
-            matches!(item, Item::Approval { approval, decision: None, .. }
-                if approval.call_id == call.id)
-        })
-    {
-        surface.status = ProcessStatus::AwaitingApproval;
-    }
     let (state, reason) = match (&surface, result) {
         (Some(surface), Some(r)) if !(r.failed || r.interrupted || r.skipped) => surface.state(),
         _ => tools::state(call, result),
@@ -849,7 +848,11 @@ fn build_tool(
         file_target: file_target(cx, tool).map(Box::new),
         agent_targets: agent_targets(cx, tool).map(Box::new),
         state,
-        reason: reason.as_deref().map(Into::into),
+        reason: tool
+            .recorded_approval
+            .as_deref()
+            .or(reason.as_deref())
+            .map(Into::into),
         duration_ms,
         output_lines,
         added,

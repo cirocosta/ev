@@ -98,9 +98,6 @@ pub(super) fn durable(state: &AuthoritativeState) -> Value {
     if !state.queue().is_empty() {
         blockers.push("queued_input");
     }
-    if state.approval.is_some() {
-        blockers.push("pending_approval");
-    }
     if state.question.is_some() || async_count > 0 {
         blockers.push("unresolved_question");
     }
@@ -127,7 +124,6 @@ pub(super) fn durable(state: &AuthoritativeState) -> Value {
         })),
         "last_final_answer_seq":(state.final_answer != 0).then_some(state.final_answer),
         "queue_count":state.queue().len(),
-        "pending_approval":state.approval.is_some(),
         "blocking_question":state.question.as_ref().map(|q| json!({"id":identity(text(q,"id"))})),
         "async_questions":{"count":async_count,"lineage":state.view.async_lineage(),"cards":cards},
         "metadata":{

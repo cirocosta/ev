@@ -33,8 +33,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::clip::{Clip, ClipKind, Clips};
 
 mod waits;
-#[cfg(test)]
-mod waits_tests;
 use super::search::{Found, Look};
 pub(crate) use waits::{Action, Cards, Waits};
 pub use waits::{Card, Phase};
@@ -218,9 +216,6 @@ pub struct FeedRow {
     next: Next,
     clip: Option<Clip>,
     found: Option<Found>,
-    /// What answering the pending approval asks of the reader and that it
-    /// is on its way, one fact a line.
-    note: Option<Arc<str>>,
     action: Action,
     wait_revision: u32,
     /// How many times the row's pictures asked for it to paint again.
@@ -321,25 +316,6 @@ impl FeedRow {
         self
     }
 
-    /// What answering the approval that waits asks of the reader.
-    pub fn note(&self) -> Option<&Arc<str>> {
-        self.note.as_ref()
-    }
-
-    /// A row with a note under its buttons, for painters' tests.
-    #[cfg(any(test, feature = "probe"))]
-    #[must_use]
-    pub fn with_note(mut self, note: &str) -> Self {
-        self.note = Some(note.into());
-        let mut hasher = rustc_hash::FxHasher::default();
-        std::hash::Hash::hash(note, &mut hasher);
-        #[allow(clippy::cast_possible_truncation)] // a revision fingerprint
-        {
-            self.wait_revision = std::hash::Hasher::finish(&hasher) as u32;
-        }
-        self
-    }
-
     /// What the window is doing about this row's question card.
     pub fn card(&self) -> Option<&Card> {
         self.card.as_ref()
@@ -348,11 +324,6 @@ impl FeedRow {
     /// whether this exact root wait offers its action to the reader.
     pub fn can_answer(&self) -> bool {
         self.action != Action::ReadOnly
-    }
-
-    /// its request was sent, but the exact journal target still waits.
-    pub fn answering(&self) -> bool {
-        self.action == Action::Busy
     }
 
     /// The search matches in the row's text, if it has any.
@@ -390,7 +361,6 @@ impl FeedRow {
             next,
             clip: None,
             found: None,
-            note: None,
             action: Action::Ready,
             pointed: false,
             wait_revision: 0,
@@ -916,15 +886,10 @@ impl FeedList {
         if self.history_folded && matches!(&*row.body, RowBody::Turn(_)) {
             default = Fold::Closed;
         }
-        // a pending approval folds a long effect to a few lines, and a
-        // click on the row shows all of it
-        let mut note = None;
         let allowed = match &*row.body {
-            RowBody::Approval(_) => self.waits.approval == Some(row.id),
             RowBody::Question(_) => self.waits.question == Some(row.id),
             _ => false,
         };
-        let busy = allowed && self.waits.busy == Some(row.id);
         let card = match &*row.body {
             RowBody::AsyncQuestion(card) => Some(
                 self.waits
@@ -936,18 +901,6 @@ impl FeedList {
             ),
             _ => None,
         };
-        if let RowBody::Approval(a) = &*row.body
-            && a.decision == ev_live::row::model::Decision::Pending
-        {
-            if allowed {
-                if super::paint::ask::hidden_lines(a) > 0 {
-                    default = Fold::Closed;
-                }
-                note.clone_from(&self.waits.note);
-            } else {
-                default = Fold::None;
-            }
-        }
         // a row of a cut message is open when the message is
         let open = match &clip {
             Some(c) => self.folds.is_open(c.head, c.default()),
@@ -964,13 +917,10 @@ impl FeedList {
             next,
             clip,
             found: self.look.as_ref().and_then(|l| Found::of(l, row.id.0)),
-            note,
-            action: if !allowed {
-                Action::ReadOnly
-            } else if busy {
-                Action::Busy
-            } else {
+            action: if allowed {
                 Action::Ready
+            } else {
+                Action::ReadOnly
             },
             // a card paints again whenever the window's state of cards does
             wait_revision: if allowed || card.is_some() {

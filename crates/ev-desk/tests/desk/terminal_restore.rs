@@ -319,7 +319,7 @@ fn the_workbench_keeps_the_old_shape_and_the_fields_it_does_not_know() {
     assert_eq!(file["future"], json!(7));
     let column = &file["content"]["state"]["workbench"]["columns"][0];
     assert_eq!(column["pane"], json!({"split": 2}));
-    assert!(file["content"]["state"]["surfaces"].is_array());
+    assert!(file["content"]["state"].get("surfaces").is_none());
     let machine = owner.machine.to_string();
     let session = owner.id.to_string();
     let tabs = tabs_of(&file);

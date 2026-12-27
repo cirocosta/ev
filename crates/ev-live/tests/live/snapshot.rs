@@ -112,37 +112,6 @@ fn the_open_turn_entry_distinguishes_reused_ids_at_the_same_time() {
 }
 
 #[test]
-fn a_pending_approval_shows_until_it_is_decided() {
-    let events = load("approval");
-    let mut folder = Folder::new("s".into());
-    // up to the approval request (seq 6).
-    folder.apply(signals(&events[..6]));
-    let waiting = snap(&mut folder);
-    let approval = waiting.approval.as_ref().expect("a pending approval");
-    assert_eq!(approval.tool, "subagent");
-    assert!(
-        approval.effect.starts_with("subagent on xp"),
-        "{approval:?}"
-    );
-    assert_eq!(approval.id, "0d752670d4fbf76a0d2eb0b41ba4e394");
-    assert!(waiting.question.is_none());
-
-    // an unrelated event keeps the very same Arc: nothing is cloned.
-    folder.apply(vec![at(0, "status", &json!({"activity": "waiting"}))]);
-    let again = snap(&mut folder);
-    assert!(Arc::ptr_eq(
-        approval,
-        again.approval.as_ref().expect("still waiting")
-    ));
-
-    folder.apply(signals(&events[6..7]));
-    assert!(
-        snap(&mut folder).approval.is_none(),
-        "the decision clears it"
-    );
-}
-
-#[test]
 fn a_pending_question_carries_its_options() {
     let events = load("question");
     let mut folder = Folder::new("s".into());
@@ -154,7 +123,6 @@ fn a_pending_question_carries_its_options() {
     assert_eq!(question.questions[0].options.len(), 2);
     assert_eq!(question.questions[1].options.len(), 3);
     assert!(question.questions[1].multiple);
-    assert!(waiting.approval.is_none());
     folder.apply(signals(&events[6..7]));
     assert!(snap(&mut folder).question.is_none(), "the answer clears it");
 }

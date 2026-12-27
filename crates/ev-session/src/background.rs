@@ -939,7 +939,6 @@ fn source_kind(kind: &str) -> bool {
             | "message"
             | "turn.start"
             | "turn.end"
-            | "approval"
             | "question"
             | "answer"
             | "decision"
@@ -1063,7 +1062,7 @@ fn publication(exchange: &Value) -> Value {
 }
 /// The label's state, with `waiting` decided by the session rather than by
 /// the companion's reading of a batch that may lag it: a session waits only
-/// on an open question or approval. A question asked in prose alone does
+/// on an open question. A question asked in prose alone does
 /// not count; the ask tool records the ones that do. A batch `behind` a
 /// finished turn's answer read that turn as running, so the session
 /// decides its whole state.
@@ -1089,7 +1088,7 @@ fn publish_observation(root: &Session, mut observation: Value) -> Result<Value> 
     let proposed = text(&observation["label"], "state").to_owned();
     observation["label"]["state"] = json!(grounded_state(
         proposed,
-        owner.state.question.is_some() || owner.state.approval.is_some(),
+        owner.state.question.is_some(),
         owner.state.turn.is_some(),
         behind,
     ));

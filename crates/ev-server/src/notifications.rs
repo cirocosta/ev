@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use axum::response::Response;
-use ev_protocol::{Answer, Decision, Input, authority::text};
+use ev_protocol::{Answer, Input, authority::text};
 use ev_store::notify::{Acted, Settle};
 use serde::Deserialize;
 use serde_json::Value;
@@ -45,7 +45,7 @@ impl Queue {
 }
 /// Whether a session change of `kind`, a record kind or a change the
 /// session names, can change its notifications. They follow the session's
-/// summary: status, approval, question, goal, last turn ending, and title.
+/// summary: status, question, goal, last turn ending, and title.
 /// The record kinds a turn appends most, its messages, prompts, and tool
 /// evidence, change none of these, so they wake no refresh.
 pub(crate) fn affects(kind: &str) -> bool {
@@ -249,14 +249,6 @@ fn finish(call: &Call, request: &Act, acted: Acted) -> Result<(), ServerError> {
         session.claim(client)?;
     }
     match action.effect.as_str() {
-        "approve" | "deny" => session.decide(
-            client,
-            Decision {
-                approval: action.approval.clone(),
-                approved: action.effect == "approve",
-                ..Decision::default()
-            },
-        )?,
         "answer" => session.answer(
             client,
             Answer {

@@ -110,11 +110,9 @@ pub(super) struct Routed {
 #[allow(clippy::struct_excessive_bools)] // one flag for each capability
 pub(super) struct Capabilities {
     pub(super) session_inputs: Result<(), ev_client::Error>,
-    pub(super) guarded_answer: bool,
     pub(super) file_read: bool,
     pub(super) assistant: bool,
     pub(super) named_assistants: bool,
-    pub(super) pull_write_viewer: bool,
 }
 
 impl Routed {
@@ -127,11 +125,9 @@ impl Routed {
                 };
                 Ok(Capabilities {
                     session_inputs: info.require_session_inputs(),
-                    guarded_answer: has(ev_protocol::GUARDED_ANSWER_CAPABILITY),
                     file_read: has(ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY),
                     assistant: has(ev_protocol::ASSISTANT_CAPABILITY),
                     named_assistants: has(ev_protocol::NAMED_ASSISTANTS_CAPABILITY),
-                    pull_write_viewer: has(ev_protocol::PULL_WRITE_VIEWER_CAPABILITY),
                 })
             })
             .await
@@ -766,52 +762,6 @@ mod tests {
         assert!(registry.transcript_route("remote", &origin).is_none());
     }
 
-    #[tokio::test]
-    async fn declining_on_an_old_server_does_not_invalidate_an_unrelated_supported_request() {
-        let registry = Registry::new();
-        registry.found(
-            vec![Server {
-                machine: "remote".into(),
-                client: Client::from_url("http://127.0.0.1:1234", "regression").unwrap(),
-                local: false,
-                host: None,
-                build: String::new(),
-            }],
-            Instant::now(),
-        );
-        let decline = registry.routed("remote").unwrap();
-        let send = registry.routed("remote").unwrap();
-        decline
-            .capabilities
-            .set(super::Capabilities {
-                session_inputs: Ok(()),
-                guarded_answer: false,
-                file_read: false,
-                assistant: false,
-                named_assistants: false,
-                pull_write_viewer: false,
-            })
-            .unwrap();
-        assert!(send.capabilities().await.unwrap().session_inputs.is_ok());
-        assert!(!decline.capabilities().await.unwrap().guarded_answer);
-
-        // Schedule the refusal between the unrelated probe and its route check.
-        registry.recheck_capabilities("remote", &decline);
-        assert!(registry.holds_route("remote", &send));
-        assert!(registry.holds_capabilities("remote", &send));
-
-        let retry = registry.routed("remote").unwrap();
-        assert!(retry.capabilities.get().is_none(), "retry must probe again");
-        registry.recheck_capabilities("remote", &decline);
-        assert!(Arc::ptr_eq(
-            &retry.capabilities,
-            &registry.routed("remote").unwrap().capabilities
-        ));
-        registry.reset_capabilities("remote", send.generation);
-        assert!(!registry.holds_capabilities("remote", &send));
-        assert!(!registry.holds_capabilities("remote", &retry));
-    }
-
     #[test]
     fn capability_cache_expires_on_reconnect_and_route_replacement() {
         let server = |address| Server {
@@ -866,17 +816,14 @@ mod tests {
             .capabilities
             .set(super::Capabilities {
                 session_inputs: Ok(()),
-                guarded_answer: false,
                 file_read: true,
                 assistant: false,
                 named_assistants: false,
-                pull_write_viewer: false,
             })
             .unwrap();
         assert!(initial.capabilities().await.unwrap().file_read);
-        assert!(!decline.capabilities().await.unwrap().guarded_answer);
 
-        // A refused decline rotates the probe after the watch was admitted,
+        // A recheck rotates the probe after the watch was admitted,
         // but before the reply contradicts its positive file capability.
         registry.recheck_capabilities("remote", &decline);
         let preflight = registry.routed("remote").unwrap();
@@ -898,11 +845,9 @@ mod tests {
             .capabilities
             .set(super::Capabilities {
                 session_inputs: Ok(()),
-                guarded_answer: true,
                 file_read: true,
                 assistant: false,
                 named_assistants: false,
-                pull_write_viewer: false,
             })
             .unwrap();
         assert!(retried.capabilities().await.unwrap().file_read);

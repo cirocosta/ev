@@ -805,12 +805,12 @@ fn a_long_title_leaves_the_state_word_on_the_sidebar() {
     let title = "Plan the migration of every billing service to the new cluster";
     let server = Arc::new(Server::default());
     *server.title.lock().unwrap() = Some(title.into());
-    *server.status.lock().unwrap() = Some(ev_live::SessionStatus::Approval);
+    *server.status.lock().unwrap() = Some(ev_live::SessionStatus::Question);
     let mut rig = rig(&server);
-    let row = format!("{title}, alpha, Approval");
+    let row = format!("{title}, alpha, Question");
     rig.settle_frame("its row shows", |rig| rig.rect_of(&row).is_some());
     let (x, _, width, _) = rig.rect_of(&row).expect("the assistant's row");
-    let (at, _, word, _) = rig.rect_of("Approval").expect("its state word");
+    let (at, _, word, _) = rig.rect_of("Question").expect("its state word");
     assert!(word > 0.0, "the word has no room");
     assert!(
         at + word <= x + width,
@@ -823,7 +823,7 @@ fn a_long_title_leaves_the_state_word_on_the_sidebar() {
 #[test]
 fn next_needing_you_goes_to_an_assistant_that_waits() {
     for status in [
-        ev_live::SessionStatus::Approval,
+        ev_live::SessionStatus::Question,
         ev_live::SessionStatus::Question,
     ] {
         let server = Arc::new(Server::default());

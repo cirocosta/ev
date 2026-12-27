@@ -58,7 +58,6 @@ fn camera_fixture(script: &Script) -> (PathBuf, Manager, Arc<Session>) {
             Settings {
                 provider: "test".into(),
                 model: "test-model".into(),
-                permissions: "full-access".into(),
                 ..Settings::default()
             },
             None,
