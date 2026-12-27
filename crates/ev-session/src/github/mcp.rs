@@ -1145,6 +1145,7 @@ impl Builtin for GithubMcp {
                     Error(match e.reason {
                         Some("github_write_delivery_uncertain") => format!("{e}\nWrite delivery is uncertain. {inspect}"),
                         Some("github_write_create_applied_labels_unsent") => format!("{e}\n{inspect}"),
+                        Some("github_write_replay") => e.to_string(),
                         Some("github_write_applied") => format!("{e}\nGitHub applied the write; do not resend it. Read the target in repository={repo:?} to verify the change."),
                         Some("github_write_refused") => format!("{e}\nGitHub did not apply the write. Resolve the refusal before calling {tool} for repository={repo:?}."),
                         _ => format!("{e}\nNo write was sent by this call. Resolve the reported problem before calling {tool} for repository={repo:?}."),

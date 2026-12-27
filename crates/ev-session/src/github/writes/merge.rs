@@ -158,9 +158,7 @@ impl Service {
             )
             .await;
         match answer {
-            Err(Transport::NotSent) => Outcome::Rejected(SessionError::unavailable(
-                "GitHub was not reachable; nothing was sent",
-            )),
+            Err(Transport::NotSent) => Outcome::not_sent(),
             Err(Transport::Lost(message)) => Outcome::Unknown(format!(
                 "the reply from GitHub was lost ({message}); the merge may have happened"
             )),
