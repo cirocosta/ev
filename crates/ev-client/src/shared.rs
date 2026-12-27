@@ -872,9 +872,7 @@ impl Transport {
         session: &str,
         working: &crate::WorkingFile,
     ) -> Result<Option<String>, Error> {
-        let Some(version) = &working.head_version else {
-            return Ok(working.file.git_head.clone());
-        };
+        let version = &working.head_version;
         self.file_head_for(session, &working.file.path, version)
             .await
     }

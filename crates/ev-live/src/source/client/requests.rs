@@ -1521,7 +1521,8 @@ pub(super) async fn open_file(
     if !inner.registry.holds_route(&session.machine, &route) {
         return Err(RequestError::new("The machine connection changed").into());
     }
-    let head = working.head_version.map(|version| {
+    let head = {
+        let version = working.head_version;
         let path = working.file.path.clone();
         let fetch: crate::DeferredHead = Box::pin(async move {
             if !inner.registry.holds_route(&session.machine, &route) {
@@ -1540,8 +1541,8 @@ pub(super) async fn open_file(
             }
         });
         fetch
-    });
-    Ok((working.file, head))
+    };
+    Ok((working.file, Some(head)))
 }
 
 pub(super) async fn check_file(
@@ -1551,33 +1552,15 @@ pub(super) async fn check_file(
     version: String,
     known_route: Option<crate::FolderRoute>,
 ) -> Result<crate::file::FileCheck, crate::FileReadError> {
-    let route = if let Some(route) = inner.registry.routed_file(&session.machine) {
+    let route = if let Some(route) = inner.registry.routed(&session.machine) {
         route
     } else {
         inner.discover_for_request().await;
         inner
             .registry
-            .routed_file(&session.machine)
+            .routed(&session.machine)
             .ok_or_else(|| RequestError::new(&inner.registry.unknown(&session.machine)))?
     };
-    if route.file_blocked {
-        return Err(crate::FileReadError::UpdateRequired);
-    }
-    let supported = route
-        .capabilities()
-        .await
-        .map_err(|error| crate::file::read_error(&error))?
-        .file_read;
-    if !inner
-        .registry
-        .holds_file_capabilities(&session.machine, &route)
-    {
-        return Err(RequestError::new("The machine connection changed").into());
-    }
-    if !supported {
-        inner.registry.refuse_file_watch(&session.machine, &route);
-        return Err(crate::FileReadError::UpdateRequired);
-    }
     // background admission may have queued this check while discovery replaced the route.
     let version = if known_route
         .as_ref()
@@ -1591,19 +1574,10 @@ pub(super) async fn check_file(
         .transport
         .file_working_if_changed(&session.id, &path, version)
         .await;
-    if !inner
-        .registry
-        .holds_file_capabilities(&session.machine, &route)
-    {
+    if !inner.registry.holds_file_route(&session.machine, &route) {
         return Err(RequestError::new("The machine connection changed").into());
     }
     let file = file.map_err(|error| crate::file::read_error(&error))?;
-    if file.as_ref().is_some_and(|file| {
-        !file.conditional || (!version.is_empty() && file.file.version == version)
-    }) {
-        inner.registry.refuse_file_watch(&session.machine, &route);
-        return Err(crate::FileReadError::UpdateRequired);
-    }
     Ok(crate::file::FileCheck {
         file: file.map(|working| working.file),
         current: Some(route.file_current),

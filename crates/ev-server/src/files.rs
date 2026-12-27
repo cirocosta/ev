@@ -44,9 +44,6 @@ pub(crate) fn read_session(
     if defer_head {
         let version = file["version"].as_str().expect("working file version");
         file["head_version"] = json!(head_version(version, &target));
-        if known_version.is_some() {
-            file["conditional"] = json!(true);
-        }
     } else if let Some(head) = target_git_head(&target) {
         file["git_head"] = json!(head);
     }

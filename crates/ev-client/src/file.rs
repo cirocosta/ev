@@ -140,8 +140,7 @@ impl Client {
         )
     }
 
-    /// Ask for working text and its save version without Git. Older servers
-    /// ignore the query flag and include the baseline in the same response.
+    /// Ask for working text and its save version without Git.
     pub fn file_working(&self, session: &str, path: &str) -> Result<WorkingFile, Error> {
         self.get_json_bounded(
             &file_path(session, path, true),
@@ -157,9 +156,7 @@ impl Client {
     /// Keep the working draft on follow-up failure and apply a baseline only
     /// to the load that requested it.
     pub fn file_head(&self, session: &str, working: &WorkingFile) -> Result<Option<String>, Error> {
-        let Some(version) = &working.head_version else {
-            return Ok(working.file.git_head.clone());
-        };
+        let version = &working.head_version;
         let route = file_head_path(session, &working.file.path, version);
         let reply: FileHead = self.get_json_with_timeout(&route, crate::HEAD_TIMEOUT)?;
         Ok(reply.git_head)
@@ -231,11 +228,8 @@ pub(crate) fn file_head_path(session: &str, path: &str, version: &str) -> String
 pub struct WorkingFile {
     #[serde(flatten)]
     pub file: FileContent,
-    /// Opaque token for the HEAD lookup, absent on older servers.
-    pub head_version: Option<String>,
-    /// The server recognized a conditional working-file check.
-    #[serde(default)]
-    pub conditional: bool,
+    /// Opaque token for the HEAD lookup.
+    pub head_version: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -592,20 +586,13 @@ mod async_tests {
     }
 
     #[tokio::test]
-    async fn conditional_working_reads_accept_null_and_legacy_full_replies() {
+    async fn conditional_working_reads_return_only_changes() {
         let (transport, mut seen, task) = serve(vec![
             ok("null"),
-            ok(r#"{"path":"a b","content":"unchanged","version":"v&1","git_head":"old"}"#),
             ok(r#"{"path":"a b","content":"changed","version":"v2","head_version":"head"}"#),
-            ok(r#"{"path":"a b","content":"current","version":"v3","head_version":"head","conditional":true}"#),
         ])
         .await;
-        for expected in [
-            None,
-            Some(("unchanged", "v&1", None, false)),
-            Some(("changed", "v2", Some("head"), false)),
-            Some(("current", "v3", Some("head"), true)),
-        ] {
+        for expected in [None, Some(("changed", "v2", "head"))] {
             let answer = transport
                 .file_working_if_changed("s/1", "a b", "v&1")
                 .await
@@ -614,8 +601,7 @@ mod async_tests {
                 answer.as_ref().map(|working| (
                     working.file.content.as_str(),
                     working.file.version.as_str(),
-                    working.head_version.as_deref(),
-                    working.conditional
+                    working.head_version.as_str()
                 )),
                 expected
             );

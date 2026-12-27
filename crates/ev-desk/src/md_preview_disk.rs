@@ -288,10 +288,9 @@ impl DiskFollow {
     }
 
     pub(crate) fn status(&self, ui: &mut Ui, showing_disk: bool, dirty: bool) {
-        use ev_live::FileReadError::{Failed, Missing, Unsupported, UpdateRequired};
+        use ev_live::FileReadError::{Failed, Missing, Unsupported};
         let words = match &self.error {
             Some(Missing(_)) => "File missing; preview is not current.",
-            Some(UpdateRequired) => "Update the server to follow file changes.",
             Some(Failed(_)) => "Could not check the file; preview is not current.",
             None if !self.route_current() => "File connection changed; checking for updates.",
             Some(Unsupported { .. }) => "File is not supported text; preview is not current.",
