@@ -15,8 +15,10 @@ type Fail = (String, Option<usize>);
 const CANCEL_INTERVAL: u64 = 1024;
 /// Steps to encode one item of a collection; see [`charge_encoding`].
 const ENCODED_ITEM: u64 = 8;
-/// The most values a run's locals and operand stack hold together. Without
-/// calls a program's length bounds both; with them only this does.
+/// The most values a run's locals and operand stack may hold together when
+/// a call opens another window. Without calls a program's length bounds
+/// both; with them only this does. Between two calls the stack grows by at
+/// most the operands one function's code can push, which its length bounds.
 const LIVE_SLOTS: usize = 1 << 20;
 /// Open iterations beyond this many start empty instead of reserving room
 /// for a result as long as their input: reserving costs no steps, so
@@ -197,195 +199,218 @@ impl<'a> Machine<'a> {
         host: &mut dyn Host,
         trace: &mut T,
     ) -> Result<Stop, Fail> {
-        let outcome = self.dispatch(host, trace);
+        let outcome = Self::dispatch(
+            &mut self.vm,
+            &self.consts,
+            &mut self.locals,
+            &mut self.calls,
+            &mut self.base,
+            &mut self.pc,
+            host,
+            trace,
+        );
         if let Err((_, Some(pc))) = &outcome {
             self.pc = *pc;
         }
         outcome
     }
 
-    #[expect(clippy::too_many_lines, reason = "hot ops stay in one dispatch loop")]
+    /// The machine's parts come as separate arguments, each known to alias
+    /// no other, so the loop keeps the locals' and constants' addresses in
+    /// registers across the calls it makes, as it would for its own locals.
+    #[expect(
+        clippy::too_many_lines,
+        clippy::too_many_arguments,
+        reason = "hot ops stay in one dispatch loop, over state it owns alone"
+    )]
     #[inline]
-    fn dispatch<T: Trace>(&mut self, host: &mut dyn Host, trace: &mut T) -> Result<Stop, Fail> {
-        let Self {
-            consts,
-            locals,
-            base: window,
-            calls,
-            pc: resume,
-            vm,
-        } = self;
+    fn dispatch<T: Trace>(
+        vm: &mut Vm<'a>,
+        consts: &[Value],
+        locals: &mut Vec<Value>,
+        calls: &mut Vec<Call>,
+        start: &mut usize,
+        resume: &mut usize,
+        host: &mut dyn Host,
+        trace: &mut T,
+    ) -> Result<Stop, Fail> {
         let ops = &vm.program.ops[..];
         let mut pc = *resume;
-        // the window moves only on a call or return, which write it back.
-        let mut base = *window;
-        while let Some(&op) = ops.get(pc) {
-            if T::ON && trace.before(pc) {
-                *resume = pc;
-                return Ok(Stop::Paused);
-            }
-            let stack = &mut vm.stack;
-            match op {
-                Op::Const(i) => stack.push(consts[i as usize].clone()),
-                Op::Load(slot) => stack.push(locals[base + slot as usize].clone()),
-                Op::Store(slot) => put(&mut locals[base + slot as usize], pop(stack)),
-                Op::Clear(slot) => put(&mut locals[base + slot as usize], Value::Null),
-                Op::Pop => release(pop(stack)),
-                Op::Jump(target) => {
-                    pc = target as usize;
-                    continue;
+        let mut base = *start;
+        loop {
+            // the running function's locals, as a slice: only a call or a
+            // return moves or grows them, and those leave the inner loop, so
+            // inside it the slice stays in registers like a function's own.
+            let window = &mut locals[base..];
+            let entered = loop {
+                let Some(&op) = ops.get(pc) else {
+                    *resume = pc;
+                    return Ok(Stop::Done);
+                };
+                if T::ON && trace.before(pc) {
+                    *resume = pc;
+                    return Ok(Stop::Paused);
                 }
-                Op::Loop(target, cost) => {
-                    // loops charge their passes here; other code runs at most once.
-                    vm.meter
-                        .charge(u64::from(cost))
-                        .map_err(|e| (e, Some(pc)))?;
-                    pc = target as usize;
-                    continue;
-                }
-                Op::BranchFalse(target) | Op::BranchTrue(target) => {
-                    let Some(Value::Bool(b)) = stack.pop() else {
-                        return Err(("conditions must be booleans".into(), Some(pc)));
-                    };
-                    if b == matches!(op, Op::BranchTrue(_)) {
+                let stack = &mut vm.stack;
+                match op {
+                    Op::Const(i) => stack.push(consts[i as usize].clone()),
+                    Op::Load(slot) => stack.push(window[slot as usize].clone()),
+                    Op::Store(slot) => put(&mut window[slot as usize], pop(stack)),
+                    Op::Clear(slot) => put(&mut window[slot as usize], Value::Null),
+                    Op::Pop => release(pop(stack)),
+                    Op::Jump(target) => {
                         pc = target as usize;
                         continue;
                     }
-                }
-                Op::Bool => {
-                    if !matches!(stack.last(), Some(Value::Bool(_))) {
-                        return Err(("and/or operands must be booleans".into(), Some(pc)));
-                    }
-                }
-                Op::Add | Op::Sub | Op::Mul | Op::Div => {
-                    let n = stack.len();
-                    let (Value::Num(x), Value::Num(y)) = (&stack[n - 2], &stack[n - 1]) else {
-                        return Err((arithmetic_error(&stack[n - 2], &stack[n - 1]), Some(pc)));
-                    };
-                    let result = match op {
-                        Op::Add => x + y,
-                        Op::Sub => x - y,
-                        Op::Mul => x * y,
-                        _ if *y == 0.0 => return Err(("division by zero".into(), Some(pc))),
-                        _ => x / y,
-                    };
-                    if result.abs() > value::MAX_SAFE {
-                        past_safe(*x, *y, result).map_err(|e| (e, Some(pc)))?;
-                    }
-                    release(pop(stack));
-                    stack[n - 2] = Value::Num(result);
-                }
-                Op::Lt | Op::Gt | Op::Le | Op::Ge => {
-                    let n = stack.len();
-                    if let (Value::Str(x), Value::Str(y)) = (&stack[n - 2], &stack[n - 1]) {
+                    Op::Loop(target, cost) => {
+                        // loops charge their passes here; other code runs at most once.
                         vm.meter
-                            .charge((x.len().min(y.len()) / 16) as u64)
+                            .charge(u64::from(cost))
                             .map_err(|e| (e, Some(pc)))?;
-                    }
-                    let order = compare(&stack[n - 2], &stack[n - 1]).map_err(|e| (e, Some(pc)))?;
-                    let b = match op {
-                        Op::Lt => order == Order::Less,
-                        Op::Gt => order == Order::Greater,
-                        Op::Le => order != Order::Greater,
-                        _ => order != Order::Less,
-                    };
-                    release(pop(stack));
-                    put(&mut stack[n - 2], Value::Bool(b));
-                }
-                Op::Eq => {
-                    let n = stack.len();
-                    stack[n - 2].concrete().map_err(|e| (e, Some(pc)))?;
-                    stack[n - 1].concrete().map_err(|e| (e, Some(pc)))?;
-                    vm.meter
-                        .charge(equal_cost(&stack[n - 2], &stack[n - 1]))
-                        .map_err(|e| (e, Some(pc)))?;
-                    let equal = value::equal(&stack[n - 2], &stack[n - 1]).ok_or_else(|| {
-                        (
-                            format!("= compares scalars; arrays and objects are not comparable; got {} and {}. Compare selected scalar fields, not whole collections; do not use equality as an unknown-type probe", stack[n - 2].kind(), stack[n - 1].kind()),
-                            Some(pc),
-                        )
-                    })?;
-                    release(pop(stack));
-                    put(&mut stack[n - 2], Value::Bool(equal));
-                }
-                Op::Not => match stack.last_mut() {
-                    Some(Value::Bool(b)) => *b = !*b,
-                    _ => return Err(("not needs a boolean".into(), Some(pc))),
-                },
-                Op::Get(n) => {
-                    let base = stack.len() - n as usize - 1;
-                    let mut current = &stack[base];
-                    for (segment, key) in stack[base + 1..].iter().enumerate() {
-                        vm.meter.charge(cost(key)).map_err(|e| (e, Some(pc)))?;
-                        current = get(current, key, segment + 1).map_err(|e| (e, Some(pc)))?;
-                    }
-                    let found = current.clone();
-                    for v in stack.drain(base + 1..) {
-                        release(v);
-                    }
-                    put(&mut stack[base], found);
-                }
-                Op::Next(slot, target) => {
-                    let frame = vm.frames.last_mut().expect("compiled iteration");
-                    if let Some(item) = frame.items.items.get(frame.next) {
-                        put(&mut locals[base + slot as usize], item.clone());
-                        frame.next += 1;
-                    } else {
                         pc = target as usize;
                         continue;
                     }
-                }
-                Op::Collect => vm.collect().map_err(|e| (e, Some(pc)))?,
-                Op::Assoc => {
-                    // a slot about to be overwritten lets go first, so an accumulator
-                    // is updated in place, not copied on every pass.
-                    if let Some(slot) = overwritten(ops, pc + 1) {
-                        put(&mut locals[base + slot as usize], Value::Null);
+                    Op::BranchFalse(target) | Op::BranchTrue(target) => {
+                        let Some(Value::Bool(b)) = stack.pop() else {
+                            return Err(("conditions must be booleans".into(), Some(pc)));
+                        };
+                        if b == matches!(op, Op::BranchTrue(_)) {
+                            pc = target as usize;
+                            continue;
+                        }
                     }
-                    vm.cold(op, host).map_err(|e| (e, Some(pc)))?;
-                }
-                Op::Invoke(index) => {
-                    let function = &vm.program.functions[index as usize];
-                    // before the window exists: a call that cannot be paid for allocates nothing.
-                    vm.meter
-                        .charge(u64::from(function.end - function.entry))
-                        .map_err(|e| (e, Some(pc)))?;
-                    let slots = function.slots as usize;
-                    if calls.len() >= vm.program.limits.frames as usize
-                        || locals.len() + stack.len() + slots > LIVE_SLOTS
-                    {
-                        return Err((too_deep(&function.name, calls.len()), Some(pc)));
+                    Op::Bool => {
+                        if !matches!(stack.last(), Some(Value::Bool(_))) {
+                            return Err(("and/or operands must be booleans".into(), Some(pc)));
+                        }
                     }
-                    let callee = locals.len();
-                    locals.resize(callee + slots, Value::Null);
-                    for slot in (0..function.params.len()).rev() {
-                        locals[callee + slot] = pop(stack);
+                    Op::Add | Op::Sub | Op::Mul | Op::Div => {
+                        let n = stack.len();
+                        let (Value::Num(x), Value::Num(y)) = (&stack[n - 2], &stack[n - 1]) else {
+                            return Err((arithmetic_error(&stack[n - 2], &stack[n - 1]), Some(pc)));
+                        };
+                        let result = match op {
+                            Op::Add => x + y,
+                            Op::Sub => x - y,
+                            Op::Mul => x * y,
+                            _ if *y == 0.0 => return Err(("division by zero".into(), Some(pc))),
+                            _ => x / y,
+                        };
+                        if result.abs() > value::MAX_SAFE {
+                            past_safe(*x, *y, result).map_err(|e| (e, Some(pc)))?;
+                        }
+                        release(pop(stack));
+                        stack[n - 2] = Value::Num(result);
                     }
-                    calls.push(Call {
-                        resume: to_u32(pc + 1),
-                        base: to_u32(base),
-                    });
-                    base = callee;
-                    *window = base;
-                    pc = function.entry as usize;
-                    continue;
-                }
-                Op::Return => {
-                    let call = calls.pop().expect("compiled call");
-                    for value in locals.drain(base..) {
-                        release(value);
+                    Op::Lt | Op::Gt | Op::Le | Op::Ge => {
+                        let n = stack.len();
+                        if let (Value::Str(x), Value::Str(y)) = (&stack[n - 2], &stack[n - 1]) {
+                            vm.meter
+                                .charge((x.len().min(y.len()) / 16) as u64)
+                                .map_err(|e| (e, Some(pc)))?;
+                        }
+                        let order =
+                            compare(&stack[n - 2], &stack[n - 1]).map_err(|e| (e, Some(pc)))?;
+                        let b = match op {
+                            Op::Lt => order == Order::Less,
+                            Op::Gt => order == Order::Greater,
+                            Op::Le => order != Order::Greater,
+                            _ => order != Order::Less,
+                        };
+                        release(pop(stack));
+                        put(&mut stack[n - 2], Value::Bool(b));
                     }
-                    base = call.base as usize;
-                    *window = base;
-                    pc = call.resume as usize;
-                    continue;
+                    Op::Eq => {
+                        let n = stack.len();
+                        stack[n - 2].concrete().map_err(|e| (e, Some(pc)))?;
+                        stack[n - 1].concrete().map_err(|e| (e, Some(pc)))?;
+                        vm.meter
+                            .charge(equal_cost(&stack[n - 2], &stack[n - 1]))
+                            .map_err(|e| (e, Some(pc)))?;
+                        let equal = value::equal(&stack[n - 2], &stack[n - 1]).ok_or_else(|| {
+                            (
+                                format!("= compares scalars; arrays and objects are not comparable; got {} and {}. Compare selected scalar fields, not whole collections; do not use equality as an unknown-type probe", stack[n - 2].kind(), stack[n - 1].kind()),
+                                Some(pc),
+                            )
+                        })?;
+                        release(pop(stack));
+                        put(&mut stack[n - 2], Value::Bool(equal));
+                    }
+                    Op::Not => match stack.last_mut() {
+                        Some(Value::Bool(b)) => *b = !*b,
+                        _ => return Err(("not needs a boolean".into(), Some(pc))),
+                    },
+                    Op::Get(n) => {
+                        let base = stack.len() - n as usize - 1;
+                        let mut current = &stack[base];
+                        for (segment, key) in stack[base + 1..].iter().enumerate() {
+                            vm.meter.charge(cost(key)).map_err(|e| (e, Some(pc)))?;
+                            current = get(current, key, segment + 1).map_err(|e| (e, Some(pc)))?;
+                        }
+                        let found = current.clone();
+                        for v in stack.drain(base + 1..) {
+                            release(v);
+                        }
+                        put(&mut stack[base], found);
+                    }
+                    Op::Next(slot, target) => {
+                        let frame = vm.frames.last_mut().expect("compiled iteration");
+                        if let Some(item) = frame.items.items.get(frame.next) {
+                            put(&mut window[slot as usize], item.clone());
+                            frame.next += 1;
+                        } else {
+                            pc = target as usize;
+                            continue;
+                        }
+                    }
+                    Op::Collect => vm.collect().map_err(|e| (e, Some(pc)))?,
+                    Op::Assoc => {
+                        // a slot about to be overwritten lets go first, so an accumulator
+                        // is updated in place, not copied on every pass.
+                        if let Some(slot) = overwritten(ops, pc + 1) {
+                            put(&mut window[slot as usize], Value::Null);
+                        }
+                        vm.cold(op, host).map_err(|e| (e, Some(pc)))?;
+                    }
+                    Op::Invoke(index) => break Some(index),
+                    Op::Return => break None,
+                    op => vm.cold(op, host).map_err(|e| (e, Some(pc)))?,
                 }
-                op => vm.cold(op, host).map_err(|e| (e, Some(pc)))?,
+                pc += 1;
+            };
+            if let Some(index) = entered {
+                let function = &vm.program.functions[index as usize];
+                // before the window exists: a call that cannot be paid for allocates nothing.
+                vm.meter
+                    .charge(u64::from(function.end - function.entry))
+                    .map_err(|e| (e, Some(pc)))?;
+                let slots = function.slots as usize;
+                if calls.len() >= vm.program.limits.frames as usize
+                    || locals.len() + vm.stack.len() + slots > LIVE_SLOTS
+                {
+                    return Err((too_deep(&function.name, calls.len()), Some(pc)));
+                }
+                let callee = locals.len();
+                locals.resize(callee + slots, Value::Null);
+                for slot in (0..function.params.len()).rev() {
+                    locals[callee + slot] = pop(&mut vm.stack);
+                }
+                calls.push(Call {
+                    resume: to_u32(pc + 1),
+                    base: to_u32(base),
+                });
+                base = callee;
+                pc = function.entry as usize;
+            } else {
+                let call = calls.pop().expect("compiled call");
+                for value in locals.drain(base..) {
+                    release(value);
+                }
+                base = call.base as usize;
+                pc = call.resume as usize;
             }
-            pc += 1;
+            *start = base;
         }
-        *resume = pc;
-        Ok(Stop::Done)
     }
 
     /// The value on top of the operand stack: what the last op produced.
