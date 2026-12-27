@@ -891,16 +891,13 @@ impl Session {
             // a retry's status lasts until the attempt after it answers.
             let mut retrying = false;
             let model = timing::enter(Regime::Model);
-            let response = self.measure_provider(
-                |progress| provider.complete(&request, cancel, progress),
-                |progress| {
-                    let retry = matches!(progress, Progress::Retry { .. });
-                    if std::mem::replace(&mut retrying, retry) && !retry {
-                        self.activity(&format!("waiting for {}", provider.model()));
-                    }
-                    self.progress(progress);
-                },
-            );
+            let response = provider.complete(&request, cancel, &mut |progress| {
+                let retry = matches!(progress, Progress::Retry { .. });
+                if std::mem::replace(&mut retrying, retry) && !retry {
+                    self.activity(&format!("waiting for {}", provider.model()));
+                }
+                self.progress(progress);
+            });
             let elapsed = start.elapsed();
             drop(model);
             if let Err(error) =
@@ -1383,10 +1380,7 @@ impl Session {
             self.verify_named_project()?;
             self.capture_prompt(&prefix, "system")?;
         }
-        let response = match self.measure_provider(
-            |progress| provider.compact(&prefix, cancel, progress),
-            &mut shown,
-        ) {
+        let response = match provider.compact(&prefix, cancel, &mut shown) {
             Ok(response) => response,
             Err(error) if matches!(error.cause(), ev_provider::Error::Cancelled) => {
                 usage.add(error.usage());
@@ -1407,15 +1401,13 @@ impl Session {
                     self.verify_named_project()?;
                     self.capture_prompt(&summary, "compaction-summary")?;
                 }
-                let mut response = self
-                    .measure_provider(
-                        |progress| provider.complete(&summary, cancel, progress),
-                        &mut shown,
-                    )
-                    .map_err(|e| {
-                        usage.add(e.usage());
-                        SessionError::unavailable(e.to_string())
-                    })?;
+                let mut response =
+                    provider
+                        .complete(&summary, cancel, &mut shown)
+                        .map_err(|e| {
+                            usage.add(e.usage());
+                            SessionError::unavailable(e.to_string())
+                        })?;
                 // fallback compaction persists only the textual summary.
                 response.message.replay = None;
                 response
@@ -1647,28 +1639,6 @@ impl Session {
             )),
         }
     }
-    /// Time the gaps within a provider call, not between calls while tools run.
-    fn measure_provider<T>(
-        &self,
-        call: impl FnOnce(&mut dyn FnMut(Progress)) -> T,
-        mut show: impl FnMut(Progress),
-    ) -> T {
-        let mut previous = None;
-        let mut longest = Duration::ZERO;
-        let outcome = call(&mut |progress| {
-            let now = Instant::now();
-            if let Some(previous) = previous.replace(now) {
-                longest = longest.max(now.duration_since(previous));
-            }
-            show(progress);
-        });
-        if !longest.is_zero() {
-            let mut owner = lock(&self.inner);
-            owner.provider_silence = owner.provider_silence.max(longest);
-        }
-        outcome
-    }
-
     fn progress(&self, progress: Progress) {
         match progress {
             Progress::Retry {
@@ -2010,10 +1980,6 @@ impl Session {
 
     fn record_turn_end(&self, owner: &mut Inner, mut end: Value) -> Result<()> {
         Self::turn_goal_fields(owner, &mut end);
-        let silence = u64::try_from(owner.provider_silence.as_millis()).unwrap_or(u64::MAX);
-        if silence != 0 {
-            end["provider_silence_ms"] = silence.into();
-        }
         self.append(
             owner,
             "turn.end",
@@ -2021,7 +1987,6 @@ impl Session {
             end.clone(),
             AppendClass::Finalization,
         )?;
-        owner.provider_silence = Duration::ZERO;
         let result = self.finish_goal_turn(owner, &end);
         owner.turn_goal = None;
         result
