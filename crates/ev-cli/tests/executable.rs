@@ -5784,6 +5784,81 @@ fn lisp_runs_a_program_against_local_tools_or_a_recording_of_them() {
 }
 
 #[test]
+fn lisp_refuses_input_that_would_lose_a_program_or_hide_a_changed_one() {
+    let dir = lisp_fixture();
+    let root = dir.path();
+    let program = fs::read_to_string(root.join("sum.lisp")).unwrap();
+    // the recording is created before the run, so it must not be the program.
+    fails(
+        &run(
+            root,
+            &["lisp", "run", "-f", "sum.lisp", "--record", "./sum.lisp"],
+        ),
+        2,
+        "--record ./sum.lisp would overwrite the program",
+    );
+    fails(
+        &run(
+            root,
+            &["lisp", "debug", "-f", "sum.lisp", "--record", "sum.lisp"],
+        ),
+        2,
+        "would overwrite the program",
+    );
+    assert_eq!(fs::read_to_string(root.join("sum.lisp")).unwrap(), program);
+    fails(
+        &run(root, &["lisp", "run", "-e", "1", "-e", "2"]),
+        2,
+        "-e is given twice",
+    );
+    // a program is read only as far as a program may be long.
+    fs::write(root.join("long.lisp"), "\n".repeat(70_000)).unwrap();
+    fails(
+        &run(root, &["lisp", "check", "-f", "long.lisp"]),
+        1,
+        "long.lisp: source exceeds 65536 bytes",
+    );
+    // a recording from a program that went on to a second read.
+    let two = "(do (call \"read_file\" {\"path\": \"rows.json\"}) (call \"read_file\" {\"path\": \"sum.lisp\"}) 1)";
+    checked(run(
+        root,
+        &["lisp", "run", "-e", two, "--record", "two.jsonl"],
+    ));
+    let changed = "(do (call \"read_file\" {\"path\": \"rows.json\"}) (/ 1 0))";
+    fails(
+        &run(
+            root,
+            &["lisp", "run", "-e", changed, "--replay", "two.jsonl"],
+        ),
+        1,
+        "division by zero; two.jsonl has 1 more events",
+    );
+    // a session's goal tools are refused as a session refuses them.
+    fails(
+        &run(root, &["lisp", "run", "-e", "(call \"get_goal\" {})"]),
+        1,
+        "code mode cannot call get_goal",
+    );
+    // a recording that cannot be written fails before the program runs.
+    fails(
+        &run(
+            root,
+            &[
+                "lisp",
+                "debug",
+                "-e",
+                "(call \"write_file\" {\"path\": \"made.txt\", \"content\": \"x\"})",
+                "--record",
+                "missing/dir/out.jsonl",
+            ],
+        ),
+        1,
+        "missing/dir/out.jsonl",
+    );
+    assert!(!root.join("made.txt").exists());
+}
+
+#[test]
 fn lisp_debugs_a_recorded_program_from_piped_commands() {
     let dir = lisp_fixture();
     let root = dir.path();

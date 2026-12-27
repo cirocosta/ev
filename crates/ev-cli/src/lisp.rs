@@ -6,7 +6,7 @@
 //! of what the tools answered reruns the program without them, and the
 //! debugger always runs against one.
 
-use std::io::{BufRead as _, IsTerminal as _, Write as _};
+use std::io::{BufRead as _, IsTerminal as _, Read as _, Write as _};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
@@ -44,13 +44,19 @@ fn options(input: &[String], allowed: &[&str]) -> Result<Options> {
             .next()
             .cloned()
             .ok_or_else(|| Error::Usage(format!("{word} requires a value")))?;
-        match name {
-            "f" | "file" => options.file = Some(value),
-            "e" | "expression" => options.source = Some(value),
-            "record" => options.record = Some(value),
-            "replay" => options.replay = Some(value),
-            "cwd" => options.cwd = Some(value),
-            _ => options.commands.push(value),
+        let slot = match name {
+            "f" | "file" => &mut options.file,
+            "e" | "expression" => &mut options.source,
+            "record" => &mut options.record,
+            "replay" => &mut options.replay,
+            "cwd" => &mut options.cwd,
+            _ => {
+                options.commands.push(value);
+                continue;
+            }
+        };
+        if slot.replace(value).is_some() {
+            return Err(Error::Usage(format!("{word} is given twice")));
         }
     }
     if options.record.is_some() && options.replay.is_some() {
@@ -58,7 +64,33 @@ fn options(input: &[String], allowed: &[&str]) -> Result<Options> {
             "--record and --replay exclude each other: a replay calls no tool to record".into(),
         ));
     }
+    // the recording is created before the program runs, and would empty it.
+    if let (Some(record), Some(file)) = (&options.record, &options.file)
+        && let Ok(target) = std::fs::canonicalize(record)
+        && std::fs::canonicalize(file).is_ok_and(|file| file == target)
+    {
+        return Err(Error::Usage(format!(
+            "--record {record} would overwrite the program"
+        )));
+    }
     Ok(options)
+}
+
+/// Reads a program, and no more input than a program may be long.
+fn bounded(input: impl std::io::Read, name: &str) -> Result<String> {
+    let limit = codemode::limits().source;
+    let mut bytes = Vec::new();
+    input
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| Error::Message(format!("{name}: {error}")))?;
+    if bytes.len() > limit {
+        return Err(Error::Message(format!(
+            "{name}: source exceeds {limit} bytes"
+        )));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| Error::Message(format!("{name}: the program is not UTF-8")))
 }
 
 /// The program's text: a file, standard input for `-`, or `-e`'s argument.
@@ -69,15 +101,16 @@ fn source(options: &Options, stdin: bool) -> Result<String> {
             "give the program with -f FILE or -e SOURCE".into(),
         )),
         (None, Some(source)) => Ok(source.clone()),
-        (Some(file), None) if file == "-" && stdin => {
-            Ok(std::io::read_to_string(std::io::stdin())?)
-        }
+        (Some(file), None) if file == "-" && stdin => bounded(std::io::stdin(), "standard input"),
         (Some(file), None) if file == "-" => Err(Error::Usage(
             "the debugger reads its commands from standard input; give the program with -f FILE"
                 .into(),
         )),
-        (Some(file), None) => std::fs::read_to_string(file)
-            .map_err(|error| Error::Message(format!("{file}: {error}"))),
+        (Some(file), None) => bounded(
+            std::fs::File::open(file)
+                .map_err(|error| Error::Message(format!("{file}: {error}")))?,
+            file,
+        ),
     }
 }
 
@@ -108,11 +141,16 @@ pub fn run(input: &[String]) -> Result<()> {
             let result = if let Some(path) = &options.replay {
                 let mut replay = recording(path)?;
                 let result = execute(&program, &mut replay);
-                match replay.unused() {
-                    0 => result,
-                    unused => result.and(Err(Error::Message(format!(
-                        "the program finished, but {path} has {unused} more events: it was recorded from another program; record it again"
-                    )))),
+                // a run that ends where its recording did has asked for all
+                // of it; a divergence has already said what differs.
+                let left = format!(
+                    "{path} has {} more events: it was recorded from another program; record it again",
+                    replay.unused()
+                );
+                match result {
+                    _ if replay.unused() == 0 || replay.diverged() => result,
+                    Ok(_) => Err(Error::Message(format!("the program finished, but {left}"))),
+                    Err(error) => Err(Error::Message(format!("{error}; {left}"))),
                 }
             } else {
                 let mut local = Local::new(options.cwd.as_deref())?;
@@ -153,23 +191,39 @@ fn debug(options: &Options) -> Result<()> {
         recording(path)?
     } else {
         // once for real, so that going backward never repeats an effect.
+        // the recording is created first: a path that cannot be written
+        // fails before any effect, and each reply is kept as it arrives.
         let mut local = Local::new(options.cwd.as_deref())?;
-        let mut log = Vec::new();
-        let _ = program.run(
-            &mut Recorder::new(&mut local, &mut log)?,
-            &AtomicBool::new(false),
-        );
+        let (live, text) = if let Some(path) = &options.record {
+            let failed = |error: std::io::Error| Error::Message(format!("{path}: {error}"));
+            let file = std::fs::File::create(path).map_err(failed)?;
+            let live = execute(&program, &mut Recorder::new(&mut local, file)?);
+            (live, std::fs::read_to_string(path).map_err(failed)?)
+        } else {
+            let mut log = Vec::new();
+            let live = execute(&program, &mut Recorder::new(&mut local, &mut log)?);
+            let text = String::from_utf8(log).map_err(|error| Error::Message(error.to_string()))?;
+            (live, text)
+        };
         local.tools.close();
-        if let Some(path) = &options.record {
-            std::fs::write(path, &log)
-                .map_err(|error| Error::Message(format!("{path}: {error}")))?;
-        }
-        let text = String::from_utf8(log).map_err(|error| Error::Message(error.to_string()))?;
         let replay = Replay::parse(&text).map_err(Error::Message)?;
         say!(
             "ev: the program ran once against this machine's tools; the debugger replays what they answered ({} recorded)",
             replay.unused()
         );
+        // the debugger shows the replay, so it must end as the run did.
+        let again = execute(&program, &mut replay.rewound());
+        let shown = |end: &Result<String>| match end {
+            Ok(result) => format!("returned {result}"),
+            Err(error) => format!("failed: {error}"),
+        };
+        if shown(&live) != shown(&again) {
+            say!(
+                "ev: the recording does not repeat that run, which {}; the debugger shows the replay, which {}",
+                shown(&live),
+                shown(&again)
+            );
+        }
         replay
     };
     let mut debugger = Debugger::new(&source, &program, replay);
@@ -233,7 +287,7 @@ impl Local {
     }
 
     fn admit(&mut self, name: &str, arguments: &str) -> std::result::Result<ToolCall, String> {
-        if codemode::FORBIDDEN.contains(&name) {
+        if codemode::FORBIDDEN.contains(&name) || matches!(name, "get_goal" | "update_goal") {
             return Err(format!(
                 "code mode cannot call {name}; call {name} directly instead, outside code mode"
             ));
