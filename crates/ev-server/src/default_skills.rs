@@ -11,6 +11,8 @@ use std::path::Path;
 
 /// The digest of each file as ev last wrote it, by its path in the directory.
 const RECORD: &str = ".ev-defaults.json";
+/// The most a session reads of a `SKILL.md`; the record is far smaller.
+const MAX_BYTES: u64 = 64 << 10;
 const DEFAULTS: &[(&str, &str)] = &[
     (
         "ev-gh-review-pr/SKILL.md",
@@ -74,10 +76,12 @@ fn install_file(path: &Path, text: &str, recorded: Option<&String>) -> Result<Op
     if is_link(parent)? || is_link(path)? {
         return Ok(None);
     }
-    let found = match std::fs::read(path) {
+    let found = match ev_store::fs::read(path, MAX_BYTES) {
         Ok(bytes) => Some(digest(&bytes)),
-        Err(error) if error.kind() == ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
+        Err(ev_store::Error::Io(error)) if error.kind() == ErrorKind::NotFound => None,
+        Err(ev_store::Error::Io(error)) => return Err(error),
+        // too large, or not a plain file: nothing ev wrote.
+        Err(_) => return Ok(None),
     };
     if recorded.is_some() && found.as_ref() == Some(&wanted) {
         return Ok(Some(wanted));
@@ -98,10 +102,12 @@ fn is_link(path: &Path) -> Result<bool> {
 }
 
 fn read_record(path: &Path) -> Result<BTreeMap<String, String>> {
-    match std::fs::read(path) {
+    match ev_store::fs::read(path, MAX_BYTES) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(Error::from),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(BTreeMap::new()),
-        Err(error) => Err(error),
+        Err(ev_store::Error::Io(error)) if error.kind() == ErrorKind::NotFound => {
+            Ok(BTreeMap::new())
+        }
+        Err(error) => Err(Error::other(error)),
     }
 }
 
@@ -179,9 +185,31 @@ mod tests {
     }
 
     #[test]
+    fn a_file_ev_could_not_have_written_is_neither_read_through_nor_replaced() {
+        let root = tempfile::tempdir().unwrap();
+        for skill in ["a", "b"] {
+            fs::create_dir(root.path().join(skill)).unwrap();
+        }
+        let large = "x".repeat(usize::try_from(MAX_BYTES).unwrap() + 1);
+        fs::write(root.path().join(NAME), &large).unwrap();
+        // opening a pipe with no writer would otherwise hold up the server.
+        let pipe = root.path().join("b/SKILL.md");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let defaults = [(NAME, "ev"), ("b/SKILL.md", "ev"), ("c/SKILL.md", "ev")];
+        assert_eq!(install_from(root.path(), &defaults), [""; 0]);
+        assert_eq!(fs::read_to_string(root.path().join(NAME)).unwrap(), large);
+        assert!(!fs::symlink_metadata(&pipe).unwrap().is_file());
+        assert!(root.path().join("c/SKILL.md").exists());
+
+        fs::write(root.path().join(RECORD), &large).unwrap();
+        assert_eq!(install_from(root.path(), &defaults).len(), 1);
+    }
+
+    #[test]
     fn a_failure_is_reported_without_stopping_the_others() {
         let root = tempfile::tempdir().unwrap();
-        fs::create_dir_all(root.path().join(NAME)).unwrap();
+        fs::write(root.path().join("a"), "not a directory").unwrap();
         let problems = install_from(root.path(), &[(NAME, "ev"), ("b/SKILL.md", "ev")]);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(root.path().join("b/SKILL.md").exists());
