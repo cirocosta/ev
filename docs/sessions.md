@@ -390,9 +390,11 @@ that a fork owns a new session just because an ID exists.
 An unfinished child can block close. Finish or stop it through its
 immediate parent first. If close reports an error, check whether the
 session closed. If it closed but workspace cleanup is incomplete,
-resolve the reported problem and run `ev close ID` again with the same
-session ID. This finishes the recorded cleanup without reopening the
-session or taking control. See [archive recovery](http-api-routes.md#archiving-a-session).
+resolve the reported problem and run `ev close ID` with the original
+full session ID on the same machine. For a remote, use `ev close --remote NAME ID`.
+Never retry with `last`. It skips closed sessions and could close a
+different one. Retrying by ID finishes the recorded cleanup without
+reopening the session or taking control. See [archive recovery](http-api-routes.md#archiving-a-session).
 
 Delete requires a closed session, a full ID or unique prefix (not `last`),
 and terminal confirmation. `--yes` skips confirmation and is required
