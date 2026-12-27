@@ -139,8 +139,14 @@ impl GithubMcp {
                 Ok(result)
             }
             "get_pull_request" => {
-                let access = service.access(owner, repo).await?;
-                let mut result = service.pull_detail(&access, number).await?;
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+                let (access, mut result) = tokio::time::timeout_at(deadline, async {
+                    let access = service.access(owner, repo).await?;
+                    let result = service.pull_detail(&access, number).await?;
+                    Ok::<_, crate::SessionError>((access, result))
+                })
+                .await
+                .map_err(|_| crate::SessionError::unavailable(READ_DEADLINE))??;
                 let compare = format!(
                     "/compare/{}...{}",
                     result["base_sha"].as_str().unwrap_or_default(),
@@ -154,8 +160,11 @@ impl GithubMcp {
                     }
                     Arc::clone(cache.entry(key).or_default())
                 };
-                let merge_base = cached
-                    .get_or_try_init(|| async {
+                let compare_deadline =
+                    deadline.min(tokio::time::Instant::now() + Duration::from_secs(5));
+                let merge_base = tokio::time::timeout_at(
+                    compare_deadline,
+                    cached.get_or_try_init(|| async {
                         let answer = service
                             .get(
                                 &access,
@@ -173,8 +182,14 @@ impl GithubMcp {
                                     "GitHub's compare response had no merge_base_commit.sha",
                                 )
                             })
-                    })
-                    .await;
+                    }),
+                )
+                .await
+                .unwrap_or_else(|_| {
+                    Err(crate::SessionError::unavailable(
+                        "GitHub compare exceeded its deadline",
+                    ))
+                });
                 match merge_base {
                     Ok(sha) => result["merge_base_sha"] = json!(sha),
                     Err(error) => {
@@ -1129,6 +1144,7 @@ impl Builtin for GithubMcp {
                 .map_err(|e| {
                     Error(match e.reason {
                         Some("github_write_delivery_uncertain") => format!("{e}\nWrite delivery is uncertain. {inspect}"),
+                        Some("github_write_create_applied_labels_unsent") => format!("{e}\n{inspect}"),
                         Some("github_write_applied") => format!("{e}\nGitHub applied the write; do not resend it. Read the target in repository={repo:?} to verify the change."),
                         Some("github_write_refused") => format!("{e}\nGitHub did not apply the write. Resolve the refusal before calling {tool} for repository={repo:?}."),
                         _ => format!("{e}\nNo write was sent by this call. Resolve the reported problem before calling {tool} for repository={repo:?}."),
@@ -1158,11 +1174,20 @@ impl Builtin for GithubMcp {
                 self.log_window(&access, &args).await
             };
             runtime.block_on(async {
+                let bounded = async {
+                    // A PR read budgets the required detail and optional compare
+                    // separately, so the outer timeout cannot discard the detail.
+                    let value = if tool == "get_pull_request" {
+                        read.await
+                    } else {
+                        tokio::time::timeout(limit, read)
+                            .await
+                            .map_err(|_| Error(READ_DEADLINE.into()))?
+                    };
+                    value.map_err(|e| Error(e.to_string()))
+                };
                 tokio::select! {
-                    value = tokio::time::timeout(limit, read) => match value {
-                        Ok(value) => value.map_err(|e| Error(e.to_string())),
-                        Err(_) => Err(Error("GitHub read exceeded its deadline; no snapshot was returned".into())),
-                    },
+                    value = bounded => value,
                     () = cancelled(cancel) => Err(Error("GitHub read cancelled".into())),
                 }
             })?
@@ -1170,6 +1195,8 @@ impl Builtin for GithubMcp {
         reply(value)
     }
 }
+
+const READ_DEADLINE: &str = "GitHub read exceeded its deadline; no snapshot was returned";
 
 pub(super) async fn cancelled(cancel: &AtomicBool) {
     while !cancel.load(Ordering::Acquire) {
@@ -1403,6 +1430,32 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn regression_stalled_compare_keeps_finished_pull_detail() {
+        let fixture = Fixture::start(|world, request, url| {
+            if request.path.starts_with("/repos/o/r/compare/") {
+                return Reply::Hold;
+            }
+            github(world, request, url)
+        });
+        let home = home();
+        let mcp = GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
+        let args = read_args("get_pull_request", &json!({"repository":"o/r","number":3})).unwrap();
+        let result = run(async {
+            tokio::time::timeout(Duration::from_secs(12), mcp.read("get_pull_request", &args)).await
+        })
+        .expect("optional compare exceeded its own deadline")
+        .unwrap();
+        assert_eq!(result["item"]["number"], 3);
+        assert_eq!(result["merge_base_sha"], Value::Null);
+        assert!(
+            result["merge_base_note"]
+                .as_str()
+                .unwrap()
+                .contains("deadline")
+        );
     }
 
     #[test]

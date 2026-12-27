@@ -366,28 +366,19 @@ impl Service {
         let id = record.request.id.clone();
         let record = match self.drive(record, cancel).await {
             // A failed preparation read can leave the operation queued.
-            Err(_)
-                if write_cancelled(cancel)
+            Err(ref error)
+                if error.reason.is_none()
+                    && write_cancelled(cancel)
                     && let Some(record) = self.load(&id)?
                     && record.phase == Phase::Queued
                     && record.claimed.is_empty() =>
             {
                 self.reject_cancelled(record).await?
             }
-            Err(error) => return Err(self.drive_error(&id, error)),
+            Err(error) => return Err(error),
             Ok(record) => record,
         };
         Ok(status(&record))
-    }
-
-    fn drive_error(&self, id: &str, mut error: SessionError) -> SessionError {
-        // A failed drive can have sent a write only after a durable claim.
-        if error.reason.is_none()
-            && !matches!(self.load(id), Ok(Some(saved)) if saved.claimed.is_empty() && saved.phase == Phase::Queued)
-        {
-            error.reason = Some("github_write_delivery_uncertain");
-        }
-        error
     }
 
     /// Observe a write without dispatching queued work or follow-up label steps.
@@ -577,8 +568,27 @@ impl Service {
     /// Moves a record as far as it can go now. The caller holds its lock.
     async fn drive(
         &self,
+        record: Record,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Record> {
+        // A claim loaded from an earlier drive may already have been sent.
+        // For this drive, cross that boundary only when dispatch starts.
+        let mut possibly_sent = !record.claimed.is_empty() || record.phase != Phase::Queued;
+        Box::pin(self.drive_record(record, cancel, &mut possibly_sent))
+            .await
+            .map_err(|mut error| {
+                if possibly_sent && error.reason.is_none() {
+                    error.reason = Some("github_write_delivery_uncertain");
+                }
+                error
+            })
+    }
+
+    async fn drive_record(
+        &self,
         mut record: Record,
         cancel: Option<&std::sync::atomic::AtomicBool>,
+        possibly_sent: &mut bool,
     ) -> Result<Record> {
         // Freeze admission age at service startup, independent of which caller
         // gets the lock first or when a create's marker becomes visible.
@@ -598,7 +608,9 @@ impl Service {
         }
         loop {
             if record.pending_label_step().is_some() {
-                return self.drive_labels(record, stale, cancel).await;
+                return self
+                    .drive_labels(record, stale, cancel, possibly_sent)
+                    .await;
             }
             match record.phase {
                 Phase::Applied | Phase::Rejected => return Ok(record),
@@ -621,7 +633,10 @@ impl Service {
                     }
                     return Ok(record);
                 }
-                Phase::Queued => match self.drive_queued(record, stale, cancel).await? {
+                Phase::Queued => match self
+                    .drive_queued(record, stale, cancel, possibly_sent)
+                    .await?
+                {
                     ControlFlow::Break(done) => return Ok(done),
                     ControlFlow::Continue(next) => record = next,
                 },
@@ -638,6 +653,7 @@ impl Service {
         mut record: Record,
         stale: bool,
         cancel: Option<&std::sync::atomic::AtomicBool>,
+        possibly_sent: &mut bool,
     ) -> Result<ControlFlow<Record, Record>> {
         if write_cancelled(cancel) {
             return self.reject_cancelled(record).await.map(ControlFlow::Break);
@@ -711,6 +727,7 @@ impl Service {
         if write_cancelled(cancel) {
             return self.reject_cancelled(record).await.map(ControlFlow::Break);
         }
+        *possibly_sent = true;
         match self.dispatch(&access, &record).await {
             Outcome::Applied(receipt) => {
                 record.phase = Phase::Applied;
@@ -730,6 +747,15 @@ impl Service {
         self.save(&record).await.map_err(|mut error| {
             if record.phase == Phase::Applied {
                 error.reason = Some("github_write_applied");
+                if record.pending_label_step().is_some() {
+                    let target = positive_number(&record.receipt)
+                        .map_or_else(String::new, |number| format!(" #{number}"));
+                    error.message = format!(
+                        "{}. GitHub created the pull request{target}; the label steps were not sent.",
+                        error.message
+                    );
+                    error.reason = Some("github_write_create_applied_labels_unsent");
+                }
             } else if record.phase == Phase::Rejected {
                 error.message = format!(
                     "{}. GitHub refused the write: {}",
@@ -913,6 +939,7 @@ impl Service {
         mut record: Record,
         stale: bool,
         cancel: Option<&std::sync::atomic::AtomicBool>,
+        possibly_sent: &mut bool,
     ) -> Result<Record> {
         let number = positive_number(&record.receipt)
             .ok_or_else(|| SessionError::unavailable("the saved label target is unreadable"))?;
@@ -952,6 +979,7 @@ impl Service {
                         if first && write_cancelled(cancel) {
                             return self.reject_cancelled(record).await;
                         }
+                        *possibly_sent = true;
                         self.dispatch_label(&access, number, &record.label_steps[index])
                             .await
                     }
@@ -2208,6 +2236,26 @@ mod tests {
         assert!(!error.contains("get_operation"), "{error}");
         assert_eq!(fixture.count("POST", COMMENT), 1);
 
+        // After restart only the claim is durable. An error while recovering
+        // it must not imply that the original dispatch never happened.
+        SAVE_HOOK.set(Some(Box::new(|phase| {
+            if phase == Phase::Unknown {
+                return Err(SessionError::unavailable("simulated recovery save failure"));
+            }
+            Ok(())
+        })));
+        let restarted = mcp_write(
+            service(&fixture, home.path(), "t1"),
+            "post_comment",
+            &args,
+            &cancel,
+        );
+        SAVE_HOOK.set(None);
+        let error = restarted.unwrap_err().to_string();
+        assert!(error.contains("Write delivery is uncertain"), "{error}");
+        assert!(error.contains(&id), "{error}");
+        assert_eq!(fixture.count("POST", COMMENT), 1);
+
         let id = "bf".repeat(16);
         let mut args = args;
         args["operation_id"] = json!(id);
@@ -2237,6 +2285,72 @@ mod tests {
             assert!(error.contains(phrase), "missing {phrase}: {error}");
         }
         assert_eq!(fixture.count("POST", COMMENT), 2);
+    }
+
+    #[test]
+    fn regression_labeled_create_reports_partial_application() {
+        let endpoint = "/repos/o/r/pulls";
+        let fixture = Fixture::start(|world, request, url| {
+            if request.method == "POST" && request.path == "/repos/o/r/pulls" {
+                return Reply::Json(201, json!({"number":9}));
+            }
+            github(world, request, url)
+        });
+        let home = home();
+        let id = "ce".repeat(16);
+        let args = json!({"repository":"o/r", "operation_id":id, "title":"change", "labels":["new"], "head":"feature", "base":"main"});
+        SAVE_HOOK.set(Some(Box::new(|phase| {
+            if phase == Phase::Applied {
+                return Err(SessionError::unavailable("simulated receipt save failure"));
+            }
+            Ok(())
+        })));
+        let result = mcp_write(
+            service(&fixture, home.path(), "t1"),
+            "create_pull_request",
+            &args,
+            &AtomicBool::new(false),
+        );
+        SAVE_HOOK.set(None);
+        let error = result.unwrap_err().to_string();
+        assert_eq!(fixture.count("POST", endpoint), 1, "{error}");
+        assert_eq!(fixture.count("POST", "/repos/o/r/issues/9/labels"), 0);
+        for phrase in [
+            "pull request #9",
+            "label steps were not sent",
+            "get_operation",
+            &id,
+            "do not resend",
+        ] {
+            assert!(error.contains(phrase), "missing {phrase}: {error}");
+        }
+    }
+
+    #[test]
+    fn regression_claim_save_failure_is_unsent_even_if_claim_is_visible() {
+        let fixture = Fixture::start(github);
+        let home = home();
+        let id = "ca".repeat(16);
+        let service = service(&fixture, home.path(), "t1");
+        let path = service.operations().join(format!("{id}.json"));
+        SAVE_HOOK.set(Some(Box::new(move |phase| {
+            if phase == Phase::Claimed {
+                // A directory sync can fail after the rename published the claim.
+                let mut saved: Record =
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                saved.phase = Phase::Claimed;
+                saved.claimed = now();
+                std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+                return Err(SessionError::unavailable("simulated claim save failure"));
+            }
+            Ok(())
+        })));
+        let args = json!({"repository":"o/r", "operation_id":id, "number":7, "body":"hello"});
+        let result = mcp_write(service, "post_comment", &args, &AtomicBool::new(false));
+        SAVE_HOOK.set(None);
+        let error = result.unwrap_err().to_string();
+        assert_eq!(fixture.count("POST", COMMENT), 0);
+        assert!(error.contains("No write was sent"), "{error}");
     }
 
     #[test]

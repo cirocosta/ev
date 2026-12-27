@@ -41,16 +41,19 @@ reviewers unless asked.
 
 A request to merge is enough. Select `merge_pull_request` and any tools needed
 for the steps below. Read `get_pull_request` for the head, target branch, and
-allowed merge methods. If it is a draft, read
-`get_pull_ready_context` and call `mark_pull_ready` first. Call
-`merge_pull_request` with the PR's `head_sha` as `commit_id` and `item.base.ref`
-as `base`. Use the method the user named, or one from `merge_methods` if none
-was named. Keep the named head and base pinned throughout.
+allowed merge methods. Keep the named head and base pinned throughout.
 
 Only if the user made the merge depend on checks, wait with
 `watch_pull_request` (pass the last `version` as `seen`) for passing checks on
-that head, and merge with `checks: "passed"`. Otherwise omit `checks` or use
-`checks: "any"`. After a successful merge, report failed or missing checks on
+that head. If it is a draft, read `get_pull_ready_context` and call `mark_pull_ready`
+just before merging, after any wait for checks. If the repository runs checks only on ready pull requests,
+mark it ready before waiting instead. The merge request also covers marking it ready.
+
+Call
+`merge_pull_request` with the PR's `head_sha` as `commit_id` and `item.base.ref`
+as `base`. Use the method the user named, or one from `merge_methods` if none
+was named. Use `checks: "passed"` if the merge depends on checks. Otherwise
+omit `checks` or use `checks: "any"`. After a successful merge, report failed or missing checks on
 that head in one line if replies already read show them. Do not add a check
 read or a question for that report. If either write's delivery is unclear,
 use `get_operation` with its operation ID; do not resend it.
