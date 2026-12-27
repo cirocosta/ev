@@ -107,6 +107,8 @@ pub struct OperationRequest {
     /// `squash`, `merge` or `rebase`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<String>,
     /// A review's inline comments, posted with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comments: Option<Vec<super::ReviewComment>>,
@@ -328,14 +330,13 @@ impl Service {
                 Some(access) => access,
                 None => self.access(owner, name).await?,
             };
-            if request
-                .expected_login
-                .as_ref()
-                .is_some_and(|expected| !expected.eq_ignore_ascii_case(&access.login))
+            if let Some(expected) = &request.expected_login
+                && !expected.eq_ignore_ascii_case(&access.login)
             {
-                return Err(SessionError::conflict(
-                    "the GitHub account changed; nothing was sent",
-                ));
+                return Err(SessionError::conflict(format!(
+                    "expected_login={expected:?} does not match the active GitHub account {:?}. No write was sent",
+                    access.login
+                )));
             }
             let record = Record {
                 repository: access.repository(),
@@ -373,9 +374,20 @@ impl Service {
             {
                 self.reject_cancelled(record).await?
             }
-            result => result?,
+            Err(error) => return Err(self.drive_error(&id, error)),
+            Ok(record) => record,
         };
         Ok(status(&record))
+    }
+
+    fn drive_error(&self, id: &str, mut error: SessionError) -> SessionError {
+        // A failed drive can have sent a write only after a durable claim.
+        if error.reason.is_none()
+            && !matches!(self.load(id), Ok(Some(saved)) if saved.claimed.is_empty() && saved.phase == Phase::Queued)
+        {
+            error.reason = Some("github_write_delivery_uncertain");
+        }
+        error
     }
 
     /// Observe a write without dispatching queued work or follow-up label steps.
@@ -617,6 +629,10 @@ impl Service {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep durable claim and dispatch order together"
+    )]
     async fn drive_queued(
         &self,
         mut record: Record,
@@ -674,6 +690,13 @@ impl Service {
                 return Ok(ControlFlow::Continue(record));
             }
         }
+        // Check runs can take several requests. Recheck the named merge
+        // target after those reads so a retarget during them is not missed.
+        if record.request.kind == "pull.merge"
+            && let Err(error) = self.check_merge_checks(&access, &record).await
+        {
+            return self.reject(record, &error).await.map(ControlFlow::Break);
+        }
         record = match self.check_queued_target(&access, record).await? {
             ControlFlow::Break(done) => return Ok(ControlFlow::Break(done)),
             ControlFlow::Continue(next) => next,
@@ -704,12 +727,32 @@ impl Service {
                 record.error = json!({"code": "unknown", "message": message});
             }
         }
-        self.save(&record).await?;
+        self.save(&record).await.map_err(|mut error| {
+            if record.phase == Phase::Applied {
+                error.reason = Some("github_write_applied");
+            } else if record.phase == Phase::Rejected {
+                error.message = format!(
+                    "{}. GitHub refused the write: {}",
+                    error.message,
+                    super::text(&record.error, "message")
+                );
+                error.reason = Some("github_write_refused");
+            }
+            error
+        })?;
         if record.phase != Phase::Unknown {
             if record.phase == Phase::Applied {
                 self.invalidate_after_write(&record);
                 if record.request.kind == "pull.merge" {
-                    self.verify_merged_base(&access, &mut record).await;
+                    if let Some(cancel) = cancel {
+                        tokio::select! {
+                            biased;
+                            () = super::mcp::cancelled(cancel) => (),
+                            () = self.verify_merged_base(&access, &mut record) => (),
+                        }
+                    } else {
+                        self.verify_merged_base(&access, &mut record).await;
+                    }
                 }
                 if record.pending_label_step().is_some() {
                     return Ok(ControlFlow::Continue(record));
@@ -1905,6 +1948,7 @@ pub(super) fn write_fields(kind: &str) -> Result<(FieldNames, FieldNames)> {
                 "commit_id",
                 "base",
                 "merge_method",
+                "checks",
                 "expected_login",
             ],
             &["number", "commit_id", "base", "merge_method"],
@@ -1940,6 +1984,12 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
         .is_some_and(|login| login.trim().is_empty())
     {
         return Err(SessionError::invalid("expected_login must be nonempty"));
+    }
+    if r.checks
+        .as_deref()
+        .is_some_and(|mode| !matches!(mode, "passed" | "any"))
+    {
+        return Err(SessionError::invalid("checks must be passed or any"));
     }
     check_review_summary(r)?;
     let full_sha = |sha: &Option<String>| {
@@ -2022,6 +2072,11 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
                 .as_deref()
                 .is_some_and(|method| merge::METHODS.contains(&method)),
         ),
+        (
+            "checks",
+            r.checks.is_some(),
+            matches!(r.checks.as_deref(), Some("passed" | "any")),
+        ),
         ("expect", r.expect.is_some(), r.expect.is_some()),
         ("comments", r.comments.is_some(), r.comments.is_some()),
         (
@@ -2100,6 +2155,88 @@ mod tests {
         let mcp = GithubMcp::new(Arc::new(service), "session".into());
         mcp.approval_preview(tool, args, cancel).unwrap().unwrap();
         mcp.call(tool, args, cancel)
+    }
+
+    #[test]
+    fn submit_errors_distinguish_account_refusal_from_an_unconfirmed_write() {
+        let fixture = Fixture::start(github);
+        let home = home();
+        let id = "af".repeat(16);
+        let args = json!({"repository":"o/r", "operation_id":id, "number":7, "body":"hello"});
+        let cancel = AtomicBool::new(false);
+        let mut wrong_account = args.clone();
+        wrong_account["expected_login"] = json!("someone-else");
+        let error = mcp_write(
+            service(&fixture, home.path(), "t1"),
+            "post_comment",
+            &wrong_account,
+            &cancel,
+        )
+        .unwrap_err()
+        .to_string();
+        for phrase in [
+            "expected_login=\"someone-else\"",
+            "active GitHub account \"owner\"",
+            "No write was sent",
+            "post_comment",
+        ] {
+            assert!(error.contains(phrase), "missing {phrase}: {error}");
+        }
+        assert!(!error.contains("get_operation"), "{error}");
+        assert_eq!(fixture.count("POST", COMMENT), 0);
+
+        SAVE_HOOK.set(Some(Box::new(|phase| {
+            if phase == Phase::Applied {
+                return Err(SessionError::unavailable("simulated receipt save failure"));
+            }
+            Ok(())
+        })));
+        let result = mcp_write(
+            service(&fixture, home.path(), "t1"),
+            "post_comment",
+            &args,
+            &cancel,
+        );
+        SAVE_HOOK.set(None);
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains("simulated receipt save failure")
+                && error.contains("GitHub applied the write")
+                && error.contains("do not resend"),
+            "{error}"
+        );
+        assert!(!error.contains("get_operation"), "{error}");
+        assert_eq!(fixture.count("POST", COMMENT), 1);
+
+        let id = "bf".repeat(16);
+        let mut args = args;
+        args["operation_id"] = json!(id);
+        {
+            let mut world = fixture.world.lock().unwrap();
+            world.after_apply = Some("drop");
+            world.listed = Some(0);
+        }
+        let result = mcp_write(
+            service(&fixture, home.path(), "t1"),
+            "post_comment",
+            &args,
+            &cancel,
+        )
+        .unwrap()
+        .data
+        .unwrap();
+        assert_eq!(result["phase"], "unknown", "{result}");
+        let error = result["next_step"].as_str().unwrap();
+        for phrase in [
+            "delivery is uncertain",
+            "get_operation",
+            "repository=\"o/r\"",
+            &format!("operation_id={id:?}"),
+            "do not resend",
+        ] {
+            assert!(error.contains(phrase), "missing {phrase}: {error}");
+        }
+        assert_eq!(fixture.count("POST", COMMENT), 2);
     }
 
     #[test]

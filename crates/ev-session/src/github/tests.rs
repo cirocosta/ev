@@ -283,6 +283,9 @@ pub(crate) fn github(world: &mut World, request: &Request, url: &str) -> Reply {
         .and_then(|p| p.parse::<u32>().ok())
         .unwrap_or(1);
     match (request.method.as_str(), path) {
+        ("GET", path) if path.starts_with("/compare/") => {
+            Reply::Json(200, json!({"merge_base_commit":{"sha":"3".repeat(40)}}))
+        }
         ("GET", "/user") => Reply::Json(200, json!({"login": "owner"})),
         ("GET", "") => Reply::Json(
             200,

@@ -423,11 +423,12 @@ fn one_file_read_returns_every_patch_that_fits() {
     assert_eq!(all.data.unwrap()["patches_omitted"], 1);
     // the one left out is still read by its path.
     let one = read(json!({"path": "b"})).unwrap();
-    assert!(states(&one)[1].0);
+    assert_eq!(states(&one), expect(&[(true, "available")]));
     assert!(
         states(&read(json!({})).unwrap())
             .iter()
             .all(|(patch, _)| !patch)
     );
-    read(json!({"path": "b", "patches": true})).expect_err("one or the other");
+    let one_with_patches = read(json!({"path": "b", "patches": true})).unwrap();
+    assert_eq!(states(&one_with_patches), states(&one));
 }

@@ -54,7 +54,7 @@ fn ledger_line(call: &ToolCall, result: &ToolResult) -> String {
         .as_ref()
         .and_then(|facts| Some(facts.shell.as_ref()?.id.as_str()))
         .or_else(|| {
-            ["path", "id", "ref"]
+            ["operation_id", "path", "id", "ref"]
                 .iter()
                 .find_map(|key| call.arguments.get(*key)?.as_str().filter(|v| !v.is_empty()))
         });
@@ -62,7 +62,18 @@ fn ledger_line(call: &ToolCall, result: &ToolResult) -> String {
         // paths often share a long prefix; their ends tell them apart.
         let start = target.ceil_char_boundary(target.len().saturating_sub(LEDGER_PART));
         let cut = if start > 0 { "..." } else { "" };
-        let _ = write!(line, " {cut}{}", one_line(&target[start..]));
+        let label = if call.name.starts_with("mcp__")
+            && call
+                .arguments
+                .get("operation_id")
+                .and_then(serde_json::Value::as_str)
+                == Some(target)
+        {
+            "operation_id="
+        } else {
+            ""
+        };
+        let _ = write!(line, " {label}{cut}{}", one_line(&target[start..]));
     }
     if result.failed {
         let failure = result.text.as_str();
@@ -419,7 +430,11 @@ impl<'a> Host<'a> {
                     }
                     Ok(Ok(())) => {
                         // set before execution: a failed or cancelled call may still have acted.
-                        self.effects |= !ev_protocol::READ_ONLY_TOOLS.contains(&name);
+                        self.effects |= if name.starts_with("mcp__") {
+                            effect.is_some()
+                        } else {
+                            !ev_protocol::READ_ONLY_TOOLS.contains(&name)
+                        };
                         if self.tools.local_file_mutation(&call) {
                             publication = Some(ev_tools::files::coordination::publication());
                         }

@@ -44,6 +44,7 @@ impl Service {
         name: &str,
         number: u64,
         page: u32,
+        path: Option<&str>,
     ) -> Result<Value> {
         let access = self.access(owner, name).await?;
         let pull_path = format!("/pulls/{number}");
@@ -51,15 +52,24 @@ impl Service {
             .get(&access, &pull_path, &[], "the pull request")
             .await?;
         let (head, base) = pull_pins(&pull.body)?;
-        let (next, items) = self
-            .read_files(
-                &access,
-                &format!("{pull_path}/files"),
-                page,
-                FILES_PER_PAGE,
-                File::row,
-            )
-            .await?;
+        let files_path = format!("{pull_path}/files");
+        let mut page = if path.is_some() { 1 } else { page };
+        let (next, items) = loop {
+            let (next, mut items) = self
+                .read_files(&access, &files_path, page, FILES_PER_PAGE, File::row)
+                .await?;
+            let Some(path) = path else {
+                break (next, items);
+            };
+            items.retain(|item| item["path"].as_str() == Some(path));
+            if !items.is_empty() || next.is_none() {
+                break (None, items);
+            }
+            page = next.expect("another file page");
+        };
+        let missing = path.filter(|_| items.is_empty());
+        // GitHub's list-files endpoint returns at most 3000 files.
+        let capped_count = pull.body["changed_files"].as_u64().filter(|&n| n > 3000);
         self.check_pull_pins(
             &access,
             &pull_path,
@@ -67,7 +77,7 @@ impl Service {
             "the pull request changed while reading files; reload the diff",
         )
         .await?;
-        Ok(json!({
+        let mut result = json!({
             "repository": access.repository(),
             "number": number,
             "page": page,
@@ -78,7 +88,17 @@ impl Service {
             "additions": pull.body["additions"],
             "deletions": pull.body["deletions"],
             "items": items,
-        }))
+        });
+        if let Some(path) = missing {
+            result["note"] = json!(if let Some(count) = capped_count {
+                format!(
+                    "No match for {path:?} in GitHub's first 3000 of {count} changed files. Inspect the pinned checkout with git diff {base}...{head} -- PATH."
+                )
+            } else {
+                format!("The pull request does not change {path:?}.")
+            });
+        }
+        Ok(result)
     }
 
     /// One page of changed files, each as `project` keeps it.

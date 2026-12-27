@@ -139,7 +139,49 @@ impl GithubMcp {
                 Ok(result)
             }
             "get_pull_request" => {
-                let mut result = service.pull(owner, repo, number).await?;
+                let access = service.access(owner, repo).await?;
+                let mut result = service.pull_detail(&access, number).await?;
+                let compare = format!(
+                    "/compare/{}...{}",
+                    result["base_sha"].as_str().unwrap_or_default(),
+                    result["head_sha"].as_str().unwrap_or_default()
+                );
+                let key = format!("{} {} {compare}", access.credential, access.repository());
+                let cached = {
+                    let mut cache = crate::lock(&service.merge_bases);
+                    if cache.len() >= 128 && !cache.contains_key(&key) {
+                        cache.clear();
+                    }
+                    Arc::clone(cache.entry(key).or_default())
+                };
+                let merge_base = cached
+                    .get_or_try_init(|| async {
+                        let answer = service
+                            .get(
+                                &access,
+                                &compare,
+                                &[("per_page", "1".into())],
+                                "the pull request merge base",
+                            )
+                            .await?;
+                        answer.body["merge_base_commit"]["sha"]
+                            .as_str()
+                            .filter(|sha| !sha.is_empty())
+                            .map(str::to_owned)
+                            .ok_or_else(|| {
+                                crate::SessionError::unavailable(
+                                    "GitHub's compare response had no merge_base_commit.sha",
+                                )
+                            })
+                    })
+                    .await;
+                match merge_base {
+                    Ok(sha) => result["merge_base_sha"] = json!(sha),
+                    Err(error) => {
+                        result["merge_base_sha"] = Value::Null;
+                        result["merge_base_note"] = json!(ev_tools::cap_at(&error.message, 512));
+                    }
+                }
                 discussion(&mut result, a);
                 Ok(result)
             }
@@ -248,7 +290,9 @@ impl GithubMcp {
                     .await
             }
             "list_pull_files" => {
-                let mut result = service.pull_files(owner, repo, number, page).await?;
+                let mut result = service
+                    .pull_files(owner, repo, number, page, a.path.as_deref())
+                    .await?;
                 if let Some(items) = result["items"].as_array_mut() {
                     for item in items {
                         if a.patches != Some(true) && item["path"].as_str() != a.path.as_deref() {
@@ -256,7 +300,7 @@ impl GithubMcp {
                         }
                     }
                 }
-                if a.patches == Some(true) {
+                if a.patches == Some(true) && a.path.is_none() {
                     fit_patches(&mut result)?;
                 }
                 Ok(result)
@@ -538,13 +582,13 @@ const READS: &[Read] = &[
     ),
     (
         "get_pull_request",
-        "Get a PR with head_sha, the target branch at item.base.ref, repository merge_methods, mergeability (null while unknown), and recent discussion. Select a section (comments, reviews, or threads) and page through earlier activity.",
+        "Get a PR with head_sha, merge_base_sha, and base_sha (GitHub’s recorded base SHA, not necessarily the live branch tip or merge base), the target branch at item.base.ref, repository merge_methods, mergeability (null while unknown), and recent discussion. Select a section (comments, reviews, or threads) and page through earlier activity.",
         &["number", "section", "page"],
         &["number"],
     ),
     (
         "list_pull_files",
-        "List a page of PR changed files, pinned to head and base. Set patches to include every patch on that page that fits the reply; read one marked omitted by its exact path, and one marked too_large from the checkout.",
+        "List a page of PR changed files. base_sha is GitHub’s recorded base SHA, not necessarily the live branch tip or merge base. With path, search all pages and return only that file with its patch (patches may also be true), or report that it did not change. Set patches to include every patch on that page that fits the reply; read one marked omitted by its exact path, and one marked too_large from the checkout.",
         &["number", "page", "path", "patches"],
         &["number"],
     ),
@@ -600,7 +644,7 @@ const WRITES: &[(&str, &str, &str)] = &[
     (
         "merge_pull_request",
         "pull.merge",
-        "Merge a PR only when the user asked for a merge. Set commit_id to the head SHA you checked and base to the target branch from get_pull_request. Use get_checks for that head. GitHub guarantees the head, not the base. ev checks the base just before sending and again after a successful merge, and reports a different or unverified base. GitHub refuses a method the repository does not allow",
+        "Merge a PR only when the user asked for a merge. Set commit_id to the head SHA you checked and base to the target branch from get_pull_request. Omit checks or set it to any to merge without reading checks. Use passed when the user asked to merge once checks pass. GitHub guarantees the head, not the base. ev checks the base just before sending and again after a successful merge, and reports a different or unverified base. GitHub refuses a method the repository does not allow",
     ),
     (
         "post_comment",
@@ -680,6 +724,7 @@ fn property(name: &str) -> Value {
             json!({"type":"string","description":"The base_sha list_pull_files gave with the diff. Required with comments."})
         }
         "event" => json!({"type":"string","enum":["COMMENT","APPROVE","REQUEST_CHANGES"]}),
+        "checks" => json!({"type":"string","enum":["passed","any"]}),
         "merge_method" => json!({"type":"string","enum":writes::merge::METHODS}),
         _ => json!({"type":"string"}),
     }
@@ -697,11 +742,14 @@ fn definition(
     } else {
         &["repository"][..]
     };
-    let properties: Map<_, _> = common
+    let mut properties: Map<_, _> = common
         .iter()
         .chain(fields)
         .map(|&key| (key.into(), property(key)))
         .collect();
+    if fields.contains(&"section") {
+        properties.get_mut("section").expect("section property")["enum"] = section_choices(tool);
+    }
     let required: Vec<_> = common.iter().chain(required).copied().collect();
     ToolDefinition {
         name: tool_name(SERVER, tool),
@@ -711,79 +759,289 @@ fn definition(
 }
 
 fn write_args(args: &Value, kind: &str) -> Result<(String, OperationRequest)> {
-    let mut fields = args
-        .as_object()
-        .cloned()
-        .ok_or_else(|| Error("expected an object".into()))?;
-    let repo: String = serde_json::from_value(fields.remove("repository").unwrap_or_default())?;
-    repository(&repo).map_err(|e| Error(e.to_string()))?;
-    if fields.contains_key("id") || fields.contains_key("kind") {
-        return Err(Error(
-            "use operation_id; the tool selects the write kind".into(),
-        ));
+    let tool = WRITES
+        .iter()
+        .find(|row| row.1 == kind)
+        .expect("write kind")
+        .0;
+    let keys = argument_object(tool, args)?;
+    let result = (|| -> Result<_> {
+        let mut args = keys.clone();
+        let repo: String = serde_json::from_value(args.remove("repository").unwrap_or_default())?;
+        repository(&repo).map_err(|e| Error(e.to_string()))?;
+        if args.contains_key("id") || args.contains_key("kind") {
+            return Err(Error(
+                "use operation_id; the tool selects the write kind".into(),
+            ));
+        }
+        let id = args.remove("operation_id").unwrap_or_default();
+        args.insert("id".into(), id);
+        args.insert("kind".into(), json!(kind));
+        let request = serde_json::from_value(Value::Object(args))
+            .map_err(|_| Error("an argument does not match the tool schema".into()))?;
+        writes::validate(&request).map_err(|e| Error(e.to_string()))?;
+        Ok((repo, request))
+    })();
+    result.map_err(|error| {
+        // Diagnose invalid requests without making the schema a second admission gate.
+        let (fields, required) = writes::write_fields(kind).expect("GitHub write kind");
+        let mut errors = field_errors(tool, keys, fields, required, true);
+        if errors.is_empty() {
+            errors.push(error.to_string());
+        }
+        argument_error(tool, &errors)
+    })
+}
+
+fn section_choices(tool: &str) -> Value {
+    match tool {
+        "get_issue" => json!(["comments"]),
+        "get_body" => json!(["issue", "pull", "comments", "reviews", "threads"]),
+        _ => json!(["comments", "reviews", "threads"]),
     }
-    let id = fields.remove("operation_id").unwrap_or_default();
-    fields.insert("id".into(), id);
-    fields.insert("kind".into(), json!(kind));
-    let request = serde_json::from_value(Value::Object(fields))?;
-    writes::validate(&request).map_err(|e| Error(e.to_string()))?;
-    Ok((repo, request))
+}
+
+fn nearest<'a>(value: &str, names: impl Iterator<Item = &'a str>) -> &'a str {
+    names
+        .min_by_key(|name| {
+            let mut row: Vec<_> = (0..=name.len()).collect();
+            for (i, c) in value.bytes().take(128).enumerate() {
+                let mut diagonal = row[0];
+                row[0] = i + 1;
+                for (j, d) in name.bytes().enumerate() {
+                    let old = row[j + 1];
+                    row[j + 1] = (old + 1)
+                        .min(row[j] + 1)
+                        .min(diagonal + usize::from(c != d));
+                    diagonal = old;
+                }
+            }
+            row[name.len()]
+        })
+        .unwrap_or_default()
+}
+
+fn argument_error(tool: &str, errors: &[String]) -> Error {
+    Error(format!(
+        "Nothing was sent; retry {} with corrected arguments:\n{}",
+        tool_name(SERVER, tool),
+        errors.join("; ")
+    ))
+}
+
+fn argument_object<'a>(tool: &str, args: &'a Value) -> Result<&'a Map<String, Value>> {
+    args.as_object().ok_or_else(|| {
+        argument_error(
+            tool,
+            &["arguments must be an object, e.g. {\"repository\":\"owner/name\"}".into()],
+        )
+    })
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one shared argument contract for reads and writes"
+)]
+fn field_errors(
+    tool: &str,
+    keys: &Map<String, Value>,
+    fields: &[&str],
+    needs: &[&str],
+    write: bool,
+) -> Vec<String> {
+    let common = if write {
+        &["repository", "operation_id"][..]
+    } else {
+        &["repository"][..]
+    };
+    let allowed = || common.iter().chain(fields).copied();
+    let required = || common.iter().chain(needs).copied();
+    let mut errors = Vec::new();
+    for (key, value) in keys {
+        if !allowed().any(|name| name == key) {
+            errors.push(format!(
+                "unknown field {key:?}; did you mean {:?}?",
+                nearest(key, allowed())
+            ));
+            continue;
+        }
+        if value.is_null() && !required().any(|name| name == key) {
+            continue;
+        }
+        let schema = property(key);
+        let got = || match value {
+            Value::Array(_) => "an array".into(),
+            Value::Object(_) => "an object".into(),
+            Value::String(_) if matches!(key.as_str(), "body" | "title") => {
+                "text (not echoed)".into()
+            }
+            Value::String(s) => format!("{:?}", ev_tools::cap_at(s, 96)),
+            _ => value.to_string(),
+        };
+        let expected = match key.as_str() {
+            "repository" if value.as_str().is_none_or(|s| repository(s).is_err()) => {
+                Some("owner/name".into())
+            }
+            "section" | "merge_method" | "checks" | "side" | "event" => {
+                let choices = if key == "section" {
+                    section_choices(tool)
+                } else {
+                    schema["enum"].clone()
+                };
+                (!choices.as_array().expect("choices").contains(value)).then(|| {
+                    format!(
+                        "one of {choices}; nearest is {:?}",
+                        nearest(
+                            value.as_str().unwrap_or_default(),
+                            choices.as_array().unwrap().iter().filter_map(Value::as_str)
+                        )
+                    )
+                })
+            }
+            "commit_id" | "base_sha"
+                if !value
+                    .as_str()
+                    .is_some_and(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())) =>
+            {
+                Some("a full 40-character hexadecimal commit SHA".into())
+            }
+            "base" | "head" | "title" | "expected_login" | "review_login"
+                if value.as_str().is_none_or(|s| s.trim().is_empty()) =>
+            {
+                Some("nonempty text".into())
+            }
+            "operation_id"
+                if !value.as_str().is_some_and(|s| {
+                    s.len() == 32
+                        && s.bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                }) =>
+            {
+                Some("32 lowercase hex characters".into())
+            }
+            _ => match schema["type"].as_str() {
+                Some("integer") => {
+                    let min = schema["minimum"].as_u64().unwrap_or(0);
+                    let max = schema["maximum"].as_u64().unwrap_or(if key == "page" {
+                        u64::from(u32::MAX)
+                    } else {
+                        u64::MAX
+                    });
+                    (!value.as_u64().is_some_and(|n| (min..=max).contains(&n)))
+                        .then(|| format!("an integer in {min}..={max}"))
+                }
+                Some("string") if !value.is_string() => Some("a string".into()),
+                Some("boolean") if !value.is_boolean() => Some("true or false".into()),
+                Some("array")
+                    if !value.as_array().is_some_and(|rows| {
+                        let item_type = schema["items"]["type"].as_str();
+                        (schema["minItems"].is_null() || !rows.is_empty())
+                            && rows.iter().all(|row| {
+                                if item_type == Some("object") {
+                                    row.is_object()
+                                } else {
+                                    row.is_string()
+                                }
+                            })
+                    }) =>
+                {
+                    Some(format!(
+                        "an array of {} values matching the tool schema",
+                        schema["items"]["type"].as_str().unwrap_or("valid")
+                    ))
+                }
+                Some("object") if !value.is_object() => Some("an object".into()),
+                _ => None,
+            },
+        };
+        if let Some(expected) = expected {
+            errors.push(format!("{key} received {}; use {expected}", got()));
+        }
+    }
+    for key in required() {
+        if !keys.contains_key(key) {
+            let schema = property(key);
+            let expected = match key {
+                "repository" => "owner/name".into(),
+                "operation_id" => "32 lowercase hex characters".into(),
+                "section" => section_choices(tool).to_string(),
+                "commit_id" => "a full 40-character head SHA".into(),
+                "base" => "the target branch from get_pull_request".into(),
+                _ if schema["enum"].is_array() => schema["enum"].to_string(),
+                _ => schema["type"].as_str().unwrap_or("a valid value").into(),
+            };
+            errors.push(format!("{key} is missing; supply {expected}"));
+        }
+    }
+    errors
 }
 
 fn read_args(tool: &str, args: &Value) -> Result<ReadArgs> {
-    let (_, _, fields, required) = READS
-        .iter()
-        .find(|r| r.0 == tool)
-        .ok_or_else(|| Error("unknown GitHub tool".into()))?;
-    let keys = args
-        .as_object()
-        .ok_or_else(|| Error("expected an object".into()))?;
-    if keys
-        .keys()
-        .any(|key| key != "repository" && !fields.contains(&key.as_str()))
-        || required
-            .iter()
-            .any(|key| keys.get(*key).is_none_or(Value::is_null))
-    {
-        return Err(Error("unexpected or missing GitHub arguments".into()));
-    }
-    let out: ReadArgs = serde_json::from_value(args.clone())?;
-    repository(&out.repository).map_err(|e| Error(e.to_string()))?;
-    let section = out.section.as_deref();
-    let valid_section = match (tool, section) {
-        ("get_body", Some("issue" | "pull")) => out.number.is_some() && out.comment_id.is_none(),
-        ("get_body", Some("comments" | "threads")) => {
-            out.comment_id.is_some() && out.number.is_none()
+    let (_, _, fields, required) = READS.iter().find(|r| r.0 == tool).ok_or_else(|| {
+        Error(format!(
+            "Unknown GitHub tool {tool:?}; nothing was sent. Use {}",
+            nearest(
+                tool,
+                READS.iter().map(|r| r.0).chain(WRITES.iter().map(|w| w.0))
+            )
+        ))
+    })?;
+    let keys = argument_object(tool, args)?;
+    let mut errors = field_errors(tool, keys, fields, required, false);
+    let present = |key| keys.get(key).is_some_and(|v| !v.is_null());
+    let section = keys.get("section").and_then(Value::as_str);
+    if tool == "get_body" {
+        match section {
+            Some("issue" | "pull" | "reviews") if !present("number") => {
+                errors.push("number is missing; supply the issue or pull request number".into());
+            }
+            _ => (),
         }
-        ("get_body", Some("reviews")) => out.number.is_some() && out.comment_id.is_some(),
-        ("get_discussion_page" | "get_pull_request", Some("comments" | "reviews" | "threads"))
-        | ("get_issue", Some("comments"))
-        | (_, None) => true,
-        _ => false,
-    };
-    if out.number == Some(0)
-        || out.page == Some(0)
-        || out.job_id == Some(0)
-        || out.comment_id == Some(0)
-        || !valid_section
-        || out.wait_seconds.is_some_and(|wait| wait > MAX_WAIT)
-        || (out.page.is_some_and(|page| page > 1)
-            && matches!(tool, "get_issue" | "get_pull_request")
-            && out.section.is_none())
-        || (out.offset.is_some() && out.before.is_some())
-        || (out.path.is_some() && out.patches.is_some())
-        || (tool == "get_body"
-            && out.offset.is_some_and(|offset| offset > 0)
-            && out.body_version.is_none())
+        match section {
+            Some("comments" | "threads" | "reviews") if !present("comment_id") => {
+                errors.push("comment_id is missing; supply the comment or review ID".into());
+            }
+            Some("issue" | "pull") if present("comment_id") => {
+                errors.push("comment_id is not accepted for section issue or pull; omit it".into());
+            }
+            _ => (),
+        }
+        if matches!(section, Some("comments" | "threads")) && present("number") {
+            errors.push("number is not accepted for section comments or threads; omit it".into());
+        }
+        if keys
+            .get("offset")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n > 0)
+            && !present("body_version")
+        {
+            errors.push(
+                "body_version is missing; use the version from offset=0, or restart at offset=0"
+                    .into(),
+            );
+        }
+    }
+    if matches!(tool, "get_issue" | "get_pull_request")
+        && keys
+            .get("page")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n > 1)
+        && !present("section")
     {
-        return Err(Error(
-            "invalid number, page, job, log window, body_version, or wait_seconds (0-3600)".into(),
+        errors.push(format!(
+            "section is missing for page > 1; use one of {}",
+            section_choices(tool)
         ));
     }
-    Ok(out)
+    if present("offset") && present("before") {
+        errors.push("offset and before were both supplied; omit one".into());
+    }
+    if !errors.is_empty() {
+        return Err(argument_error(tool, &errors));
+    }
+    Ok(serde_json::from_value(args.clone())?)
 }
 
-/// The repository and the action of a call that is more than a plain read.
 fn action(tool: &str, args: &Value) -> Option<Result<(String, &'static str)>> {
     if let Some(&(_, kind, description)) = WRITES.iter().find(|entry| entry.0 == tool) {
         return Some(write_args(args, kind).map(|(repo, _)| (repo, description)));
@@ -856,7 +1114,10 @@ impl Builtin for GithubMcp {
                 approved => approved?,
             };
             // Once claimed, let the durable write service settle the request.
-            runtime
+            let inspect = format!(
+                "Call get_operation with repository={repo:?}, operation_id={id:?}; do not resend this write."
+            );
+            let mut result = runtime
                 .block_on(self.service.submit_with_settings(
                     owner,
                     name,
@@ -865,7 +1126,18 @@ impl Builtin for GithubMcp {
                     Some(&approved),
                     Some(cancel),
                 ))
-                .map_err(|e| Error(format!("{e}; query get_operation for {id} before retrying")))?
+                .map_err(|e| {
+                    Error(match e.reason {
+                        Some("github_write_delivery_uncertain") => format!("{e}\nWrite delivery is uncertain. {inspect}"),
+                        Some("github_write_applied") => format!("{e}\nGitHub applied the write; do not resend it. Read the target in repository={repo:?} to verify the change."),
+                        Some("github_write_refused") => format!("{e}\nGitHub did not apply the write. Resolve the refusal before calling {tool} for repository={repo:?}."),
+                        _ => format!("{e}\nNo write was sent by this call. Resolve the reported problem before calling {tool} for repository={repo:?}."),
+                    })
+                })?;
+            if result["phase"] == "unknown" {
+                result["next_step"] = json!(format!("Write delivery is uncertain. {inspect}"));
+            }
+            result
         } else {
             // what a person approved stays tied to the account and window shown.
             let approved = if tool == "get_job_log" && !(self.unasked)() {
@@ -899,7 +1171,7 @@ impl Builtin for GithubMcp {
     }
 }
 
-async fn cancelled(cancel: &AtomicBool) {
+pub(super) async fn cancelled(cancel: &AtomicBool) {
     while !cancel.load(Ordering::Acquire) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -1054,6 +1326,173 @@ mod tests {
     const MERGE: &str = "/repos/o/r/pulls/3/merge";
     const COMMENT: &str = "/repos/o/r/issues/7/comments";
 
+    #[test]
+    fn file_path_searches_pages_and_returns_only_one_file() {
+        let fixture = Fixture::start(|world, req, url| {
+            if req.path != format!("{PULL}/files") {
+                return github(world, req, url);
+            }
+            let page = &req.query["page"];
+            let rows = json!([{"filename":format!("file-{page}"),"status":"modified",
+                "additions":1,"deletions":0,"patch":"+hello"}]);
+            if page == "1" {
+                Reply::Headers(
+                    200,
+                    format!("Link: <{url}{PULL}/files?page=2>; rel=\"next\"\r\n"),
+                    rows,
+                )
+            } else {
+                Reply::Json(200, rows)
+            }
+        });
+        let home = home();
+        let mcp = GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
+        for path in ["file-2", "missing"] {
+            let args = json!({"repository":"o/r","number":3,"path":path,"patches":true});
+            let data = mcp
+                .call("list_pull_files", &args, &AtomicBool::new(false))
+                .unwrap()
+                .data
+                .unwrap();
+            assert!(data["next"].is_null(), "{data}");
+            if path == "missing" {
+                assert_eq!(data["items"], json!([]));
+                assert!(data["note"].as_str().unwrap().contains("missing"));
+            } else {
+                assert_eq!(data["items"].as_array().unwrap().len(), 1);
+                assert_eq!(data["items"][0]["path"], path);
+                assert_eq!(data["items"][0]["patch"], "+hello");
+            }
+        }
+    }
+
+    #[test]
+    fn read_errors_name_all_fields_and_recovery() {
+        let error = read_args(
+            "get_issue",
+            &json!({"repository":"o/r", "numbre":3,
+            "section":"review", "page":0}),
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        for expected in [
+            "numbre",
+            "number",
+            "section",
+            "review",
+            "comments",
+            "page",
+            "0",
+            "Nothing was sent",
+            "get_issue",
+        ] {
+            assert!(error.contains(expected), "missing {expected}: {error}");
+        }
+        for tool in ["get_issue", "get_pull_request"] {
+            let choices =
+                definition(tool, String::new(), &["section"], &[], false).parameters["properties"]
+                    ["section"]["enum"]
+                    .clone();
+            assert_eq!(
+                choices,
+                if tool == "get_issue" {
+                    json!(["comments"])
+                } else {
+                    json!(["comments", "reviews", "threads"])
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn merge_base_failure_keeps_pull_detail_and_is_not_cached() {
+        let fixture = Fixture::start(|world, request, url| {
+            if request.path.starts_with("/repos/o/r/compare/") && world.extra.is_null() {
+                world.extra = json!(true);
+                return Reply::Json(500, json!({"message":"compare temporarily unavailable"}));
+            }
+            github(world, request, url)
+        });
+        let home = home();
+        let mcp = GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
+        let failed_compare = mcp
+            .call(
+                "get_pull_request",
+                &json!({"repository":"o/r","number":3}),
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+            .data
+            .unwrap();
+        assert_eq!(failed_compare["item"]["number"], 3);
+        assert_eq!(failed_compare["merge_base_sha"], Value::Null);
+        let note = failed_compare["merge_base_note"].as_str().unwrap();
+        assert!(note.contains("compare temporarily unavailable"), "{note}");
+        assert!(!note.contains("write"), "{note}");
+        for _ in 0..2 {
+            let result = mcp
+                .call(
+                    "get_pull_request",
+                    &json!({"repository":"o/r","number":3}),
+                    &AtomicBool::new(false),
+                )
+                .unwrap()
+                .data
+                .unwrap();
+            assert_eq!(result["merge_base_sha"], "3".repeat(40));
+            let compare = format!(
+                "/repos/o/r/compare/{}...{}",
+                result["base_sha"].as_str().unwrap(),
+                result["head_sha"].as_str().unwrap()
+            );
+            assert_eq!(fixture.count("GET", &compare), 2);
+        }
+    }
+
+    #[test]
+    fn merge_checks_are_optional_in_schema_and_arguments() {
+        let (fields, required) = writes::write_fields("pull.merge").unwrap();
+        let spec = definition("merge_pull_request", String::new(), fields, required, true);
+        assert_eq!(
+            spec.parameters["properties"]["checks"]["enum"],
+            json!(["passed", "any"])
+        );
+        assert!(
+            !spec.parameters["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("checks"))
+        );
+        let mut args = merge_args();
+        args.as_object_mut().unwrap().remove("checks");
+        assert_eq!(write_args(&args, "pull.merge").unwrap().1.checks, None);
+        args["checks"] = json!("invalid");
+        assert!(write_args(&args, "pull.merge").is_err());
+    }
+
+    #[test]
+    fn write_accepts_unused_null_fields_as_before() {
+        let args = json!({"repository":"o/r","operation_id":"ab".repeat(16),
+            "number":3,"body":"hello","draft":null});
+        assert!(write_args(&args, "comment.create").is_ok());
+    }
+
+    #[test]
+    fn merge_arguments_report_all_errors_before_approval() {
+        let error = write_args(&json!({"repository":"o/r","operation_id":"ab".repeat(16), "number":3, "commit_id":"short", "base":"main", "merge_method":"sqash"}), "pull.merge").err().unwrap().to_string();
+        for phrase in [
+            "Nothing was sent",
+            "merge_pull_request",
+            "commit_id received \"short\"",
+            "40-character",
+            "sqash",
+            "nearest is \"squash\"",
+        ] {
+            assert!(error.contains(phrase), "missing {phrase}: {error}");
+        }
+    }
+
     fn held_write_fixture() -> Fixture {
         Fixture::start(|world, req, url| {
             let reply = if req.path == "/user" && world.extra["fail_recheck"] == true {
@@ -1083,7 +1522,7 @@ mod tests {
 
     fn merge_args() -> Value {
         json!({"repository":"o/r", "operation_id":"ab".repeat(16), "number":3,
-            "base":"main", "commit_id":"1".repeat(40), "merge_method":"squash"})
+            "base":"main", "commit_id":"1".repeat(40), "merge_method":"squash", "checks":"any"})
     }
 
     fn interrupt_before_claim(

@@ -185,6 +185,8 @@ pub(crate) enum Transport {
     Lost(String),
 }
 
+type MergeBaseCache = Mutex<HashMap<String, Arc<tokio::sync::OnceCell<String>>>>;
+
 pub struct Service {
     settings_path: PathBuf,
     /// Where write operations are recorded.
@@ -198,6 +200,7 @@ pub struct Service {
     preview_cache: attachments::previews::PreviewCache,
     preview_key: ring::hmac::Key,
     logins: Mutex<HashMap<String, (String, Instant)>>,
+    merge_bases: MergeBaseCache,
     /// The GitHub CLI's last answer, a token or why there is none, and
     /// when it was read. Held while the CLI is asked, so that concurrent
     /// requests share one ask.
@@ -251,6 +254,7 @@ impl Service {
             )
             .expect("generate preview key"),
             logins: Mutex::default(),
+            merge_bases: Mutex::default(),
             gh_token: tokio::sync::Mutex::default(),
             gh_programs: GH_PROGRAMS.iter().map(PathBuf::from).collect(),
             gh_deadline: GH_DEADLINE,
@@ -463,9 +467,10 @@ impl Service {
             || approved.login != current.login
             || approved.repository() != current.repository()
         {
-            return Err(SessionError::conflict(
-                "GitHub configuration or account changed since approval; nothing was sent by this call",
-            ));
+            return Err(SessionError::conflict(format!(
+                "GitHub access changed since approval (approved account {:?}, current account {:?}). Nothing was sent by this call.",
+                approved.login, current.login
+            )));
         }
         Ok(current)
     }
@@ -1276,51 +1281,87 @@ pub(crate) fn check(answer: Answer, what: &str) -> Result<Answer> {
 pub(crate) fn refusal(answer: &Answer, what: &str) -> SessionError {
     // a 422's message is often only "Unprocessable Entity"; the reason,
     // such as refusing a review of one's own pull request, is in `errors`.
-    let details: Vec<String> = answer.body["errors"]
+    let mut details = Vec::new();
+    let message = text(&answer.body, "message");
+    if !message.is_empty() {
+        details.push(ev_tools::cap_at(message, 300));
+    }
+    for error in answer.body["errors"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|error| error.as_str().or_else(|| error["message"].as_str()))
-        .filter(|detail| !detail.trim().is_empty())
-        .take(3)
-        .map(|detail| detail.chars().take(300).collect())
-        .collect();
-    let said = if details.is_empty() {
-        text(&answer.body, "message").to_owned()
+        .take(4)
+    {
+        let parts: Vec<_> = ["resource", "field", "code", "message"]
+            .into_iter()
+            .filter_map(|key| error[key].as_str())
+            .map(|part| ev_tools::cap_at(part, 120))
+            .collect();
+        if let Some(detail) = error.as_str() {
+            details.push(ev_tools::cap_at(detail, 200));
+        } else if !parts.is_empty() {
+            details.push(parts.join(" "));
+        }
+    }
+    let status = answer.status.as_u16();
+    let code = match status {
+        _ if rate_limited(answer) => ErrorCode::Unavailable,
+        401 | 403 => ErrorCode::Forbidden,
+        404 | 410 => ErrorCode::NotFound,
+        405 | 409 | 422 => ErrorCode::Invalid,
+        _ => ErrorCode::Unavailable,
+    };
+    let header = |name| answer.headers.get(name).and_then(|v| v.to_str().ok());
+    let next = if rate_limited(answer) {
+        let wait = header("retry-after")
+            .and_then(|s| s.parse::<u64>().ok())
+            .or_else(|| {
+                (header("x-ratelimit-remaining") == Some("0"))
+                    .then(|| {
+                        let reset = header("x-ratelimit-reset")?.parse::<i64>().ok()?;
+                        Some(
+                            reset
+                                .saturating_sub(chrono::Utc::now().timestamp())
+                                .max(1)
+                                .cast_unsigned(),
+                        )
+                    })
+                    .flatten()
+            })
+            .unwrap_or(60);
+        format!("Wait at least {wait} seconds before another request")
+    } else if status == 401 {
+        "Check the server credential with gh auth status; renew it with gh auth login on the server if needed".into()
+    } else if status == 403 {
+        let granted = header("x-oauth-scopes");
+        let missing = header("x-accepted-oauth-scopes").and_then(|accepted| {
+            let granted = granted?;
+            accepted.split(',').map(str::trim).find(|scope| {
+                matches!(*scope, "repo" | "workflow" | "read:org")
+                    && !granted.split(',').map(str::trim).any(|s| s == *scope)
+            })
+        });
+        if let Some(scope) = missing {
+            format!(
+                "For a gh-managed credential, request the reported scope with gh auth refresh -h github.com -s {scope} and check repository permissions"
+            )
+        } else {
+            "The cause is not confirmed; check the server account's repository access and token permissions".into()
+        }
+    } else if matches!(status, 404 | 410) {
+        "Verify the repository and target ID, and that the server account can see them".into()
+    } else {
+        "Check the GitHub details and read the target again before deciding whether to retry".into()
+    };
+    let details = if details.is_empty() {
+        "GitHub gave no reason".into()
     } else {
         details.join("; ")
     };
-    let limited = rate_limited(answer)
-        || answer
-            .headers
-            .get("x-ratelimit-remaining")
-            .is_some_and(|value| value == "0");
-    match answer.status.as_u16() {
-        _ if limited => SessionError::unavailable(
-            "GitHub's rate limit for this credential is spent; try again later",
-        ),
-        401 => SessionError::new(
-            ErrorCode::Forbidden,
-            "GitHub refused the server's credential",
-        ),
-        403 => SessionError::new(
-            ErrorCode::Forbidden,
-            format!("the server's GitHub credential may not access {what}"),
-        ),
-        404 | 410 => SessionError::new(
-            ErrorCode::NotFound,
-            format!("GitHub has no {what}, or the credential cannot see it"),
-        ),
-        409 | 422 => SessionError::invalid(if said.is_empty() {
-            format!("GitHub refused {what}")
-        } else {
-            format!("GitHub refused {what}: {said}")
-        }),
-        _ => SessionError::unavailable(format!(
-            "GitHub answered {} for {what}",
-            answer.status.as_u16()
-        )),
-    }
+    SessionError::new(
+        code,
+        format!("GitHub answered {status} for {what}: {details}. {next}."),
+    )
 }
 
 /// Whether GitHub refused this answer for a rate limit rather than for what
