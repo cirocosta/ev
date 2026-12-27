@@ -1037,6 +1037,10 @@ impl Builtin for GithubMcp {
         tools
     }
 
+    fn independent_read(&self, tool: &str) -> bool {
+        ev_protocol::independent_github_read(tool)
+    }
+
     fn effect(&self, tool: &str, args: &Value) -> Result<Option<String>> {
         if let Some(&(_, kind, description)) = WRITES.iter().find(|entry| entry.0 == tool) {
             return write_args(args, kind)

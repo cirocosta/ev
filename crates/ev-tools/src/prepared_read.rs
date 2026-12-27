@@ -1,4 +1,4 @@
-//! Validated local builtin reads for deferred execution.
+//! Validated builtin reads for deferred execution.
 
 use crate::{Result, ToolError, ToolResult, ToolSet, cap, codemode, decode, files, search};
 use ev_protocol::model::ToolCall;
@@ -6,7 +6,7 @@ use files::coordination::Seen;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// An owned local builtin capability; construction does not access files.
+/// An owned builtin capability; construction does not access files.
 /// Private variants prevent callers from substituting arbitrary tool names.
 pub struct PreparedRead {
     directory: PathBuf,
@@ -18,9 +18,23 @@ enum Read {
     File(files::ReadArgs),
     Glob(search::GlobArgs),
     Grep(search::GrepArgs),
+    Mcp(std::sync::Arc<dyn crate::ToolExtension>, ToolCall),
 }
 
 impl ToolSet {
+    pub fn can_defer_read(&self, name: &str) -> bool {
+        ev_protocol::READ_ONLY_TOOLS.contains(&name) || self.deferred_mcp(name).is_some()
+    }
+
+    fn deferred_mcp(&self, name: &str) -> Option<&std::sync::Arc<dyn crate::ToolExtension>> {
+        if !ev_protocol::deferred_read_name(name) {
+            return None;
+        }
+        self.extensions
+            .iter()
+            .find(|extension| extension.independent_builtin_read(name))
+    }
+
     pub fn prepare_read(&self, call: &ToolCall) -> Result<PreparedRead> {
         if !call.arguments.is_object() {
             return Err(ToolError(
@@ -43,6 +57,13 @@ impl ToolSet {
                 args.validate_recipe()?;
                 Read::Grep(args)
             }
+            name if let Some(extension) = self.deferred_mcp(name) => match extension.effect(call) {
+                Some(Ok(None)) => Read::Mcp(extension.clone(), call.clone()),
+                Some(Err(error)) => {
+                    return Err(ToolError(format!("{name} failed: error: {error}")));
+                }
+                _ => return Err(ToolError(format!("deferred reads cannot call {name:?}"))),
+            },
             _ => {
                 return Err(ToolError(format!(
                     "deferred reads cannot call {:?}",
@@ -84,6 +105,15 @@ impl PreparedRead {
             ),
             Read::Glob(args) => search::prepared_glob(&self.directory, &args, cancel).map(unseen),
             Read::Grep(args) => search::prepared_grep(&self.directory, &args, cancel).map(unseen),
+            Read::Mcp(extension, call) => {
+                let (result, data) = crate::result_with_data(
+                    extension
+                        .execute(&call, cancel)
+                        .unwrap_or_else(|| ToolResult::failure("MCP tool is no longer offered")),
+                );
+                let (result, data) = crate::bounded(&call.name, cap(result), data);
+                return (result, data, None);
+            }
         };
         match outcome {
             // a deferred reply is retained encoded, so escaping counts here.
