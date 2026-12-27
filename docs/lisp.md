@@ -39,7 +39,8 @@ The rules for a nested call are the session's: the same tools are forbidden,
 must be valid as a whole before any read runs.
 
 A failure prints `ev: line L, column C: MESSAGE` to standard error and exits
-with status 1. A wrong argument to the command exits with status 2.
+with status 1. A wrong argument to the command exits with status 2. The
+command reads at most 64 KiB of program, the language's source limit.
 
 `ev lisp check` compiles a program without running it. It prints `ok`, or
 the first error:
@@ -101,9 +102,20 @@ This excerpt of a recording shows the first line and one call. The reply's
 {"call":{"name":"read_file","arguments":"{\"path\":\"ledger.json\"}"},"reply":{"text":"...","data":{"value":{"content":"...","total_lines":145}}}}
 ```
 
-Each line is written when its call finishes, so a run that dies leaves what
-it read. A recording holds the tools' full replies, which include file
-contents and absolute paths. Treat one like the data it was made from.
+The file is created before the program runs, and each line is written when
+its call finishes, so a run that dies leaves what it read. A recording holds
+the tools' full replies, which include file contents and absolute paths.
+Treat one like the data it was made from.
+
+A file is read as a recording only when every line is well formed: a first
+line that holds the version alone, then one request per line with an outcome
+that request can have, and no unknown field.
+
+One kind of reply cannot be recorded. `serde_json` keeps the object keys
+`$serde_json::private::Number` and `$serde_json::private::RawValue` for
+itself, and reads an object with one of them back from text as another
+value. A recorded run that receives such an object in a reply's data stops
+with `the reply cannot be recorded`. Run that program without `--record`.
 
 A recording answers only the program it was made from. Replay stops when the
 program asks for something the recording does not hold next:
@@ -113,9 +125,10 @@ $ ev lisp run -e '(call "read_file" {"path": "other.json"})' --replay tree.jsonl
 ev: line 1, column 1: the recording diverges at event 1: the program made call read_file {"path":"other.json"}, but the recording has call read_file {"path":"tree.json"}; record it again
 ```
 
-A divergence stops the program even inside `try-call`. A program that
-finishes without making every recorded call also fails. You can change a
-program and keep its recording as long as its calls stay the same.
+A divergence stops the program even inside `try-call`. A program that ends
+without making every recorded call also fails, and a program that fails on
+its own says how many recorded calls it left. You can change a program and
+keep its recording as long as its calls stay the same.
 
 ## Debug a program
 
@@ -132,12 +145,17 @@ The debugger always runs against a recording. Without `--replay`, it first
 runs the program once against the tools, with their real effects, and keeps
 the replies in memory; `--record` also saves them. Every step after that
 reads the recording. Going backward therefore never repeats a write or a
-shell command.
+shell command. If the replay does not end as that first run did, the
+debugger says so before the first prompt.
+
+The command exits with status 0 when the session ends, whether the program
+finished or failed. It exits with status 1 when the program does not compile
+or the recording cannot be read.
 
 A position is a tick: the number of machine operations run so far. The
 debugger goes backward by running the program again from tick 0 to the
-earlier tick. A program is bounded at 16 million steps, so this stays fast
-enough to need no snapshot.
+earlier tick, and it does the same to show the state before a form that
+failed. A program is bounded at 16 million steps, so this needs no snapshot.
 
 This session debugs a program that fails on a missing key. It runs to the
 failure, reads the row that failed, and then goes back to before the loop.
@@ -189,9 +207,9 @@ tick 11, line 3, column 6
 An empty line repeats the last command. `help` prints this list.
 
 `print` accepts any expression of the language and can call the program's
-functions. It does not call tools: `call`, `try-call`, `defer` and `resolve`
-are refused. It works on copies of the variables, so it cannot change the
-run. A loop counts as a frame: `backtrace` shows which item a `map`, `filter`,
+functions. It does not call tools: `call`, `try-call` and `defer` are
+refused, which leaves `resolve` no read to run. It works on copies of the
+variables, so it cannot change the run. A loop counts as a frame: `backtrace` shows which item a `map`, `filter`,
 `reduce`, `sum`, `sort-by` or `group-by` is at, and `finish` leaves it.
 
 ## Program corpus and benchmark
