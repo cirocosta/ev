@@ -306,7 +306,7 @@ fn clicking_a_tool_line_toggles_its_fold_and_the_rows_under_it() {
     let _ = (index, height_before);
 }
 
-const LINKED: &str = r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"0123456789abcdef0123456789abcdef","cwd":"/w","settings":{"model":"m","permissions":"ask"}}}
+const LINKED: &str = r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"0123456789abcdef0123456789abcdef","cwd":"/w","settings":{"model":"m"}}}
 {"seq":2,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"i1","text":"first","mode":"queue"}}
 {"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}
 {"seq":4,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"user","text":"first","input":"i1"}}
@@ -402,7 +402,7 @@ fn cmd_c_in_the_feed_copies_the_hovered_rows_text() {
     assert_eq!(rig.script.host().clipboard.as_deref(), Some(text.as_str()));
 }
 
-const CHILD: &str = r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"0123456789abcdef0123456789abcdef","cwd":"/w","settings":{"model":"m","permissions":"full-access"}}}
+const CHILD: &str = r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"0123456789abcdef0123456789abcdef","cwd":"/w","settings":{"model":"m"}}}
 {"seq":2,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"i1","text":"delegate","mode":"queue"}}
 {"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}
 {"seq":4,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"user","text":"delegate","input":"i1"}}

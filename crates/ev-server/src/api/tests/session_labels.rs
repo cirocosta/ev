@@ -102,7 +102,7 @@ fn catalog(app: &App, projects: &[(&str, &str)]) {
 /// A session such a server created in a directory, in `project`.
 fn recorded_in_project(app: &App, id: &str, project: &str) {
     let description = json!({"id":id,"cwd":app.config.cwd,"project_id":project,
-        "settings":{"provider":"codex","model":"m","permissions":"full-access"}});
+        "settings":{"provider":"codex","model":"m"}});
     app.sessions.create_raw(description, Vec::new()).unwrap();
 }
 
@@ -237,7 +237,8 @@ async fn children_and_forks_keep_their_snapshot_and_explicit_overrides() {
         StatusCode::OK,
     )
     .await;
-    let child = json!({"id":"2".repeat(32),"parent":{"session":parent,"call":"child"},"cwd":root.path(),"permissions":"read-only"});
+    let child =
+        json!({"id":"2".repeat(32),"parent":{"session":parent,"call":"child"},"cwd":root.path()});
     let create = |body| write(&app, "POST", "/v1/sessions", body, StatusCode::OK);
     let inherited = create(&child).await;
     assert_eq!(inherited["labels"], snapshot);
@@ -280,7 +281,7 @@ async fn legacy_child_fork_uses_its_own_project_even_without_ancestor() {
             json!({
                 "id":source,"cwd":root.path(),"project_id":project,
                 "parent":{"session":"2".repeat(32),"machine":"missing","call":"legacy"},
-                "settings":{"provider":"unconfigured-fork-test","permissions":"read-only"}
+                "settings":{"provider":"unconfigured-fork-test"}
             }),
             Vec::new(),
         )

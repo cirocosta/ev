@@ -98,7 +98,7 @@ fn concurrent_children_keep_their_own_identity_and_status() {
         events.extend([
             message(&json!({"role":"assistant","tool_calls":[{"id":call,"name":"subagent","arguments":{"task":"hidden arguments"}}]})),
             json!({"type":"delegation","delegation":{"action":"start","call":call,
-                "child":child,"machine":machine,"task":"hidden task","permissions":"full-access","status":"starting"}}),
+                "child":child,"machine":machine,"task":"hidden task","status":"starting"}}),
             result(call, ""),
             json!({"type":"delegation","delegation":{"action":"update","child":child,"status":status}}),
         ]);

@@ -237,7 +237,6 @@ impl Session {
             "cwd":session["cwd"],
             "volume":volume,
             "general":session["general"].as_bool().unwrap_or_default(),
-            "permissions":session["settings"]["permissions"],
             "provider":session["settings"]["provider"],
             "model":session["settings"]["model"],
             "configured_effort":session["settings"]["effort"],

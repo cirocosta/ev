@@ -218,7 +218,7 @@ fn checkpoint_config(root: &Path) -> (Config, Arc<CheckpointFactory>) {
 fn inherited_volume(manager: &Manager, id: &str) -> Arc<Session> {
     manager
         .create_volumes(
-            json!({"id":id,"settings":{"provider":"codex","permissions":"full-access"}}),
+            json!({"id":id,"settings":{"provider":"codex"}}),
             Vec::new(),
             &tokio_util::sync::CancellationToken::new(),
             &|_| {},

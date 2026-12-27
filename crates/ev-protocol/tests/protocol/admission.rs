@@ -69,7 +69,7 @@ fn states() -> Vec<State> {
     apply(
         &mut delegated,
         "delegation",
-        json!({"action":"start","child":child_id("s","call"),"call":"call","task":"inspect","permissions":"ask","status":"starting"}),
+        json!({"action":"start","child":child_id("s","call"),"call":"call","task":"inspect","status":"starting"}),
     );
     all.push(delegated);
     all
@@ -78,7 +78,7 @@ fn states() -> Vec<State> {
 #[test]
 fn remote_reservation_proof_requires_a_pending_root_and_ends_at_dispatch() {
     let child = child_id("s", "call");
-    let start = json!({"action":"start","child":child,"call":"call","task":"inspect","machine":"far","permissions":"ask","status":"starting","tree_budget":true,"remote_launch":"pending"});
+    let start = json!({"action":"start","child":child,"call":"call","task":"inspect","machine":"far","status":"starting","tree_budget":true,"remote_launch":"pending"});
     let ready = json!({"action":"update","child":child,"status":"starting","remote_reservation_ready":true});
     let claim =
         json!({"action":"update","child":child,"status":"starting","remote_launch":"admitting"});
@@ -181,7 +181,7 @@ fn borrowed_admission_matches_fold_and_never_changes_rejected_state() {
         ("delegation", json!({"action":"pause"})),
         (
             "delegation",
-            json!({"action":"start","child":child_id("s","call"),"call":"call","task":"inspect","permissions":"ask","status":"starting"}),
+            json!({"action":"start","child":child_id("s","call"),"call":"call","task":"inspect","status":"starting"}),
         ),
         (
             "delegation",
@@ -240,7 +240,7 @@ fn prepared_prompt_retains_arbitrary_precision_parameters() {
         &state,
         "session",
         "session",
-        json!({"id":"a".repeat(32),"cwd":"/tmp","settings":{"permissions":"ask"}}),
+        json!({"id":"a".repeat(32),"cwd":"/tmp","settings":{}}),
     );
     let prepared = state.prepare(&session).unwrap();
     assert_eq!(state.last_seq, 0);

@@ -128,7 +128,7 @@ fn save_attachment_refuses_volume_swap_between_verify_and_pin() {
     let (scratch, manager, _) = fixture(&Script::default());
     let session = manager
         .create_volumes(
-            json!({"id":new_id(),"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
+            json!({"id":new_id(),"settings":{"provider":"codex","model":"test-model"}}),
             Vec::new(),
             &tokio_util::sync::CancellationToken::new(),
             &|_| {},

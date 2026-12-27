@@ -109,7 +109,7 @@ fn general_session(manager: &Manager) -> Arc<Session> {
 }
 fn child_session(manager: &Manager, root: &Path) -> Arc<Session> {
     let parent = source_session(manager, root);
-    let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"test","permissions":"full-access"},"parent":{"session":text(&parent.info(),"id"),"call":"delegate"}}), vec![]).unwrap();
+    let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"test"},"parent":{"session":text(&parent.info(),"id"),"call":"delegate"}}), vec![]).unwrap();
     assert!(lock(&session.inner).state.view.session.parent.is_some());
     add_source(&session);
     session
@@ -198,7 +198,7 @@ fn refresh_refuses_children_and_companions_without_calling_a_provider() {
     let child = child_session(&manager, &root);
     let parent = source_session(&manager, &root);
     let parent_id = text(&parent.info(), "id").to_owned();
-    let companion = manager.create_raw(json!({"id":ev_protocol::companion_id(&parent_id),"cwd":root,"settings":{"provider":"test","permissions":"full-access"},"companion":{"root":parent_id}}), vec![]).unwrap();
+    let companion = manager.create_raw(json!({"id":ev_protocol::companion_id(&parent_id),"cwd":root,"settings":{"provider":"test"},"companion":{"root":parent_id}}), vec![]).unwrap();
     assert!(
         lock(&companion.inner)
             .state

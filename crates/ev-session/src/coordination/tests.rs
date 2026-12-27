@@ -258,7 +258,7 @@ fn intent(
         session: ev_protocol::child_id(text(&session.info(), "id"), call),
         machine: machine.into(),
     };
-    let mut intent = json!({"action":"start","child":child.session,"machine":machine,"source_machine":crate::peers::machine_name(&session.config),"call":call,"task":"frozen task","cwd":"/tmp","permissions":"full-access","status":"starting"});
+    let mut intent = json!({"action":"start","child":child.session,"machine":machine,"source_machine":crate::peers::machine_name(&session.config),"call":call,"task":"frozen task","cwd":"/tmp","status":"starting"});
     if marked {
         intent["tree_budget"] = json!(true);
         intent["max_active_subagents"] = json!(limit);
@@ -886,7 +886,7 @@ fn passive_exact_ancestry_does_not_load_or_resume_unloaded_pending_or_closed_roo
         .unwrap();
     let event = json!({"seq":next,"time":"2026-01-01T00:00:00Z","type":"delegation","delegation":{
         "action":"start","child":child_id,"machine":"near","call":"pending","task":"frozen task",
-        "cwd":fixture.directory,"permissions":"full-access","status":"starting","tree_budget":true,
+        "cwd":fixture.directory,"status":"starting","tree_budget":true,
     }});
     file.write_all(&crate::journal::encode(&event).unwrap())
         .unwrap();

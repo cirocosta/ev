@@ -31,7 +31,7 @@ fn record(parent: &Session, child: &str, call: &str, machine: &str) {
     let mut owner = lock(&parent.inner);
     parent.append(
         &mut owner, "delegation", "delegation",
-        json!({"action":"start","child":child,"call":call,"task":"task","permissions":"full-access","status":"starting","machine":machine}),
+        json!({"action":"start","child":child,"call":call,"task":"task","status":"starting","machine":machine}),
         AppendClass::Normal,
     ).unwrap();
 }

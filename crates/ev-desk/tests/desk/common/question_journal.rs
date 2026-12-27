@@ -36,8 +36,7 @@ fn wait<T>(future: impl Future<Output = T>) -> T {
 }
 
 fn initial(id: &str, child: bool) -> Vec<ev_protocol::Event> {
-    let mut journal =
-        Journal::new(json!({"id": id, "settings": {"model": "m", "permissions": "ask"}}));
+    let mut journal = Journal::new(json!({"id": id, "settings": {"model": "m"}}));
     journal.push(0, "turn.start", json!({"id": "t"}));
     journal.push(0, "message", json!({"role": "user", "text": "check"}));
     if child {
@@ -51,7 +50,7 @@ fn initial(id: &str, child: bool) -> Vec<ev_protocol::Event> {
             0,
             "delegation",
             json!({"action": "start", "call": "spawn", "child": child_id(),
-            "task": "child", "permissions": "ask", "status": "running"}),
+            "task": "child", "status": "running"}),
         );
         journal.push(
             0,

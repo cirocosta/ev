@@ -690,7 +690,7 @@ pub(crate) fn journal_with_rounds(
         "session",
         json!({"id": id, "cwd": cwd, "instructions": instructions, "instruction_sources": [],
             "skills": [], "parent": null,
-            "settings": {"provider": "codex", "model": "gpt-5.5", "permissions": "full-access",
+            "settings": {"provider": "codex", "model": "gpt-5.5",
                 "effort": "high"}}),
     );
     while g.records.len() < events {

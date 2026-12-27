@@ -1409,7 +1409,7 @@ fn idle_escape_with_a_running_child_never_sends_an_unconditional_interrupt() {
         json!({"seq":1, "time":stamp, "type":"session", "session":{"id":"abc","cwd":"/tmp"}}),
         json!({"seq":2, "time":stamp, "type":"delegation", "delegation":{
             "action":"start", "call":"spawn", "child":ev_protocol::child_id("abc", "spawn"),
-            "task":"run checks", "permissions":"full-access", "status":"starting"}}),
+            "task":"run checks", "status":"starting"}}),
     ] {
         ui.state
             .apply(&serde_json::from_value(event).unwrap())

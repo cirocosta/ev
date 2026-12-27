@@ -286,7 +286,7 @@ impl Source for Staged {
             let load = wave[usize::try_from(n % 12).unwrap_or(0)];
             let info = json!({
                 "api": 4, "name": &*machine, "build": "2026.11.15-staged",
-                "defaults": {"model": "synthetic", "effort": "medium", "permissions": "ask"},
+                "defaults": {"model": "synthetic", "effort": "medium"},
                 "host": {"os": "macos", "arch": "arm64", "cpus": 8, "load1": load,
                     "mem_total": 32u64 << 30, "mem_available": (10u64 + n % 6) << 30,
                     "uptime": 3 * 86_400 + 4 * 3600, "shells": 2,
@@ -603,7 +603,7 @@ fn journal_lines(id: &str, title: &str, turns: &[(String, String)]) -> Vec<serde
     let mut lines = vec![
         json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
         "id": id, "incarnation": "staged", "cwd": "/work/deploy", "title": title,
-        "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}}),
+        "settings": {"model": "gpt-6.1-sol", "effort": "high"}}}),
     ];
     let mut seq = 1;
     for (n, (prompt, answer)) in turns.iter().enumerate() {
@@ -1103,7 +1103,7 @@ fn running_with(controller: &str, queued: &[(&str, &str, &str)]) -> (Staged, Ses
     let mut lines = vec![
         json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
             "id": RUNNING_ID, "incarnation": "staged", "cwd": "/work/deploy", "title": "Check the rollback path",
-            "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}}),
+            "settings": {"model": "gpt-6.1-sol", "effort": "high"}}}),
         json!({"seq":2,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"i0","text":"Check that the rollback path restores the previous image.","mode":"queue"}}),
         json!({"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t0"}}),
         json!({"seq":4,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"user","text":"Check that the rollback path restores the previous image.","input":"i0"}}),
@@ -1202,7 +1202,7 @@ pub fn closed() -> (Staged, SessionKey) {
     let lines = vec![
         json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
             "id": RUNNING_ID, "incarnation": "staged", "cwd": "/work/deploy", "title": "Check the rollback path",
-            "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}}),
+            "settings": {"model": "gpt-6.1-sol", "effort": "high"}}}),
         json!({"seq":2,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"i0","text":"Check that the rollback path restores the previous image.","mode":"queue"}}),
         json!({"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t0"}}),
         json!({"seq":4,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"user","text":"Check that the rollback path restores the previous image.","input":"i0"}}),
@@ -1247,7 +1247,7 @@ pub fn prompted() -> (Staged, SessionKey) {
         "session",
         json!({"id":RUNNING_ID,"incarnation":"staged","cwd":"/work/deploy",
             "title":"Check the rollback path",
-            "settings":{"provider":"codex","model":"gpt-6.1-sol","effort":"high","permissions":"full-access"},
+            "settings":{"provider":"codex","model":"gpt-6.1-sol","effort":"high"},
             "instruction_sources":[{"path":"/work/deploy/AGENTS.md","text":"Run the tests before you finish."}],
             "skills":[
                 {"name":"release","path":"/home/me/.ev/skills/release/SKILL.md","description":"Cut a release"},
@@ -1396,7 +1396,7 @@ pub fn asking() -> (Staged, SessionKey) {
     let lines = vec![
         json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
             "id": RUNNING_ID, "cwd": "/work/app", "title": "Add a settings page",
-            "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}}),
+            "settings": {"model": "gpt-6.1-sol", "effort": "high"}}}),
         json!({"seq":2,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"i0","text":"Add a settings page","mode":"queue"}}),
         json!({"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t0"}}),
         json!({"seq":4,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"user","text":"Add a settings page","input":"i0"}}),
@@ -1638,7 +1638,7 @@ pub fn timeline(world: TimelineWorld) -> (Staged, SessionKey) {
         0.0,
         "session",
         json!({"id": TIMELINE_ID, "cwd": "/work/ev", "title": title,
-            "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}),
+            "settings": {"model": "gpt-6.1-sol", "effort": "high"}}),
     );
     if world == TimelineWorld::Dense {
         for n in 0..25_000 {
@@ -1776,7 +1776,7 @@ pub fn timeline(world: TimelineWorld) -> (Staged, SessionKey) {
             158.2,
             "delegation",
             json!({"action": "start", "child": child, "call": "sub",
-                "task": "Document the timeline breakdown", "permissions": "ask", "status": "running"}),
+                "task": "Document the timeline breakdown", "status": "running"}),
         );
         w.result("sub", 158.3, 236.0, "subagent done: the guide is updated");
         w.answer(
@@ -1792,7 +1792,7 @@ pub fn timeline(world: TimelineWorld) -> (Staged, SessionKey) {
             "session",
             json!({"id": child, "cwd": "/work/ev", "title": "Document the timeline breakdown",
                 "parent": {"session": TIMELINE_ID, "call": "sub"},
-                "settings": {"model": "gpt-6.1-sol", "permissions": "ask"}}),
+                "settings": {"model": "gpt-6.1-sol"}}),
         );
         kid.turn(158.3, "c1", "Document the timeline breakdown");
         kid.answer(

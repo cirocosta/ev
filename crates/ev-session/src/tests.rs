@@ -3327,7 +3327,7 @@ fn a_child_launch_refused_by_shutdown_stays_resumable() {
     let parent_id = text(&session.info(), "id").to_owned();
     let child = ev_protocol::child_id(&parent_id, "call-1");
     let intent = json!({"action":"start","machine":"","child":child,"call":"call-1",
-        "task":"check the fixture","cwd":"","permissions":"full-access","status":"starting"});
+        "task":"check the fixture","cwd":"","status":"starting"});
     {
         let mut owner = lock(&session.inner);
         session

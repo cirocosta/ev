@@ -19,7 +19,7 @@ fn history(turns: usize) -> AuthoritativeState {
         &mut state,
         "session",
         "session",
-        json!({"id":"a".repeat(32),"cwd":"/tmp","settings":{"permissions":"ask","provider":"codex","model":"fixture"}}),
+        json!({"id":"a".repeat(32),"cwd":"/tmp","settings":{"provider":"codex","model":"fixture"}}),
     );
     for index in 0..turns {
         let id = format!("{index:032x}");

@@ -516,7 +516,7 @@ pub fn journal(turns: &[(&str, &str)]) -> String {
 /// Like [`journal`], for a session called `title`.
 pub fn journal_titled(title: &str, turns: &[(&str, &str)]) -> String {
     let head = serde_json::json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
-        "id":"0123456789abcdef0123456789abcdef","cwd":"/w","incarnation":"fixture-life","title":title,"settings":{"model":"m","permissions":"ask"}}});
+        "id":"0123456789abcdef0123456789abcdef","cwd":"/w","incarnation":"fixture-life","title":title,"settings":{"model":"m"}}});
     format!("{head}\n{}", more_turns(0, turns))
 }
 

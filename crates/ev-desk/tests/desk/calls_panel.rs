@@ -95,7 +95,7 @@ fn journal(filler: usize) -> String {
     push(
         "delegation",
         json!({"action": "start", "child": child_id("fixture", "sub"), "call": "sub",
-            "task": "work", "permissions": "ask", "status": "running"}),
+            "task": "work", "status": "running"}),
     );
     push(
         "message",

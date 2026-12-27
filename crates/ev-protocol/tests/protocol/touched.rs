@@ -184,7 +184,7 @@ fn delegations() -> Vec<Event> {
         ("message", subagent("call1")),
         (
             "delegation",
-            json!({"action":"start","child":c1,"call":"call1","task":"work","permissions":"ask","status":"starting"}),
+            json!({"action":"start","child":c1,"call":"call1","task":"work","status":"starting"}),
         ),
         (
             "message",
@@ -195,7 +195,7 @@ fn delegations() -> Vec<Event> {
         ("message", subagent("call2")),
         (
             "delegation",
-            json!({"action":"start","child":c2,"call":"call2","task":"work","permissions":"ask","status":"starting"}),
+            json!({"action":"start","child":c2,"call":"call2","task":"work","status":"starting"}),
         ),
         (
             "message",
@@ -532,7 +532,7 @@ fn spawn_result(t: &Transcript, item: usize) -> &ev_protocol::ToolResult {
 /// times.
 fn a_then_b() -> Vec<Event> {
     let (a, b) = (child_id("parent", "a"), child_id("parent", "b"));
-    let start = |call: &str, child: &str| json!({"action":"start","child":child,"call":call,"task":"work","permissions":"ask","status":"starting"});
+    let start = |call: &str, child: &str| json!({"action":"start","child":child,"call":call,"task":"work","status":"starting"});
     number(vec![
         ("session", json!({"id":"parent","cwd":"/tmp"})),
         ("turn.start", json!({"id":"t1"})),

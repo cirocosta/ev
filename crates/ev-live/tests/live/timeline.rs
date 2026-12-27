@@ -87,7 +87,7 @@ fn journal(parent: &str) -> Vec<Event> {
         40,
         "delegation",
         json!({"action": "start", "child": child_id(parent, "sub"), "call": "sub",
-            "task": "count", "permissions": "ask", "status": "running"}),
+            "task": "count", "status": "running"}),
     ));
     events.push(at(
         50,

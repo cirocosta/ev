@@ -657,8 +657,7 @@ mod tests {
         fn session(&self, mut captured: Value) -> Arc<crate::Session> {
             captured["id"] = json!(crate::new_id());
             captured["cwd"] = json!(self.root);
-            captured["settings"] =
-                json!({"provider":"test","model":"test-model","permissions":"full-access"});
+            captured["settings"] = json!({"provider":"test","model":"test-model"});
             self.manager.create_raw(captured, Vec::new()).unwrap()
         }
         /// A root and child with the tools their requests offer.

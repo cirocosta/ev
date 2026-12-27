@@ -1,7 +1,7 @@
 use super::*;
 use crate::scripted::{ok, refused, serve};
 
-const SESSION: &str = r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"0123456789abcdef0123456789abcdef","cwd":"/w","settings":{"model":"m","permissions":"ask"}}}"#;
+const SESSION: &str = r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"0123456789abcdef0123456789abcdef","cwd":"/w","settings":{"model":"m"}}}"#;
 const INPUT: &str = r#"{"seq":2,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"i1","text":"first","mode":"queue"}}"#;
 const MESSAGE: &str = r#"{"seq":3,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"user","text":"first","input":"i1"}}"#;
 const LIVE: &str = r#"{"time":"2026-10-18T10:00:00Z","type":"live"}"#;

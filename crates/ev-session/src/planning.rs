@@ -456,7 +456,7 @@ mod tests {
             let id = new_id();
             let session = manager
                 .create_raw(
-                    json!({"id":id,"cwd":root,"settings":{"provider":"codex","permissions":"ask"}}),
+                    json!({"id":id,"cwd":root,"settings":{"provider":"codex"}}),
                     Vec::new(),
                 )
                 .unwrap();
@@ -971,7 +971,7 @@ mod tests {
                         let child = ev_protocol::child_id(&view.session.id, "call");
                         for change in [
                             json!({"action":"start","call":"call","child":child,
-                                "task":"test","permissions":"ask","status":"starting"}),
+                                "task":"test","status":"starting"}),
                             json!({"action":"update","child":child,"status":"done"}),
                         ] {
                             let event = serde_json::from_value(json!({"seq":view.last_seq+1,
