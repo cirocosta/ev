@@ -1001,6 +1001,7 @@ impl Service {
         item["locked"] = json!(pull.body["locked"].as_bool().unwrap_or(false));
         item["head"] = branch(&pull.body["head"]);
         item["base"] = branch(&pull.body["base"]);
+        item["mergeable"] = pull.body["mergeable"].clone();
         item["mergeable_state"] = pull.body["mergeable_state"].clone();
         for key in ["additions", "deletions", "merged_at", "closed_at"] {
             item[key] = pull.body[key].clone();

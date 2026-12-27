@@ -359,20 +359,26 @@ For issue-to-PR work:
 
 `submit_review` takes inline `comments` and posts them with the
 summary as one review. They need `base_sha`, from the `list_pull_files` reply
-they were written against. Before asking for approval, ev refuses a review whose
+they were written against. Before sending or asking, ev refuses a review whose
 pull request closed, whose head moved, or whose inline comments were written
 against another base. It also refuses more than 3200 KiB of arguments, an
 approval or change request on the account's own pull request, and any comment
 outside the diff. It names every misplaced comment and the lines that can take
 one, and checks again before sending.
 
-Writes (including issue edits, comments, reviews, labels, and marking a
-PR ready) require a human decision even in full-access sessions. The write
-preview shows the effective GitHub account and destination; if either changes
-before dispatch, ev refuses the write. `get_job_log` puts an excerpt in model
-context and the session journal: full-access sessions read it without asking,
-`ask` sessions ask first, and read-only sessions refuse it. Supply a
-unique 32-character lowercase hex `operation_id` for each intended write.
+Use `merge_pull_request` only when the user asks to merge. Read
+`get_pull_request` for `head_sha`, `item.base.ref`, `merge_methods`, and
+mergeability, then check the same head with `get_checks`. Pass that checked
+SHA as `commit_id`, the target branch as `base`, and the requested
+`merge_method`. GitHub refuses methods the repository does not allow and
+still enforces its branch rules.
+
+Writes (including merges) follow the session's permissions: full-access sessions send them
+without asking, `ask` sessions ask first, and read-only sessions refuse them.
+The approval shows the effective GitHub account and destination; if either
+changes before dispatch, ev refuses the write. `get_job_log` follows the same
+rule because it puts an excerpt in model context and the session journal.
+Supply a unique 32-character lowercase hex `operation_id` for each intended write.
 If delivery is uncertain, use `get_operation` with the same repository and
 ID. This is an observation, not a dispatcher. An unknown result or a
 missing receipt does not prove the write failed. Never switch IDs to retry

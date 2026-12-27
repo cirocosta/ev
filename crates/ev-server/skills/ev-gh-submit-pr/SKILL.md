@@ -29,10 +29,16 @@ repository, report the exact error and stop.
    are missing. Push only if the user asked for a push or a submitted pull
    request. Never force-push. Check that the remote branch is at local HEAD.
 6. Call `create_pull_request` or `update_pull_request` once, with a new
-   `operation_id`. The user approves the exact content. If the outcome is
-   unclear, call `get_operation` with the same id; do not send it again.
+   `operation_id`. An `ask` session asks first; read-only refuses. If the outcome
+   is unclear, call `get_operation` with the same id; do not send it again.
 7. Read the pull request back. Check its head SHA, base, title, and body, then
    read its checks once.
 
-Report the URL, head SHA, draft state, and checks. Do not merge, mark it ready,
-or request reviewers unless asked.
+Report the URL, head SHA, draft state, and checks. Do not mark it ready or
+request reviewers unless asked.
+
+Only if the user asks to merge, read the target base, mergeability, and
+`merge_methods` with `get_pull_request`. Verify `get_checks` names the same
+head. Call `merge_pull_request` with that head as `commit_id`, the target
+branch as `base`, and the requested allowed method. If delivery is unclear,
+read `get_operation` with the same ID; do not retry.

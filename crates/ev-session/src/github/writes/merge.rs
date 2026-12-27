@@ -22,7 +22,7 @@ pub(super) fn late(
 }
 
 /// GitHub's names for the ways to merge, most common first.
-pub(super) const METHODS: [&str; 3] = ["squash", "merge", "rebase"];
+pub(in crate::github) const METHODS: [&str; 3] = ["squash", "merge", "rebase"];
 
 /// The ways this repository merges. GitHub leaves the settings out for an
 /// account that cannot push, which then has none.

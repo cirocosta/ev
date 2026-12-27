@@ -3,17 +3,20 @@ use super::*;
 const PULL: &str = "/repos/o/r/pulls/3";
 const MERGE: &str = "/repos/o/r/pulls/3/merge";
 
-fn route(world: &mut World, request: &Request, url: &str) -> Reply {
+pub(crate) fn route(world: &mut World, request: &Request, url: &str) -> Reply {
     match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/repos/o/r") => Reply::Json(
+            200,
+            json!({"permissions": {"push": true, "pull": true}, "default_branch": "main",
+                "allow_squash_merge": true, "allow_merge_commit": false, "allow_rebase_merge": true}),
+        ),
         ("GET", PULL) => {
-            let mut pull = json!({
-                "number": 3,
-                "state": "open",
-                "draft": false,
-                "merged": false,
-                "base": {"ref": "main", "repo": {"full_name": "o/r"}},
-                "head": {"sha": HEAD},
-            });
+            let Reply::Json(200, mut pull) = github(world, request, url) else {
+                panic!("missing fixture pull request");
+            };
+            pull["merged"] = json!(false);
+            pull["mergeable"] = json!(true);
+            pull["mergeable_state"] = json!("clean");
             for (key, value) in world.extra["pull"].as_object().into_iter().flatten() {
                 pull[key] = value.clone();
             }
