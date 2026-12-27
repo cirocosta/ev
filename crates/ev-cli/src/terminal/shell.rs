@@ -40,7 +40,6 @@ impl Ui<'_> {
     pub(super) fn shell_hint(&self, columns: usize) -> Option<String> {
         if self.transition
             || !self.turn.is_empty()
-            || self.approval.is_some()
             || self.question.is_some()
             || command(&self.draft)?.is_empty()
         {

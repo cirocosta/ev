@@ -24,34 +24,28 @@ pub(crate) fn parse(input: &[String]) -> Result<(String, Command)> {
     let Some((verb, input)) = input.split_first() else {
         return Err(Error::Help);
     };
-    let (values, flags): (&[&str], &[&str]) = match verb.as_str() {
-        "target" | "show" | "delete" => (&["remote"], &[]),
-        "list" => (&["remote", "after", "session", "kind"], &[]),
-        "create" => (
-            &[
-                "remote",
-                "id",
-                "session",
-                "incarnation",
-                "first-due",
-                "every",
-                "expires",
-                "instruction",
-            ],
-            &["approve"],
-        ),
-        "revise" => (
-            &[
-                "remote",
-                "revision",
-                "first-due",
-                "every",
-                "expires",
-                "instruction",
-            ],
-            &["approve"],
-        ),
-        "pause" | "resume" | "cancel" => (&["remote", "revision"], &[]),
+    let values: &[&str] = match verb.as_str() {
+        "target" | "show" | "delete" => &["remote"],
+        "list" => &["remote", "after", "session", "kind"],
+        "create" => &[
+            "remote",
+            "id",
+            "session",
+            "incarnation",
+            "first-due",
+            "every",
+            "expires",
+            "instruction",
+        ],
+        "revise" => &[
+            "remote",
+            "revision",
+            "first-due",
+            "every",
+            "expires",
+            "instruction",
+        ],
+        "pause" | "resume" | "cancel" => &["remote", "revision"],
         _ if crate::args::help_flag(verb) => return Err(Error::Help),
         _ => {
             return Err(Error::Usage(
@@ -60,7 +54,7 @@ pub(crate) fn parse(input: &[String]) -> Result<(String, Command)> {
             ));
         }
     };
-    let args = Args::plain(input, values, flags)?;
+    let args = Args::plain(input, values, &[])?;
     let required = |name: &str| {
         let value = args.get(name);
         if value.trim().is_empty() {
@@ -86,7 +80,7 @@ pub(crate) fn parse(input: &[String]) -> Result<(String, Command)> {
         ("show", [schedule]) => Command::Show(id(schedule)?),
         ("delete", [schedule]) => Command::Delete(id(schedule)?),
         ("create", []) => {
-            let terms = approved_terms(verb, &args, required, 1)?;
+            let terms = schedule_terms(verb, &args, required, 1)?;
             Command::Create(ScheduleCreate {
                 id: optional_id(&args, "id")?.unwrap_or_else(ev_client::new_input_id),
                 session: id(required("session")?)?,
@@ -101,7 +95,7 @@ pub(crate) fn parse(input: &[String]) -> Result<(String, Command)> {
         }
         ("revise", [schedule]) => Command::Revise(
             id(schedule)?,
-            approved_terms(verb, &args, required, revision(required("revision")?)?)?,
+            schedule_terms(verb, &args, required, revision(required("revision")?)?)?,
         ),
         ("pause" | "resume" | "cancel", [schedule]) => {
             let control = match verb.as_str() {
@@ -120,17 +114,12 @@ pub(crate) fn parse(input: &[String]) -> Result<(String, Command)> {
     Ok((args.get("remote").into(), command))
 }
 
-fn approved_terms<'a>(
+fn schedule_terms<'a>(
     verb: &str,
     args: &Args,
     required: impl Fn(&str) -> Result<&'a str>,
     revision: u64,
 ) -> Result<ScheduleRevision> {
-    if !args.flag("approve") {
-        return Err(Error::Usage(format!(
-            "schedules {verb} requires --approve to grant unattended runs of this exact instruction until expiry"
-        )));
-    }
     let first_due = timestamp("first-due", required("first-due")?)?;
     // a revision of a timer must not move its end unasked.
     let expires = if args.has("every") || args.has("expires") || verb == "revise" {
@@ -251,9 +240,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn create_requires_explicit_consent_and_freezes_exact_times() {
+    fn create_freezes_exact_times() {
         let id = "a".repeat(32);
-        let mut words: Vec<String> = [
+        let words: Vec<String> = [
             "create",
             "--id",
             &id,
@@ -273,8 +262,6 @@ mod tests {
         .into_iter()
         .map(str::to_owned)
         .collect();
-        assert!(matches!(parse(&words), Err(Error::Usage(error)) if error.contains("--approve")));
-        words.push("--approve".into());
         let (_, Command::Create(request)) = parse(&words).unwrap() else {
             panic!("create");
         };
@@ -289,7 +276,6 @@ mod tests {
         let id = "a".repeat(32);
         let mut words: Vec<String> = [
             "create",
-            "--approve",
             "--session",
             &id,
             "--instruction",
@@ -312,9 +298,9 @@ mod tests {
     }
 
     #[test]
-    fn revise_requires_consent_and_observed_revision() {
+    fn revise_uses_observed_revision() {
         let id = "a".repeat(32);
-        let mut words: Vec<_> = [
+        let words: Vec<_> = [
             "revise",
             &id,
             "--revision",
@@ -331,8 +317,6 @@ mod tests {
         .into_iter()
         .map(str::to_owned)
         .collect();
-        assert!(matches!(parse(&words), Err(Error::Usage(error)) if error.contains("--approve")));
-        words.push("--approve".into());
         let (_, Command::Revise(observed, edit)) = parse(&words).unwrap() else {
             panic!("revise");
         };

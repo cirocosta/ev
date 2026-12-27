@@ -24,7 +24,6 @@ pub(super) enum Failure {
     Planning,
     Transition,
     Goal(super::history::Entry),
-    Decision(ev_protocol::Decision),
     Input(Box<Input>),
     PlanInput(Box<Input>, String, bool),
     Reply(Arc<Answer>),

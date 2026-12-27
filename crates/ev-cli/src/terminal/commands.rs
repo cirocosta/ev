@@ -1,11 +1,11 @@
-//! Submitted lines: approvals, answers, input, and slash commands.
+//! Submitted lines: answers, input, and slash commands.
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
 use ev_client::{Client, Create, SessionInfo};
 use ev_protocol::command::{self, Command, ExpectGoal};
-use ev_protocol::{Answer, Decision, Input, Question};
+use ev_protocol::{Answer, Input, Question};
 
 use super::history::{Entry, GoalTarget};
 use super::requests::{Failure, Lane, PendingReply, no_session};
@@ -56,7 +56,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
             ),
             (
                 "/status",
-                "Shows session settings and token usage. Includes the session ID, workspace, model, permissions and reported cache counts.",
+                "Shows session settings and token usage. Includes the session ID, workspace, model and reported cache counts.",
             ),
             (
                 "/quit",
@@ -307,7 +307,6 @@ Keys:
   Ctrl-X cut draft  Ctrl-Y yank
   Ctrl-W cut word  Ctrl-Z suspend
   Esc interrupts a turn.
-  Esc denies an approval.
   Esc cancels a search.
   Ctrl-C clears the draft.
   Ctrl-C/D detach if empty.
@@ -742,7 +741,7 @@ impl Ui<'_> {
         if words.as_slice() != ["/plan", "implement", "forget"] {
             self.implementation_forget_confirm = false;
         }
-        // A local read must not retry a pending decision or claim control.
+        // A local read must not claim control.
         if words.first() == Some(&"/output") {
             return self.show_output(&text);
         }
@@ -759,24 +758,7 @@ impl Ui<'_> {
                 | ["/queue", "--all"]
         ) || !self.passive && words.first() == Some(&"/queue");
         let observing = !self.controls();
-        // At a retry prompt the saved choice owns Enter, even when the
-        // user has since typed a different answer or a slash command.
-        if !observing
-            && !self.attention_waiting()
-            && let Some(approval) = &self.approval
-        {
-            if self.deciding.as_ref() == Some(&approval.id) {
-                return Ok(());
-            }
-            if let Some(choice) = self.approval_retry().cloned() {
-                return self.send_decision(choice, false);
-            }
-        }
-        // an observer answers no prompt. what only reads waits for an approval,
-        // which takes every line but /fork. at a question, a leading space says
-        // the line is its reply.
         let replying = !observing && self.question.is_some() && !slash;
-        let held = replying || !observing && self.approval.is_some();
         let reads = local_command
             || matches!(
                 words.as_slice(),
@@ -803,7 +785,7 @@ impl Ui<'_> {
         }
         // these claim only where they go, which leaves the driver in control here.
         let leaves = observing && matches!(words.as_slice(), ["/new"] | ["/resume", ..]);
-        if words.first() == Some(&"/fork") && !replying || reads && !held || leaves {
+        if (reads || words.first() == Some(&"/fork")) && !replying || leaves {
             return self.command(&text);
         }
         if observing {
@@ -824,9 +806,6 @@ impl Ui<'_> {
         }
         if self.attention_waiting() {
             return self.print("ev: waiting for the session connection; draft kept");
-        }
-        if let Some(approval) = self.approval.as_ref().map(|approval| approval.id.clone()) {
-            return self.decide_line(approval, &text);
         }
         if let Some(question) = self.question.clone() {
             return self.answer_line(&question, text);
@@ -881,51 +860,6 @@ impl Ui<'_> {
         self.submit(&text, delivery)
     }
 
-    /// Takes `text` as the decision on the pending approval.
-    fn decide_line(&mut self, approval: String, text: &str) -> Result<()> {
-        let Some(approved) = replies::approval(text) else {
-            return self.print("ev: answer approval with y or n; your draft is kept");
-        };
-        self.send_decision(
-            Decision {
-                approval,
-                approved,
-                ..Decision::default()
-            },
-            true,
-        )
-    }
-
-    pub(super) fn approval_retry(&self) -> Option<&Decision> {
-        let approval = self.approval.as_ref()?;
-        self.retry_decision
-            .as_ref()
-            .filter(|retry| retry.approval == approval.id)
-    }
-
-    pub(super) fn send_decision(&mut self, decision: Decision, typed: bool) -> Result<()> {
-        if self.deciding.as_ref() == Some(&decision.approval) {
-            return Ok(());
-        }
-        let target = decision.approval.clone();
-        let failure = Failure::Decision(decision.clone());
-        match self.schedule(Lane::Urgent, failure, move |client, id| {
-            no_session(client.decide(&id, &decision))
-        }) {
-            Ok(()) => {
-                self.deciding = Some(target);
-                self.retry_decision = None;
-                // a quick refusal can return to this approval before the next paint.
-                self.decision_attempt += 1;
-                if typed {
-                    self.draft.clear();
-                }
-            }
-            Err(_) => self.print("ev: control queue is full; decision kept")?,
-        }
-        Ok(())
-    }
-
     /// Takes `text` as the reply to the pending question's next part, and
     /// sends the answer once every part has one.
     fn answer_line(&mut self, question: &Question, text: String) -> Result<()> {
@@ -977,7 +911,6 @@ impl Ui<'_> {
         let place = single_line(&place);
         let model = format!("{} / {}", provider(settings), model(settings));
         let effort = effort(settings);
-        let access = displayed(&settings.permissions, "not reported");
         let mut tokens = format!(
             "{} input  ·  {} output",
             token_count(usage.input_tokens),
@@ -997,11 +930,11 @@ impl Ui<'_> {
         }
         if self.columns() < 56 {
             return format!(
-                "{freshness}Session  {remote}\n  {session}\nPlace\n  {place}\nModel\n  {model}\n  effort {effort}\nAccess   {access}\nReported tokens (ended turns)\n  {tokens}"
+                "{freshness}Session  {remote}\n  {session}\nPlace\n  {place}\nModel\n  {model}\n  effort {effort}\nReported tokens (ended turns)\n  {tokens}"
             );
         }
         format!(
-            "{freshness}Session  {session}  ·  {remote}\nPlace    {place}\nModel    {model}  ·  effort {effort}\nAccess   {access}\nReported tokens (ended turns)  {tokens}"
+            "{freshness}Session  {session}  ·  {remote}\nPlace    {place}\nModel    {model}  ·  effort {effort}\nReported tokens (ended turns)  {tokens}"
         )
     }
 
@@ -1464,7 +1397,6 @@ impl Ui<'_> {
             provider: settings.provider.clone(),
             model: settings.model.clone(),
             effort: settings.effort.clone(),
-            permissions: settings.permissions.clone(),
             ..Create::default()
         };
         self.navigate(move |client, _| Ok(Some(client.create(&request)?)))
@@ -1739,12 +1671,7 @@ mod tests {
             }
         }
         let index = help_index(80);
-        for cue in [
-            "Esc interrupts",
-            "Esc denies",
-            "Esc cancels",
-            "leading space",
-        ] {
+        for cue in ["Esc interrupts", "Esc cancels", "leading space"] {
             assert!(index.contains(cue), "{cue}");
         }
         for (syntax, description) in entries() {

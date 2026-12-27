@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use ev_client::{Client, Create, Endpoint, SessionInfo, Signal};
 use ev_protocol::command::{self, Command as SessionCommand};
 use ev_protocol::{
-    Answer, Decision, Input, TYPE_APPROVAL, TYPE_CODEMODE_CALL, TYPE_DISCARD, TYPE_LIVE,
-    TYPE_MESSAGE, TYPE_QUESTION, TYPE_STATUS, TYPE_TURN_END,
+    Answer, Input, TYPE_CODEMODE_CALL, TYPE_DISCARD, TYPE_LIVE, TYPE_MESSAGE, TYPE_QUESTION,
+    TYPE_STATUS, TYPE_TURN_END,
 };
 
 use crate::{
@@ -206,14 +206,7 @@ fn session_statuses(args: &Args) -> Result<Vec<&str>> {
     if !args.has("status") {
         return Ok(Vec::new());
     }
-    let allowed = [
-        "idle",
-        "running",
-        "approval",
-        "question",
-        "closed",
-        "provisioning",
-    ];
+    let allowed = ["idle", "running", "question", "closed", "provisioning"];
     let statuses = args.get("status").split(',').collect::<Vec<_>>();
     if statuses.iter().any(|status| !allowed.contains(status)) {
         return Err(Error::Usage(format!(
@@ -258,7 +251,7 @@ impl ListedSession<'_> {
         }
         writeln!(
             out,
-            "{}\t{machine}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{machine}\t{}\t{}\t{}\t{}\t{}",
             session.id,
             session
                 .parent
@@ -268,7 +261,6 @@ impl ListedSession<'_> {
             crate::time::session(&session.updated),
             single_line(&session.cwd),
             single_line(session.display_title()),
-            single_line(&session.permissions)
         )
     }
 }
@@ -556,7 +548,6 @@ impl App {
             provider: args.get("provider").to_owned(),
             model: args.get("model").to_owned(),
             effort: args.get("effort").to_owned(),
-            permissions: args.get("permissions").to_owned(),
             ..Create::default()
         })?)
     }
@@ -776,9 +767,7 @@ impl App {
         session: &SessionInfo,
         prompt: &str,
     ) -> Result<()> {
-        // queued behind a turn, this input would take the control that
-        // turn's own approval needs, and both would wait for good. the
-        // claim refuses a closed session, which no resume brings back.
+        // the claim refuses a closed session, which no resume brings back.
         if args.continues() && !matches!(session.status.as_str(), "idle" | "closed") {
             return Err(Error::Turn(
                 "busy".into(),
@@ -913,7 +902,7 @@ impl App {
         if !json && layout.is_none() {
             writeln!(
                 out,
-                "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE\tPERMISSIONS"
+                "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE"
             )?;
         }
         let mut recent = Vec::new();
@@ -1788,50 +1777,31 @@ pub(crate) fn no_words(args: &Args) -> Result<()> {
     }
 }
 
-/// Refuses a request of this client's own input. Only those: before its
-/// delivery, a request is history or another client's.
-fn unattended_response(
+/// Leaves questions from this client's input blank.
+fn unattended_question(
     client: &Client,
     session: &str,
-    event: &ev_protocol::Event,
-) -> std::result::Result<(), ev_client::Error> {
-    match event.kind.as_str() {
-        TYPE_APPROVAL => match event.approval.as_ref() {
-            Some(approval) => {
-                client.decide(
-                    session,
-                    &Decision {
-                        approval: approval.id.clone(),
-                        reason: "an unattended session cannot ask for approval".into(),
-                        ..Decision::default()
-                    },
-                )?;
-                // the tool's name only: its effect is model-written text.
-                say!(
-                    "ev: refused {}: no one attends this session to approve it",
-                    approval.tool
-                );
-                Ok(())
-            }
-            None => Ok(()),
+    question: Option<&ev_protocol::Question>,
+    resume: &str,
+) -> Result<()> {
+    let Some(question) = question else {
+        return Ok(());
+    };
+    match client.answer(
+        session,
+        &Answer {
+            question: question.id.clone(),
+            answers: vec![ev_protocol::Reply::default(); question.questions.len()],
+            ..Answer::default()
         },
-        TYPE_QUESTION => match event.question.as_ref() {
-            Some(question) => {
-                client.answer(
-                    session,
-                    &Answer {
-                        question: question.id.clone(),
-                        answers: vec![ev_protocol::Reply::default(); question.questions.len()],
-                        ..Answer::default()
-                    },
-                )?;
-                say!("ev: left a question blank: no one attends this session to answer it");
-                Ok(())
-            }
-            None => Ok(()),
-        },
-        _ => Ok(()),
+    ) {
+        Ok(()) => say!("ev: left a question blank: no one attends this session to answer it"),
+        Err(error) if error.write_refusal_code() == Some("not_controller") => {
+            say!("ev: another client controls this session; {resume} to respond");
+        }
+        Err(error) => return Err(error.into()),
     }
+    Ok(())
 }
 
 /// The command that returns to `session`.
@@ -2250,13 +2220,8 @@ fn follow_turn(
                 }
             }
             TYPE_MESSAGE | TYPE_CODEMODE_CALL | TYPE_STATUS if owned => observe(&event)?,
-            TYPE_APPROVAL | TYPE_QUESTION if owned => {
-                if let Err(error) = unattended_response(client, session, &event) {
-                    if error.write_refusal_code() != Some("not_controller") {
-                        return Err(error.into());
-                    }
-                    say!("ev: another client controls this session; {resume} to respond");
-                }
+            TYPE_QUESTION if owned => {
+                unattended_question(client, session, event.question.as_deref(), resume)?;
             }
             TYPE_DISCARD
                 if event
@@ -2537,10 +2502,7 @@ fn server_lost(
 
 /// Whether work is ahead of an input submitted now.
 fn occupied(state: &ev_protocol::State) -> bool {
-    state.turn.is_some()
-        || state.approval.is_some()
-        || state.question.is_some()
-        || !state.queue().is_empty()
+    state.turn.is_some() || state.question.is_some() || !state.queue().is_empty()
 }
 
 /// The input `event` delivers, empty if none. The replay holds a continued

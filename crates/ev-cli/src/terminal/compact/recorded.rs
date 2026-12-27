@@ -1,64 +1,16 @@
 //! The saved transcript uses structured evidence only. Never preview a tool
-//! payload, an approval proposal or the raw text of a failure here.
+//! payload or the raw text of a failure here.
 
-use ev_protocol::{Item, ShellEnd, ToolCallItem, Transcript, Turn};
-use std::collections::{HashMap, HashSet};
+use ev_protocol::{Item, ShellEnd, ToolCallItem, Transcript};
 
 use super::{Outcome, Summary, append, one_line, output, row, verb};
 use crate::show::{Shell, Tool};
-
-pub(in crate::terminal) fn refusals(turn: &Turn) -> HashSet<&str> {
-    let mut declined = HashSet::new();
-    if !turn
-        .items
-        .iter()
-        .any(|item| matches!(item, Item::Approval { decision: Some(d), .. } if !d.approved))
-    {
-        return declined;
-    }
-    // An approval has no parent ID. Decline to guess if a nested and a
-    // direct call share an ID, even when only one of them failed.
-    let mut calls = HashMap::new();
-    for (index, item) in turn.items.iter().enumerate() {
-        if let Item::Tool(tool) = item {
-            calls
-                .entry(tool.call.id.as_str())
-                .and_modify(|v| *v = None)
-                .or_insert(Some((index, tool)));
-        }
-    }
-    for (index, item) in turn.items.iter().enumerate() {
-        if let Item::Approval {
-            approval,
-            decision: Some(decision),
-            decided: Some(when),
-            ..
-        } = item
-            && super::proposal::reader_declined(approval, decision)
-            && !approval.call_id.is_empty()
-            && let Some(Some((start, tool))) = calls.get(approval.call_id.as_str())
-            && *start < index
-            && tool.call.name == approval.tool
-            && let Some(result) = &tool.result
-            && result.time >= *when
-            && result.failed
-            && !result.interrupted
-            && !result.skipped
-            && result.facts.is_none()
-            && result.run.is_none()
-        {
-            declined.insert(approval.call_id.as_str());
-        }
-    }
-    declined
-}
 
 pub(in crate::terminal) fn recorded_row<'a>(
     first: &'a ToolCallItem,
     remaining: &mut std::slice::Iter<'a, Item>,
     transcript: &Transcript,
     ended: bool,
-    declined: bool,
     width: usize,
 ) -> String {
     let tool = through_polls(first, remaining, transcript);
@@ -98,9 +50,6 @@ pub(in crate::terminal) fn recorded_row<'a>(
     let mut runner = None;
     if call.status == "running" {
         summary.status = "running".into();
-    } else if declined {
-        summary.status = "declined".into();
-        summary.attention = false;
     } else if name == "shell"
         && matches!(action, "" | "run" | "poll" | "stop")
         && !result.interrupted
@@ -158,12 +107,11 @@ fn through_polls<'a>(
     let mut last = first;
     let mut previous = shell.observation;
     for next in shell.process.observations.iter().skip(1) {
-        // Neither record prints a row in this view. The approval is often
-        // recorded between the run and its first observation.
-        while matches!(
-            remaining.as_slice().first(),
-            Some(Item::Approval { .. } | Item::Thinking { .. })
-        ) {
+        while match remaining.as_slice().first() {
+            Some(Item::Thinking { .. }) => true,
+            Some(Item::Approval { approval, .. }) => !approval.call_id.is_empty(),
+            _ => false,
+        } {
             remaining.next();
         }
         let Some(Item::Tool(poll)) = remaining.as_slice().first() else {

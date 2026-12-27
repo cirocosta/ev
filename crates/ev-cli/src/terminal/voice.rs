@@ -1,4 +1,4 @@
-//! Voice is a local-machine observation; approvals remain typed.
+//! Voice is a local-machine observation.
 use ev_client::{VoiceFrame, VoiceState};
 
 #[derive(Default)]

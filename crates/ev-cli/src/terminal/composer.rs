@@ -73,9 +73,6 @@ enum Prompt {
     Search,
     Files,
     Waiting,
-    Approval(String, u64),
-    Deciding(String),
-    RetryApproval(String, bool, u64),
     Answer {
         id: String,
         part: usize,
@@ -90,10 +87,6 @@ impl Prompt {
             Self::Files => "file> ",
             Self::Loading => "loading> ",
             Self::Waiting => "waiting> ",
-            Self::Approval(_, _) => "approve [y/N]> ",
-            Self::Deciding(_) => "deciding> ",
-            Self::RetryApproval(_, true, _) => "retry yes [Enter]> ",
-            Self::RetryApproval(_, false, _) => "retry no [Enter]> ",
             Self::Answer { .. } => ANSWER_PROMPT,
         }
     }
@@ -229,7 +222,7 @@ impl Ui<'_> {
                 format!("[replaying · event {seq}] ")
             });
         }
-        // local output lookup works while observing or awaiting a decision.
+        // local output lookup works while observing.
         if !self.transition
             && let Some(hint) = self.recent_output.hint(&self.draft, columns)
         {
@@ -238,44 +231,8 @@ impl Ui<'_> {
         if !self.controls() {
             return None;
         }
-        self.approval_hint(columns)
-            .or_else(|| self.question_hint(columns))
+        self.question_hint(columns)
             .or_else(|| self.shell_hint(columns))
-    }
-
-    fn approval_hint(&self, columns: usize) -> Option<String> {
-        self.approval.as_ref()?;
-        let choices: &[&str] = match self.prompt_destination() {
-            Prompt::Deciding(_) => &["Waiting for confirmation", "Deciding"],
-            Prompt::RetryApproval(..) => &[
-                "Enter retry saved choice  ·  Esc change choice",
-                "Enter retry  ·  Esc change",
-                "Enter retry",
-            ],
-            Prompt::Approval(..) if self.draft.is_empty() => &[
-                "y + Enter allow  ·  Esc or blank deny",
-                "y + Enter allow  ·  Esc deny",
-                "Esc deny",
-            ],
-            Prompt::Approval(..) => match super::replies::approval(&self.draft) {
-                Some(true) => &["Enter allow  ·  Esc deny", "Enter allow"],
-                Some(false) => &["Enter or Esc deny", "Esc deny"],
-                None => &[
-                    "Ctrl-X cut draft  ·  Ctrl-Y restore  ·  Esc deny",
-                    "Ctrl-X cut draft  ·  Ctrl-Y restore",
-                    "Ctrl-X cut draft",
-                ],
-            },
-            _ => return None,
-        };
-        Some(
-            choices
-                .iter()
-                .copied()
-                .find(|s| s.width() <= columns.saturating_sub(3))
-                .unwrap_or_default()
-                .to_owned(),
-        )
     }
 
     /// The status row and, only if visible, the suffix Right can insert.
@@ -354,11 +311,7 @@ impl Ui<'_> {
             }
             if !parts.is_empty() || !self.background_shells.is_empty() || self.has_images() {
                 preview = self.activity_line(&parts, interruptible, columns);
-            } else if !self.transition
-                && self.turn.is_empty()
-                && self.approval.is_none()
-                && self.question.is_none()
-            {
+            } else if !self.transition && self.turn.is_empty() && self.question.is_none() {
                 if self.draft.starts_with('/') {
                     let (hint, completion) =
                         super::commands::hint(&self.draft, self.draft.at_end(), columns);
@@ -378,7 +331,7 @@ impl Ui<'_> {
     fn question_hint(&self, columns: usize) -> Option<String> {
         let question = self.question.as_ref()?;
         let total = question.questions.len();
-        if self.transition || self.approval.is_some() || total == 0 {
+        if self.transition || total == 0 {
             return None;
         }
         let part = self.replies.len();
@@ -475,7 +428,7 @@ impl Ui<'_> {
     }
 
     pub(super) fn attention_waiting(&self) -> bool {
-        (self.approval.is_some() || self.question.is_some())
+        self.question.is_some()
             && (!self.live || self.transition || self.reconnect != super::Reconnect::None)
     }
 
@@ -495,19 +448,6 @@ impl Ui<'_> {
         if self.attention_waiting() {
             return Prompt::Waiting;
         }
-        if let Some(approval) = &self.approval {
-            if self.deciding.as_ref() == Some(&approval.id) {
-                return Prompt::Deciding(approval.id.clone());
-            }
-            if let Some(retry) = self.approval_retry() {
-                return Prompt::RetryApproval(
-                    approval.id.clone(),
-                    retry.approved,
-                    self.decision_attempt,
-                );
-            }
-            return Prompt::Approval(approval.id.clone(), self.decision_attempt);
-        }
         if let Some(question) = &self.question {
             return Prompt::Answer {
                 id: question.id.clone(),
@@ -522,7 +462,6 @@ impl Ui<'_> {
             && !self.transition
             && self.reconnect == super::Reconnect::None
             && self.controls()
-            && self.approval.is_none()
             && self.file_picker.is_none()
             && self.search.is_none()
             && !self.turn.is_empty())
@@ -664,7 +603,6 @@ impl Ui<'_> {
         if key.kind == crossterm::event::KeyEventKind::Press
             && !self.transition
             && matches!(prompt, Prompt::Message | Prompt::Observing)
-            && self.approval.is_none()
             && self.question.is_none()
             && token >= self.painted_prompt.send_since
             && self
@@ -714,7 +652,7 @@ impl Ui<'_> {
             write!(out, "\r\n")?;
         }
         let accent = match prompt {
-            Prompt::Approval(..) | Prompt::RetryApproval(..) | Prompt::Answer { .. } => "1;33",
+            Prompt::Answer { .. } => "1;33",
             _ => "36",
         };
         write!(
@@ -828,7 +766,7 @@ impl Ui<'_> {
         if !self.passive
             && !images
             && let Some(command) = super::shell::command(&text)
-            && (!self.controls() || self.question.is_none() && self.approval.is_none())
+            && (!self.controls() || self.question.is_none())
         {
             return self.shell_line(
                 &text,
@@ -838,7 +776,7 @@ impl Ui<'_> {
                     && key.kind == crossterm::event::KeyEventKind::Press,
             );
         }
-        if !text.trim().is_empty() || images || self.approval.is_some() || self.question.is_some() {
+        if !text.trim().is_empty() || images || self.question.is_some() {
             let mode = if key.code == KeyCode::Tab {
                 "queue"
             } else {
@@ -859,20 +797,7 @@ impl Ui<'_> {
         if !self.live || self.transition || self.reconnect != super::Reconnect::None {
             return Ok(());
         }
-        if let Some(approval) = &self.approval {
-            if self.approval_retry().is_some() {
-                self.retry_decision = None;
-            } else {
-                self.send_decision(
-                    ev_protocol::Decision {
-                        approval: approval.id.clone(),
-                        approved: false,
-                        ..Default::default()
-                    },
-                    false,
-                )?;
-            }
-        } else if let Some(turn) = self.interrupt_target() {
+        if let Some(turn) = self.interrupt_target() {
             let turn = turn.to_owned();
             let incarnation = match self.input_guard(None) {
                 Ok(guard) => guard,

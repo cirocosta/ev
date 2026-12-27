@@ -20,8 +20,8 @@ Usage:
   ev schedules target [SESSION] [--remote NAME]  Observe a session, or the assistant, and its incarnation
   ev schedules list [--remote NAME] [--session ID] [--kind timer|ticker] [--after ID]  Read a JSON page. Pass a non-null next_after to --after for the next page. --kind filters each page and skips unreadable rows, so even an empty page can have a next page.
   ev schedules show ID [--remote NAME]  Read one schedule and its recent runs as JSON
-  ev schedules create [--remote NAME] --approve --session ID --first-due TIME [--every SECONDS] [--expires TIME] --instruction TEXT [--id ID] [--incarnation ID]  Run once, or repeat with --every, which requires --expires. A timer without --expires waits up to one week from --first-due. Use RFC 3339 or UTC epoch seconds for TIME. To retry safely if the reply is lost, give --id and --incarnation and keep all arguments identical.
-  ev schedules revise ID [--remote NAME] --approve --revision N --first-due TIME [--every SECONDS] --expires TIME --instruction TEXT  Change future admissions. Give --every for a ticker; omit it for a timer. A bound occurrence must be reconciled before editing.
+  ev schedules create [--remote NAME] --session ID --first-due TIME [--every SECONDS] [--expires TIME] --instruction TEXT [--id ID] [--incarnation ID]  Run once, or repeat with --every, which requires --expires. A timer without --expires waits up to one week from --first-due. Use RFC 3339 or UTC epoch seconds for TIME. To retry safely if the reply is lost, give --id and --incarnation and keep all arguments identical.
+  ev schedules revise ID [--remote NAME] --revision N --first-due TIME [--every SECONDS] --expires TIME --instruction TEXT  Change future admissions. Give --every for a ticker; omit it for a timer. A bound occurrence must be reconciled before editing.
   ev schedules pause|resume|cancel ID [--remote NAME] --revision N  Control future admissions, not already admitted turns
   ev schedules delete ID [--remote NAME]  Remove a cancelled or finished schedule
   ev sessions delete [--remote NAME] [--yes] ID|PREFIX  Removes a closed session and its volume

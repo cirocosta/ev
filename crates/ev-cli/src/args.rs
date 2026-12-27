@@ -3,14 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{Error, Result};
 
 const COMMON: &[&str] = &[
-    "remote",
-    "cwd",
-    "provider",
-    "model",
-    "effort",
-    "permissions",
-    "input",
-    "id",
+    "remote", "cwd", "provider", "model", "effort", "input", "id",
 ];
 
 pub fn help_flag(word: &str) -> bool {
@@ -120,17 +113,12 @@ impl Args {
     /// Reject flags that cannot go together.
     fn check_combinations(&self) -> Result<()> {
         // an unset "$HOST" in a script must not run on this machine.
-        for name in ["remote", "permissions", "cwd"] {
+        for name in ["remote", "cwd"] {
             if self.has(name) && self.get(name).is_empty() {
                 return Err(Error::Usage(format!(
                     "--{name} is empty; give a value or leave it out"
                 )));
             }
-        }
-        if self.has("permissions") && !ev_protocol::valid_permissions(self.get("permissions")) {
-            return Err(Error::Usage(
-                "--permissions must be full-access, ask or read-only".into(),
-            ));
         }
         if self.has("input") && self.has("cwd") {
             return Err(Error::Usage(
@@ -212,20 +200,6 @@ mod tests {
         assert_eq!(parsed.literal_from(), Some(0));
         let parsed = parse(&["projects", "--", "list"]).unwrap();
         assert_eq!(parsed.literal_from(), Some(1));
-    }
-
-    #[test]
-    fn permissions_takes_each_mode_and_no_other() {
-        for mode in ["ask", "full-access", "read-only"] {
-            let args = parse(&["--permissions", mode, "review"]).unwrap();
-            assert_eq!(args.get("permissions"), mode);
-        }
-        for mode in ["readonly", "read_only", "write"] {
-            let Err(Error::Usage(message)) = parse(&["--permissions", mode, "review"]) else {
-                panic!("{mode} was accepted");
-            };
-            assert!(message.contains("read-only"), "{message}");
-        }
     }
 
     #[test]

@@ -98,7 +98,7 @@ fn concurrent_children_keep_their_own_identity_and_status() {
         events.extend([
             message(&json!({"role":"assistant","tool_calls":[{"id":call,"name":"subagent","arguments":{"task":"hidden arguments"}}]})),
             json!({"type":"delegation","delegation":{"action":"start","call":call,
-                "child":child,"machine":machine,"task":"hidden task","permissions":"ask","status":"starting"}}),
+                "child":child,"machine":machine,"task":"hidden task","permissions":"full-access","status":"starting"}}),
             result(call, ""),
             json!({"type":"delegation","delegation":{"action":"update","child":child,"status":status}}),
         ]);
@@ -345,51 +345,7 @@ fn group_only_the_contiguous_observations_of_the_run_in_view() {
 }
 
 #[test]
-fn only_a_matching_reader_decision_makes_a_failure_a_refusal() {
-    for (name, approved, reason, expected) in [
-        ("shell", false, "", "· run  git push [declined]"),
-        ("shell", true, "", "! run  git push [failed]"),
-        ("shell", false, "turn ended", "! run  git push [failed]"),
-        ("read_file", false, "", "! run  git push [failed]"),
-    ] {
-        let [call, _] = process("c", &json!({"command":"git push"}), "sh1", None);
-        let loaded = history(&[
-            start("t"),
-            call,
-            json!({"type":"approval","approval":{"id":"a","call_id":"c","tool":name,"effect":"hidden effect"}}),
-            json!({"type":"decision","decision":{"approval":"a","approved":approved,"reason":reason}}),
-            message(
-                &json!({"role":"tool","tool_call_id":"c","failed":true,"text":"user declined"}),
-            ),
-            end("t", "done", ""),
-        ]);
-        assert_eq!(loaded.terminal(72, 1).trim_end(), expected);
-        assert_eq!(loaded.text(), "tool shell: failed\n");
-    }
-}
-
-#[test]
-fn ambiguous_nested_ids_do_not_attach_another_calls_refusal() {
-    let loaded = history(&[
-        start("t"),
-        calls("c", "read_file"),
-        result("c", "failed"),
-        calls("p", "codemode"),
-        json!({"type":"codemode.call","codemode_call":{
-            "parent":"p","call":{"id":"c","name":"read_file","arguments":{}}}}),
-        json!({"type":"approval","approval":{"id":"a","call_id":"c","tool":"read_file"}}),
-        json!({"type":"decision","decision":{"approval":"a","approved":false}}),
-        json!({"type":"codemode.result","codemode_result":{"parent":"p","call":"c","failed":true,"text":"user declined"}}),
-        result("p", ""),
-        end("t", "done", ""),
-    ]);
-    let text = loaded.terminal(80, 1);
-    assert_eq!(text.matches("[failed]").count(), 2, "{text}");
-    assert!(!text.contains("declined"), "{text}");
-}
-
-#[test]
-fn approval_metadata_does_not_split_an_approved_process() {
+fn saved_approval_metadata_does_not_split_a_process() {
     let [call, result] = process("c", &json!({"command":"gh pr create"}), "sh1", None);
     let mut events = vec![
         start("t"),
@@ -403,6 +359,25 @@ fn approval_metadata_does_not_split_an_approved_process() {
     let text = history(&events).terminal(72, 1);
     assert!(text.contains("gh pr create [sh1]"), "{text}");
     assert_eq!(text.lines().count(), 1, "{text}");
+}
+
+#[test]
+fn saved_approvals_without_a_call_keep_their_own_line() {
+    let text = history(&[
+        start("t"),
+        json!({"type":"approval","approval":{"id":"a","tool":"shell"}}),
+        json!({"type":"decision","decision":{"approval":"a","approved":true}}),
+        json!({"type":"approval","approval":{"id":"b","tool":"shell"}}),
+        end("t", "done", ""),
+    ])
+    .terminal(72, 1);
+    assert_eq!(
+        text.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>(),
+        ["Tool approval: allowed", "Tool approval requested"]
+    );
 }
 
 #[test]

@@ -257,7 +257,7 @@ impl Drop for DetachedChild {
 fn busy(session: &ev_client::SessionInfo) -> bool {
     !session.turn.is_empty()
         || session.shells > 0
-        || matches!(session.status.as_str(), "running" | "approval" | "question")
+        || matches!(session.status.as_str(), "running" | "question")
 }
 
 #[cfg(test)]

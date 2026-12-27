@@ -48,8 +48,8 @@ use crossterm::{
 };
 use ev_client::{Client, SessionInfo, Signal};
 use ev_protocol::{
-    Approval, Event, Input, Question, Reply, TYPE_APPROVAL, TYPE_CONTROL, TYPE_LIVE, TYPE_MESSAGE,
-    TYPE_QUESTION, TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START,
+    Event, Input, Question, Reply, TYPE_CONTROL, TYPE_LIVE, TYPE_MESSAGE, TYPE_QUESTION,
+    TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START,
 };
 
 use crate::app::{
@@ -277,7 +277,6 @@ struct Ui<'a> {
     recalled: usize,
     // what each history line, or the draft past the newest, held when left.
     edits: HashMap<usize, Draft>,
-    approval: Option<Approval>,
     question: Option<Question>,
     replies: Vec<Reply>,
     turn: String,
@@ -335,9 +334,6 @@ struct Ui<'a> {
     implementation_pending: bool,
     implementation_forget_confirm: bool,
     transition: bool,
-    deciding: Option<String>,
-    decision_attempt: u64,
-    retry_decision: Option<ev_protocol::Decision>,
     pending_reply: Option<PendingReply>,
     replay: replay::Replay,
     display_history: replay::DisplayHistory,
@@ -539,7 +535,6 @@ impl<'a> Ui<'a> {
             search: None,
             file_picker: None,
             edits: HashMap::new(),
-            approval: None,
             question: None,
             replies: Vec::new(),
             planning: false,
@@ -591,9 +586,6 @@ impl<'a> Ui<'a> {
             implementation_pending: false,
             implementation_forget_confirm: false,
             transition: false,
-            deciding: None,
-            decision_attempt: 0,
-            retry_decision: None,
             pending_reply: None,
             replay: replay::Replay::default(),
             display_history: replay::DisplayHistory::default(),
@@ -631,8 +623,6 @@ impl<'a> Ui<'a> {
             "ev: detached. Server unreachable."
         } else if !self.live || self.reconnect != Reconnect::None {
             "ev: detached"
-        } else if self.approval.is_some() {
-            "ev: detached. Waiting for approval."
         } else if self.question.is_some() {
             "ev: detached. Waiting for an answer."
         } else if !self.turn.is_empty() || self.state.can_stop() || !self.state.queue().is_empty() {
@@ -701,11 +691,6 @@ impl<'a> Ui<'a> {
             (model, "") => model.to_owned(),
             (model, effort) => format!("{model}#{effort}"),
         };
-        let access = if session.permissions.is_empty() {
-            "access unknown"
-        } else {
-            &session.permissions
-        };
         let field = |s: &str| display_text(&crate::selection::single_line(s));
         let mode = if self.passive {
             "ev  ·  observing"
@@ -713,7 +698,7 @@ impl<'a> Ui<'a> {
             "ev"
         };
         let width = usize::from(self.columns()).saturating_sub(3);
-        let mut title = format!("{mode}  ·  {}", field(access));
+        let mut title = mode.to_owned();
         let model = format!("model: {}", field(&model));
         title.push_str(if title.width() + 5 + model.width() <= width {
             "  ·  "
@@ -831,9 +816,6 @@ impl<'a> Ui<'a> {
     }
 
     fn failed(&mut self, error: &Error, failure: Failure) -> Result<()> {
-        if let Failure::Decision(decision) = failure {
-            return self.decision_failed(error, decision);
-        }
         if let Failure::Reply(answer) = &failure
             && self
                 .pending_reply
@@ -912,38 +894,6 @@ impl<'a> Ui<'a> {
                 }
             }
             _ => {}
-        }
-        Ok(())
-    }
-
-    fn decision_failed(&mut self, error: &Error, decision: ev_protocol::Decision) -> Result<()> {
-        if self
-            .deciding
-            .take_if(|id| *id == decision.approval)
-            .is_none()
-        {
-            return Ok(());
-        }
-        let refusal = error.write_refusal_code();
-        if refusal == Some("not_controller") {
-            self.observe_controller("");
-            return self.print(&format!("ev: {error}"));
-        }
-        if !self.live
-            || self
-                .approval
-                .as_ref()
-                .is_some_and(|a| a.id == decision.approval)
-        {
-            if !matches!(refusal, Some("closed" | "not_found")) {
-                self.retry_decision = Some(decision);
-            }
-            let outcome = if refusal.is_some() {
-                "refused"
-            } else {
-                "unconfirmed"
-            };
-            return self.print(&format!("ev: decision {outcome}: {error}"));
         }
         Ok(())
     }
@@ -1256,7 +1206,7 @@ impl<'a> Ui<'a> {
         self.state = ev_protocol::State::default();
         self.lineage = None;
         self.sent_provider = None;
-        self.approval = None;
+
         self.question = None;
         self.replies.clear();
     }
@@ -1282,8 +1232,7 @@ impl<'a> Ui<'a> {
         self.retry_plan_input = None;
         self.search = None;
         self.reconnect = Reconnect::None;
-        self.deciding = None;
-        self.retry_decision = None;
+
         self.pending_reply = None;
         self.generation += 1;
         self.current_generation
@@ -1478,13 +1427,6 @@ impl<'a> Ui<'a> {
                     self.input_recorded(input);
                 }
             }
-            "decision" => {
-                if let Some(decision) = &event.decision {
-                    self.deciding.take_if(|id| *id == decision.approval);
-                    self.retry_decision
-                        .take_if(|retry| retry.approval == decision.approval);
-                }
-            }
             _ => {}
         }
         self.streamed.apply(event);
@@ -1593,13 +1535,6 @@ impl<'a> Ui<'a> {
             let question = self.question.as_ref().map(|q| &q.id);
             self.pending_reply
                 .take_if(|p| Some(&p.answer.question) != question);
-            let pending = self.approval.as_ref().map(|approval| &approval.id);
-            self.deciding.take_if(|id| Some(&*id) != pending);
-            self.retry_decision
-                .take_if(|retry| Some(&retry.approval) != pending);
-            if let Some(approval) = &self.approval {
-                self.print_approval(approval)?;
-            }
             self.print_question()?;
         }
         if let Some(input) = self.recover_after_replay.take()
@@ -1678,25 +1613,6 @@ impl<'a> Ui<'a> {
                 if event.persisted() =>
             {
                 self.nested(event)?;
-            }
-            TYPE_APPROVAL => {
-                if let Some(approval) = event.approval {
-                    if self.live {
-                        self.deciding.take_if(|id| *id != approval.id);
-                        self.retry_decision
-                            .take_if(|retry| retry.approval != approval.id);
-                        self.print_approval(&approval)?;
-                    }
-                    self.approval = Some(*approval);
-                }
-            }
-            "decision" => {
-                if let Some(approval) = self.approval.take()
-                    && event.persisted()
-                    && let Some(decision) = event.decision
-                {
-                    self.tools.decision(&approval, &decision);
-                }
             }
             TYPE_QUESTION => self.pending_question(event.question.map(|question| *question))?,
             "answer" => {
@@ -1777,7 +1693,6 @@ impl<'a> Ui<'a> {
                 .filter(|id| self.lineage.as_ref() == Some(id))
             && self.controls()
             && !self.transition
-            && self.approval.is_none()
             && self.question.is_none()
             && *self.draft == text
             && !self.has_images()
@@ -1816,11 +1731,7 @@ impl<'a> Ui<'a> {
     }
 
     fn can_restore_input(&self) -> bool {
-        !self.transition
-            && self.draft.is_empty()
-            && !self.has_images()
-            && self.approval.is_none()
-            && self.question.is_none()
+        !self.transition && self.draft.is_empty() && !self.has_images() && self.question.is_none()
     }
 
     fn restore_input(&mut self, input: RecoveredInput) {
@@ -1933,11 +1844,9 @@ impl<'a> Ui<'a> {
         self.turn.clear();
         self.tools.clear();
         if self.live {
-            self.deciding = None;
-            self.retry_decision = None;
             self.pending_reply = None;
         }
-        self.approval = None;
+
         self.question = None;
         if let Some(end) = ended.filter(|end| end.status != "done") {
             self.emit(feed::block(
@@ -2082,15 +1991,6 @@ impl<'a> Ui<'a> {
 
     fn attention(&self, text: &str) -> Result<()> {
         self.print_block(&feed::Block::new(feed::Kind::Attention, text.to_owned()))
-    }
-
-    fn print_approval(&self, approval: &Approval) -> Result<()> {
-        let mut text = format!("{} requests approval: {}", approval.tool, approval.effect);
-        if self.tty && self.controls() {
-            self.tools
-                .append_proposal(&mut text, approval, usize::from(self.columns()));
-        }
-        self.attention(&text)
     }
 
     fn print_question(&self) -> Result<()> {

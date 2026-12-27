@@ -1,4 +1,4 @@
-"""Exercise approval receipts and journal replay through ev's PTY."""
+"""Exercise session navigation and journal replay through ev's PTY."""
 import http.server
 import pty
 import select
@@ -25,7 +25,6 @@ session = dict(id=sid, cwd=root, status="running", updated=stamp,
 capabilities = [] if scenario in ("unsupported", "observe") else ["session-inputs-v3"]
 if capabilities:
     session["incarnation"] = "selected"
-decisions = []
 commands = []
 previews = []
 goal_writes = []
@@ -118,7 +117,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.event("live", live={"controller": "second-driver", "status": {"activity": "target running"}})
                 received.wait(10)
             else:
-                self.event("approval", 3, approval={"id": "again", "tool": "shell", "effect": "after restart"})
                 self.event("live", live={})
                 stop.wait(10)
         elif self.path.startswith(path + "/events?") and scenario == "replay":
@@ -152,8 +150,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         "facts": {"shell": {"id": "sh27", "exit_code": 0}},
                         "text": json.dumps({"id": "sh27", "running": False, "exit_code": 0,
                                            "output": "recorded-only\n"})})
-                self.event("approval", 5 if scenario == "observe" else 3,
-                           approval={"id": "a", "tool": "shell", "effect": "first"})
                 if scenario == "loading-help":
                     history.set()
                     stop.wait()
@@ -161,23 +157,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.event("live", live={})
                 if scenario == "observe":
                     if advance.wait(10):
-                        self.event("decision", 6, decision={"approval": "a", "approved": True})
-                        self.event("question", 7, question={"id": "q", "questions": [
+                        self.event("question", 5, question={"id": "q", "questions": [
                             {"question": "Which directory?"}, {"question": "Which branch?"}]})
                         self.event("control", control={"client": self.headers["X-Ev-Client"]})
                         self.event("status", status={"activity": "owner updated"})
                     stop.wait(10)
                     return
-                if not advance.wait(15) or scenario != "refused":
-                    return
-            elif not replay.wait(15):
-                return
-            self.event("decision", 4, decision={"approval": "a", "approved": True})
-            if scenario == "lost-next":
-                self.event("approval", 5, approval={"id": "b", "tool": "shell", "effect": "second"})
-            if scenario != "refused":
-                self.event("live", live={})
-            stop.wait(15)
         else:
             version = "new-build" if scenario == "navigation" and advance.is_set() else build
             self.reply({"/v1/info": {"api": int(api), "build": version, "capabilities": capabilities}, path: session,
@@ -225,17 +210,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             else:
                 self.reply({})
             return
-        assert self.path == path + "/commands" and cmd["type"] == "approval.decide", cmd
-        decisions.append((cmd["approval"], cmd["approved"]))
-        received.set()
-        if len(decisions) == 1:
-            if not receipt.wait(15):
-                return
-            if scenario == "refused":
-                self.reply({"code": "conflict", "error": "fixture refused the decision"}, 409)
-            # A lost receipt closes the response after accepting the choice.
-            return
-        self.reply({})
+
+        raise AssertionError(cmd)
 
 
 master, slave = pty.openpty()
@@ -261,7 +237,7 @@ def wait(text):
     marker = text.encode()
     end = time.monotonic() + 10
     while marker not in raw:
-        assert time.monotonic() < end, (text, bytes(raw[-1200:]), decisions, goal_writes)
+        assert time.monotonic() < end, (text, bytes(raw[-1200:]), goal_writes)
         pump(.05)
     end = raw.index(marker) + len(marker)
     seen = bytes(raw[:end])
@@ -472,7 +448,7 @@ def exercise(proc):
         wait("│ recorded-only")
         wait("[observing")
         press(b"y\r")
-        wait("draft kept")
+        wait("> y")
         # Even a frame naming this client can't turn a watcher into a controller.
         advance.set()
         wait("Which directory?")
@@ -493,7 +469,6 @@ def exercise(proc):
         wait("Reported tokens")
         received.set()  # Drop the stream and reject its cursor once.
         wait("history cursor reset")
-        wait("requests approval: after restart")
         wait("[observing")
         wait("> ")
         press(b"/output sh27\r")
@@ -508,7 +483,7 @@ def exercise(proc):
         return
     if scenario == "loading-help":
         banner = wait("Ctrl-D detach")
-        expected = ("  ev  ·  access unknown  ·  model: fixture-model#medium\r\n"
+        expected = ("  ev  ·  model: fixture-model#medium\r\n"
                     f"  cwd: {root}\r\n  session: {sid}\r\n"
                     "  /help commands  ·  Ctrl-R history  ·  Ctrl-T files  ·  Ctrl-D detach")
         assert banner.endswith(expected.encode()), banner
@@ -526,48 +501,6 @@ def exercise(proc):
         # the attachment and the way out only.
         assert commands == ["control.claim", "control.release"], commands
         return
-    wait("y + Enter allow")
-    wait("approve [y/N]> ")
-    if scenario == "refused":
-        os.write(master, b"work in progress\x01")
-        wait("Ctrl-X cut draft")
-        wait("approve [y/N]> work in progress")
-        os.write(master, b"\x18")
-        wait("y + Enter allow")
-        wait("approve [y/N]> ")
-    press(b"yes\r")
-    wait("deciding> ")
-    assert received.wait(5)
-    received.clear()
-    # A different answer tests the retry payload. An identical new spelling
-    # tests that late acknowledgement leaves independently typed text alone.
-    draft = "n" if scenario == "refused" else "yes"
-    press(draft.encode() + b"\x01\t\r")
-    wait("deciding> " + draft)
-    receipt.set()
-    wait("decision refused" if scenario == "refused" else "decision unconfirmed")
-    wait("retry yes [Enter]> " + draft)
-    if scenario == "refused":
-        press(b"\r")
-        assert received.wait(5)
-        wait("deciding> " + draft)
-        advance.set()
-    else:
-        advance.set()
-        wait("disconnected")
-        replay.set()
-    prompt = "approve [y/N]> " if scenario == "lost-next" else "\r\n> "
-    wait(prompt + draft)
-    os.write(master, b"X")
-    wait(prompt + "X" + draft)
-    if scenario == "refused":
-        os.write(master, b"\x03\x19")
-        wait(prompt + "work in progress")
-    os.write(master, b"\x03\x04")
-    wait("detached")
-    assert decisions == [("a", True)] * (2 if scenario == "refused" else 1), decisions
-
-
 if scenario in ("navigation", "unsupported", "preview", "goal-draft", "goal-start", "goal-observer"):
     session["status"] = "idle"
 if scenario == "observe":

@@ -114,8 +114,6 @@ impl Ui<'_> {
             Some("disconnected")
         } else if !self.live || self.reconnect == Reconnect::Replaying {
             Some("replaying session")
-        } else if controls && self.approval.is_some() {
-            Some("approval pending")
         } else if controls && self.question.is_some() {
             Some("answer pending")
         } else {
@@ -138,7 +136,7 @@ impl Ui<'_> {
         if key.code == KeyCode::Esc || ctrl && key.code == KeyCode::Char('c') {
             return true;
         }
-        // a key intended for search must never answer an intervening approval.
+        // a key intended for search must never answer an intervening question.
         if self.search_blocked().is_some() {
             self.search = Some(search);
             return true;

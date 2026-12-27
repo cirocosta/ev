@@ -241,7 +241,7 @@ fn late_workspace_success_or_error_cannot_change_a_reopened_picker() {
 }
 
 #[test]
-fn a_new_approval_drops_picker_keys_and_paste_until_the_next_paint() {
+fn a_new_question_drops_picker_keys_and_paste_until_the_next_paint() {
     let app = test_app();
     let mut ui = test_ui(&app);
     ui.live = true;
@@ -249,7 +249,7 @@ fn a_new_approval_drops_picker_keys_and_paste_until_the_next_paint() {
     open(&mut ui);
     let query = ui.paint_prompt();
     let event = serde_json::from_value(serde_json::json!({
-        "type":"approval","time":"2026-10-23T00:00:00Z","approval":{"id":"new"}
+        "type":"question","time":"2026-10-23T00:00:00Z","question":{"id":"new","questions":[{"question":"Continue?"}]}
     }))
     .unwrap();
     ui.update(Update::Follow(Signal::Event(Box::new(event))))
@@ -267,7 +267,7 @@ fn a_new_approval_drops_picker_keys_and_paste_until_the_next_paint() {
         ui.key_read(k.into(), query).unwrap();
     }
     assert_eq!(&*ui.draft, "y");
-    assert!(ui.deciding.is_none());
+    assert_eq!(ui.replies, [] as [ev_protocol::Reply; 0]);
 }
 
 #[test]

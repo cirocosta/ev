@@ -36,17 +36,6 @@ impl Ui<'_> {
     }
 }
 
-pub(super) fn approval(text: &str) -> Option<bool> {
-    let text = text.trim();
-    if text.eq_ignore_ascii_case("y") || text.eq_ignore_ascii_case("yes") {
-        Some(true)
-    } else if text.is_empty() || text.eq_ignore_ascii_case("n") || text.eq_ignore_ascii_case("no") {
-        Some(false)
-    } else {
-        None
-    }
-}
-
 /// One part of a question as the person reads it.
 pub(super) fn prompt(query: &Query, can_answer: bool, columns: u16) -> String {
     let mut lines = vec![query.question.clone()];
@@ -148,14 +137,6 @@ mod tests {
     use super::*;
     fn query(multiple: bool) -> Query {
         serde_json::from_value(serde_json::json!({"question":"Choose","multiple":multiple,"options":[{"title":"a"},{"title":"b"}]})).unwrap()
-    }
-    #[test]
-    fn ambiguous_approval_text_is_never_an_implicit_denial() {
-        for text in ["implement feature", "maybe", "/model next"] {
-            assert_eq!(approval(text), None);
-        }
-        assert_eq!(approval(" YES "), Some(true));
-        assert_eq!(approval(""), Some(false));
     }
     #[test]
     fn replies_allow_blank_words_and_multiple_choices_but_reject_invalid_numbers() {

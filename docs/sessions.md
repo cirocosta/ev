@@ -23,7 +23,7 @@ a session without losing its state. Build ev using the [README](../README.md).
 2. Change to the directory you want the agent to see and run:
 
    ```sh
-   ev --permissions ask "Explain how this repository is organized. Do not edit anything."
+   ev "Explain how this repository is organized. Do not edit anything."
    ```
 
    Omit the prompt to start idle. Check the directory and
@@ -50,7 +50,7 @@ preparation. A failed preparation waits for you to retry it.
 
 ### Tool access
 
-Tools run with the server account’s access. Legacy permission settings are accepted but ignored. Use operating-system isolation or a VM when work must be isolated.
+Tools run with the server account’s access. Use operating-system isolation or a VM when work must be isolated.
 
 ### Pick a provider or model
 
@@ -180,8 +180,7 @@ other operations here follow the same rule.
 
 `session_answer` proposes a reply to one blocking question, named by its
 turn, or to one async card. The reply is refused if it no longer matches the waiting question. A written answer is at
-most 500 characters. The transcript marks it "From the assistant", and it
-never decides a tool approval. A reply to a card may start an idle session.
+most 500 characters. The transcript marks it "From the assistant". A reply to a card may start an idle session.
 
 ### Ask the assistant to archive finished sessions
 
@@ -199,22 +198,21 @@ same session, so no client has to stay open.
 
 Ask in the session: "check the rollout at 10:30 on Tuesday", or "every three
 minutes for the next half hour, check this deployment and post what
-changed". ev's own model loop proposes it with `session_schedule`, and you
-approve the exact instruction and times, even with full access. A scheduled
+changed". ev's own model loop sets it up with `session_schedule`. A scheduled
 run cannot create or resume schedules with it, and subagents have no such tool. The
 Details tab in [Desk](desk.md#inspect-a-session-and-its-timeline) and **Schedules** on the
 [phone](ios.md) show a session's timers and tickers.
 
-From the command line, `--approve` is your consent:
+From the command line:
 
 ```sh
-ev schedules create --approve --session ID --first-due TIME --instruction TEXT
-ev schedules create --approve --session ID --first-due TIME --instruction TEXT \
+ev schedules create --session ID --first-due TIME --instruction TEXT
+ev schedules create --session ID --first-due TIME --instruction TEXT \
   --every SECONDS --expires TIME
 ev schedules list --session ID        # add --kind timer or --kind ticker
 ev schedules show ID                  # its state, last runs, and interval.revision
 ev schedules pause ID --revision N    # also resume or cancel
-ev schedules revise ID --approve --revision N --first-due TIME \
+ev schedules revise ID --revision N --first-due TIME \
   --expires TIME --instruction TEXT
 ev schedules delete ID                # once it has ended
 ```
@@ -312,8 +310,7 @@ selects ordinary work. A running turn keeps its mode; the next turn uses
 the pending selection. Planning tools are described in [Tools](tools.md).
 
 A **Goal** makes an objective persist across turns. Choose a checkable
-outcome. Goal continuation uses normal session permissions and pauses on
-restart instead of silently resuming. The working model verifies and
+outcome. Goal continuation pauses on restart instead of silently resuming. The working model verifies and
 reports completion; no second model independently signs off. A Goal
 does not create an extra time or turn limit.
 
@@ -380,10 +377,9 @@ ev show --json "$(jq -r .session result.json)"
 
 `ev ask` creates a new session unless `--id ID|PREFIX|last` names an
 existing **idle** one. Continuing with `--id` takes control; it cannot
-change the session's directory or permissions. Without prompt arguments,
+change the session's directory. Without prompt arguments,
 redirected stdin supplies the prompt. With prompt arguments, use `--stdin`
-to include piped text. An unattended `ev ask --permissions ask` refuses
-effectful calls instead of prompting and leaves questions unanswered.
+to include piped text. An unattended `ev ask` leaves question answers blank.
 Without a terminal, or with `TERM=dumb`, a quoted `ev "PROMPT"` or
 `ev -- PROMPT` also uses the one-shot path. Use `ev ask` for scripts;
 unmarked multi-word invocations fail before creating a session.

@@ -52,7 +52,6 @@ impl TerminalTranscript {
         if turn.compact_requested() {
             self.write(out, Kind::Submission, feed::block(">", COMPACT_LABEL))?;
         }
-        let declined = compact::refusals(turn);
         let mut items = turn.items.iter();
         while let Some(item) = items.next() {
             match item {
@@ -94,6 +93,17 @@ impl TerminalTranscript {
                     let text = prompts(question, answer.as_ref(), turn.end.is_some());
                     self.write(out, Kind::Report, text)?;
                 }
+                Item::Approval {
+                    approval, decision, ..
+                } if approval.call_id.is_empty() => {
+                    let text = match decision {
+                        Some(decision) if decision.approved => "Tool approval: allowed",
+                        Some(decision) if decision.reason.is_empty() => "Tool approval: declined",
+                        Some(_) => "Tool approval: not granted",
+                        None => "Tool approval requested",
+                    };
+                    self.write(out, Kind::Report, text.into())?;
+                }
                 Item::Tool(tool) => {
                     // The card says more than a bare "ask". Keep exceptional
                     // results and calls without a matching adjacent card.
@@ -118,7 +128,6 @@ impl TerminalTranscript {
                         &mut items,
                         transcript,
                         turn.end.is_some(),
-                        declined.contains(tool.call.id.as_str()),
                         width,
                     );
                     let row = if nested { feed::nested(&row) } else { row };
