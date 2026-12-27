@@ -640,13 +640,7 @@ impl Ui<'_> {
         {
             match shortcut {
                 (KeyCode::Char('g'), _) => self.editor_requested = true,
-                (_, KeyModifiers::ALT) => {
-                    if !self.images.remove_notice() {
-                        self.draft.attachments.pop();
-                    }
-                    self.planning_send = None;
-                    self.painted_prompt.draft_changed();
-                }
+                (_, KeyModifiers::ALT) => self.remove_draft_image(),
                 _ => self.paste_image()?,
             }
         }

@@ -3,13 +3,14 @@ use std::sync::{Arc, Weak};
 
 use ev_protocol::Attachment;
 
-use super::{Failure, Lane, Reconnect, Ui, Update};
+use super::{Failure, Lane, Reconnect, Recovery, Ui, Update};
 use crate::{Error, Result};
 
 #[derive(Default)]
 pub(super) struct Images {
     pending: Option<Arc<()>>,
     failed: bool,
+    pub(super) deferred_ack: Option<String>,
 }
 
 impl Images {
@@ -17,7 +18,7 @@ impl Images {
         self.pending.is_some() || self.failed
     }
 
-    pub fn remove_notice(&mut self) -> bool {
+    fn remove_notice(&mut self) -> bool {
         self.pending.take().is_some() || std::mem::take(&mut self.failed)
     }
 
@@ -122,10 +123,45 @@ impl Ui<'_> {
         {
             return self.print("ev: request queue is full; image not pasted");
         }
+        self.begin_image_paste(ticket);
+        Ok(())
+    }
+
+    fn image_draft_changed(&mut self) {
+        // an old input acknowledgement owns only an unedited recovery.
+        self.draft.recovery = None;
+        self.images.deferred_ack = None;
+        self.planning_send = None;
+        self.painted_prompt.draft_changed();
+    }
+
+    fn begin_image_paste(&mut self, ticket: Arc<()>) {
         self.images.pending = Some(ticket);
         self.images.failed = false;
         self.planning_send = None;
-        Ok(())
+        self.painted_prompt.draft_changed();
+    }
+
+    pub(super) fn remove_draft_image(&mut self) {
+        if self.images.remove_notice() {
+            if let Some(accepted) = self.images.deferred_ack.take() {
+                self.settle_recovery(
+                    |source| matches!(source, Recovery::Input(id) if id == &accepted),
+                    true,
+                );
+            }
+            self.painted_prompt.draft_changed();
+        } else if self.draft.attachments.pop().is_some() {
+            self.image_draft_changed();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture_pending_paste(&mut self) -> Weak<()> {
+        let ticket = Arc::new(());
+        let weak = Arc::downgrade(&ticket);
+        self.begin_image_paste(ticket);
+        weak
     }
 
     pub(super) fn image_pasted(
@@ -142,9 +178,11 @@ impl Ui<'_> {
             return Ok(());
         }
         self.images.pending = None;
-        self.painted_prompt.draft_changed();
         match result {
-            Ok(attachment) => self.draft.attachments.push(attachment),
+            Ok(attachment) => {
+                self.draft.attachments.push(attachment);
+                self.image_draft_changed();
+            }
             Err(error) => {
                 self.images.failed = true;
                 self.print(&format!(
