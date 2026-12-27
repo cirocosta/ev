@@ -50,55 +50,6 @@ fn idle_journal(incarnation: &str) -> Vec<String> {
 }
 
 #[test]
-fn file_watch_refuses_an_old_server_on_the_same_endpoint() {
-    let server = FakeServer::start("alpha");
-    server.set_file("s1", "notes.md", "original", "v1");
-    let hub = Hub::new(
-        Arc::new(ClientSource::new(config(&server))),
-        Wakes::new(|| {}),
-        Config::default(),
-    );
-    let watch = hub.file_requests().watch_file(
-        SessionKey::new("alpha", "s1"),
-        "notes.md".into(),
-        "initial".into(),
-        None,
-        None,
-    );
-    wait_for("initial file", WAIT, || watch.slot().load().version == "v1");
-    server.set_route(
-        "GET",
-        "/v1/info",
-        200,
-        serde_json::json!({"api":ev_protocol::API,"name":"alpha"}),
-    );
-    server.set_route(
-        "GET",
-        "/v1/sessions/s1/file",
-        200,
-        serde_json::json!({"path":"notes.md","content":"legacy change","version":"v2","head_version":"v2"}),
-    );
-    wait_for("old server is detected", Duration::from_secs(3), || {
-        matches!(
-            watch.slot().load().error,
-            Some(ev_live::FileReadError::UpdateRequired)
-        )
-    });
-    assert_eq!(
-        watch.slot().load().file.as_ref().unwrap().content,
-        "original"
-    );
-    let checks = server.seen_where("GET", "/v1/sessions/s1/file").len();
-    std::thread::sleep(Duration::from_millis(900));
-    assert_eq!(
-        server.seen_where("GET", "/v1/sessions/s1/file").len(),
-        checks
-    );
-    drop(watch);
-    hub.shutdown();
-}
-
-#[test]
 fn a_pull_write_names_its_viewer() {
     use ev_live::github_pulls::{Reply, Request};
     use ev_protocol::github_pulls::{PullChange, PullWrite};
@@ -142,121 +93,6 @@ fn a_pull_write_names_its_viewer() {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].body["expected_login"], "maya");
     assert_eq!(sent[0].body["body"], "hi");
-    hub.shutdown();
-}
-
-#[test]
-fn file_watch_refuses_an_unmarked_first_read_without_a_route_token() {
-    let server = FakeServer::start("alpha");
-    server.set_route(
-        "GET",
-        "/v1/sessions/s1/file",
-        200,
-        serde_json::json!({"path":"notes.md","content":"legacy","version":"v2","head_version":"v2"}),
-    );
-    let hub = Hub::new(
-        Arc::new(ClientSource::new(config(&server))),
-        Wakes::new(|| {}),
-        Config::default(),
-    );
-    let watch = hub.file_requests().watch_file(
-        SessionKey::new("alpha", "s1"),
-        "notes.md".into(),
-        String::new(),
-        None,
-        None,
-    );
-    wait_for("unmarked first read", WAIT, || {
-        matches!(
-            watch.slot().load().error,
-            Some(ev_live::FileReadError::UpdateRequired)
-        )
-    });
-    assert!(watch.slot().load().file.is_none());
-    drop(watch);
-    hub.shutdown();
-}
-
-#[test]
-fn file_watch_stops_on_old_route_and_resumes_on_a_current_route() {
-    let (local, local_addr) = FakeServer::start_loopback("alpha");
-    let (first, first_addr) = FakeServer::start_loopback("beta");
-    let (old, old_addr) = FakeServer::start_loopback("beta");
-    let (last, last_addr) = FakeServer::start_loopback("beta");
-    for server in [&first, &last] {
-        server.set_route("GET", "/v1/info", 200, serde_json::json!({
-            "api": ev_protocol::API, "name": "beta", "capabilities": ["conditional-file-read-v1"]
-        }));
-    }
-    old.set_route(
-        "GET",
-        "/v1/info",
-        200,
-        serde_json::json!({"api": ev_protocol::API, "name": "beta"}),
-    );
-    first.set_file("s1", "notes.md", "first", "v1");
-    old.set_route(
-        "GET",
-        "/v1/sessions/s1/file",
-        200,
-        serde_json::json!({
-            "path": "notes.md", "content": "old", "version": "old"
-        }),
-    );
-    last.set_file("s1", "notes.md", "last", "v2");
-    let peers = |address: std::net::SocketAddr| {
-        let mut remote = machine("beta", false, None);
-        remote["url"] = serde_json::json!(format!("http://{address}"));
-        vec![machine("alpha", true, None), remote]
-    };
-    local.set_machines(peers(first_addr));
-    let mut config = ClientConfig::new("file-route-test");
-    config.local = ev_client::Endpoint::Tcp(local_addr.to_string());
-    config.discover_interval = Duration::from_millis(20);
-    let hub = Hub::new(
-        Arc::new(ClientSource::new(config)),
-        Wakes::new(|| {}),
-        Config::default(),
-    );
-    let watch = hub.file_requests().watch_file(
-        SessionKey::new("beta", "s1"),
-        "notes.md".into(),
-        "initial".into(),
-        None,
-        None,
-    );
-    wait_for("first file", WAIT, || {
-        watch
-            .slot()
-            .load()
-            .file
-            .as_ref()
-            .is_some_and(|file| file.content == "first")
-    });
-    local.set_machines(peers(old_addr));
-    wait_for("old route requires update", Duration::from_secs(5), || {
-        watch
-            .slot()
-            .load()
-            .error
-            .as_ref()
-            .is_some_and(|e| e.to_string().to_lowercase().contains("update"))
-    });
-    assert_eq!(watch.slot().load().file.as_ref().unwrap().content, "first");
-    std::thread::sleep(Duration::from_millis(2300));
-    assert!(old.seen_where("GET", "/v1/sessions/s1/file").is_empty());
-    assert_eq!(old.seen_where("GET", "/v1/info").len(), 1);
-    local.set_machines(peers(last_addr));
-    wait_for("current route recovers", WAIT, || {
-        watch
-            .slot()
-            .load()
-            .file
-            .as_ref()
-            .is_some_and(|file| file.content == "last")
-            && watch.slot().load().error.is_none()
-    });
-    drop(watch);
     hub.shutdown();
 }
 
@@ -2413,7 +2249,7 @@ fn guarded_submit_keeps_its_original_incarnation_when_retried() {
 }
 
 #[test]
-fn file_watch_and_fresh_drafts_share_one_check_until_the_route_changes() {
+fn file_watch_and_fresh_drafts_keep_their_route() {
     let local = FakeServer::start("alpha");
     let remote = FakeServer::start("ssh:beta");
     let replacement = FakeServer::start("ssh:beta");
@@ -2433,7 +2269,6 @@ fn file_watch_and_fresh_drafts_share_one_check_until_the_route_changes() {
     let rig = rig(config(&local));
     let key = key("ssh:beta", &session);
     live(&rig.hub.open(key.clone()));
-    let before = remote.seen_where("GET", "/v1/info").len();
     let watch = rig.hub.file_requests().watch_file(
         key.clone(),
         "notes.md".into(),
@@ -2465,7 +2300,6 @@ fn file_watch_and_fresh_drafts_share_one_check_until_the_route_changes() {
             Some(&ev_live::Outcome::Accepted)
         );
     }
-    assert_eq!(remote.seen_where("GET", "/v1/info").len() - before, 1);
     assert_eq!(remote.commands(&session).len(), 2);
     assert!(
         remote

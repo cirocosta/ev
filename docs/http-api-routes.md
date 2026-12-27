@@ -369,7 +369,7 @@ Resolve `path` from the session's working directory or, for skill routes, the in
 
 To defer Git, send `GET /v1/sessions/{id}/file?path=note.txt&git_head=defer`, then `GET /v1/sessions/{id}/file/head?path=note.txt&version={head_version}`. The `head_version` binds the working version and resolved path. The second read uses the current commit. An empty `git_head` means known empty, `null` means stale or unavailable, and `404` means deleted. A mismatch or deletion skips Git. Keep the draft and apply a reply only to its original load.
 
-With `conditional-file-read-v1`, add `known_version` to the deferred file read. A matching save version returns JSON `null`. Otherwise the file includes `conditional: true`, even for an empty `known_version`. Stop watching if the marker is missing. Older servers may ignore the parameter.
+Add `known_version` to the deferred file read to follow changes. A matching save version returns JSON `null`. Otherwise the server returns the deferred file reply, including `head_version`.
 
 ## Session visual previews
 | Method and path | Access | Purpose |

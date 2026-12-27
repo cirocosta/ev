@@ -20,7 +20,6 @@ use super::ClientConfig;
 
 /// The name the local machine goes by until a discovery names it.
 pub(super) const LOCAL: &str = "local";
-const FILE_RETRY: Duration = Duration::from_secs(30);
 
 /// One machine of the registry.
 pub(super) struct Known {
@@ -38,7 +37,6 @@ pub(super) struct Known {
     /// advances on invalidation, not on an optional-capability cache miss
     capability_epoch: u64,
     file_current: Arc<AtomicBool>,
-    file_retry: Option<Instant>,
     client: Client,
 }
 
@@ -54,7 +52,6 @@ impl Known {
             capabilities: Arc::clone(&self.capabilities),
             capability_epoch: self.capability_epoch,
             file_current: Arc::clone(&self.file_current),
-            file_blocked: self.file_retry.is_some(),
         }
     }
 
@@ -65,7 +62,6 @@ impl Known {
 
     fn reset_capabilities(&mut self) {
         self.invalidate_capabilities();
-        self.file_retry = None;
         self.reset_file();
     }
 
@@ -101,7 +97,6 @@ pub(super) struct Routed {
     pub(super) capabilities: Arc<OnceCell<Capabilities>>,
     capability_epoch: u64,
     pub(super) file_current: Arc<AtomicBool>,
-    pub(super) file_blocked: bool,
 }
 
 /// Keep only the capabilities used by the data plane. The full server
@@ -110,7 +105,6 @@ pub(super) struct Routed {
 #[allow(clippy::struct_excessive_bools)] // one flag for each capability
 pub(super) struct Capabilities {
     pub(super) session_inputs: Result<(), ev_client::Error>,
-    pub(super) file_read: bool,
     pub(super) assistant: bool,
     pub(super) named_assistants: bool,
 }
@@ -125,7 +119,6 @@ impl Routed {
                 };
                 Ok(Capabilities {
                     session_inputs: info.require_session_inputs(),
-                    file_read: has(ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY),
                     assistant: has(ev_protocol::ASSISTANT_CAPABILITY),
                     named_assistants: has(ev_protocol::NAMED_ASSISTANTS_CAPABILITY),
                 })
@@ -290,42 +283,6 @@ impl Registry {
         )
     }
 
-    /// A negative watch capability is retried without polling old file bodies.
-    pub(super) fn routed_file(&self, machine: &str) -> Option<Routed> {
-        {
-            let mut state = self.state.lock();
-            let known = state.machines.get_mut(machine)?;
-            if known
-                .file_retry
-                .is_some_and(|until| Instant::now() >= until)
-            {
-                known.reset_capabilities();
-            }
-        }
-        self.routed(machine)
-    }
-
-    pub(super) fn refuse_file_watch(&self, machine: &str, route: &Routed) {
-        let mut state = self.state.lock();
-        if state
-            .beacons
-            .get(machine)
-            .is_some_and(|beacon| beacon.generation == route.generation)
-            && let Some(known) = state.machines.get_mut(machine)
-            && known.registration == route.registration
-            && known.capability_epoch == route.capability_epoch
-            && Arc::ptr_eq(&known.file_current, &route.file_current)
-        {
-            if route.capabilities.get().is_some_and(|caps| caps.file_read) {
-                // Compare with the probe that admitted the watch, even after a
-                // soft refresh. The server may have changed, including input support.
-                known.invalidate_capabilities();
-            }
-            known.file_retry = Some(Instant::now() + FILE_RETRY);
-            known.reset_file();
-        }
-    }
-
     /// A reconnect can expose a new server at the same endpoint.
     pub(super) fn reset_capabilities(&self, machine: &str, generation: u64) {
         let mut state = self.state.lock();
@@ -436,7 +393,7 @@ impl Registry {
         })
     }
 
-    pub(super) fn holds_file_capabilities(&self, machine: &str, route: &Routed) -> bool {
+    pub(super) fn holds_file_route(&self, machine: &str, route: &Routed) -> bool {
         self.holds_capabilities(machine, route) && route.file_current.load(Ordering::Acquire)
     }
 
@@ -608,7 +565,6 @@ impl Registry {
                                 capabilities: Arc::default(),
                                 capability_epoch: 0,
                                 file_current: Arc::new(AtomicBool::new(true)),
-                                file_retry: None,
                                 client: server.client,
                             },
                         );
@@ -797,65 +753,6 @@ mod tests {
         registry.found(vec![server("http://127.0.0.1:1235")], now);
         assert!(!registry.holds_capabilities("remote", &replacement));
         assert!(registry.holds_capabilities("remote", &registry.routed("remote").unwrap()));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn unsupported_file_watch_rechecks_without_repeated_file_requests() {
-        let registry = Registry::new();
-        let server = Server {
-            machine: "remote".into(),
-            client: Client::from_url("http://127.0.0.1:1234", "regression").unwrap(),
-            local: false,
-            host: None,
-            build: String::new(),
-        };
-        registry.found(vec![server], Instant::now());
-        let initial = registry.routed_file("remote").unwrap();
-        let decline = registry.routed("remote").unwrap();
-        initial
-            .capabilities
-            .set(super::Capabilities {
-                session_inputs: Ok(()),
-                file_read: true,
-                assistant: false,
-                named_assistants: false,
-            })
-            .unwrap();
-        assert!(initial.capabilities().await.unwrap().file_read);
-
-        // A recheck rotates the probe after the watch was admitted,
-        // but before the reply contradicts its positive file capability.
-        registry.recheck_capabilities("remote", &decline);
-        let preflight = registry.routed("remote").unwrap();
-        assert!(preflight.capabilities.get().is_none());
-        assert!(registry.holds_file_capabilities("remote", &initial));
-        registry.refuse_file_watch("remote", &initial);
-        let blocked = registry.routed_file("remote").unwrap();
-        assert!(blocked.file_blocked, "the contradiction must start backoff");
-        assert!(!registry.holds_capabilities("remote", &preflight));
-        assert!(!initial.file_current.load(Ordering::Acquire));
-        tokio::time::advance(FILE_RETRY.checked_sub(Duration::from_millis(1)).unwrap()).await;
-        assert!(registry.routed_file("remote").unwrap().file_blocked);
-        tokio::time::advance(Duration::from_millis(1)).await;
-        let retried = registry.routed_file("remote").unwrap();
-        assert!(!retried.file_blocked);
-        assert!(!Arc::ptr_eq(&initial.capabilities, &retried.capabilities));
-        assert!(!blocked.file_current.load(Ordering::Acquire));
-        retried
-            .capabilities
-            .set(super::Capabilities {
-                session_inputs: Ok(()),
-                file_read: true,
-                assistant: false,
-                named_assistants: false,
-            })
-            .unwrap();
-        assert!(retried.capabilities().await.unwrap().file_read);
-
-        // Another reply from the original watch can't poison the fresh retry.
-        registry.refuse_file_watch("remote", &initial);
-        assert!(registry.holds_file_capabilities("remote", &retried));
-        assert!(!registry.routed_file("remote").unwrap().file_blocked);
     }
 
     #[test]

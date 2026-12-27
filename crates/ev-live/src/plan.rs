@@ -47,11 +47,7 @@ impl PlanDraft {
         match read {
             Ok(file) => Self::Available(file),
             Err(FileReadError::Missing(_)) => Self::Missing,
-            Err(
-                FileReadError::Unsupported { .. }
-                | FileReadError::UpdateRequired
-                | FileReadError::Failed(_),
-            ) => Self::Failed,
+            Err(FileReadError::Unsupported { .. } | FileReadError::Failed(_)) => Self::Failed,
         }
     }
 
