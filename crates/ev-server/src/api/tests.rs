@@ -8230,3 +8230,106 @@ async fn setup_commands_guard_session_incarnation_before_effects() {
         );
     }
 }
+
+#[tokio::test]
+async fn remote_auth_refuses_browser_and_wrong_token() {
+    let (_root, app) = fixture(false);
+    let response = request(app.clone(), "GET", "/v1/info", "").await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let request = Request::builder()
+        .uri("/v1/info")
+        .header("Authorization", "Bearer secret")
+        .header("Origin", "https://example.com")
+        .body(Body::empty())
+        .unwrap();
+    let response = crate::router(app.clone()).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v1/shutdown")
+        .header("Authorization", "Bearer secret")
+        .body(Body::empty())
+        .unwrap();
+    let response = crate::router(app).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+/// The lineage header survives the path the iOS client takes: the compact
+/// view, compressed (#1562).
+#[tokio::test]
+async fn a_gzip_accepting_compact_stream_names_its_lineage() {
+    let (root, app) = fixture(true);
+    let id = "0123456789abcdef0123456789abcdef";
+    let body = json!({"id":id,"cwd":root.path()}).to_string();
+    assert_eq!(
+        request(app.clone(), "POST", "/v1/sessions", &body)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let mut serve = crate::Serve {
+        app: app.clone(),
+        compress: true,
+    };
+    let request = Request::builder()
+        .uri(format!("/v1/sessions/{id}/events?after=0&view=compact"))
+        .header("X-Ev-Client", "test")
+        .header("Accept-Encoding", "gzip")
+        .body(Body::empty())
+        .unwrap();
+    let response = tower::Service::call(&mut serve, request).await.unwrap();
+    // through the compression wrapper, which compresses only a replay
+    // longer than its threshold and keeps the response's parts either way.
+    assert_eq!(response.headers()["Vary"], "Accept-Encoding");
+    let lineage = response.headers()["x-ev-lineage"].to_str().unwrap();
+    assert_ne!(lineage, "");
+    app.shutdown.send_replace(true);
+}
+#[tokio::test]
+async fn create_claim_and_replay_preserve_cursor_contract() {
+    let (root, app) = fixture(true);
+    let id = "0123456789abcdef0123456789abcdef";
+    let body = json!({"id":id,"cwd":root.path()}).to_string();
+    let response = request(app.clone(), "POST", "/v1/sessions", &body).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "{}",
+        value(response).await
+    );
+    assert_eq!(claim(&app, id).await.status(), StatusCode::OK);
+    let response = request(
+        app.clone(),
+        "GET",
+        &format!("/v1/sessions/{id}/events?after=2"),
+        "",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(value(response).await["code"], "cursor");
+    let response = request(
+        app.clone(),
+        "GET",
+        &format!("/v1/sessions/{id}/events?after=0"),
+        "",
+    )
+    .await;
+    assert_eq!(response.headers()["Content-Type"], "application/x-ndjson");
+    app.shutdown.send_replace(true);
+    let bytes = tokio::time::timeout(
+        Duration::from_secs(2),
+        to_bytes(response.into_body(), 1 << 20),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let frames: Vec<Value> = bytes
+        .split(|b| *b == b'\n')
+        .filter(|s| !s.is_empty())
+        .map(|s| serde_json::from_slice(s).unwrap())
+        .collect();
+    assert_eq!(frames[0]["seq"], 1);
+    assert_eq!(frames[0]["type"], "session");
+    assert_eq!(frames[1]["type"], "live");
+    assert_eq!(frames[1]["live"]["controller"], "test");
+    assert!(frames[1].get("seq").is_none());
+}

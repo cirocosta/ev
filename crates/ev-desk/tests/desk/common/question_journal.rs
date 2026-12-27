@@ -360,6 +360,23 @@ impl Harness {
             });
     }
 
+    pub fn saved_composer_hit(&mut self, row: u64) -> ev_ui::Click {
+        use ev_desk::feed::hit::Hit;
+        self.reveal(row);
+        let shown = screen::row(&mut self.rig, row).expect("prepared shown row");
+        let (x, y) = screen::hit_point(&mut self.rig, row, Hit::Composer).expect("composer hit");
+        ev_ui::Click {
+            hit: ev_ui::surface::SurfaceHit {
+                index: shown.index,
+                id: row,
+                present: true,
+                hit: Some(Hit::Composer.id()),
+                local: ev_draw::geom::Point::new(x - shown.rect.x, y - shown.rect.y),
+            },
+            double: false,
+        }
+    }
+
     pub fn question(&mut self) -> u64 {
         self.question_with(&json!([{"question":"Which?"}]))
     }

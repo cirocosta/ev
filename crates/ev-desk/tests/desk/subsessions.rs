@@ -60,7 +60,7 @@ impl Source for Roster {
 
 type Later = Arc<Mutex<Vec<DirectoryUpdate>>>;
 
-/// A window over `p` (which started `c1`, asking for an approval, and
+/// A window over `p` (which started `c1`, asking a question, and
 /// `c2`; `c1` started `g`), `q`, and the machine's assistant.
 fn rig() -> (Rig, Later) {
     let later = Arc::new(Mutex::new(Vec::new()));
@@ -125,15 +125,21 @@ fn only_top_sessions_are_listed_and_not_the_assistant() {
 }
 
 #[test]
-fn a_parent_shows_its_childs_approval_and_follows_it() {
+fn a_parent_mark_follows_each_waiting_child() {
     let (mut rig, later) = rig();
     let row = first(&mut rig);
     assert_eq!(row.own_mark(), Mark::Quiet);
     assert_eq!(row.mark(), Mark::Question, "what the child asks");
-    // the approval is answered and the other child asks a question
     let say = |updates| later.lock().expect("later").push(updates);
     say(DirectoryUpdate::Changes(vec![
         ev_live::SummaryChange::Upsert(changed("c1", Some("p"), SessionStatus::Idle, 1)),
+    ]));
+    rig.settle("the first child no longer waits", |desk| {
+        desk.sidebar()
+            .row(0)
+            .is_some_and(|r| r.mark() == Mark::Quiet)
+    });
+    say(DirectoryUpdate::Changes(vec![
         ev_live::SummaryChange::Upsert(changed("c2", Some("p"), SessionStatus::Question, 1)),
     ]));
     rig.settle("the mark changes", |desk| {

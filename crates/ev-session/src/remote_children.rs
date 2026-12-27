@@ -2279,14 +2279,13 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn human_control_withdraws_remote_task_approval_without_claiming_it() {
+    fn remote_child_observation_keeps_the_human_controller() {
         let mut observation = Observation::default();
         let handle = fixture_handle();
         let mut events = awaiting_events(&handle.session, &Value::Null, &task_id(&handle.session));
         events.push(json!({"type":"live","live":{"controller":"human"}}));
         observation.apply(&handle, events).unwrap();
         let info = observation.snapshot();
-        assert!(info["approval"].is_null());
         assert_eq!(info["controller"], "human");
         assert_eq!(info["turn"], "turn");
     }
