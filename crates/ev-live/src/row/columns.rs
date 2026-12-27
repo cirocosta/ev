@@ -9,17 +9,24 @@
 
 use std::sync::Arc;
 
-use super::candidates::{Offer, Picker, candidate};
+use super::candidates::{Offer, Picker, candidate, cell_text};
 use super::markdown::display_width;
 use super::model::{
     Align, BlockKind, Candidate, TableColumn, TableShape, TextBlock, blank_cell, numeric_cell,
 };
 
+/// Keep the winning range in its row until the shape needs a separate string.
+#[derive(Clone)]
+struct Widest {
+    width: u32,
+    row: Arc<str>,
+    cell: (u32, u32),
+}
+
 #[derive(Clone)]
 struct Column {
     measured: TableColumn,
-    /// The widest body cell: its display columns and its text.
-    widest: (u32, Arc<str>),
+    widest: Option<Widest>,
     head: Candidate,
     picker: Picker,
     /// Every body cell so far is blank or numeric.
@@ -36,7 +43,7 @@ impl Column {
                 chars: 0,
                 prose_width: 0,
             },
-            widest: (0, Arc::default()),
+            widest: None,
             head: Candidate::default(),
             picker: Picker::default(),
             only_numbers: true,
@@ -62,8 +69,12 @@ impl Column {
             column.numeric = self.only_numbers;
         }
         let mut changed = *column != before;
-        if width > self.widest.0 {
-            self.widest = (width, text.into());
+        if width > self.widest.as_ref().map_or(0, |best| best.width) {
+            self.widest = Some(Widest {
+                width,
+                row: Arc::clone(&cell.row.text),
+                cell: cell.cell,
+            });
             changed = true;
         }
         self.picker.offer(cell) || changed
@@ -106,11 +117,42 @@ impl Columns {
         let columns = &self.0;
         TableShape {
             columns: columns.iter().map(|c| c.measured).collect(),
-            widest: columns.iter().map(|c| Arc::clone(&c.widest.1)).collect(),
+            widest: columns
+                .iter()
+                .map(|c| {
+                    c.widest
+                        .as_ref()
+                        .map(|best| cell_text(&best.row, best.cell).into())
+                        .unwrap_or_default()
+                })
+                .collect(),
             heads: columns.iter().map(|c| c.head.clone()).collect(),
             candidates: columns.iter().map(|c| c.picker.finish()).collect(),
             rows,
             last: false,
         }
+    }
+}
+
+#[test]
+fn the_first_widest_body_cell_wins_by_display_width() {
+    use super::{markdown, model::Role};
+    use std::fmt::Write as _;
+    for (cells, expected) in [
+        (["a", "bb", "ccc"], "ccc"),
+        (["ccc", "bb", "a"], "ccc"),
+        (["ab", "cd", "ef"], "ab"),
+        (["a", "你", "bb"], "你"),
+        (["a", "é", "e\u{301}"], "a"),
+    ] {
+        let mut text = String::from("n|header\n--|--\n");
+        for cell in cells {
+            writeln!(text, "1|{cell}").unwrap();
+        }
+        let parsed = markdown::parse(&text, Role::Answer);
+        let BlockKind::TableRow { shape, .. } = &parsed.blocks[0].kind else {
+            panic!("a table");
+        };
+        assert_eq!(&*shape.widest[1], expected);
     }
 }
