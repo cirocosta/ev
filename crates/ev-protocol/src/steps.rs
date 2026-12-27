@@ -2,8 +2,6 @@
 //! between them. Logs from newer servers time each step; for older ones
 //! the steps are inferred from when messages were recorded.
 
-use rustc_hash::FxHashMap;
-
 use crate::event::{ModelCall, Time};
 use crate::transcript::{Item, Note, ToolCallItem, Turn};
 
@@ -14,8 +12,6 @@ pub enum StepKind {
     Model,
     /// Running a tool call.
     Tool,
-    /// Waiting for a decision on an approval.
-    Approval,
     /// A tool call that waited for the calls before it.
     Queued,
     /// Summarizing older messages.
@@ -28,7 +24,7 @@ pub struct Step {
     pub kind: StepKind,
     pub start: Time,
     pub end: Time,
-    /// The turn item it stands for: the tool call, the approval, or the
+    /// The turn item it stands for: the tool call or the
     /// first item of the model's answer.
     pub item: Option<usize>,
     /// The model call, when the server recorded it.
@@ -49,29 +45,12 @@ impl Turn {
     /// once, such as parallel subagents, overlap.
     pub fn steps(&self, now: Time) -> Vec<Step> {
         let end = self.end_time(now);
-        let mut approvals = FxHashMap::default();
-        for (index, item) in self.items.iter().enumerate() {
-            if let Item::Approval {
-                time,
-                approval,
-                decided,
-                ..
-            } = item
-            {
-                approvals.entry(approval.call_id.as_str()).or_insert((
-                    index,
-                    *time,
-                    decided.unwrap_or(end).min(end),
-                ));
-            }
-        }
         let mut steps = Vec::new();
         for (index, item) in self.items.iter().enumerate() {
             match item {
                 Item::Tool(tool) => {
                     let after = previous_call(self, index, end).filter(|_| tool.child.is_none());
-                    let approval = approvals.get(tool.call.id.as_str()).copied();
-                    tool_steps(tool, index, end, after, approval, &mut steps);
+                    tool_steps(tool, index, end, after, &mut steps);
                 }
                 Item::Note(Note::Compact {
                     call: Some(call), ..
@@ -113,33 +92,21 @@ fn tool_steps(
     index: usize,
     end: Time,
     after: Option<Time>,
-    approval: Option<(usize, Time, Time)>,
     out: &mut Vec<Step>,
 ) {
-    if let Some((at, from, to)) = approval {
-        out.push(Step {
-            kind: StepKind::Approval,
-            start: from,
-            end: to,
-            item: Some(at),
-            call: None,
-        });
-    }
     let run = tool.result.as_ref().and_then(|r| r.run);
     let (start, finish) = if let Some(run) = run {
         (run.start, run.end())
     } else {
         let finished = tool.result.as_ref().map_or(end, |r| r.time).min(end);
         let asked = after.map_or(tool.time, |a| a.max(tool.time));
-        let start = approval.map_or(asked, |(_, _, to)| to.max(asked));
-        (start.min(finished), finished)
+        (asked.min(finished), finished)
     };
     // a measured run that started later than its call waited its turn.
-    let waited_from = approval.map_or(tool.time, |(_, _, to)| to);
-    if run.is_some() && waited_from < start {
+    if run.is_some() && tool.time < start {
         out.push(Step {
             kind: StepKind::Queued,
-            start: waited_from,
+            start: tool.time,
             end: start,
             item: Some(index),
             call: None,
@@ -167,7 +134,7 @@ fn measured_model(turn: &Turn, out: &mut Vec<Step>) {
     }
 }
 
-/// Without recorded calls, the model had the time no tool or approval
+/// Without recorded calls, the model had the time no tool
 /// took; each stretch is the call answered at its end.
 fn inferred_model(turn: &Turn, end: Time, out: &mut Vec<Step>) {
     let mut busy: Vec<(Time, Time)> = out.iter().map(|s| (s.start, s.end)).collect();
@@ -226,11 +193,12 @@ mod tests {
     }
 
     #[test]
-    fn tool_steps_use_the_first_approval_and_clip_it_to_the_turn() {
+    fn review_regression_relayed_approval_does_not_change_tool_steps() {
         let approval = |start, decided| Item::Approval {
             time: time(start),
             approval: crate::Approval {
                 call_id: "tool".into(),
+                delegation: "child".into(),
                 ..Default::default()
             },
             decision: None,
@@ -250,7 +218,6 @@ mod tests {
                         ..Default::default()
                     },
                     result: None,
-                    recorded_approval: None,
                     human_shell: false,
                     child: None,
                 }),
@@ -260,13 +227,12 @@ mod tests {
             calls: vec![],
             prompts: 0..0,
         };
-        let steps = turn.steps(time(10_000));
-        let approvals: Vec<_> = steps
-            .iter()
-            .filter(|step| step.kind == StepKind::Approval)
-            .map(|step| (step.item, step.start, step.end))
-            .collect();
-        assert_eq!(approvals, [(Some(1), time(2000), time(10_000))]);
+        let mut without_history = turn.clone();
+        without_history.items.truncate(1);
+        assert_eq!(
+            turn.steps(time(10_000)),
+            without_history.steps(time(10_000))
+        );
     }
 
     #[test]

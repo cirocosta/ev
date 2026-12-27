@@ -1,11 +1,12 @@
 0123456789ab  first
-13 rows · 17 events
+14 rows · 17 events
 
 v [turn] Turn 1  done  10:00:00  "first"
     [user p] first
   > [tool] Ran make test  4 lines  [Completed]
       [cmd 1+1 preview] make test
       [term 1+4 preview]  ...
+    [approval] shell: runs make test  approved
     [ans p] Tests pass.
     [end] done  Worked for 32s  100 in / 10 out
 v [turn] Turn 2  done  10:06:32  "second"

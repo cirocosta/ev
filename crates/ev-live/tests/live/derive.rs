@@ -660,7 +660,7 @@ fn a_row_id_keeps_rising_across_a_reset() {
 }
 
 #[test]
-fn an_approval_names_its_call_and_what_it_allows_whole() {
+fn an_approval_does_not_change_either_tool_row() {
     let command = format!("cargo test -p ev-live -- {}", "--exact name ".repeat(40));
     let events = number(vec![
         ("session", json!({"id":"s","cwd":"/tmp"})),
@@ -694,23 +694,18 @@ fn an_approval_names_its_call_and_what_it_allows_whole() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        reasons,
-        [
-            None,
-            Some("Approval requested (historical): runs a long command")
-        ]
-    );
+    assert_eq!(reasons, [None, None]);
     assert!(
-        !shown
+        shown
             .rows
             .iter()
-            .any(|row| matches!(&*row.body, RowBody::Approval(_)))
+            .any(|row| matches!(&*row.body, RowBody::Approval(a)
+        if &*a.effect == "runs a long command"))
     );
 }
 
 #[test]
-fn an_approval_of_a_call_with_no_row_names_none() {
+fn an_approval_of_a_call_with_no_row_keeps_its_history() {
     let events = number(vec![
         ("session", json!({"id":"s","cwd":"/tmp"})),
         ("turn.start", json!({"id":"t1"})),
@@ -730,9 +725,8 @@ fn an_approval_of_a_call_with_no_row_names_none() {
     else {
         panic!("approval row");
     };
-    assert_eq!(approval.call, None);
-    assert_eq!(&*approval.call_id, "elsewhere");
-    assert!(approval.subject.is_empty());
+    assert_eq!(&*approval.tool, "shell");
+    assert_eq!(&*approval.effect, "runs ls");
 }
 
 #[test]

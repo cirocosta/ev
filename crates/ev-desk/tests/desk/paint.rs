@@ -1600,16 +1600,7 @@ fn a_search_match_gets_a_run_background_and_the_current_one_changes_the_revision
     assert_ne!(on_first.rev(), on_second.rev());
 }
 
-fn approval_row(effect: &str, subject: &str, decision: ev_live::row::model::Decision) -> FeedRow {
-    approval_open(effect, subject, decision, false)
-}
-
-fn approval_open(
-    effect: &str,
-    subject: &str,
-    decision: ev_live::row::model::Decision,
-    open: bool,
-) -> FeedRow {
+fn approval_row(effect: &str, decision: ev_live::row::model::Decision) -> FeedRow {
     FeedRow::standalone(
         ev_live::Row {
             id: ev_live::RowId(1),
@@ -1619,15 +1610,11 @@ fn approval_open(
             body: Arc::new(RowBody::Approval(ev_live::row::model::ApprovalRow {
                 tool: "shell".into(),
                 effect: effect.into(),
-                call_id: "c1".into(),
-                call: None,
-                subject: subject.into(),
-                required: false,
                 decision,
                 reason: "".into(),
             })),
         },
-        open,
+        false,
         false,
         ev_desk::feed::model::Next::Other,
     )
@@ -1641,7 +1628,7 @@ fn a_decided_approval_is_one_18_point_line() {
         (Decision::Approved, "Approved"),
         (Decision::Denied, "Denied"),
     ] {
-        let row = approval_row("run ls in /w\nand more", "ls", decision);
+        let row = approval_row("run ls in /w\nand more", decision);
         let painted = bench.paint(&row, 780.0, 1.0);
         assert!((content(&row, &painted) - 18.0).abs() < 0.5);
         assert!(painted.has_text(word));

@@ -620,7 +620,6 @@ impl Deriver<'_> {
                 Some(item) => {
                     self.sync_items(touch.entry);
                     self.rebuild_item(touch.entry, item);
-                    self.rebuild_approved_call(touch.entry, item);
                     self.note_report(touch.entry, item);
                     // a plan call updates the plan row at the turn's first
                     // plan call, which also takes the row when this call

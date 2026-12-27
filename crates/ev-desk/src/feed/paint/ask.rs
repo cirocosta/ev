@@ -141,7 +141,7 @@ fn padded_plan_title_estimates_as_its_visible_text() {
     );
 }
 
-/// A historical record whose tool row is not available.
+/// An inert line from a historical approval record.
 pub fn approval(c: &mut Canvas, a: &ApprovalRow) -> f32 {
     let st = c.st;
     let (x, w) = (c.left, c.w);
