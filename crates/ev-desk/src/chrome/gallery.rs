@@ -154,7 +154,7 @@ impl Gallery {
                         .size(Sizing::FIT, Sizing::FIT)
                         .gap(space::S8)
                 } else {
-                    row.clone()
+                    row
                 };
                 ui.container(Id::new("sections"), &sections, |ui| {
                     for (at, section, label) in [

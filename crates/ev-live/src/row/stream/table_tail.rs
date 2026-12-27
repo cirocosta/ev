@@ -27,12 +27,12 @@ const MAX_CELLS: usize = 1 << 18;
 pub(super) struct TableTail {
     /// The two head lines, then the rows read last.
     src: String,
-    head: usize,
+    head_len: usize,
     /// The byte of the streamed text where the last row's line starts.
     from: usize,
     /// The table's first row and its last, in the stream's rows.
-    first: usize,
-    row: usize,
+    first_row: usize,
+    last_row: usize,
     aligns: Arc<[Align]>,
     /// The rows before the last one.
     settled: Columns,
@@ -41,14 +41,14 @@ pub(super) struct TableTail {
     /// The same columns with the current row count and last-row marker.
     ending: Arc<TableShape>,
     /// Whether `shape` is that of `settled` alone.
-    current: bool,
+    shape_is_settled: bool,
 }
 
-/// The rows from `row` on, and the shape the ones from `first` to there
+/// The rows from `last_row` on, and the shape the ones from `first_row` to there
 /// must take, if theirs is no longer the table's.
 pub(super) struct Step {
-    pub first: usize,
-    pub row: usize,
+    pub first_row: usize,
+    pub last_row: usize,
     pub blocks: Vec<TextBlock>,
     pub reshape: Option<Arc<TableShape>>,
 }
@@ -57,7 +57,7 @@ impl TableTail {
     /// Starts from the parse of the whole table: `src` starts with its
     /// line and `rows` with its rows. A table without a body row is not
     /// worth it yet.
-    pub fn seed(src: &str, rows: &[TextBlock], from: usize, first: usize) -> Option<Self> {
+    pub fn seed(src: &str, rows: &[TextBlock], from: usize, first_row: usize) -> Option<Self> {
         let count = rows.iter().take_while(|row| is_row(row)).count();
         let (last, settled) = rows[..count].split_last()?;
         let BlockKind::TableRow { shape: ending, .. } = &last.kind else {
@@ -73,22 +73,22 @@ impl TableTail {
         }
         // the delimiter line has no row.
         let at = line_start(src, count)?;
-        let head = line_start(src, 2)?;
+        let head_len = line_start(src, 2)?;
         let mut columns = Columns::new(aligns);
         for row in settled {
             columns.add(row);
         }
         Some(Self {
-            src: src[..head].to_owned(),
-            head,
+            src: src[..head_len].to_owned(),
+            head_len,
             from: from + at,
-            first,
-            row: first + settled.len(),
+            first_row,
+            last_row: first_row + settled.len(),
             aligns: Arc::clone(aligns),
             settled: columns,
             shape: Arc::clone(shape),
             ending: Arc::clone(ending),
-            current: false,
+            shape_is_settled: false,
         })
     }
 
@@ -104,7 +104,7 @@ impl TableTail {
             mut blocks, tops, ..
         } = markdown::parse_unmeasured(&self.src, Role::Answer);
 
-        self.src.truncate(self.head);
+        self.src.truncate(self.head_len);
 
         // an unfinished line that holds only a pipe is a paragraph until
         // its first cell, and one of spaces is nothing yet.
@@ -113,7 +113,7 @@ impl TableTail {
         let marks = tail.trim_end_matches(' ');
         let begun = usize::from(marks == "|");
         let count = pieces - usize::from(!tail.is_empty() && matches!(marks, "" | "|"));
-        let rows = self.row - self.first + count;
+        let rows = self.last_row - self.first_row + count;
         let is_table = tops.len() == 1 + begun
             && count > 0
             && blocks.len() == 1 + count + begun
@@ -128,19 +128,19 @@ impl TableTail {
         blocks.remove(0);
 
         for row in &blocks[..count - 1] {
-            self.current &= !self.settled.add(row);
+            self.shape_is_settled &= !self.settled.add(row);
         }
         let mut all = self.settled.clone();
         let mut reshape = None;
         let widens = all.add(&blocks[count - 1]);
-        if widens || !self.current {
+        if widens || !self.shape_is_settled {
             let shape = all.shape(rows as u32);
             // `last` is off in both.
             if shape != *self.shape {
                 self.shape = Arc::new(shape);
                 reshape = Some(Arc::clone(&self.shape));
             }
-            self.current = !widens;
+            self.shape_is_settled = !widens;
         }
         // shape equality ignores row count. a new row still needs a new
         // ending, but another token in the same row often does not.
@@ -159,20 +159,20 @@ impl TableTail {
             }
         }
         let step = Step {
-            first: self.first,
-            row: self.row,
+            first_row: self.first_row,
+            last_row: self.last_row,
             blocks,
             reshape,
         };
         let consumed = line_start(new, count - 1)?;
         // keep room for the active row, but release a large batch once
         // its settled rows no longer have to be parsed.
-        let needed = self.head + (new.len() - consumed);
+        let needed = self.head_len + (new.len() - consumed);
         if self.src.capacity() > 64 * 1024 && self.src.capacity() / 4 > needed {
             self.src.shrink_to(needed + 4096);
         }
         self.from += consumed;
-        self.row += count - 1;
+        self.last_row += count - 1;
         Some(step)
     }
 }
@@ -201,50 +201,55 @@ fn has_lone_return(src: &str) -> bool {
     src.split('\r').skip(1).any(|tail| !tail.starts_with('\n'))
 }
 
-#[test]
-fn a_burst_does_not_keep_its_parser_buffer() {
-    let row = format!("{}|1\n", "x".repeat(128));
-    let mut text = format!("a|b\n--|--\n{row}");
-    let parsed = markdown::parse(&text, Role::Answer);
-    let mut tail = TableTail::seed(&text, &parsed.blocks, 0, 0).unwrap();
-    text.push_str(&row.repeat(4096));
-    tail.advance(&text).unwrap();
-    let capacity = tail.src.capacity();
-    for _ in 0..8 {
-        text.push_str(&row);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_burst_does_not_keep_its_parser_buffer() {
+        let row = format!("{}|1\n", "x".repeat(128));
+        let mut text = format!("a|b\n--|--\n{row}");
+        let parsed = markdown::parse(&text, Role::Answer);
+        let mut tail = TableTail::seed(&text, &parsed.blocks, 0, 0).unwrap();
+        text.push_str(&row.repeat(4096));
         tail.advance(&text).unwrap();
-        assert_eq!(tail.src.capacity(), capacity);
-        assert!(capacity < 64 * 1024, "{capacity}");
+        let capacity = tail.src.capacity();
+        for _ in 0..8 {
+            text.push_str(&row);
+            tail.advance(&text).unwrap();
+            assert_eq!(tail.src.capacity(), capacity);
+            assert!(capacity < 64 * 1024, "{capacity}");
+        }
     }
-}
 
-#[test]
-fn the_last_row_shares_a_shape_until_a_column_or_the_count_changes() {
-    fn ending(rows: &[TextBlock]) -> Arc<TableShape> {
-        let BlockKind::TableRow { shape, .. } = &rows.last().unwrap().kind else {
-            panic!("a table row");
+    #[test]
+    fn the_last_row_shares_a_shape_until_a_column_or_the_count_changes() {
+        fn ending(rows: &[TextBlock]) -> Arc<TableShape> {
+            let BlockKind::TableRow { shape, .. } = &rows.last().unwrap().kind else {
+                panic!("a table row");
+            };
+            assert!(shape.last);
+            Arc::clone(shape)
+        }
+
+        let mut text = String::from("a|b\n--|--\nlongest|1\nsecond|1\nthird|1\nlast|1\nx");
+        let parsed = markdown::parse(&text, Role::Answer);
+        let mut tail = TableTail::seed(&text, &parsed.blocks, 0, 0).unwrap();
+        let initial = ending(&parsed.blocks);
+        let mut append = |delta: &str| {
+            text.push_str(delta);
+            let streamed = ending(&tail.advance(&text).unwrap().blocks);
+            let whole = ending(&markdown::parse(&text, Role::Answer).blocks);
+            assert_eq!(streamed, whole);
+            assert_eq!(streamed.rows, whole.rows);
+            streamed
         };
-        assert!(shape.last);
-        Arc::clone(shape)
+        assert!(Arc::ptr_eq(&initial, &append("y")));
+        let wider = append("z-more-text|1");
+        assert!(!Arc::ptr_eq(&initial, &wider));
+        let next = append("\nx|1");
+        assert_eq!(next, wider);
+        assert_eq!(next.rows, wider.rows + 1);
+        assert_eq!(initial.rows, 6);
     }
-
-    let mut text = String::from("a|b\n--|--\nlongest|1\nsecond|1\nthird|1\nlast|1\nx");
-    let parsed = markdown::parse(&text, Role::Answer);
-    let mut tail = TableTail::seed(&text, &parsed.blocks, 0, 0).unwrap();
-    let initial = ending(&parsed.blocks);
-    let mut append = |delta: &str| {
-        text.push_str(delta);
-        let streamed = ending(&tail.advance(&text).unwrap().blocks);
-        let whole = ending(&markdown::parse(&text, Role::Answer).blocks);
-        assert_eq!(streamed, whole);
-        assert_eq!(streamed.rows, whole.rows);
-        streamed
-    };
-    assert!(Arc::ptr_eq(&initial, &append("y")));
-    let wider = append("z-more-text|1");
-    assert!(!Arc::ptr_eq(&initial, &wider));
-    let next = append("\nx|1");
-    assert_eq!(next, wider);
-    assert_eq!(next.rows, wider.rows + 1);
-    assert_eq!(initial.rows, 6);
 }

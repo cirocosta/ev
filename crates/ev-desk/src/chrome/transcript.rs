@@ -168,7 +168,9 @@ pub struct Page {
     query: String,
     /// The viewport used to declare the virtual list last frame.
     viewport: f32,
-    offset: f32,
+    /// The previous frame's list offset, after any explicit reveal.
+    #[cfg(target_os = "macos")]
+    list_offset: f32,
     #[cfg(target_os = "macos")]
     pub(crate) list_scroller: Option<Id>,
     /// The reader's chosen height before any viewport clamp.
@@ -264,7 +266,8 @@ impl Page {
             find: None,
             query: String::new(),
             viewport: 0.0,
-            offset: 0.0,
+            #[cfg(target_os = "macos")]
+            list_offset: 0.0,
             #[cfg(target_os = "macos")]
             list_scroller: None,
             detail_height: DETAIL_INITIAL,
@@ -1462,7 +1465,7 @@ fn list(ui: &mut Ui, styles: &Styles, page: &mut Page, out: &mut Out) {
         #[cfg(target_os = "macos")]
         {
             page.list_scroller = Some(ui.scoped(node));
-            out.scrolled = !resized && y.to_bits() != page.offset.min(most).to_bits();
+            out.scrolled = !resized && y.to_bits() != page.list_offset.min(most).to_bits();
         }
         // An explicit reveal waits for the new split to settle.
         if measured.is_some()
@@ -1486,7 +1489,10 @@ fn list(ui: &mut Ui, styles: &Styles, page: &mut Page, out: &mut Out) {
                 ui.set_scroll_offset(node, y);
             }
         }
-        page.offset = y;
+        #[cfg(target_os = "macos")]
+        {
+            page.list_offset = y;
+        }
         let start = ((y / ROW) as usize).saturating_sub(4).min(page.rows.len());
         let end = (((y + viewport) / ROW).ceil() as usize + 4).min(page.rows.len());
         let skip = |ui: &mut Ui, rows: usize| {

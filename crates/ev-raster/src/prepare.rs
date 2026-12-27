@@ -60,12 +60,7 @@ pub fn prepare(raw: &[u8]) -> Result<Prepared, String> {
         .into_decoder()
         .map_err(unreadable)?;
     let (width, height) = header.dimensions();
-    if u64::from(width) * u64::from(height) > MAX_PIXELS {
-        return Err(format!(
-            "Image exceeds {} million pixels",
-            MAX_PIXELS / 1_000_000
-        ));
-    }
+    check_pixels(width, height)?;
     // a phone's JPEG says how to turn it; the turn goes into the pixels
     // (a difference from the old viewer, which sent such images sideways)
     let orientation = header.orientation().unwrap_or(Orientation::NoTransforms);
@@ -78,53 +73,61 @@ pub fn prepare(raw: &[u8]) -> Result<Prepared, String> {
         ImageFormat::Gif => Some("image/gif"),
         _ => None,
     };
-    let (image, bytes, mime) = match kept {
-        Some(mime)
-            if fits && raw.len() <= MAX_BYTES && orientation == Orientation::NoTransforms =>
-        {
-            (decoded, raw.to_vec(), mime)
-        }
-        _ => {
-            let scaled = if fits {
-                decoded
-            } else {
-                decoded.resize(MAX_SIDE, MAX_SIDE, FilterType::Triangle)
-            };
-            let (bytes, mime) = encode(&scaled)?;
-            (scaled, bytes, mime)
-        }
-    };
-    Ok(Prepared {
-        bytes: bytes.into(),
-        mime,
-        icon: attachment_icon(&image),
-        width: image.width(),
-        height: image.height(),
-    })
+    if let Some(mime) = kept
+        && fits
+        && raw.len() <= MAX_BYTES
+        && orientation == Orientation::NoTransforms
+    {
+        return Ok(prepared(&decoded, raw.into(), mime));
+    }
+    reencode(decoded)
 }
 
 /// Prepares owned straight RGBA clipboard pixels with the same policy as file uploads.
 pub fn prepare_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Result<Prepared, String> {
-    let pixels = u64::from(width) * u64::from(height);
-    if pixels == 0 || pixels > MAX_PIXELS || u64::try_from(rgba.len()).ok() != Some(pixels * 4) {
+    let pixels = check_pixels(width, height)?;
+    if pixels == 0 {
         return Err("Invalid clipboard image dimensions".into());
     }
-    let decoded = DynamicImage::ImageRgba8(
-        image::RgbaImage::from_raw(width, height, rgba).ok_or_else(|| NOT_AN_IMAGE.to_owned())?,
-    );
-    let scaled = if width.max(height) <= MAX_SIDE {
-        decoded
+    let bytes = rgba.len();
+    let wrong_length =
+        || format!("Clipboard image is {width} × {height}, but has {bytes} RGBA bytes");
+    if u64::try_from(bytes).ok() != Some(pixels * 4) {
+        return Err(wrong_length());
+    }
+    let image = image::RgbaImage::from_raw(width, height, rgba).ok_or_else(wrong_length)?;
+    reencode(DynamicImage::ImageRgba8(image))
+}
+
+fn check_pixels(width: u32, height: u32) -> Result<u64, String> {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > MAX_PIXELS {
+        return Err(format!(
+            "Image exceeds {} million pixels",
+            MAX_PIXELS / 1_000_000
+        ));
+    }
+    Ok(pixels)
+}
+
+fn reencode(image: DynamicImage) -> Result<Prepared, String> {
+    let image = if image.width().max(image.height()) <= MAX_SIDE {
+        image
     } else {
-        decoded.resize(MAX_SIDE, MAX_SIDE, FilterType::Triangle)
+        image.resize(MAX_SIDE, MAX_SIDE, FilterType::Triangle)
     };
-    let (bytes, mime) = encode(&scaled)?;
-    Ok(Prepared {
-        bytes: bytes.into(),
+    let (bytes, mime) = encode(&image)?;
+    Ok(prepared(&image, bytes.into(), mime))
+}
+
+fn prepared(image: &DynamicImage, bytes: Arc<[u8]>, mime: &'static str) -> Prepared {
+    Prepared {
+        bytes,
         mime,
-        icon: attachment_icon(&scaled),
-        width: scaled.width(),
-        height: scaled.height(),
-    })
+        icon: attachment_icon(image),
+        width: image.width(),
+        height: image.height(),
+    }
 }
 
 /// Builds an attachment thumbnail from already decoded straight RGBA.
@@ -218,8 +221,24 @@ mod tests {
             image::guess_format(&prepared.bytes).unwrap(),
             ImageFormat::Png
         );
-        assert!(prepare_rgba(2, 1, vec![255; 4]).is_err());
-        assert!(prepare_rgba(u32::MAX, u32::MAX, vec![]).is_err());
+    }
+
+    #[test]
+    fn clipboard_rgba_distinguishes_invalid_dimensions_size_and_length() {
+        assert_eq!(
+            prepare_rgba(0, 1, vec![]).unwrap_err(),
+            "Invalid clipboard image dimensions"
+        );
+        assert_eq!(
+            prepare_rgba(2, 1, vec![255; 4]).unwrap_err(),
+            "Clipboard image is 2 × 1, but has 4 RGBA bytes"
+        );
+        let too_large = "Image exceeds 50 million pixels";
+        assert_eq!(
+            prepare_rgba(u32::MAX, u32::MAX, vec![]).unwrap_err(),
+            too_large
+        );
+        assert_eq!(prepare(&png_header(11_000, 11_000)).unwrap_err(), too_large);
     }
 
     #[test]

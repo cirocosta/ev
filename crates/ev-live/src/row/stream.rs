@@ -150,9 +150,9 @@ impl StreamState {
             }
             if let Some(step) = self.table.as_mut().and_then(|table| table.advance(text)) {
                 if let Some(shape) = step.reshape {
-                    out.reshape(step.first..step.row, &shape);
+                    out.reshape(step.first_row..step.last_row, &shape);
                 }
-                out.next = step.row;
+                out.next = step.last_row;
                 break (step.blocks, 0, self.tail_from);
             }
             self.table = None;

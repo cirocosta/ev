@@ -56,7 +56,7 @@ fn divider_node(pane: PaneId) -> Id {
 #[derive(Default)]
 pub(crate) struct ListWheels {
     lists: Vec<u64>,
-    // A list exposes only a net offset. Never credit its pre-interrupt motion.
+    /// A list exposes only a net offset. Never credit its pre-interrupt motion.
     blocked: usize,
 }
 

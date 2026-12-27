@@ -27,6 +27,8 @@ pub fn height(_row: &FeedRow) -> f32 {
 
 /// Between the groups at the right of a line (`ml_3`).
 const GAP: f32 = 12.0;
+const TIMING_GAP: f32 = 8.0;
+const COUNT_GAP: f32 = 4.0;
 
 /// The icon of a tool, by name.
 fn icon_of(name: &str) -> Icon {
@@ -96,13 +98,13 @@ pub fn right_side(
         edge -= c.label_right(status, tint(st.small, tone), edge, y) + GAP;
     }
     if !timing.is_empty() {
-        edge -= c.label_right(timing, st.faint, edge, y) + 8.0;
+        edge -= c.label_right(timing, st.faint, edge, y) + TIMING_GAP;
     }
     if added > 0 || removed > 0 {
         // "+2 -11": one text each, 4 apart; a zero is not written
         let (plus, minus) = fmt::counts(added, removed);
         if !minus.is_empty() {
-            edge -= c.label_right(&minus, tint(st.faint, slots::FAILED), edge, y) + 4.0;
+            edge -= c.label_right(&minus, tint(st.faint, slots::FAILED), edge, y) + COUNT_GAP;
         }
         if !plus.is_empty() {
             edge -= c.label_right(&plus, tint(st.faint, slots::RUNNING), edge, y) + GAP;
@@ -177,24 +179,23 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
     let status = if shell {
         Cow::Borrowed("")
     } else {
-        let full = match line.process {
-            Some(ProcessStatus::Completed) if !essential => Cow::Borrowed(""),
-            Some(ProcessStatus::Completed) | None => Cow::Borrowed(call_status(line)),
-            Some(process) => process.label(),
+        debug_assert!(matches!(
+            line.process,
+            None | Some(ProcessStatus::Completed)
+        ));
+        let full = if !essential && line.process.is_some() {
+            ""
+        } else {
+            call_status(line)
         };
         let available = (right - at).max(0.0);
         let share = if essential { 0.55 } else { 0.4 };
         let room = (available * share)
             .max(c.width(short, st.small))
             .min(available);
-        // Some one-line diagnostics appear only here. Shorten their words
+        // some one-line diagnostics appear only here. shorten their words
         // to fit rather than replacing them with the call's generic state.
-        let fitted = match full {
-            Cow::Borrowed(words) => bounded_fit(c, words, st.small, room),
-            Cow::Owned(words) => {
-                Cow::Owned(bounded_fit(c, &words, st.small, available).into_owned())
-            }
-        };
+        let fitted = bounded_fit(c, full, st.small, room);
         if line.state == ToolState::Skipped && !fitted.starts_with("skipped") {
             bounded_fit(c, short, st.small, room)
         } else {
@@ -206,11 +207,7 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
     } else {
         slot::TEXT_DIM
     };
-    let status_label = if !shell {
-        c.label_shape(&status, tint(st.small, tone))
-    } else {
-        None
-    };
+    let status_label = c.label_shape(&status, tint(st.small, tone));
     let status_width = status_label
         .as_ref()
         .map_or(0.0, |label| label.width() + GAP);
@@ -235,12 +232,15 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
         let optional = if room > 0.0 {
             let (plus, minus) = fmt::counts(line.added, line.removed);
             [
-                (c.label_shape(&timing, st.faint), 8.0),
-                (c.label_shape(&minus, tint(st.faint, slots::FAILED)), 4.0),
+                (c.label_shape(&timing, st.faint), TIMING_GAP),
+                (
+                    c.label_shape(&minus, tint(st.faint, slots::FAILED)),
+                    COUNT_GAP,
+                ),
                 (c.label_shape(&plus, tint(st.faint, slots::RUNNING)), GAP),
             ]
         } else {
-            [(None, 8.0), (None, 4.0), (None, GAP)]
+            [(None, TIMING_GAP), (None, COUNT_GAP), (None, GAP)]
         };
         let keep_meta = optional
             .iter()
@@ -481,8 +481,7 @@ fn shell_status(
     let status = match (line.state, line.process) {
         (ToolState::Interrupted, _) => Cow::Borrowed("Interrupted"),
         (_, Some(p @ ProcessStatus::Failed(_))) => p.label(),
-        (ToolState::Failed, _) => Cow::Borrowed(call_status(line)),
-        (ToolState::Skipped, _) => Cow::Borrowed(call_status(line)),
+        (ToolState::Failed | ToolState::Skipped, _) => Cow::Borrowed(call_status(line)),
         (ToolState::Running, Some(ProcessStatus::Completed) | None) => Cow::Borrowed("Running"),
         (_, Some(ProcessStatus::Completed)) if !line.process_has_reports => Cow::Borrowed(""),
         (_, Some(p)) => p.label(),
@@ -535,9 +534,9 @@ fn shell_status(
         edge -= c.label_right(&status, tint(st.small, tone), edge, y) + GAP;
     }
     if !timing.is_empty()
-        && c.width(timing, st.faint) + (verb_w + 48.0).max(reserve + 8.0) <= edge - at
+        && c.width(timing, st.faint) + (verb_w + 48.0).max(reserve + TIMING_GAP) <= edge - at
     {
-        edge -= c.label_right(timing, st.faint, edge, y) + 8.0;
+        edge -= c.label_right(timing, st.faint, edge, y) + TIMING_GAP;
     }
     edge
 }

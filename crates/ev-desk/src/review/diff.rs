@@ -1,7 +1,5 @@
 //! One scroll surface keeps the two sides of a split diff aligned.
 
-#[cfg(feature = "perf")]
-use std::collections::BTreeMap;
 use std::{ops::Range, sync::Arc};
 
 use ev_draw::{
@@ -24,6 +22,9 @@ use crate::feed::paint::shade;
 use crate::text::run;
 use crate::theme::{Type, role, space};
 
+#[cfg(feature = "perf")]
+mod worker_stack;
+
 const GUTTER: f32 = 46.0;
 pub(super) const VIEW: Id = Id::new("review-diff");
 pub(super) const LINE_HEIGHT: f32 = Type::MONO.line + space::S4;
@@ -32,6 +33,7 @@ const GAP_HEIGHT: f32 = space::S24 + space::S4;
 /// A longer line is neither highlighted nor compared word by word, which
 /// keeps minified sources cheap.
 const RICH_LINE: usize = 512;
+const SMALL_STACK_ROWS: usize = 32;
 const SPLIT_LABELS: &str = "Before  →  After";
 
 /// One line as it is drawn, read out of its patch.
@@ -80,32 +82,6 @@ enum Content<'a> {
     Gap(&'a str),
     Unified(Option<u64>, Option<u64>, Line<'a>),
     Split(Option<Line<'a>>, Option<Line<'a>>),
-}
-
-// Source identity is independent of the draw ID and of the destination format.
-#[cfg(feature = "perf")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Side {
-    Before,
-    After,
-}
-
-#[cfg(feature = "perf")]
-impl Content<'_> {
-    fn source_lines(&self) -> [Option<(Side, u64)>; 2] {
-        let (before, after) = match self {
-            Self::Unified(before, after, _) => (*before, *after),
-            Self::Split(before, after) => (
-                before.as_ref().map(|line| line.number),
-                after.as_ref().map(|line| line.number),
-            ),
-            _ => (None, None),
-        };
-        [
-            before.map(|n| (Side::Before, n)),
-            after.map(|n| (Side::After, n)),
-        ]
-    }
 }
 
 /// A row as the surface asks for it: a patch and a place in it, so that
@@ -913,22 +889,6 @@ impl PreparedPatch {
             (None, None) => Content::Header(""),
         }
     }
-
-    #[cfg(feature = "perf")]
-    pub(super) fn fixture_bytes(&self) -> usize {
-        size_of::<Self>()
-            + self.unified.text.capacity()
-            + self.unified.rows.capacity() * size_of::<PatchRow>()
-            + self.split.capacity() * size_of::<Pair>()
-    }
-}
-
-#[cfg(feature = "perf")]
-pub(super) struct BuiltStack {
-    source: BTreeMap<(usize, Side, u64), u64>,
-    surface: Surface<Rows, Draw>,
-    rows: Rows,
-    serial: u64,
 }
 
 pub(super) struct Diff {
@@ -954,68 +914,6 @@ impl Diff {
             rows: Rows::default(),
             serial: 0,
         }
-    }
-
-    #[cfg(feature = "perf")]
-    pub(super) fn build_stack(
-        cx: &Context,
-        files: &[File],
-        patches: &super::StackPatches,
-        split: bool,
-        width: f32,
-        serial: u64,
-    ) -> BuiltStack {
-        let mut builder = Self::new(cx);
-        // The fixture reserves a disjoint range so adoption cannot carry old chunks.
-        builder.serial = serial;
-        let rows = builder.stack_rows(files, patches, split);
-        let mut surface = Surface::new(Arc::new(Draw(Arc::clone(&cx.shapes))), &cx.pool);
-        surface.fill(rows.clone(), [], width);
-        let mut source = BTreeMap::new();
-        for (file, row) in (0..rows.len()).filter_map(|at| rows.file_at(at).zip(rows.get(at))) {
-            for (side, line) in row.content().source_lines().into_iter().flatten() {
-                source.entry((file, side, line)).or_insert(row.id);
-            }
-        }
-        BuiltStack {
-            source,
-            surface,
-            rows,
-            serial: builder.serial,
-        }
-    }
-
-    #[cfg(feature = "perf")]
-    pub(super) fn adopt_stack(&mut self, mut built: BuiltStack) -> BuiltStack {
-        let surface = self.view.surface_mut();
-        let destination = match surface.anchor() {
-            Anchor::Row { id, .. } => surface
-                .row_index(id)
-                .and_then(|at| self.rows.file_at(at).zip(self.rows.get(at)))
-                .and_then(|(file, row)| {
-                    row.content()
-                        .source_lines()
-                        .into_iter()
-                        .flatten()
-                        .find_map(|(side, line)| built.source.get(&(file, side, line)).copied())
-                        .or_else(|| built.rows.files.get(file).map(|file| file.heading))
-                }),
-            Anchor::Tail => None,
-        };
-        surface.adopt(
-            &mut built.surface,
-            &[Change {
-                old: 0..self.rows.len(),
-                new: 0..built.rows.len(),
-            }],
-        );
-        if let Some(top) = destination.and_then(|id| surface.row_content_top(id)) {
-            // the format changes wrapping, so restore the source at row top
-            surface.set_external_offset(top);
-        }
-        std::mem::swap(&mut self.rows, &mut built.rows);
-        std::mem::swap(&mut self.serial, &mut built.serial);
-        built
     }
 
     /// Takes `count` ids and returns the first.
@@ -1056,7 +954,7 @@ impl Diff {
             new: 0..rows.len(),
         };
         let surface = self.view.surface_mut();
-        if rows.len() <= 32 && self.rows.len() <= 32 {
+        if rows.len() <= SMALL_STACK_ROWS && self.rows.len() <= SMALL_STACK_ROWS {
             surface.set_rows(rows.clone(), &[change]);
         } else {
             let mut built = Surface::new(Arc::clone(&self.draw), &self.pool);
@@ -1127,17 +1025,6 @@ impl Diff {
             all.push(self.file_rows(Arc::new(title), Vec::new(), Some(patch), false));
         }
         self.replace_rows(Rows::new(all));
-    }
-
-    #[cfg(feature = "perf")]
-    pub fn show_stack(
-        &mut self,
-        files: &[File],
-        patches: &super::StackPatches,
-        split: bool,
-        reset: bool,
-    ) {
-        self.show_stack_observed(files, patches, split, reset, None, || {});
     }
 
     #[inline]

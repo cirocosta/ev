@@ -494,12 +494,12 @@ impl<'a, 'b> Canvas<'a, 'b> {
 
     /// A one-line label at `(x, y)`; returns its width.
     pub fn label(&mut self, text: &str, style: TextStyle, x: f32, y: f32) -> f32 {
-        if text.is_empty() {
+        let Some(label) = self.label_shape(text, style) else {
             return 0.0;
-        }
-        let style = lined(style, LABEL);
-        self.put(text, style, Point::new(x, y), None);
-        self.width(text, style)
+        };
+        let width = label.width();
+        self.put_shaped(label, Point::new(x, y), None, None);
+        width
     }
 
     /// A one-line label that ends at `right`; returns its width.

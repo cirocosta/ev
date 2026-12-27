@@ -1248,11 +1248,13 @@ fn plan_body(
         ui.label(Id::new("plan-goal"), &plan.goal, &look.small, true);
     }
     for (at, step) in plan.steps.iter().enumerate() {
-        let (symbol, mark, text) = match step.status.as_str() {
-            ev_protocol::STEP_DONE => (Icon::CircleCheck, slots::FAINT, look.muted),
-            ev_protocol::STEP_IN_PROGRESS => (Icon::Loader, slot::TEXT_DIM, look.text),
-            _ => (Icon::Circle, slots::FAINT, look.muted),
+        use ev_live::row::StepStatus;
+        let (status, text) = match step.status.as_str() {
+            ev_protocol::STEP_DONE => (StepStatus::Done, look.muted),
+            ev_protocol::STEP_IN_PROGRESS => (StepStatus::InProgress, look.text),
+            _ => (StepStatus::Pending, look.muted),
         };
+        let (symbol, mark) = crate::feed::plan_step_mark(status);
         let row = Style::row()
             .size(Sizing::GROW, Sizing::fit(height::SMALL, f32::INFINITY))
             .padding(Edges::xy(0.0, space::S2))

@@ -134,25 +134,30 @@ impl Columns {
     }
 }
 
-#[test]
-fn the_first_widest_body_cell_wins_by_display_width() {
-    use super::{markdown, model::Role};
-    use std::fmt::Write as _;
-    for (cells, expected) in [
-        (["a", "bb", "ccc"], "ccc"),
-        (["ccc", "bb", "a"], "ccc"),
-        (["ab", "cd", "ef"], "ab"),
-        (["a", "你", "bb"], "你"),
-        (["a", "é", "e\u{301}"], "a"),
-    ] {
-        let mut text = String::from("n|header\n--|--\n");
-        for cell in cells {
-            writeln!(text, "1|{cell}").unwrap();
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_widest_body_cell_wins_by_display_width() {
+        use crate::row::{markdown, model::Role};
+        use std::fmt::Write as _;
+        for (cells, expected) in [
+            (["a", "bb", "ccc"], "ccc"),
+            (["ccc", "bb", "a"], "ccc"),
+            (["ab", "cd", "ef"], "ab"),
+            (["a", "你", "bb"], "你"),
+            (["a", "é", "e\u{301}"], "a"),
+        ] {
+            let mut text = String::from("n|header\n--|--\n");
+            for cell in cells {
+                writeln!(text, "1|{cell}").unwrap();
+            }
+            let parsed = markdown::parse(&text, Role::Answer);
+            let BlockKind::TableRow { shape, .. } = &parsed.blocks[0].kind else {
+                panic!("a table");
+            };
+            assert_eq!(&*shape.widest[1], expected);
         }
-        let parsed = markdown::parse(&text, Role::Answer);
-        let BlockKind::TableRow { shape, .. } = &parsed.blocks[0].kind else {
-            panic!("a table");
-        };
-        assert_eq!(&*shape.widest[1], expected);
     }
 }
