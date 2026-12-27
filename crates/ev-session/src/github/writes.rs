@@ -1433,7 +1433,7 @@ impl Service {
 }
 
 /// A refusal that will not change on a retry: the write is rejected.
-fn definitive_error(error: &SessionError) -> bool {
+pub(super) fn definitive_error(error: &SessionError) -> bool {
     matches!(
         error.code,
         ErrorCode::Forbidden | ErrorCode::NotFound | ErrorCode::Invalid
