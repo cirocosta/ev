@@ -2453,3 +2453,62 @@ fn a_recording_holds_only_what_reads_back_as_it_was_written() {
     );
     record::Replay::parse(quoted).unwrap();
 }
+
+#[test]
+fn a_defer_the_host_refused_is_refused_again_by_its_recording() {
+    // the host defers reads; the program asks it to defer an effect after a read.
+    let source = r#"(let a (call "text" {}) (resolve [(defer "shell" {"command": "x"})]))"#;
+    let (first, log) = record(source, &mut Varied::default());
+    let error = first.clone().unwrap_err().message;
+    assert!(error.contains("defer supports only"), "{error}");
+    assert_eq!(
+        log.lines().last(),
+        Some(r#"{"defer":"shell","allowed":false}"#),
+        "{log}"
+    );
+    let mut replay = record::Replay::parse(&log).unwrap();
+    assert_eq!(eval_with(source, &defaults(), &mut replay), first);
+    assert_eq!(replay.unused(), 0);
+    assert!(!replay.diverged());
+    // a defer the host allowed leaves no line, and a replay allows it.
+    let (_, log) = record(VARIED, &mut Varied::default());
+    assert!(!log.contains(r#""defer""#), "{log}");
+    // a program that no longer makes the refused defer left its line unread.
+    let changed = r#"(let a (call "text" {}) 1)"#;
+    let mut replay = record::Replay::parse(&log_of_refusal()).unwrap();
+    assert_eq!(eval_with(changed, &defaults(), &mut replay).unwrap(), "1");
+    assert_eq!(replay.unused(), 1);
+    // and one that makes a call there is told what the recording holds.
+    let changed = r#"(let a (call "text" {}) (call "text" {}))"#;
+    let mut replay = record::Replay::parse(&log_of_refusal()).unwrap();
+    let error = eval_with(changed, &defaults(), &mut replay)
+        .unwrap_err()
+        .message;
+    assert!(
+        error.contains("the recording has defer of shell"),
+        "{error}"
+    );
+    // a line holds a defer's answer and nothing else.
+    for (row, message) in [
+        (
+            r#"{"defer":"shell"}"#,
+            "expected one request and one outcome",
+        ),
+        (
+            r#"{"defer":"shell","failed":"x"}"#,
+            "a defer ends in allowed or error",
+        ),
+        (
+            r#"{"call":{"name":"a","arguments":"{}"},"allowed":true}"#,
+            "a call ends in reply or error",
+        ),
+    ] {
+        let error = record::Replay::parse(&format!("{{\"recording\":1}}\n{row}")).unwrap_err();
+        assert!(error.contains(message), "{error}");
+    }
+}
+
+fn log_of_refusal() -> String {
+    let source = r#"(let a (call "text" {}) (resolve [(defer "shell" {"command": "x"})]))"#;
+    record(source, &mut Varied::default()).1
+}
