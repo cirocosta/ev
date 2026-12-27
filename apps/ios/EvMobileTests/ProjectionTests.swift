@@ -21,6 +21,7 @@ private struct Told {
                     + " after=\(after ?? "nil")@\(record)"
             case let .item(item): "item \(item.kind)"
             case let .prose(block): "prose \(block)"
+            case let .imageText(parts): "images \(parts)"
             case let .text(text): "text \(String(text.characters))"
             }
             let marks = "\(line.stamp ?? "-")|\(line.endsTurn ?? "-")|\(line.answer?.id ?? "-")"

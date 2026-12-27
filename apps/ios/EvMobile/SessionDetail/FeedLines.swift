@@ -15,6 +15,7 @@ struct FeedLine: Identifiable {
         case prose(MarkdownBlock)
         /// A part of a long paragraph, already styled.
         case text(AttributedString)
+        case imageText([GitHubImagePart])
         /// A run of calls and reasoning, and what the agent said right after it: nil
         /// while nothing follows the run, empty when what follows is not
         /// the agent's words. `record` is the journal record of those
@@ -76,7 +77,7 @@ struct FeedLine: Identifiable {
     /// Something a turn wrote or did: prose, or a run of calls.
     var isOutput: Bool {
         switch content {
-        case .prose, .text, .work: true
+        case .prose, .text, .imageText, .work: true
         case .item: false
         }
     }
@@ -156,14 +157,19 @@ struct FeedLine: Identifiable {
     /// The parts of a long paragraph, styled once for each text: the
     /// feed's lines are made again with every row the history gains.
     static func parts(ofParagraph text: String) -> [AttributedString] {
+        cachedParts(of: text).parts
+    }
+
+    private static func cachedParts(of text: String) -> Parts {
         if let hit = partsCache.object(forKey: text as NSString) {
-            return hit.parts
+            return hit
         }
         let styled = MarkdownText.styled(text)
         let parts = ParagraphParts.weight(of: styled) > paragraph
             ? ParagraphParts.of(styled, limit: paragraph) : [styled]
-        partsCache.setObject(Parts(parts), forKey: text as NSString, cost: text.utf8.count)
-        return parts
+        let result = Parts(parts, source: text)
+        partsCache.setObject(result, forKey: text as NSString, cost: text.utf8.count)
+        return result
     }
 
     private nonisolated(unsafe) static let partsCache: NSCache<NSString, Parts> = {
@@ -174,8 +180,16 @@ struct FeedLine: Identifiable {
 
     private final class Parts {
         let parts: [AttributedString]
-        init(_ parts: [AttributedString]) {
+        /// Only split rows containing an image need anything beyond Text(part).
+        private(set) var images: [Int: [GitHubImagePart]] = [:]
+
+        init(_ parts: [AttributedString], source: String) {
             self.parts = parts
+            if parts.count > 1, source.utf8.contains(33) {
+                for (i, part) in parts.enumerated() where part.runs.contains(where: { $0.imageURL != nil }) {
+                    images[i] = GitHubImagePart.split(part)
+                }
+            }
         }
     }
 
@@ -193,10 +207,15 @@ struct FeedLine: Identifiable {
     private static func pieces(of part: MarkdownBlock) -> [Piece] {
         if case let .paragraph(whole) = part, mayBeLong(whole) {
             // parts that follow each other like lines of one paragraph.
-            let some = parts(ofParagraph: whole)
+            let cached = cachedParts(of: whole)
+            let some = cached.parts
             if some.count > 1 {
                 return some.enumerated().map { j, piece in
-                    Piece(suffix: "-\(j)", content: .text(piece), gap: j == 0 ? nil : 0)
+                    Piece(
+                        suffix: "-\(j)",
+                        content: cached.images[j].map(Content.imageText) ?? .text(piece),
+                        gap: j == 0 ? nil : 0
+                    )
                 }
             }
         }
@@ -343,7 +362,7 @@ extension Space {
     static func kind(of line: FeedLine) -> Kind {
         switch line.content {
         case let .item(item): kind(of: item)
-        case .prose, .text: .prose
+        case .prose, .text, .imageText: .prose
         case .work: .aside
         }
     }
@@ -372,7 +391,9 @@ struct FeedLineRow: View {
                     prose(MarkdownText.row(block, workspace: WorkspaceRow(model: model, row: line.id)))
                 }
             case let .text(part):
-                prose(WorkspaceRow(model: model, row: line.id).prose(part))
+                prose(Text(part))
+            case let .imageText(parts):
+                prose(WorkspaceRow(model: model, row: line.id).images(parts))
             case let .work(run, after, record):
                 ToolGroupRow(tools: run.tools, items: run.items, after: after, record: record, scope: model.phraseScope)
             }
