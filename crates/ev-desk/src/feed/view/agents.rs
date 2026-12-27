@@ -12,6 +12,8 @@ use crate::feed::model::AgentNames;
 /// Current name authority, shared by every pane in the window. The reader
 /// keeps only resolved titles, not this global directory and tab snapshot.
 pub(crate) struct AgentAuthority {
+    // A feed can skip label work without retaining a stale directory.
+    pub(super) revision: Arc<()>,
     directory: Arc<DirectorySnap>,
     loaded: Arc<[(SessionKey, SessionKey, Arc<str>)]>,
 }
@@ -34,9 +36,12 @@ impl AgentAuthority {
                     })
             }) && current.next().is_none()
         });
-        if same_loaded && old.is_some_and(|old| old.directory.rows.ptr_eq(&directory.rows)) {
+        if same_loaded && old.is_some_and(|old| Arc::ptr_eq(&old.directory, &directory)) {
             return None;
         }
+        let revision = old
+            .filter(|old| same_loaded && old.directory.same_child_names(&directory))
+            .map_or_else(Arc::default, |old| Arc::clone(&old.revision));
         let loaded = if let Some(old) = old.filter(|_| same_loaded) {
             Arc::clone(&old.loaded)
         } else {
@@ -44,7 +49,11 @@ impl AgentAuthority {
                 .map(|(key, parent, title)| (key.clone(), parent.clone(), title.into()))
                 .collect()
         };
-        Some(Arc::new(Self { directory, loaded }))
+        Some(Arc::new(Self {
+            directory,
+            loaded,
+            revision,
+        }))
     }
 
     /// Only exact parent/child authority can supply the title. The short
@@ -207,6 +216,18 @@ pub fn agent_name_work_here() -> [u64; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equivalent_authority_releases_the_previous_snapshot() {
+        let mut dir = ev_live::Directory::new();
+        let snapshot = dir.snapshot();
+        let weak = Arc::downgrade(&snapshot);
+        let first = AgentAuthority::update(None, snapshot, std::iter::empty).unwrap();
+        let next = AgentAuthority::update(Some(&first), dir.snapshot(), std::iter::empty).unwrap();
+        assert!(Arc::ptr_eq(&first.revision, &next.revision));
+        drop(first);
+        assert!(weak.upgrade().is_none());
+    }
 
     #[test]
     fn loaded_name_authority_uses_exact_parent_and_expires_when_absent() {

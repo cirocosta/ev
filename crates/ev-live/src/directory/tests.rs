@@ -19,6 +19,32 @@ fn summary(id: &str, parent: Option<&str>, status: SessionStatus, updated_ms: i6
 }
 
 #[test]
+fn child_name_identity_tracks_bindings_across_skipped_snapshots() {
+    let mut directory = Directory::new();
+    let empty = directory.snapshot();
+    let mut child = summary("child", Some("parent"), Idle, 1);
+    let mut update = |row: &Summary| {
+        directory.apply(&[SummaryChange::Upsert(row.clone())]);
+        directory.snapshot()
+    };
+    let first = update(&child);
+    assert!(!first.same_child_names(&empty));
+    child.activity = "busy".into();
+    assert!(first.same_child_names(&update(&child)));
+    child.title = "new name".into();
+    let renamed = update(&child);
+    child.activity = "done".into();
+    assert!(!first.same_child_names(&update(&child)));
+    child.parent = Some(SessionKey::new("m", "other"));
+    let moved = update(&child);
+    assert!(!renamed.same_child_names(&moved));
+    directory.apply(&[SummaryChange::Remove(child.key)]);
+    let removed = directory.snapshot();
+    assert!(!moved.same_child_names(&removed));
+    assert!(!removed.same_child_names(&Directory::new().snapshot()));
+}
+
+#[test]
 fn unfiltered_visit_matches_the_sidebar_without_replacing_its_filter() {
     let mut directory = Directory::new();
     directory.relist(
