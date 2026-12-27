@@ -190,15 +190,7 @@ fn an_open_menu_panel_or_picker_rests() {
     assert_rests(&mut rig, "the find bar open");
     escape(&mut rig);
 
-    rig.cmd('n', code::N);
-    rig.type_text("@");
-    pointer_away(&mut rig);
-    assert!(rig.desk().start_picker().is_some(), "Home's picker is open");
-    assert_rests(&mut rig, "Home's picker open");
-    escape(&mut rig);
-
     rig.cmd('l', code::L);
-    rig.click_label("Message");
     rig.type_text("/effort ");
     rig.settle("the lists arrived", |desk| {
         desk.feed().is_some_and(|f| f.composer.models.is_some())
@@ -209,6 +201,13 @@ fn an_open_menu_panel_or_picker_rests() {
         "the effort choices are open"
     );
     assert_rests(&mut rig, "the effort choices open");
+    escape(&mut rig);
+
+    rig.cmd('n', code::N);
+    rig.type_text("@");
+    pointer_away(&mut rig);
+    assert!(rig.desk().start_picker().is_some(), "Home's picker is open");
+    assert_rests(&mut rig, "Home's picker open");
     escape(&mut rig);
 }
 

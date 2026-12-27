@@ -433,7 +433,7 @@ impl Session {
                     return Err(SessionError::closed());
                 }
                 let child = ev_protocol::child_id(text(&owner.state.session, "id"), &call.id);
-                let mut intent = json!({"action":"start","machine":text(request,"machine"),"source_machine":source_machine,"child":child,"call":call.id,"task":task,"cwd":text(request,"cwd"),"provider":text(request,"provider"),"model":text(request,"model"),"effort":text(request,"effort"),"permissions":owner.state.session["settings"]["permissions"],"status":"starting","tree_budget":true,"max_active_subagents":limit});
+                let mut intent = json!({"action":"start","machine":text(request,"machine"),"source_machine":source_machine,"child":child,"call":call.id,"task":task,"cwd":text(request,"cwd"),"provider":text(request,"provider"),"model":text(request,"model"),"effort":text(request,"effort"),"status":"starting","tree_budget":true,"max_active_subagents":limit});
                 if text(request, "model") == "inherit"
                     && let Some(settings) = turn_settings
                 {
@@ -1361,7 +1361,7 @@ impl Session {
                 );
                 return;
             }
-            let description = json!({"id":id,"cwd":text(&intent,"cwd"),"provider":text(&intent,"provider"),"model":text(&intent,"model"),"effort":text(&intent,"effort"),"permissions":intent["permissions"],"parent":{"session":parent_id,"call":intent["call"],"machine":machine}});
+            let description = json!({"id":id,"cwd":text(&intent,"cwd"),"provider":text(&intent,"provider"),"model":text(&intent,"model"),"effort":text(&intent,"effort"),"parent":{"session":parent_id,"call":intent["call"],"machine":machine}});
             let input = Input {
                 id: derive(&format!("{id}/task")),
                 text: text(&intent, "task").into(),
