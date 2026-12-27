@@ -145,14 +145,17 @@ impl Inline {
     }
 }
 
+const INDEX_MIN_SLOTS: usize = 32;
+const INDEX_AFTER_SCANS: usize = 8;
+
 /// The state of every inlined child of a folder.
 #[derive(Default)]
 pub(super) struct Inlines {
     list: Vec<Inline>,
-    // first slot in current anchor order, including closed running children.
-    first: FxHashMap<SessionKey, usize>,
-    // comparisons since the last change of membership or order.
-    work: usize,
+    /// First slot in current anchor order, including closed running children.
+    first_slots: FxHashMap<SessionKey, usize>,
+    /// Comparisons since the last change of membership or order.
+    scanned: usize,
     /// The combined tree, kept while a child is open.
     pub(super) view: Option<Tree<Row>>,
     /// What the follow task must do.
@@ -176,29 +179,40 @@ impl Inlines {
     }
 
     fn invalidate(&mut self) {
-        self.work = 0;
-        self.first.clear();
+        self.scanned = 0;
+        self.first_slots.clear();
+    }
+
+    fn remove(&mut self, at: usize) -> Inline {
+        self.invalidate();
+        self.list.remove(at)
+    }
+
+    fn insert(&mut self, inline: Inline) {
+        self.invalidate();
+        self.list.push(inline);
+        self.sort();
     }
 
     fn first_slot(&mut self, key: &SessionKey) -> Option<usize> {
         let n = self.list.len();
-        if n < 32 {
+        if n < INDEX_MIN_SLOTS {
             return self.list.iter().position(|inline| inline.key == *key);
         }
-        if self.first.is_empty() {
-            // wait for eight scans worth of work. a single delivery after a
-            // close/reopen must not pay for indexing the whole list.
-            if self.work < n.saturating_mul(8) {
+        if self.first_slots.is_empty() {
+            // a single delivery after a close/reopen must not pay for
+            // indexing the whole list.
+            if self.scanned < n.saturating_mul(INDEX_AFTER_SCANS) {
                 let at = self.list.iter().position(|inline| inline.key == *key);
-                self.work = self.work.saturating_add(at.map_or(n, |i| i + 1));
+                self.scanned = self.scanned.saturating_add(at.map_or(n, |i| i + 1));
                 return at;
             }
-            self.first.reserve(n);
+            self.first_slots.reserve(n);
             for (at, inline) in self.list.iter().enumerate() {
-                self.first.entry(inline.key.clone()).or_insert(at);
+                self.first_slots.entry(inline.key.clone()).or_insert(at);
             }
         }
-        self.first.get(key).copied()
+        self.first_slots.get(key).copied()
     }
 
     fn sort(&mut self) {
@@ -247,8 +261,7 @@ impl Folder {
             };
             let salt = mix(hash_key(&key), call.0);
             self.inlines.actions.push(ChildAction::Follow(key.clone()));
-            self.inlines.invalidate();
-            self.inlines.list.push(Inline {
+            self.inlines.insert(Inline {
                 call,
                 key,
                 anchor: Some(anchor),
@@ -260,7 +273,6 @@ impl Folder {
                 dirty: false,
                 open: true,
             });
-            self.inlines.sort();
             self.pending.news = true;
             self.pending.rows = true;
             return;
@@ -319,9 +331,7 @@ impl Folder {
             }
         }
         if !running {
-            let key = self.inlines.list[at].key.clone();
-            self.inlines.list.remove(at);
-            self.inlines.invalidate();
+            let key = self.inlines.remove(at).key;
             self.inlines.actions.push(ChildAction::Release(key));
         }
     }
@@ -346,17 +356,14 @@ impl Folder {
             self.pending.rows = true;
         } else if !snap.running {
             // closed and done: nothing needs it.
-            let key = inline.key.clone();
-            self.inlines.list.remove(at);
-            self.inlines.invalidate();
+            let key = self.inlines.remove(at).key;
             self.inlines.actions.push(ChildAction::Release(key));
         }
     }
 
     /// Closes every inlined child: the parent's tab went away.
     pub fn release_children(&mut self) {
-        self.inlines.first = FxHashMap::default();
-        self.inlines.work = 0;
+        self.inlines.invalidate();
         for inline in self.inlines.list.drain(..) {
             self.inlines.actions.push(ChildAction::Release(inline.key));
         }

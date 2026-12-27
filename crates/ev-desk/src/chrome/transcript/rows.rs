@@ -279,8 +279,8 @@ fn column(ui: &mut Ui, words: &str, style: &TextStyle) {
 /// Declares `row`; returns whether it was clicked.
 pub fn show(ui: &mut Ui, styles: &Styles, row: &Row, at: usize, on: bool) -> bool {
     let id = Id::new("row").with(at as u64);
-    // Keep each row's glyphs when scrolling changes the set of visible rows.
-    // Otherwise one new row invalidates the whole list's paint.
+    // keep each row's glyphs when scrolling changes the set of visible rows.
+    // otherwise one new row invalidates the whole list's paint.
     let mut look = Style::row()
         .layer()
         .size(Sizing::GROW, Sizing::Fixed(ROW))

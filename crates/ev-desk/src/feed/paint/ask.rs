@@ -495,12 +495,7 @@ pub fn plan(c: &mut Canvas, plan: &PlanRow) -> f32 {
         );
     }
     for step in &plan.steps {
-        // the marks of the plan in the Details panel
-        let (icon, color) = match step.status {
-            StepStatus::Done => (Icon::CircleCheck, slots::RUNNING),
-            StepStatus::InProgress => (Icon::Loader, slot::TEXT_DIM),
-            StepStatus::Pending => (Icon::Circle, slots::FAINT),
-        };
+        let (icon, color) = crate::feed::plan_step_mark(step.status);
         y += STEP;
         c.gutter_kind(icon, color, at, (y, LINE));
         let ink = if step.status == StepStatus::Done {

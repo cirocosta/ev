@@ -8,6 +8,9 @@ use std::ops::Range;
 
 use memchr::memmem::{self, Finder};
 
+const PREPARED_TERMS: usize = 4;
+const INLINE_PREFIX_BYTES: usize = 8;
+
 fn fold_into(text: &str, folded: &mut String) {
     // context joins ASCII labels with uncased middle dots.
     if text.is_ascii() || text.split('·').all(str::is_ascii) {
@@ -28,51 +31,51 @@ fn fold_into(text: &str, folded: &mut String) {
 #[derive(Debug)]
 pub(crate) struct Query {
     text: String,
-    tokens: Vec<Range<usize>>,
+    terms: Vec<Range<usize>>,
 }
 
 /// Borrow the folded terms for one ranking pass. A paste can have
 /// arbitrarily many terms, so keep only a fixed number of searchers.
 pub(super) struct Matcher<'q> {
     query: &'q Query,
-    prepared: Option<[Term<'q>; 4]>,
+    prepared: Option<[Term<'q>; PREPARED_TERMS]>,
 }
 
 struct Term<'q> {
-    word: &'q str,
+    text: &'q str,
     finder: OnceCell<Finder<'q>>,
 }
 
 impl Query {
     pub fn new(raw: &str) -> Self {
         let mut text = String::with_capacity(raw.len());
-        let mut tokens = Vec::new();
-        for part in raw.split_whitespace() {
+        let mut terms = Vec::new();
+        for term in raw.split_whitespace() {
             if !text.is_empty() {
                 text.push(' ');
             }
             let start = text.len();
-            fold_into(part, &mut text);
-            tokens.push(start..text.len());
+            fold_into(term, &mut text);
+            terms.push(start..text.len());
         }
-        Self { text, tokens }
+        Self { text, terms }
     }
 
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    fn words(&self) -> impl Iterator<Item = &str> {
-        self.tokens.iter().map(|span| &self.text[span.clone()])
+    fn terms(&self) -> impl Iterator<Item = &str> {
+        self.terms.iter().map(|span| &self.text[span.clone()])
     }
 
     pub(super) fn matcher(&self, prepare: bool) -> Matcher<'_> {
         Matcher {
             query: self,
             prepared: prepare.then(|| {
-                let mut words = self.words();
+                let mut terms = self.terms();
                 std::array::from_fn(|_| Term {
-                    word: words.next().unwrap_or_default(),
+                    text: terms.next().unwrap_or_default(),
                     finder: OnceCell::new(),
                 })
             }),
@@ -81,12 +84,12 @@ impl Query {
 }
 
 impl<'q> Matcher<'q> {
-    fn parts(&self) -> impl Iterator<Item = (&'q str, Option<&OnceCell<Finder<'q>>>)> {
-        // The query owns the complete list, including duplicates. Slice
-        // words outside the prepared prefix only if ranking reaches them.
-        self.query.tokens.iter().enumerate().map(|(i, span)| {
+    fn terms(&self) -> impl Iterator<Item = (&'q str, Option<&OnceCell<Finder<'q>>>)> {
+        // the query owns the complete list, including duplicates. slice
+        // terms outside the prepared prefix only if ranking reaches them.
+        self.query.terms.iter().enumerate().map(|(i, span)| {
             match self.prepared.as_ref().and_then(|terms| terms.get(i)) {
-                Some(term) => (term.word, Some(&term.finder)),
+                Some(term) => (term.text, Some(&term.finder)),
                 None => (&self.query.text[span.clone()], None),
             }
         })
@@ -147,29 +150,29 @@ impl Fields {
 
     fn find<'q>(
         &self,
-        token: &'q str,
+        term: &'q str,
         finder: Option<&OnceCell<Finder<'q>>>,
     ) -> Option<(bool, Match)> {
         let (name, metadata) = self.folded.split_at(self.name_len);
-        score(name, token, finder)
+        score(name, term, finder)
             .map(|found| (false, found))
-            .or_else(|| score(metadata, token, finder).map(|found| (true, found)))
+            .or_else(|| score(metadata, term, finder).map(|found| (true, found)))
     }
 
-    pub fn rank(&self, search: &Matcher<'_>) -> Option<Rank> {
-        let query = search.query;
+    pub fn rank(&self, matcher: &Matcher<'_>) -> Option<Rank> {
+        let query = matcher.query;
         let mut rank = Rank {
             not_exact: self.name_len != query.text.len() || !self.folded.starts_with(&query.text),
             ..Rank::default()
         };
-        for (token, finder) in search.parts() {
-            let (metadata, matched) = self.find(token, finder)?;
+        for (term, finder) in matcher.terms() {
+            let (metadata, hit) = self.find(term, finder)?;
             rank.metadata += usize::from(metadata);
-            rank.worst = rank.worst.max(matched.class);
-            rank.total += u32::from(matched.class);
-            rank.gaps += matched.gaps;
-            rank.boundaries += matched.boundaries;
-            rank.start += matched.start;
+            rank.worst = rank.worst.max(hit.class);
+            rank.total += u32::from(hit.class);
+            rank.gaps += hit.gaps;
+            rank.boundaries += hit.boundaries;
+            rank.start += hit.start;
         }
         Some(rank)
     }
@@ -192,19 +195,19 @@ fn boundary(key: &str, at: usize) -> bool {
             .is_some_and(|c| !c.is_alphanumeric())
 }
 
-/// `key` starts with `query`. A rank asks this of every candidate, and a
+/// `key` starts with `prefix`. A rank asks this of every candidate, and a
 /// typed term is a few bytes: those are compared here, without a call.
-fn starts_with(key: &[u8], query: &[u8]) -> bool {
-    if query.len() > 8 {
-        return key.starts_with(query);
+fn starts_with(key: &[u8], prefix: &[u8]) -> bool {
+    if prefix.len() > INLINE_PREFIX_BYTES {
+        return key.starts_with(prefix);
     }
-    key.len() >= query.len() && key.iter().zip(query).all(|(a, b)| a == b)
+    key.len() >= prefix.len() && key.iter().zip(prefix).all(|(a, b)| a == b)
 }
 
-fn score<'q>(key: &str, query: &'q str, finder: Option<&OnceCell<Finder<'q>>>) -> Option<Match> {
+fn score<'q>(key: &str, term: &'q str, finder: Option<&OnceCell<Finder<'q>>>) -> Option<Match> {
     // both strings are folded. even a subsequence needs all the bytes
-    // of the query, so skip needle setup for an oversized paste.
-    if query.len() > key.len() {
+    // of the term, so skip needle setup for an oversized paste.
+    if term.len() > key.len() {
         return None;
     }
     let contiguous = |class, start| Match {
@@ -212,14 +215,14 @@ fn score<'q>(key: &str, query: &'q str, finder: Option<&OnceCell<Finder<'q>>>) -
         gaps: 0,
         boundaries: 0,
         start,
-        end: start + query.len(),
+        end: start + term.len(),
     };
-    if starts_with(key.as_bytes(), query.as_bytes()) {
-        return Some(contiguous(u8::from(key.len() != query.len()), 0));
+    if starts_with(key.as_bytes(), term.as_bytes()) {
+        return Some(contiguous(u8::from(key.len() != term.len()), 0));
     }
     // a single ASCII byte cannot overlap itself or span gaps. only
     // inspect word boundaries where the byte actually occurs.
-    if let &[byte] = query.as_bytes() {
+    if let &[byte] = term.as_bytes() {
         let mut hits = memchr::memchr_iter(byte, key.as_bytes());
         let first = hits.next()?;
         if boundary(key, first) {
@@ -232,20 +235,20 @@ fn score<'q>(key: &str, query: &'q str, finder: Option<&OnceCell<Finder<'q>>>) -
     }
     // A UTF-8 substring always starts on a character boundary.
     let first = finder.map_or_else(
-        || memmem::find(key.as_bytes(), query.as_bytes()),
-        |slot| slot.get_or_init(|| Finder::new(query)).find(key.as_bytes()),
+        || memmem::find(key.as_bytes(), term.as_bytes()),
+        |slot| slot.get_or_init(|| Finder::new(term)).find(key.as_bytes()),
     );
     if let Some(first) = first {
         if boundary(key, first) {
             return Some(contiguous(2, first));
         }
         // test boundaries before comparing the needle: repeated overlapping
-        // non-boundary occurrences must not rescan a long query each time.
+        // non-boundary occurrences must not rescan a long term each time.
         if let Some(at) = key[first..]
             .char_indices()
             .skip(1)
             .map(|(at, _)| first + at)
-            .find(|&at| boundary(key, at) && key[at..].starts_with(query))
+            .find(|&at| boundary(key, at) && key[at..].starts_with(term))
         {
             return Some(contiguous(2, at));
         }
@@ -256,7 +259,7 @@ fn score<'q>(key: &str, query: &'q str, finder: Option<&OnceCell<Finder<'q>>>) -
     let mut gaps = 0;
     let mut boundaries = 0;
     let mut end = 0;
-    for wanted in query.chars() {
+    for wanted in term.chars() {
         let rest = &key[end..];
         let offset = rest.find(wanted)?;
         let at = end + offset;
@@ -278,7 +281,7 @@ fn score<'q>(key: &str, query: &'q str, finder: Option<&OnceCell<Finder<'q>>>) -
 }
 
 /// Match ranges always address the original string, even for expanding lowercase
-/// characters such as İ. Merge overlapping token ranges for `StyledText`.
+/// characters such as İ. Merge overlapping term ranges for `StyledText`.
 #[cfg(test)]
 pub(crate) fn highlights(text: &str, query: &Query) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
@@ -313,7 +316,7 @@ pub(crate) fn highlights_into(
     scratch: &mut Scratch,
 ) {
     ranges.clear();
-    if query.tokens.is_empty() {
+    if query.terms.is_empty() {
         return;
     }
     let ascii = text.is_ascii();
@@ -348,8 +351,8 @@ pub(crate) fn highlights_into(
             mapping[first].1.start..mapping[last - 1].1.end
         }
     };
-    for token in query.words() {
-        let Some(found) = score(normalized, token, None) else {
+    for term in query.terms() {
+        let Some(found) = score(normalized, term, None) else {
             continue;
         };
         if found.class != 4 {
@@ -365,7 +368,7 @@ pub(crate) fn highlights_into(
                 .next_back()
                 .is_none_or(|c| !c.is_alphanumeric())
         };
-        let mut wanted = token.chars();
+        let mut wanted = term.chars();
         let mut next = wanted.next();
         let mut run: Option<(usize, usize, usize)> = None;
         for (at, c) in normalized[found.start..found.end].char_indices() {
@@ -413,15 +416,15 @@ mod tests {
         folded
     }
 
-    fn score(key: &str, word: &str) -> Option<Match> {
-        super::score(key, word, None)
+    fn score(key: &str, term: &str) -> Option<Match> {
+        super::score(key, term, None)
     }
 
     #[test]
     fn length_check_uses_folded_utf8_on_both_sides() {
         let fields = Fields::new("İ", "aÅbc");
-        for word in ["i\u{307}", "åc"] {
-            let query = Query::new(word);
+        for term in ["i\u{307}", "åc"] {
+            let query = Query::new(term);
             assert!(fields.rank(&query.matcher(true)).is_some());
         }
         let paste = Query::new(&"x".repeat(65_536));
@@ -467,14 +470,14 @@ mod tests {
             format!("i\u{307} -- état abc -- i\u{307} {long}")
         );
         let matcher = query.matcher(true);
-        for (i, (word, finder)) in matcher.parts().enumerate() {
-            assert_eq!(finder.is_some(), i < 4);
-            let hit = fields.find(word, finder).unwrap();
-            assert_eq!(hit, (false, score(&key, word).unwrap()));
+        for (i, (term, finder)) in matcher.terms().enumerate() {
+            assert_eq!(finder.is_some(), i < PREPARED_TERMS);
+            let hit = fields.find(term, finder).unwrap();
+            assert_eq!(hit, (false, score(&key, term).unwrap()));
         }
         assert!(fields.rank(&matcher).is_some());
         let inline = query.matcher(false);
-        assert!(inline.parts().all(|(_, finder)| finder.is_none()));
+        assert!(inline.terms().all(|(_, finder)| finder.is_none()));
         assert_eq!(fields.rank(&matcher), fields.rank(&inline));
         assert_eq!(
             highlights("a---b abc", &Query::new("vv ww xx zz -- abc")),
@@ -501,28 +504,28 @@ mod tests {
             }
         }
         for key in &texts {
-            for word in &texts {
-                let prefix = key.starts_with(word.as_str());
-                assert_eq!(starts_with(key.as_bytes(), word.as_bytes()), prefix);
-                let class = score(key, word).map(|found| found.class);
-                assert_eq!(class == Some(0), key == word, "{key:?} {word:?}");
-                assert_eq!(class == Some(1), prefix && key != word, "{key:?} {word:?}");
+            for term in &texts {
+                let prefix = key.starts_with(term.as_str());
+                assert_eq!(starts_with(key.as_bytes(), term.as_bytes()), prefix);
+                let class = score(key, term).map(|found| found.class);
+                assert_eq!(class == Some(0), key == term, "{key:?} {term:?}");
+                assert_eq!(class == Some(1), prefix && key != term, "{key:?} {term:?}");
             }
         }
     }
 
     fn ranked(query: &str, rows: &[(&str, &str)]) -> Vec<usize> {
         let query = Query::new(query);
-        let search = query.matcher(true);
-        let mut matches: Vec<_> = rows
+        let matcher = query.matcher(true);
+        let mut ranked: Vec<_> = rows
             .iter()
             .enumerate()
             .filter_map(|(i, (name, detail))| {
-                Fields::new(name, detail).rank(&search).map(|r| (r, i))
+                Fields::new(name, detail).rank(&matcher).map(|r| (r, i))
             })
             .collect();
-        matches.sort();
-        matches.into_iter().map(|(_, i)| i).collect()
+        ranked.sort();
+        ranked.into_iter().map(|(_, i)| i).collect()
     }
 
     #[test]
@@ -591,11 +594,11 @@ mod tests {
             let fields = Fields::new(name, metadata);
             let (name, metadata) = (fold(name), fold(metadata));
             for byte in (b'a'..=b'z').chain(b'0'..=b'9') {
-                let token = char::from(byte).to_string();
-                let expected = score(&name, &token)
+                let term = char::from(byte).to_string();
+                let expected = score(&name, &term)
                     .map(|hit| (false, hit))
-                    .or_else(|| score(&metadata, &token).map(|hit| (true, hit)));
-                assert_eq!(fields.find(&token, None), expected, "{token} {fields:?}");
+                    .or_else(|| score(&metadata, &term).map(|hit| (true, hit)));
+                assert_eq!(fields.find(&term, None), expected, "{term} {fields:?}");
             }
         };
         check("A", "abc");
@@ -637,7 +640,7 @@ mod tests {
     }
 
     #[test]
-    fn tokens_can_be_reordered_and_match_different_fields() {
+    fn terms_can_be_reordered_and_match_different_fields() {
         let rows = [("Fix Palette", "ev on mac"), ("Palette", "linux")];
         assert_eq!(ranked("mac palette", &rows), [0]);
         assert_eq!(ranked("palette mac", &rows), [0]);
@@ -647,7 +650,7 @@ mod tests {
 
     #[test]
     #[allow(clippy::single_range_in_vec_init)]
-    fn highlights_use_original_utf8_ranges_and_merge_tokens() {
+    fn highlights_use_original_utf8_ranges_and_merge_terms() {
         assert_eq!(highlights("資料/ÉTAT.rs", &Query::new("état")), [7..12]);
         assert_eq!(highlights("İtem", &Query::new("i")), [0..2]);
         assert_eq!(highlights("İtem", &Query::new("\u{307}")), [0..2]);
@@ -695,7 +698,7 @@ mod tests {
 
     #[test]
     #[allow(clippy::single_range_in_vec_init)]
-    fn highlight_fast_paths_keep_overlapping_tokens_and_utf8_spans() {
+    fn highlight_fast_paths_keep_overlapping_terms_and_utf8_spans() {
         assert_eq!(
             highlights("Toggle Changes", &Query::new("")),
             Vec::<Range<usize>>::new()

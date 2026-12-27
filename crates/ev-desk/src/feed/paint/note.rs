@@ -348,7 +348,7 @@ pub fn thinking(c: &mut Canvas, t: &ThinkingHead) -> f32 {
     };
     c.gutter_kind(Icon::Brain, ink, x, (0.0, HEAD));
     let at = x + LEVEL;
-    let text = super::super::thinking_heading(t);
+    let text = crate::feed::thinking_heading(t);
     let style = super::activity_text(
         &st,
         if t.state == ThinkingState::Live {
@@ -359,11 +359,11 @@ pub fn thinking(c: &mut Canvas, t: &ThinkingHead) -> f32 {
     );
     let room = c.right() - at;
     let limit = "(capture limit reached)";
-    // Keep the warning when both it and a meaningful heading can fit.
+    // keep the warning when both it and a meaningful heading can fit.
     let with_limit = t
         .truncated
         .then(|| c.fit(text, style, room - c.width(limit, st.small) - space::S8))
-        .filter(|label| !label.is_empty() && label != "…");
+        .filter(|label| !label.is_empty() && label != crate::text::ELLIPSIS);
     let show_limit = with_limit.is_some();
     let label = with_limit.unwrap_or_else(|| c.fit(text, style, room));
     let used = c.label(&label, style, at, 0.0);

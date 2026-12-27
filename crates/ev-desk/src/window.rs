@@ -1,7 +1,7 @@
 //! The real window: the Metal stack of `ev_ui::run` around a [`Desk`].
 //!
-//! macOS only. Everything the window decides is in `app`; this module
-//! opens it in the `shell` and writes screenshots.
+//! macOS only. Opens the window, writes screenshots, and adjusts the
+//! frame lead while a visible transcript scrolls on a slower display.
 
 use std::io::BufWriter;
 use std::path::Path;
@@ -18,22 +18,25 @@ pub const SIZE: (f32, f32) = (1400.0, 900.0);
 
 const DEFAULT_LEAD: Duration = Duration::from_millis(3);
 
+const SCROLL_LEAD: Duration = Duration::from_millis(6);
+const SLOW_REFRESH_NS: u64 = 15_000_000;
 const SCROLL_GRACE: Duration = Duration::from_millis(100);
 
 impl Desk {
-    // leave enough time for the drawable at 60 Hz. keep the lead steady
-    // across short scroll gaps: changing it resets presentation feedback.
+    /// Leaves enough time for the drawable at 60 Hz and keeps the lead
+    /// steady across short gaps so presentation feedback isn't reset.
     pub(crate) fn transcript_frame_lead(&self) -> Duration {
         if self.workbench.last_transcript_scroll.is_some() {
-            Duration::from_millis(6)
+            SCROLL_LEAD
         } else {
             DEFAULT_LEAD
         }
     }
 
+    /// Ends the scroll lead when the grace period, cadence, or visibility changes.
     pub(crate) fn expire_transcript_scroll(&mut self, frame: FrameTime) {
         if let Some((serial, at)) = self.workbench.last_transcript_scroll
-            && (frame.interval < 15_000_000
+            && (frame.interval < SLOW_REFRESH_NS
                 || frame.now.since(at) >= SCROLL_GRACE
                 || !self.resource_visible(crate::panes::Resource::View(serial)))
         {
@@ -41,8 +44,8 @@ impl Desk {
         }
     }
 
-    // reset before input requests a frame. a latch already armed by the
-    // display clock still belongs to the preceding scroll.
+    /// Resets the lead before input requests a frame. An already armed
+    /// latch still belongs to the preceding scroll.
     pub(crate) fn interrupt_transcript_scroll(&mut self, cx: &mut ev_ui::EventCx, event: &Event) {
         let interrupt = matches!(event, Event::Key(_) | Event::Text(..) | Event::Focus(false))
             || matches!(event, Event::Pointer(p) if p.kind == PointerKind::Down);

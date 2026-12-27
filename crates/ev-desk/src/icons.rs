@@ -675,6 +675,8 @@ mod tests {
 
     #[test]
     fn github_badges_fit_the_gutter_separately_from_the_mark() {
+        use crate::theme::slots;
+
         for px in [8, 16] {
             let mut masks = std::collections::HashSet::new();
             for &(glyph, source) in github::SOURCES {
@@ -689,7 +691,6 @@ mod tests {
         }
 
         let icon = Icon::Github(GithubGlyph::OpenPull);
-        use crate::theme::slots;
         let [
             (brand, left, large, brand_ink),
             (badge, right, small, action_ink),
