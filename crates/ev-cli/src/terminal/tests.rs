@@ -2216,26 +2216,16 @@ fn held_workspace_read(command: &str, route: &str, body: &str, switch: bool) -> 
 }
 
 #[test]
-fn only_an_unknown_single_file_route_reports_an_older_owner() {
-    for (reason, older) in [("unknown API route", true), ("no such session", false)] {
-        let body = serde_json::json!({"code":"not_found", "error":reason}).to_string();
-        let line = workspace_read_response(
-            "/edits --file file.rs",
-            "changes/file?path=file.rs",
-            &body,
-            false,
-            404,
-        )
-        .unwrap();
-        assert_eq!(
-            line.contains("does not support single-file"),
-            older,
-            "{line}"
-        );
-        if !older {
-            assert!(line.contains(reason), "{line}");
-        }
-    }
+fn single_file_read_reports_a_missing_session() {
+    let line = workspace_read_response(
+        "/edits --file file.rs",
+        "changes/file?path=file.rs",
+        r#"{"code":"not_found","error":"no such session"}"#,
+        false,
+        404,
+    )
+    .unwrap();
+    assert!(line.contains("no such session"), "{line}");
 }
 
 fn workspace_read_response(

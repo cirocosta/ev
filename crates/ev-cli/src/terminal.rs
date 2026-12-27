@@ -1282,6 +1282,9 @@ impl<'a> Ui<'a> {
     }
 
     fn input_guard(&self, input: Option<&Input>) -> Result<String> {
+        if self.passive || self.reconnect != Reconnect::None {
+            return Err(Error::Message("session is not ready for input".into()));
+        }
         if let Some(guard) = input.and_then(|input| self.input_guards.get(&input.id)) {
             return Ok(guard.clone());
         }

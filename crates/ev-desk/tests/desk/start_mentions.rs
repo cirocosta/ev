@@ -242,7 +242,7 @@ fn the_line_says_where_a_session_runs_and_new_carries_the_sidebar_filters() {
     // the sidebar filters to beta: the line follows the machine
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     rig.click_label("Filter sessions");
-    rig.click_label("beta");
+    rig.click_control("beta");
     rig.click_label("New session");
     assert_eq!(rig.desk().start_page(), Some("home"));
     assert_eq!(line(&mut rig), ["Runs on beta", "+ directory"]);
