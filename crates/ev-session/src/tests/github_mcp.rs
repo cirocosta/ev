@@ -14,7 +14,7 @@ fn call(id: &str, name: &str, arguments: Value) -> Message {
 }
 
 #[test]
-fn github_mcp_watch_jumps_to_recent_discussion_with_one_pull_read() {
+fn github_mcp_watch_jumps_to_recent_discussion_and_rechecks_pins() {
     use crate::github::tests::{Reply, Request, World};
     use ev_mcp::Builtin as _;
     fn upstream(world: &mut World, request: &Request, url: &str) -> Reply {
@@ -68,7 +68,7 @@ fn github_mcp_watch_jumps_to_recent_discussion_with_one_pull_read() {
             fixture.count("GET", "/repos/o/r/issues/3/comments"),
             2 * polls
         );
-        assert_eq!(fixture.count("GET", "/repos/o/r/pulls/3"), polls);
+        assert_eq!(fixture.count("GET", "/repos/o/r/pulls/3"), 2 * polls);
     }
 }
 

@@ -704,6 +704,15 @@ impl Service {
         let mut request = self.github_request(settings, Method::GET, path, query);
         if let Some(etag) = previous
             .as_ref()
+            .filter(|answer| {
+                // A new discussion page changes Link but not the full page's body or ETag.
+                !(answer.next_page().is_none()
+                    && answer.body.as_array().is_some_and(|rows| {
+                        query.iter().any(|(name, value)| {
+                            *name == "per_page" && value.parse::<usize>().ok() == Some(rows.len())
+                        })
+                    }))
+            })
             .and_then(|answer| answer.headers.get(ETAG))
         {
             request = request.header(IF_NONE_MATCH, etag);
