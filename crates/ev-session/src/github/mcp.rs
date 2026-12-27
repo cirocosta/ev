@@ -538,7 +538,7 @@ const READS: &[Read] = &[
     ),
     (
         "get_pull_request",
-        "Get a PR with head/base SHAs and recent discussion. Select a section (comments, reviews, or threads) and page through earlier activity.",
+        "Get a PR with head_sha, the target branch at item.base.ref, repository merge_methods, mergeability (null while unknown), and recent discussion. Select a section (comments, reviews, or threads) and page through earlier activity.",
         &["number", "section", "page"],
         &["number"],
     ),
@@ -596,6 +596,11 @@ const WRITES: &[(&str, &str, &str)] = &[
         "update_pull_request",
         "pull.update",
         "Edit or change the state of a PR; does not merge",
+    ),
+    (
+        "merge_pull_request",
+        "pull.merge",
+        "Merge a PR only when the user asked for a merge. Set commit_id to the head SHA you checked and base to the target branch from get_pull_request. Use get_checks for that head. GitHub refuses a method the repository does not allow",
     ),
     (
         "post_comment",
@@ -675,6 +680,7 @@ fn property(name: &str) -> Value {
             json!({"type":"string","description":"The base_sha list_pull_files gave with the diff. Required with comments."})
         }
         "event" => json!({"type":"string","enum":["COMMENT","APPROVE","REQUEST_CHANGES"]}),
+        "merge_method" => json!({"type":"string","enum":writes::merge::METHODS}),
         _ => json!({"type":"string"}),
     }
 }

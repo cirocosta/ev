@@ -323,15 +323,25 @@ fn posting(
     permissions: &str,
     calls: Vec<Message>,
 ) -> (Manager, Arc<Session>) {
-    let mut config = private_config(home.join("sessions"));
-    config.config_directory = home.to_owned();
-    config.github = Some(Arc::new(service(fixture, home, "test-token")));
     let mut messages = vec![call(
         "select",
         "mcp_select_tool",
         json!({"server":"ev_github","tool":"post_comment"}),
     )];
     messages.extend(calls);
+    github_session(fixture, home, permissions, "post a comment", messages)
+}
+
+fn github_session(
+    fixture: &Fixture,
+    home: &std::path::Path,
+    permissions: &str,
+    prompt: &str,
+    messages: Vec<Message>,
+) -> (Manager, Arc<Session>) {
+    let mut config = private_config(home.join("sessions"));
+    config.config_directory = home.to_owned();
+    config.github = Some(Arc::new(service(fixture, home, "test-token")));
     config.runtime = Some(Arc::new(Script::new(messages)));
     let manager = Manager::open(config).unwrap();
     let settings = Settings {
@@ -342,7 +352,7 @@ fn posting(
         .create(&new_id(), home.to_str().unwrap(), vec![], settings, None)
         .unwrap();
     session.claim("client").unwrap();
-    session.submit("client", input("post a comment")).unwrap();
+    session.submit("client", input(prompt)).unwrap();
     (manager, session)
 }
 
@@ -404,6 +414,137 @@ fn github_mcp_full_access_session_writes_without_asking() {
     // both calls name the same operation, so it is sent once.
     assert_eq!(fixture.count("POST", "/repos/o/r/issues/7/comments"), 1);
     manager.shutdown().unwrap();
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one workflow through the real session for each permission
+fn github_mcp_merges_the_checked_head_with_session_permissions() {
+    use crate::github::tests::merge::route;
+    const MERGE: &str = "/repos/o/r/pulls/3/merge";
+    let id = "ab".repeat(16);
+    let head = "1".repeat(40);
+    let pr = json!({"repository":"o/r","number":3});
+    let write = json!({"repository":"o/r","number":3,"operation_id":id,
+        "commit_id":head,"base":"main","merge_method":"rebase"});
+    let select = |tool: &str| {
+        call(
+            tool,
+            "mcp_select_tool",
+            json!({"server":"ev_github","tool":tool}),
+        )
+    };
+    for (permissions, moved) in [
+        ("full-access", false),
+        ("ask", true),
+        ("ask", false),
+        ("read-only", false),
+    ] {
+        let fixture = Fixture::start(route);
+        let home = home();
+        let (manager, session) = github_session(
+            &fixture,
+            home.path(),
+            permissions,
+            "merge PR 3 with rebase",
+            vec![
+                select("get_pull_request"),
+                select("get_checks"),
+                select("merge_pull_request"),
+                select("get_operation"),
+                call("pr", "mcp__ev_github__get_pull_request", pr.clone()),
+                call("checks", "mcp__ev_github__get_checks", pr.clone()),
+                call("merge", "mcp__ev_github__merge_pull_request", write.clone()),
+                call(
+                    "observe",
+                    "mcp__ev_github__get_operation",
+                    json!({"repository":"o/r","operation_id":id}),
+                ),
+            ],
+        );
+        if permissions == "ask" {
+            wait(|| text(&session.info(), "status") == "approval");
+            let info = session.info();
+            let approval = &info["approval"];
+            assert_eq!(approval["tool"], "mcp__ev_github__merge_pull_request");
+            let (_, payload) = text(approval, "effect").split_once('\n').unwrap();
+            assert_eq!(serde_json::from_str::<Value>(payload).unwrap(), write);
+            assert_eq!(fixture.count("PUT", MERGE), 0);
+            if moved {
+                fixture.world.lock().unwrap().extra["pull"] =
+                    json!({"head":{"sha":"3".repeat(40)}});
+            }
+            session
+                .decide(
+                    "client",
+                    Decision {
+                        approval: text(approval, "id").into(),
+                        approved: true,
+                        reason: String::new(),
+                    },
+                )
+                .unwrap();
+        }
+        done(&session);
+        let events = session.events();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| text(e, "type") == "approval")
+                .count(),
+            usize::from(permissions == "ask")
+        );
+        let message = |id: &str| {
+            &events
+                .iter()
+                .find(|e| e["message"]["tool_call_id"] == id)
+                .unwrap()["message"]
+        };
+        let result = |id: &str| {
+            let row = message(id);
+            assert_eq!(row["failed"], false, "{id}: {row}");
+            serde_json::from_str::<Value>(text(row, "text")).unwrap()
+        };
+        {
+            let detail = result("pr");
+            assert_eq!(detail["head_sha"], head);
+            assert_eq!(detail["item"]["base"]["ref"], "main");
+            assert_eq!(detail["merge_methods"], json!(["squash", "rebase"]));
+            assert_eq!(detail["item"]["mergeable"], true);
+            assert_eq!(detail["item"]["mergeable_state"], "clean");
+            let checks = result("checks");
+            assert_eq!(checks["head_sha"], head);
+            assert_eq!(checks["coverage"]["check_runs"], "complete");
+        }
+        if permissions == "read-only" {
+            assert_eq!(message("merge")["failed"], true);
+            assert!(text(message("merge"), "text").contains("read-only"));
+            assert_eq!(message("observe")["failed"], true);
+        } else {
+            let status = result("merge");
+            assert_eq!(status["kind"], "pull.merge");
+            assert_eq!(status["id"], id);
+            assert_eq!(result("observe"), status);
+            if moved {
+                assert_eq!(status["phase"], "rejected");
+                assert!(text(&status["error"], "message").contains("has new commits"));
+            } else {
+                assert_eq!(status["phase"], "applied");
+                assert_eq!(
+                    status["receipt"],
+                    json!({"number":3,"merged":true,"sha":"9".repeat(40),"merge_method":"rebase"})
+                );
+                assert_eq!(
+                    fixture.world.lock().unwrap().extra["sent"],
+                    json!({"sha":head,"merge_method":"rebase"})
+                );
+            }
+        }
+        assert_eq!(
+            fixture.count("PUT", MERGE),
+            usize::from(!moved && permissions != "read-only")
+        );
+        manager.shutdown().unwrap();
+    }
 }
 
 #[test]

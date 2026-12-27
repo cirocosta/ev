@@ -71,4 +71,5 @@ a commit, rejected and why, minor, or for the user).
 
 Report the head SHA, whether it is ready, what each round fixed, rejected
 findings with reasons, minor points, and anything waiting on someone. Do not
-merge, mark it ready, or request reviewers unless asked.
+mark it ready or request reviewers unless asked. If the user explicitly asks
+to merge, follow the merge steps in `ev-gh-submit-pr`.

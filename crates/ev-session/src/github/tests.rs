@@ -5,7 +5,7 @@ use super::*;
 
 mod formal_review;
 mod labels;
-mod merge;
+pub(crate) mod merge;
 mod ready;
 mod review_batch;
 mod review_comment;
