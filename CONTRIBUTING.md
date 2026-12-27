@@ -28,14 +28,22 @@ model smoke test is separate; configure it deliberately.
 ## Scratch files and Git ignore
 
 Use `.ev.local/` for local task evidence unless the project specifies another
-location. New recordings and development fixtures use it too.
+location. New recordings and development fixtures use it too. This checkout
+ignores both `.ev.local/` and the former `.agi.local/`. Broad ev searches skip
+both directories. Pass the directory as `path` to search it explicitly.
 
-`make install` adds `.ev.local/` to your global Git excludes file, using your
-configured `core.excludesFile` or Git’s default `$XDG_CONFIG_HOME/git/ignore`
-(`~/.config/git/ignore` if unset). It preserves existing entries and warns if
-it cannot update the file. Use `make install INSTALL_GIT_IGNORE=0` to skip the
-change. Verify ignore status in your checkout; a repository rule can override
-the global rule.
+An upgrade leaves existing files in place. Keep the old ignore rule while
+you have files there. In other checkouts, check both paths with
+`git check-ignore -v .agi.local/probe .ev.local/probe` before staging.
+For a local rule in one checkout, add the missing pattern to the file
+reported by `git rev-parse --git-path info/exclude`.
+
+By default, `make install` leaves Git settings and ignore files alone.
+To ignore `.ev.local/` across repositories, run
+`make install INSTALL_GIT_IGNORE=1`. This adds the pattern once to your
+global `core.excludesFile` or Git's default `$XDG_CONFIG_HOME/git/ignore`
+(`~/.config/git/ignore` if unset). The installer warns if setup fails.
+Repository rules can override global patterns.
 
 ## Choose a test
 

@@ -60,22 +60,17 @@ create_bundle() {
     worker_bundle "$bin" "$@"
 }
 
-# Probe outside the ev checkout, whose own ignore rules would hide an
-# exception in the user's global file.
-git_ignore_effective() (
-    local excludes="$1" probe
+# Read both global files in Git's precedence order. --global can skip
+# the XDG config when ~/.gitconfig exists. A disposable repository keeps
+# checkout settings and .gitignore out of the lookup and verification.
+configure_git_ignore() (
+    local probe excludes status=0
     probe=$(mktemp -d "${TMPDIR:-/tmp}/ev-git-ignore.XXXXXX") || return 1
     trap 'rm -rf "$probe"' EXIT
-    git -C "$probe" --git-dir="$probe/.git" --work-tree="$probe" init --quiet --template= &&
-        git -C "$probe" --git-dir="$probe/.git" --work-tree="$probe" -c "core.excludesFile=$excludes" \
-            check-ignore --quiet --no-index -- nested/.ev.local/probe
-)
-
-# Git expands ~ and %(prefix) in an explicit global path. Do not use a
-# checkout's local setting, or rewrite Git config just to add an ignore rule.
-configure_git_ignore() {
-    local excludes status=0
-    excludes=$(git config --global --includes --path --get core.excludesFile) || status=$?
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+    export GIT_CONFIG_NOSYSTEM=1
+    git -C "$probe" init --quiet --template= || return 1
+    excludes=$(git -C "$probe" config --path --get core.excludesFile) || status=$?
     case "$status" in
     0) ;;
     1) excludes=${XDG_CONFIG_HOME:-"$HOME/.config"}/git/ignore ;;
@@ -87,19 +82,20 @@ configure_git_ignore() {
     esac
     if [ -e "$excludes" ] || [ -L "$excludes" ]; then
         [ -f "$excludes" ] && [ -r "$excludes" ] || return 1
-        if grep -Fqx -e '.ev.local/' -e ".ev.local/$(printf '\r')" "$excludes"; then
-            git_ignore_effective "$excludes"
+        # Respect explicit exceptions too, including in CRLF files.
+        if grep -Eqx "!?[.]ev[.]local/?$(printf '\r')?" "$excludes"; then
+            git -C "$probe" check-ignore --quiet --no-index -- nested/.ev.local/probe
             return
         fi
         if [ -s "$excludes" ] && [ -n "$(tail -c 1 "$excludes")" ]; then
-            printf '\n.ev.local/\n' >>"$excludes"
-            return
+            printf '\n' >>"$excludes" || return 1
         fi
     else
         mkdir -p "$(dirname -- "$excludes")" || return 1
     fi
-    printf '%s\n' '.ev.local/' >>"$excludes"
-}
+    printf '%s\n' '.ev.local/' >>"$excludes" || return 1
+    git -C "$probe" check-ignore --quiet --no-index -- nested/.ev.local/probe
+)
 
 main() {
     local root target profile bundle=
@@ -134,7 +130,7 @@ main() {
     mv -f "$stage" "$bin/ev"
     # only an installed ev may retire the bundles before its own.
     if [ -n "$bundle" ]; then worker_bundle --prune "$bin" "$bundle"; fi
-    if [ "${INSTALL_GIT_IGNORE:-1}" != 0 ] && ! configure_git_ignore; then
+    if [ "${INSTALL_GIT_IGNORE:-0}" = 1 ] && ! configure_git_ignore; then
         printf '%s\n' 'ev: could not add .ev.local/ to the Git global ignore; add it manually.' >&2
     fi
     printf 'installed %s\n' "$bin/ev"
