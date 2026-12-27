@@ -391,7 +391,8 @@ Finish or stop blocking children through their immediate parent. After an error,
 If it closed with cleanup pending, resolve the reported problem. Retry on the original machine with
 the full ID using `ev close ID` or `ev close --remote NAME ID`. Never retry with `last`. It skips closed
 sessions and could close a different one. [Archive recovery](http-api-routes.md#archiving-a-session)
-finishes the recorded cleanup without reopening the session or taking control.
+finishes the recorded cleanup without reopening the session or taking control. If the archive is
+already complete, the retry only reads its receipt. It does not change the workspace decision.
 
 Delete requires a closed session, a full ID or unique prefix (not `last`),
 and terminal confirmation. `--yes` skips confirmation and is required
