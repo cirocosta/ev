@@ -19,6 +19,7 @@ pub(super) struct Draft {
     // caret movement keeps the recovery. editing the text makes it the user's.
     pub(super) recovery: Option<Recovery>,
     pub(super) shell_painted: bool,
+    pub(super) attachments: Vec<ev_protocol::Attachment>,
     pub(super) goal_target: Option<std::sync::Arc<super::history::GoalTarget>>,
 }
 
@@ -49,6 +50,7 @@ impl Draft {
             preferred_column: None,
             recovery: None,
             shell_painted: false,
+            attachments: Vec::new(),
             goal_target: None,
         }
     }
@@ -58,6 +60,7 @@ impl Draft {
         self.goal_target = None;
         self.preferred_column = None;
         self.text.clear();
+        self.attachments.clear();
         self.cursor = 0;
     }
     pub fn set(&mut self, text: &str) {
@@ -65,6 +68,7 @@ impl Draft {
         self.shell_painted = false;
         self.goal_target = None;
         self.preferred_column = None;
+        self.attachments.clear();
         text.clone_into(&mut self.text);
         self.cursor = self.text.len();
     }
@@ -457,7 +461,7 @@ pub(super) struct Footprint {
 impl Footprint {
     pub fn rows_around_cursor(self, columns: usize) -> (usize, usize) {
         let columns = columns.max(1);
-        if columns == self.columns {
+        if columns == self.columns && !self.draft.contains('\n') {
             return (self.breaks, 0);
         }
         let (status_row, _) = reflow(&self.status, columns, usize::MAX);
@@ -521,7 +525,23 @@ fn generic_width_units(text: &str) -> Vec<WidthUnit> {
 }
 
 // wide sequences move as a unit when they do not fit the remaining cells.
-fn reflow(text: &str, columns: usize, cursor: usize) -> (usize, usize) {
+fn reflow(text: &str, columns: usize, mut cursor: usize) -> (usize, usize) {
+    let mut rows = 0;
+    let mut caret_row = None;
+    for (i, line) in text.split('\n').enumerate() {
+        rows += usize::from(i > 0);
+        let (wrapped, caret) = reflow_line(line, columns, cursor);
+        let cells = line.width();
+        if caret_row.is_none() && cursor <= cells {
+            caret_row = Some(rows + caret);
+        }
+        cursor = cursor.saturating_sub(cells + 1);
+        rows += wrapped;
+    }
+    (rows, caret_row.unwrap_or(rows))
+}
+
+fn reflow_line(text: &str, columns: usize, cursor: usize) -> (usize, usize) {
     let columns = columns.max(1);
     let (mut row, mut col, mut cells, mut cursor_row) = (0, 0, 0, 0);
     for unit in width_units(text) {
@@ -547,6 +567,7 @@ pub(super) struct Layout {
     pub prompt: String,
     pub draft: String,
     pub after: usize,
+    pub caret: Option<(usize, usize)>,
 }
 
 pub(super) fn fit(text: &str, budget: usize) -> String {
@@ -622,15 +643,21 @@ impl Layout {
             },
             budget,
         );
+        let multiline = !matches!(short, "y/N> " | "retry y> " | "retry n> " | "wait> ")
+            && !matches!(prompt.as_str(), "find> " | "file> ");
         let position = idle_message.then(|| draft.position_hint(columns.saturating_sub(3)));
-        Self::with_label(
+        let mut layout = Self::with_label(
             draft,
             prompt,
             position.as_deref().unwrap_or(status),
             columns,
             rows,
             true,
-        )
+        );
+        if rows > 1 && multiline {
+            layout.multiline(draft, columns, rows);
+        }
+        layout
     }
 
     pub(super) fn with_label(
@@ -667,20 +694,83 @@ impl Layout {
             prompt,
             draft: view.text,
             after: view.after,
+            caret: None,
+        }
+    }
+
+    fn multiline(&mut self, draft: &Draft, columns: usize, rows: u16) {
+        let (range, cursor) = render_window(&draft.text, draft.cursor, columns.saturating_mul(6));
+        let window = &draft.text[range.clone()];
+        let before = &window[..cursor];
+        let line = before.matches('\n').count();
+        let col = before.rsplit('\n').next().map_or(0, str::len);
+        let lines: Vec<_> = window.split('\n').collect();
+        if lines.len() == 1 {
+            return;
+        }
+        let reserved = usize::from(!self.status.is_empty());
+        let visible = (usize::from(rows) - reserved).clamp(1, 6).min(lines.len());
+        let start = line.saturating_sub(visible / 2).min(lines.len() - visible);
+        let end = start + visible;
+        // Decoration yields to the draft, rather than scrolling it through the feed.
+        let spare = usize::from(rows) - reserved - visible;
+        self.leading_gap &= spare > 0;
+        self.status_gap &= spare > 1;
+        let mut above = range.start > 0 || start > 0;
+        let mut below = range.end < draft.len() || end < lines.len();
+        let gutter = self.prompt.width();
+        self.draft.clear();
+        for (n, text) in lines.iter().enumerate().take(end).skip(start) {
+            if n > start {
+                self.draft.push('\n');
+                self.draft.push_str(&" ".repeat(gutter));
+            }
+            let view = Draft::excerpt(text, if n == line { col } else { 0 })
+                .view(columns.saturating_sub(gutter));
+            if n == line {
+                self.caret = Some((line - start, gutter + view.text.width() - view.after));
+                above |= view.before_hidden;
+                below |= view.after_hidden;
+            }
+            self.draft.push_str(&view.text);
+        }
+        self.after = 0;
+        if self.prompt.ends_with(' ') {
+            let marker = match (above, below) {
+                (true, true) => "↔ ",
+                (true, false) => "« ",
+                (false, true) => "» ",
+                (false, false) => "> ",
+            };
+            if let Some((at, ending)) = self.prompt.char_indices().rev().nth(1)
+                && matches!(ending, '>' | '«' | '»' | '↔')
+            {
+                self.prompt.replace_range(at.., marker);
+            }
         }
     }
 
     pub fn footprint(&self, columns: usize) -> Footprint {
-        use unicode_width::UnicodeWidthStr as _;
-        let draft = self.prompt.width() + self.draft.width();
+        let draft = format!("{}{}", self.prompt, self.draft);
+        let cursor = self.caret.map_or_else(
+            || draft.width().saturating_sub(self.after),
+            |(row, col)| {
+                draft
+                    .split('\n')
+                    .take(row)
+                    .map(|line| line.width() + 1)
+                    .sum::<usize>()
+                    + col
+            },
+        );
         Footprint {
             columns,
             breaks: usize::from(self.leading_gap)
                 + usize::from(self.status_gap)
                 + usize::from(!self.status.is_empty()),
             status: self.status.clone(),
-            draft: format!("{}{}", self.prompt, self.draft),
-            cursor: draft - self.after,
+            draft,
+            cursor,
         }
     }
 }
@@ -818,14 +908,27 @@ mod tests {
                 for columns in [0, 1, 2, 3, 4, 5, 8, 10, 80] {
                     let layout = Layout::new(&draft, "> ", text, columns, 24);
                     assert!(
-                        layout.prompt.width() + layout.draft.width() <= columns.saturating_sub(1),
+                        layout
+                            .draft
+                            .split('\n')
+                            .enumerate()
+                            .all(|(n, line)| line.width()
+                                + usize::from(n == 0) * layout.prompt.width()
+                                <= columns.saturating_sub(1)),
                         "{text:?} at {} in {columns}",
                         draft.cursor
                     );
                     assert!(layout.after <= layout.draft.width());
                     assert!(!layout.draft.contains('\x1b'));
                     let footprint = layout.footprint(columns);
-                    assert!(footprint.cursor <= footprint.draft.width());
+                    assert!(
+                        footprint.cursor
+                            <= footprint
+                                .draft
+                                .split('\n')
+                                .map(|line| line.width() + 1)
+                                .sum::<usize>()
+                    );
                     for resized in [0, 1, 2, 3, 5, 80] {
                         footprint.clone().rows_around_cursor(resized);
                     }
@@ -871,7 +974,15 @@ mod tests {
             for prompt in ["> ", "answer [blank skips]> ", "approve [y/N]> "] {
                 let layout = Layout::new(&draft, prompt, "long status 界", columns, 24);
                 assert!(layout.status.width() <= columns.saturating_sub(1));
-                assert!(layout.prompt.width() + layout.draft.width() <= columns.saturating_sub(1));
+                assert!(
+                    layout
+                        .draft
+                        .split('\n')
+                        .enumerate()
+                        .all(|(n, line)| line.width()
+                            + usize::from(n == 0) * layout.prompt.width()
+                            <= columns.saturating_sub(1))
+                );
                 assert!(layout.after <= layout.draft.width());
             }
         }
@@ -946,6 +1057,18 @@ mod tests {
             assert_eq!(Layout::new(&draft, "> ", "", 40, 1).prompt, label);
             assert_eq!(Layout::new(&draft, "> ", "", 160, 2).prompt, "> ");
         }
+    }
+
+    #[test]
+    fn multiline_keeps_a_blank_line_and_erases_both_sides_of_the_caret() {
+        let mut draft = Draft::default();
+        draft.set("first\n\n界last");
+        draft.edit(key(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        let layout = Layout::new(&draft, "> ", "[thinking]", 40, 5);
+        assert_eq!(layout.draft, "first\n  \n  界last");
+        assert_eq!(layout.caret, Some((1, 2)));
+        assert_eq!(layout.footprint(40).rows_around_cursor(40), (3, 1));
+        assert_eq!(layout.footprint(40).rows_around_cursor(7).1, 2);
     }
 
     #[test]

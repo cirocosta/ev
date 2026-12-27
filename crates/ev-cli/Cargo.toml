@@ -10,6 +10,7 @@ name = "ev"
 path = "src/main.rs"
 
 [dependencies]
+arboard = "3.7"
 chrono.workspace = true
 libc = "0.2"
 # level-triggered polling preserves input readiness when a resize arrives too.
@@ -24,6 +25,7 @@ ev-provider = { path = "../ev-provider" }
 ev-store = { path = "../ev-store" }
 ev-computer = { path = "../ev-computer" }
 ev-tools = { path = "../ev-tools" }
+ev-raster = { path = "../ev-raster" }
 ev-remote = { path = "../ev-remote" }
 pulldown-cmark.workspace = true
 unicase = "2.10"
@@ -36,7 +38,7 @@ serde_json.workspace = true
 sha2.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "time", "sync", "macros"] }
 
-[dev-dependencies]
+shlex = "2"
 tempfile = "3"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

@@ -57,7 +57,13 @@ pub(super) struct Outcome<'a> {
     pub run: Option<&'a Run>,
     // A direct preview can name a lookup only after Recent accepts the observation.
     pub lookup: Option<&'a str>,
+    pub background_poll: Option<BackgroundPoll>,
     pub parsed: std::cell::OnceCell<Option<serde_json::Value>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BackgroundPoll {
+    pub exit_code: Option<i64>,
 }
 
 #[cfg(test)]
@@ -203,6 +209,7 @@ impl Tools {
             .find(|call| call.parent.is_empty() && call.id == id)
     }
 
+    #[cfg(test)]
     pub fn finish(&mut self, parent: &str, result: &Outcome<'_>, width: usize) -> String {
         self.finish_from(parent, result, width, false)
     }
@@ -248,8 +255,9 @@ impl Tools {
             None
         } else if shell {
             let preview_width =
-                (human_shell && name == "shell" && matches!(action, "run" | "poll"))
-                    .then_some(width);
+                ((human_shell && name == "shell" && matches!(action, "run" | "poll"))
+                    || result.background_poll.is_some())
+                .then_some(width);
             summary.shell(result, action, preview_width)
         } else {
             None
@@ -361,6 +369,7 @@ impl Summary {
             .unwrap_or_default();
         let running = value.and_then(|value| value["running"].as_bool()) == Some(true)
             || shell.is_some_and(|shell| shell.background && shell.exit_code.is_none());
+        let reported = result.background_poll.and_then(|poll| poll.exit_code);
         let error = value
             .and_then(|value| value["error"].as_str())
             .unwrap_or_default();
@@ -382,7 +391,7 @@ impl Summary {
             });
         if !result.skipped && !result.interrupted {
             if let Some(exit) = exit {
-                if exit != 0 || result.failed || action == "stop" {
+                if exit != 0 && Some(exit) != reported || result.failed || action == "stop" {
                     self.status = format!("exit {exit}");
                 }
                 if exit != 0 && !stop_signal || result.failed {
@@ -431,14 +440,9 @@ impl Summary {
             }
         }
         self.suppressed = action == "poll"
-            && running
-            && exit.is_none()
-            && !result.failed
-            && !result.interrupted
-            && !result.skipped
-            && error.is_empty()
+            && (running && exit.is_none() || exit.is_some() && exit == reported)
             && !truncated
-            && value.as_ref().and_then(|value| value["output"].as_str()) == Some("");
+            && quiet_poll(result, value);
         output
     }
 
@@ -555,6 +559,50 @@ impl Summary {
             }
         }
     }
+}
+
+fn quiet_poll(result: &Outcome<'_>, value: Option<&serde_json::Value>) -> bool {
+    !result.failed
+        && !result.interrupted
+        && !result.skipped
+        && value.is_some_and(|value| {
+            value["output"].as_str() == Some("")
+                && ["error", "warning", "background"]
+                    .into_iter()
+                    .all(|field| value[field].as_str().is_none_or(str::is_empty))
+        })
+}
+
+pub(super) fn shell_end(process: &ev_protocol::ShellLifetime, width: usize) -> String {
+    use ev_protocol::ShellEnd;
+
+    let (label, status, duration, attention) = match process.end.as_ref() {
+        Some(ShellEnd::Exited {
+            exit_code,
+            duration_ms,
+            ..
+        }) => (
+            if *exit_code == 0 { "done" } else { "exit" },
+            format!("exit {exit_code}"),
+            i64::try_from(*duration_ms).ok(),
+            *exit_code != 0,
+        ),
+        Some(ShellEnd::TrackingLost { .. }) => ("shell", "tracking lost".into(), None, true),
+        None => return String::new(),
+    };
+    row(
+        label,
+        &Summary {
+            detail: one_line(&process.command),
+            status: format!("{status} | {}", one_line(&process.id)),
+            reason: String::new(),
+            duration,
+            attention,
+            suppressed: false,
+            failed: attention,
+        },
+        width,
+    )
 }
 
 fn append(text: &mut String, extra: &str) {

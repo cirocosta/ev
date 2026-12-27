@@ -1362,6 +1362,14 @@ for key in list(env):
         del env[key]
 env.update(HOME=root, EV_STATE=root+'/state', EV_HOME=root+'/home', CODEX_HOME=root+'/codex',
            XDG_CONFIG_HOME=root+'/config', XDG_DATA_HOME=root+'/data', TERM='xterm-256color')
+editor = root + '/fixture editor.py'
+with open(editor, 'w') as file:
+    file.write('import pathlib, sys, termios\n'
+               'assert termios.tcgetattr(0)[3] & termios.ICANON\n'
+               'path = pathlib.Path(sys.argv[1])\n'
+               'assert path.read_text() == "draft seed"\n'
+               'path.write_text("edited first\\nedited second")\n')
+env['VISUAL'] = '"' + sys.executable + '" "' + editor + '"'
 if mode == 'plain':
     env['NO_COLOR'] = '1'
 master, slave = pty.openpty()
@@ -1510,12 +1518,13 @@ try:
         os.write(master, b'\x1b[200~first\nkeep old\nlast\x1b[201~')
         # Ctrl-A, Left and Ctrl-U clear the middle line for its replacement.
         os.write(master, b'\x01\x1b[D\x15keep new')
-        wait_for(lambda: line().strip() == r'> first\nkeep new\nlast', 'edit the middle of a paste')
-        assert 'line 2/3' in ''.join(rows[y-2]), rows[y-2]
+        wait_for(lambda: line() == '  keep new' and ''.join(rows[y-1]) == '> first'
+                 and y+1 < len(rows) and ''.join(rows[y+1]) == '  last', 'edit the middle of a paste')
+        assert 'line 2/3' in ''.join(rows[y-3]), rows[y-3]
         os.write(master, b'\x15')
-        wait_for(lambda: line().strip() == r'> first\n\nlast', 'cut the middle line')
+        wait_for(lambda: line() == '  ' and ''.join(rows[y-1]) == '> first', 'cut the middle line')
         os.write(master, b'\x19!')
-        wait_for(lambda: line().strip() == r'> first\nkeep new!\nlast', 'insert the cut at the caret')
+        wait_for(lambda: line() == '  keep new!' and ''.join(rows[y+1]) == '  last', 'insert the cut at the caret')
         assert_committed()
         os.write(master, b'\x03')
         wait_for(lambda: line().strip() == '>', 'clear edited paste')
@@ -1528,6 +1537,16 @@ try:
         assert_committed()
         os.write(master, b'\x03')
         wait_for(lambda: line().strip() == '>', 'clear edited draft')
+        os.write(master, b'draft seed')
+        wait_for(lambda: line() == '> draft seed', 'draft for external editor')
+        press(b'\x07\r')
+        wait_for(lambda: line() == '  edited second' and ''.join(rows[y-1]) == '> edited first',
+                 'Ctrl-G returns an unsent multiline draft')
+        press(b'!')
+        wait_for(lambda: line() == '  edited second!', 'fresh keys reach the restored draft')
+        assert_committed()
+        os.write(master, b'\x03')
+        wait_for(lambda: line().strip() == '>', 'clear external draft')
     session_id = re.search(rb'session: ([a-f0-9]+)', raw).group(1).decode()
     def session_info():
         return request('GET', '/v1/sessions/'+session_id)

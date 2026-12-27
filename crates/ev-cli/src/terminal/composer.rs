@@ -292,8 +292,11 @@ impl Ui<'_> {
         if preview.is_empty() && self.voice.here(&self.session.id) {
             preview = stream_preview(&self.voice.partial, columns, observing, queued);
         }
-        if preview.is_empty() {
+        if preview.is_empty() || !self.background_shells.is_empty() || self.has_images() {
             let mut parts = Vec::new();
+            if let Some(images) = self.images.label(self.draft.attachments.len()) {
+                parts.push(images);
+            }
             if observing {
                 parts.push("observing".to_owned());
             }
@@ -352,7 +355,7 @@ impl Ui<'_> {
             if interruptible && parts.is_empty() {
                 parts.push("working".into());
             }
-            if !parts.is_empty() {
+            if !parts.is_empty() || !self.background_shells.is_empty() {
                 preview = self.activity_line(&parts, interruptible, columns);
             } else if !self.transition
                 && self.turn.is_empty()
@@ -408,7 +411,23 @@ impl Ui<'_> {
 
     fn activity_line(&self, parts: &[String], interruptible: bool, columns: usize) -> String {
         let status = display_text(&parts.join("; "));
-        let mut preview = format!("[{status}] ");
+        let mut preview = if self.background_shells.is_empty() {
+            format!("[{status}] ")
+        } else {
+            let budget = columns.saturating_sub(5);
+            let key_room = usize::from(interruptible && budget >= 24) * "  Esc interrupt".len();
+            let room = budget.saturating_sub(key_room);
+            let phase = if status.width() + 3 + self.background_shells.label(0).width() <= room {
+                status.as_str()
+            } else {
+                ""
+            };
+            let sep = if phase.is_empty() { "" } else { " | " };
+            let shells = self
+                .background_shells
+                .label(room.saturating_sub(phase.width() + sep.len()));
+            format!("[{phase}{sep}{shells}] ")
+        };
         if interruptible {
             let editing = !self.draft.is_empty() && !self.draft.starts_with('/');
             let keys = " Enter steer  ·  Tab queue  ·  Esc interrupt";
@@ -547,6 +566,9 @@ impl Ui<'_> {
         {
             return Ok(());
         }
+        if self.composer_shortcut(key, token)? {
+            return Ok(());
+        }
         if key.code == KeyCode::Enter
             && key.modifiers.is_empty()
             && self
@@ -596,6 +618,41 @@ impl Ui<'_> {
         self.key(key)
     }
 
+    fn composer_shortcut(&mut self, key: KeyEvent, token: u64) -> Result<bool> {
+        let shortcut = (key.code, key.modifiers);
+        if !matches!(
+            shortcut,
+            (KeyCode::Char('g' | 'v'), KeyModifiers::CONTROL)
+                | (KeyCode::Char('v'), KeyModifiers::ALT)
+        ) {
+            return Ok(false);
+        }
+        let prompt = self.prompt_destination();
+        if key.kind == crossterm::event::KeyEventKind::Press
+            && !self.transition
+            && matches!(prompt, Prompt::Message | Prompt::Observing)
+            && self.approval.is_none()
+            && self.question.is_none()
+            && token >= self.painted_prompt.send_since
+            && self
+                .painted_prompt
+                .matches(self.generation, &self.controller, &prompt)
+        {
+            match shortcut {
+                (KeyCode::Char('g'), _) => self.editor_requested = true,
+                (_, KeyModifiers::ALT) => {
+                    if !self.images.remove_notice() {
+                        self.draft.attachments.pop();
+                    }
+                    self.planning_send = None;
+                    self.painted_prompt.draft_changed();
+                }
+                _ => self.paste_image()?,
+            }
+        }
+        Ok(true)
+    }
+
     pub(super) fn redraw(&mut self) -> Result<()> {
         if !self.tty {
             return Ok(());
@@ -637,9 +694,21 @@ impl Ui<'_> {
             out,
             "{}{}",
             feed::paint(&layout.prompt, accent, self.color),
-            layout.draft,
+            layout.draft.replace('\n', "\r\n"),
         )?;
-        if layout.after > 0 {
+        if let Some((row, col)) = layout.caret {
+            let below = layout.draft.bytes().filter(|&b| b == b'\n').count() - row;
+            if below > 0 {
+                queue!(
+                    out,
+                    cursor::MoveUp(u16::try_from(below).unwrap_or(u16::MAX))
+                )?;
+            }
+            queue!(
+                out,
+                cursor::MoveToColumn(u16::try_from(col).unwrap_or(u16::MAX))
+            )?;
+        } else if layout.after > 0 {
             queue!(
                 out,
                 cursor::MoveLeft(u16::try_from(layout.after).unwrap_or(u16::MAX))
@@ -660,12 +729,15 @@ impl Ui<'_> {
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
-            KeyCode::Char('d') if ctrl && self.draft.is_empty() => self.done = true,
+            KeyCode::Char('d') if ctrl && self.draft.is_empty() && !self.has_images() => {
+                self.done = true;
+            }
             KeyCode::Char('c') if ctrl => {
-                if self.draft.is_empty() {
+                if self.draft.is_empty() && !self.has_images() {
                     self.done = true;
                 } else {
                     self.draft.clear();
+                    self.images = super::images::Images::default();
                 }
                 self.recalled = self.history.len();
                 self.edits.clear();
@@ -708,34 +780,44 @@ impl Ui<'_> {
             {
                 self.draft.edit_with_cut(key, &mut self.last_cut);
             }
-            KeyCode::Enter | KeyCode::Tab => {
-                let text = self.draft.to_string();
-                if !self.passive
-                    && let Some(command) = super::shell::command(&text)
-                    && (!self.controls() || self.question.is_none() && self.approval.is_none())
-                {
-                    return self.shell_line(
-                        &text,
-                        command,
-                        key.code == KeyCode::Enter
-                            && key.modifiers.is_empty()
-                            && key.kind == crossterm::event::KeyEventKind::Press,
-                    );
-                }
-                if !text.trim().is_empty() || self.approval.is_some() || self.question.is_some() {
-                    self.send_line(
-                        text,
-                        if key.code == KeyCode::Tab {
-                            "queue"
-                        } else {
-                            "steer"
-                        },
-                    )?;
-                }
-            }
+            KeyCode::Enter | KeyCode::Tab => self.finish_draft(key)?,
             _ => {
                 self.draft.edit_with_cut(key, &mut self.last_cut);
             }
+        }
+        Ok(())
+    }
+
+    fn finish_draft(&mut self, key: KeyEvent) -> Result<()> {
+        let text = self.draft.to_string();
+        let images = self.has_images();
+        if images
+            && text.starts_with('/')
+            && !text.starts_with("//")
+            && text.split_whitespace().next() != Some("/steer")
+        {
+            return self.print("ev: remove draft images with Alt-V before running a slash command");
+        }
+        if !self.passive
+            && !images
+            && let Some(command) = super::shell::command(&text)
+            && (!self.controls() || self.question.is_none() && self.approval.is_none())
+        {
+            return self.shell_line(
+                &text,
+                command,
+                key.code == KeyCode::Enter
+                    && key.modifiers.is_empty()
+                    && key.kind == crossterm::event::KeyEventKind::Press,
+            );
+        }
+        if !text.trim().is_empty() || images || self.approval.is_some() || self.question.is_some() {
+            let mode = if key.code == KeyCode::Tab {
+                "queue"
+            } else {
+                "steer"
+            };
+            self.send_line(text, mode)?;
         }
         Ok(())
     }
@@ -781,6 +863,9 @@ impl Ui<'_> {
     /// Moves to history line `target`, keeping what this line holds for a
     /// return to it. The line past the newest is the draft before any recall.
     pub(super) fn recall(&mut self, target: usize) {
+        if self.images.blocked() {
+            return;
+        }
         self.goal_confirmation = None;
         self.edits
             .insert(self.recalled, std::mem::take(&mut self.draft));
