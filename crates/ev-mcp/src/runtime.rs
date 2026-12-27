@@ -457,7 +457,7 @@ impl Manager {
         })
     }
 
-    /// Check admission under the manager lock, then let the caller release it.
+    /// Admit only selected independent reads for execution outside the manager lock.
     pub fn builtin_call(
         &self,
         name: &str,
@@ -467,7 +467,7 @@ impl Manager {
         let builtin = self
             .builtin
             .as_ref()
-            .filter(|builtin| builtin.name() == server)?;
+            .filter(|builtin| builtin.name() == server && builtin.independent_read(tool))?;
         Some((|| {
             check_object(args)?;
             let (builtin, tool, args) = (builtin.clone(), tool.to_owned(), args.clone());
@@ -479,10 +479,14 @@ impl Manager {
     }
 
     pub fn call(&mut self, name: &str, args: &Value, cancel: &AtomicBool) -> Result<ToolResult> {
-        if let Some(target) = self.builtin_call(name, args) {
-            return target?(cancel);
-        }
         check_object(args)?;
+        if let Some((builtin, tool)) = self
+            .lookup(name)
+            .and_then(|(server, tool)| Some((self.builtin(server)?, tool)))
+        {
+            check_cancel(cancel)?;
+            return builtin.call(tool, args, cancel);
+        }
         let selected = self
             .active
             .iter()
@@ -1172,6 +1176,107 @@ done
                 data: None,
             })
         }
+    }
+
+    #[test]
+    fn held_builtin_read_does_not_widen_admission() {
+        use std::sync::{Arc, Mutex, mpsc};
+
+        struct HeldRead(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
+        impl Builtin for HeldRead {
+            fn name(&self) -> &'static str {
+                "ev_github"
+            }
+            fn tools(&self) -> BTreeMap<String, ToolDefinition> {
+                ["read", "other", "write"]
+                    .into_iter()
+                    .map(|tool| {
+                        (
+                            tool.into(),
+                            ToolDefinition {
+                                name: tool_name(self.name(), tool),
+                                description: "built-in fixture".into(),
+                                parameters: json!({"type":"object"}),
+                            },
+                        )
+                    })
+                    .collect()
+            }
+            fn independent_read(&self, tool: &str) -> bool {
+                tool != "write"
+            }
+            fn effect(&self, tool: &str, _: &Value) -> Result<Option<String>> {
+                Ok((tool == "write").then(|| "fixture write".into()))
+            }
+            fn call(&self, tool: &str, args: &Value, cancel: &AtomicBool) -> Result<ToolResult> {
+                if tool == "read" {
+                    self.0.send(()).unwrap();
+                    self.1
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap();
+                }
+                BuiltinFixture.call(tool, args, cancel)
+            }
+        }
+
+        let (dir, config) = fixture();
+        config.save("local", stdio_server(dir.path())).unwrap();
+        let (entered, started) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let mut manager = Manager::new(config, BTreeMap::new());
+        manager.set_builtin(Arc::new(HeldRead(entered, Mutex::new(held))));
+        let cancel = AtomicBool::new(false);
+        let read = manager.select("ev_github", "read", &cancel).unwrap().name;
+        let write = manager.select("ev_github", "write", &cancel).unwrap().name;
+        let external = manager.select("local", "echo", &cancel).unwrap().name;
+        manager.definitions();
+        let manager = Mutex::new(manager);
+        let args = json!({});
+        thread::scope(|scope| {
+            let release = release;
+            let worker = scope.spawn(|| {
+                let run = manager
+                    .lock()
+                    .unwrap()
+                    .builtin_call(&read, &args)
+                    .unwrap()
+                    .unwrap();
+                run(&cancel).unwrap()
+            });
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            let mut manager = manager.try_lock().unwrap();
+            let other = manager.select("ev_github", "other", &cancel).unwrap().name;
+            assert!(
+                manager.builtin_call(&other, &args).is_none(),
+                "pending read"
+            );
+            assert!(manager.call(&other, &args, &cancel).is_err());
+            assert!(
+                manager.builtin_call(&write, &args).is_none(),
+                "write escaped the lock"
+            );
+            assert!(
+                manager.builtin_call(&external, &args).is_none(),
+                "external call escaped the lock"
+            );
+            assert_eq!(
+                manager.call(&write, &args, &cancel).unwrap().text,
+                "built-in"
+            );
+            assert_eq!(
+                manager.call(&external, &args, &cancel).unwrap().text,
+                "observed"
+            );
+            manager.close();
+            for name in [&read, &other, &write, &external] {
+                assert!(manager.builtin_call(name, &args).is_none());
+                assert!(manager.call(name, &args, &cancel).is_err());
+            }
+            release.send(()).unwrap();
+            assert_eq!(worker.join().unwrap().text, "built-in");
+        });
     }
 
     #[test]
