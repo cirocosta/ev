@@ -218,7 +218,8 @@ pub fn decode_with_bounds(
     let decoder = reader(bytes, format, limits)
         .into_decoder()
         .map_err(|e| unreadable(&e))?;
-    decode_from(decoder, format, limits, target, on_size, |_| false).map(|(raster, _)| raster)
+    decode_from(decoder, format, limits, target, on_size, |_| false)
+        .map(|(decoded, _)| decoded.raster)
 }
 
 /// Makes an overview and, when admitted by the oriented header, also keeps
@@ -229,6 +230,31 @@ pub fn decode_with_detail(
     on_size: impl FnOnce(Probe, (u32, u32)),
     admit: impl FnOnce(Probe) -> bool,
 ) -> Result<(Raster, Option<Raster>), String> {
+    decode_with_detail_display(bytes, limits, on_size, admit)
+        .map(|(overview, original)| (overview.raster, original.map(|decoded| decoded.raster)))
+}
+
+/// A straight raster with opacity proven by the decoder's final color type.
+/// The flag is conservative: an alpha-bearing image may still be opaque.
+pub struct DecodedRaster {
+    raster: Raster,
+    opaque: bool,
+}
+
+impl DecodedRaster {
+    /// Consume the straight raster and the proof that every alpha byte is 255.
+    pub fn into_parts(self) -> (Raster, bool) {
+        (self.raster, self.opaque)
+    }
+}
+
+/// Like [`decode_with_detail`], retaining the decoder's opacity proof for display.
+pub fn decode_with_detail_display(
+    bytes: &[u8],
+    limits: &Limits,
+    on_size: impl FnOnce(Probe, (u32, u32)),
+    admit: impl FnOnce(Probe) -> bool,
+) -> Result<(DecodedRaster, Option<DecodedRaster>), String> {
     let format = format_of(bytes, limits)?;
     let decoder = reader(bytes, format, limits)
         .into_decoder()
@@ -265,7 +291,7 @@ pub fn decode_still(
         }
         _ => Err("Only still PNG and JPEG images can be replaced".into()),
     }
-    .map(|(raster, _)| raster)
+    .map(|(decoded, _)| decoded.raster)
 }
 
 fn decode_from(
@@ -275,7 +301,7 @@ fn decode_from(
     target: Target,
     on_size: impl FnOnce(Probe, (u32, u32)),
     admit: impl FnOnce(Probe) -> bool,
-) -> Result<(Raster, Option<Raster>), String> {
+) -> Result<(DecodedRaster, Option<DecodedRaster>), String> {
     let probe = probed(&mut decoder, format, limits)?;
     let orientation = decoder
         .orientation()
@@ -295,13 +321,19 @@ fn decode_from(
     Ok((raster(overview), keep.then(|| raster(picture))))
 }
 
-fn raster(picture: DynamicImage) -> Raster {
+fn raster(picture: DynamicImage) -> DecodedRaster {
+    // Check the final color type after orientation and resizing. Converting
+    // a color without an alpha channel fills alpha with 255.
+    let opaque = !picture.color().has_alpha();
     let rgba = picture.into_rgba8();
-    Raster {
-        width: rgba.width(),
-        height: rgba.height(),
-        rgba: rgba.into_raw(),
-        premultiplied: false,
+    DecodedRaster {
+        raster: Raster {
+            width: rgba.width(),
+            height: rgba.height(),
+            rgba: rgba.into_raw(),
+            premultiplied: false,
+        },
+        opaque,
     }
 }
 

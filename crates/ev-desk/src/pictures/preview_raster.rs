@@ -153,7 +153,7 @@ impl PreviewRaster {
                 return Err("Preview was dismissed".into());
             }
             let mut reservation = None;
-            let (overview, original) = decode::decode_with_detail(
+            let (overview, original) = decode::decode_with_detail_display(
                 &bytes,
                 &decode::Limits::default(),
                 |source, size| ctx.set_bounds(size, Some((source.width, source.height))),
@@ -170,11 +170,11 @@ impl PreviewRaster {
                     reservation.is_some()
                 },
             )?;
-            let overview = pixels_of(overview)?;
+            let overview = display_pixels(overview)?;
             if let (Some(original), Some(reservation)) = (original, reservation)
                 && let Some(target) = target.upgrade()
             {
-                let _ = target.pixels.set((pixels_of(original)?, reservation));
+                let _ = target.pixels.set((display_pixels(original)?, reservation));
             }
             if let Some((cache, (session, reference), cancel)) = &cache
                 && !cancel.is_cancelled()
@@ -272,6 +272,15 @@ impl Drop for PreviewRaster {
         if let Some(reply) = self.fetch_reply.upgrade() {
             let _ = reply.send(Err(RequestError::new("Preview was dismissed")));
         }
+    }
+}
+
+fn display_pixels(decoded: decode::DecodedRaster) -> Result<Pixels, String> {
+    let (raster, opaque) = decoded.into_parts();
+    if opaque {
+        Pixels::from_premultiplied(raster.width, raster.height, raster.rgba)
+    } else {
+        pixels_of(raster)
     }
 }
 
