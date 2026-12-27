@@ -10,6 +10,8 @@ const LEDGER: &str = r#"(defn total (rows)
      {"paid": (len paid)
       "cents": (total paid)})"#;
 
+/// Answers every call and try with the ledger, and a deferred read with
+/// the path it asked for.
 struct Ledger;
 impl Host for Ledger {
     fn can_defer(&mut self, name: &str) -> Result<bool, String> {
@@ -24,11 +26,34 @@ impl Host for Ledger {
             ),
         })
     }
+    fn try_call(&mut self, name: &str, arguments: &str) -> Result<Result<Reply, String>, String> {
+        Ok(if arguments.contains("missing") {
+            Err(format!("{name} failed: no such file"))
+        } else {
+            self.call(name, arguments)
+        })
+    }
+    fn resolve(&mut self, calls: &[DeferredCall], _: usize) -> Result<Vec<ResolvedReply>, String> {
+        Ok(calls
+            .iter()
+            .map(|call| ResolvedReply {
+                recipe: call.recipe,
+                reply: Reply {
+                    text: call.arguments.clone(),
+                    data: Data::FromText,
+                },
+            })
+            .collect())
+    }
+}
+
+fn limits() -> Limits {
+    Limits::default()
 }
 
 /// Runs the program once against `host` and returns what it read.
 fn recorded(source: &str, host: &mut dyn Host) -> Replay {
-    let program = Program::compile(source, &Limits::default()).unwrap();
+    let program = Program::compile(source, &limits()).unwrap();
     let mut log = Vec::new();
     let mut recorder = Recorder::new(host, &mut log).unwrap();
     let _ = program.run(&mut recorder, &RUNNING);
@@ -37,7 +62,7 @@ fn recorded(source: &str, host: &mut dyn Host) -> Replay {
 
 fn session(source: &str, host: &mut dyn Host, commands: &[&str]) -> String {
     let recording = recorded(source, host);
-    let program = Program::compile(source, &Limits::default()).unwrap();
+    let program = Program::compile(source, &limits()).unwrap();
     let mut debugger = Debugger::new(source, &program, recording);
     let mut out = String::new();
     for command in commands {
@@ -55,7 +80,7 @@ fn transcript(name: &str, source: &str, commands: &[&str]) {
         "{}/src/debug/transcripts/{name}.txt",
         env!("CARGO_MANIFEST_DIR")
     );
-    if std::env::var_os("EV_LISP_BLESS").is_some() {
+    if std::env::var("EV_LISP_BLESS").as_deref() == Ok("1") {
         std::fs::write(&path, &actual).unwrap();
     }
     let expected = std::fs::read_to_string(&path).unwrap_or_default();
@@ -198,7 +223,8 @@ fn print_reads_values_without_reaching_the_host() {
     assert!(out.contains("calls 1 of 32"), "{out}");
 }
 
-/// Programs with loops, calls, recursion, deferred reads and a failure.
+/// Programs with loops, calls, recursion, tries that succeed and fail,
+/// deferred reads, and a failure.
 const PROGRAMS: &[&str] = &[
     LEDGER,
     "(defn fib (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))) (fib 9)",
@@ -206,6 +232,8 @@ const PROGRAMS: &[&str] = &[
     r#"(let groups (group-by r [{"k":"a"} {"k":"b"} {"k":"a"}] (get r "k")) (map k (keys groups) [k (len (get groups k))]))"#,
     "(sort-by x [3 1 2] (- x))",
     r#"(let a (try-call "read_file" {"path":"x"}) (if (and (get a "ok") (> (len (get a "data")) 1)) "many" "few"))"#,
+    r#"(map path ["x" "missing"] (get (try-call "read_file" {"path": path}) "ok"))"#,
+    r#"(let replies (resolve (map path ["a" "b"] (defer "read_file" {"path": path}))) (map reply replies (get reply "data" "path")))"#,
     "(map x [1 2 0] (/ 6 x))",
 ];
 
@@ -214,10 +242,12 @@ const PROGRAMS: &[&str] = &[
 #[test]
 fn stepping_and_travelling_agree_with_a_plain_run() {
     for source in PROGRAMS {
-        let program = Program::compile(source, &Limits::default()).unwrap();
+        let program = Program::compile(source, &limits()).unwrap();
         let plain = program
             .run(&mut Ledger, &RUNNING)
             .map_err(|error| error.to_string());
+        // only the last program fails: the others reach their tries and reads.
+        assert_eq!(plain.is_err(), source.contains("(/ 6 x)"), "{plain:?}");
         let mut debugger = Debugger::new(source, &program, recorded(source, &mut Ledger));
         let mut positions = vec![debugger.command("tick").unwrap()];
         while debugger.outcome().is_none() {
@@ -264,4 +294,82 @@ fn strip_produced(reply: &str) -> &str {
         Some(rest) => rest.split_once('\n').map_or("", |(_, position)| position),
         None => reply,
     }
+}
+
+#[test]
+fn a_breakpoint_place_outside_the_source_names_no_form() {
+    let out = session(
+        "(do\n  (+ 1 2))",
+        &mut Ledger,
+        &[
+            "break 0",
+            "break 0:1",
+            "break 1:0",
+            // past the end of line 1, which must not reach into line 2.
+            "break 1:7",
+            "break 2:99",
+            "break 4294967295:4294967295",
+            "break 2:3",
+            "info breakpoints",
+        ],
+    );
+    assert_eq!(out.matches("no form to stop at").count(), 6, "{out}");
+    assert!(
+        out.contains("(ev-lisp) break 2:3\nbreakpoint 1 at line 2, column 3\n"),
+        "{out}"
+    );
+    assert!(out.ends_with("1  break at line 2, column 3\n"), "{out}");
+}
+
+#[test]
+fn run_and_start_stop_at_the_first_op_when_a_stop_is_there() {
+    // the program's first op is the call, and its function holds no form.
+    let out = session(
+        "(defn answer () 42)\n(answer)",
+        &mut Ledger,
+        &["break 2", "run", "continue", "delete", "start", "step"],
+    );
+    assert!(
+        out.contains("(ev-lisp) run\nbreakpoint 1\ntick 0, line 2, column 1\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("(ev-lisp) start\ntick 0, line 2, column 1\n"),
+        "{out}"
+    );
+    assert_eq!(out.matches("the program finished: 42").count(), 2, "{out}");
+}
+
+#[test]
+fn a_failure_leaves_the_state_before_the_form_that_failed() {
+    // assoc gives up its object before it checks the key.
+    let out = session(
+        r#"(reduce acc {"original": 1} x [1] (assoc acc x 2))"#,
+        &mut Ledger,
+        &["continue", "p acc", "info locals"],
+    );
+    assert!(out.contains("(ev-lisp) p acc\n{\"original\":1}\n"), "{out}");
+    assert!(out.contains("acc = {\"original\":1}"), "{out}");
+    // a loop's end closes the loop before it sorts.
+    let out = session(
+        r#"(sort-by x [1 "two"] x)"#,
+        &mut Ledger,
+        &["continue", "bt", "reverse-finish"],
+    );
+    assert!(out.contains("#0  sort-by x"), "{out}");
+    assert!(!out.contains("not inside a loop or a call"), "{out}");
+}
+
+#[test]
+fn a_failure_with_recorded_calls_left_names_them() {
+    let recording = recorded(r#"(do (call "a" {}) (call "b" {}))"#, &mut Ledger);
+    let source = r#"(do (call "a" {}) (/ 1 0))"#;
+    let program = Program::compile(source, &limits()).unwrap();
+    let mut debugger = Debugger::new(source, &program, recording);
+    let out = debugger.command("continue").unwrap();
+    assert!(out.contains("division by zero"), "{out}");
+    assert!(
+        out.contains("the recording has 1 more events: it was made by another program"),
+        "{out}"
+    );
 }
