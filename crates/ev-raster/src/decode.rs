@@ -506,6 +506,75 @@ mod tests {
         assert!(near(pixel(&original, 60, 100), [255, 0, 0, 255], 40));
     }
 
+    #[test]
+    fn display_opacity_is_proven_by_final_color_type_not_file_format() {
+        use image::{GrayImage, Luma, Rgb, RgbImage};
+
+        let (w, h) = (2050, 4);
+        let fixtures = [
+            (
+                DynamicImage::ImageRgb8(RgbImage::from_pixel(w, h, Rgb([231, 111, 19]))),
+                true,
+            ),
+            (
+                DynamicImage::ImageLuma8(GrayImage::from_pixel(w, h, Luma([73]))),
+                true,
+            ),
+            (
+                DynamicImage::ImageRgba8(RgbaImage::from_pixel(w, h, Rgba([231, 111, 19, 255]))),
+                false,
+            ),
+            (
+                DynamicImage::ImageRgba8(RgbaImage::from_pixel(w, h, Rgba([231, 111, 19, 128]))),
+                false,
+            ),
+        ];
+        for (image, opaque) in fixtures {
+            let mut bytes = Cursor::new(Vec::new());
+            image.write_to(&mut bytes, ImageFormat::Png).unwrap();
+            let bytes = bytes.into_inner();
+            let (overview, original) =
+                decode_with_detail(&bytes, &Limits::default(), |_, _| {}, |_| true).unwrap();
+            let (display, detail) =
+                decode_with_detail_display(&bytes, &Limits::default(), |_, _| {}, |_| true)
+                    .unwrap();
+            for (old, new) in [
+                (overview.clone(), display),
+                (original.unwrap(), detail.unwrap()),
+            ] {
+                let (raster, proven) = new.into_parts();
+                assert_eq!(raster, old);
+                assert!(!raster.premultiplied);
+                assert_eq!(proven, opaque);
+                if proven {
+                    assert!(raster.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
+                }
+            }
+            // The still image path used by canvas export stays straight.
+            let canvas =
+                decode_still(&bytes, &Limits::default(), Target::default(), |_, _| {}).unwrap();
+            assert_eq!(canvas, overview);
+        }
+    }
+
+    #[test]
+    fn png_transparency_chunk_is_not_mistaken_for_opaque_rgb() {
+        // Two truecolor RGB pixels (red, blue); a tRNS chunk makes red transparent.
+        #[rustfmt::skip]
+        let png = [
+            137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,2,0,0,0,1,8,2,0,0,0,123,64,232,221,
+            0,0,0,6,116,82,78,83,0,255,0,0,0,0,164,194,192,29,0,0,0,13,73,68,65,84,120,156,99,248,
+            207,0,4,255,1,7,0,1,255,226,35,158,89,0,0,0,0,73,69,78,68,174,66,96,130,
+        ];
+        let (decoded, original) =
+            decode_with_detail_display(&png, &Limits::default(), |_, _| {}, |_| true).unwrap();
+        let (raster, opaque) = decoded.into_parts();
+        assert!(!opaque);
+        assert!(original.is_none());
+        assert!(!raster.premultiplied);
+        assert_eq!(raster.rgba, [255, 0, 0, 0, 0, 0, 255, 255]);
+    }
+
     /// A TIFF-in-EXIF block holding only an orientation, spliced after the
     /// JPEG's start marker.
     fn with_orientation(jpeg: &[u8], orientation: u16) -> Vec<u8> {
