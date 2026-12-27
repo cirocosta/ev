@@ -120,6 +120,34 @@ fn automatic_github_maps_handle_empty_arrays_and_keep_call_limit() {
 }
 
 #[test]
+fn automatic_github_maps_reuse_concrete_items() {
+    let source = format!(
+        r#"(let item (reduce a 0 i [{}] [a a])
+          (map x [item] (do (call "{GITHUB_READ}" {{}}) (len x))))"#,
+        "0 ".repeat(20)
+    );
+    let mut host = DeferredFake::default();
+    assert_eq!(
+        eval_with(&source, &Limits::default(), &mut host).unwrap(),
+        "[2]"
+    );
+    assert_eq!(host.calls.len(), 1);
+}
+
+#[test]
+fn automatic_github_maps_leave_malformed_let_diagnostics_alone() {
+    let body = format!(r#"(let (call "{GITHUB_READ}" {{}}) x)"#);
+    let error = eval(&format!("(map x [1] {body})")).unwrap_err();
+    assert_eq!(error.at, Some((1, 17)));
+    assert!(
+        error
+            .message
+            .contains("(call ...) stands where a name goes"),
+        "{error}"
+    );
+}
+
+#[test]
 fn literals_and_collections_encode_compact_sorted_json() {
     assert_eq!(ok("42"), "42");
     assert_eq!(ok("-1.5e3"), "-1500");
@@ -1435,7 +1463,8 @@ fn host_capture_budget_and_cached_expansion_remain_bounded() {
     );
 
     let mut host = DeferredFake::default();
-    let limits = limited(|l| l.values = 70);
+    // cached replies share their concrete subtrees; recipe references still cost.
+    let limits = limited(|l| l.values = 32);
     let source = r#"(let a (defer "read_file" {}) b (resolve a) (resolve [a a a a a a a a]))"#;
     let failure = eval_with(source, &limits, &mut host).unwrap_err();
     assert!(failure.to_string().contains("values"), "{failure}");

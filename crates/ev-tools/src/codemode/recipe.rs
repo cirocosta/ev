@@ -126,6 +126,9 @@ fn collect(
     budget: &mut Budget,
     meter: &mut Meter,
 ) -> Result<(), String> {
+    if !value.unresolved() {
+        return Ok(());
+    }
     meter.charge(1)?;
     budget.values(1)?;
     match value {
@@ -143,7 +146,7 @@ fn collect(
                 collect(item, demanded, budget, meter)?;
             }
         }
-        _ => {}
+        _ => unreachable!("unresolved value"),
     }
     Ok(())
 }
@@ -154,6 +157,9 @@ fn rebuild(
     budget: &mut Budget,
     meter: &mut Meter,
 ) -> Result<Value, String> {
+    if !value.unresolved() {
+        return Ok(value.clone());
+    }
     meter.charge(1)?;
     budget.values(1)?;
     Ok(match value {
@@ -179,7 +185,6 @@ fn rebuild(
                 .map(|(key, item)| Ok((key.clone(), rebuild(item, entries, budget, meter)?)))
                 .collect::<Result<_, String>>()?,
         )?,
-        // strings share their allocation; admission already charged the bytes.
-        _ => value.clone(),
+        _ => unreachable!("unresolved value"),
     })
 }

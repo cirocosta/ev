@@ -564,7 +564,17 @@ fn eager_call<'a>(e: &'a mut Spanned, locals: &mut Vec<&'a Spanned>) -> Option<&
         "map" | "filter" | "reduce" | "sort-by" | "group-by" | "sum" => 0,
         _ => items.len() - 1,
     };
-    let is_let = head == "let" && count >= 3 && count % 2 == 1;
+    let is_let = head == "let";
+    if is_let
+        && (count < 3
+            || count.is_multiple_of(2)
+            || items[1..count]
+                .iter()
+                .step_by(2)
+                .any(|item| !matches!(item.node, Node::Name(_))))
+    {
+        return None;
+    }
     let Node::List(items) = &mut e.node else {
         unreachable!()
     };
