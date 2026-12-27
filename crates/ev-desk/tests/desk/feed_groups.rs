@@ -429,24 +429,26 @@ fn a_thought_previews_only_its_recorded_summary_in_the_available_width() {
     });
     let wide = painted(&mut rig, summarized);
     assert_eq!(before.rect.h, wide.rect.h);
-    let snippet = wide.texts.get(1).expect("the verified summary preview");
-    assert!(snippet.text.contains(title), "{}", wide.line());
-    assert!(!snippet.text.contains("**"), "{}", wide.line());
+    assert_eq!(wide.line(), format!("{title}…"));
+    let snippet = &wide.texts[0];
     assert_eq!(snippet.ink, Some(ev_ui::slot::TEXT_DIM));
-    assert_eq!(wide.texts[0].ink, Some(ev_ui::slot::TEXT));
+    assert_eq!(snippet.x - wide.rect.x, before.texts[0].x - before.rect.x);
 
-    rig.resize(660.0, 720.0);
+    rig.resize(470.0, 720.0);
     let narrow = painted(&mut rig, summarized);
-    let snippet = narrow.texts.get(1).expect("room for a shortened preview");
-    assert!(snippet.text.contains('\u{2026}'), "{}", narrow.line());
-    assert!(snippet.text.len() < wide.texts[1].text.len());
+    let snippet = &narrow.texts[0];
+    let prefix = snippet
+        .text
+        .strip_suffix('\u{2026}')
+        .expect("truncated summary");
+    assert!(!prefix.is_empty());
+    assert!(
+        title.starts_with(prefix) && prefix.len() < title.len(),
+        "{}",
+        narrow.line()
+    );
     assert!(snippet.x + snippet.width <= narrow.rect.x + narrow.rect.w);
     assert_eq!(narrow.rect.h, wide.rect.h);
-    rig.resize(470.0, 720.0);
-    let tight = painted(&mut rig, summarized);
-    assert_eq!(tight.line(), "Thought");
-    assert_eq!(tight.texts[0].ink, Some(ev_ui::slot::TEXT_DIM));
-    assert_eq!(tight.rect.h, wide.rect.h);
     rig.resize(1000.0, 720.0);
     assert!(
         screen::shown(&mut rig)
