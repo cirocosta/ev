@@ -520,7 +520,7 @@ static CANCELS: tokio::sync::Notify = tokio::sync::Notify::const_new();
 pub(crate) const RECHECK: Duration = Duration::from_millis(250);
 /// Resolves once `cancel` is set and a signal or a recheck shows it.
 /// Hold one for a whole call: each new one registers again.
-pub(crate) async fn cancelled(cancel: &AtomicBool) {
+pub async fn cancelled(cancel: &AtomicBool) {
     loop {
         let signal = CANCELS.notified();
         tokio::pin!(signal);

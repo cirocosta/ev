@@ -261,7 +261,7 @@ enum Outcome {
 impl Outcome {
     fn not_sent() -> Self {
         let mut error = SessionError::unavailable("GitHub was not reachable; nothing was sent");
-        error.reason = Some("github_write_not_sent");
+        error.reason = Some(super::write_reason::NOT_SENT);
         Self::Rejected(error)
     }
 }
@@ -290,9 +290,10 @@ impl Service {
         cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<Value> {
         validate_id(&request.id)?;
-        let claim = self.claim(&request.id);
+        let id = request.id.clone();
+        let claim = self.claim(&id);
         let _held = claim.lock().await;
-        let loaded = self.load(&request.id)?;
+        let loaded = self.load(&request.id).await?;
         // Use the record as loaded, not a claim this call may publish later.
         let earlier_phase = loaded.as_ref().map(|record| record.phase);
         let earlier = loaded.as_ref().and_then(|record| match record.phase {
@@ -317,12 +318,12 @@ impl Service {
             .map_err(|mut error| {
                 // A later label step can be uncertain without undoing a known earlier outcome.
                 if (error.reason.is_none()
-                    || (error.reason == Some("github_write_delivery_uncertain")
+                    || (error.reason == Some(super::write_reason::DELIVERY_UNCERTAIN)
                         && matches!(earlier_phase, Some(Phase::Applied | Phase::Rejected))))
                     && let Some(earlier) = earlier
                 {
                     error.message = format!("{}\n{earlier}", error.message);
-                    error.reason.get_or_insert("github_write_replay");
+                    error.reason.get_or_insert(super::write_reason::REPLAY);
                 }
                 error
             })
@@ -398,7 +399,7 @@ impl Service {
             Err(ref error)
                 if error.reason.is_none()
                     && write_cancelled(cancel)
-                    && let Some(record) = self.load(&id)?
+                    && let Some(record) = self.load(&id).await?
                     && record.phase == Phase::Queued
                     && record.claimed.is_empty() =>
             {
@@ -419,7 +420,8 @@ impl Service {
         }
         let access = self.access(owner, name).await?;
         let record = self
-            .load(id)?
+            .load(id)
+            .await?
             .filter(|record| record.repository.eq_ignore_ascii_case(&access.repository()))
             .ok_or_else(|| {
                 SessionError::new(ErrorCode::NotFound, "no such operation in this repository")
@@ -466,7 +468,8 @@ impl Service {
         let claim = self.claim(id);
         let _held = claim.lock().await;
         let record = self
-            .load(id)?
+            .load(id)
+            .await?
             .ok_or_else(|| SessionError::new(ErrorCode::NotFound, "no such operation"))?;
         if record.request.kind == "pull.mark_ready" {
             self.authorized(&record).await.map_err(retryable)?;
@@ -563,7 +566,7 @@ impl Service {
         for id in ids {
             let claim = self.claim(&id);
             let _held = claim.lock().await;
-            let Ok(Some(record)) = self.load(&id) else {
+            let Ok(Some(record)) = self.load(&id).await else {
                 continue;
             };
             if matches!(record.phase, Phase::Applied | Phase::Rejected)
@@ -587,11 +590,20 @@ impl Service {
         unfinished
     }
 
-    fn claim(&self, id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
-        crate::lock(&self.claims)
-            .entry(id.into())
-            .or_default()
-            .clone()
+    fn claim<'a>(&'a self, id: &'a str) -> Claim<'a> {
+        let mut claims = crate::lock(&self.claims);
+        let lock = if let Some(lock) = claims.get(id) {
+            lock.clone()
+        } else {
+            let lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+            claims.insert(id.into(), lock.clone());
+            lock
+        };
+        Claim {
+            service: self,
+            id,
+            lock: Some(lock),
+        }
     }
 
     /// Moves a record as far as it can go now. The caller holds its lock.
@@ -607,7 +619,7 @@ impl Service {
             .await
             .map_err(|mut error| {
                 if possibly_sent && error.reason.is_none() {
-                    error.reason = Some("github_write_delivery_uncertain");
+                    error.reason = Some(super::write_reason::DELIVERY_UNCERTAIN);
                 }
                 error
             })
@@ -765,7 +777,7 @@ impl Service {
                 Self::prepare_created_labels(&mut record);
             }
             Outcome::Rejected(error) => {
-                not_sent = error.reason == Some("github_write_not_sent");
+                not_sent = error.reason == Some(super::write_reason::NOT_SENT);
                 record.phase = Phase::Rejected;
                 record.error = failure(&error);
                 record.finished = now();
@@ -777,7 +789,7 @@ impl Service {
         }
         self.save(&record).await.map_err(|mut error| {
             if record.phase == Phase::Applied {
-                error.reason = Some("github_write_applied");
+                error.reason = Some(super::write_reason::APPLIED);
                 if record.pending_label_step().is_some() {
                     let target = positive_number(&record.receipt)
                         .map_or_else(String::new, |number| format!(" #{number}"));
@@ -785,16 +797,16 @@ impl Service {
                         "{}. GitHub created the pull request{target}; the label steps were not sent.",
                         error.message
                     );
-                    error.reason = Some("github_write_create_applied_labels_unsent");
+                    error.reason = Some(super::write_reason::CREATE_APPLIED_LABELS_UNSENT);
                 }
             } else if record.phase == Phase::Rejected {
                 let message = super::text(&record.error, "message");
                 if not_sent {
                     error.message = format!("{}. {message}", error.message);
-                    error.reason = Some("github_write_not_sent");
+                    error.reason = Some(super::write_reason::NOT_SENT);
                 } else {
                     error.message = format!("{}. GitHub refused the write: {message}", error.message);
-                    error.reason = Some("github_write_refused");
+                    error.reason = Some(super::write_reason::REFUSED);
                 }
             }
             error
@@ -806,7 +818,7 @@ impl Service {
                     if let Some(cancel) = cancel {
                         tokio::select! {
                             biased;
-                            () = super::mcp::cancelled(cancel) => (),
+                            () = ev_provider::cancelled(cancel) => (),
                             () = self.verify_merged_base(&access, &mut record) => (),
                         }
                     } else {
@@ -1244,13 +1256,7 @@ impl Service {
         let query = "query($id:ID!){node(id:$id){__typename ... on PullRequestReviewThread{id pullRequest{number} repository{nameWithOwner} comments(first:1){nodes{fullDatabaseId}} isResolved viewerCanResolve viewerCanUnresolve}}}";
         let body = json!({"query":query,"variables":{"id":request.thread_id}});
         let answer = self
-            .request(
-                &access.settings,
-                Method::POST,
-                super::graphql_path(&access.settings),
-                &[],
-                Some(&body),
-            )
+            .graphql_read(&access.settings, &body)
             .await
             .map_err(|_| {
                 SessionError::unavailable(
@@ -1377,13 +1383,7 @@ impl Service {
         let (owner, name) = (&access.owner, &access.name);
         let body = json!({"query":"query($owner:String!,$name:String!,$number:Int!){viewer{id} repository(owner:$owner,name:$name){pullRequest(number:$number){id state isDraft viewerCanUpdate}}}","variables":{"owner":owner,"name":name,"number":number}});
         let answer = self
-            .request(
-                &access.settings,
-                Method::POST,
-                super::graphql_path(&access.settings),
-                &[],
-                Some(&body),
-            )
+            .graphql_read(&access.settings, &body)
             .await
             .map_err(|_| SessionError::unavailable("GitHub readiness check failed"))?;
         let data = &answer.body["data"];
@@ -1684,9 +1684,9 @@ impl Service {
         self.state.join("operations")
     }
 
-    fn load(&self, id: &str) -> Result<Option<Record>> {
+    async fn load(&self, id: &str) -> Result<Option<Record>> {
         let path = self.operations().join(format!("{id}.json"));
-        match ev_store::fs::read(&path, MAX_RECORD) {
+        tokio::task::spawn_blocking(move || match ev_store::fs::read(&path, MAX_RECORD) {
             Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
             Err(ev_store::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
                 Ok(None)
@@ -1694,7 +1694,9 @@ impl Service {
             Err(error) => Err(SessionError::unavailable(format!(
                 "the GitHub operation record is unreadable: {error}"
             ))),
-        }
+        })
+        .await
+        .map_err(|_| SessionError::unavailable("the GitHub operation record could not be read"))?
     }
 
     async fn save(&self, record: &Record) -> Result<()> {
@@ -1719,6 +1721,30 @@ impl Service {
                 "the GitHub operation record was not saved: {error}"
             ))
         })
+    }
+}
+
+struct Claim<'a> {
+    service: &'a Service,
+    id: &'a str,
+    lock: Option<std::sync::Arc<tokio::sync::Mutex<()>>>,
+}
+
+impl Claim<'_> {
+    async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.lock.as_ref().expect("live claim").lock().await
+    }
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        // Drop our reference under the same lock used to admit new holders.
+        // A waiter owns a reference too, even if it has not acquired the mutex.
+        let mut claims = crate::lock(&self.service.claims);
+        drop(self.lock.take());
+        if std::sync::Arc::strong_count(&claims[self.id]) == 1 {
+            claims.remove(self.id);
+        }
     }
 }
 
@@ -2293,6 +2319,27 @@ mod tests {
         SAVE_HOOK.with_borrow(|hook| hook.as_ref().map_or(Ok(()), |hook| hook(phase)))
     }
 
+    #[test]
+    fn claims_keep_one_lock_until_the_last_waiter_leaves() {
+        let home = home();
+        let service = Service::new(home.path().join("github.json"), home.path().join("state"));
+        run(async {
+            let owner = service.claim("operation");
+            let held = owner.lock().await;
+            let waiter = service.claim("operation");
+            assert!(waiter.lock.as_ref().unwrap().try_lock().is_err());
+            drop(held);
+            drop(owner);
+            let held = waiter.lock().await;
+            let next = service.claim("operation");
+            assert!(next.lock.as_ref().unwrap().try_lock().is_err());
+            drop(next);
+            drop(held);
+            drop(waiter);
+            assert!(crate::lock(&service.claims).is_empty());
+        });
+    }
+
     const COMMENT: &str = "/repos/o/r/issues/7/comments";
     const LABELS: &str = "/repos/o/r/issues/7/labels";
 
@@ -2423,7 +2470,7 @@ mod tests {
         )
         .unwrap();
         let original = service(&fixture, home.path(), "t1");
-        let mut record = original.load(&id).unwrap().unwrap();
+        let mut record = run(original.load(&id)).unwrap().unwrap();
         let path = original.operations().join(format!("{id}.json"));
         let mut changed = args.clone();
         changed["body"] = json!("different");
@@ -2658,7 +2705,7 @@ mod tests {
         }
         SAVE_HOOK.set(None);
         let restarted = service(&fixture, home.path(), "t1");
-        let queued = restarted.load(&id).unwrap().unwrap();
+        let queued = run(restarted.load(&id)).unwrap().unwrap();
         assert_eq!(queued.phase, Phase::Queued);
         assert_eq!(queued.claimed, "");
         assert_eq!(fixture.count("POST", COMMENT), 0);
@@ -2709,7 +2756,7 @@ mod tests {
             mcp_write(first, "update_issue_labels", &args, &AtomicBool::new(false)).unwrap_err();
             SAVE_HOOK.set(None);
             let restarted = service(&fixture, home.path(), "t1");
-            let queued = restarted.load(&id).unwrap().unwrap();
+            let queued = run(restarted.load(&id)).unwrap().unwrap();
             assert!(
                 queued.pending_label_step().is_some(),
                 "the steps were prepared"

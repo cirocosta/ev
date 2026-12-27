@@ -7,7 +7,6 @@
 //! reads the pins again, and a moved pull request is captured afresh.
 use super::{Access, Service, comment, review, strip_marker, text, user};
 use crate::{Result, SessionError};
-use reqwest::Method;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 
@@ -179,13 +178,7 @@ impl Service {
         let body = json!({"query":"query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){number url state isDraft merged mergeCommit{oid} headRefName headRefOid baseRefName baseRefOid reviewDecision mergeStateStatus commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}",
             "variables":{"owner":access.owner,"name":access.name,"number":number}});
         let answer = self
-            .request(
-                &access.settings,
-                Method::POST,
-                super::graphql_path(&access.settings),
-                &[],
-                Some(&body),
-            )
+            .graphql_read(&access.settings, &body)
             .await
             .map_err(|_| SessionError::unavailable("GitHub PR status read failed"))?;
         let pull = &answer.body["data"]["repository"]["pullRequest"];
@@ -259,7 +252,6 @@ impl Service {
         want_facts: &mut bool,
         facts: &mut Facts,
     ) -> Option<Vec<Resolution>> {
-        let path = super::graphql_path(&access.settings);
         let modern = "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id viewerCanResolve viewerCanUnresolve isResolved isOutdated comments(first:1){nodes{fullDatabaseId}}}}}}}";
         let legacy = "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated comments(first:1){nodes{databaseId}}}}}}}";
         let mut query = modern;
@@ -278,10 +270,7 @@ impl Service {
                 query.to_owned()
             };
             let body = json!({"query": document, "variables": {"owner": access.owner, "name": access.name, "number": number, "after": after}});
-            let answer = self
-                .request(&access.settings, Method::POST, path, &[], Some(&body))
-                .await
-                .ok()?;
+            let answer = self.graphql_read(&access.settings, &body).await.ok()?;
             if query == modern
                 && undefined_field(&answer.body, "PullRequestReviewComment", "fullDatabaseId")
             {

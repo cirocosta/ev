@@ -11,7 +11,6 @@ use std::fmt::Write as _;
 use std::ops::RangeInclusive;
 
 /// GitHub's largest page; it lists at most 3000 changed files.
-const FILES_PER_PAGE: usize = 100;
 const FILE_PAGES: u32 = 30;
 /// How many hunks a refusal lists for a misplaced comment.
 const LISTED_HUNKS: usize = 12;
@@ -248,7 +247,7 @@ impl Service {
                     access,
                     &format!("{path}/files"),
                     read,
-                    FILES_PER_PAGE,
+                    super::files::MAX_FILES_PER_PAGE,
                     |file: &File| (file.filename.clone(), Hunks::of(file.patch.as_deref())),
                 )
                 .await?;

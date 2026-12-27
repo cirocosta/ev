@@ -386,15 +386,15 @@ impl Service {
         revision: Option<&str>,
         source_id: Option<u64>,
     ) -> Result<()> {
-        let response = self
+        let request = self
             .github_request(
                 &access.settings,
                 reqwest::Method::GET,
                 &access.repo_path(target.path),
                 &[],
             )
-            .header(reqwest::header::IF_NONE_MATCH, etag)
-            .send()
+            .header(reqwest::header::IF_NONE_MATCH, etag);
+        let response = super::super::send_read(request)
             .await
             .map_err(|_| SessionError::unavailable("image source recheck failed"))?;
         let status = response.status();

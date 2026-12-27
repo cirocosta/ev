@@ -443,6 +443,17 @@ Over the network, `POST /v1/volume-sessions` ignores `env` and returns `403` for
 
 See [GitHub routes](http-api-integrations.md#github).
 
+GitHub write errors can carry these `reason` values:
+
+| Reason | Meaning |
+| --- | --- |
+| `github_write_not_sent` | The write was not sent. |
+| `github_write_delivery_uncertain` | The write may have been applied; inspect the operation instead of resending. |
+| `github_write_replay` | The operation already exists; this call cannot dispatch it again. |
+| `github_write_applied` | GitHub applied the write; do not resend it. |
+| `github_write_refused` | GitHub refused the write. |
+| `github_write_create_applied_labels_unsent` | Creation succeeded, but the follow-up label write was not sent. |
+
 ## Notifications and voice
 | Method and path | Access | Purpose |
 | --- | --- | --- |

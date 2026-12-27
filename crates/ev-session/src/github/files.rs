@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 const FILES_PER_PAGE: usize = 20;
+pub(super) const MAX_FILES_PER_PAGE: usize = 100;
 const MAX_PATCH_BYTES: usize = 32 << 10;
 
 #[derive(Deserialize)]
@@ -54,16 +55,36 @@ impl Service {
         let (head, base) = pull_pins(&pull.body)?;
         let files_path = format!("{pull_path}/files");
         let mut page = if path.is_some() { 1 } else { page };
+        let per_page = if path.is_some() {
+            MAX_FILES_PER_PAGE
+        } else {
+            FILES_PER_PAGE
+        };
+        let mut listing_page = page;
         let (next, items) = loop {
             let (next, mut items) = self
-                .read_files(&access, &files_path, page, FILES_PER_PAGE, File::row)
+                .read_files(&access, &files_path, page, per_page, File::row)
                 .await?;
             let Some(path) = path else {
                 break (next, items);
             };
-            items.retain(|item| item["path"].as_str() == Some(path));
-            if !items.is_empty() || next.is_none() {
-                break (None, items);
+            // Report a page of the unfiltered 20-file listing, not the
+            // larger upstream page used to look up the path.
+            let found = items
+                .iter()
+                .position(|item| item["path"].as_str() == Some(path));
+            let offset = found.unwrap_or_else(|| items.len().saturating_sub(1));
+            let listing_pages_per_search_page =
+                u32::try_from(MAX_FILES_PER_PAGE / FILES_PER_PAGE).expect("page sizes fit u32");
+            let within_page = u32::try_from(offset / FILES_PER_PAGE).expect("file offset fits u32");
+            listing_page = (page - 1)
+                .saturating_mul(listing_pages_per_search_page)
+                .saturating_add(within_page + 1);
+            if let Some(index) = found {
+                break (None, vec![items.swap_remove(index)]);
+            }
+            if next.is_none() {
+                break (None, Vec::new());
             }
             page = next.expect("another file page");
         };
@@ -80,7 +101,7 @@ impl Service {
         let mut result = json!({
             "repository": access.repository(),
             "number": number,
-            "page": page,
+            "page": listing_page,
             "next": next,
             "head_sha": head,
             "base_sha": base,
