@@ -76,7 +76,7 @@ impl Fixture {
 }
 
 fn adopt(review: &mut Review) {
-    review.adopt_stack(false, false, || {});
+    review.adopt_stack(false, false, false, || {});
 }
 
 fn arrival<const N: usize, const HELD: usize, const STAGE: u8>(run: &mut Run) {
@@ -104,7 +104,7 @@ fn arrival<const N: usize, const HELD: usize, const STAGE: u8>(run: &mut Run) {
             let mut compares = 0;
             let mut visits = 0;
             assert!(review.answer_observed(Time::default(), 1, reply, || compares += 1));
-            review.adopt_stack(false, false, || visits += 1);
+            review.adopt_stack(false, false, false, || visits += 1);
             run.note("path_comparisons", f64::from(compares));
             run.note("map_visits", f64::from(visits));
         } else if STAGE == TOTAL {
@@ -178,12 +178,12 @@ fn stack_adoption_reconciles_coalesced_arrivals() {
     answer(1, 2, &mut review);
     answer(2, 50, &mut review);
     let mut visits = 0;
-    review.adopt_stack(false, false, || visits += 1);
+    review.adopt_stack(false, false, false, || visits += 1);
     assert_eq!(visits, 2);
     assert!(review.diff.patch_ready(2) && review.diff.patch_ready(50));
     answer(3, 12, &mut review);
     visits = 0;
-    review.adopt_stack(false, false, || visits += 1);
+    review.adopt_stack(false, false, false, || visits += 1);
     assert_eq!(visits, 1);
     assert!(review.diff.patch_ready(12));
 }

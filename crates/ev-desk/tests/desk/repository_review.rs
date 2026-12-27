@@ -1219,7 +1219,7 @@ fn until_shown(rig: &mut Rig, what: &str, shown: impl Fn(&mut Rig) -> bool) {
 }
 
 /// Unstaged changes in `b.txt` and `d.txt`, scrolled into the second.
-fn reading_the_second_file() -> (Rig, Bus, Vec<ev_protocol::git_review::WorktreeFile>) {
+fn reading_the_second_file(split: bool) -> (Rig, Bus, Vec<ev_protocol::git_review::WorktreeFile>) {
     use ev_host::{Event, Pointer, PointerKind, Scroll, ScrollUnit};
 
     let rows = vec![modified("b.txt"), modified("d.txt")];
@@ -1227,6 +1227,10 @@ fn reading_the_second_file() -> (Rig, Bus, Vec<ev_protocol::git_review::Worktree
     let first = open_unstaged_roster(&mut rig, &bus, rows.clone());
     draw_reply(&mut rig, &bus, first, long_patch("b.txt", 120));
     until_shown(&mut rig, "b.txt", |rig| shows_patch(rig.desk(), "b.txt 0"));
+    if split {
+        rig.click_label("Split");
+        assert!(rig.rect_of("Before").is_some());
+    }
     let at = (NARROW / 2.0, 500.0);
     rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, at)));
     let scroll = |rig: &mut Rig, by: f32| {
@@ -1261,8 +1265,24 @@ fn poll_worktree(
 
 #[test]
 fn a_changed_file_list_keeps_the_readers_place() {
-    let (mut rig, bus, mut rows) = reading_the_second_file();
+    let (mut rig, bus, mut rows) = reading_the_second_file(false);
     let before = lines_of_d(&mut rig);
+    let sticky_has = |rig: &mut Rig, count| {
+        let views = rig.desk().views();
+        let Body::Review(review) = &views.get(views.shown.unwrap()).unwrap().body else {
+            panic!("worktree reader");
+        };
+        let chunk = review.sticky_patch_chunk().expect("sticky heading");
+        assert_eq!(review.sticky_patch_path(), Some("d.txt"));
+        assert!(
+            chunk
+                .texts()
+                .iter()
+                .any(|text| text.shaped.source() == Some(count)),
+            "missing sticky count {count}"
+        );
+    };
+    sticky_has(&mut rig, "+1");
 
     // files come and go before and after it, and its own counts change
     rows[1].file.added = 2;
@@ -1272,6 +1292,7 @@ fn a_changed_file_list_keeps_the_readers_place() {
     rows.push(modified("e.txt"));
     let next = poll_worktree(&mut rig, &bus, rows);
     assert_eq!(lines_of_d(&mut rig), before);
+    sticky_has(&mut rig, "+2");
     // what changed is read again, under the reader
     assert_eq!(
         bus.git.lock().unwrap()[next].query.operation,
@@ -1283,8 +1304,21 @@ fn a_changed_file_list_keeps_the_readers_place() {
 }
 
 #[test]
+fn switching_diff_format_keeps_the_source_row() {
+    let (mut rig, _, _) = reading_the_second_file(true);
+    let first = lines_of_d(&mut rig)[0];
+    assert!(first > 0);
+    // The format control scrolls with the patch. Narrowing the window
+    // switches to unified in place; widening restores split.
+    for width in [640.0, 1440.0] {
+        rig.resize(width, 950.0);
+        assert_eq!(lines_of_d(&mut rig).first(), Some(&first), "width {width}");
+    }
+}
+
+#[test]
 fn a_longer_patch_above_keeps_the_readers_place() {
-    let (mut rig, bus, mut rows) = reading_the_second_file();
+    let (mut rig, bus, mut rows) = reading_the_second_file(false);
     let before = lines_of_d(&mut rig);
 
     rows[0].file.added = 10;

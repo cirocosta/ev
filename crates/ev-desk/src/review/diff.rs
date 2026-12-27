@@ -536,6 +536,7 @@ pub(super) struct StickyHeader {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Stamp {
     row: u64,
+    rev: u32,
     split: bool,
     width: u32,
     scale: u32,
@@ -552,9 +553,8 @@ impl StickyHeader {
     }
 
     #[cfg(feature = "probe")]
-    pub(super) fn path(&self) -> Option<&str> {
-        let (_, chunk) = self.prepared.as_ref()?;
-        chunk.texts().last()?.shaped.source()
+    pub(super) fn chunk(&self) -> Option<&Chunk> {
+        self.prepared.as_ref().map(|(_, chunk)| chunk)
     }
 
     pub(super) fn place(
@@ -568,6 +568,7 @@ impl StickyHeader {
         let context = &self.context;
         let stamp = Stamp {
             row: file.heading,
+            rev: file.rev,
             split,
             width: rect.w.to_bits(),
             scale: scale.0.to_bits(),
@@ -1175,6 +1176,57 @@ impl Diff {
         }
     }
 
+    /// Rebuilds the format while keeping the source row at the top.
+    pub(super) fn reformat_stack(
+        &mut self,
+        files: &[File],
+        patches: &super::StackPatches,
+        split: bool,
+    ) {
+        let rows = self.stack_rows(files, patches, split);
+        let surface = self.view.surface();
+        let destination = match surface.anchor() {
+            Anchor::Row { id, .. } => surface
+                .row_index(id)
+                .and_then(|at| self.format_row(at, &rows)),
+            Anchor::Tail => None,
+        };
+        self.replace_rows(rows);
+        let surface = self.view.surface_mut();
+        if let Some(top) = destination.and_then(|id| surface.row_content_top(id)) {
+            surface.set_external_offset(top);
+        } else {
+            surface.scroll_to_top();
+        }
+    }
+
+    fn format_row(&self, at: usize, rows: &Rows) -> Option<u64> {
+        let file = self.rows.file_at(at)?;
+        let old = self.rows.files.get(file)?;
+        let new = rows.files.get(file)?;
+        let row = || {
+            let patch = old.patch.as_ref()?;
+            if !Arc::ptr_eq(patch, new.patch.as_ref()?) {
+                return None;
+            }
+            let at = (at - self.rows.starts[file]).checked_sub(1 + old.notes.len())?;
+            // Both formats share the unified rows. Prefer the before side
+            // when a split row has two different lines, like worker adoption.
+            let at = if old.split {
+                let pair = patch.split.get(at)?;
+                pair.old.or(pair.new)? as usize
+            } else {
+                let at = u32::try_from(at).ok()?;
+                patch
+                    .split
+                    .iter()
+                    .position(|pair| pair.old == Some(at) || pair.new == Some(at))?
+            };
+            Some(new.first + (new.notes.len() + at) as u64)
+        };
+        Some(row().unwrap_or(new.heading))
+    }
+
     /// Shows another list of files, where `from` names the group each one
     /// had, in ascending order, or none for a new one. The rows of a kept
     /// file stay, and so does the reader. False when other files show.
@@ -1376,7 +1428,7 @@ impl Diff {
         Some((file, rect, view))
     }
 
-    pub fn leading_file(&self) -> Option<usize> {
+    fn leading_file(&self) -> Option<usize> {
         self.rows.file_at(self.view.layout()?.rows_in_view.start)
     }
 }

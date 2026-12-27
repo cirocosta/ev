@@ -553,11 +553,17 @@ impl Review {
     /// The filename in the sticky header above the presented code.
     #[cfg(feature = "probe")]
     pub fn sticky_patch_path(&self) -> Option<&str> {
+        self.sticky_patch_chunk()?.texts().last()?.shaped.source()
+    }
+
+    /// The sticky file heading drawn above the presented code.
+    #[cfg(feature = "probe")]
+    pub fn sticky_patch_chunk(&self) -> Option<&ev_draw::chunk::Chunk> {
         let view = &self.diff.view;
         if view.presented_clip().y <= view.surface().shown_viewport().y {
             return None;
         }
-        self.reader.as_ref()?.sticky_path()
+        self.reader.as_ref()?.sticky_chunk()
     }
 
     pub(crate) fn new(
@@ -1217,11 +1223,15 @@ impl Review {
         self.refresh_patches.reverse();
     }
 
-    fn adopt_stack(&mut self, split: bool, reset: bool, visit: impl FnMut()) {
+    fn adopt_stack(&mut self, split: bool, reset: bool, keep_source: bool, visit: impl FnMut()) {
         let files = self.patch.files.as_deref().expect("declared patch");
         let changed = self.patch.changed_group.take();
-        self.diff
-            .show_stack_observed(files, &self.patch.patches, split, reset, changed, visit);
+        if keep_source {
+            self.diff.reformat_stack(files, &self.patch.patches, split);
+        } else {
+            self.diff
+                .show_stack_observed(files, &self.patch.patches, split, reset, changed, visit);
+        }
         self.diff_dirty = false;
     }
 
