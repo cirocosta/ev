@@ -1,7 +1,11 @@
 //! Composed Octocat marks for the tool gutter. The badge is an unringed
 //! action stroke in a transparent cutout; both parts share a palette slot.
 
-use ev_live::row::GithubGlyph::{self, *};
+use ev_live::row::GithubGlyph::{
+    self, Body, Checks, Comment, CommentEdit, Diff, Discussion, Edit, InlineComment, Issue,
+    IssueLabels, Label, ListIssues, ListPulls, Log, Merge, OpenIssue, OpenPull, Pull, PullLabels,
+    Ready, Receipt, Reply, Review, Search, Thread, Watch,
+};
 
 macro_rules! badge {
     ($d:literal) => {
