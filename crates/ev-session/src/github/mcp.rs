@@ -845,9 +845,6 @@ impl Builtin for GithubMcp {
         {
             let (repo, request) = write_args(args, kind)?;
             let (owner, name) = repository(&repo).map_err(|e| Error(e.to_string()))?;
-            if cancel.load(Ordering::Acquire) {
-                return Err(Error("GitHub write cancelled before submission".into()));
-            }
             let id = request.id.clone();
             let approved = match self.take_preview(tool, args) {
                 // no one was asked, but the account, the destination, and a
@@ -858,7 +855,7 @@ impl Builtin for GithubMcp {
                 }
                 approved => approved?,
             };
-            // Once admitted, let the durable write service settle it rather than aborting its request.
+            // Once claimed, let the durable write service settle the request.
             runtime
                 .block_on(self.service.submit_with_settings(
                     owner,
@@ -866,6 +863,7 @@ impl Builtin for GithubMcp {
                     &self.session,
                     request,
                     Some(&approved),
+                    Some(cancel),
                 ))
                 .map_err(|e| Error(format!("{e}; query get_operation for {id} before retrying")))?
         } else {
@@ -1050,7 +1048,137 @@ fn reply(value: Value) -> Result<ToolResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::github::tests::{Fixture, Reply, github, home, run, service};
+    use crate::github::tests::{Fixture, Reply, github, home, merge, run, service};
+
+    const PULL: &str = "/repos/o/r/pulls/3";
+    const MERGE: &str = "/repos/o/r/pulls/3/merge";
+    const COMMENT: &str = "/repos/o/r/issues/7/comments";
+
+    fn held_write_fixture() -> Fixture {
+        Fixture::start(|world, req, url| {
+            let reply = if req.path == "/user" && world.extra["fail_recheck"] == true {
+                Reply::Json(503, json!({"message": "Unavailable"}))
+            } else {
+                merge::route(world, req, url)
+            };
+            if world.extra["hold"] == req.path
+                && let Reply::Json(status, body) = reply
+            {
+                return Reply::HeldHeaders(status, String::new(), body);
+            }
+            reply
+        })
+    }
+
+    fn wait_for_request(fixture: &Fixture, method: &str, path: &str, count: usize) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while fixture.count(method, path) < count {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing {method} {path}"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn merge_args() -> Value {
+        json!({"repository":"o/r", "operation_id":"ab".repeat(16), "number":3,
+            "base":"main", "commit_id":"1".repeat(40), "merge_method":"squash"})
+    }
+
+    fn interrupt_before_claim(
+        tool: &str,
+        args: &Value,
+        read: &str,
+        method: &str,
+        write: &str,
+        fail_recheck: bool,
+    ) {
+        let fixture = held_write_fixture();
+        let home = home();
+        let service = Arc::new(service(&fixture, home.path(), "t1"));
+        let mcp = GithubMcp::new(service.clone(), "s".into());
+        let cancel = AtomicBool::new(false);
+        mcp.approval_preview(tool, args, &cancel).unwrap().unwrap();
+        fixture.world.lock().unwrap().extra = json!({"hold": read, "fail_recheck": fail_recheck});
+        if read == "/user" {
+            // Force the approval recheck to read the account again.
+            crate::lock(&service.logins).clear();
+        }
+        let reads = fixture.count("GET", read);
+        let result = std::thread::scope(|scope| {
+            let call = scope.spawn(|| mcp.call(tool, args, &cancel));
+            wait_for_request(&fixture, "GET", read, reads + 1);
+            cancel.store(true, Ordering::Release);
+            fixture.open_gate();
+            call.join().unwrap()
+        });
+        assert_eq!(fixture.count(method, write), 0, "sent after interrupt");
+        let status = result.unwrap().data.unwrap();
+        assert_eq!(status["phase"], "rejected", "{status}");
+        let error = status["error"]["message"].as_str().unwrap();
+        assert!(
+            error.contains("nothing was sent") && error.contains("new operation_id"),
+            "{error}"
+        );
+        fixture.world.lock().unwrap().extra["fail_recheck"] = json!(false);
+        let restarted = super::super::tests::service(&fixture, home.path(), "t1");
+        assert_eq!(run(restarted.recover()), 0);
+        let id = args["operation_id"].as_str().unwrap();
+        assert_eq!(run(restarted.operation(id)).unwrap()["phase"], "rejected");
+        assert_eq!(fixture.count(method, write), 0);
+    }
+
+    #[test]
+    fn interrupt_before_claim_stops_post_comment() {
+        let args = json!({"repository":"o/r", "operation_id":"ab".repeat(16),
+            "number":7, "body":"hello"});
+        for fail_recheck in [false, true] {
+            interrupt_before_claim(
+                "post_comment",
+                &args,
+                "/user",
+                "POST",
+                COMMENT,
+                fail_recheck,
+            );
+        }
+    }
+
+    #[test]
+    fn interrupt_before_claim_stops_merge() {
+        interrupt_before_claim(
+            "merge_pull_request",
+            &merge_args(),
+            PULL,
+            "PUT",
+            MERGE,
+            false,
+        );
+    }
+
+    #[test]
+    fn interrupt_after_claim_lets_merge_settle() {
+        let fixture = held_write_fixture();
+        let home = home();
+        let mcp = GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
+        let cancel = AtomicBool::new(false);
+        let args = merge_args();
+        mcp.approval_preview("merge_pull_request", &args, &cancel)
+            .unwrap()
+            .unwrap();
+        fixture.world.lock().unwrap().extra["hold"] = json!(MERGE);
+        let result = std::thread::scope(|scope| {
+            let call = scope.spawn(|| mcp.call("merge_pull_request", &args, &cancel));
+            wait_for_request(&fixture, "PUT", MERGE, 1);
+            cancel.store(true, Ordering::Release);
+            fixture.open_gate();
+            call.join().unwrap()
+        });
+        let status = result.unwrap().data.unwrap();
+        assert_eq!(status["phase"], "applied", "{status}");
+        assert_eq!(fixture.count("PUT", MERGE), 1);
+    }
 
     #[test]
     fn watch_and_discussion_page_use_the_same_upstream_pages() {
