@@ -165,7 +165,7 @@ impl Service {
             && text(&pull["merged_by"], "login").eq_ignore_ascii_case(&record.login))
         .then(|| {
             json!({"number":record.request.number,"merged":true,
-            "sha":pull["merge_commit_sha"],"requested_merge_method":record.request.merge_method})
+            "sha":pull["merge_commit_sha"],"base":pull["base"]["ref"],"requested_merge_method":record.request.merge_method})
         })
     }
 }
