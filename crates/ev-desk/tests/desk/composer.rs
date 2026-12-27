@@ -612,9 +612,22 @@ fn the_work_rail_times_the_turn_across_activity_changes() {
 
 #[test]
 fn the_work_rail_ticks_without_running_the_display_clock() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    };
     use std::time::Duration;
 
-    let (mut rig, _) = Rig::with_bus(&head("idle", 4));
+    // start one millisecond before the elapsed label rounds to one second.
+    let start = chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let now = Arc::new(AtomicI64::new(start + 499));
+    let clock = Arc::clone(&now);
+    let (mut rig, _) = Rig::with_bus_clock(
+        &head("idle", 4),
+        Arc::new(move || clock.load(Ordering::Relaxed)),
+    );
     rig.send(Event::Focus(true));
     let drawn = rig.nudge();
     assert!(rig.center_of("Working").is_some());
@@ -625,6 +638,7 @@ fn the_work_rail_ticks_without_running_the_display_clock() {
 
     let before = rig.frames();
     for _ in 0..200 {
+        now.fetch_add(10, Ordering::Relaxed);
         rig.script.advance(Duration::from_millis(10));
         rig.pump();
     }
