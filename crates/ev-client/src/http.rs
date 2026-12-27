@@ -628,7 +628,7 @@ fn write_pair(conn: &mut impl Write, head: &[u8], body: &[u8]) -> io::Result<()>
                 ));
             }
             Ok(n) => io::IoSlice::advance_slices(&mut slices, n),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
     }
@@ -1073,7 +1073,7 @@ mod tests {
                     b"head1"
                 }
             );
-            assert!(writer.steps.is_empty());
+            assert_eq!(writer.steps, []);
         }
     }
 
