@@ -7,6 +7,7 @@
 //! not a heap or CPU sandbox, and tools keep the server account's access.
 
 mod compile;
+pub mod debug;
 mod json;
 mod recipe;
 pub mod record;

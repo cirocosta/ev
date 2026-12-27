@@ -1,0 +1,49 @@
+(ev-lisp) watch n
+watch 1: n
+(ev-lisp) continue
+watch 1: n = 3
+tick 2, line 2, column 11, in fact
+2	  (if (<= n 1)
+	          ^
+(ev-lisp) continue
+watch 1: n = 2
+tick 11, line 2, column 11, in fact
+2	  (if (<= n 1)
+	          ^
+(ev-lisp) continue
+watch 1: n = 1
+tick 20, line 2, column 11, in fact
+2	  (if (<= n 1)
+	          ^
+(ev-lisp) bt
+#0  fact (n=1), line 4
+#1  fact (n=2), line 4
+#2  fact (n=3), line 5
+#3  the program
+(ev-lisp) info budget
+steps 39 of 16000000
+values 0 of 1000000
+data bytes 0 of 67108864
+calls 0 of 32
+nested function calls 3 of 1000
+(ev-lisp) finish
+tick 27, line 4, column 7, in fact
+4	      (* n (fact (- n 1)))))
+	      ^^^^^^^^^^^^^^^^^^^^
+(ev-lisp) finish
+=> 2
+tick 29, line 4, column 7, in fact
+4	      (* n (fact (- n 1)))))
+	      ^^^^^^^^^^^^^^^^^^^^
+(ev-lisp) continue
+=> 6
+tick 31: the program finished: 6
+(ev-lisp) reverse-continue
+tick 20, line 2, column 11, in fact
+2	  (if (<= n 1)
+	          ^
+(ev-lisp) bt
+#0  fact (n=1), line 4
+#1  fact (n=2), line 4
+#2  fact (n=3), line 5
+#3  the program
