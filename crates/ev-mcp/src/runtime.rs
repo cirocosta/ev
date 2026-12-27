@@ -462,30 +462,27 @@ impl Manager {
         &self,
         name: &str,
         args: &Value,
-    ) -> Option<Result<impl FnOnce(&Value, &AtomicBool) -> Result<ToolResult> + use<>>> {
+    ) -> Option<Result<impl FnOnce(&AtomicBool) -> Result<ToolResult> + use<>>> {
         let (server, tool) = self.lookup(name)?;
         let builtin = self
             .builtin
             .as_ref()
             .filter(|builtin| builtin.name() == server)?;
         Some((|| {
-            if !args.is_object() {
-                return Err(err("MCP arguments must be a JSON object"));
-            }
-            check_size(args)?;
-            let (builtin, tool) = (builtin.clone(), tool.to_owned());
-            Ok(move |args: &Value, cancel: &AtomicBool| {
+            check_arguments(args)?;
+            let (builtin, tool, args) = (builtin.clone(), tool.to_owned(), args.clone());
+            Ok(move |cancel: &AtomicBool| {
                 check_cancel(cancel)?;
-                builtin.call(&tool, args, cancel)
+                builtin.call(&tool, &args, cancel)
             })
         })())
     }
 
     pub fn call(&mut self, name: &str, args: &Value, cancel: &AtomicBool) -> Result<ToolResult> {
-        if !args.is_object() {
-            return Err(err("MCP arguments must be a JSON object"));
+        if let Some(target) = self.builtin_call(name, args) {
+            return target?(cancel);
         }
-        check_size(args)?;
+        check_arguments(args)?;
         let selected = self
             .active
             .iter()
@@ -495,11 +492,7 @@ impl Manager {
             .clone();
         let server = &selected.server;
         let Some(entry) = &selected.entry else {
-            check_cancel(cancel)?;
-            return self
-                .builtin(server)
-                .ok_or_else(|| err("built-in MCP server unavailable"))?
-                .call(&selected.remote, args, cancel);
+            return Err(err("built-in MCP server unavailable"));
         };
         self.load()?;
         let listed = self.ready(server, cancel)?;
@@ -968,7 +961,10 @@ fn rank_matches(documents: Vec<(Match, Value)>, query: &str) -> (Vec<Match>, usi
     (kept, omitted)
 }
 
-fn check_size(args: &Value) -> Result<()> {
+fn check_arguments(args: &Value) -> Result<()> {
+    if !args.is_object() {
+        return Err(err("MCP arguments must be a JSON object"));
+    }
     if serde_json::to_vec(args)?.len() > MAX_ARGUMENTS {
         return Err(err(format!(
             "MCP arguments exceed {} KiB",
