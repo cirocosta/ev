@@ -2,8 +2,8 @@
 //!
 //! A merge cannot be taken back, so it names the head and the base branch
 //! the person was looking at. The server checks both just before sending,
-//! and GitHub checks the head again with the merge itself. One that cannot
-//! be sent soon is not sent.
+//! but GitHub only pins the head. We read the base again after the merge.
+//! One that cannot be sent soon is not sent.
 use super::{Access, Outcome, Record, Service, Transport, positive_number, text};
 use crate::{Result, SessionError};
 use reqwest::Method;
@@ -110,7 +110,28 @@ impl Service {
                 "the reply from GitHub was lost ({message}); the merge may have happened"
             )),
             Ok(answer) if answer.status.as_u16() == 200 && answer.body["merged"] == true => {
-                Outcome::Applied(receipt(record, &answer.body["sha"]))
+                let mut receipt = receipt(record, &answer.body["sha"]);
+                let pull = self.merge_pull(access, record).await.ok();
+                let base = pull
+                    .as_ref()
+                    .filter(|pull| pull["merged"] == true)
+                    .map(|pull| text(&pull["base"], "ref"))
+                    .filter(|base| !base.is_empty());
+                receipt["base"] = json!(base);
+                match base {
+                    None => {
+                        receipt["warning"] =
+                            json!("Merge succeeded, but the target branch is unverified");
+                    }
+                    Some(base) if Some(base) != request.base.as_deref() => {
+                        let requested = request.base.as_deref().unwrap_or_default();
+                        receipt["warning"] = json!(format!(
+                            "Merged into {base}, not the requested branch {requested}"
+                        ));
+                    }
+                    Some(_) => {}
+                }
+                Outcome::Applied(receipt)
             }
             // a branch rule answers 405 and a moved head 409, each in words
             // that say what to do about it.

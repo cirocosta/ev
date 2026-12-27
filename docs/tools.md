@@ -371,7 +371,11 @@ Use `merge_pull_request` only when the user asks to merge. Read
 mergeability, then check the same head with `get_checks`. Pass that checked
 SHA as `commit_id`, the target branch as `base`, and the requested
 `merge_method`. GitHub refuses methods the repository does not allow and
-still enforces its branch rules.
+still enforces its branch rules. GitHub guarantees the checked head SHA,
+but does not pin the base branch. ev checks the base just before sending
+and reads it again after a successful merge. The receipt reports the
+branch and warns if it differs from the requested branch, or if it could
+not be verified.
 
 Writes (including merges) follow the session's permissions: full-access sessions send them
 without asking, `ask` sessions ask first, and read-only sessions refuse them.

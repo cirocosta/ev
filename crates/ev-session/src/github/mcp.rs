@@ -600,7 +600,7 @@ const WRITES: &[(&str, &str, &str)] = &[
     (
         "merge_pull_request",
         "pull.merge",
-        "Merge a PR only when the user asked for a merge. Set commit_id to the head SHA you checked and base to the target branch from get_pull_request. Use get_checks for that head. GitHub refuses a method the repository does not allow",
+        "Merge a PR only when the user asked for a merge. Set commit_id to the head SHA you checked and base to the target branch from get_pull_request. Use get_checks for that head. GitHub guarantees the head, not the base. ev checks the base just before sending and again after a successful merge, and reports a different or unverified base. GitHub refuses a method the repository does not allow",
     ),
     (
         "post_comment",
