@@ -10,7 +10,7 @@ use ev_protocol::{Answer, Input, Question};
 use super::history::{Entry, GoalTarget};
 use super::requests::{Failure, Lane, PendingReply, no_session};
 use super::{Envelope, ForkAttempt, Reconnect, SettingsNotice, Ui, Update, replies, submit_input};
-use crate::app::{claim, require_session_inputs, session_incarnation};
+use crate::app::{claim, session_incarnation};
 use crate::selection::single_line;
 use crate::{Error, Result};
 
@@ -1411,7 +1411,6 @@ impl Ui<'_> {
         self.navigate(move |_, _| {
             let (client, session, machine) = app.locate_reusing_server(&args, &prefix)?;
             if !args.flag("observe") {
-                require_session_inputs(&client)?;
                 fence.check()?;
                 claim(&client, &session.id, session_incarnation(&session)?)?;
             }
