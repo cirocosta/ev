@@ -14,6 +14,7 @@ prefer the json/map/filter/sum/group-by forms rather than a script.
 In codemode, an MCP reply's structured object is under `data`. Text returned
 to the model is capped at 64 KiB with the middle cut. Use codemode when the
 result is much smaller than what you read.
+`ev_github` reply `data`: `list_pull_files` {items:[{path,status,additions,deletions,patch}], next, changed_files}; `get_pull_request` and `get_issue` {item:{number,title,body,state,labels,comments (a count)}, comments:[{author,body}]}, but `get_pull_request` with section status has no item: {state,draft,merged,head_sha}; `search_issues` and `list_issues` {items:[{number,title,state,labels (names),comments,created_at}], next, total_count}; `next` is the next page number, null on the last page.
 
 For computer workflows, group deterministic actions on already observed,
 unambiguous refs with serial `call` steps and compact verification; verify a UI

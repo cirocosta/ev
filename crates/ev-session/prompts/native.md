@@ -24,7 +24,10 @@ preserves the contract; otherwise report the missing capability.
   running stays under its handle, while a `&` job is no longer tracked and
   ends when its shell is stopped or evicted or the session unloads. A timeout or canceled wait does not mean the
   process stopped. Native shell has no interactive stdin; use tmux only when a
-  real interactive terminal is necessary.{{end}}
+  real interactive terminal is necessary.
+  A `shell` run returns as soon as the command exits; `yield_ms` is only the
+  longest wait while it still runs, so omit it (default 10000) or set 30000 for
+  builds and tests.{{end}}
 - Prefer a separate shell call for test runs with the per-test output attached.
   A pipeline reports its last stage's status, so `cargo test | tail` can pass
   while the tests fail; run the runner directly or use `set -o pipefail`.{{if browser computer}}
