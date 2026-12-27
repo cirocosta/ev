@@ -351,11 +351,13 @@ For issue-to-PR work:
    comment/review IDs from its history. Nothing polls after the turn ends.
 
 `submit_review` takes up to 50 inline `comments` and posts them with the
-summary as one review. Before asking for approval, ev refuses a review whose
-pull request closed or whose head moved, an approval or change request on the
-account's own pull request, and any comment outside the diff. It names every
-misplaced comment and the lines that can take one, and checks again before
-sending.
+summary as one review. They need `base_sha`, from the `list_pull_files` reply
+they were written against. Before asking for approval, ev refuses a review whose
+pull request closed, whose head moved, or whose inline comments were written
+against another base. It also refuses more than 128 KiB of arguments, an
+approval or change request on the account's own pull request, and any comment
+outside the diff. It names every misplaced comment and the lines that can take
+one, and checks again before sending.
 
 Writes (including issue edits, comments, reviews, labels, and marking a
 PR ready) require a human decision even in full-access sessions. The write

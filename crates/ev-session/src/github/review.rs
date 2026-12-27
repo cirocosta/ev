@@ -11,6 +11,9 @@ use std::fmt::Write as _;
 use std::ops::RangeInclusive;
 
 const MAX_COMMENTS: usize = 50;
+/// The encoded comments of one review: what a tool call can carry, and far
+/// below what an operation record can be read back at.
+const MAX_BATCH: usize = 128 << 10;
 /// GitHub's largest page; it lists at most 3000 changed files.
 const FILES_PER_PAGE: usize = 100;
 const FILE_PAGES: u32 = 30;
@@ -130,6 +133,12 @@ pub(super) fn validate_comments(comments: &[ReviewComment], max_body: usize) -> 
             "comments[{index}] {problem}"
         )));
     }
+    if serde_json::to_vec(comments)?.len() > MAX_BATCH {
+        return Err(SessionError::invalid(format!(
+            "comments are too large together; keep them under {} KiB of JSON, or send two reviews",
+            MAX_BATCH >> 10
+        )));
+    }
     Ok(())
 }
 
@@ -214,6 +223,12 @@ impl Service {
             return Ok(());
         };
         let pins = pull_pins(&pull.body)?;
+        if Some(pins.1) != request.base_sha.as_deref() {
+            *current = json!({"head_sha": head, "base_sha": pins.1});
+            return Err(SessionError::conflict(
+                "the pull request's base changed since its diff was reviewed; read list_pull_files again; nothing was sent",
+            ));
+        }
         self.check_anchors(access, &path, comments).await?;
         self.check_pull_pins(
             access,

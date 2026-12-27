@@ -91,6 +91,10 @@ pub struct OperationRequest {
     pub line: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_id: Option<String>,
+    /// The base an inline review's diff was read against. A moved or changed
+    /// base can put other text at the same lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_sha: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub labels: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1764,6 +1768,7 @@ pub(super) fn write_fields(kind: &str) -> Result<(FieldNames, FieldNames)> {
             &[
                 "number",
                 "commit_id",
+                "base_sha",
                 "event",
                 "body",
                 "review_login",
@@ -1823,6 +1828,15 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
         return Err(SessionError::invalid("expected_login must be nonempty"));
     }
     check_review_summary(r)?;
+    let full_sha = |sha: &Option<String>| {
+        sha.as_deref()
+            .is_some_and(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    if (r.comments.is_some() || r.base_sha.is_some()) && !full_sha(&r.base_sha) {
+        return Err(SessionError::invalid(
+            "inline comments need base_sha, the full base SHA list_pull_files gave with the diff",
+        ));
+    }
     let filled = |text: &Option<String>| text.as_deref().is_some_and(|t| !t.trim().is_empty());
     let fields = [
         (
@@ -1907,13 +1921,8 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
             matches!(r.side.as_deref(), Some("LEFT" | "RIGHT")),
         ),
         ("line", r.line.is_some(), r.line.is_some_and(|n| n > 0)),
-        (
-            "commit_id",
-            r.commit_id.is_some(),
-            r.commit_id
-                .as_deref()
-                .is_some_and(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())),
-        ),
+        ("commit_id", r.commit_id.is_some(), full_sha(&r.commit_id)),
+        ("base_sha", r.base_sha.is_some(), full_sha(&r.base_sha)),
     ];
     if let Some((field, ..)) = fields
         .iter()

@@ -31,9 +31,10 @@ repository, report the exact error and stop.
    wrong, say that.
 
 Post only if the user asked for it. Make one `submit_review` call with a short
-summary, the head SHA as `commit_id`, and the findings as inline `comments`.
+summary, the head SHA as `commit_id`, the base SHA you reviewed against as
+`base_sha`, and the findings as inline `comments`.
 Put a finding outside the diff in the summary. Use `REQUEST_CHANGES` for a
 defect that should block the merge, `APPROVE` only if asked and checks pass, and
-`COMMENT` otherwise. On your own pull request use `COMMENT`. If the head moved,
-review the new changes before posting. If the outcome is unclear, call
+`COMMENT` otherwise. On your own pull request use `COMMENT`. If the head or
+base changed, review the new diff before posting. If the outcome is unclear, call
 `get_operation` with the same id; do not send it again.

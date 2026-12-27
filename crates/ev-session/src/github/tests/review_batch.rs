@@ -5,6 +5,7 @@ use ev_mcp::Builtin as _;
 const PULL: &str = "/repos/o/r/pulls/3";
 const FILES: &str = "/repos/o/r/pulls/3/files";
 const REVIEWS: &str = "/repos/o/r/pulls/3/reviews";
+const BASE: &str = "2222222222222222222222222222222222222222";
 const PATCH: &str =
     "@@ -1,3 +1,4 @@ fn a()\n one\n+two\n three\n four\n@@ -20,2 +21 @@\n keep\n-@@ -90,9 +90,9 @@";
 
@@ -23,7 +24,7 @@ fn route(world: &mut World, request: &Request, url: &str) -> Reply {
                 "state": extra["state"].as_str().unwrap_or("open"),
                 "user": {"login": extra["author"].as_str().unwrap_or("x")},
                 "head": {"sha": extra["head"].as_str().unwrap_or(HEAD)},
-                "base": {"sha": "2".repeat(40), "repo": {"full_name": "o/r"}},
+                "base": {"sha": extra["base"].as_str().unwrap_or(BASE), "repo": {"full_name": "o/r"}},
             }),
         ),
         ("GET", FILES) if request.query["page"] == "1" => Reply::Paged(
@@ -51,6 +52,7 @@ fn review(event: &str, comments: &Value) -> Value {
         "commit_id": HEAD, "event": event, "review_login": "owner", "body": "two findings"});
     if !comments.is_null() {
         args["comments"] = comments.clone();
+        args["base_sha"] = json!(BASE);
     }
     args
 }
@@ -191,6 +193,48 @@ fn a_recorded_review_can_be_asked_about_after_the_head_moves() {
     fixture.world.lock().unwrap().extra["head"] = json!("4".repeat(40));
     assert_eq!(submit().unwrap().data.unwrap()["phase"], "applied");
     assert_eq!(fixture.count("POST", REVIEWS), 1);
+}
+
+#[test]
+fn inline_comments_are_not_sent_on_another_base_than_the_reviewed_one() {
+    let fixture = Fixture::start(route);
+    let home = home();
+    let mcp = GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
+    let comments = json!([{"path": "src/a.rs", "side": "LEFT", "line": 21, "body": "x"}]);
+    let args = review("COMMENT", &comments);
+    let cancel = AtomicBool::new(false);
+    mcp.approval_preview("submit_review", &args, &cancel)
+        .unwrap()
+        .unwrap();
+    // retargeted while a person decides: same head, and the line still exists.
+    fixture.world.lock().unwrap().extra["base"] = json!("5".repeat(40));
+    let status = mcp.call("submit_review", &args, &cancel).unwrap();
+    assert_ne!(status.data.unwrap()["phase"], "applied");
+    assert_eq!(fixture.count("POST", REVIEWS), 0);
+
+    let mut other = args.clone();
+    other["operation_id"] = json!("c8".repeat(16));
+    let error = preview(&fixture, &home, &other).unwrap_err();
+    assert!(error.contains("base changed"), "{error}");
+    other.as_object_mut().unwrap().remove("base_sha");
+    let error = preview(&fixture, &home, &other).unwrap_err();
+    assert!(error.contains("base_sha"), "{error}");
+}
+
+#[test]
+fn a_batch_too_large_to_keep_is_refused_before_github_is_asked() {
+    let fixture = Fixture::start(route);
+    let home = home();
+    let comment =
+        json!({"path": "src/a.rs", "side": "RIGHT", "line": 3, "body": "x".repeat(50_000)});
+    let error = preview(
+        &fixture,
+        &home,
+        &review("COMMENT", &json!(vec![comment; 6])),
+    )
+    .unwrap_err();
+    assert!(error.contains("too large"), "{error}");
+    assert_eq!(fixture.world.lock().unwrap().seen, []);
 }
 
 #[test]
