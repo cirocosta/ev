@@ -44,6 +44,8 @@ pub(crate) const LOCAL: Access = Access {
     local: true,
 };
 
+const MAX_GITHUB_OPERATION_BODY: usize = 6400 << 10;
+
 /// How much of a request body the route reads before its handler runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Limit {
@@ -329,7 +331,7 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/github/repos/{}/{}/jobs/{}/log", CLIENT, Empty, Async(github::job_log)),
         route(M::GET, "/v1/github/repos/{}/{}/runs/{}/jobs", CLIENT, Empty, Async(github::attempt_jobs)),
         route(M::GET, "/v1/github/repos/{}/{}/operations/{}", CLIENT, Empty, Async(github::observe_operation)),
-        route(M::POST, "/v1/github/repos/{}/{}/operations", CLIENT, Read(6400 << 10), Async(github::submit)),
+        route(M::POST, "/v1/github/repos/{}/{}/operations", CLIENT, Read(MAX_GITHUB_OPERATION_BODY), Async(github::submit)),
         route(M::POST, "/v1/github/repos/{}/{}/images", CLIENT, Read(ev_session::github::MAX_IMAGE_BYTES), Async(github::upload_image)),
         route(M::POST, "/v1/github/repos/{}/{}/image-previews", CLIENT, Read(1024), Async(github::image_previews)),
         // notifications and voice

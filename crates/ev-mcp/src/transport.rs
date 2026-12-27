@@ -532,7 +532,10 @@ impl Process {
         let mut bytes = serde_json::to_vec(value)?;
         bytes.push(b'\n');
         if bytes.len() > MAX_MESSAGE {
-            return Err(err("MCP request exceeds 50 MiB"));
+            return Err(err(format!(
+                "MCP request exceeds {} MiB",
+                MAX_MESSAGE >> 20
+            )));
         }
         let input = self
             .input
@@ -611,7 +614,10 @@ fn read_stdio(
                     } else {
                         frame.push(*byte);
                         if frame.len() > MAX_MESSAGE {
-                            let _ = sender.try_send(Err(err("MCP response exceeds 50 MiB")));
+                            let _ = sender.try_send(Err(err(format!(
+                                "MCP response exceeds {} MiB",
+                                MAX_MESSAGE >> 20
+                            ))));
                             return;
                         }
                     }
@@ -796,7 +802,9 @@ impl Http {
                 })? {
                     received += chunk.len();
                     if received > MAX_MESSAGE {
-                        return Err(err("MCP response exceeds 50 MiB").into());
+                        return Err(
+                            err(format!("MCP response exceeds {} MiB", MAX_MESSAGE >> 20)).into(),
+                        );
                     }
                     if sse {
                         if let Some(value) = events.push(&chunk, id)? {
@@ -871,7 +879,7 @@ struct EventDecoder {
 impl EventDecoder {
     fn push(&mut self, bytes: &[u8], id: u64) -> Result<Option<Value>> {
         if self.buffer.len() + bytes.len() > MAX_MESSAGE {
-            return Err(err("MCP event exceeds 50 MiB"));
+            return Err(err(format!("MCP event exceeds {} MiB", MAX_MESSAGE >> 20)));
         }
         self.buffer.extend_from_slice(bytes);
         let mut cursor = self.scan;

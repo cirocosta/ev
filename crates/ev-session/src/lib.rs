@@ -868,6 +868,15 @@ fn recorded_usage(owner: &Inner) -> ev_protocol::model::Usage {
 
 /// How often a wait the session signals checks again for a cancel flag
 /// set without a signal; interrupts, closes, and storage failures signal.
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(2 * bytes.len());
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
 const RECHECK: Duration = Duration::from_millis(250);
 
 /// A cancel flag a worker can sleep on: setting it wakes every wait.

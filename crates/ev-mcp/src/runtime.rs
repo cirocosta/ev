@@ -615,10 +615,17 @@ impl Drop for Manager {
         self.close();
     }
 }
-/// Whether a kept server still serves `entry`: what revalidation compares.
 fn unknown_tool<'a>(remote: &str, names: impl Iterator<Item = &'a str>) -> crate::Error {
-    let input: Vec<_> = remote.chars().take(128).collect();
-    let nearest = names.min_by_key(|name| {
+    err(nearest(remote, names).map_or_else(
+        || "MCP tool not found; this server lists no selectable tools".into(),
+        |name| format!("MCP tool not found; nearest tool is {name:?}"),
+    ))
+}
+
+/// the closest candidate by character edit distance, breaking ties by name.
+pub fn nearest<'a>(value: &str, names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let input: Vec<_> = value.chars().take(128).collect();
+    names.min_by_key(|name| {
         let mut row: Vec<_> = (0..=input.len()).collect();
         for c in name.chars() {
             let mut diagonal = row[0];
@@ -632,13 +639,10 @@ fn unknown_tool<'a>(remote: &str, names: impl Iterator<Item = &'a str>) -> crate
             }
         }
         (row[input.len()], *name)
-    });
-    err(nearest.map_or_else(
-        || "MCP tool not found; this server lists no selectable tools".into(),
-        |name| format!("MCP tool not found; nearest tool is {name:?}"),
-    ))
+    })
 }
 
+/// Whether a kept server still serves `entry`: what revalidation compares.
 fn same(entry: &Entry, kept: &Entry) -> bool {
     entry.name == kept.name && entry.source == kept.source && entry.fingerprint == kept.fingerprint
 }

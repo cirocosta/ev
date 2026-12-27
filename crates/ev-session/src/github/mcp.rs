@@ -1,6 +1,6 @@
 //! Native session tools over the server's GitHub service.
 use super::{Access, Kind, OperationRequest, Service, writes};
-use ev_mcp::{Builtin, Error, Result, ToolDefinition, ToolResult, tool_name};
+use ev_mcp::{Builtin, Error, Result, ToolDefinition, ToolResult, nearest, tool_name};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -16,7 +16,7 @@ const WATCH_POLL: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(30)
 };
-const MAX_WAIT: u64 = 3600;
+const MAX_WAIT_SECONDS: u64 = 3600;
 
 pub(crate) struct GithubMcp {
     service: Arc<Service>,
@@ -408,7 +408,7 @@ fn watch_version(
         [rows(comments), rows(reviews), rows(inline)],
         [json!(failed), json!(checks["summary"] == "passed")],
     ]);
-    Ok(super::hex(&Sha256::digest(serde_json::to_vec(&seen)?))[..16].to_owned())
+    Ok(crate::hex(&Sha256::digest(serde_json::to_vec(&seen)?))[..16].to_owned())
 }
 
 struct RecentPage {
@@ -650,7 +650,7 @@ fn property(name: &str) -> Value {
             json!({"type":"integer","minimum":1})
         }
         "offset" | "before" => json!({"type":"integer","minimum":0}),
-        "wait_seconds" => json!({"type":"integer","minimum":0,"maximum":MAX_WAIT}),
+        "wait_seconds" => json!({"type":"integer","minimum":0,"maximum":MAX_WAIT_SECONDS}),
         "seen" => {
             json!({"type":"string","description":"The version an earlier watch of this PR gave. The wait ends as soon as it differs."})
         }
@@ -793,26 +793,6 @@ fn section_choices(tool: &str) -> Value {
     }
 }
 
-fn nearest<'a>(value: &str, names: impl Iterator<Item = &'a str>) -> &'a str {
-    names
-        .min_by_key(|name| {
-            let mut row: Vec<_> = (0..=name.len()).collect();
-            for (i, c) in value.bytes().take(128).enumerate() {
-                let mut diagonal = row[0];
-                row[0] = i + 1;
-                for (j, d) in name.bytes().enumerate() {
-                    let old = row[j + 1];
-                    row[j + 1] = (old + 1)
-                        .min(row[j] + 1)
-                        .min(diagonal + usize::from(c != d));
-                    diagonal = old;
-                }
-            }
-            row[name.len()]
-        })
-        .unwrap_or_default()
-}
-
 fn argument_error(tool: &str, errors: &[String]) -> Error {
     Error(format!(
         "Nothing was sent; retry {} with corrected arguments:\n{}",
@@ -853,7 +833,7 @@ fn field_errors(
         if !allowed().any(|name| name == key) {
             errors.push(format!(
                 "unknown field {key:?}; did you mean {:?}?",
-                nearest(key, allowed())
+                nearest(key, allowed()).unwrap_or_default()
             ));
             continue;
         }
@@ -887,6 +867,7 @@ fn field_errors(
                             value.as_str().unwrap_or_default(),
                             choices.as_array().unwrap().iter().filter_map(Value::as_str)
                         )
+                        .unwrap_or_default()
                     )
                 })
             }
@@ -974,6 +955,7 @@ fn read_args(tool: &str, args: &Value) -> Result<ReadArgs> {
                 tool,
                 READS.iter().map(|r| r.0).chain(WRITES.iter().map(|w| w.0))
             )
+            .unwrap_or_default()
         ))
     })?;
     let keys = argument_object(tool, args)?;

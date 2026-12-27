@@ -198,7 +198,7 @@ pub fn file_version(metadata: &Metadata, bytes: &[u8]) -> String {
     #[cfg(not(unix))]
     hash.update(&metadata.len().to_le_bytes());
     hash.update(bytes);
-    crate::github::hex(hash.finish().as_ref())
+    crate::hex(hash.finish().as_ref())
 }
 pub fn read_file(root: &str, path: &str) -> Result<Value> {
     OpenFile::open(root, path)?.read()
@@ -805,7 +805,7 @@ mod tests {
                 format!("{:x}", hash.finalize())
             );
             assert_eq!(
-                crate::blobs::sha256(&bytes),
+                crate::blobs::sha256_hex(&bytes),
                 format!("{:x}", Sha256::digest(&bytes))
             );
         }
