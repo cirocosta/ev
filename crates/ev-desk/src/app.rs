@@ -2156,10 +2156,13 @@ impl App for Desk {
     fn after_build(&mut self, cx: &mut EventCx) {
         self.reach_host(cx);
         #[cfg(target_os = "macos")]
-        if self.panel.is_none()
-            && let Some(window) = cx.native_window()
         {
-            window.set_frame_lead(Some(self.transcript_frame_lead()));
+            self.workbench.list_wheels.clear();
+            if self.panel.is_none()
+                && let Some(window) = cx.native_window()
+            {
+                window.set_frame_lead(Some(self.transcript_frame_lead()));
+            }
         }
         #[cfg(all(target_os = "macos", feature = "perf"))]
         if let Some(script) = &mut self.script {

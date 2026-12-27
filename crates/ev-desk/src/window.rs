@@ -44,10 +44,13 @@ impl Desk {
     // reset before input requests a frame. a latch already armed by the
     // display clock still belongs to the preceding scroll.
     pub(crate) fn interrupt_transcript_scroll(&mut self, cx: &mut ev_ui::EventCx, event: &Event) {
+        let interrupt = matches!(event, Event::Key(_) | Event::Text(..) | Event::Focus(false))
+            || matches!(event, Event::Pointer(p) if p.kind == PointerKind::Down);
+        if interrupt {
+            self.workbench.list_wheels.interrupt();
+        }
         if let Some((_, at)) = self.workbench.last_transcript_scroll
-            && (matches!(event, Event::Key(_) | Event::Text(..) | Event::Focus(false))
-                || matches!(event, Event::Pointer(p) if p.kind == PointerKind::Down)
-                || cx.now().since(at) >= SCROLL_GRACE)
+            && (interrupt || cx.now().since(at) >= SCROLL_GRACE)
         {
             self.workbench.last_transcript_scroll = None;
             if let Some(window) = cx.native_window() {
