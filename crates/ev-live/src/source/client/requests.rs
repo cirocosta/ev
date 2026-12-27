@@ -743,17 +743,12 @@ pub(super) async fn assistant(
     })
 }
 
-async fn named_route(
+fn named_route(
     routed: Option<super::registry::Routed>,
-) -> Result<Option<super::registry::Routed>, RequestError> {
+) -> Result<super::registry::Routed, RequestError> {
     let routed = routed.ok_or_else(|| RequestError::new("no route to the machine"))?;
-    let supported = routed
-        .capabilities()
-        .await
-        .map_err(|error| failure(&error, false, false))?
-        .named_assistants;
     check_named_route(&routed)?;
-    Ok(supported.then_some(routed))
+    Ok(routed)
 }
 
 fn check_named_route(routed: &super::registry::Routed) -> Result<(), RequestError> {
@@ -773,14 +768,10 @@ pub(super) fn assistant_catalog(
 ) -> impl Future<Output = Result<crate::AssistantCatalog, RequestError>> + Send + 'static {
     let routed = inner.registry.routed(machine);
     async move {
-        let Some(routed) = named_route(routed).await? else {
-            return Ok(None);
-        };
+        let routed = named_route(routed)?;
         let reply = routed.transport.assistant_catalog().await;
         check_named_route(&routed)?;
-        reply
-            .map(Some)
-            .map_err(|error| failure(&error, false, false))
+        reply.map_err(|error| failure(&error, false, false))
     }
 }
 
@@ -791,9 +782,7 @@ pub(super) fn named_request<T, F: Future<Output = Result<T, Error>> + Send + 'st
 ) -> impl Future<Output = Result<T, RequestError>> + Send + 'static {
     let routed = inner.registry.routed(machine);
     async move {
-        let routed = named_route(routed)
-            .await?
-            .ok_or_else(|| RequestError::new("this server does not support named assistants"))?;
+        let routed = named_route(routed)?;
         let reply = request(routed.transport.clone()).await;
         check_named_route(&routed).map_err(|_| {
             RequestError::Uncertain(

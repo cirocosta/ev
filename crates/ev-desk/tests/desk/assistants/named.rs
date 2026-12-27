@@ -113,7 +113,7 @@ impl Source for Named {
         _machine: Arc<str>,
     ) -> BoxFuture<'static, Result<AssistantCatalog, RequestError>> {
         let rows = self.0.lock().unwrap().rows.clone();
-        Box::pin(async move { Ok(Some(rows)) })
+        Box::pin(async move { Ok(rows) })
     }
 
     fn create_assistant(

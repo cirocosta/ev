@@ -211,7 +211,7 @@ impl FakeServer {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 api: ev_protocol::API,
-                capabilities: vec![ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY.into()],
+                capabilities: Vec::new(),
                 name: name.into(),
                 machines: Vec::new(),
                 models: json!({"models": ["alpha", "beta"], "efforts": ["low", "high"]}),

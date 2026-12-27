@@ -37,13 +37,6 @@ async fn malformed_assistant_ownership_does_not_become_default_or_discoverable()
 async fn named_assistants_opt_into_discovery_and_cannot_schedule() {
     let (root, app) = fixture(true);
     let catalog = "/v1/assistants";
-    let info = value(request(app.clone(), "GET", "/v1/info", "").await).await;
-    assert!(
-        info["capabilities"]
-            .as_array()
-            .unwrap()
-            .contains(&json!(ev_protocol::NAMED_ASSISTANTS_CAPABILITY))
-    );
     assert_eq!(
         value(request(app.clone(), "GET", catalog, "").await).await,
         json!([])

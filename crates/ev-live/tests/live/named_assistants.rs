@@ -6,11 +6,8 @@ use ev_protocol::assistants::{
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
 
-fn rig(supported: bool) -> (FakeServer, Hub) {
+fn rig() -> (FakeServer, Hub) {
     let server = FakeServer::start("local");
-    if supported {
-        server.set_capabilities(&[ev_protocol::NAMED_ASSISTANTS_CAPABILITY]);
-    }
     let config = ClientConfig::new("assistant-test").socket(server.path());
     let hub = Hub::new(
         Arc::new(ClientSource::new(config)),
@@ -44,25 +41,19 @@ fn result<T>(mut reply: AssistantReply<T>) -> Result<T, ev_live::RequestError> {
 }
 
 #[test]
-fn named_assistants_capability_distinguishes_old_and_supported_empty_servers() {
-    for supported in [false, true] {
-        let (server, hub) = rig(supported);
-        server.set_route("GET", "/v1/assistants", 200, json!([]));
-        let listed = result(hub.assistant_catalog("local", Wakes::new(|| {}))).unwrap();
-        assert_eq!(listed.is_some(), supported);
-        assert!(listed.into_iter().flatten().next().is_none());
-        assert_eq!(
-            server.seen_where("GET", "/v1/assistants").len(),
-            usize::from(supported)
-        );
-        assert!(server.seen_where("PUT", "/v1/assistant").is_empty());
-        hub.shutdown();
-    }
+fn named_assistants_read_an_empty_catalog_without_opening_a_chapter() {
+    let (server, hub) = rig();
+    server.set_route("GET", "/v1/assistants", 200, json!([]));
+    let listed = result(hub.assistant_catalog("local", Wakes::new(|| {}))).unwrap();
+    assert!(listed.is_empty());
+    assert_eq!(server.seen_where("GET", "/v1/assistants").len(), 1);
+    assert!(server.seen_where("PUT", "/v1/assistant").is_empty());
+    hub.shutdown();
 }
 
 #[test]
 fn named_assistants_send_stable_ids_and_revision_guards() {
-    let (server, hub) = rig(true);
+    let (server, hub) = rig();
     let id = ev_client::new_assistant_id();
     let wake = Wakes::new(|| {});
     let config =

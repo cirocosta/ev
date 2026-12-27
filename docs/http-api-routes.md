@@ -107,7 +107,7 @@ Check for the current chapter when opening the assistant, after a turn finishes 
 
 ### Named assistants
 
-Check the `named-assistants-v1` capability before using these routes. `GET /v1/assistants` returns `[{config, current}]`. `current` is the latest open chapter's session entry, or `null`. A supported catalog can be empty. An assistant whose stored files cannot be read is left out, and the server logs why. The legacy session array, hints, and pages do not include named chapters. Show and follow a known named chapter through the ordinary by-ID routes.
+`GET /v1/assistants` returns `[{config, current}]`. `current` is the latest open chapter's session entry, or `null`. The catalog can be empty. An assistant whose stored files cannot be read is left out, and the server logs why. The legacy session array, hints, and pages do not include named chapters. Show and follow a known named chapter through the ordinary by-ID routes.
 
 Create with `{id, name, project, instructions}`. Choose a 32-character lowercase hexadecimal `id` once. Retry the exact same request with that ID after a lost reply; the server returns the current config without undoing later edits. `project` is optional; if set, it must be an existing absolute directory on the server. The server pins that directory at creation and refuses to use it if it disappears or is replaced. This is a normal working directory, not a sandbox.
 
