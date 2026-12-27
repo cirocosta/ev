@@ -26,7 +26,7 @@ fn temporary_fixture() -> tempfile::TempDir {
     {
         // Launch Services does not resolve our bundles from the OS temporary directory.
         let base =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.agi.local/computer-fixtures");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.ev.local/computer-fixtures");
         fs::create_dir_all(&base).unwrap();
         tempfile::tempdir_in(fs::canonicalize(base).unwrap()).unwrap()
     }
@@ -1301,7 +1301,7 @@ fn fixture_click_recording_reports_container_metadata() {
         data["path"]
             .as_str()
             .unwrap()
-            .contains("/.agi.local/computer-recordings/record-live-"),
+            .contains("/.ev.local/computer-recordings/record-live-"),
         "{envelope}"
     );
     fs::write(

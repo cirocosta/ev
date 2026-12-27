@@ -77,7 +77,7 @@ main() {
     work=$(mktemp -d "$root/dist/.macos.XXXXXX")
     trap 'rm -rf "$work"' EXIT HUP INT TERM
     # install only into private staging, never into the user install directory.
-    make install INSTALL_VIEW= BINDIR="$work/bin"
+    make install INSTALL_VIEW= INSTALL_GIT_IGNORE=0 BINDIR="$work/bin"
     cli=$work/bin/ev
     for binary in "$cli" "$viewer"; do
         check_binary "$binary"

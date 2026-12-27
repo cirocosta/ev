@@ -25,6 +25,19 @@ server. Isolate `CODEX_HOME` too if a test must not see personal model
 credentials. Default tests use fixtures, not real model calls. A live
 model smoke test is separate; configure it deliberately.
 
+## Scratch files and Git ignore
+
+Use `.ev.local/` for local task evidence unless the project specifies another
+location. New recordings and development fixtures use it too. Existing
+`.agi.local/` files are left in place.
+
+`make install` adds `.ev.local/` to your global Git excludes file, using your
+configured `core.excludesFile` or Git’s default `$XDG_CONFIG_HOME/git/ignore`
+(`~/.config/git/ignore` if unset). It preserves existing entries and warns if
+it cannot update the file. Use `make install INSTALL_GIT_IGNORE=0` to skip the
+change. Verify ignore status in your checkout; a repository rule can override
+the global rule.
+
 ## Choose a test
 
 Make the regression fail on the old code and pass with the fix.

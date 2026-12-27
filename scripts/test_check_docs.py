@@ -46,7 +46,7 @@ class DocumentationChecks(unittest.TestCase):
         )
 
     def test_scratch_and_generated_directories_are_excluded(self):
-        for directory in [".agi.local", "scratch", "generated", "target", "build"]:
+        for directory in [".ev.local", ".agi.local", "scratch", "generated", "target", "build"]:
             self.write(f"perf/{directory}/example.md", "[missing](missing.md)\n")
         self.assertEqual(check(self.root), [])
 

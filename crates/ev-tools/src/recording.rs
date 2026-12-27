@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// plain path, and the envelope must carry it plus the ignore-status
 /// caveat. Files persist until the user deletes them.
 #[cfg(target_os = "macos")]
-const RECORDING_DIR: &str = ".agi.local/computer-recordings";
+const RECORDING_DIR: &str = ".ev.local/computer-recordings";
 
 #[cfg(target_os = "macos")]
 const SCOPE_LABEL: &str = "main display region; the region may include unrelated ambient content; capture can fail without Screen Recording permission";
@@ -239,7 +239,7 @@ impl RecordingTools {
         }
     }
 
-    /// The recording path for one call: `<workspace>/.agi.local/
+    /// The recording path for one call: `<workspace>/.ev.local/
     /// computer-recordings/<session>-<unix-ms>.mov`. Millisecond timestamps
     /// keep two same-session calls from sharing a name.
     fn path_for(&self) -> std::result::Result<PathBuf, ToolError> {
@@ -449,7 +449,7 @@ impl ToolExtension for RecordingTools {
     fn specs(&self) -> Vec<ToolSpec> {
         vec![spec(
             "record",
-            "Record a region of the main display to a video file and return its envelope. macOS only; Linux replies UNSUPPORTED. region is in screen points; negative, zero-dimension, and off-screen regions are rejected against live display bounds, never clamped. duration is 1..24 s; out-of-policy values are rejected, never clamped. The call is synchronous: it waits for the recording to finalize at its cap (about duration plus 2 s after the child spawns) and never signals the running recorder, so there is no stop; a recording finalizes at its cap even if ev exits. One recording runs at a time; restart after completion. The recording lands in .agi.local/computer-recordings/<session>-<unix-ts>.mov, persists until deleted, and its ignore status is not guaranteed. The envelope is JSON only: the recording is never an attachment. It carries path, size_bytes, requested_cap_s, duration_s, nominal_fps, encoded_frames, and codec from the container; unparsable fields are null with a metadata unparsed note. The region may include unrelated ambient content, and capture can fail without Screen Recording permission. A 30 s recording is roughly 2.5 MB at 320x200 points and 40 MB at 1280x800. Encoded cadence is not compositor refresh; no smoothness claim.",
+            "Record a region of the main display to a video file and return its envelope. macOS only; Linux replies UNSUPPORTED. region is in screen points; negative, zero-dimension, and off-screen regions are rejected against live display bounds, never clamped. duration is 1..24 s; out-of-policy values are rejected, never clamped. The call is synchronous: it waits for the recording to finalize at its cap (about duration plus 2 s after the child spawns) and never signals the running recorder, so there is no stop; a recording finalizes at its cap even if ev exits. One recording runs at a time; restart after completion. The recording lands in .ev.local/computer-recordings/<session>-<unix-ts>.mov, persists until deleted, and its ignore status is not guaranteed. The envelope is JSON only: the recording is never an attachment. It carries path, size_bytes, requested_cap_s, duration_s, nominal_fps, encoded_frames, and codec from the container; unparsable fields are null with a metadata unparsed note. The region may include unrelated ambient content, and capture can fail without Screen Recording permission. A 30 s recording is roughly 2.5 MB at 320x200 points and 40 MB at 1280x800. Encoded cadence is not compositor refresh; no smoothness claim.",
             json!({
                 "region":{"type":"object","description":"screen rectangle in points on the main display; x and y are the top-left corner","properties":{"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1}},"required":["x","y","width","height"],"additionalProperties":false},
                 "duration":{"type":"integer","minimum":1,"maximum":ev_computer::MAX_RECORD_DURATION_S,"description":"recording length in seconds; 1..24; out-of-policy values are rejected, never clamped"}
@@ -601,7 +601,7 @@ mod tests {
             data["path"]
                 .as_str()
                 .unwrap()
-                .contains(".agi.local/computer-recordings/e22-")
+                .contains(".ev.local/computer-recordings/e22-")
                 && std::path::Path::new(data["path"].as_str().unwrap())
                     .extension()
                     .is_some_and(|extension| extension.eq_ignore_ascii_case("mov")),

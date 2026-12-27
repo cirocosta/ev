@@ -211,8 +211,8 @@ physical action leaves held input uncertain: it can release input a
 person is holding on the shared desktop.
 
 On macOS, `record` writes a 1–24-second region of the main display into
-`.agi.local/computer-recordings/` under the working directory. The video is not attached to the
-conversation and is not automatically deleted or ignored by Git.
+`.ev.local/computer-recordings/` under the working directory. The video is not attached to the
+conversation and persists until deleted. Check Git ignore status before staging files.
 `nominal_fps` is container metadata, not presented frame pacing;
 missing metadata is null with a `metadata_note`. Linux cannot record
 and does not ask for a recording it cannot perform.
