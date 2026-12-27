@@ -430,11 +430,20 @@ impl McpTools {
             return;
         }
         for selection in selections() {
-            if let Ok(select) = crate::decode::<Select>(&selection.call.arguments)
-                && let Ok(spec) = serde_json::from_str(&selection.text())
-            {
-                // current configuration, names and schema bounds still apply.
-                let _ = manager.restore(&select.server, &select.tool, spec);
+            let Ok(select) = select_args(&selection.call.arguments) else {
+                continue;
+            };
+            let text = selection.text();
+            if let Some(tool) = select.tool {
+                if let Ok(spec) = serde_json::from_str(&text) {
+                    let _ = manager.restore(&select.server, &tool, spec);
+                }
+            } else if let Ok(reply) = serde_json::from_str::<Value>(&text) {
+                for tool in select.tools.unwrap_or_default() {
+                    if let Ok(spec) = serde_json::from_value(reply["selected"][&tool].clone()) {
+                        let _ = manager.restore(&select.server, &tool, spec);
+                    }
+                }
             }
         }
     }
@@ -450,7 +459,22 @@ struct Search {
 #[serde(deny_unknown_fields)]
 struct Select {
     server: String,
-    tool: String,
+    tool: Option<String>,
+    tools: Option<Vec<String>>,
+}
+fn select_args(value: &Value) -> Result<Select> {
+    let args: Select = crate::decode(value).map_err(|error| ToolError(format!(
+        "{error}; no tools selected. Call mcp_select_tool with server and tool (a name) or tools (a list of names)"
+    )))?;
+    if !matches!((&args.tool, &args.tools), (Some(_), None) | (None, Some(_)))
+        || args.tool.as_ref().is_some_and(String::is_empty)
+        || args.tools.as_ref().is_some_and(|list| {
+            list.is_empty() || list.len() > 32 || list.iter().any(String::is_empty)
+        })
+    {
+        return Err(ToolError("No tools selected. Call mcp_select_tool with exactly one of tool (a nonempty name) or tools (1–32 nonempty names), and server".into()));
+    }
+    Ok(args)
 }
 impl ToolExtension for McpTools {
     /// Always both: a list that gained them when a first server appears
@@ -465,9 +489,9 @@ impl ToolExtension for McpTools {
             ),
             spec(
                 "mcp_select_tool",
-                "Select a discovered MCP tool; its schema becomes callable on the next model request and stays callable for this session while its server is usable, unless the reply says a reload drops it. Every remote call follows effect approval policy, including tools described as read-only.",
-                json!({"server":{"type":"string"},"tool":{"type":"string"}}),
-                &["server", "tool"],
+                "Select tools from one server by exact names. Use tools (a list) to select them together, or tool for one name. For known built-ins (such as ev_github tools named in a skill), skip mcp_search and select all needed tools in one response. The schema becomes callable on the next model request and stays callable for this session while its server is usable, unless the reply says a reload drops it. Every remote call follows effect approval policy, including tools described as read-only.",
+                json!({"server":{"type":"string"},"tool":{"type":"string"},"tools":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"string"}}}),
+                &["server"],
             ),
         ]
     }
@@ -493,7 +517,7 @@ impl ToolExtension for McpTools {
             return Some(crate::decode::<Search>(&call.arguments).map(|_| None));
         }
         if call.name == "mcp_select_tool" {
-            return Some(crate::decode::<Select>(&call.arguments).map(|_| None));
+            return Some(select_args(&call.arguments).map(|_| None));
         }
         let Ok(manager) = self.manager.lock() else {
             return Some(Err(ToolError("MCP owner failed".into())));
@@ -529,10 +553,38 @@ impl ToolExtension for McpTools {
                         Ok(ToolResult::text(serde_json::to_string(&response)?))
                     }
                     "mcp_select_tool" => {
-                        let args: Select = crate::decode(&call.arguments)?;
+                        let args = select_args(&call.arguments)?;
+                        let select_error = |tool: &str, error: ev_mcp::Error| format!(
+                            "tool {tool:?} on server {:?} was not selected: {error}. Use mcp_search with that server to find its exact name, then select only missing tools", args.server
+                        );
+                        if let Some(tools) = args.tools {
+                            let mut selected = serde_json::Map::new();
+                            let mut errors = serde_json::Map::new();
+                            for tool in tools {
+                                match manager.select(&args.server, &tool, cancelled) {
+                                    Ok(spec) => { selected.insert(tool, serde_json::to_value(spec)?); }
+                                    Err(error) => { errors.insert(tool.clone(), json!(select_error(&tool, error))); }
+                                }
+                            }
+                            let mut output = json!({"selected": selected, "errors": errors});
+                            // Store only whole definitions in the bounded journal reply.
+                            let mut text = serde_json::to_string(&output)?;
+                            if text.len() > crate::MAX_OUTPUT {
+                                output["selected"] = json!({});
+                                output["note"] = json!("Selected tools are callable next request but do not survive reload: reply exceeded the journal limit. Select in smaller batches to keep them on reload.");
+                                output["selected_names"] = json!(selected.keys().collect::<Vec<_>>());
+                                text = serde_json::to_string(&output)?;
+                            }
+                            return Ok(ToolResult {
+                                text,
+                                failed: selected.is_empty(),
+                                ..ToolResult::default()
+                            });
+                        }
+                        let tool = args.tool.expect("validated selection");
                         let selection = manager
-                            .select(&args.server, &args.tool, cancelled)
-                            .map_err(|e| ToolError(e.to_string()))?;
+                            .select(&args.server, &tool, cancelled)
+                            .map_err(|e| ToolError(select_error(&tool, e)))?;
                         let text = serde_json::to_string(&selection)?;
                         if text.len() <= crate::MAX_OUTPUT {
                             return Ok(ToolResult::text(text));

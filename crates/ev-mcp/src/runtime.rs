@@ -345,10 +345,10 @@ impl Manager {
             return Err(err("MCP turn is closed"));
         }
         if let Some(builtin) = self.builtin(server) {
-            let spec = builtin
-                .tools()
+            let mut tools = builtin.tools();
+            let spec = tools
                 .remove(remote)
-                .ok_or_else(|| err("MCP tool not found"))?;
+                .ok_or_else(|| unknown_tool(remote, tools.keys().map(String::as_str)))?;
             self.admit(Selection {
                 server: server.into(),
                 entry: None,
@@ -362,10 +362,10 @@ impl Manager {
         let peer = &self.peers[server];
         let catalog = peer.tools.as_ref().expect("ready catalog");
         let Some(spec) = catalog.tools.get(remote).cloned() else {
-            return Err(err(catalog.skipped.get(remote).map_or_else(
-                || "MCP tool not found".into(),
-                |why| format!("MCP tool {remote} cannot be offered: {why}"),
-            )));
+            return Err(catalog.skipped.get(remote).map_or_else(
+                || unknown_tool(remote, catalog.tools.keys().map(String::as_str)),
+                |why| err(format!("MCP tool {remote} cannot be offered: {why}")),
+            ));
         };
         let selection = Selection {
             server: server.into(),
@@ -380,9 +380,10 @@ impl Manager {
     /// first call checks the schema against the server, as every call does.
     pub fn restore(&mut self, server: &str, remote: &str, spec: ToolDefinition) -> Result<()> {
         if let Some(builtin) = self.builtin(server) {
-            if builtin.tools().get(remote) != Some(&spec) {
-                return Err(err("built-in MCP tool schema changed; select it again"));
-            }
+            let spec = builtin
+                .tools()
+                .remove(remote)
+                .ok_or_else(|| err("built-in MCP tool no longer exists"))?;
             return self.admit(Selection {
                 server: server.into(),
                 entry: None,
@@ -638,6 +639,29 @@ impl Drop for Manager {
     }
 }
 /// Whether a kept server still serves `entry`: what revalidation compares.
+fn unknown_tool<'a>(remote: &str, names: impl Iterator<Item = &'a str>) -> crate::Error {
+    let input: Vec<_> = remote.chars().take(128).collect();
+    let nearest = names.min_by_key(|name| {
+        let mut row: Vec<_> = (0..=input.len()).collect();
+        for c in name.chars() {
+            let mut diagonal = row[0];
+            row[0] += 1;
+            for (j, &d) in input.iter().enumerate() {
+                let old = row[j + 1];
+                row[j + 1] = (old + 1)
+                    .min(row[j] + 1)
+                    .min(diagonal + usize::from(c != d));
+                diagonal = old;
+            }
+        }
+        (row[input.len()], *name)
+    });
+    err(nearest.map_or_else(
+        || "MCP tool not found; this server lists no selectable tools".into(),
+        |name| format!("MCP tool not found; nearest tool is {name:?}"),
+    ))
+}
+
 fn same(entry: &Entry, kept: &Entry) -> bool {
     entry.name == kept.name && entry.source == kept.source && entry.fingerprint == kept.fingerprint
 }
@@ -1093,12 +1117,11 @@ done
         assert_eq!(manager.definitions(), vec![spec.clone()]);
         let mut restored = Manager::new(config, BTreeMap::new());
         restored.set_builtin(std::sync::Arc::new(BuiltinFixture));
-        let foreign = ToolDefinition {
-            description: "workspace copy".into(),
+        let logged = ToolDefinition {
+            description: "old built-in description".into(),
             ..spec.clone()
         };
-        assert!(restored.restore("ev_github", "echo", foreign).is_err());
-        restored.restore("ev_github", "echo", spec.clone()).unwrap();
+        restored.restore("ev_github", "echo", logged).unwrap();
         assert_eq!(restored.definitions(), vec![spec]);
     }
 
