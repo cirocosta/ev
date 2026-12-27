@@ -105,7 +105,8 @@ This excerpt of a recording shows the first line and one call. The reply's
 The file is created before the program runs, and each line is written when
 its call finishes, so a run that dies leaves what it read. `--record` refuses
 the file the program was read from, under any name or through standard
-input, since creating the recording would empty it. A recording holds the
+input, since creating the recording would empty it. `ev lisp debug` does not
+start a session when a write to the recording fails. A recording holds the
 tools' full replies, which include file contents and absolute paths. Treat
 one like the data it was made from.
 
@@ -118,9 +119,10 @@ kinds do not. `serde_json` keeps the object keys
 `$serde_json::private::Number` and `$serde_json::private::RawValue` for
 itself, and reads an object that starts with one of them back from text as
 another value. It also reads data nested less deep than a program may hold
-it: a line nests at most 128 deep, a few levels of which are the line's own.
-A recorded run that receives either stops with
-`the reply cannot be recorded`. Run that program without `--record`.
+it: a line is read at most 127 levels deep, a few of which are the line's
+own, so a call's reply records when its data nests at most 124 deep. A
+recorded run that receives either stops with `the reply cannot be recorded`.
+Run that program without `--record`.
 
 Replay applies the same rule to a file it did not write: it refuses a
 recording in which an object starts with one of those keys, and names the
@@ -225,9 +227,10 @@ or `group-by` is at, and `finish` leaves it.
 `stepi` stops between the operations of one form, where a variable can be
 mid-update. When an `assoc` result goes straight back into the variable it
 read, as a `reduce` accumulator's does, the variable is emptied before the
-`assoc` and filled after it, which updates the object in place without a
-copy. Between those two operations `print` and `info locals` show the
-variable as `null`. `step` and `next` do not stop there.
+`assoc` and filled after it. That lets the `assoc` update the object in
+place when nothing else holds it, and not copy it. Between those two
+operations `print` and `info locals` show the variable as `null`. `step` and
+`next` do not stop there.
 
 ## Program corpus and benchmark
 

@@ -5828,7 +5828,7 @@ fn lisp_runs_a_program_against_local_tools_or_a_recording_of_them() {
 }
 
 #[test]
-fn lisp_refuses_input_that_would_lose_a_program_or_hide_a_changed_one() {
+fn lisp_keeps_the_files_a_recording_must_not_empty() {
     let dir = lisp_fixture();
     let root = dir.path();
     let program = fs::read_to_string(root.join("sum.lisp")).unwrap();
@@ -5865,6 +5865,59 @@ fn lisp_refuses_input_that_would_lose_a_program_or_hide_a_changed_one() {
         .args(["lisp", "run", "-f", "-", "--record", "sum.lisp"]);
     fails(&bounded(ev), 2, "would overwrite the program");
     assert_eq!(fs::read_to_string(root.join("sum.lisp")).unwrap(), program);
+    // a recording that cannot be written fails before the program runs.
+    fails(
+        &run(
+            root,
+            &[
+                "lisp",
+                "debug",
+                "-e",
+                "(call \"write_file\" {\"path\": \"made.txt\", \"content\": \"x\"})",
+                "--record",
+                "missing/dir/out.jsonl",
+            ],
+        ),
+        1,
+        "missing/dir/out.jsonl",
+    );
+    assert!(!root.join("made.txt").exists());
+    // a run that cannot start leaves the recording that was there.
+    fs::write(root.join("kept.jsonl"), "{\"recording\":1}\n").unwrap();
+    for command in ["run", "debug"] {
+        fails(
+            &run(
+                root,
+                &[
+                    "lisp",
+                    command,
+                    "-e",
+                    "1",
+                    "--cwd",
+                    "missing",
+                    "--record",
+                    "kept.jsonl",
+                ],
+            ),
+            1,
+            "missing",
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("kept.jsonl")).unwrap(),
+            "{\"recording\":1}\n"
+        );
+    }
+    // a recording can go where nothing is kept, which cannot be emptied.
+    checked(run(
+        root,
+        &["lisp", "run", "-f", "sum.lisp", "--record", "/dev/null"],
+    ));
+}
+
+#[test]
+fn lisp_refuses_input_that_would_hide_a_changed_program() {
+    let dir = lisp_fixture();
+    let root = dir.path();
     fails(
         &run(root, &["lisp", "run", "-e", "1", "-e", "2"]),
         2,
@@ -5898,23 +5951,6 @@ fn lisp_refuses_input_that_would_lose_a_program_or_hide_a_changed_one() {
         1,
         "code mode cannot call get_goal",
     );
-    // a recording that cannot be written fails before the program runs.
-    fails(
-        &run(
-            root,
-            &[
-                "lisp",
-                "debug",
-                "-e",
-                "(call \"write_file\" {\"path\": \"made.txt\", \"content\": \"x\"})",
-                "--record",
-                "missing/dir/out.jsonl",
-            ],
-        ),
-        1,
-        "missing/dir/out.jsonl",
-    );
-    assert!(!root.join("made.txt").exists());
 }
 
 #[test]
