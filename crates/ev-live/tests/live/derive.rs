@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ev_live::row::Role;
+use ev_live::row::{Decision, Role};
 use ev_live::{Folder, Row, RowBody, RowId, SessionSnap, Signal, Tree};
 use ev_protocol::{Event, child_id};
 use serde_json::{Value, json};
@@ -425,11 +425,11 @@ fn notes(rows: &Tree<Row>) -> Vec<String> {
         .collect()
 }
 
-/// The approvals of the rows as `tool decision`.
-fn approvals(rows: &Tree<Row>) -> Vec<String> {
+/// The recorded decision and effect of each approval row.
+fn approvals(rows: &Tree<Row>) -> Vec<(Decision, &str)> {
     rows.iter()
         .filter_map(|row| match &*row.body {
-            RowBody::Tool(t) => t.reason.as_deref().map(str::to_owned),
+            RowBody::Approval(a) => Some((a.decision, &*a.effect)),
             _ => None,
         })
         .collect()
@@ -492,18 +492,15 @@ fn approval_journal() -> Vec<Event> {
 fn a_decision_updates_its_approval_row_wherever_it_is() {
     let events = approval_journal();
     let whole = same_every_way("approval", &events);
-    assert_eq!(approvals(&whole.rows), ["Denied: runs ls"]);
+    assert_eq!(approvals(&whole.rows), [(Decision::Denied, "runs ls")]);
     let mut folder = Folder::new(Arc::from("s"));
     folder.apply(signals(&events[..events.len() - 1]));
     let before = snap(&mut folder);
-    assert_eq!(
-        approvals(&before.rows),
-        ["Approval requested (historical): runs ls"]
-    );
+    assert_eq!(approvals(&before.rows), [(Decision::Pending, "runs ls")]);
     let id = before
         .rows
         .iter()
-        .find(|r| matches!(&*r.body, RowBody::Tool(t) if t.reason.is_some()))
+        .find(|r| matches!(&*r.body, RowBody::Approval(_)))
         .map(|r| (r.id, r.rev))
         .expect("approval row");
     folder.apply(signals(&events[events.len() - 1..]));
@@ -511,7 +508,7 @@ fn a_decision_updates_its_approval_row_wherever_it_is() {
     let now = after
         .rows
         .iter()
-        .find(|r| matches!(&*r.body, RowBody::Tool(t) if t.reason.is_some()))
+        .find(|r| matches!(&*r.body, RowBody::Approval(_)))
         .map(|r| (r.id, r.rev))
         .expect("approval row");
     assert_eq!(now.0, id.0, "the same row");
