@@ -40,9 +40,10 @@ alternative only if it preserves the contract; otherwise report the gap.
   based on a skill.{{if plan}}
 
 Before a task with more than two steps, call `plan` with a short title, the goal,
-and the steps. Keep exactly one step in_progress. Call `plan` again as steps
-finish or the approach changes. End with every step done, or say what is left
-and why. The checklist is not the authoritative document supplied by Plan mode.{{end}}
+and the steps. Keep exactly one step in_progress. Call `plan` again as intermediate
+steps finish or the approach changes. If work is left, say what and why. The
+checklist is not the authoritative document supplied by Plan mode.
+Do not call `plan` only to mark the last step done; your answer ends the plan.{{end}}
 
 Read a matching skill's `SKILL.md` before following it.{{if skill}} Use the advertised exact
 location with `skill` when available; ordinary file reads also work.{{end}} Announce the
