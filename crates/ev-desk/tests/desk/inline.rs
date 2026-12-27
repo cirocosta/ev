@@ -412,7 +412,7 @@ fn copying_a_shell_call_puts_its_whole_transcript_on_the_clipboard() {
     let text = rig.script.host().clipboard.clone().expect("a copy");
     assert!(text.starts_with("$ pwd; command -v luna"), "{text:?}");
     assert!(
-        text.contains("23200") || text.contains(".agi.local"),
+        text.contains("23200") || text.contains(".ev.local"),
         "the output: {text:?}"
     );
 }

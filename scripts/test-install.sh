@@ -94,12 +94,13 @@ test_global_git_ignore() {
     local repo="$work/ignore probe" expected="$work/expected ignore" custom="$work/dot files/custom ignore"
     mkdir -p "$repo" "$XDG_CONFIG_HOME/git" "$(dirname -- "$custom")"
     git -C "$repo" init --quiet
-    mkdir -p "$repo/nested/.ev.local" "$repo/.agi.local"
-    printf '%s' '.agi.local/' >"$XDG_CONFIG_HOME/git/ignore"
-    printf '%s\n' '.agi.local/' '.ev.local/' >"$expected"
+    mkdir -p "$repo/nested/.ev.local" "$repo/cache-output"
+    printf '%s' 'cache-output/' >"$XDG_CONFIG_HOME/git/ignore"
+    printf '%s\n' 'cache-output/' '.ev.local/' >"$expected"
     run_make install || fail 'install with Git default excludes'
     cmp -s "$expected" "$XDG_CONFIG_HOME/git/ignore" || fail 'default ignores were not preserved and extended'
-    git -C "$repo" check-ignore nested/.ev.local/probe .agi.local/probe >/dev/null || fail 'default global ignore not in effect'
+    git -C "$repo" check-ignore -q nested/.ev.local/probe || fail 'default global ignore not in effect'
+    git -C "$repo" check-ignore -q cache-output/probe || fail 'existing global ignore not in effect'
     run_make install || fail 'reinstall with Git default excludes'
     cmp -s "$expected" "$XDG_CONFIG_HOME/git/ignore" || fail 'reinstall duplicated the ignore rule'
 
@@ -232,7 +233,7 @@ EOF
 printf '%s\n' '-'
 EOF
     chmod +x "$work/commands/uname" "$work/commands/lipo" "$fixture/packaging/macos/signing.sh"
-    printf '%s\n' '.agi.local/' >"$XDG_CONFIG_HOME/git/ignore"
+    printf '%s\n' 'cache-output/' >"$XDG_CONFIG_HOME/git/ignore"
     cp "$XDG_CONFIG_HOME/git/ignore" "$work/pre-package ignore"
     if run_make macos-app; then fail 'fixture binary check unexpectedly succeeded'; fi
     cmp -s "$work/pre-package ignore" "$XDG_CONFIG_HOME/git/ignore" || fail 'packaging changed global ignores'

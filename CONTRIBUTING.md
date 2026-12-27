@@ -28,8 +28,7 @@ model smoke test is separate; configure it deliberately.
 ## Scratch files and Git ignore
 
 Use `.ev.local/` for local task evidence unless the project specifies another
-location. New recordings and development fixtures use it too. Existing
-`.agi.local/` files are left in place.
+location. New recordings and development fixtures use it too.
 
 `make install` adds `.ev.local/` to your global Git excludes file, using your
 configured `core.excludesFile` or Git’s default `$XDG_CONFIG_HOME/git/ignore`
