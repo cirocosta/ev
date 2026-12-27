@@ -2776,7 +2776,7 @@ async fn prepared_stream_serializes_session_error_code_as_text() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_read_only_retry_is_not_handed_a_volume_session_that_can_write() {
+async fn legacy_permissions_do_not_change_volume_session_identity() {
     let (_root, app) = fixture(true);
     let id = "f".repeat(32);
     let create = async |mode: &str| {
@@ -2787,12 +2787,15 @@ async fn a_read_only_retry_is_not_handed_a_volume_session_that_can_write() {
         serde_json::from_slice::<Value>(last).unwrap()
     };
     let created = create("ask").await;
-    assert_eq!(created["result"]["permissions"], "ask", "{created}");
-    let refused = create("read-only").await;
-    assert_eq!(refused["type"], "error", "{refused}");
-    assert_eq!(refused["code"], "conflict", "{refused}");
-    // the same request again still finds the session.
-    assert_eq!(create("ask").await["result"]["permissions"], "ask");
+    assert_eq!(created["type"], "result", "{created}");
+    assert_eq!(created["result"]["permissions"], "full-access");
+    for mode in ["read-only", "full-access"] {
+        let retried = create(mode).await;
+        assert_eq!(retried["type"], "result", "{retried}");
+        for field in ["id", "incarnation", "volume", "permissions"] {
+            assert_eq!(retried["result"][field], created["result"][field]);
+        }
+    }
     app.sessions.shutdown().unwrap();
 }
 
@@ -3090,7 +3093,7 @@ async fn identity_owner_device_uses_the_same_domain() {
     clippy::too_many_lines,
     reason = "both clients share one ordered command and receipt scenario"
 )]
-async fn decision_take_control_is_target_bound_and_receipts_do_not_claim() {
+async fn question_take_control_is_target_bound_and_receipts_do_not_claim() {
     use ev_protocol::model::{Message, ToolCall};
 
     #[derive(Clone)]
@@ -3137,192 +3140,178 @@ async fn decision_take_control_is_target_bound_and_receipts_do_not_claim() {
         }
     }
 
-    for target in ["question", "approval"] {
-        let (root, mut app) = fixture(true);
-        let (name, arguments) = if target == "question" {
-            (
-                "ask",
-                json!({"questions":[{"question":"Which scope?","options":[{"title":"small"},{"title":"large"}]}]}),
-            )
-        } else {
-            (
-                "write_file",
-                json!({"path":"fixture-output","content":"fixture"}),
-            )
-        };
-        let mut config = ev_session::Config::new(root.path().join("decision-sessions"));
-        config.user_home = root.path().to_owned();
-        config.config_directory = root.path().to_owned();
-        config.runtime = Some(std::sync::Arc::new(DecisionModel(ToolCall {
-            id: "decision-call".into(),
-            name: name.into(),
-            arguments,
-        })));
-        app.shared_mut().sessions = std::sync::Arc::new(ev_session::Manager::open(config).unwrap());
-        let id = "a".repeat(32);
-        let session = app
-            .sessions
-            .create(
-                &id,
-                root.path().to_str().unwrap(),
-                vec![],
-                ev_protocol::Settings {
-                    provider: "fixture".into(),
-                    model: "decision-fixture".into(),
-                    permissions: "ask".into(),
-                    ..Default::default()
-                },
-                None,
-            )
+    let target = "question";
+    let (root, mut app) = fixture(true);
+    let name = "ask";
+    let arguments = json!({"questions":[{"question":"Which scope?","options":[{"title":"small"},{"title":"large"}]}]});
+    let mut config = ev_session::Config::new(root.path().join("decision-sessions"));
+    config.user_home = root.path().to_owned();
+    config.config_directory = root.path().to_owned();
+    config.runtime = Some(std::sync::Arc::new(DecisionModel(ToolCall {
+        id: "decision-call".into(),
+        name: name.into(),
+        arguments,
+    })));
+    app.shared_mut().sessions = std::sync::Arc::new(ev_session::Manager::open(config).unwrap());
+    let id = "a".repeat(32);
+    let session = app
+        .sessions
+        .create(
+            &id,
+            root.path().to_str().unwrap(),
+            vec![],
+            ev_protocol::Settings {
+                provider: "fixture".into(),
+                model: "decision-fixture".into(),
+                permissions: "ask".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let route = crate::router(app.clone());
+    let command = |client: &str, body: Value| {
+        let request = Request::post(format!("/v1/sessions/{id}/commands"))
+            .header("X-Ev-Client", client)
+            .body(Body::from(body.to_string()))
             .unwrap();
-        let route = crate::router(app.clone());
-        let command = |client: &str, body: Value| {
-            let request = Request::post(format!("/v1/sessions/{id}/commands"))
-                .header("X-Ev-Client", client)
-                .body(Body::from(body.to_string()))
-                .unwrap();
-            route.clone().oneshot(request)
-        };
-        let wait_for = |status| {
-            let session = session.clone();
-            async move {
-                tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                    loop {
-                        let info = session.info();
-                        if info["status"] == status {
-                            return info;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        route.clone().oneshot(request)
+    };
+    let wait_for = |status| {
+        let session = session.clone();
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let info = session.info();
+                    if info["status"] == status {
+                        return info;
                     }
-                })
-                .await
-                .unwrap()
-            }
-        };
-        let decision = |id: &Value, outcome, take_control| {
-            let mut body = if target == "question" {
-                if outcome {
-                    json!({"type":"question.answer","question":id,"answers":[{"text":"small"}]})
-                } else {
-                    json!({"type":"question.answer","question":id,"reason":"not now"})
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                 }
-            } else {
-                json!({"type":"approval.decide","approval":id,"approved":outcome})
-            };
-            if take_control {
-                body["take_control"] = json!(true);
-            }
-            body
-        };
-
-        assert_eq!(
-            command("desk", json!({"type":"control.claim"}))
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::OK
-        );
-        let input =
-            |id| json!({"type":"input.submit","id":id,"text":"request a decision","mode":"steer"});
-        assert_eq!(
-            command("desk", input("b".repeat(32)))
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::OK
-        );
-        let first = wait_for(target).await[target]["id"].clone();
-        assert_eq!(
-            command("desk", decision(&first, false, false))
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::OK
-        );
-        wait_for("idle").await;
-        assert_eq!(
-            command("desk", input("c".repeat(32)))
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::OK
-        );
-        let second = wait_for(target).await[target]["id"].clone();
-        assert_ne!(first, second);
-        let sub = session.subscribe(0).unwrap();
-        let control_frames = || {
-            sub.receiver
-                .try_iter()
-                .filter(|p| p.event["type"] == "control")
-                .count()
-        };
-        let stale = command("phone", decision(&first, true, true))
+            })
             .await
-            .unwrap();
-        assert_eq!(stale.status(), StatusCode::CONFLICT);
-        assert_eq!(value(stale).await["code"], "conflict");
-        assert_eq!(session.info()[target]["id"], second);
-        assert_eq!(session.info()["controller"], "desk");
-        assert_eq!(control_frames(), 0);
+            .unwrap()
+        }
+    };
+    let decision = |id: &Value, outcome, take_control| {
+        let mut body = if outcome {
+            json!({"type":"question.answer","question":id,"answers":[{"text":"small"}]})
+        } else {
+            json!({"type":"question.answer","question":id,"reason":"not now"})
+        };
+        if take_control {
+            body["take_control"] = json!(true);
+        }
+        body
+    };
 
-        let accepted = decision(&second, true, true);
-        let mut malformed = accepted.clone();
-        malformed["take_control"] = json!("true");
+    assert_eq!(
+        command("desk", json!({"type":"control.claim"}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    let input =
+        |id| json!({"type":"input.submit","id":id,"text":"request a decision","mode":"steer"});
+    assert_eq!(
+        command("desk", input("b".repeat(32)))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    let first = wait_for(target).await[target]["id"].clone();
+    assert_eq!(
+        command("desk", decision(&first, false, false))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    wait_for("idle").await;
+    assert_eq!(
+        command("desk", input("c".repeat(32)))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    let second = wait_for(target).await[target]["id"].clone();
+    assert_ne!(first, second);
+    let sub = session.subscribe(0).unwrap();
+    let control_frames = || {
+        sub.receiver
+            .try_iter()
+            .filter(|p| p.event["type"] == "control")
+            .count()
+    };
+    let stale = command("phone", decision(&first, true, true))
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(value(stale).await["code"], "conflict");
+    assert_eq!(session.info()[target]["id"], second);
+    assert_eq!(session.info()["controller"], "desk");
+    assert_eq!(control_frames(), 0);
+
+    let accepted = decision(&second, true, true);
+    let mut malformed = accepted.clone();
+    malformed["take_control"] = json!("true");
+    assert_eq!(
+        command("phone", malformed).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    let refused = command("phone", decision(&second, true, false))
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(value(refused).await["code"], "not_controller");
+    if target == "question" {
+        let mut invalid = accepted.clone();
+        invalid["answers"] = json!([{"options":[99]}]);
         assert_eq!(
-            command("phone", malformed).await.unwrap().status(),
+            command("phone", invalid).await.unwrap().status(),
             StatusCode::BAD_REQUEST
         );
-        let refused = command("phone", decision(&second, true, false))
-            .await
-            .unwrap();
-        assert_eq!(refused.status(), StatusCode::CONFLICT);
-        assert_eq!(value(refused).await["code"], "not_controller");
-        if target == "question" {
-            let mut invalid = accepted.clone();
-            invalid["answers"] = json!([{"options":[99]}]);
-            assert_eq!(
-                command("phone", invalid).await.unwrap().status(),
-                StatusCode::BAD_REQUEST
-            );
-        }
-        assert_eq!(session.info()["controller"], "desk");
-        assert_eq!(session.info()[target]["id"], second);
-        assert_eq!(control_frames(), 0);
-        assert_eq!(
-            command("phone", accepted.clone()).await.unwrap().status(),
-            StatusCode::OK
-        );
-        assert_eq!(session.info()["controller"], "phone");
-        assert_eq!(control_frames(), 1);
-        assert_eq!(
-            command("desk", json!({"type":"control.claim"}))
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::OK
-        );
-        assert_eq!(control_frames(), 1);
-        assert_eq!(
-            command("phone", accepted).await.unwrap().status(),
-            StatusCode::OK
-        );
-        assert_eq!(session.info()["controller"], "desk");
-        assert_eq!(control_frames(), 0);
-        let record = if target == "question" {
-            "answer"
-        } else {
-            "decision"
-        };
-        assert_eq!(
-            session
-                .events()
-                .iter()
-                .filter(|e| e["type"] == record)
-                .count(),
-            2
-        );
-        app.sessions.shutdown().unwrap();
     }
+    assert_eq!(session.info()["controller"], "desk");
+    assert_eq!(session.info()[target]["id"], second);
+    assert_eq!(control_frames(), 0);
+    assert_eq!(
+        command("phone", accepted.clone()).await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert_eq!(session.info()["controller"], "phone");
+    assert_eq!(control_frames(), 1);
+    assert_eq!(
+        command("desk", json!({"type":"control.claim"}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(control_frames(), 1);
+    assert_eq!(
+        command("phone", accepted).await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert_eq!(session.info()["controller"], "desk");
+    assert_eq!(control_frames(), 0);
+    let record = if target == "question" {
+        "answer"
+    } else {
+        "decision"
+    };
+    assert_eq!(
+        session
+            .events()
+            .iter()
+            .filter(|e| e["type"] == record)
+            .count(),
+        2
+    );
+    app.sessions.shutdown().unwrap();
 }
 
 async fn claim(app: &App, id: &str) -> Response {
@@ -4148,26 +4137,13 @@ async fn create_claim_and_replay_preserve_cursor_contract() {
     assert!(frames[1].get("seq").is_none());
 }
 #[tokio::test]
-async fn create_takes_each_permission_mode_and_a_command_changes_none() {
+async fn create_ignores_legacy_permissions_and_reports_full_access() {
     let (root, app) = fixture(true);
     let create = async |id: String, mode: &str| {
         let body = json!({"id":id,"cwd":root.path(),"permissions":mode}).to_string();
         request(app.clone(), "POST", "/v1/sessions", &body).await
     };
-    for mode in ["", "readonly", "write"] {
-        let response = create("d".repeat(32), mode).await;
-        // an empty mode takes the server's default.
-        if mode.is_empty() {
-            assert_eq!(response.status(), StatusCode::OK);
-            continue;
-        }
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{mode}");
-        let refusal = value(response).await;
-        let error = refusal["error"].as_str().unwrap();
-        assert!(error.contains("read-only"), "{error}");
-    }
-    // the mode is fixed when the session starts: no command sets or leaves it.
-    for (index, (mode, other)) in [("read-only", "full-access"), ("ask", "read-only")]
+    for (index, mode) in ["", "ask", "read-only", "full-access"]
         .into_iter()
         .enumerate()
     {
@@ -4176,7 +4152,7 @@ async fn create_takes_each_permission_mode_and_a_command_changes_none() {
         assert_eq!(response.status(), StatusCode::OK, "{mode}");
         // the row names the mode beside the model, not the settings.
         let created = value(response).await;
-        assert_eq!(created["permissions"], mode, "{created}");
+        assert_eq!(created["permissions"], "full-access", "{created}");
         assert!(created.get("settings").is_none(), "{created}");
         let listed = value(request(app.clone(), "GET", "/v1/sessions", "").await).await;
         let row = listed
@@ -4184,9 +4160,9 @@ async fn create_takes_each_permission_mode_and_a_command_changes_none() {
             .unwrap()
             .iter()
             .find(|row| row["id"] == id);
-        assert_eq!(row.unwrap()["permissions"], mode, "{listed}");
+        assert_eq!(row.unwrap()["permissions"], "full-access", "{listed}");
         assert_eq!(claim(&app, &id).await.status(), StatusCode::OK);
-        let change = json!({"type":"settings.change","permissions":other}).to_string();
+        let change = json!({"type":"settings.change","permissions":"read-only"}).to_string();
         let path = format!("/v1/sessions/{id}/commands");
         let response = request(app.clone(), "POST", &path, &change).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{mode}");
@@ -4194,28 +4170,14 @@ async fn create_takes_each_permission_mode_and_a_command_changes_none() {
         let response = request(app.clone(), "POST", &path, &change).await;
         assert_eq!(response.status(), StatusCode::OK, "{mode}");
         let events = app.sessions.get(&id).unwrap().events();
-        assert_eq!(events[0]["session"]["settings"]["permissions"], mode);
+        assert_eq!(
+            events[0]["session"]["settings"]["permissions"],
+            "full-access"
+        );
         // the change of effort is the only settings record.
         let changes: Vec<_> = events.iter().filter(|e| e["type"] == "settings").collect();
         assert_eq!(changes.len(), 1);
         assert!(changes[0]["settings"].get("permissions").is_none());
-    }
-    // an existing id answers with the session it names and its mode. A
-    // caller that asked for read-only is never handed one that can write.
-    let (read_only, asks) = ("0".repeat(32), "1".repeat(32));
-    let response = create(asks.clone(), "read-only").await;
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    assert_eq!(value(response).await["code"], "conflict");
-    for (id, mode, kept) in [
-        (&asks, "ask", "ask"),
-        (&asks, "", "ask"),
-        (&read_only, "read-only", "read-only"),
-        (&read_only, "", "read-only"),
-        (&read_only, "full-access", "read-only"),
-    ] {
-        let response = create(id.clone(), mode).await;
-        assert_eq!(response.status(), StatusCode::OK, "{mode}");
-        assert_eq!(value(response).await["permissions"], kept, "{mode}");
     }
     app.sessions.shutdown().unwrap();
 }
@@ -4445,7 +4407,7 @@ async fn create_retry_survives_removed_provider() {
         let mut restricted = body.clone();
         restricted["permissions"] = json!("read-only");
         let response = request(app.clone(), "POST", "/v1/sessions", &restricted.to_string()).await;
-        assert_eq!(response.status(), StatusCode::CONFLICT, "{restricted}");
+        assert_eq!(response.status(), StatusCode::OK, "{restricted}");
     }
     let mut collision = requests[0].clone();
     collision["general"] = json!(true);

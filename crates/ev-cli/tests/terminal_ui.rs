@@ -355,11 +355,6 @@ fn an_interrupt_names_the_shells_that_keep_running() {
 }
 
 #[test]
-fn a_pending_file_approval_shows_the_proposal_live_and_on_resume() {
-    client_notice_case("file_approval");
-}
-
-#[test]
 fn plan_preview_distinguishes_the_presented_revision_from_new_edits() {
     client_notice_case("plan_preview");
 }

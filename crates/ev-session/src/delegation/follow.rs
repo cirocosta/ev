@@ -703,11 +703,6 @@ fn observe_batch(batch: Batch) -> Vec<(Follow, bool)> {
             }
             true
         });
-    for (follow, finished) in &observed {
-        if *finished && follow.task.outcome.is_some() {
-            session.finish_delegated_approval(&follow.id);
-        }
-    }
     if recorded {
         session.start_turn();
     }
@@ -715,7 +710,7 @@ fn observe_batch(batch: Batch) -> Vec<(Follow, bool)> {
 }
 
 /// Observe what `follow`'s child recorded since the last time, and pass
-/// its activity and approval to the parent `session`.
+/// its activity to the parent `session`.
 fn observe(session: &Session, follow: &mut Follow) {
     #[cfg(test)]
     if faults::PANIC
@@ -733,9 +728,6 @@ fn observe(session: &Session, follow: &mut Follow) {
     follow.task.follow(end, &lines);
     for activity in follow.task.activities() {
         session.child_activity(&follow.id, "", activity);
-    }
-    if follow.task.outcome.is_none() {
-        session.reconcile_child_approval(&follow.child, &follow.id, follow.task.turn.as_deref());
     }
 }
 

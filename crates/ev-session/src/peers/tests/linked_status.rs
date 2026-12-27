@@ -1,5 +1,5 @@
 use super::*;
-use crate::LinkedStatus::{self, ObservedRunning, Unknown, WaitingApproval, WaitingQuestion};
+use crate::LinkedStatus::{self, ObservedRunning, Unknown, WaitingQuestion};
 
 struct Scope {
     parent: String,
@@ -87,23 +87,11 @@ fn linked_observation_is_read_only_and_samples_real_worker() {
 }
 
 #[test]
-fn linked_observation_distinguishes_blocking_waits_from_real_work() {
+fn linked_observation_distinguishes_a_blocking_question_from_real_work() {
     let fixture = Fixture::new();
     let parent = fixture.session("root", &new_id(), None);
     let scope = Scope::new(&parent);
     let question = fixture.child(&parent, "question", "q");
-    let approval_id = ev_protocol::child_id(&scope.parent, "a");
-    record(&parent, &approval_id, "a", "");
-    let approval = fixture.session_with_permissions(
-        "approval",
-        &approval_id,
-        Some(Parent {
-            session: scope.parent.clone(),
-            call: "a".into(),
-            machine: String::new(),
-        }),
-        "ask",
-    );
     let script = fixture.script("question");
     let queries =
         json!([{"question":"Which scope?","options":[{"title":"small"},{"title":"large"}]}]);
@@ -143,18 +131,10 @@ fn linked_observation_distinguishes_blocking_waits_from_real_work() {
             )
             .unwrap();
     }
-    fixture.script("approval").reply(call(
-        "write",
-        "write_file",
-        json!({"path":"not-approved","content":"fixture"}),
-    ));
-    approval.submit("client", input("ask permission")).unwrap();
-    wait(|| question.info()["question"].is_object() && approval.info()["approval"].is_object());
-    wait(|| {
-        scope.statuses(&fixture.manager, &[&question.id(), &approval_id])
-            == [WaitingQuestion, WaitingApproval]
-    });
-    assert!(!fixture.root.join("not-approved").exists());
+    assert_eq!(
+        scope.statuses(&fixture.manager, &[&question.id()]),
+        [WaitingQuestion]
+    );
     script.release.store(true, Ordering::Release);
 }
 

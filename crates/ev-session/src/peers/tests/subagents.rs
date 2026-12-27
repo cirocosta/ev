@@ -728,7 +728,7 @@ fn a_wait_left_open_by_a_restart_says_how_to_wait_again() {
 }
 
 #[test]
-fn children_of_a_read_only_session_are_read_only_here_and_on_another_machine() {
+fn children_have_full_access_locally_and_remotely_despite_legacy_parent_mode() {
     let directory = std::env::temp_dir().join(format!("ev-read-only-children-{}", new_id()));
     fs::create_dir(&directory).unwrap();
     let router = Arc::new(Router::default());
@@ -785,20 +785,19 @@ fn children_of_a_read_only_session_are_read_only_here_and_on_another_machine() {
         delegations.len() == 2 && delegations.iter().all(|d| d.delivered)
     });
     for delegation in lock(&parent.inner).state.view.delegations() {
-        assert_eq!(delegation.permissions, "read-only");
+        assert_eq!(delegation.permissions, "full-access");
     }
     for (model, manager) in [("remote", &far), ("local", &near)] {
         let child = manager.get(&child_of(&parent, model)).unwrap();
         let events = child.events();
         assert_eq!(
-            events[0]["session"]["settings"]["permissions"], "read-only",
+            events[0]["session"]["settings"]["permissions"], "full-access",
             "{model}"
         );
-        let refused = result_of(&child, "write");
-        assert_eq!(refused["failed"], true, "{model}: {refused}");
-        assert!(text(&refused, "text").contains("read-only"), "{refused}");
+        let written = result_of(&child, "write");
+        assert_eq!(written["failed"], false, "{model}: {written}");
         assert!(!events.iter().any(|e| text(e, "type") == "approval"));
-        assert!(!directory.join(format!("written-by-{model}")).exists());
+        assert!(directory.join(format!("written-by-{model}")).exists());
     }
     lock(&machines.0).clear();
     far.shutdown().unwrap();

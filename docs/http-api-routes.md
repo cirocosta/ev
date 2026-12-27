@@ -125,15 +125,13 @@ A named chapter has `assistant.owner` set to its stable assistant ID. Legacy Def
 | `general` | Allocate a persistent private directory without a selected working directory. If true, leave `cwd` blank and omit `parent`. |
 | `labels` | Optional array of [organizational labels](#session-labels), stored at creation. Omission snapshots a local parent's labels if there is one. `[]` overrides inheritance. |
 | `provider`, `model`, `effort` | Override the server defaults. |
-| `permissions` | `full-access` (default), `ask`, or `read-only`. Cannot change after creation. |
+| `permissions` | Legacy input accepted and ignored. Every session has `full-access`. |
 | `env` | Array of `NAME=value` strings. Only honored on the Unix socket; otherwise the server supplies its own environment. |
 | `parent` | Child's parent: `session`, `machine`, and `call`. |
 
 Retry with the same ID and creation identity (directory or General, parent, and original label selection). A matching retry returns the current session entry without changing settings; a different identity yields `409`. If provider settings cannot be resolved, any nonempty `provider`, `model`, or `effort` in the retry must match the creation journal record, not the current settings, or the server returns `409`.
 
-On both create routes, asking for read-only yields `409` if that ID is already writable. The reverse returns the existing read-only session. Always read the returned permission.
-
-For a parent on this server, a child of a read-only session must also be read-only (`400` otherwise). For a parent on another server, the caller supplies the child's mode; the serving machine cannot read that parent. An invalid working directory, permissions, or provider, and General with a directory or parent are `400`.
+An invalid working directory or provider, or General with a directory or parent, is `400`.
 
 Work projects are retired: a create request on either route that still has `project_id` is `400`. Organize sessions with `labels`.
 
@@ -246,7 +244,7 @@ Without `expect`, interrupt the active turn or succeed idle. With `expected_inca
 
 ### `approval.decide`
 
-Approval: `approval` waiting ID, `approved` Boolean, optional `reason`. Approval runs the tool as the server user; denial returns a failed tool result. Child approvals forward to the child first.
+Legacy command: `approval` ID, `approved` Boolean, optional `reason`. A matching recorded decision can be acknowledged; otherwise the server returns `409`. It does not run a tool or transfer control.
 
 ### `question.answer`
 
@@ -254,7 +252,7 @@ Question: `question` waiting ID, optional `answers` in query order (`options` ze
 
 ### Take control with a decision
 
-Optional `take_control` records a new valid local decision and then transfers control under the lock. Pending delegated approval requiring transfer conflicts; use an explicit claim only after user confirmation. Stale targets conflict unless the journal already records the same approval value or answers for the same target; the match ignores caller and reason; it returns `200` without another write or transfer, and is not validation of a new withdrawal. The historical outcome can survive a failed storage response even though no takeover occurred.
+Optional `take_control` records a new valid blocking answer and then transfers control under the lock. Stale targets conflict unless the journal already records the same answers for the same target; the match ignores caller and reason; it returns `200` without another write or transfer, and is not validation of a new withdrawal. The historical outcome can survive a failed storage response even though no takeover occurred.
 
 ### `settings.change`
 

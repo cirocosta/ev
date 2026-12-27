@@ -637,13 +637,10 @@ impl App {
     fn ask(input: &[String]) -> Result<()> {
         let args = Args::parse(input, &[], &["json", "stdin", "plan"])?;
         let app = Self::find()?;
-        if args.continues() {
-            keeps_permissions(&args)?;
-            if args.has("cwd") {
-                return Err(Error::Usage(
-                    "--id continues a session in its own directory; it excludes --cwd".into(),
-                ));
-            }
+        if args.continues() && args.has("cwd") {
+            return Err(Error::Usage(
+                "--id continues a session in its own directory; it excludes --cwd".into(),
+            ));
         }
         let prompt = session_prompt(&args)?;
         if prompt.is_empty() {
@@ -1114,7 +1111,6 @@ impl App {
                     "--input and --id are unsupported for ev {command}"
                 )));
             }
-            keeps_permissions(&args)?;
             keeps_directory(command, &args)?;
             if !terminal {
                 return Err(Error::Message("resume needs a terminal".into()));
@@ -1570,7 +1566,6 @@ pub(crate) fn session_settings(
         (&mut settings.provider, args.get("provider")),
         (&mut settings.model, args.get("model")),
         (&mut settings.effort, args.get("effort")),
-        (&mut settings.permissions, args.get("permissions")),
     ] {
         if !value.is_empty() {
             value.clone_into(field);
@@ -1651,17 +1646,6 @@ fn keeps_directory(command: &str, args: &Args) -> Result<()> {
         return Err(Error::Usage(format!(
             "the session keeps its own directory; ev {command} takes no --cwd"
         )));
-    }
-    Ok(())
-}
-
-/// A session's permissions are fixed when it starts; asking an existing
-/// one for less must not look as if it worked.
-fn keeps_permissions(args: &Args) -> Result<()> {
-    if args.has("permissions") {
-        return Err(Error::Usage(
-            "--permissions applies when a session starts; an existing session keeps its own".into(),
-        ));
     }
     Ok(())
 }

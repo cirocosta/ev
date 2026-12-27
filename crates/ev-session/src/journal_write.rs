@@ -17,14 +17,11 @@ struct ReplayedRecords {
     queued_input: Option<String>,
 }
 
-fn check_storage_replay(owner: &Inner, mode: ReplayMode) -> Result<()> {
+fn check_storage_replay(owner: &Inner) -> Result<()> {
     if owner.unloaded {
         return Err(SessionError::closed());
     }
-    if owner.cancel.is_some()
-        || owner.saving
-        || (mode == ReplayMode::JournalOnly && owner.forwarding)
-    {
+    if owner.cancel.is_some() || owner.saving {
         return Err(SessionError::conflict(
             "the session is stopping after a storage failure; retry once it settles",
         ));
@@ -289,7 +286,7 @@ impl Session {
     }
 
     fn repair_storage_pending(&self, owner: &mut Inner) -> Result<()> {
-        check_storage_replay(owner, ReplayMode::SettleWork)?;
+        check_storage_replay(owner)?;
         let cause = owner.broken.clone();
         let interrupted_turn = owner.state.turn.is_some();
         let ReplayedRecords {
@@ -352,7 +349,7 @@ impl Session {
     /// Publish the repaired journal without settling turns, inputs, or launches.
     /// Callers must check whether the pending records belong to their operation.
     pub(super) fn replay_journal_only(&self, owner: &mut Inner) -> Result<()> {
-        check_storage_replay(owner, ReplayMode::JournalOnly)?;
+        check_storage_replay(owner)?;
         self.replay_records(owner, ReplayMode::JournalOnly)?;
         if owner.state.turn.is_none() {
             owner.recovery_usage = ev_protocol::model::Usage::default();

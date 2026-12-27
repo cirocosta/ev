@@ -10,7 +10,7 @@ a session without losing its state. Build ev using the [README](../README.md).
 | Have a session do something later, once or repeatedly | [Timers and tickers](#run-a-session-on-a-timer-or-ticker) |
 | Pair a phone or work from iOS | [iOS](ios.md) |
 | Connect a server, configure providers, or run remote work | [Remote](remote.md) |
-| Understand tools, approvals, files, and shell execution | [Tools](tools.md) |
+| Understand tools, files, and shell execution | [Tools](tools.md) |
 | Write a client or script against the server | [HTTP guide](http-api.md) · [Route reference](http-api-routes.md) |
 | Understand the implementation or contribute | [Architecture](architecture.md) · [Contributing](../CONTRIBUTING.md) |
 
@@ -26,7 +26,7 @@ a session without losing its state. Build ev using the [README](../README.md).
    ev --permissions ask "Explain how this repository is organized. Do not edit anything."
    ```
 
-   Omit the prompt to start idle. Check the directory, permission mode, and
+   Omit the prompt to start idle. Check the directory and
    model in the banner. `/help` lists terminal commands.
    A prompt that is only a command-like word or a near typo, such as `ev ls`
    or `ev models`, is refused with the command you probably meant. Use
@@ -34,9 +34,7 @@ a session without losing its state. Build ev using the [README](../README.md).
    arguments require an explicit prompt: quote the entire message, use
    `ev ask`, or put `--` before its first word. An unknown multi-word
    command must not accidentally start a session.
-3. If an approval appears, read the effect before answering. `y` or `yes`
-   allows it; `n`, an empty answer, or Esc denies it. A question instead asks
-   for an option or free text. Prefix a numeric answer with `=` when you
+3. A question asks for an option or free text. Prefix a numeric answer with `=` when you
    mean text, not an option number.
 4. Press Ctrl-D at an empty prompt to detach. The work continues on the
    server. Use the printed `ev resume ID` to return.
@@ -50,18 +48,9 @@ A session recorded before its sources, as Desk starts them, keeps its
 queued input across a server restart, and the server goes on with the
 preparation. A failed preparation waits for you to retry it.
 
-### Choose permissions before starting
+### Tool access
 
-| Mode | What happens |
-| --- | --- |
-| `full-access` (default) | Tool calls normally run without asking. Some actions still require a decision. |
-| `ask` | Reads run without asking; actions such as writing files or running a shell normally request approval. |
-| `read-only` | Effects are refused, without asking. Use it for reviews that must not change the workspace. |
-
-**Permissions are not a sandbox.** Tools run with the access of their
-execution account and environment. You cannot change a session's permission
-mode after creation. Use a new session, or see [tool permissions](tools.md)
-and [remote execution](remote.md).
+Tools run with the server account’s access. Legacy permission settings are accepted but ignored. Use operating-system isolation or a VM when work must be isolated.
 
 ### Pick a provider or model
 
@@ -121,8 +110,7 @@ It differs from other sessions:
 
 The assistant can also work on other sessions when you ask it to, as the
 sections below describe. It needs no control of its own session for these
-operations, but a change of control after it proposes one refuses it. One
-approval shows at most 4 KiB.
+operations. A change of control while applying a batch can stop later rows.
 
 ### Named assistants
 
@@ -147,9 +135,7 @@ Ask the assistant to list sessions by status or age since the last
 journal update. A filtered page can be empty even when another page
 exists; continue from `next_after` while `has_more` is true.
 
-`session_inspect` takes an exact session ID on the same server. It follows
-the same verified-tree and `approvals.sessions.read_outside_tree` rules as
-`session_read`. Inspection does not claim, load, recover, or start the target.
+`session_inspect` takes an exact session ID on the same server. Inspection does not claim, load, recover, or start the target.
 For unloaded targets it reports committed records, with live activity
 unknown. A recorded idle state or an empty blocker list does not establish
 that the work is finished or that it is safe to archive.
@@ -157,9 +143,7 @@ that the work is finished or that it is safe to archive.
 ### Edit session metadata on demand
 
 The standing assistant can propose local title and summary edits in
-`session_update`. You must approve the exact batch, including
-replacement of any human-set title. Review the full approval details before
-deciding. Each target has its own outcome: if a supplied field changed, the
+`session_update`. Each target has its own outcome: if a supplied field changed, the
 server refuses both fields for that target, but may apply other rows. Omitted
 fields stay unchanged. A saved summary includes the target journal sequence
 it covers and the assistant that saved it.
@@ -167,10 +151,7 @@ it covers and the assistant that saved it.
 A delegated summary is at most 2 KiB.
 
 Delegated edits require a loaded target without a controller. They neither
-load a dormant target nor claim control or start a turn. A too-large batch
-is refused rather than clipped. Setting either `approvals.sessions.update_metadata`
-or `approvals.sessions.read_outside_tree` to `deny` blocks delegated edits.
-Neither `allow` nor `ask` waives the exact-batch approval.
+load a dormant target nor claim control or start a turn.
 
 A committed retry can return the original sequence. Reconcile an uncertain
 result only with the same target, incarnation, operation ID and arguments;
@@ -179,13 +160,11 @@ reply. The assistant's ordinary self-edit path is unchanged.
 
 ### Ask the assistant to submit a follow-up
 
-`session_submit` asks you to approve one exact ordinary-text
+`session_submit` sends one exact ordinary-text
 input to a loaded local session. Queue may start an idle session; steer
 requires the observed running turn and never becomes a queued follow-up.
-The target receives attributed assistant text, not a human message or a
-tool approval. The tool neither takes control nor recovers a dormant or
-damaged session. `approvals.sessions.submit_input`, `read_outside_tree`,
-and `send_outside_tree` can each deny this operation.
+The target receives attributed assistant text, not a human message. The tool neither takes control nor recovers a dormant or
+damaged session.
 
 Acceptance records the input, not delivery or turn completion. An exact
 retry can return the original admission and the input's current state. If
@@ -193,29 +172,24 @@ the outcome is uncertain, keep the original operation ID, target, mode,
 turn, and text. Do not submit a fresh duplicate.
 
 A retry is answered from the target's records, even after someone claimed
-or closed it, or the server unloaded it. It still needs an approval. When
+or closed it, or the server unloaded it. When
 those records cannot be read, the result is `uncertain`, not refused. The
 other operations here follow the same rule.
 
 ### Ask the assistant to answer a question
 
 `session_answer` proposes a reply to one blocking question, named by its
-turn, or to one async card. The approval shows the target's title, the
-question, the options chosen and the written answer, and the reply is
-refused if the title or question changed meanwhile. A written answer is at
+turn, or to one async card. The reply is refused if it no longer matches the waiting question. A written answer is at
 most 500 characters. The transcript marks it "From the assistant", and it
 never decides a tool approval. A reply to a card may start an idle session.
-It follows the same three `approvals.sessions` settings as a follow-up.
 
 ### Ask the assistant to archive finished sessions
 
 `session_archive_preview` checks up to eight sessions and returns a fence
 for each that can be closed: a loaded, uncontrolled directory session with
 no parent, no subagents and nothing unfinished, including a working goal.
-`session_archive_apply` asks you to approve those exact fences, listed by
-title, then closes each session that has not changed and keeps its
-workspace. Idle does not mean finished: check the list. Setting
-`approvals.sessions.archive` or `read_outside_tree` to `deny` blocks it.
+`session_archive_apply` uses those exact fences and closes each session that has not changed and keeps its
+workspace. Idle does not mean finished: check the list.
 
 ### Run a session on a timer or ticker
 
@@ -252,8 +226,7 @@ between a timer and a ticker.
 A run starts only while the session is idle and never interrupts a turn. A
 timer that comes due while the session is busy or the server is down waits,
 for a week unless you give another end; missed runs of a ticker become one.
-A timer cannot be paused. Runs have the session's own permissions, and one
-that needs an approval waits for you. Archiving or deleting the session ends
+A timer cannot be paused. Archiving or deleting the session ends
 its schedules; they never move to another session. The assistant's go on in
 its next chapter. See the [limits and status](http-api-routes.md#schedule-status-and-limits).
 
@@ -264,13 +237,13 @@ its next chapter. See the [limits and status](http-api-routes.md#schedule-status
 | Send now / steer a running turn | Enter. While busy, the model receives the steer at its next step; tools for that step that have not started are skipped. |
 | Queue a separate turn | Tab. While busy the message waits, rather than modifying the current turn. Enter and Tab both start work when idle. |
 | Inspect or withdraw waiting input | `/queue` or `/queue --all`; `/queue edit [ID]` withdraws an input to an empty draft. Resending gives it a new queue position. |
-| Interrupt | Esc targets the turn you saw, or denies the pending approval. If the target changed, read the new prompt before pressing it again. |
+| Interrupt | Esc targets the turn you saw. If the target changed, read the new prompt before pressing it again. |
 | Write across lines | Ctrl-J, Alt-Enter or Shift-Enter inserts a line. The draft grows to six visible lines when the pane has room. Ctrl-P/N moves between lines. |
 | Edit the draft locally | Ctrl-G opens `$VISUAL`, `$EDITOR`, or `vi`. Saving returns to the draft; it does not send. |
 | Paste a screenshot | Ctrl-V reads an image from the local macOS or X11 clipboard; Alt-V removes the last image or pending paste. Enter and Tab send or queue only after the attachment is ready. Bracketed text paste still inserts text. |
 | Find an earlier draft or workspace file | Ctrl-R searches input history; Ctrl-T searches the attached server's paths. |
 | Inspect the running session | `/status` lists settings and usage; `/files TEXT` searches paths; `/edits [--all]` lists edits; `/output [shID]` reads recorded shell output. |
-| Run a command yourself | `/shell COMMAND` requires an idle controlled session and is unavailable in Plan mode and read-only sessions. |
+| Run a command yourself | `/shell COMMAND` requires an idle controlled session and is unavailable in Plan mode. |
 | Detach without stopping work | Ctrl-D at an empty prompt or `/quit`. |
 
 Pasting a screenshot may upload it to the session server before you send
@@ -281,16 +254,13 @@ At `loading>` you can edit your draft but cannot send it until the live
 prompt appears. `/help COMMAND` shows exact syntax. A leading slash
 invokes a command; type `//etc/hosts` to send `/etc/hosts` literally.
 
-Approvals and blocking questions pause the running turn. If a decision is
-uncertain, wait for the displayed journal state. When the terminal offers
-`retry yes` or `retry no`, Enter repeats the original choice for the same
-approval; Esc returns to the prompt. Neither replaces a new draft.
+A blocking question pauses the running turn until it is answered or withdrawn.
 
 ### List, detach, and resume
 
 ```sh
 ev sessions --last 10
-ev sessions --status approval,question --top-level
+ev sessions --status question --top-level
 ev sessions --search "release notes"
 ev resume ID
 ev resume --observe ID
@@ -400,9 +370,9 @@ without a terminal. Only use it after verifying the server and ID.
 ## Script one turn or read it back
 
 ```sh
-ev ask --permissions read-only "Summarize the README"
-git diff --stat | ev ask --permissions read-only --stdin "Explain this change"
-ev ask --permissions read-only --json "Summarize src/" > result.json
+ev ask "Summarize the README"
+git diff --stat | ev ask --stdin "Explain this change"
+ev ask --json "Summarize src/" > result.json
 jq -r .answer result.json
 ev show --json "$(jq -r .session result.json)"
 ```
@@ -437,7 +407,7 @@ same prompt and stdin rules as `ev ask`. It prints the session ID once the
 server accepts the message; `--json` instead prints one object with
 `session` and `turn`. It does not wait for the answer. An `ev ask` already
 waiting for that turn still prints its final answer. If the turn pauses
-for approval or a question after takeover, use `ev resume ID` to respond.
+for a question after takeover, use `ev resume ID` to respond.
 If the target turn ends before the server accepts the message, the
 message cannot start a new turn. To continue an idle session, use
 `ev ask --id ID "PROMPT"`.
@@ -487,11 +457,11 @@ resume action. Claude Code sessions do not use ev's compaction.
 A subagent is a separate session with its own journal. Give it a clear
 task, the files or area to inspect, and what counts as done. A child gets
 the task text rather than the parent's full conversation. It inherits
-the parent's permission mode, discovers instructions and skills for its
+full access, discovers instructions and skills for its
 own directory, and uses the executing server's model defaults unless
 the call overrides them.
 
-Child approvals can appear in the parent's session. Stop a child through
+Stop a child through
 its immediate parent, not by interrupting the root turn. Detaching
 doesn't stop children. `ev sessions` lists children with their parent ID;
 `--top-level` hides them. Independent children doing writes should use

@@ -455,27 +455,6 @@ impl Service {
         self.access_configured(owner, name, self.settings()?).await
     }
 
-    /// Resolve the account for a native approval; refresh CLI credentials on both sides of the decision.
-    async fn approval_access(&self, owner: &str, name: &str) -> Result<Access> {
-        self.access_with_refresh(owner, name, self.settings()?, true)
-            .await
-    }
-
-    async fn recheck_approval(&self, owner: &str, name: &str, approved: &Access) -> Result<Access> {
-        let current = self.approval_access(owner, name).await?;
-        if approved.settings.generation != current.settings.generation
-            || approved.credential != current.credential
-            || approved.login != current.login
-            || approved.repository() != current.repository()
-        {
-            return Err(SessionError::conflict(format!(
-                "GitHub access changed since approval (approved account {:?}, current account {:?}). Nothing was sent by this call.",
-                approved.login, current.login
-            )));
-        }
-        Ok(current)
-    }
-
     async fn access_configured(
         &self,
         owner: &str,

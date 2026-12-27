@@ -234,9 +234,8 @@ contracts ([files.rs](../crates/ev-tools/src/files.rs)).
    `thinking` delta/end, not part of the model conversation. After the
    first delta, it can buffer until the next delta, size limit or segment
    end; a crash can lose buffered text.
-4. Effects wait for a recorded decision in `ask`, fail in `read-only`
-   and do not prompt in `full-access`. Up to four consecutive read-only
-   calls can run together. Tool results are journaled before the next
+4. Tools run with full access. Up to four consecutive independent reads
+   can run together. Tool results are journaled before the next
    model request. An EV-owned final answer can run
    [bounded diagram repair](../crates/ev-session/src/diagrams.rs); the
    original message stays in the journal.
@@ -260,8 +259,7 @@ The [provider trait](../crates/ev-provider/src/lib.rs) exposes `complete`
 and optional compaction and context-budget methods. The adapter factory
 selects the transport from the connection's configuration. Claude Code is
 different: [the hosted adapter](../crates/ev-session/src/runtime/hosted.rs)
-hands it the whole turn, records its messages and routes approvals through
-the session.
+hands it the whole turn, records its messages and responds to its tool-use callbacks.
 
 Compaction changes what the model receives, never the older journal
 records. It can run before a request reaches the provider threshold, once
@@ -321,7 +319,7 @@ still publish a turn end that was already part of the pending write.
 - **Nonblocking questions** require a retry matching the first pending
   operation's question, operation ID, action, and origin before ordinary
   recovery can settle that receipt.
-- **Blocking answers and approval decisions with takeover** can repair a
+- **Blocking answers with takeover** can repair a
   matching first pending record only if the other kind of blocking prompt
   is not pending. Repair does not transfer control.
 

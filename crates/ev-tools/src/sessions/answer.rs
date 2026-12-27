@@ -104,7 +104,7 @@ pub(super) fn definition() -> ev_protocol::model::ToolSpec {
     let answers = json!({"type":"array","minItems":1,"maxItems":4,"items":{"type":"object","additionalProperties":false,"required":["options","text"],"properties":{"options":{"type":"array","maxItems":5,"items":{"type":"integer","minimum":0,"maximum":4}},"text":{"type":"string","maxLength":MAX_TEXT}}}});
     ev_protocol::model::ToolSpec {
         name: ANSWER.into(),
-        description: "Propose an answer to one exact blocking question or async card in a loaded local session. Standing assistant only; approval required, and the approval, with the question, must fit 4 KiB. An async reply may start an idle session. Never use this to decide tool approvals or grant authorization.".into(),
+        description: "Propose an answer to one exact blocking question or async card in a loaded local session. Standing assistant only. An async reply may start an idle session. Never use this to decide tool approvals or grant authorization.".into(),
         parameters: json!({"type":"object","oneOf":[
             {"type":"object","additionalProperties":false,
              "required":["session","incarnation","operation_id","turn","question","answers"],

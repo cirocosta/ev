@@ -90,11 +90,6 @@ pub(crate) fn create(call: &Call) -> Reply {
     if let Some(labels) = &mut request.labels {
         ev_protocol::session_labels::canonicalize(labels).map_err(ServerError::invalid)?;
     }
-    if !request.permissions.is_empty() && !ev_protocol::valid_permissions(&request.permissions) {
-        return Err(ServerError::invalid(
-            "permissions must be full-access, ask or read-only",
-        ));
-    }
     if request.general && (!request.cwd.is_empty() || request.parent.is_some()) {
         return Err(ServerError::invalid(
             "general sessions cannot specify cwd or parent",
@@ -105,7 +100,7 @@ pub(crate) fn create(call: &Call) -> Reply {
     } else {
         expand_home(&request.cwd)?
     };
-    let mut settings =
+    let settings =
         match app
             .providers
             .session_settings(&request.provider, &request.model, &request.effort)
@@ -114,15 +109,11 @@ pub(crate) fn create(call: &Call) -> Reply {
             Err(error) => {
                 // A successful create can outlive the provider it selected.
                 if let Some(session) = app.sessions.existing_create(&request, &cwd)? {
-                    return Ok(json_response(session.created(&request.permissions)?));
+                    return Ok(json_response(session.info()));
                 }
                 return Err(error.into());
             }
         };
-    if !request.permissions.is_empty() {
-        settings.permissions = request.permissions;
-    }
-    let permissions = settings.permissions.clone();
     let environment = app.environment(request.env);
     let session = if request.general {
         app.sessions.create_general(
@@ -141,7 +132,7 @@ pub(crate) fn create(call: &Call) -> Reply {
             request.labels.as_deref(),
         )?
     };
-    Ok(json_response(session.created(&permissions)?))
+    Ok(json_response(session.info()))
 }
 
 /// The server's assistant, created on first use. A retry, or another
@@ -366,15 +357,9 @@ pub(crate) fn command(call: &Call) -> Reply {
     }))
 }
 
-fn decide(session: &Session, client: &str, mut decision: Decide) -> Result<(), SessionError> {
+fn decide(session: &Session, client: &str, decision: Decide) -> Result<(), SessionError> {
     let take_control = decision.take_control;
-    let reviewed_effect = decision.reviewed_effect.take();
-    session.decide_with_review(
-        client,
-        decision.into(),
-        take_control,
-        reviewed_effect.as_deref(),
-    )
+    session.decide_with_control(client, decision.into(), take_control)
 }
 
 fn submit(

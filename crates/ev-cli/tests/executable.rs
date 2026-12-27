@@ -284,7 +284,7 @@ fn root_help_fits_one_screen_and_links_to_the_complete_offline_reference() {
         &reference[reference.find("Session flags:").unwrap()..]
     );
     assert!(flags.contains("--input NAME="));
-    assert!(flags.contains("--permissions"));
+    assert!(!flags.contains("--permissions"));
     assert!(!flags.contains("ev serve"));
     let groups = overview
         .split_once("\nCommands:\n")
@@ -573,10 +573,6 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
             "flags go after the command",
         ),
         // the server cannot change them, so a flag would be silently ignored.
-        (
-            &["resume", "--permissions", "ask", "x"],
-            "--permissions applies when a session starts",
-        ),
         (&["ask", "--id", "", "hi"], "session ID is empty"),
         // an unset "$HOST" must not run the turn on this machine.
         (&["ask", "--remote", "", "hi"], "--remote is empty"),
@@ -591,10 +587,6 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
         (
             &["ask", "--id", "x", "--cwd", "/tmp", "hi"],
             "it excludes --cwd",
-        ),
-        (
-            &["ask", "--id", "x", "--permissions", "ask", "hi"],
-            "--permissions applies when a session starts",
         ),
         (&["decide", "--id", "x", "q"], "--id retries a session"),
         (&["--id", "x", "hi"], "--id retries a session"),
@@ -805,7 +797,7 @@ fn local_open_starts_the_viewer_when_no_owner_exists() {
     let viewer = bin.path().join("ev-view");
     fs::write(
         &viewer,
-        "#!/bin/sh\n[ \"$1\" != __handoff ] || exit 3\nprintf '%s\\n' \"$@\" > \"$CAPTURE\"\n",
+        "#!/bin/sh\n[ \"$1\" != __handoff ] || exit 3\nprintf '%s\\n' \"$@\" > \"$CAPTURE.tmp\" && mv \"$CAPTURE.tmp\" \"$CAPTURE\"\n",
     )
     .unwrap();
     fs::set_permissions(&viewer, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1426,7 +1418,6 @@ fn closing_a_session_of_this_machine_reports_workspace_disposition() {
             "macOS execution host",
             "explicit UDID of the selected booted simulator",
             "already installed agent-device CLI",
-            "normal shell approvals",
             "report what is missing and do not fall back to host input",
             "--platform ios --udid <UDID> --session <name> --foreground",
             "With agent-device 0.21.46, use a fresh target ref from the open result if available; otherwise run agent-device snapshot -i --session <name> before pressing.",
@@ -2219,168 +2210,8 @@ fn last_message(body: &Value) -> Value {
     body["messages"].as_array().unwrap().last().unwrap().clone()
 }
 
-#[test]
-fn ask_with_an_id_answers_only_the_requests_of_its_own_input() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    local_home(root);
-    let provider = fixture_chat(root, 4, |body| {
-        // each user message asks for one call; the call's result is answered.
-        if last_message(body)["role"] == "user" {
-            tool_call("shell", &json!({"command":"true"}))
-        } else {
-            json!({"role":"assistant","content":"answer"})
-        }
-    });
-    let id = human_session(root);
-    let client = human(root);
-    let _guard = ServerGuard(client.clone());
-    submit(&client, &id, "first");
-    wait_until("the person's approval", || {
-        listed(&client, &id).status == "approval"
-    });
-
-    // a request that waits on a person is not this client's to answer, and
-    // the person keeps the control they need to answer it.
-    let refused = run(root, &["ask", "--id", &id, "second"]);
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert_eq!(refused.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("status is approval"), "{stderr}");
-    assert!(stderr.contains(&format!("ev resume {id}")), "{stderr}");
-    let session = listed(&client, &id);
-    assert_eq!(session.status, "approval");
-    assert_eq!(session.controller, "human");
-
-    client
-        .decide(
-            &id,
-            &ev_protocol::Decision {
-                approval: session.approval.unwrap().id,
-                approved: true,
-                ..ev_protocol::Decision::default()
-            },
-        )
-        .unwrap();
-    wait_until("the person's turn to end", || {
-        listed(&client, &id).status == "idle"
-    });
-
-    // the replay holds the approved request, and denying it now would fail;
-    // the input's own request comes after its delivery and is denied.
-    let answer = checked(run(root, &["ask", "--id", &id, "second"]));
-    assert_eq!(String::from_utf8_lossy(&answer.stdout).trim(), "answer");
-    provider.join().unwrap();
-    assert_eq!(
-        journal(root, &id)
-            .matches("an unattended session cannot ask for approval")
-            .count(),
-        1
-    );
-}
-
-#[test]
-fn ask_says_what_it_refused_with_no_one_attending() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    local_home(root);
-    let mut calls = [
-        tool_call("shell", &json!({"command":"true model-wrote-this"})),
-        tool_call(
-            "ask",
-            &json!({"questions":[{"question":"model-asks-this","options":[
-                {"title":"a"},{"title":"b"}
-            ]}]}),
-        ),
-        json!({"role":"assistant","content":"answer"}),
-    ]
-    .into_iter();
-    let provider = fixture_chat(root, 3, move |_| calls.next().unwrap());
-    let _guard = guard(root);
-    let output = checked(run(root, &["ask", "--permissions", "ask", "go"]));
-    provider.join().unwrap();
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "answer");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("ev: refused shell:"), "{stderr}");
-    assert!(stderr.contains("ev: left a question blank:"), "{stderr}");
-    // what the model wrote can hold anything, control characters too.
-    assert!(!stderr.contains("model-"), "{stderr}");
-}
-
 /// A read-only ask refuses effects itself: nothing waits for a person, so
 /// nothing is reported as unattended, and no later ask widens the mode.
-#[test]
-fn a_read_only_ask_refuses_effects_quietly_and_keeps_its_mode() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    local_home(root);
-    let mut replies = [
-        tool_call("shell", &json!({"command":"touch model-ran-this"})),
-        tool_call(
-            "write_file",
-            &json!({"path":"model-wrote-this","content":"x"}),
-        ),
-        json!({"role":"assistant","content":"answer"}),
-        json!({"role":"assistant","content":"again"}),
-    ]
-    .into_iter();
-    let (results, read) = mpsc::channel();
-    let provider = fixture_chat(root, 4, move |body| {
-        let last = last_message(body);
-        if last["role"] == "tool" {
-            results.send(last["content"].to_string()).unwrap();
-        }
-        replies.next().unwrap()
-    });
-    let _guard = guard(root);
-    let output = checked(run(root, &["ask", "--permissions", "read-only", "go"]));
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "answer");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!stderr.contains("refused"), "{stderr}");
-    assert!(!stderr.contains("no one attends"), "{stderr}");
-    for path in ["model-ran-this", "model-wrote-this"] {
-        assert!(!root.join(path).exists(), "{path}");
-    }
-    // Shell has read operations. The write-only tool is absent altogether.
-    for reason in ["read-only", "not offered"] {
-        let result = read.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(result.contains(reason), "{result}");
-    }
-    let id = stderr
-        .lines()
-        .find_map(|line| line.strip_prefix("ev: session "))
-        .unwrap()
-        .to_owned();
-    let recorded = journal(root, &id);
-    assert!(!recorded.contains(r#""type":"approval""#), "{recorded}");
-
-    let listing = checked(run(root, &["sessions"]));
-    let listing = String::from_utf8_lossy(&listing.stdout);
-    let mut lines = listing.lines();
-    assert!(
-        lines.next().unwrap().ends_with("\tPERMISSIONS"),
-        "{listing}"
-    );
-    let row = lines.find(|line| line.starts_with(&id)).unwrap();
-    assert!(row.ends_with("\tread-only"), "{row}");
-
-    let widened = run(
-        root,
-        &["ask", "--id", &id, "--permissions", "full-access", "more"],
-    );
-    assert_eq!(widened.status.code(), Some(2));
-    assert!(
-        String::from_utf8_lossy(&widened.stderr)
-            .contains("--permissions applies when a session starts")
-    );
-    let again = checked(run(root, &["ask", "--id", &id, "more"]));
-    assert_eq!(String::from_utf8_lossy(&again.stdout).trim(), "again");
-    provider.join().unwrap();
-    let recorded = journal(root, &id);
-    assert!(recorded.contains(r#""permissions":"read-only""#));
-    assert!(!recorded.contains(r#""permissions":"full-access""#));
-    assert_eq!(listed(&guard(root).0, &id).permissions, "read-only");
-}
-
 #[test]
 fn an_open_pipe_is_rejected_as_soon_as_its_message_exceeds_the_limit() {
     let dir = tempfile::tempdir().unwrap();

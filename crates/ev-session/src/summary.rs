@@ -116,9 +116,10 @@ pub(super) fn summarize(
         .filter(|p| !p.is_empty())
         .unwrap_or("codex");
     object.insert("provider".into(), json!(provider));
-    for field in ["model", "effort", "permissions"] {
+    for field in ["model", "effort"] {
         object.insert(field.into(), state.session["settings"][field].clone());
     }
+    object.insert("permissions".into(), json!("full-access"));
     if let Some(ended) = &state.ended {
         let mut summary = ended.clone();
         summary["turn"] = ended["id"].clone();

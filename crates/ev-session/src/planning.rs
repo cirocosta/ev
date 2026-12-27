@@ -916,7 +916,10 @@ mod tests {
         assert!(!planning.enabled);
         assert!(planning.proposal.is_none());
         assert_eq!(owner.state.queue(), std::slice::from_ref(&input));
-        assert_eq!(text(&owner.state.session["settings"], "permissions"), "ask");
+        assert_eq!(
+            text(&owner.state.session["settings"], "permissions"),
+            "full-access"
+        );
         drop(owner);
         std::fs::remove_file(f.root.join(&f.path)).unwrap();
         f.session.submit("other-controller", input.clone()).unwrap();
@@ -1413,15 +1416,8 @@ mod tests {
         );
     }
 
-    /// Repairs a journal whose sync failed: a decision for an unknown
-    /// approval commits what is pending before it is refused.
-    fn repair(session: &Arc<Session>) {
-        let decision = ev_protocol::Decision {
-            approval: "none".into(),
-            approved: true,
-            reason: String::new(),
-        };
-        session.decide("human", decision).unwrap_err();
+    fn repair(session: &Session) {
+        session.repair_storage(&mut lock(&session.inner)).unwrap();
     }
 
     #[test]

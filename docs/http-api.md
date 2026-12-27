@@ -95,7 +95,7 @@ If the working directory itself is not UTF-8, `host.dir` is an empty string.
 
 Save this as a script and run it from the directory you want the **local**
 server to use. It needs `curl`, `jq`, `openssl`, and a configured model
-provider. It creates an idle, read-only session, opens its stream, waits for
+provider. It creates an idle session, opens its stream, waits for
 the initial `live` frame, and then sends a prompt. It prints NDJSON to
 stdout and the submit acknowledgement to stderr. Watch for an assistant
 `message` and the matching `turn.end`, then stop the follower with Ctrl-C.
@@ -120,7 +120,7 @@ printf '%s\n' "$info" |
 id="$(openssl rand -hex 16)"
 input="$(openssl rand -hex 16)"
 create="$(jq -nc --arg id "$id" --arg cwd "$PWD" \
-  '{id:$id,cwd:$cwd,permissions:"read-only"}')"
+  '{id:$id,cwd:$cwd}')"
 entry="$(post "$create" "$base/sessions")"
 incarnation="$(printf '%s\n' "$entry" |
   jq -er '.incarnation | select(type == "string" and length > 0)')"
@@ -154,16 +154,11 @@ is lost, repeating the same ID and directory can recover the original
 entry. That replay does not compare all settings. Read the returned entry
 instead of assuming a replay applied new settings.
 
-### Approve a tool call
+### Legacy tool decisions
 
-With `ask` permissions, a tool can pause the turn for an `approval`.
-Inspect the `tool` and `effect` and the arguments on the assistant tool
-call named by `call_id`. The controlling client sends `approval.decide`
-using the observed `approval.id`. Approval lets the tool act as the server
-user. Refusal gives the model a failed tool result; it does not approve the
-next request. Some calls also require a decision in `full-access`. The
-read-only example does not grant approvals. See the
-[command reference](http-api-routes.md#session-commands).
+The server no longer waits for tool decisions. Old journals retain the old
+records; the [legacy command](http-api-routes.md#approvaldecide) remains
+for retries.
 
 ## The session entry
 
@@ -185,7 +180,7 @@ while displaying its parent, and treat missing or stale observations as unknown.
 | `provisioning` | Present for a volume workspace. `ready` says whether setup finished. A failed attempt reports `error.message` and may include `error.code`; successful setup clears the error. A session [recorded before its sources](http-api-routes.md#volumes) queues input meanwhile; retry preparation with `POST /v1/sessions/{id}/workspace`. |
 | `title`, `meta` | The shown title, and the title and description that a person set. `meta.title_revision` and `meta.description_revision` are the `seq` of the record that last set or cleared each one, absent when none did. |
 | `provider`, `model`, `effort` | The settings that the next turn uses. |
-| `permissions` | The permission mode, fixed when the session started: `full-access`, `ask`, or `read-only`. Servers before this field leave it out. |
+| `permissions` | Always `full-access` on this server. Older servers can report a different value. |
 | `controller` | The client name that holds control; empty when none does. |
 | `last_seq` | The `seq` of the last record in the log. |
 | `turn` | The id of the running turn; empty when none runs. |
@@ -310,7 +305,7 @@ they usually appear:
 | `message`, `role` `user` | `text`, `input` | The turn delivered the input with that id to the model. |
 | `reasoning` | `turn`, `duration_ms`, optional `text` | Both views normally include one per successful Codex turn request that returns reasoning. The server may omit it to make room for the response. `turn` names the `turn.start` id. `duration_ms` is wall time from request start to the successful attempt's first output item, including any retries, not model compute time. `text` is the provider summary, if available. |
 | `message`, `role` `assistant` | `text`, `tool_calls`, optional `phase` | Model output. Each tool call has `id`, `name`, and `arguments` (a JSON object). See [tools](tools.md). |
-| `approval` | `id`, `call_id`, `tool`, `effect` | The tool call `call_id` waits for a decision. `effect` describes what it would do. Answer with `approval.decide`. |
+| `approval` | `id`, `call_id`, `tool`, `effect` | Historical tool permission wait; no new waits are issued. |
 | `decision` | `approval`, `approved`, optional `reason` | The decision on that approval. |
 | `question` | `id`, `call_id`, `questions` | The model asks the person. Each question has `question`, `hint`, `options` (each with `title`, `description`, `recommended`), and `multiple`. Answer with `question.answer`. |
 | `answer` | `question`, `answers`, optional `reason` | The answer; without `answers`, the question was withdrawn. |

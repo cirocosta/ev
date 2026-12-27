@@ -1,31 +1,12 @@
 use super::{
-    AppendClass, AtomicBool, Recorded, Result, Session, SessionError, ToolCall, Value, json,
-    records, review,
+    AppendClass, AtomicBool, Recorded, Result, Session, SessionError, Value, json, records,
 };
 use crate::{Arc, Inner, Input, Manager};
 use ev_tools::sessions::{Submit, SubmitMode};
 
 impl Session {
-    pub(crate) fn delegated_submit(
-        &self,
-        call: &ToolCall,
-        request: &Submit,
-        cancel: &AtomicBool,
-    ) -> Result<Value> {
-        let policy = crate::peers::allow_delegated_submit;
-        let action = match request.mode {
-            SubmitMode::Queue => "Queue text, which may start an idle session",
-            SubmitMode::Steer => "Steer only the specified running turn",
-        };
-        let to = |title: &str, _: &[bytes::Bytes]| {
-            format!("To {}", review::session(&request.session, title))
-        };
-        let shown = self.review(&request.session, to);
-        let effect = format!(
-            "{action} as attributed assistant input without taking control. Review the exact request:\n{shown}\n{}",
-            serde_json::to_string_pretty(request)?
-        );
-        let source = self.approve_delegated(call, &effect, cancel, policy)?;
+    pub(crate) fn delegated_submit(&self, request: &Submit, cancel: &AtomicBool) -> Result<Value> {
+        let source = super::Source::observe(&crate::lock(&self.inner), cancel)?;
         let input = Input {
             id: source.operation_id("delegated-submit-v1", &request.operation_id)?,
             text: request.text.clone(),
@@ -47,12 +28,8 @@ impl Session {
                 &request.session,
                 super::TargetGuard::Incarnation(&request.incarnation),
             ),
-            policy,
             |found| recorded_input(&manager, &input, request, found),
-            |target, owner| {
-                Self::unchanged(owner, &shown, to)?;
-                target.write_delegated_input(owner, &input, request)
-            },
+            |target, owner| target.write_delegated_input(owner, &input, request),
         )?;
         if let Some(target) = start {
             // Do not start workers while holding either owner lock.

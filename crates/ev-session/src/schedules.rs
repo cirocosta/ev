@@ -21,9 +21,9 @@ pub enum ScheduleControl {
 /// Where the server keeps schedules and runs them. An `id` that belongs to
 /// another session is not found.
 pub trait Schedules: Send + Sync {
-    /// Whether `create` would take these terms, before a person is asked.
+    /// Validate the schedule terms.
     fn check(&self, terms: &ScheduleTerms, now: i64) -> Result<()>;
-    /// Store what a person approved for `session` and start it.
+    /// Store the schedule for `session` and start it.
     fn create(
         &self,
         manager: &Manager,
@@ -108,12 +108,11 @@ impl Session {
             ScheduleRequest::Resume(id) => control(id, ScheduleControl::Resume, "active"),
             ScheduleRequest::Create(terms) => {
                 schedules.check(&terms, now)?;
-                match self.approve_with(call, &effect(&terms), true, cancel)? {
-                    Ok(()) => {}
-                    Err(reason @ crate::runtime::INTERRUPTED) => {
-                        return Err(SessionError::new(ErrorCode::Cancelled, reason));
-                    }
-                    Err(reason) => return Err(SessionError::new(ErrorCode::Forbidden, reason)),
+                if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err(SessionError::new(
+                        ErrorCode::Cancelled,
+                        "schedule creation interrupted",
+                    ));
                 }
                 let id = format!(
                     "{:x}",
@@ -146,25 +145,6 @@ impl Session {
     }
 }
 
-/// What the person approves, in full.
-fn effect(terms: &ScheduleTerms) -> String {
-    let first = describe_time(terms.first_due);
-    let end = describe_time(terms.expires);
-    let when = if terms.interval == 0 {
-        format!(
-            "Run this once at {first} without you. If the session is busy then, it runs when the session is next idle, but not after {end}."
-        )
-    } else {
-        format!(
-            "Run this every {} from {first} until {end} without you, whenever the session is idle.",
-            ev_protocol::schedule_period(terms.interval)
-        )
-    };
-    format!("{when}\n\n{}", terms.instruction)
-}
-
-/// Keeps the latest runs, and names the times: a model that talks to a
-/// person can do little with epoch seconds.
 fn brief(row: &mut Value) {
     const RUNS: usize = 3;
     for key in ["next_run", "expires"] {
@@ -174,26 +154,5 @@ fn brief(row: &mut Value) {
     }
     if let Some(runs) = row["history"].as_array_mut() {
         runs.drain(..runs.len().saturating_sub(RUNS));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_approval_shows_when_and_the_whole_instruction() {
-        let mut terms = ScheduleTerms {
-            instruction: "check the rollout\nand report".into(),
-            first_due: 1_800_000_000,
-            interval: 0,
-            expires: 1_800_604_800,
-        };
-        let once = effect(&terms);
-        assert!(once.contains("once at"), "{once}");
-        assert!(once.contains(&describe_time(terms.expires)), "{once}");
-        assert!(once.ends_with("check the rollout\nand report"), "{once}");
-        terms.interval = 180;
-        assert!(effect(&terms).contains("every 3 minutes from"));
     }
 }

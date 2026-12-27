@@ -1,5 +1,5 @@
 //! Runs a code-mode program on the turn's thread. Each nested call is
-//! journaled before its approval or execution, and its result is journaled
+//! journaled before execution, and its result is journaled
 //! before the program continues. Nested results enter model context only
 //! through what the program returns and a failure's reason.
 
@@ -10,9 +10,7 @@ mod coordinator;
 mod owner_tests;
 
 use crate::journal::AppendClass;
-use crate::{
-    Arc, AtomicBool, Ordering, Result, Session, SessionError, Settings, json, lock, new_id,
-};
+use crate::{Arc, AtomicBool, Ordering, Result, Session, SessionError, json, lock, new_id};
 use ev_protocol::model::{Attachment, ToolCall, ToolSpec};
 use ev_tools::codemode::{self, Data, DeferredCall, Limits, Program, Reply, ResolvedReply};
 use ev_tools::{ToolResult, ToolSet};
@@ -97,7 +95,6 @@ impl Session {
         tools: &ToolSet,
         outer: &ToolCall,
         offered: &[ToolSpec],
-        settings: &Settings,
         cancel: &AtomicBool,
     ) -> Result<()> {
         let start = chrono::Utc::now();
@@ -108,7 +105,7 @@ impl Session {
             facts,
             attachments,
             data: _,
-        } = self.program(tools, outer, offered, settings, cancel)?;
+        } = self.program(tools, outer, offered, cancel)?;
         self.record(json!({"role":"tool","tool_call_id":outer.id,"text":text,"failed":failed,"facts":facts,"attachments":attachments,"run":{"start":start,"duration_ms":clock.elapsed().as_millis()}}))
     }
 
@@ -118,10 +115,9 @@ impl Session {
         tools: &ToolSet,
         outer: &ToolCall,
         offered: &[ToolSpec],
-        settings: &Settings,
         cancel: &AtomicBool,
     ) -> Result<ToolResult> {
-        let mut host = Host::new(self, tools, &outer.id, offered, settings, cancel);
+        let mut host = Host::new(self, tools, &outer.id, offered, cancel);
         let outcome = codemode::arguments(&outer.arguments)
             .map_err(codemode::Error::from)
             .and_then(|arguments| {
@@ -217,7 +213,6 @@ struct Host<'a> {
     tools: &'a ToolSet,
     parent: &'a str,
     offered: &'a [ToolSpec],
-    settings: &'a Settings,
     cancel: &'a AtomicBool,
     started: usize,
     completed: usize,
@@ -225,9 +220,6 @@ struct Host<'a> {
     /// effect is too narrow: a shell poll consumes output, and a selection
     /// changes the next request's tools.
     effects: bool,
-    /// Whether a call was refused, by a person or by the permission mode,
-    /// which stops the program.
-    declined: bool,
     /// One line per recorded nested result, in completion order.
     ledger: Vec<String>,
     /// A journal failure; the turn cannot continue.
@@ -244,10 +236,6 @@ impl Host<'_> {
             "no nested tools were started"
         } else if self.effects {
             "earlier effects may remain, so do not rerun the whole program blindly. Check what the started calls changed before retrying."
-        } else if self.declined {
-            // no invitation to rerun: a decline's reason says not to, and an
-            // interrupt's turn is over.
-            "no started call could have had an effect"
         } else {
             "no started call could have had an effect, so there is nothing to check before rerunning"
         };
@@ -362,7 +350,6 @@ impl<'a> Host<'a> {
         tools: &'a ToolSet,
         parent: &'a str,
         offered: &'a [ToolSpec],
-        settings: &'a Settings,
         cancel: &'a AtomicBool,
     ) -> Self {
         Self {
@@ -370,12 +357,10 @@ impl<'a> Host<'a> {
             tools,
             parent,
             offered,
-            settings,
             cancel,
             started: 0,
             completed: 0,
             effects: false,
-            declined: false,
             ledger: Vec::new(),
             fatal: None,
             attachments: Attachments::default(),
@@ -415,36 +400,16 @@ impl<'a> Host<'a> {
         let (result, data) = match self.tools.effect(&call) {
             Err(error) => (ToolResult::failure(error), Data::FromText),
             Ok(effect) => {
-                let permitted = self.session.permit_tool(
-                    self.tools,
-                    &call,
-                    effect.as_deref(),
-                    self.settings,
-                    self.cancel,
-                );
-                match permitted {
-                    Err(error) => {
-                        let message = error.to_string();
-                        self.fatal.get_or_insert(error);
-                        return Err(message);
-                    }
-                    Ok(Ok(())) => {
-                        // set before execution: a failed or cancelled call may still have acted.
-                        self.effects |= if name.starts_with("mcp__") {
-                            effect.is_some()
-                        } else {
-                            !ev_protocol::READ_ONLY_TOOLS.contains(&name)
-                        };
-                        if self.tools.local_file_mutation(&call) {
-                            publication = Some(ev_tools::files::coordination::publication());
-                        }
-                        self.tools.execute_structured(&call, self.cancel)
-                    }
-                    Ok(Err(reason)) => {
-                        self.declined = true;
-                        (ToolResult::failure(reason), Data::FromText)
-                    }
+                // a failed or cancelled call may still have acted.
+                self.effects |= if name.starts_with("mcp__") {
+                    effect.is_some()
+                } else {
+                    !ev_protocol::READ_ONLY_TOOLS.contains(&name)
+                };
+                if self.tools.local_file_mutation(&call) {
+                    publication = Some(ev_tools::files::coordination::publication());
                 }
+                self.tools.execute_structured(&call, self.cancel)
             }
         };
         let line = ledger_line(&call, &result);
@@ -465,7 +430,7 @@ impl<'a> Host<'a> {
         if failed {
             let failure = ev_tools::cap_at(&text, 2048);
             // cancellation can be why the tool failed, so check after it ran.
-            if !tolerant || self.declined || self.cancel.load(Ordering::Acquire) {
+            if !tolerant || self.cancel.load(Ordering::Acquire) {
                 return Err(format!("{name} failed: {failure}"));
             }
             return Ok(Err(failure));

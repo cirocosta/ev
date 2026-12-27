@@ -14,7 +14,6 @@ mod mcp_turns;
 mod origins;
 mod prefix;
 mod provider_calls;
-mod read_only;
 mod reasoning_effort;
 mod records;
 mod requests;
@@ -750,106 +749,6 @@ fn a_turn_charges_its_regimes() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
-fn tool_effect_requires_durable_approval_before_execution() {
-    let script = Script::new(vec![
-        Message {
-            role: "assistant".into(),
-            tool_calls: vec![ToolCall {
-                id: "write-one".into(),
-                name: "write_file".into(),
-                arguments: json!({"path":"created","content":"authorized"}),
-            }],
-            ..Default::default()
-        },
-        Message {
-            role: "assistant".into(),
-            text: "written".into(),
-            ..Default::default()
-        },
-    ]);
-    let (root, manager, session) = fixture(&script);
-    {
-        let mut owner = lock(&session.inner);
-        owner.state.session["settings"]["permissions"] = json!("ask");
-        owner.state.view.session.settings.permissions = "ask".into();
-    }
-    session.claim("client").unwrap();
-    session.submit("client", input("write")).unwrap();
-    wait(|| text(&session.info(), "status") == "approval");
-    assert!(!root.join("created").exists());
-    // the model answered; the turn waits for a person now.
-    assert_eq!(session.info()["activity"], "");
-    let approval = session.info()["approval"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    session
-        .decide(
-            "client",
-            Decision {
-                approval,
-                approved: true,
-                reason: String::new(),
-            },
-        )
-        .unwrap();
-    done(&session);
-    assert_eq!(
-        fs::read_to_string(root.join("created")).unwrap(),
-        "authorized"
-    );
-    let events = session.events();
-    let decision = events
-        .iter()
-        .position(|e| text(e, "type") == "decision")
-        .unwrap();
-    let result = events
-        .iter()
-        .position(|e| text(&e["message"], "tool_call_id") == "write-one")
-        .unwrap();
-    assert!(decision < result);
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-#[test]
-fn an_approval_ended_without_a_decision_does_not_read_as_a_decline() {
-    for server_stops in [false, true] {
-        let script = Script::new(vec![Message {
-            role: "assistant".into(),
-            tool_calls: vec![ToolCall {
-                id: "write-one".into(),
-                name: "write_file".into(),
-                arguments: json!({"path":"created","content":"unapproved"}),
-            }],
-            ..Default::default()
-        }]);
-        let (root, manager, session) = fixture(&script);
-        {
-            let mut owner = lock(&session.inner);
-            owner.state.session["settings"]["permissions"] = json!("ask");
-            owner.state.view.session.settings.permissions = "ask".into();
-        }
-        session.claim("client").unwrap();
-        session.submit("client", input("write")).unwrap();
-        wait(|| text(&session.info(), "status") == "approval");
-        if !server_stops {
-            session.interrupt("client", "").unwrap();
-            done(&session);
-        }
-        manager.shutdown().unwrap();
-        let events = session.events();
-        let result = events
-            .iter()
-            .find(|e| text(&e["message"], "tool_call_id") == "write-one")
-            .unwrap();
-        let message = text(&result["message"], "text");
-        assert!(message.contains("before a decision"), "{message}");
-        assert!(!message.contains("declined"), "{message}");
-        assert!(!root.join("created").exists());
-        fs::remove_dir_all(root).unwrap();
-    }
-}
-#[test]
 fn restart_closes_unknown_tool_outcomes_and_discards_queued_input() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);
@@ -917,6 +816,72 @@ fn restart_closes_unknown_tool_outcomes_and_discards_queued_input() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+#[test]
+fn restart_with_a_legacy_approval_withdraws_it_without_running_the_tool() {
+    let script = Script::new(vec![Message {
+        role: "assistant".into(),
+        text: "continued".into(),
+        ..Default::default()
+    }]);
+    let (root, manager, session) = fixture(&script);
+    let id = session.id();
+    let path = manager.path(&id);
+    manager.shutdown().unwrap();
+    let mut header = session.events().remove(0);
+    header["session"]["settings"]["permissions"] = json!("read-only");
+    drop(session);
+    drop(manager);
+    let mut records = vec![header];
+    for (kind, key, payload) in [
+        ("turn.start", "turn_start", json!({"id":"legacy"})),
+        (
+            "message",
+            "message",
+            json!({"role":"assistant","tool_calls":[{"id":"write","name":"write_file","arguments":{"path":"must-not-exist","content":"old"}}]}),
+        ),
+        (
+            "approval",
+            "approval",
+            json!({"id":"legacy-approval","tool":"write_file","call_id":"write","effect":"write a file"}),
+        ),
+    ] {
+        let mut event = json!({"type":kind,"seq":records.len()+1,"time":records[0]["time"]});
+        event[key] = payload;
+        records.push(event);
+    }
+    let mut lines = Vec::new();
+    for event in records {
+        serde_json::to_writer(&mut lines, &event).unwrap();
+        lines.push(b'\n');
+    }
+    fs::write(path, lines).unwrap();
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(script));
+    let manager = Manager::open(config).unwrap();
+    let session = manager.get(&id).unwrap();
+    assert_eq!(session.info()["permissions"], "full-access");
+    assert_eq!(session.info()["status"], "idle");
+    assert!(!root.join("must-not-exist").exists());
+    assert!(
+        session
+            .events()
+            .iter()
+            .any(|event| event["decision"]["approval"] == "legacy-approval"
+                && event["decision"]["approved"] == false)
+    );
+    session.claim("client").unwrap();
+    session.submit("client", input("continue")).unwrap();
+    done(&session);
+    assert!(
+        session
+            .events()
+            .iter()
+            .any(|event| event["message"]["text"] == "continued")
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn invalid_cursor_is_rejected_and_raw_future_payload_replays() {
     let script = Script::new(vec![]);
@@ -2517,71 +2482,6 @@ fn prompt_sync_failure_prevents_provider_dispatch_and_an_unchanged_prompt_is_rec
 }
 
 #[cfg(unix)]
-#[test]
-fn an_interrupt_ends_a_hosted_claude_approval_at_once() {
-    use std::os::unix::fs::PermissionsExt;
-    let root = std::env::temp_dir().join(format!("ev-hosted-approval-{}", new_id()));
-    fs::create_dir(&root).unwrap();
-    let executable = root.join("claude-fixture");
-    fs::write(&executable,r#"#!/bin/sh
-IFS= read -r initialize
-printf '%s\n' '{"type":"control_response","response":{"request_id":"ev-initialize","subtype":"success"}}'
-IFS= read -r request
-printf '%s\n' '{"type":"control_request","request_id":"approval","request":{"subtype":"hook_callback","callback_id":"ev-before-tool","tool_use_id":"c","input":{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{}}}}'
-sleep 30
-"#).unwrap();
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-    let mut config = private_config(root.join("sessions"));
-    config.claude_executable = Some(executable);
-    let manager = Manager::open(config).unwrap();
-    let session = manager
-        .create(
-            &new_id(),
-            root.to_str().unwrap(),
-            vec!["PATH=/usr/bin:/bin".into()],
-            Settings {
-                provider: "claude".into(),
-                model: "claude-sonnet-5-5".into(),
-                effort: "medium".into(),
-                permissions: "ask".into(),
-            },
-            None,
-        )
-        .unwrap();
-    let count = |kind: &str| {
-        session
-            .events()
-            .iter()
-            .filter(|e| text(e, "type") == kind)
-            .count()
-    };
-    // the adapter sets the approval's own flag just after the interrupt
-    // wakes the wait, so only some rounds would wait for the recheck.
-    for round in 1..=5 {
-        session.submit("client", input("read a file")).unwrap();
-        wait(|| count("approval") == round);
-        let start = Instant::now();
-        session.interrupt("client", "").unwrap();
-        while count("turn.end") < round {
-            assert!(
-                start.elapsed() < Duration::from_secs(5),
-                "the turn did not end"
-            );
-            thread::sleep(Duration::from_millis(1));
-        }
-        // the turn's cancel wakes the wait, not the 250 ms recheck.
-        let latency = start.elapsed();
-        assert!(latency < Duration::from_millis(200), "{latency:?}");
-        done(&session);
-    }
-    for end in session.events().iter().filter_map(|e| e.get("turn_end")) {
-        assert_eq!(end["status"], "interrupted");
-        assert_eq!(end["error"], "");
-    }
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-
 #[cfg(unix)]
 #[test]
 fn hosted_claude_consumes_steering_in_one_turn_with_captured_native_policy() {
@@ -3971,4 +3871,40 @@ fn stopped_and_failed_goal_turns_pause_even_with_queued_input() {
         manager.shutdown().unwrap();
         fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[test]
+fn a_parent_named_through_this_machine_still_binds_its_child() {
+    let root = std::env::temp_dir().join(format!("ev-parent-named-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(Script::new(vec![])));
+    config.machine = Some(Arc::new(|| "here".into()));
+    let manager = Manager::open(config).unwrap();
+    let directory = root.to_str().unwrap();
+    let parent = manager
+        .create(&new_id(), directory, vec![], settings_for_test(), None)
+        .unwrap();
+    let child = |call: &str, machine: &str, settings: Settings| {
+        manager.create(
+            &ev_protocol::child_id(&parent.id(), call),
+            directory,
+            vec![],
+            settings,
+            Some(Parent {
+                session: parent.id(),
+                call: call.into(),
+                machine: machine.into(),
+            }),
+        )
+    };
+    for (call, machine) in [("exact", "here"), ("other-case", "HERE")] {
+        let admitted = child(call, machine, settings_for_test()).unwrap();
+        assert_eq!(
+            admitted.events()[0]["session"]["parent"]["session"],
+            parent.id()
+        );
+    }
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
 }

@@ -635,7 +635,7 @@ fn archive_does_not_repair_or_run_an_uncertain_turn_opening() {
 
 #[test]
 fn a_repaired_turn_opening_runs_its_turn_whatever_repairs_it() {
-    for repair in ["submit", "decide"] {
+    for repair in ["submit", "storage"] {
         let script = Script::new(vec![]);
         let (root, manager, session, first) = failed_opening(&script);
         // the opening becomes durable as one unit and its turn runs.
@@ -648,12 +648,7 @@ fn a_repaired_turn_opening_runs_its_turn_whatever_repairs_it() {
             session.submit("client", second).unwrap();
             2
         } else {
-            let decision = Decision {
-                approval: "none".into(),
-                approved: true,
-                reason: String::new(),
-            };
-            assert!(session.decide("client", decision).is_err());
+            session.repair_storage(&mut lock(&session.inner)).unwrap();
             1
         };
         wait(|| {
@@ -736,14 +731,7 @@ fn a_repaired_refused_opening_does_not_run_its_turn() {
             owner.journal.limit = None;
         }
         assert!(script.requests().is_empty());
-        let _ = session.decide(
-            "client",
-            Decision {
-                approval: "none".into(),
-                approved: true,
-                reason: String::new(),
-            },
-        );
+        session.repair_storage(&mut lock(&session.inner)).unwrap();
         crate::tests::done(&session);
         session.submit("client", first.clone()).unwrap();
         assert_eq!(

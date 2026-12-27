@@ -19,7 +19,7 @@ impl Session {
             Err(error) => return self.record(tool_message(call, ToolResult::failure(error))),
         };
         if let Some(edits) = update.edits {
-            let result = self.delegated_metadata(call, &edits, cancel);
+            let result = self.delegated_metadata(&edits, cancel);
             return self.record(tool_message(call, result));
         }
         let request = format!(
@@ -35,7 +35,7 @@ impl Session {
             session_authored: true,
             ..MetaChange::default()
         };
-        let message = match self.apply_session_update(call, through, cancel, &change) {
+        let message = match self.apply_session_update(through, cancel, &change) {
             Ok(Some(seq)) => tool_message(call, ToolResult::text(json!({"seq":seq}).to_string())),
             Ok(None) => {
                 let mut message = tool_message(call, ToolResult::text("{\"unchanged\":true}"));
@@ -50,13 +50,11 @@ impl Session {
 
     fn apply_session_update(
         &self,
-        call: &ToolCall,
         through: u64,
         cancel: &AtomicBool,
         change: &MetaChange,
     ) -> Result<Option<u64>> {
-        let mut confirmed = false;
-        loop {
+        {
             let mut owner = lock(&self.inner);
             if owner.state.turn.is_none()
                 || !owner
@@ -71,9 +69,6 @@ impl Session {
                 ));
             }
             let view = &owner.state.view;
-            if let Some(reason) = crate::runtime::refuses(&view.session.settings) {
-                return Err(SessionError::conflict(reason));
-            }
             if let Some(done) = view.meta_requests.get(&change.request) {
                 if !done.same_content(change) {
                     return Err(SessionError::conflict(
@@ -112,22 +107,6 @@ impl Session {
             if new_title.is_none() && new_summary.is_none() {
                 return Ok(None);
             }
-            if !confirmed
-                && !meta.title_session_authored
-                && let (Some(old), Some(new)) = (old_title, new_title)
-            {
-                let mut effect =
-                    format!("Replace the session's human-set title\nFrom: {old:?}\nTo: {new:?}");
-                if let Some(summary) = new_summary {
-                    use std::fmt::Write as _;
-                    let _ = write!(effect, "\nAlso save this session summary:\n{summary}");
-                }
-                drop(owner);
-                self.approve_with(call, &effect, true, cancel)?
-                    .map_err(SessionError::conflict)?;
-                confirmed = true;
-                continue;
-            }
             let author = &view.session.id;
             Self::admit_action(&owner, author)?;
             let edit = MetaChange {
@@ -146,7 +125,7 @@ impl Session {
                 serde_json::to_value(edit)?,
                 AppendClass::Normal,
             )?;
-            return Ok(Some(owner.state.last_seq));
+            Ok(Some(owner.state.last_seq))
         }
     }
 }

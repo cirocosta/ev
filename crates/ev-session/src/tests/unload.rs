@@ -341,7 +341,6 @@ fn each_idle_gate_keeps_a_session_loaded() {
         ("stopping", Box::new(|_, o| o.stopping = true)),
         ("closing", Box::new(|_, o| o.closing = true)),
         ("saving", Box::new(|_, o| o.saving = true)),
-        ("forwarding", Box::new(|_, o| o.forwarding = true)),
         (
             "broken",
             Box::new(|_, o| o.broken = Some(SessionError::unavailable("x"))),

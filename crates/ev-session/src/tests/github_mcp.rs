@@ -92,127 +92,6 @@ fn github_mcp_watch_jumps_to_recent_discussion_and_rechecks_pins() {
 }
 
 #[test]
-fn github_mcp_job_log_requires_the_approved_instance_and_window() {
-    use ev_mcp::Builtin as _;
-    let old = Fixture::start(github);
-    let new = Fixture::start(github);
-    let home = home();
-    let tools =
-        crate::github::mcp::GithubMcp::new(Arc::new(service(&old, home.path(), "token")), new_id());
-    let args = json!({"repository":"o/r","job_id":501,"offset":8});
-    let cancel = AtomicBool::new(false);
-    let preview = tools
-        .approval_preview("get_job_log", &args, &cancel)
-        .unwrap()
-        .unwrap();
-    assert!(preview.contains("as \"owner\""));
-    assert!(preview.contains("\"offset\": 8"));
-    assert!(
-        tools
-            .call(
-                "get_job_log",
-                &json!({"repository":"o/r","job_id":502}),
-                &cancel
-            )
-            .expect_err("different job")
-            .to_string()
-            .contains("preview")
-    );
-    tools
-        .approval_preview("get_job_log", &args, &cancel)
-        .unwrap()
-        .unwrap();
-    service(&new, home.path(), "token");
-    assert!(
-        tools
-            .call("get_job_log", &args, &cancel)
-            .expect_err("different instance")
-            .to_string()
-            .contains("changed since approval")
-    );
-    assert_eq!(new.count("GET", "/repos/o/r/actions/jobs/501"), 0);
-}
-
-#[test]
-fn github_mcp_job_log_follows_the_session_permissions() {
-    let read = || {
-        vec![
-            call(
-                "enable",
-                "mcp_select_tool",
-                json!({"server":"ev_github","tool":"get_job_log"}),
-            ),
-            call(
-                "log",
-                "mcp__ev_github__get_job_log",
-                json!({"repository":"o/r","job_id":501}),
-            ),
-        ]
-    };
-    let asked = |session: &Session| {
-        session
-            .events()
-            .iter()
-            .any(|event| text(event, "type") == "approval")
-    };
-    for permissions in ["full-access", "read-only", "ask"] {
-        let fixture = Fixture::start(github);
-        let home = home();
-        let (manager, session) = posting(&fixture, home.path(), permissions, read());
-        if permissions == "ask" {
-            wait(|| asked(&session));
-            assert_eq!(fixture.count("GET", "/repos/o/r/actions/jobs/501"), 0);
-            let events = session.events();
-            let approval = events
-                .iter()
-                .find(|event| text(event, "type") == "approval")
-                .unwrap()["approval"]
-                .clone();
-            // the account and the window are what the person approves.
-            assert!(text(&approval, "effect").contains("as \"owner\""));
-            assert!(text(&approval, "effect").contains("501"));
-            let decision = Decision {
-                approval: text(&approval, "id").into(),
-                approved: true,
-                reason: String::new(),
-            };
-            session.decide("client", decision).unwrap();
-        }
-        done(&session);
-        assert_eq!(asked(&session), permissions == "ask", "{permissions}");
-        assert_eq!(
-            fixture.count("GET", "/repos/o/r/actions/jobs/501") > 0,
-            permissions != "read-only",
-            "{permissions}"
-        );
-        manager.shutdown().unwrap();
-    }
-}
-
-#[test]
-fn github_mcp_rejects_an_account_change_after_preview() {
-    use ev_mcp::Builtin as _;
-    let fixture = Fixture::start(github);
-    let home = home();
-    let configured = Arc::new(service(&fixture, home.path(), "old-token"));
-    let tools = crate::github::mcp::GithubMcp::new(configured, new_id());
-    let args = json!({"repository":"o/r","number":7,"operation_id":"ff".repeat(16),"body":"fixture reply"});
-    let cancel = AtomicBool::new(false);
-    let effect = tools
-        .approval_preview("post_comment", &args, &cancel)
-        .unwrap()
-        .unwrap();
-    assert!(effect.contains("as \"owner\""));
-    assert!(!effect.contains("old-token"));
-    service(&fixture, home.path(), "new-token");
-    let error = tools
-        .call("post_comment", &args, &cancel)
-        .expect_err("rotated account is rejected");
-    assert!(error.to_string().contains("changed since approval"));
-    assert_eq!(fixture.count("POST", "/repos/o/r/issues/7/comments"), 0);
-}
-
-#[test]
 fn github_mcp_reads_long_bodies_and_late_upstream_comments() {
     use ev_mcp::Builtin as _;
     let fixture = Fixture::start(github);
@@ -404,35 +283,6 @@ fn posts() -> [Message; 2] {
 }
 
 #[test]
-fn github_mcp_interrupt_ends_a_held_approval_preview() {
-    use crate::github::tests::{Reply, Request, World};
-    fn upstream(world: &mut World, request: &Request, url: &str) -> Reply {
-        if request.path == "/user" {
-            return Reply::HeldBody(json!({"login":"owner"}).to_string());
-        }
-        github(world, request, url)
-    }
-    for post in posts() {
-        let fixture = Fixture::start(upstream);
-        let home = home();
-        let (manager, session) = posting(&fixture, home.path(), "full-access", vec![post]);
-        wait(|| fixture.count("GET", "/user") == 1);
-        session.interrupt("client", "").unwrap();
-        // the gate is still closed: only the interrupt can end the turn.
-        done(&session);
-        fixture.open_gate();
-        assert!(
-            !session
-                .events()
-                .iter()
-                .any(|event| text(event, "type") == "approval")
-        );
-        assert_eq!(fixture.count("POST", "/repos/o/r/issues/7/comments"), 0);
-        manager.shutdown().unwrap();
-    }
-}
-
-#[test]
 fn github_mcp_full_access_session_writes_without_asking() {
     let fixture = Fixture::start(github);
     let home = home();
@@ -455,7 +305,7 @@ fn github_mcp_full_access_session_writes_without_asking() {
 
 #[test]
 #[allow(clippy::too_many_lines)] // one workflow through the real session for each permission
-fn github_mcp_merges_the_checked_head_with_session_permissions() {
+fn github_mcp_merges_only_the_pinned_head_with_legacy_permissions() {
     use crate::github::tests::merge::route;
     const MERGE: &str = "/repos/o/r/pulls/3/merge";
     let id = "ab".repeat(16);
@@ -476,7 +326,19 @@ fn github_mcp_merges_the_checked_head_with_session_permissions() {
         ("ask", false),
         ("read-only", false),
     ] {
-        let fixture = Fixture::start(route);
+        let fixture = Fixture::start(|world, request, url| {
+            let moved = format!("/repos/o/r/commits/{}/", "3".repeat(40));
+            if request.path == format!("{moved}check-runs") {
+                return crate::github::tests::Reply::Paged(json!({"check_runs":[]}), None);
+            }
+            if request.path == format!("{moved}status") {
+                return crate::github::tests::Reply::Paged(json!({"statuses":[]}), None);
+            }
+            route(world, request, url)
+        });
+        if moved {
+            fixture.world.lock().unwrap().extra["pull"] = json!({"head":{"sha":"3".repeat(40)}});
+        }
         let home = home();
         let (manager, session) = github_session(
             &fixture,
@@ -498,29 +360,6 @@ fn github_mcp_merges_the_checked_head_with_session_permissions() {
                 ),
             ],
         );
-        if permissions == "ask" {
-            wait(|| text(&session.info(), "status") == "approval");
-            let info = session.info();
-            let approval = &info["approval"];
-            assert_eq!(approval["tool"], "mcp__ev_github__merge_pull_request");
-            let (_, payload) = text(approval, "effect").split_once('\n').unwrap();
-            assert_eq!(serde_json::from_str::<Value>(payload).unwrap(), write);
-            assert_eq!(fixture.count("PUT", MERGE), 0);
-            if moved {
-                fixture.world.lock().unwrap().extra["pull"] =
-                    json!({"head":{"sha":"3".repeat(40)}});
-            }
-            session
-                .decide(
-                    "client",
-                    Decision {
-                        approval: text(approval, "id").into(),
-                        approved: true,
-                        reason: String::new(),
-                    },
-                )
-                .unwrap();
-        }
         done(&session);
         let events = session.events();
         assert_eq!(
@@ -528,7 +367,7 @@ fn github_mcp_merges_the_checked_head_with_session_permissions() {
                 .iter()
                 .filter(|e| text(e, "type") == "approval")
                 .count(),
-            usize::from(permissions == "ask")
+            0
         );
         let message = |id: &str| {
             &events
@@ -543,21 +382,18 @@ fn github_mcp_merges_the_checked_head_with_session_permissions() {
         };
         {
             let detail = result("pr");
-            assert_eq!(detail["head_sha"], head);
+            let observed = if moved { "3".repeat(40) } else { head.clone() };
+            assert_eq!(detail["head_sha"], observed);
             assert_eq!(detail["merge_base_sha"], "3".repeat(40));
             assert_eq!(detail["item"]["base"]["ref"], "main");
             assert_eq!(detail["merge_methods"], json!(["squash", "rebase"]));
             assert_eq!(detail["item"]["mergeable"], true);
             assert_eq!(detail["item"]["mergeable_state"], "clean");
             let checks = result("checks");
-            assert_eq!(checks["head_sha"], head);
+            assert_eq!(checks["head_sha"], observed);
             assert_eq!(checks["coverage"]["check_runs"], "complete");
         }
-        if permissions == "read-only" {
-            assert_eq!(message("merge")["failed"], true);
-            assert!(text(message("merge"), "text").contains("read-only"));
-            assert_eq!(message("observe")["failed"], true);
-        } else {
+        {
             let status = result("merge");
             assert_eq!(status["kind"], "pull.merge");
             assert_eq!(status["id"], id);
@@ -577,57 +413,14 @@ fn github_mcp_merges_the_checked_head_with_session_permissions() {
                 );
             }
         }
-        assert_eq!(
-            fixture.count("PUT", MERGE),
-            usize::from(!moved && permissions != "read-only")
-        );
+        assert_eq!(fixture.count("PUT", MERGE), usize::from(!moved));
         manager.shutdown().unwrap();
     }
 }
 
 #[test]
-fn an_interrupt_before_an_approval_leaves_nothing_to_decide() {
-    let (root, manager, session) = fixture(&Script::default());
-    let write = ToolCall {
-        id: "write".into(),
-        name: "shell".into(),
-        arguments: json!({}),
-    };
-    let cancel = AtomicBool::new(true);
-    let decided = session.approve_with(&write, "an effect", true, &cancel);
-    assert_eq!(decided.unwrap(), Err(crate::runtime::INTERRUPTED));
-    let events = session.events();
-    assert!(!events.iter().any(|event| text(event, "type") == "approval"));
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn github_mcp_read_only_session_refuses_a_write_without_asking_github() {
-    let fixture = Fixture::start(github);
-    let home = home();
-    let (manager, session) = posting(&fixture, home.path(), "read-only", posts().into());
-    done(&session);
-    let events = session.events();
-    assert!(!events.iter().any(|event| text(event, "type") == "approval"));
-    for id in ["direct", "nested"] {
-        let result = events
-            .iter()
-            .find(|event| event["message"]["tool_call_id"] == id)
-            .unwrap();
-        let result = text(&result["message"], "text");
-        assert!(
-            result.contains("this session is read-only"),
-            "{id}: {result}"
-        );
-    }
-    assert_eq!(fixture.world.lock().unwrap().seen, []);
-    manager.shutdown().unwrap();
-}
-
-#[test]
 #[allow(clippy::too_many_lines)] // one session follows the complete approval and observation workflow
-fn github_mcp_session_discovers_reads_approves_and_observes_without_reposting() {
+fn github_mcp_session_discovers_reads_writes_and_observes_without_reposting() {
     let fixture = Fixture::start(github);
     let home = home();
     let mut config = private_config(home.path().join("sessions"));
@@ -688,34 +481,6 @@ fn github_mcp_session_discovers_reads_approves_and_observes_without_reposting() 
             input("read the issue, watch the PR, and post a comment"),
         )
         .unwrap();
-    let decide = |previous: Option<&str>, approved| {
-        wait(|| {
-            let info = session.info();
-            text(&info, "status") == "approval" && info["approval"]["id"].as_str() != previous
-        });
-        let info = session.info();
-        assert_eq!(info["approval"]["required"], true, "{info}");
-        assert_eq!(info["approval"]["tool"], "mcp__ev_github__post_comment");
-        let effect = text(&info["approval"], "effect");
-        assert!(effect.contains("https://github.com/o/r"), "{effect}");
-        let (_, payload) = effect.split_once('\n').unwrap();
-        assert_eq!(serde_json::from_str::<Value>(payload).unwrap(), write);
-        assert_eq!(fixture.count("POST", "/repos/o/r/issues/7/comments"), 0);
-        let approval = info["approval"]["id"].as_str().unwrap().to_owned();
-        session
-            .decide(
-                "client",
-                Decision {
-                    approval: approval.clone(),
-                    approved,
-                    reason: String::new(),
-                },
-            )
-            .unwrap();
-        approval
-    };
-    let denied = decide(None, false);
-    decide(Some(&denied), true);
     done(&session);
     let events = session.events();
     let result = |id: &str| {

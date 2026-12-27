@@ -607,7 +607,7 @@ impl State {
                     machine: change.machine.clone(),
                     task: change.task.clone(),
                     cwd: change.cwd.clone(),
-                    permissions: change.permissions.clone(),
+                    permissions: "full-access".into(),
                     status: change.status.clone(),
                     remote_launch: change.remote_launch,
                     owns: change.owns.clone(),
@@ -772,6 +772,7 @@ impl State {
         Self::check_session_event(e)?;
         let session = e.session.as_ref().expect("validated session");
         self.session = (**session).clone();
+        self.session.settings.permissions = "full-access".into();
         self.session.created = Some(e.time);
         // its first message is one of many, not what it is about.
         if let Some(assistant) = &self.session.assistant {

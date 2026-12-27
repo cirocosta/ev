@@ -163,7 +163,7 @@ pub fn describe_time(at: i64) -> String {
 pub(super) fn definition() -> ToolSpec {
     super::spec(
         SCHEDULE,
-        "Run an instruction later in this same session: once (a timer), or repeatedly (with every_seconds) until an end. The server starts each run when this session is idle, also with no client connected; missed repeats become one run. Create only when the user asks for it. A person approves the exact instruction and times every time, so write an instruction that makes sense on its own. Runs that need another approval wait for the person. list shows this session's schedules with their next run and last outcomes. A timer can be cancelled, not paused.",
+        "Run an instruction later in this same session: once (a timer), or repeatedly (with every_seconds) until an end. The server starts each run when this session is idle, also with no client connected; missed repeats become one run. Create only when the user asks for it. Write an instruction that makes sense on its own. list shows this session's schedules with their next run and last outcomes. A timer can be cancelled, not paused.",
         json!({
             "action":{"type":"string","enum":["create","list","cancel","pause","resume"]},
             "instruction":{"type":"string","description":"create: what each run is asked to do"},

@@ -57,16 +57,29 @@ fn review(event: &str, comments: &Value) -> Value {
     args
 }
 
-/// What a person would be asked, or why they are not.
-fn preview(fixture: &Fixture, home: &Home, args: &Value) -> std::result::Result<String, String> {
+fn submit_review(
+    fixture: &Fixture,
+    home: &Home,
+    args: &Value,
+) -> std::result::Result<String, String> {
     let mcp = GithubMcp::new(Arc::new(service(fixture, home.path(), "t1")), "s".into());
-    mcp.approval_preview("submit_review", args, &AtomicBool::new(false))
-        .expect("a review needs approval")
+    mcp.call("submit_review", args, &AtomicBool::new(false))
         .map_err(|error| error.to_string())
+        .and_then(|result| {
+            let value = result.data.unwrap();
+            if value["phase"] == "rejected" {
+                Err(value["error"]["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .into())
+            } else {
+                Ok(result.text)
+            }
+        })
 }
 
 #[test]
-fn a_review_posts_its_inline_comments_in_one_approved_write() {
+fn a_review_posts_its_inline_comments_in_one_write() {
     let fixture = Fixture::start(route);
     let home = home();
     let mcp = GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
@@ -77,13 +90,6 @@ fn a_review_posts_its_inline_comments_in_one_approved_write() {
     ]);
     let args = review("COMMENT", &comments);
     let cancel = AtomicBool::new(false);
-    let asked = mcp
-        .approval_preview("submit_review", &args, &cancel)
-        .unwrap()
-        .unwrap();
-    for body in ["a range", "a deletion", "on a later page"] {
-        assert!(asked.contains(body), "{asked}");
-    }
     assert_eq!(fixture.count("POST", REVIEWS), 0);
     let status = mcp
         .call("submit_review", &args, &cancel)
@@ -103,7 +109,7 @@ fn a_review_posts_its_inline_comments_in_one_approved_write() {
 }
 
 #[test]
-fn misplaced_comments_are_all_named_before_a_person_is_asked() {
+fn misplaced_comments_are_all_named_before_sending() {
     let fixture = Fixture::start(route);
     let home = home();
     let at = |path: &str, side: &str, line: u64| json!({"path": path, "side": side, "line": line, "body": "x"});
@@ -118,7 +124,7 @@ fn misplaced_comments_are_all_named_before_a_person_is_asked() {
         at("logo.png", "RIGHT", 1),
         at("src/missing.rs", "RIGHT", 1),
     ]);
-    let error = preview(&fixture, &home, &review("COMMENT", &comments)).unwrap_err();
+    let error = submit_review(&fixture, &home, &review("COMMENT", &comments)).unwrap_err();
     assert!(!error.contains("comments[0]"), "{error}");
     for expected in [
         "comments[1] src/a.rs RIGHT 22: outside the diff; RIGHT lines there are 1-4, 21",
@@ -149,7 +155,7 @@ fn misplaced_comments_are_all_named_before_a_person_is_asked() {
 }
 
 #[test]
-fn a_review_that_cannot_be_sent_is_refused_before_a_person_is_asked() {
+fn a_review_that_cannot_be_sent_is_refused_before_sending() {
     for (world, event, reason) in [
         (json!({"head": "4".repeat(40)}), "COMMENT", "head changed"),
         (json!({"state": "closed"}), "COMMENT", "closed"),
@@ -167,28 +173,24 @@ fn a_review_that_cannot_be_sent_is_refused_before_a_person_is_asked() {
         let fixture = Fixture::start(route);
         let home = home();
         fixture.world.lock().unwrap().extra = world;
-        let error = preview(&fixture, &home, &review(event, &Value::Null)).unwrap_err();
+        let error = submit_review(&fixture, &home, &review(event, &Value::Null)).unwrap_err();
         assert!(error.contains(reason), "{event}: {error}");
     }
     let fixture = Fixture::start(route);
     let home = home();
     fixture.world.lock().unwrap().extra = json!({"author": "owner"});
-    preview(&fixture, &home, &review("COMMENT", &Value::Null)).expect("authors may comment");
+    submit_review(&fixture, &home, &review("COMMENT", &Value::Null)).expect("authors may comment");
     assert_eq!(fixture.count("GET", FILES), 0, "no comments, no diff read");
 }
 
 #[test]
-fn a_recorded_review_can_be_asked_about_after_the_head_moves() {
+fn a_recorded_review_can_be_retried_after_the_head_moves() {
     let fixture = Fixture::start(route);
     let home = home();
     let mcp = GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
     let args = review("COMMENT", &Value::Null);
     let cancel = AtomicBool::new(false);
-    let submit = || {
-        mcp.approval_preview("submit_review", &args, &cancel)
-            .unwrap()?;
-        mcp.call("submit_review", &args, &cancel)
-    };
+    let submit = || mcp.call("submit_review", &args, &cancel);
     assert_eq!(submit().unwrap().data.unwrap()["phase"], "applied");
     fixture.world.lock().unwrap().extra["head"] = json!("4".repeat(40));
     assert_eq!(submit().unwrap().data.unwrap()["phase"], "applied");
@@ -207,7 +209,7 @@ fn review_is_refused_if_pull_closes_during_diff_read() {
     let fixture = Fixture::start(closes);
     let home = home();
     let comments = json!([{"path": "src/a.rs", "side": "RIGHT", "line": 3, "body": "x"}]);
-    let error = preview(&fixture, &home, &review("COMMENT", &comments)).unwrap_err();
+    let error = submit_review(&fixture, &home, &review("COMMENT", &comments)).unwrap_err();
     assert!(error.contains("changed"), "{error}");
     assert_eq!(fixture.count("POST", REVIEWS), 0);
 }
@@ -218,7 +220,7 @@ fn summary_review_honors_an_explicit_base() {
     let home = home();
     let mut args = review("COMMENT", &Value::Null);
     args["base_sha"] = json!("5".repeat(40));
-    let error = preview(&fixture, &home, &args).unwrap_err();
+    let error = submit_review(&fixture, &home, &args).unwrap_err();
     assert!(error.contains("base changed"), "{error}");
     assert_eq!(fixture.count("POST", REVIEWS), 0);
 }
@@ -231,10 +233,7 @@ fn inline_comments_are_not_sent_on_another_base_than_the_reviewed_one() {
     let comments = json!([{"path": "src/a.rs", "side": "LEFT", "line": 21, "body": "x"}]);
     let args = review("COMMENT", &comments);
     let cancel = AtomicBool::new(false);
-    mcp.approval_preview("submit_review", &args, &cancel)
-        .unwrap()
-        .unwrap();
-    // retargeted while a person decides: same head, and the line still exists.
+    // same head and line, but a different base than the request pins.
     fixture.world.lock().unwrap().extra["base"] = json!("5".repeat(40));
     let status = mcp.call("submit_review", &args, &cancel).unwrap();
     assert_ne!(status.data.unwrap()["phase"], "applied");
@@ -242,10 +241,10 @@ fn inline_comments_are_not_sent_on_another_base_than_the_reviewed_one() {
 
     let mut other = args.clone();
     other["operation_id"] = json!("c8".repeat(16));
-    let error = preview(&fixture, &home, &other).unwrap_err();
+    let error = submit_review(&fixture, &home, &other).unwrap_err();
     assert!(error.contains("base changed"), "{error}");
     other.as_object_mut().unwrap().remove("base_sha");
-    let error = preview(&fixture, &home, &other).unwrap_err();
+    let error = submit_review(&fixture, &home, &other).unwrap_err();
     assert!(error.contains("base_sha"), "{error}");
 }
 
@@ -283,9 +282,6 @@ fn a_large_review_record_is_readable_after_a_restart() {
         // each a new server: the second only has the record to answer from,
         // and refuses the id if the comments it kept are not these.
         let mcp = GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
-        mcp.approval_preview("submit_review", &args, &cancel)
-            .unwrap()
-            .unwrap();
         let status = mcp.call("submit_review", &args, &cancel).unwrap();
         assert_eq!(status.data.unwrap()["phase"], "applied");
         let id = args["operation_id"].as_str().unwrap();
@@ -316,8 +312,6 @@ fn a_review_whose_outcome_was_not_saved_is_not_sent_again() {
     let cancel = AtomicBool::new(false);
     let submit = || {
         let mcp = GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
-        mcp.approval_preview("submit_review", &args, &cancel)
-            .unwrap()?;
         mcp.call("submit_review", &args, &cancel)
     };
     submit().expect_err("the outcome could not be saved");
@@ -328,14 +322,15 @@ fn a_review_whose_outcome_was_not_saved_is_not_sent_again() {
 }
 
 #[test]
-fn a_review_for_another_account_is_refused_before_a_person_is_asked() {
+fn a_review_for_another_account_is_refused_before_sending() {
     let fixture = Fixture::start(route);
     let home = home();
     let mut args = review("COMMENT", &Value::Null);
     args["review_login"] = json!("Owner");
-    preview(&fixture, &home, &args).expect("logins ignore case");
+    submit_review(&fixture, &home, &args).expect("logins ignore case");
+    args["operation_id"] = json!("d5".repeat(16));
     args["review_login"] = json!("someone-else");
-    let error = preview(&fixture, &home, &args).unwrap_err();
+    let error = submit_review(&fixture, &home, &args).unwrap_err();
     assert!(error.contains("someone-else"), "{error}");
 }
 
@@ -359,7 +354,7 @@ fn malformed_comments_never_reach_github() {
         with("start_line", json!(3)),
         with("position", json!(3)),
     ] {
-        preview(&fixture, &home, &review("COMMENT", &comments)).expect_err("malformed");
+        submit_review(&fixture, &home, &review("COMMENT", &comments)).expect_err("malformed");
     }
     assert_eq!(fixture.world.lock().unwrap().seen, []);
 }

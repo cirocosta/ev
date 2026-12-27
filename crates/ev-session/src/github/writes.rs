@@ -277,17 +277,16 @@ impl Service {
         client: &str,
         request: OperationRequest,
     ) -> Result<Value> {
-        self.submit_with_settings(owner, name, client, request, None, None)
+        self.submit_cancellable(owner, name, client, request, None)
             .await
     }
 
-    pub(super) async fn submit_with_settings(
+    pub(super) async fn submit_cancellable(
         &self,
         owner: &str,
         name: &str,
         client: &str,
         request: OperationRequest,
-        approved: Option<&Access>,
         cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<Value> {
         validate_id(&request.id)?;
@@ -313,7 +312,7 @@ impl Service {
                 request.id
             )),
         });
-        Box::pin(self.submit_record((owner, name), client, request, approved, cancel, loaded))
+        Box::pin(self.submit_record((owner, name), client, request, cancel, loaded))
             .await
             .map_err(|mut error| {
                 // A later label step can be uncertain without undoing a known earlier outcome.
@@ -334,40 +333,19 @@ impl Service {
         (owner, name): (&str, &str),
         client: &str,
         request: OperationRequest,
-        approved: Option<&Access>,
         cancel: Option<&std::sync::atomic::AtomicBool>,
         loaded: Option<Record>,
     ) -> Result<Value> {
         validate(&request)?;
         let repository = format!("{owner}/{name}");
         let fingerprint = fingerprint(&repository, &request)?;
-        let (access, recheck_error) = if let Some(approved) = approved {
-            match self.recheck_approval(owner, name, approved).await {
-                Ok(access) => (Some(access), None),
-                // Use the preview's identity only to retire a never-claimed ID.
-                Err(error) if write_cancelled(cancel) => (Some(approved.clone()), Some(error)),
-                Err(error) => return Err(error),
-            }
-        } else {
-            (None, None)
-        };
         let record = if let Some(record) = loaded {
-            if access.as_ref().is_some_and(|approved| {
-                approved.credential != record.credential || approved.login != record.login
-            }) {
-                return Err(SessionError::conflict(
-                    "operation belongs to a different GitHub account or credential",
-                ));
-            }
             if write_cancelled(cancel)
                 && record.fingerprint == fingerprint
                 && record.phase == Phase::Queued
                 && record.claimed.is_empty()
             {
                 return Ok(status(&self.reject_cancelled(record).await?));
-            }
-            if let Some(error) = recheck_error {
-                return Err(error);
             }
             let record = self.retained(record).await?;
             if record.fingerprint != fingerprint {
@@ -380,10 +358,7 @@ impl Service {
             }
             record
         } else {
-            let access = match access {
-                Some(access) => access,
-                None => self.access(owner, name).await?,
-            };
+            let access = self.access(owner, name).await?;
             if let Some(expected) = &request.expected_login
                 && !expected.eq_ignore_ascii_case(&access.login)
             {
@@ -411,7 +386,7 @@ impl Service {
                 reconciled: false,
                 label_steps: Vec::new(),
             };
-            if write_cancelled(cancel) || recheck_error.is_some() {
+            if write_cancelled(cancel) {
                 return Ok(status(&self.reject_cancelled(record).await?));
             }
             self.save(&record).await?;
@@ -597,7 +572,7 @@ impl Service {
                 continue;
             }
             unfinished += 1;
-            // a write queued long before this start is not sent unasked.
+            // a write queued long before this start is not sent on recovery.
             let stale = chrono::DateTime::parse_from_rfc3339(&record.created)
                 .is_ok_and(|created| chrono::Utc::now() - created.to_utc() > STALE_QUEUE);
             if !record.request.uses_startup_admission() && record.phase == Phase::Queued && stale {
@@ -1422,6 +1397,14 @@ impl Service {
     }
 
     async fn prepare_review(&self, access: &Access, record: &mut Record) -> Result<()> {
+        if let Some(login) = &record.request.review_login
+            && !login.eq_ignore_ascii_case(&access.login)
+        {
+            return Err(SessionError::invalid(format!(
+                "review_login is {login}, but this server's GitHub account is {}; nothing was sent",
+                access.login
+            )));
+        }
         record.review_user_id = self
             .request(&access.settings, Method::GET, "/user", &[], None)
             .await
@@ -1612,11 +1595,6 @@ impl Service {
 
     fn operations(&self) -> PathBuf {
         self.state.join("operations")
-    }
-
-    /// Whether a write was submitted under `id`.
-    pub(super) fn recorded(&self, id: &str) -> Result<bool> {
-        Ok(self.load(id)?.is_some())
     }
 
     fn load(&self, id: &str) -> Result<Option<Record>> {
@@ -2238,7 +2216,6 @@ mod tests {
         cancel: &AtomicBool,
     ) -> ev_mcp::Result<ev_mcp::ToolResult> {
         let mcp = GithubMcp::new(Arc::new(service), "session".into());
-        mcp.approval_preview(tool, args, cancel).unwrap().unwrap();
         mcp.call(tool, args, cancel)
     }
 
@@ -2384,7 +2361,7 @@ mod tests {
                 Phase::Claimed,
                 "t2",
                 &args,
-                "different GitHub account or credential",
+                "credential or API address changed",
                 "delivery is uncertain",
                 "get_operation",
             ),
