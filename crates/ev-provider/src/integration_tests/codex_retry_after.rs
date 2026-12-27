@@ -231,8 +231,20 @@ fn compressed_refusals_wait_before_resending_plain() {
             ],
             move |_| crate::lock(&arrivals).push(Instant::now()),
         );
+        let mut notices = Vec::new();
         let response = codex_fixture(&temp, &endpoint)
-            .complete(&request, &AtomicBool::new(false), &mut |_| {})
+            .complete(&request, &AtomicBool::new(false), &mut |progress| {
+                if let Progress::Retry {
+                    attempt,
+                    reason,
+                    delay,
+                    ..
+                } = progress
+                {
+                    assert_eq!(crate::lock(&times).len(), 1, "notice before plain resend");
+                    notices.push((attempt, reason, delay));
+                }
+            })
             .unwrap();
         let sent = worker.join().unwrap();
         assert_eq!(
@@ -244,6 +256,7 @@ fn compressed_refusals_wait_before_resending_plain() {
         let wait = Duration::from_secs(1);
         let times = crate::lock(&times);
         assert!(times[1].duration_since(times[0]) >= wait, "{status}");
+        assert_eq!(notices, [(1, ev_protocol::RetryReason::Http(status), wait)]);
         assert!(response.stats.retry_wait >= wait, "{status}");
         assert_eq!(response.stats.retries, 0, "{status}");
     }

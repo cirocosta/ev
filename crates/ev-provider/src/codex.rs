@@ -353,6 +353,16 @@ impl Codex {
                         // encoding negotiation uses no model attempt, but it
                         // must wait for server advice before sending plain.
                         if !fallback_delay.is_zero() {
+                            (state.progress)(Progress::Retry {
+                                attempt: retries.sent + retries.unsent + 1,
+                                delay: fallback_delay,
+                                error: format!(
+                                    "HTTP {} rejected the compressed request; resend as plain JSON",
+                                    status.as_u16()
+                                ),
+                                limit: (retries.unsent == 0).then_some(retries.limit),
+                                reason: ev_protocol::RetryReason::Http(status.as_u16()),
+                            });
                             metrics.retry_wait += crate::wait_retry(fallback_delay, cancel).await?;
                         }
                         zstd = false;
