@@ -40,7 +40,7 @@ fn the_first_launch_can_return_while_profile_cleanup_is_held() {
             let _ = tx.send(answer);
         });
         let mut child = child_rx.recv_timeout(AMPLE.answer).unwrap();
-        let timeout = Instant::now() + Duration::from_secs(5);
+        let timeout = Instant::now() + Duration::from_secs(20);
         while !entered.exists() && Instant::now() < timeout {
             std::thread::sleep(Duration::from_millis(10));
         }

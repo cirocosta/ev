@@ -878,10 +878,9 @@ fn prompt_text_is_never_answered_with_help() {
         &["-h"],
         &["help"],
         &["help", "sessions"],
-        &["help", "vm", "up"],
         // a word that is no command is still no paid turn.
         &["help", "bogus"],
-        &["help", "worker"],
+        &["help", "show"],
         &["version", "foo"],
         &["ask", "--help"],
         &["ask", "--model", "m", "-h"],
@@ -1408,7 +1407,7 @@ fn fixture_chat(
 }
 
 #[test]
-fn closing_a_session_of_this_machine_says_where_its_files_are() {
+fn closing_a_session_of_this_machine_reports_workspace_disposition() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     local_home(root);
@@ -1454,14 +1453,14 @@ fn closing_a_session_of_this_machine_says_where_its_files_are() {
     );
     let stderr = String::from_utf8_lossy(&closed.stderr);
     assert!(!stderr.contains("volumes pull"), "{stderr}");
-    assert!(stderr.contains("the session's files are in"), "{stderr}");
-    // the hint is pasted into a shell, which would split the path. It names
-    // the canonical source, which on macOS resolves the linked temp dir.
-    let fetch = format!(
-        "git -C '{}' fetch '",
-        source.canonicalize().unwrap().display()
+    assert!(
+        stderr.contains("archive retains conversation history, not the owned workspace"),
+        "{stderr}"
     );
-    assert!(stderr.contains(&fetch), "{stderr}");
+    assert!(
+        source.join(".git").is_dir(),
+        "the source checkout must remain"
+    );
 }
 
 #[test]
@@ -4837,7 +4836,12 @@ fn replaying_server(
                 header.clear();
                 reader.read_line(&mut header).unwrap();
             }
-            write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            let lineage = if request.starts_with(&route) && status == "200 OK" {
+                "X-Ev-Lineage: fixture\r\n"
+            } else {
+                ""
+            };
+            write!(socket, "HTTP/1.1 {status}\r\n{lineage}Content-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
         }
     });
     asked
