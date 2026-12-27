@@ -3,25 +3,6 @@ use crate::Error;
 use ev_protocol::command::{self, Command, InputState, SubmitOptions};
 use std::time::Duration;
 
-impl crate::Info {
-    /// Check the selected owner's API before sending guarded setup or input.
-    pub fn require_session_inputs(&self) -> Result<(), Error> {
-        if self.api != ev_protocol::API {
-            let update = if self.api < ev_protocol::API {
-                "server"
-            } else {
-                "client"
-            };
-            return Err(Error::Invalid(format!(
-                "server API {} is incompatible with API {}, upgrade the {update} before sending",
-                self.api,
-                ev_protocol::API
-            )));
-        }
-        Ok(())
-    }
-}
-
 /// A submit that did not return acceptance.
 #[derive(Debug)]
 pub struct SubmitError {

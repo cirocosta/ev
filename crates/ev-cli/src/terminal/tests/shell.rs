@@ -486,18 +486,6 @@ fn fresh_enter_on_shell_posts_the_literal_command() {
 }
 
 #[test]
-fn shell_requires_confirmed_input_capability() {
-    let app = test_app();
-    let dir = tempfile::tempdir().unwrap();
-    let (mut ui, listener, updates) = attached(&app, dir.path());
-    ui.input_capability_ready = false;
-    ui.draft.set("/shell true");
-    press(&mut ui, KeyCode::Enter);
-    assert_eq!(&*ui.draft, "/shell true");
-    quiet(&ui, &updates, &listener);
-}
-
-#[test]
 fn uncertain_shell_retries_only_its_original_command_and_keeps_newer_equal_draft() {
     let app = test_app();
     let dir = tempfile::tempdir().unwrap();
@@ -698,8 +686,6 @@ fn a_full_reset_cannot_retry_the_previous_journals_uncertain_shell() {
             ..Default::default()
         }))
         .unwrap();
-        // A fresh capability result must not release the old shell retry.
-        ui.update(Update::InputCapabilities(1, Ok(()))).unwrap();
         press(&mut ui, KeyCode::Enter);
         quiet(&ui, &updates, &listener);
         ui.draft.set("/shell");
