@@ -3,8 +3,7 @@ import SwiftUI
 
 /// What a session is, in its one menu under what can be done with it:
 /// what it runs on, which can be changed here to another provider's model
-/// or another effort; then where it works, with what permissions, and who
-/// controls it.
+/// or another effort; then where it works and who controls it.
 struct SessionDetails: View {
     let model: SessionModel
 
@@ -84,10 +83,6 @@ struct SessionDetails: View {
             Section {
                 if info.assistant == nil {
                     Label(Self.path(info.cwd), systemImage: "folder")
-                    Label(
-                        info.permissions.isEmpty ? "Permissions unknown" : info.permissions.sentenceCased,
-                        systemImage: "lock.shield"
-                    )
                 }
                 if !info.controller.isEmpty {
                     Label("Controlled by \(info.controller)", systemImage: "hand.point.up.left")

@@ -12,7 +12,7 @@ func aMachineCountsItsProvisioningSessionsAsRunning() async throws {
     let url = try #require(URL(string: "http://a.test:7448"))
     let lists = Lists()
     let model = SessionsModel(clients: [EvClient(endpoint: Endpoint(baseURL: url, token: ""))], fetch: lists.fetch)
-    let sessions = try ["running", "provisioning", "idle", "approval"].enumerated().map { n, status in
+    let sessions = try ["running", "provisioning", "idle", "question"].enumerated().map { n, status in
         let label = SessionLabel(named: n < 2 ? "app" : "other")
         let line = #"{"id":"\#(n)","status":"\#(status)","updated":"2026-11-21T20:00:00Z","#
             + #""labels":[{"id":"\#(label.id)","name":"\#(label.name)"}]}"#

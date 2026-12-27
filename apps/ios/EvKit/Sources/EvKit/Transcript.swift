@@ -10,7 +10,6 @@ public struct Transcript: Sendable {
     public private(set) var runningTurn: String?
     public private(set) var activity = ""
     public private(set) var controller = ""
-    public private(set) var pendingApproval: Approval?
     public private(set) var pendingQuestion: Question?
     public private(set) var streamed = Streamed()
     public private(set) var cwd = ""
@@ -154,7 +153,7 @@ public struct Transcript: Sendable {
                 )
             }
         case let .message(m): message(e, m)
-        case let .approval(a): wait(e, a)
+        case let .approval(a): asked(a)
         case let .decision(d): decide(d)
         case let .question(q): ask(e, q)
         case let .answer(a): answer(a)
@@ -263,15 +262,14 @@ public struct Transcript: Sendable {
         }
     }
 
-    private mutating func wait(_ e: Event, _ a: Approval) {
-        pendingApproval = a
-        updateTool(a.callID, e, placeholder: a.tool) { $0.approval = a }
+    /// Notes an old log's approval on the call it was about. One relayed
+    /// for a subagent's call belongs to the child's feed.
+    private mutating func asked(_ a: Approval) {
+        guard a.delegation.isEmpty else { return }
+        updateTool(a.callID) { $0.approval = a.id }
     }
 
     private mutating func decide(_ d: Decision) {
-        if pendingApproval?.id == d.approval {
-            pendingApproval = nil
-        }
         if let (i, found) = toolFor(approval: d.approval) {
             var tool = found
             tool.approved = d.approved
@@ -308,7 +306,6 @@ public struct Transcript: Sendable {
             planningPending = nil
         }
         endedTurns += 1
-        pendingApproval = nil
         pendingQuestion = nil
         activity = ""
         let seconds = zip(turnStartedAt, e.date).map { $1.timeIntervalSince($0) }
@@ -370,7 +367,7 @@ extension Transcript {
             {
                 plan.proposal = m.proposal
             }
-            updateTool(m.toolCallID, e, placeholder: nil) {
+            updateTool(m.toolCallID) {
                 $0.result = m.text
                 $0.recorded = m.shell
                 $0.child = m.subagentChild
@@ -383,28 +380,17 @@ extension Transcript {
         }
     }
 
-    private mutating func updateTool(
-        _ callID: String,
-        _ e: Event,
-        placeholder: String?,
-        _ change: (inout ToolItem) -> Void
-    ) {
+    private mutating func updateTool(_ callID: String, _ change: (inout ToolItem) -> Void) {
         if let i = toolIndex[callID], case var .tool(tool) = items[i].kind {
             change(&tool)
             touch(i)
             items[i].kind = .tool(tool)
-        } else if let placeholder {
-            // an approval whose call we did not see, as for a child's call.
-            var tool = ToolItem(call: ToolCall(id: callID, name: placeholder))
-            change(&tool)
-            toolIndex[callID] = items.count
-            append(e, id: "call-\(callID)", .tool(tool))
         }
     }
 
     private func toolFor(approval id: String) -> (Int, ToolItem)? {
         for i in items.indices.reversed() {
-            if case let .tool(t) = items[i].kind, t.approval?.id == id {
+            if case let .tool(t) = items[i].kind, t.approval == id {
                 return (i, t)
             }
         }

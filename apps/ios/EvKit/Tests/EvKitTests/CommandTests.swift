@@ -33,9 +33,6 @@ func json(_ c: Command) throws -> [String: JSONValue] {
     let takingControl = try #require(guardedStop.takingControl)
     #expect(try json(takingControl) == json(.interrupt(turn: "t1", takeControl: true, expectedIncarnation: "life")))
     #expect(try json(.interrupt(turn: nil)) == ["type": .string("turn.interrupt")])
-    #expect(try json(.decide(approval: "ap", approved: false)) == [
-        "type": .string("approval.decide"), "approval": .string("ap"), "approved": .bool(false),
-    ])
     #expect(try json(.answer(
         question: "q1",
         answers: [Reply(options: [0]), Reply(options: [0, 2], text: "keep it small")]
@@ -59,14 +56,14 @@ func json(_ c: Command) throws -> [String: JSONValue] {
 
 @Test func sessionEntryDecodes() throws {
     let s = try JSONDecoder().decode(SessionInfo.self, from: Data(#"""
-    {"id":"22222222222222222222222222222222","cwd":"/tmp/work","title":"first input","status":"approval",
+    {"id":"22222222222222222222222222222222","cwd":"/tmp/work","title":"first input","status":"question",
      "updated":"2026-10-18T18:00:00Z","meta":{"title":{"text":"Mine","client":"c"}},
-     "approval":{"id":"ap","call_id":"c1","tool":"shell","effect":"run ls"},"future_field":{"x":1}}
+     "question":{"id":"q","call_id":"c1","questions":[{"question":"Which?"}]},"future_field":{"x":1}}
     """#.utf8))
     #expect(s.displayTitle == "Mine")
     #expect(s.place == "work")
     #expect(s.needsAttention)
-    #expect(s.approval?.effect == "run ls")
+    #expect(s.question?.questions.first?.question == "Which?")
     #expect(!s.archived)
 }
 

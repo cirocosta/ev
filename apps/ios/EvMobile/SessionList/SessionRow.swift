@@ -113,9 +113,6 @@ extension SessionInfo {
     /// What a row says a session waits for, does, or stopped on.
     var detail: String? {
         let session = self
-        if let a = session.approval {
-            return "Wants to \(a.tool): \(a.effect)"
-        }
         if let q = session.question?.questions.first {
             // as plain words: a row has no room for the marks of Markdown,
             // and a session with more questions says how many.
@@ -196,14 +193,7 @@ struct SessionPeek: View {
                     .font(.headline)
                     .lineLimit(2)
             }
-            if let approval = session.approval {
-                Text("Wants to use \(approval.tool)")
-                    .font(.subheadline.weight(.medium))
-                Text(approval.effect)
-                    .font(.callout.monospaced())
-                    .foregroundStyle(Theme.inkDim)
-                    .lineLimit(6)
-            } else if let question = session.question {
+            if let question = session.question {
                 ForEach(Array(question.questions.enumerated()), id: \.offset) { _, query in
                     Text(inlineMarkdown(query.question))
                         .font(.subheadline.weight(.medium))

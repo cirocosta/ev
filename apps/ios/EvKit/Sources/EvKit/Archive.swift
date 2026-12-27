@@ -142,10 +142,10 @@ extension EvClient {
 
 public extension SessionInfo {
     /// A turn is under way, which an archive would stop. The server names
-    /// a turn that waits on a person by what it waits for, `approval` or
-    /// `question`, before it says `running`: all three are a turn.
+    /// a turn that waits on a person `question`, before it says
+    /// `running`: both are a turn.
     var hasActiveTurn: Bool {
-        ["running", "approval", "question"].contains(status)
+        ["running", "question"].contains(status)
     }
 }
 

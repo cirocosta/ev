@@ -23,7 +23,7 @@ enum Theme {
     static let fill = Color("Fill")
     static let fillStrong = Color("FillStrong")
     static let running = Color("Running")
-    /// An approval or question that waits for a person.
+    /// A question that waits for a person.
     static let waiting = Color("Waiting")
     static let failed = Color("Failed")
     static let onAccent = Color("OnAccent")

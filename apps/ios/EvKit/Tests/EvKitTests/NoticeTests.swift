@@ -27,10 +27,10 @@ private func upsert(_ notice: String) throws -> NoticeFrame {
 @Test func aNoticeSaysWhatItWaitsOn() throws {
     guard case let .upsert(question) = try upsert(notice("a", "question:q1")) else { throw CancellationError() }
     #expect(question.session == "a" && question.ask == .question("q1") && question.needsYou)
-    guard case let .upsert(acted) = try upsert(notice("a", "approval:x", done: "Approved")) else {
+    guard case let .upsert(acted) = try upsert(notice("a", "question:x", done: "Answered")) else {
         throw CancellationError()
     }
-    #expect(acted.ask == .approval("x") && !acted.needsYou)
+    #expect(acted.ask == .question("x") && !acted.needsYou)
     guard case let .upsert(ended) = try upsert(notice("a", "ended:t1", kind: "finished")) else {
         throw CancellationError()
     }
@@ -55,7 +55,7 @@ private func upsert(_ notice: String) throws -> NoticeFrame {
     var fold = NoticeFold()
     _ = try fold.apply(snapshot())
     _ = try fold.apply(upsert(notice("b", "question:q1")))
-    let again = try fold.apply(snapshot(notice("b", "question:q1"), notice("c", "approval:x")))
+    let again = try fold.apply(snapshot(notice("b", "question:q1"), notice("c", "question:x")))
     #expect(again.map(\.session) == ["c"])
     #expect(try fold.apply(upsert(notice("b", "question:q2"))).map(\.state) == ["question:q2"])
     #expect(!fold.waits("session/b", state: "question:q1"))
@@ -67,9 +67,9 @@ private func upsert(_ notice: String) throws -> NoticeFrame {
     _ = try fold.apply(upsert(notice("b", "question:q1")))
     #expect(try fold.apply(upsert(notice("b", "question:q1", done: "Answered A"))).isEmpty)
     #expect(!fold.waits("session/b", state: "question:q1"))
-    _ = try fold.apply(upsert(notice("c", "approval:x")))
+    _ = try fold.apply(upsert(notice("c", "question:x")))
     #expect(try fold.apply(frame(#"{"type":"remove","version":9,"id":"session/c"}"#)).isEmpty)
-    #expect(!fold.waits("session/c", state: "approval:x"))
+    #expect(!fold.waits("session/c", state: "question:x"))
 }
 
 /// The follower asks again after the stream ends and hands on each
@@ -96,8 +96,6 @@ private func upsert(_ notice: String) throws -> NoticeFrame {
     #expect(Launch(link: link.link) == .session(link))
     let bare = SessionLink(server: server, id: "abc")
     #expect(Launch(link: bare.link) == .session(bare))
-    let approval = SessionLink(server: server, id: "abc", ask: .approval("a1"))
-    #expect(Launch(link: approval.link) == .session(approval))
     #expect(try Launch(link: #require(URL(string: "ev://session?id=abc"))) == nil)
     #expect(Launch.session(link).withoutCapture == .session(link))
 }

@@ -184,7 +184,10 @@ xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile \
   -only-testing:EvMobileUITests/GalleryTests
 ```
 
-Omit `TEST_RUNNER_EV_GALLERY_ONLY` for all sections. `RealWorkTests` require `TEST_RUNNER_EV_REAL=1` in addition
+Omit `TEST_RUNNER_EV_GALLERY_ONLY` for all sections. The live
+`FlowTests` need `TEST_RUNNER_EV_URL`, `TEST_RUNNER_EV_TOKEN` and
+`TEST_RUNNER_EV_OPEN`, a session at rest; they ask for one command and
+send a follow-up. `RealWorkTests` require `TEST_RUNNER_EV_REAL=1` in addition
 to the URL and token. They start a new scratch session and let the model
 write and run code. Both can spend model tokens.
 

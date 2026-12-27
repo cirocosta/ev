@@ -225,7 +225,7 @@ import Testing
         let rows = batch.enumerated().map { index, child in
             [
                 "session": child.id,
-                "status": override && index == 0 ? "unknown" : override && index == 1 ? "waiting_approval" :
+                "status": override && index == 0 ? "unknown" : override && index == 1 ? "waiting_question" :
                     "observed_running",
             ]
         }
@@ -255,7 +255,7 @@ import Testing
             ) }
             return StatusCounts(
                 running: current.filter { $0 == .running }.count,
-                waiting: current.filter { $0 == .approval || $0 == .question }.count,
+                waiting: current.filter { $0 == .question }.count,
                 unknown: current.filter { $0 == .unknown }.count
             )
         }

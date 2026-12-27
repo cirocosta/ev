@@ -32,7 +32,7 @@ struct ToolDetails: View {
             ? ToolOutcome.plainOutput(tool.result) ?? decoded.flatMap { $0.of == tool.result ? $0.output : nil }
             : tool.result
         VStack(alignment: .leading, spacing: 0) {
-            if ready || showingPendingCall, arguments != nil || rawArguments || result != nil || tool.approval != nil {
+            if ready || showingPendingCall, arguments != nil || rawArguments || result != nil {
                 card(
                     arguments: arguments, fields: fields, output: ready ? output : nil,
                     content: content, rawArguments: rawArguments
@@ -65,9 +65,6 @@ struct ToolDetails: View {
         let hasPreview = arguments != nil || fields != nil
         return detailCard {
             VStack(alignment: .leading, spacing: Space.tight) {
-                if let effect = tool.approval?.effect, !effect.isEmpty {
-                    Text(effect).font(.caption).foregroundStyle(Theme.inkDim)
-                }
                 if hasPreview {
                     HStack(alignment: .top, spacing: Space.close) {
                         if let arguments {

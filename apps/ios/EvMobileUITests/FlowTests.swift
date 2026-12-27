@@ -1,16 +1,16 @@
 import XCTest
 
 /// Drives the app against a live ev server. Pass the server and a session
-/// that waits for an approval through the test runner's environment:
+/// at rest through the test runner's environment:
 ///
 ///     TEST_RUNNER_EV_URL=http://127.0.0.1:7448 TEST_RUNNER_EV_TOKEN=... \
 ///     TEST_RUNNER_EV_OPEN=<session id> xcodebuild test ...
 ///
-/// The test skips without them. It spends model tokens: it approves one
-/// tool call and sends one short follow-up.
+/// The test skips without them. It spends model tokens: it asks for one
+/// command and sends one short follow-up.
 @MainActor
 final class FlowTests: XCTestCase {
-    func testApproveThenFollowUp() throws {
+    func testRunACommandThenFollowUp() throws {
         let env = ProcessInfo.processInfo.environment
         guard let url = env["EV_URL"], let session = env["EV_OPEN"] else {
             throw XCTSkip("set TEST_RUNNER_EV_URL and TEST_RUNNER_EV_OPEN to run against a server")
@@ -19,34 +19,34 @@ final class FlowTests: XCTestCase {
         app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? "", "EV_OPEN": session]
         app.launch()
 
-        let approve = app.buttons["Approve"]
-        XCTAssertTrue(approve.waitForExistence(timeout: 20), "no approval to decide")
-        keep("1-approval", of: app)
+        XCTAssertTrue(
+            wait(app, timeout: 20) { $0.hasPrefix("idle") }, "the session is not at rest; state \(state(app))"
+        )
         let before = turns(app)
-        approve.tap()
+        send("Run the shell command date and tell me what it printed.", in: app)
 
         // the session says what it does and how many turns ended; feed
         // rows are lazy and their wording changes.
         XCTAssertTrue(wait(app) { $0 == "idle \(before + 1)" }, "the turn did not end; state \(state(app))")
-        // the turn also ends when an approval is denied or withdrawn, so
-        // that the call ran is checked on its own: its row says what ran,
-        // where a refused call says it was denied.
-        let denied = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Denied'"))
-        XCTAssertEqual(denied.count, 0, "the approval was not accepted")
+        // the turn also ends when nothing ran: the call's row says it did.
         let ran = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Ran '"))
-        XCTAssertTrue(ran.firstMatch.waitForExistence(timeout: 10), "no call ran after the approval")
-        keep("2-answer", of: app)
+        XCTAssertTrue(ran.firstMatch.waitForExistence(timeout: 10), "no call ran")
+        keep("1-answer", of: app)
 
-        let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
-        composer.tap()
-        composer.typeText("Thanks. Reply with exactly one word.")
-        app.buttons["Send"].firstMatch.tap()
+        send("Thanks. Reply with exactly one word.", in: app)
         XCTAssertTrue(wait(app) { $0 == "idle \(before + 2)" }, "the follow-up did not end; state \(state(app))")
-        keep("3-follow-up", of: app)
+        keep("2-follow-up", of: app)
     }
 
-    /// `session-state`'s value: `idle`, `running`, `approval`, or
-    /// `question`, then the number of ended turns.
+    private func send(_ text: String, in app: XCUIApplication) {
+        let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
+        composer.tap()
+        composer.typeText(text)
+        app.buttons["Send"].firstMatch.tap()
+    }
+
+    /// `session-state`'s value: `idle`, `running`, or `question`, then
+    /// the number of ended turns.
     private func state(_ app: XCUIApplication) -> String {
         app.descendants(matching: .any)["session-state"].firstMatch.value as? String ?? ""
     }

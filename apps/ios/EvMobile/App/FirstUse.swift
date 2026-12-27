@@ -47,9 +47,9 @@ struct FirstUse: View {
     }
 
     /// The rows of two short recorded sessions: a message, a tool call with
-    /// its approval and result, an answer, a question and its reply, and
-    /// the lines that end a turn.
-    private static let blocks: [FeedBlock] = [approval, question].flatMap { log in
+    /// its result, an answer, a question and its reply, and the lines that
+    /// end a turn.
+    private static let blocks: [FeedBlock] = [work, question].flatMap { log in
         var transcript = Transcript()
         for line in log.split(separator: "\n") {
             if let event = try? JSONDecoder().decode(Event.self, from: Data(line.utf8)) {
@@ -59,24 +59,22 @@ struct FirstUse: View {
         return transcript.blocks
     }
 
-    // the same logs the protocol's tests fold (crates/ev-protocol/tests/fixtures),
-    // as recorded: lines as long as they are on the wire.
+    // from the logs the protocol's tests fold (crates/ev-protocol/tests/fixtures):
+    // lines as long as they are on the wire.
     // swiftlint:disable line_length
-    private static let approval = #"""
-    {"seq":1,"time":"2026-10-18T17:54:42.832414+02:00","type":"session","session":{"id":"21df190f70c233c7560ce9e5e2c9aa22","cwd":"/private/tmp/ev-live","created":"2026-10-18T17:54:42.832385+02:00","settings":{"model":"gpt-6.1-sol","effort":"low","permissions":"ask"}}}
+    private static let work = #"""
+    {"seq":1,"time":"2026-10-18T17:54:42.832414+02:00","type":"session","session":{"id":"21df190f70c233c7560ce9e5e2c9aa22","cwd":"/private/tmp/ev-live","created":"2026-10-18T17:54:42.832385+02:00","settings":{"model":"gpt-6.1-sol","effort":"low"}}}
     {"seq":2,"time":"2026-10-18T17:54:42.845917+02:00","type":"input","input":{"id":"4607bf92c53822d7c0459dc5d76740ca","text":"Use the subagent tool on machine xps with the task: write the file /tmp/ev-relay-ok.txt containing the word relayed using write_file, then reply DONE.","mode":"queue"}}
     {"seq":3,"time":"2026-10-18T17:54:42.848747+02:00","type":"turn.start","turn_start":{"id":"4a0b953e352a640d494dd9fca58a620a"}}
     {"seq":4,"time":"2026-10-18T17:54:42.848773+02:00","type":"message","message":{"role":"user","text":"Use the subagent tool on machine xps with the task: write the file /tmp/ev-relay-ok.txt containing the word relayed using write_file, then reply DONE.","input":"4607bf92c53822d7c0459dc5d76740ca"}}
     {"seq":5,"time":"2026-10-18T17:54:45.17252+02:00","type":"message","message":{"role":"assistant","tool_calls":[{"id":"call_c49a4cf2b6254af385dc90c205db296e","name":"subagent","arguments":{"machine":"xps","task":"Write the file /tmp/ev-relay-ok.txt containing the word relayed using write_file, then reply DONE."}}]}}
-    {"seq":6,"time":"2026-10-18T17:54:48.116031+02:00","type":"approval","approval":{"id":"0d752670d4fbf76a0d2eb0b41ba4e394","call_id":"call_c49a4cf2b6254af385dc90c205db296e","tool":"subagent","effect":"subagent on xps c3a1ab72: write /tmp/ev-relay-ok.txt"}}
-    {"seq":7,"time":"2026-10-18T17:54:48.131098+02:00","type":"decision","decision":{"approval":"0d752670d4fbf76a0d2eb0b41ba4e394","approved":true}}
     {"seq":8,"time":"2026-10-18T17:54:50.871903+02:00","type":"message","message":{"role":"tool","text":"subagent c3a1ab727d78 on xps: done in 5s (ev resume c3a1ab727d78)\n\nDONE","tool_call_id":"call_c49a4cf2b6254af385dc90c205db296e"}}
     {"seq":9,"time":"2026-10-18T17:54:52.711825+02:00","type":"message","message":{"role":"assistant","text":"DONE"}}
     {"seq":10,"time":"2026-10-18T17:54:52.711866+02:00","type":"turn.end","turn_end":{"id":"4a0b953e352a640d494dd9fca58a620a","status":"done","usage":{"input_tokens":2093,"output_tokens":51}}}
     """#
 
     private static let question = #"""
-    {"seq":1,"time":"2026-10-18T18:00:00.000000+02:00","type":"session","session":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","cwd":"/w","settings":{"model":"m","permissions":"full-access"}}}
+    {"seq":1,"time":"2026-10-18T18:00:00.000000+02:00","type":"session","session":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","cwd":"/w","settings":{"model":"m"}}}
     {"seq":2,"time":"2026-10-18T18:00:01.000000+02:00","type":"input","input":{"id":"i1","text":"add a settings page","mode":"queue"}}
     {"seq":3,"time":"2026-10-18T18:00:02.000000+02:00","type":"turn.start","turn_start":{"id":"t1"}}
     {"seq":4,"time":"2026-10-18T18:00:03.000000+02:00","type":"message","message":{"role":"user","text":"add a settings page","input":"i1"}}

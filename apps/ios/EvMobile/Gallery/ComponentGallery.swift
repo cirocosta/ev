@@ -5,11 +5,7 @@
     /// Component fixtures in light, dark, and large type.
     /// `EV_GALLERY` opens the gallery and `EV_GALLERY=<section>` opens one section.
     struct ComponentGallery: View {
-        /// For the approval card, which holds the session's model.
-        private let model = SessionModel(
-            client: EvClient(endpoint: Endpoint(baseURL: URL(string: "http://gallery.test:7448")!, token: "")),
-            id: "gallery", info: nil, submit: { _ in }
-        )
+        private let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://gallery.test:7448")!, token: ""))
 
         @State private var inspectedDiff: GitHub.PullFile?
         @State private var diffThreads: PullChangesModel.ThreadIndex = [:]
@@ -185,7 +181,7 @@
                 ArchiveGallery.Part(rawValue: section.rawValue).map(ArchiveGallery.init)
             case .tools: toolStates
             case .plan: planStates
-            case .planReview: PlanReviewGallery(client: model.client)
+            case .planReview: PlanReviewGallery(client: client)
             case .toolDetails: toolDetailStates
             case .agents: agentStates
             case .linkedSessions: LinkedSessionsGallery()
@@ -345,8 +341,10 @@
             // the same run, labelled by the working model's preamble
             // and not: the label is intent, the badge the outcome.
             state("Labelled, with a failure") { ToolGroupRow(tools: Fixture.labelled, scope: "gallery") }
-            // a waiting call stands alone, and says what it is for.
-            state("Waiting, labelled by the model") { ApprovalCard(tool: Fixture.waiting, model: model) }
+            // as a session from before approvals were removed reads.
+            state("Never decided on, in an old session") {
+                ToolGroupRow(tools: [Fixture.read, Fixture.undecided], scope: "gallery")
+            }
             state("Calls, one by one") {
                 VStack(alignment: .leading, spacing: 2) {
                     ToolLine(tool: Fixture.shell(done: true))
@@ -388,11 +386,10 @@
             }
         }
 
-        /// The labelled shell call, waiting for a person's decision.
-        static var waiting: ToolItem {
-            var tool = label([shell(done: false)])[0]
-            let json = #"{"id":"ap1","call_id":"\#(tool.call.id)","tool":"shell","effect":"Runs git status"}"#
-            tool.approval = try? JSONDecoder().decode(Approval.self, from: Data(json.utf8))
+        /// A shell call whose approval an old log has no decision on.
+        static var undecided: ToolItem {
+            var tool = shell(done: false)
+            tool.approval = "ap1"
             return tool
         }
 
@@ -450,7 +447,7 @@
             ("Shell · nonzero exit", failed),
             ("Shell · running", shell(done: false)),
             ("Shell · interrupted", interrupted),
-            ("Shell · waiting for approval", waiting),
+            ("Shell · never decided on", undecided),
             ("Shell · finished with no output", item(
                 call("shell", ["command": "git diff --quiet"]),
                 result: shellResult(output: "", exit: 0)

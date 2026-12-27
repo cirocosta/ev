@@ -5,9 +5,9 @@ import Foundation
 /// app reads.
 public struct Notice: Decodable, Hashable, Sendable {
     /// The slot, such as `session/<id>`: one per session, reused by each
-    /// question and approval it asks in turn.
+    /// question it asks in turn.
     public var id: String
-    /// `approval`, `question`, `goal`, `failed`, `finished`, ...
+    /// `question`, `goal`, `failed`, `finished`, ...
     public var kind: String
     public var title: String
     public var detail: String
@@ -35,8 +35,7 @@ public struct Notice: Decodable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey { case id, kind, title, detail, target, state, done }
 
-    /// A question or approval that waits on a person, as no client has
-    /// acted on it.
+    /// A question that waits on a person, as no client has acted on it.
     public var needsYou: Bool {
         ask != nil && done.isEmpty && !session.isEmpty
     }
@@ -44,12 +43,8 @@ public struct Notice: Decodable, Hashable, Sendable {
     /// What it waits on, by the id its state names.
     public var ask: SessionLink.Ask? {
         let parts = state.split(separator: ":", maxSplits: 1).map(String.init)
-        guard parts.count == 2, !parts[1].isEmpty, parts[0] == kind else { return nil }
-        switch kind {
-        case "question": return .question(parts[1])
-        case "approval": return .approval(parts[1])
-        default: return nil
-        }
+        guard parts.count == 2, !parts[1].isEmpty, parts[0] == kind, kind == "question" else { return nil }
+        return .question(parts[1])
     }
 }
 
@@ -133,7 +128,7 @@ public extension EvClient {
 }
 
 /// Folds one server's notification stream into what newly waits on a
-/// person. A question or approval is raised once, by its slot and state:
+/// person. A question is raised once, by its slot and state:
 /// a reconnect's snapshot brings back what was already raised, and only
 /// what arrived while it was away is new. The first snapshot raises
 /// nothing, as what waited before the app looked is on its lists.

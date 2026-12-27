@@ -93,8 +93,9 @@ public struct ToolItem: Sendable {
     public var failed = false
     public var interrupted = false
     public var skipped = false
-    public var approval: Approval?
-    /// The decision on `approval`: nil while it waits.
+    /// The approval an old log holds for this call, by its id.
+    public var approval: String?
+    /// The decision on `approval`; nil when the log has none.
     public var approved: Bool?
     /// How a shell call went, as the server recorded it with the result.
     public var recorded: ToolStatus?
@@ -102,8 +103,13 @@ public struct ToolItem: Sendable {
     /// it with the result; empty until then, and for any other call.
     public var child = ""
 
+    /// Its approval was denied or never given, so the call did not run.
+    public var refused: Bool {
+        approval != nil && approved != true
+    }
+
     public var isRunning: Bool {
-        result == nil && !interrupted && !skipped
+        result == nil && !interrupted && !skipped && !refused
     }
 }
 

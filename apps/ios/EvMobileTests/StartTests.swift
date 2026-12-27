@@ -160,10 +160,10 @@ func aResumedStartKeepsTheModelItWasSentWith() {
     var attempt = next(after: nil, [ev], target: a)
     let plan = Draft(text: "/plan\nPlan a fix.", revision: 0)
     let edit = Draft(text: "Fix it now.", revision: 1)
-    let sent = attempt.confirms(router, projectID: nil, permissions: nil, prompt: plan)
-    let warned = !attempt.confirms(router, projectID: nil, permissions: nil, prompt: edit)
+    let sent = attempt.confirms(router, projectID: nil, prompt: plan)
+    let warned = !attempt.confirms(router, projectID: nil, prompt: edit)
     #expect(attempt.sentAs.contains("Plan mode"))
-    let resumed = attempt.confirms(router, projectID: nil, permissions: nil, prompt: edit)
+    let resumed = attempt.confirms(router, projectID: nil, prompt: edit)
     #expect(sent && warned && resumed)
     #expect(attempt.prompt == plan)
 }
@@ -174,9 +174,9 @@ func aResumedStartKeepsTheModelItWasSentWith() {
     let ordinary = Draft(text: "Check the first step.", revision: 1)
     let sent = sentGoal ? goal : ordinary
     let edited = sentGoal ? ordinary : goal
-    let first = attempt.confirms(router, projectID: nil, permissions: nil, prompt: sent)
-    let warned = !attempt.confirms(router, projectID: nil, permissions: nil, prompt: edited)
-    let resumed = attempt.confirms(router, projectID: nil, permissions: nil, prompt: edited)
+    let first = attempt.confirms(router, projectID: nil, prompt: sent)
+    let warned = !attempt.confirms(router, projectID: nil, prompt: edited)
+    let resumed = attempt.confirms(router, projectID: nil, prompt: edited)
     #expect(first && warned && resumed)
     #expect(attempt.sentAs.contains("Goal mode") == sentGoal)
     #expect(attempt.prompt == sent)
@@ -290,24 +290,23 @@ func aStartTakesOnlyTheDraftItSent() {
 /// The project is the person's intent, by name; the request pins the id
 /// the first machine gave it. A retry while another machine ranks first,
 /// whose project of that name has another id, resumes the same attempt
-/// with the first request, permissions and words included (#1499).
+/// with the first request, words included (#1499).
 @Test
 func aRetryResumesTheRequestItFirstSent() {
     var first = Attempt.next(after: nil, place: .ownFolder, project: "App", chosen: nil, target: a)
     let words = Draft(text: "A", revision: 1)
-    let sentFirst = first.confirms(router, projectID: "pA", permissions: "ask", prompt: words)
+    let sentFirst = first.confirms(router, projectID: "pA", prompt: words)
     #expect(sentFirst)
     var retry = Attempt.next(after: first, place: .ownFolder, project: "App", chosen: nil, target: b)
     // the page now shows other words and project id: the retry sends its own.
     let sentRetry = retry.confirms(
         router,
         projectID: "pB",
-        permissions: "ask",
         prompt: Draft(text: "B", revision: 2)
     )
     #expect(sentRetry)
     #expect(retry.id == first.id && retry.machine == a)
-    #expect(retry.projectID == "pA" && retry.permissions == "ask" && retry.prompt == words)
+    #expect(retry.projectID == "pA" && retry.prompt == words)
     // a voice start is another intent, not this one again.
     #expect(Attempt.next(after: first, place: .ownFolder, project: "App", live: true, chosen: nil, target: a)
         .id != first.id)
@@ -407,50 +406,35 @@ func aRefusalAfterALostReplyKeepsTheAttempt() async {
 @Test
 func resumeIsOnlyForTheIntentKept() {
     var kept = Attempt.next(after: nil, place: .ownFolder, project: "App", chosen: nil, target: a)
-    _ = kept.confirms(router, projectID: "pA", permissions: "ask", prompt: Draft(text: "A", revision: 1))
+    _ = kept.confirms(router, projectID: "pA", prompt: Draft(text: "A", revision: 1))
     #expect(kept.matches(place: .ownFolder, project: "App", live: false, chosen: nil), "same intent: Resume")
     #expect(!kept.matches(place: .ownFolder, project: "Other", live: false, chosen: nil), "another project")
     #expect(!kept.matches(place: .repositories([ev]), project: "App", live: false, chosen: nil), "another place")
     #expect(!kept.matches(place: .ownFolder, project: "App", live: true, chosen: nil), "a voice start")
     // changed intent with new words: a new attempt, which sends those words.
     var fresh = Attempt.next(after: kept, place: .repositories([ev]), project: "App", chosen: nil, target: a)
-    _ = fresh.confirms(router, projectID: "pA", permissions: "ask", prompt: Draft(text: "B", revision: 4))
+    _ = fresh.confirms(router, projectID: "pA", prompt: Draft(text: "B", revision: 4))
     #expect(fresh.id != kept.id && fresh.prompt?.text == "B")
 }
 
-/// A full-access start loses its reply, then the person lowers the
-/// permissions and leaves model and effort as they were: the resume is not
-/// sent at once with the broader access. It is said once, naming what it
-/// was sent with, and only a second Start resumes it as it was (#1499).
-@Test
-func lowerPermissionsAreConfirmedBeforeAResume() {
-    var first = Attempt.next(after: nil, place: .ownFolder, project: nil, chosen: nil, target: a)
-    _ = first.confirms(router, projectID: nil, permissions: "full-access", prompt: Draft(text: "A", revision: 1))
-    var retry = Attempt.next(after: first, place: .ownFolder, project: nil, chosen: nil, target: a)
-    let atOnce = retry.confirms(router, projectID: nil, permissions: "read-only", prompt: nil)
-    #expect(!atOnce, "sent with broader permissions than the page asks, unsaid")
-    #expect(retry.sentAs.contains("full-access"))
-    let again = retry.confirms(router, projectID: nil, permissions: "read-only", prompt: nil)
-    #expect(again && retry.permissions == "full-access", "the second Start resumes it as it was")
-}
-
 /// A warning answers only for what the page showed when it appeared: a
-/// permission change after it is warned of again, and once a warned
+/// change after it is warned of again, and once a warned
 /// resume was sent, a later change after another lost reply is too (#1499).
 @Test
 func aWarningCoversOnlyWhatItWasShownOver() {
     var attempt = Attempt.next(after: nil, place: .ownFolder, project: nil, chosen: nil, target: a)
-    _ = attempt.confirms(router, projectID: nil, permissions: "full-access", prompt: Draft(text: "A", revision: 1))
+    _ = attempt.confirms(router, projectID: nil, prompt: Draft(text: "A", revision: 1))
     // the model changed: warned.
-    let first = attempt.confirms(claude, projectID: nil, permissions: "full-access", prompt: nil)
+    let first = attempt.confirms(claude, projectID: nil, prompt: nil)
     #expect(!first)
-    // permissions lowered after the warning: warned again, not sent.
-    let afterEdit = attempt.confirms(claude, projectID: nil, permissions: "read-only", prompt: nil)
+    // the mode changed after the warning: warned again, not sent.
+    let plan = Draft(text: "/plan A", revision: 2)
+    let afterEdit = attempt.confirms(claude, projectID: nil, prompt: plan)
     #expect(!afterEdit, "a change after the warning")
     // the same page again: sent, as first sent.
-    let sent = attempt.confirms(claude, projectID: nil, permissions: "read-only", prompt: nil)
-    #expect(sent && attempt.permissions == "full-access" && attempt.settings == router)
+    let sent = attempt.confirms(claude, projectID: nil, prompt: plan)
+    #expect(sent && attempt.prompt?.mode == nil && attempt.settings == router)
     // that try's reply is lost too; a later edit is warned of afresh.
-    let later = attempt.confirms(claude, projectID: nil, permissions: "ask", prompt: nil)
+    let later = attempt.confirms(claude, projectID: nil, prompt: nil)
     #expect(!later, "a warning is spent once its resume was sent")
 }

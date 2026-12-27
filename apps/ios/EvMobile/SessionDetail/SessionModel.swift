@@ -59,13 +59,13 @@ final class SessionModel {
     }
 
     private(set) var connection: Connection = .connecting
-    /// Bumps when an approval or question starts waiting, for haptics.
+    /// Bumps when a question starts waiting, for haptics.
     private(set) var attentionTick = 0
     /// Set by the first `live` frame, which the server sends after the
     /// replay of the log: the feed then holds the whole session.
     private(set) var replayed = false
     /// The stream has replayed what it missed since it last connected;
-    /// before that, a waiting approval may already be decided.
+    /// before that, a waiting question may already be answered.
     private(set) var caughtUp = false
 
     var showsAssistantWelcome: Bool {
@@ -361,7 +361,7 @@ extension SessionModel {
     }
 
     private func apply(_ e: Event) {
-        let waiting = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
+        let waiting = transcript.pendingQuestion?.id
         let previousLife = transcript.incarnation
         let change = transcript.apply(e)
         if previousLife != transcript.incarnation {
@@ -404,7 +404,7 @@ extension SessionModel {
         default:
             break
         }
-        let now = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
+        let now = transcript.pendingQuestion?.id
         if caughtUp, let now, now != waiting {
             attentionTick += 1
         }

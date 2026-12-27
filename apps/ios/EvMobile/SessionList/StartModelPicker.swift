@@ -1,20 +1,17 @@
 import EvKit
 import SwiftUI
 
-/// The model, effort, and permissions chosen for a new session.
+/// The model and effort chosen for a new session.
 struct StartModelPicker: View {
     let catalog: Catalog?
     let catalogAnswered: Bool
     let usualName: String
     @Binding var selection: ModelSelection
-    @Binding var permissions: String
     let retry: () -> Void
 
     var body: some View {
         let name = catalog == nil ? "" : selection.choice.model
-        let restriction = permissions == "ask" ? "Ask" : permissions == "read-only" ? "Read only" : nil
-        let label = catalog == nil && catalogAnswered ? "Models unavailable" : name.isEmpty ? "Model" : name
-        let title = [label, restriction].compactMap(\.self).joined(separator: " · ")
+        let title = catalog == nil && catalogAnswered ? "Models unavailable" : name.isEmpty ? "Model" : name
         let effort = catalog == nil ? "" : selection.effort
         return Menu { settings } label: {
             Chip(title, symbol: "cpu")
@@ -47,12 +44,6 @@ struct StartModelPicker: View {
                 retry()
             }
         }
-        Picker("Permissions", selection: $permissions) {
-            Text("Full access").tag("full-access")
-            Text("Ask before acting").tag("ask")
-            Text("Read only").tag("read-only")
-        }
-        .pickerStyle(.menu)
     }
 
     /// A pick by hand: that provider's model, at an effort it runs at.

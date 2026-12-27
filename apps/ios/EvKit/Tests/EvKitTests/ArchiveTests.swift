@@ -14,8 +14,8 @@ private final class ArchiveStub: URLProtocol, @unchecked Sendable {
         var incarnations: [String] = ["inc1"]
         /// Reads of the session fail: the network is gone.
         var readsFail = false
-        /// The turn an active status names. A parent holding a delegated
-        /// approval reports `approval` with none of its own.
+        /// The turn an active status names; empty for a parent that waits
+        /// with none of its own.
         var turn = "t7"
     }
 
@@ -69,7 +69,7 @@ private final class ArchiveStub: URLProtocol, @unchecked Sendable {
             let life = script.incarnations.count > 1 ? script.incarnations.removeFirst() : script.incarnations[0]
             Self.scripts[host] = script
             let archive = now == "closed" ? #","archive":{}"# : ""
-            let turn = ["running", "approval", "question"].contains(now) ? #","turn":"\#(script.turn)""# : ""
+            let turn = ["running", "question"].contains(now) ? #","turn":"\#(script.turn)""# : ""
             let fields = #""id":"s1","cwd":"/tmp","title":"t","status":"\#(now)","updated":"2026-10-18T18:00:00Z""# +
                 #","incarnation":"\#(life)""#
             return (200, "{\(fields)\(archive)\(turn)}")
@@ -132,10 +132,10 @@ private func sentFields(_ client: EvClient) -> [[String: String]] {
     #expect(ArchiveStub.requests(running) == [read, read, archive])
 }
 
-/// A turn that waits on a person is a turn: the server reports `approval`
-/// and `question` before `running`, and an archive stops that turn too.
+/// A turn that waits on a person is a turn: the server reports
+/// `question` before `running`, and an archive stops that turn too.
 /// For each, only the read is sent until the person agrees.
-@Test(arguments: ["running", "approval", "question"])
+@Test(arguments: ["running", "question"])
 func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
     let active = ArchiveStub.client(.init(statuses: [status]))
     #expect(try await active.archive("s1", stoppingTurn: false) == .wouldStopTurn(turn: "t7"))
@@ -350,14 +350,13 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
     #expect(ArchiveStub.requests(guarded) == [archive], "no read before a confirmation")
 }
 
-/// A parent with no turn of its own can hold a subagent's approval: it
-/// reports `approval` with an empty turn. The person is asked about that
-/// empty turn, and confirming it sends the idle precondition, which
+/// A session can report that it waits with an empty turn. The person is
+/// asked about that empty turn, and confirming it sends the idle precondition, which
 /// reaches the children's confirmation with the selected life.
-@Test func anIdleParentWithADelegatedApprovalReachesItsChildren() async throws {
+@Test func aParentWithAnEmptyTurnReachesItsChildren() async throws {
     let client = ArchiveStub.client(.init(
-        statuses: ["approval"],
-        archive: (409, #"{"code":"child_blockers","children":[{"id":"child","status":"approval"}]}"#),
+        statuses: ["question"],
+        archive: (409, #"{"code":"child_blockers","children":[{"id":"child","status":"question"}]}"#),
         turn: ""
     ))
     let asked = try await client.archive("s1", stoppingTurn: false, incarnation: "inc1")

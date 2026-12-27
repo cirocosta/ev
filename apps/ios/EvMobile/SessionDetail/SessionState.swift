@@ -86,7 +86,6 @@ extension SessionModel {
         var runningTurn: String?
         var incarnation = ""
         var startedAt: Date?
-        var pendingApproval: Approval?
         var pendingQuestion: Question?
         var activity = ""
         /// The call that runs now, in words: "Running gh pr view 1268".
@@ -135,7 +134,6 @@ extension SessionModel.State {
         incarnation = transcript.incarnation
         runningTurn = transcript.runningTurn.flatMap { $0.isEmpty ? nil : $0 }
         startedAt = transcript.turnStartedAt
-        pendingApproval = transcript.pendingApproval
         pendingQuestion = transcript.pendingQuestion
         activity = transcript.activity
         endedTurns = transcript.endedTurns
@@ -149,7 +147,7 @@ extension SessionModel.State {
         checklist = transcript.checklist
         milestones = transcript.milestones
         if transcript.runningTurn != nil, case let .tool(tool)? = transcript.items.last?.kind,
-           tool.isRunning, !tool.isBackground, !tool.awaitsDecision
+           tool.isRunning, !tool.isBackground
         {
             let shown = ToolPresentation(tool)
             runningTool = shown.subject.isEmpty ? shown.verb : "\(shown.verb) \(shown.subject)"

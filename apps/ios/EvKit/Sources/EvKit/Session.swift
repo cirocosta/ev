@@ -6,7 +6,7 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     public var id: String
     public var cwd: String
     public var title: String
-    /// `idle`, `running`, `approval`, `question`, `provisioning`, or `closed`.
+    /// `idle`, `running`, `question`, `provisioning`, or `closed`.
     public var status: String
     public var created: String
     public var updated: String
@@ -19,7 +19,6 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     public var provider: String
     public var model: String
     public var effort: String
-    public var permissions: String
     public var turn: String
     /// This life of the session, as the server names it: an archive that
     /// stops subagents names it to be sure it is this one.
@@ -32,7 +31,6 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     public var ended: Ended?
     public var parent: Parent?
     public var archived: Bool
-    public var approval: Approval?
     public var question: Question?
     /// A question the turn did not stop for, which still waits for a reply.
     public var waitingQuestion: WaitingQuestion?
@@ -189,7 +187,6 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         provider = c.lenient(.provider, "")
         model = c.lenient(.model, "")
         effort = c.lenient(.effort, "")
-        permissions = c.lenient(.permissions, "")
         turn = c.lenient(.turn, "")
         incarnation = c.lenient(.incarnation, "")
         activity = c.lenient(.activity, "")
@@ -200,7 +197,6 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         ended = c.lenient(.ended, nil)
         parent = c.lenient(.parent, nil)
         archived = (try? c.decodeNil(forKey: .archive)) == false
-        approval = c.lenient(.approval, nil)
         question = c.lenient(.question, nil)
         waitingQuestion = c.lenient(.waitingQuestion, nil)
         struct Proposal: Decodable { var version: String }
@@ -235,7 +231,7 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, cwd, title, status, created, updated, controller, repo, provider, model, effort
-        case permissions, turn, activity, queued, meta, label, parent, archive, approval, question
+        case turn, activity, queued, meta, label, parent, archive, question
         case proposal
         case general, assistant, volume, provisioning, ended, goal, incarnation, labels
         case labelRevision = "label_revision"
@@ -278,7 +274,7 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     }
 
     public var needsAttention: Bool {
-        status == "approval" || status == "question" || planReady || questionWaits
+        status == "question" || planReady || questionWaits
     }
 
     /// A question waits that no turn stopped for: the session itself can
@@ -386,12 +382,10 @@ public struct ServerInfo: Decodable, Sendable {
         public var provider: String
         public var model: String
         public var effort: String
-        public var permissions: String
         public init() {
             provider = ""
             model = ""
             effort = ""
-            permissions = ""
         }
 
         public init(from decoder: Decoder) throws {
@@ -399,10 +393,9 @@ public struct ServerInfo: Decodable, Sendable {
             provider = c.lenient(.provider, "")
             model = c.lenient(.model, "")
             effort = c.lenient(.effort, "")
-            permissions = c.lenient(.permissions, "")
         }
 
-        enum CodingKeys: String, CodingKey { case provider, model, effort, permissions }
+        enum CodingKeys: String, CodingKey { case provider, model, effort }
     }
 
     /// The machine the server runs on, for its card.

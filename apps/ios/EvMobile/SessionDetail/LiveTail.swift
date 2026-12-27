@@ -19,7 +19,7 @@ struct LiveTail: View {
                 .transition(.opacity)
             // also while a tool runs: taking the line away for the length of a
             // command and bringing it back moved the whole feed down and up.
-        } else if t.isRunning, t.pendingApproval == nil, t.pendingQuestion == nil {
+        } else if t.isRunning, t.pendingQuestion == nil {
             // the call that runs now, when one does: one line that changes
             // its words in place, not a second line that pushes this one.
             let activity = t.runningTool ?? (t.activity.isEmpty ? "Working" : t.activity.sentenceCased)

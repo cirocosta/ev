@@ -341,43 +341,38 @@ public struct Message: Decodable, Sendable {
     }
 }
 
+/// A question a server once asked before a call ran. Only old logs hold
+/// one, and nothing waits on it.
 public struct Approval: Decodable, Hashable, Sendable {
     public var id: String
     public var callID: String
-    public var tool: String
-    public var effect: String
-    /// A person must decide even in full-access.
-    public var required: Bool
+    /// The subagent whose call it was about, empty for the session's own.
     public var delegation: String
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = c.lenient(.id, "")
         callID = c.lenient(.callID, "")
-        tool = c.lenient(.tool, "")
-        effect = c.lenient(.effect, "")
-        required = c.lenient(.required, false)
         delegation = c.lenient(.delegation, "")
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, tool, effect, required, delegation
+        case id, delegation
         case callID = "call_id"
     }
 }
 
+/// The answer to an `Approval`, in the same old logs.
 public struct Decision: Decodable, Sendable {
     public var approval: String
     public var approved: Bool
-    public var reason: String
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         approval = c.lenient(.approval, "")
         approved = c.lenient(.approved, false)
-        reason = c.lenient(.reason, "")
     }
 
-    enum CodingKeys: String, CodingKey { case approval, approved, reason }
+    enum CodingKeys: String, CodingKey { case approval, approved }
 }
 
 public struct QueryOption: Decodable, Hashable, Sendable {

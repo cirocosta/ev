@@ -15,9 +15,6 @@ struct SessionBar: View {
     var showsComposer = true
     /// Starts a conversation by voice with this session.
     let startLive: () -> Void
-    /// Approvals the server took: the success haptic plays here, since
-    /// the card that asked leaves as its answer arrives.
-    @State private var approvals = 0
     /// The presented plan being read.
     @State private var reviewing: Reviewed?
     /// Whether the composer has the keyboard.
@@ -52,10 +49,6 @@ struct SessionBar: View {
         // is: what only informs steps aside until the keyboard goes (#1542).
         let yields = typing && (heightClass == .compact || typeSize >= .accessibility3)
         VStack(spacing: 8) {
-            if model.caughtUp, let approval = model.state.pendingApproval {
-                ApprovalPrompt(approval: approval, model: model) { approvals += 1 }
-                    .transition(.rise(reduced: reduceMotion))
-            }
             if !yields, let q = model.waitingQuestion {
                 AttentionBanner(
                     text: q.questions.first?.question ?? "The model has a question",
@@ -129,14 +122,12 @@ struct SessionBar: View {
         .padding(.horizontal, Space.card)
         .padding(.bottom, Space.close)
         .modifier(KeyboardClearance())
-        .sensoryFeedback(.success, trigger: approvals)
         .animation(Motion.arrive(reduceMotion), value: model.waitingQuestion?.id)
         .animation(Motion.arrive(reduceMotion), value: model.state.goal == nil)
         .animation(Motion.arrive(reduceMotion), value: model.state.proposal)
         .sheet(item: $reviewing) {
             PlanSheet(model: model, presented: $0.revision)
         }
-        .animation(Motion.arrive(reduceMotion), value: model.state.pendingApproval?.id)
     }
 }
 
