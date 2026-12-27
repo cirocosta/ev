@@ -1,0 +1,72 @@
+{
+ "name": "src",
+ "children": [
+  {
+   "name": "d86",
+   "children": [
+    {
+     "name": "f822.rs",
+     "bytes": 348
+    }
+   ]
+  },
+  {
+   "name": "d4",
+   "children": [
+    {
+     "name": "f517.rs",
+     "bytes": 4714
+    }
+   ]
+  },
+  {
+   "name": "d65",
+   "children": [
+    {
+     "name": "f457.rs",
+     "bytes": 1070
+    },
+    {
+     "name": "d83",
+     "children": [
+      {
+       "name": "d69",
+       "children": [
+        {
+         "name": "d39",
+         "children": [
+          {
+           "name": "f220.rs",
+           "bytes": 2080
+          },
+          {
+           "name": "f350.rs",
+           "bytes": 1827
+          },
+          {
+           "name": "f852.rs",
+           "bytes": 1344
+          }
+         ]
+        },
+        {
+         "name": "d44",
+         "children": [
+          {
+           "name": "f857.rs",
+           "bytes": 1263
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "name": "f640.rs",
+       "bytes": 2293
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -3,6 +3,8 @@ use serde_json::json;
 use std::fmt::Write as _;
 use std::sync::atomic::AtomicBool;
 
+mod corpus;
+
 #[derive(Default)]
 struct Fake {
     calls: Vec<(String, String)>,

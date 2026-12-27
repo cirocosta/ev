@@ -1,0 +1,1 @@
+error: line 2, column 22: calls nest too deep: count was called 1000 calls down; recursion must stop, so check its base case, or loop over the data with reduce

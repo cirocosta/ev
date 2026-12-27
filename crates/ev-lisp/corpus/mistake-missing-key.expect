@@ -1,0 +1,1 @@
+error: line 3, column 20: get path segment 1 ("amount"): missing key "amount"; keys are "cents", "id", "region", "status"

@@ -1,0 +1,2 @@
+{"recording":1}
+{"call":{"name":"shell","arguments":"{\"command\":\"grep -c ERROR app.log; exit 3\"}"},"reply":{"text":"{\"exit_code\":3,\"id\":\"sh1\",\"output\":\"8\\n\",\"running\":false}","data":"from_text"}}
