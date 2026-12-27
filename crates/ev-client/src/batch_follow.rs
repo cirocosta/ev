@@ -218,6 +218,8 @@ where
         let Some(first) = first else {
             return Ok(Step::Reconnect);
         };
+        // pending holds no LF here: it is the tail after the last cut, or an unfinished line.
+        let old_len = pending.len();
         pending.extend_from_slice(&first);
         let mut ended = false;
         while pending.len() < GATHER {
@@ -231,7 +233,11 @@ where
                 None => break,
             }
         }
-        let Some(cut) = pending.iter().rposition(|&byte| byte == b'\n') else {
+        let Some(cut) = pending[old_len..]
+            .iter()
+            .rposition(|&byte| byte == b'\n')
+            .map(|i| old_len + i)
+        else {
             if pending.len() > crate::MAX_EVENT_LINE {
                 return Err(Error::Decode(
                     "remote event exceeds the maximum frame size".into(),

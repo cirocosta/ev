@@ -379,3 +379,64 @@ async fn an_unnamed_answer_is_refused_before_batch_delivery() {
     assert_eq!(batches, [] as [Vec<Signal>; 0]);
     server.await.unwrap();
 }
+
+/// One ready chunk per read: the intervening Pending stops the eager gather.
+fn partitioned(parts: Vec<Vec<u8>>) -> reqwest::Response {
+    use std::task::Poll;
+    let mut parts = parts.into_iter();
+    let mut pause = false;
+    let stream = futures_util::stream::poll_fn(move |cx| {
+        if std::mem::take(&mut pause) {
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        pause = true;
+        Poll::Ready(parts.next().map(Ok::<_, std::io::Error>))
+    });
+    tokio_tungstenite::tungstenite::http::Response::new(reqwest::Body::wrap_stream(stream)).into()
+}
+
+#[tokio::test]
+async fn fragments_keep_the_tail_across_small_and_large_cuts() {
+    for padding in [0, PARALLEL_BYTES] {
+        let mut old = SESSION.as_bytes().to_vec();
+        old.resize(old.len() + padding, b' ');
+        let input = INPUT.replace("first", "café");
+        let split = input.find('é').unwrap() + 1;
+        // No LF twice, then LF at index zero of the new chunk. The cut
+        // retains half a UTF-8 code point in the unfinished second line.
+        let mut cut = vec![b'\n'];
+        cut.extend_from_slice(&input.as_bytes()[..split]);
+        let mut rest = input.as_bytes()[split..].to_vec();
+        rest.extend_from_slice(format!("\n{MESSAGE}\n").as_bytes());
+        let response = partitioned(vec![old, vec![], cut, rest, b"{bad}\n".to_vec()]);
+        let mut batches = Vec::new();
+        let mut after = 0;
+        let result = read_stream(response, &mut after, &mut |batch| {
+            batches.push(batch);
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await;
+        assert!(matches!(result, Err(Error::Decode(_))));
+        assert_eq!(after, 3);
+        assert_eq!(shown(&batches), ["1:session", "2:input", "3:message"]);
+        assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), [1, 2]);
+        assert!(
+            matches!(&batches[1][0], Signal::Event(e) if e.input.as_ref().unwrap().text == "café")
+        );
+    }
+}
+
+#[tokio::test]
+async fn unfinished_line_limit_counts_the_old_tail() {
+    let response = partitioned(vec![vec![b' '; crate::MAX_EVENT_LINE], vec![b'x']]);
+    let mut after = 0;
+    let result = read_stream(response, &mut after, &mut |_| async {
+        panic!("unexpected batch")
+    })
+    .await;
+    assert!(
+        matches!(result, Err(Error::Decode(s)) if s == "remote event exceeds the maximum frame size")
+    );
+    assert_eq!(after, 0);
+}
