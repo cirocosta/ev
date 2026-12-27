@@ -26,7 +26,7 @@ const RESERVE_BYTES: u64 = 640 << 10;
 /// The passes one trigger may run for a session whose label is behind a
 /// finished turn's answer; see `observe_caught_up`.
 const CATCH_UP_PASSES: usize = 4;
-const COMPANION_INSTRUCTIONS: &str = include_str!("background/companion.txt");
+const COMPANION_INSTRUCTIONS: &str = include_str!("../prompts/companion.md");
 /// The briefing of a label whose batch ends before a finished turn's
 /// answer: the two facts the host holds, in place of the model's reading.
 const CATCHING_UP: &str =
