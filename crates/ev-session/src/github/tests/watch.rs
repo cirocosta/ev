@@ -1,6 +1,7 @@
 use super::*;
 use crate::github::mcp::GithubMcp;
 use ev_mcp::Builtin as _;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 const PULL: &str = "/repos/o/r/pulls/3";
@@ -73,19 +74,39 @@ fn an_unchanged_pull_request_gives_a_short_answer() {
 }
 
 #[test]
-fn a_watch_ends_when_a_person_has_something_to_say() {
-    let fixture = Fixture::start(route);
+fn input_ends_a_watch_even_during_a_slow_read() {
+    fn slow(world: &mut World, request: &Request, url: &str) -> Reply {
+        if request.path == "/repos/o/r/pulls/3/reviews" && world.extra["slow"] == true {
+            return Reply::HeldBody("[]".into());
+        }
+        route(world, request, url)
+    }
+    let fixture = Fixture::start(slow);
     let home = home();
     let first = watch(&tools(&fixture, &home), &json!({})).unwrap();
-    let mcp = tools(&fixture, &home).yielding_to(|| true);
-    let started = Instant::now();
-    let same = watch(
-        &mcp,
-        &json!({"seen": first["version"], "wait_seconds": 600}),
-    )
-    .unwrap();
-    assert!(started.elapsed() < Duration::from_secs(30));
-    assert_eq!(same["changed"], false);
+    fixture.world.lock().unwrap().extra = json!({"slow": true});
+    let input = Arc::new(AtomicBool::new(false));
+    let waiting = input.clone();
+    let mcp = tools(&fixture, &home).yielding_to(move || waiting.load(Ordering::Acquire));
+    std::thread::scope(|scope| {
+        let ended = scope.spawn(|| {
+            let seen = json!({"seen": first["version"], "wait_seconds": 600});
+            watch(&mcp, &seen).unwrap()
+        });
+        let started = Instant::now();
+        while fixture.count("GET", "/repos/o/r/pulls/3/reviews") < 2 {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!ended.is_finished(), "the read is held");
+        input.store(true, Ordering::Release);
+        // the gate is still closed: only the input can end the call.
+        let now = ended.join().unwrap();
+        assert_eq!(now["interrupted"], true);
+        assert_eq!(now["changed"], Value::Null);
+        assert_eq!(now["version"], first["version"]);
+    });
+    fixture.open_gate();
 }
 
 #[test]

@@ -329,7 +329,7 @@ For issue-to-PR work:
    pass the `version` it gave as `seen`, with `wait_seconds` (up to 3600). The
    call returns when there is a push, comment, review, conflict, failed check, or
    when all checks pass; `changed: false` means time ran out. A message that
-   steers the session also ends the wait. A full read returns conversation
+   steers the session ends the wait at once, with `interrupted: true` and no fresh read. A full read returns conversation
    comments, reviews, inline activity and check coverage for the observed
    head, with head/base pins. It reads the first and, when GitHub supplies
    a last-page link, the last upstream page of each discussion source.

@@ -27,6 +27,8 @@ pub(crate) struct GithubMcp {
     preview: Mutex<Option<(String, Value, Access)>>,
     /// Whether a wait should end early, for input that is waiting for it.
     yields: Box<dyn Fn() -> bool + Send + Sync>,
+    /// Whether the session may read a job log without asking a person.
+    reads_logs: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl GithubMcp {
@@ -36,11 +38,20 @@ impl GithubMcp {
             session,
             preview: Mutex::new(None),
             yields: Box::new(|| false),
+            reads_logs: Box::new(|| false),
         }
     }
 
     pub(crate) fn yielding_to(mut self, yields: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         self.yields = Box::new(yields);
+        self
+    }
+
+    pub(crate) fn reading_logs_if(
+        mut self,
+        reads: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.reads_logs = Box::new(reads);
         self
     }
 
@@ -231,15 +242,7 @@ impl GithubMcp {
             "get_checks" => service.checks(owner, repo, number).await,
             "get_job_log" => {
                 let access = service.access(owner, repo).await?;
-                service
-                    .job_log_window(
-                        &access,
-                        a.job_id.unwrap_or_default(),
-                        a.offset,
-                        a.before,
-                        Some(8 << 10),
-                    )
-                    .await
+                self.log_window(&access, a).await
             }
             "get_pull_ready_context" => service.pull_ready(owner, repo, number).await,
             "get_operation" => {
@@ -268,11 +271,21 @@ impl GithubMcp {
                     self.pause(deadline).await;
                 }
                 loop {
-                    let read = match service.access(owner, repo).await {
-                        Ok(access) => self.watch(&access, number, a).await,
-                        Err(error) => Err(error),
+                    let read = async {
+                        let access = service.access(owner, repo).await?;
+                        self.watch(&access, number, a).await
                     };
-                    let last = a.seen.is_none() || Instant::now() >= deadline || (self.yields)();
+                    let read = tokio::select! {
+                        biased;
+                        // only reads are dropped here, so nothing is left half done.
+                        () = self.yielded(), if a.seen.is_some() => return Ok(json!({
+                            "repository": a.repository, "number": number,
+                            "version": a.seen, "changed": null, "interrupted": true,
+                            "note": "New input ended the wait; the pull request was not read again.",
+                        })),
+                        read = read => read,
+                    };
+                    let last = a.seen.is_none() || Instant::now() >= deadline;
                     match read {
                         Ok(now) if last || now["changed"] == true => return Ok(now),
                         Err(error) if last || writes::definitive_error(&error) => {
@@ -287,11 +300,24 @@ impl GithubMcp {
         }
     }
 
-    async fn pause(&self, until: Instant) {
-        while Instant::now() < until && !(self.yields)() {
-            let left = until.saturating_duration_since(Instant::now());
-            tokio::time::sleep(left.min(Duration::from_millis(500))).await;
+    async fn yielded(&self) {
+        while !(self.yields)() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
+    }
+
+    async fn pause(&self, until: Instant) {
+        tokio::select! {
+            () = tokio::time::sleep_until(until.into()) => {}
+            () = self.yielded() => {}
+        }
+    }
+
+    async fn log_window(&self, access: &Access, args: &ReadArgs) -> crate::Result<Value> {
+        let job = args.job_id.unwrap_or_default();
+        self.service
+            .job_log_window(access, job, args.offset, args.before, Some(8 << 10))
+            .await
     }
 
     async fn watch(&self, access: &Access, number: u64, args: &ReadArgs) -> crate::Result<Value> {
@@ -551,7 +577,7 @@ const READS: &[Read] = &[
     ),
     (
         "watch_pull_request",
-        "Read PR discussion and checks for its pinned head, with a version of what they show. Pass that version back as seen, with wait_seconds, to wait in this one call until something changes: a push, a comment or review, a conflict, a failed check, or all checks passing. New input from the user ends the wait. changed: false means nothing did. Do not infer branch protection or merge readiness. No background work.",
+        "Read PR discussion and checks for its pinned head, with a version of what they show. Pass that version back as seen, with wait_seconds, to wait in this one call until something changes: a push, a comment or review, a conflict, a failed check, or all checks passing. changed: false means nothing did. New input from the user ends the wait at once, with interrupted: true and no fresh read. Do not infer branch protection or merge readiness. No background work.",
         &["number", "wait_seconds", "seen"],
         &["number"],
     ),
@@ -801,8 +827,9 @@ impl Builtin for GithubMcp {
         args: &Value,
         cancel: &AtomicBool,
     ) -> Option<Result<String>> {
-        // reading a log follows the session's permissions; a write always asks.
-        let needed = action(tool, args).filter(|_| WRITES.iter().any(|entry| entry.0 == tool))?;
+        // a write always asks; a log only where the session may not read it.
+        let needed =
+            action(tool, args).filter(|_| tool != "get_job_log" || !(self.reads_logs)())?;
         Some(needed.and_then(|(repo, description)| {
             self.remember_preview(tool, args, &repo, description, cancel)
         }))
@@ -831,9 +858,24 @@ impl Builtin for GithubMcp {
                 ))
                 .map_err(|e| Error(format!("{e}; query get_operation for {id} before retrying")))?
         } else {
+            // what a person approved stays tied to the account and window shown.
+            let approved = if tool == "get_job_log" && !(self.reads_logs)() {
+                Some(self.take_preview(tool, args)?)
+            } else {
+                None
+            };
             let args = read_args(tool, args)?;
             let limit = Duration::from_secs(60 + args.wait_seconds.unwrap_or_default());
-            let read = self.read(tool, &args);
+            let read = async {
+                let Some(approved) = approved else {
+                    return self.read(tool, &args).await;
+                };
+                let access = self
+                    .service
+                    .recheck_approval(&approved.owner, &approved.name, &approved)
+                    .await?;
+                self.log_window(&access, &args).await
+            };
             runtime.block_on(async {
                 tokio::select! {
                     value = tokio::time::timeout(limit, read) => match value {
