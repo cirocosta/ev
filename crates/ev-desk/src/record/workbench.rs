@@ -357,12 +357,6 @@ impl Workbench {
             .collect()
     }
 
-    pub(crate) fn has_unknown_topology(&self) -> bool {
-        self.extra.get(TOPOLOGY).is_some_and(|saved| {
-            saved.get("version").and_then(Value::as_u64) != Some(u64::from(TOPOLOGY_VERSION))
-        })
-    }
-
     pub(crate) fn topology(&self) -> Option<SplitTree> {
         let saved = self.extra.get(TOPOLOGY)?;
         let topology = Topology::deserialize(saved).ok()?;
@@ -375,8 +369,7 @@ impl Workbench {
         Some(topology.tree)
     }
 
-    /// Stamp against the final columns, including opaque-only columns brought
-    /// back by compatibility merge. Those columns need not have live leaves.
+    /// Stamp the topology against the columns saved alongside it.
     pub(crate) fn stamp_topology(&mut self, tree: Option<SplitTree>) {
         self.extra.remove(TOPOLOGY);
         if let Some(tree) = tree.filter(needs_topology) {

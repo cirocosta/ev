@@ -10,10 +10,8 @@
 //! gives them to the debounced `Recorder`. [`Persist::flush`] writes
 //! everything now, for quitting.
 //!
-//! Compatibility with the old viewer: `view-layout.json` and the
-//! workbench keep their shapes, and fields this version does not know
-//! survive a rewrite. Native column placement is resolved after resources
-//! register.
+//! The sidebar lives in `view-layout.json`. Pane placement is resolved
+//! after resources register.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -298,7 +296,6 @@ struct Model {
     home_draft: Option<Arc<String>>,
     placement: Option<workbench::Workbench>,
     placement_changed: bool,
-    claimed: Vec<Tab>,
     files: Vec<OpenFile>,
     views: Vec<OpenView>,
     sessions: FxHashMap<SessionKey, PerSession>,
@@ -485,7 +482,6 @@ impl Persist {
             home_draft: None,
             placement: None,
             placement_changed: false,
-            claimed: Vec::new(),
             files: restored.files.clone(),
             views: restored.views.clone(),
             sessions: restored
@@ -566,17 +562,6 @@ impl Persist {
         if model.files != files {
             model.files = files.to_vec();
             self.touch(model);
-        }
-    }
-
-    /// A successfully registered reference stays claimed after it closes.
-    pub(crate) fn claim(&self, tab: Tab) {
-        let mut model = lock(&self.shared.model);
-        if !model.claimed.iter().any(|one| one.same_resource(&tab)) {
-            model.claimed.push(tab);
-            if model.placement_changed {
-                self.touch(model);
-            }
         }
     }
 
@@ -1163,11 +1148,7 @@ fn merged(model: &Model) -> WorkbenchFile {
     if let Some(placement) = &model.placement
         && model.placement_changed
     {
-        state.workbench = merge_placement(
-            &model.file.content.state.workbench,
-            placement,
-            &model.claimed,
-        );
+        state.workbench.clone_from(placement);
     }
     for (key, entry) in &model.sessions {
         let state: &mut SessionState = state.sessions.entry(&record_key(key));
@@ -1201,109 +1182,6 @@ fn file_identity(file: &OpenFile) -> Tab {
 
 fn view_identity(view: &OpenView) -> (&str, &str, &str, &str) {
     (&view.kind, &view.session.0, &view.session.1, &view.root)
-}
-
-fn copy_tab_extensions(tab: &mut Tab, old: &Tab) {
-    use workbench::ViewReference::{Details, Files, Review, Timeline};
-    match (tab, old) {
-        (
-            Tab::FileReference { file, extra },
-            Tab::FileReference {
-                file: old,
-                extra: outer,
-            },
-        ) => {
-            file.extra.clone_from(&old.extra);
-            extra.clone_from(outer);
-        }
-        (
-            Tab::ViewReference { view, extra },
-            Tab::ViewReference {
-                view: old,
-                extra: outer,
-            },
-        ) => {
-            extra.clone_from(outer);
-            match (view, old) {
-                (Details { extra, .. }, Details { extra: old, .. })
-                | (Timeline { extra, .. }, Timeline { extra: old, .. })
-                | (Files { extra, .. }, Files { extra: old, .. })
-                | (Review { extra, .. }, Review { extra: old, .. }) => extra.clone_from(old),
-                _ => {}
-            }
-        }
-        _ => {}
-    }
-}
-
-fn merge_placement(
-    original: &workbench::Workbench,
-    live: &workbench::Workbench,
-    claimed: &[Tab],
-) -> workbench::Workbench {
-    let mut bench = live.clone();
-    bench.extra.clone_from(&original.extra);
-    bench.groups.clone_from(&original.groups);
-    for (column, live_column) in bench.columns.iter_mut().zip(&live.columns) {
-        if let Some(old) = original.columns.iter().find(|old| old.id == column.id) {
-            column.extra.clone_from(&old.extra);
-        }
-        for (tab, live_tab) in column.tabs.iter_mut().zip(&live_column.tabs) {
-            let old = original
-                .columns
-                .iter()
-                .flat_map(|column| &column.tabs)
-                .find(|old| old.same_resource(live_tab));
-            if let Some(old) = old {
-                copy_tab_extensions(tab, old);
-            }
-        }
-        column.active = column
-            .active
-            .as_ref()
-            .and_then(|active| column.tabs.iter().find(|tab| tab.same_resource(active)))
-            .cloned();
-    }
-    let destination = |tab: &Tab| {
-        live.columns
-            .iter()
-            .flat_map(|column| &column.tabs)
-            .find(|one| one.same_resource(tab))
-    };
-    for (at, old) in original.columns.iter().enumerate() {
-        let opaque: Vec<_> = old
-            .tabs
-            .iter()
-            .enumerate()
-            .filter(|(_, tab)| {
-                destination(tab).is_none() && !claimed.iter().any(|one| one.same_resource(tab))
-            })
-            .map(|(at, tab)| (at, tab.clone()))
-            .collect();
-        if opaque.is_empty() {
-            continue;
-        }
-        if let Some(column) = bench.columns.iter_mut().find(|column| column.id == old.id) {
-            for (old_at, tab) in opaque {
-                let before = old.tabs[old_at + 1..].iter().find_map(|next| {
-                    let next = destination(next)?;
-                    column.tabs.iter().position(|one| one.same_resource(next))
-                });
-                column.tabs.insert(before.unwrap_or(column.tabs.len()), tab);
-            }
-        } else {
-            let mut column = old.clone();
-            column.tabs = opaque.into_iter().map(|(_, tab)| tab).collect();
-            column.active = column
-                .active
-                .filter(|active| column.tabs.iter().any(|tab| tab.same_resource(active)));
-            bench.columns.insert(at.min(bench.columns.len()), column);
-        }
-    }
-    if !original.has_unknown_topology() {
-        bench.stamp_topology(live.topology());
-    }
-    bench
 }
 
 fn save_folds(model: &mut Model, key: &SessionKey, saved: SavedFolds) -> bool {
@@ -1572,67 +1450,6 @@ mod tests {
         assert!(!restored.session_for_tab(&key).draft_unavailable);
     }
 
-    #[test]
-    fn topology_is_stamped_after_opaque_column_merge_and_rejects_legacy_rewrites() {
-        use crate::panes::SplitTree;
-        let original: workbench::Workbench = serde_json::from_value(serde_json::json!({
-            "columns": [
-                {"id": 1, "tabs": [["mac", "a"]], "width": 600},
-                {"id": 99, "tabs": [{"future": 1}], "width": 512, "color": "red"},
-                {"id": 2, "tabs": [["mac", "b"]], "width": 600},
-                {"id": 3, "tabs": [["mac", "c"]], "width": 600}
-            ], "next_id": 100, "foreign": "preserved"
-        }))
-        .unwrap();
-        assert!(original.topology().is_none());
-        let mut live = original.clone();
-        live.columns.remove(1);
-        let tree: SplitTree = serde_json::from_value(serde_json::json!({"split": {"axis": "horizontal", "children": [
-            [600, {"split": {"axis": "vertical", "children": [[260, {"leaf": 1}], [300, {"leaf": 2}]]}}],
-            [600, {"leaf": 3}]
-        ]}})).unwrap();
-        live.stamp_topology(Some(tree.clone()));
-        let merged = merge_placement(&original, &live, &[]);
-        assert_eq!(merged.columns, original.columns);
-        assert_eq!(merged.extra["foreign"], original.extra["foreign"]);
-        assert_eq!(merged.topology(), Some(tree.clone()));
-        let data = serde_json::to_string(&merged).unwrap();
-        let restored: workbench::Workbench = serde_json::from_str(&data).unwrap();
-        assert_eq!(restored.topology(), Some(tree));
-        for reordered in [false, true] {
-            let mut old_reader = restored.clone();
-            if reordered {
-                old_reader.columns.swap(0, 2);
-            } else {
-                old_reader.columns[1].width += 1.0;
-            }
-            assert!(old_reader.extra.contains_key("pane_topology"));
-            assert!(old_reader.topology().is_none());
-        }
-        let mut malformed = restored;
-        malformed.extra.get_mut("pane_topology").unwrap()["tree"]["split"]["children"][1][1]["leaf"] =
-            serde_json::json!(1);
-        assert!(malformed.topology().is_none());
-    }
-
-    #[test]
-    fn rewriting_keeps_opaque_tabs_around_surviving_known_tabs() {
-        let original: workbench::Workbench = serde_json::from_value(serde_json::json!({
-            "columns": [{"id": 1, "tabs": [{"future": "a"}, ["alpha", "s1"], {"future": "a"}, ["alpha", "s2"], {"future": "b"}],
-                         "active": ["alpha", "s1"], "width": 560}],
-            "focused": ["alpha", "s1"], "next_id": 2
-        }))
-        .unwrap();
-        let mut live = original.clone();
-        live.columns[0]
-            .tabs
-            .retain(|tab| matches!(tab, Tab::Session(_)));
-        assert_eq!(
-            merge_placement(&original, &live, &[]).columns[0].tabs,
-            original.columns[0].tabs
-        );
-    }
-
     /// Remembers an anchor the way the window does: `anchor` answers
     /// `false` while the writer holds the model, and the caller offers
     /// the same value again with its next frame.
@@ -1648,9 +1465,6 @@ mod tests {
         active: Option<usize>,
     ) {
         let tabs: Vec<_> = keys.map(|key| Tab::Session(record_key(key))).collect();
-        for tab in &tabs {
-            persist.claim(tab.clone());
-        }
         let focused = active.map(|at| tabs[at].clone());
         persist.arrangement(workbench::Workbench {
             columns: vec![workbench::Column {
