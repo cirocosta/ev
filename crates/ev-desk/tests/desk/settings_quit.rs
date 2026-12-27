@@ -186,8 +186,17 @@ fn missing_draft_with_held_stderr() {
     let mut seed = Rig::new_paused(calm(), 2);
     seed.ready();
     let keys = [common::key_of(&seed, 0), common::key_of(&seed, 1)];
+    std::fs::create_dir_all(records.workbench_directory()).unwrap();
+    let tabs: Vec<_> = keys
+        .iter()
+        .map(|key| serde_json::json!([&*key.machine, &*key.id]))
+        .collect();
+    let saved = serde_json::json!({"version":1,"content":{"state":{"workbench":{
+        "columns":[{"id":1,"tabs":tabs,"active":tabs[0],"width":640.0}],
+        "focused":tabs[0],"next_id":2
+    }}}});
+    std::fs::write(records.workbench(), saved.to_string()).unwrap();
     let (persist, _) = Persist::open(records.clone()).unwrap();
-    persist.tabs(keys.iter(), Some(0));
     persist.draft(&keys[0], "missing draft");
     persist.draft(&keys[1], "intact draft");
     persist.flush().unwrap();
