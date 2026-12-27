@@ -1,6 +1,7 @@
 use super::*;
 use crate::github::mcp::GithubMcp;
 use ev_mcp::Builtin as _;
+use sha2::{Digest, Sha256};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
@@ -49,7 +50,6 @@ fn one_poll_reads_each_upstream_resource() {
     fixture.world.lock().unwrap().seen.clear();
     watch(&mcp, &json!({})).unwrap();
     let expected = [
-        PULL.to_owned(),
         PULL.to_owned(),
         format!("{PULL}/reviews"),
         format!("{PULL}/comments"),
@@ -102,7 +102,108 @@ fn an_unchanged_pull_request_gives_a_short_answer() {
     assert_eq!(same["version"], first["version"]);
     assert_eq!(same["head_sha"], HEAD);
     assert!(same.get("comments").is_none(), "{same}");
-    assert!(fixture.count("GET", PULL) > 4, "it looked more than once");
+    assert!(fixture.count("GET", PULL) > 2, "it looked more than once");
+}
+
+// Return real 304s with no body or Link. Count responses by status and
+// poll, and make a selected change only after the first poll of the wait.
+fn conditional(world: &mut World, request: &Request, url: &str) -> Reply {
+    const NEXT_HEAD: &str = "3333333333333333333333333333333333333333";
+    if request.path == PULL {
+        world.next_id += 1;
+    }
+    let change = if world.next_id >= 103 {
+        world.extra["change"].as_str().unwrap_or("")
+    } else {
+        ""
+    };
+    let head_changed = change == "head";
+    let page = request.query.get("page").map_or("1", String::as_str);
+    let (mut body, link) = match (request.path.as_str(), change) {
+        ("/repos/o/r/issues/3/comments", _) if page == "1" => (
+            json!([{"id": 1}]),
+            format!("Link: <{url}/repos/o/r/issues/3/comments?page=2>; rel=\"last\"\r\n"),
+        ),
+        ("/repos/o/r/issues/3/comments", "comment") => (
+            json!([{"id": 2, "body": "edited", "updated_at": "2026-01-01T00:00:00Z"}]),
+            String::new(),
+        ),
+        ("/repos/o/r/issues/3/comments", _) => (json!([{"id": 2}]), String::new()),
+        ("/repos/o/r/pulls/3/reviews", "review") => {
+            (json!([{"id": 3, "state": "APPROVED"}]), String::new())
+        }
+        (path, "check") if path.ends_with("/check-runs") => (
+            json!({"check_runs": [{"id": 42, "name": "new", "status": "completed", "conclusion": "failure"}]}),
+            String::new(),
+        ),
+        (path, "head") if path.contains(NEXT_HEAD) => {
+            (json!({"check_runs": [], "statuses": []}), String::new())
+        }
+        _ => match github(world, request, url) {
+            Reply::Json(200, body) | Reply::Paged(body, None) => (body, String::new()),
+            _ => panic!("unexpected request: {}", request.path),
+        },
+    };
+    if request.path == PULL && head_changed {
+        body["head"]["sha"] = json!(NEXT_HEAD);
+    }
+    let tag = format!("\"{:x}\"", Sha256::digest(body.to_string()));
+    let headers = format!("ETag: {tag}\r\n");
+    let status = if request.etag.as_deref() == Some(&tag) {
+        304
+    } else {
+        200
+    };
+    if request.path != "/user" {
+        world.comments.push(json!([world.next_id, status]));
+    }
+    if status == 304 {
+        Reply::Raw(format!(
+            "HTTP/1.1 304 Not Modified\r\n{headers}Connection: close\r\n\r\n"
+        ))
+    } else {
+        Reply::Headers(status, headers + &link, body)
+    }
+}
+
+#[test]
+fn unchanged_polls_only_get_304s_after_the_first_poll() {
+    let fixture = Fixture::start(conditional);
+    let home = home();
+    let mcp = tools(&fixture, &home);
+    let first = watch(&mcp, &json!({})).unwrap();
+    assert_eq!(first["discussion_upstream"]["comments"]["page"], 2);
+    let same = watch(&mcp, &json!({"seen": first["version"], "wait_seconds": 1})).unwrap();
+    assert_eq!(same["changed"], false);
+    assert_eq!(same["version"], first["version"]);
+    let world = fixture.world.lock().unwrap();
+    assert!(world.next_id >= 103);
+    for poll in 101..=world.next_id {
+        let statuses: Vec<_> = world
+            .comments
+            .iter()
+            .filter(|row| row[0] == poll)
+            .map(|row| row[1].as_u64().unwrap())
+            .collect();
+        // The independent calls start cold; subsequent polls get seven
+        // 304s, including both pages of the comments list.
+        assert_eq!(statuses, vec![if poll <= 102 { 200 } else { 304 }; 7]);
+    }
+}
+
+#[test]
+fn conditional_watch_wakes_for_comment_review_check_and_head() {
+    for change in ["comment", "review", "check", "head"] {
+        let fixture = Fixture::start(conditional);
+        let home = home();
+        let mcp = tools(&fixture, &home);
+        let first = watch(&mcp, &json!({})).unwrap();
+        fixture.world.lock().unwrap().extra = json!({"change": change});
+        let next = watch(&mcp, &json!({"seen": first["version"], "wait_seconds": 1})).unwrap();
+        assert_eq!(next["changed"], true, "{change}");
+        assert_ne!(next["version"], first["version"], "{change}");
+        assert_eq!(fixture.count("GET", PULL), 3, "{change}");
+    }
 }
 
 #[test]

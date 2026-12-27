@@ -1,18 +1,17 @@
 //! Native session tools over the server's GitHub service.
-use super::{Access, Kind, OperationRequest, Service, writes};
+use super::{Access, Kind, OperationRequest, Service, WatchCache, writes};
 use ev_mcp::{Builtin, Error, Result, ToolDefinition, ToolResult, nearest, tool_name};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::{Arc, Mutex, atomic::AtomicBool};
 use std::time::{Duration, Instant};
 
 const SERVER: &str = "ev_github";
-/// How often a watch looks again. A single-page poll reads the pull twice,
-/// three discussion lists, check runs and commit status: seven repository
-/// requests, plus an account lookup if the login cache is cold. Pagination
-/// can add requests.
+/// How often a watch looks again. A single-page poll makes six repository
+/// reads (previously seven), plus an account lookup if the login cache is
+/// cold. Pagination can add requests. Unchanged tagged reads return 304.
 const WATCH_POLL: Duration = if cfg!(test) {
     Duration::from_millis(50)
 } else {
@@ -266,9 +265,19 @@ impl GithubMcp {
                 if a.seen.is_none() {
                     self.pause(deadline).await;
                 }
+                let cache = Arc::new(Mutex::new(WatchCache::default()));
                 loop {
+                    crate::lock(&cache).next_poll();
                     let read = async {
-                        let access = service.access(owner, repo).await?;
+                        let access = service
+                            .access_with_refresh(
+                                owner,
+                                repo,
+                                service.settings()?,
+                                false,
+                                Some(cache.clone()),
+                            )
+                            .await?;
                         self.watch(&access, number, a).await
                     };
                     let read = tokio::select! {
@@ -330,14 +339,6 @@ impl GithubMcp {
             recent_page(service, access, &inline),
             service.checks_for_head(access, number, pins.0, false),
         )?;
-        service
-            .check_pull_pins(
-                access,
-                &path,
-                pins,
-                "the pull request changed during the watch; take a new snapshot",
-            )
-            .await?;
         let version = watch_version(
             &pull.body,
             &comments.rows,

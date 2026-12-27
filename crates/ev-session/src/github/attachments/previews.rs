@@ -781,6 +781,7 @@ mod tests {
         let mut access = Access {
             credential: credential(&settings),
             settings,
+            watch: None,
             login: "viewer".into(),
             owner: "o".into(),
             name: "r".into(),
