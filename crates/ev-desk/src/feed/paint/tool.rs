@@ -10,7 +10,7 @@
 use std::borrow::Cow;
 
 use ev_draw::geom::Rect;
-use ev_live::row::{ChildRef, ProcessStatus, ToolLine, ToolState};
+use ev_live::row::{ChildRef, ProcessStatus, ToolLine, ToolState, github_tool};
 use ev_ui::slot;
 
 use super::{Canvas, LABEL, LEVEL, LINE, fmt, tint};
@@ -30,6 +30,9 @@ const GAP: f32 = 12.0;
 
 /// The icon of a tool, by name.
 fn icon_of(name: &str) -> Icon {
+    if let Some(tool) = github_tool(name) {
+        return Icon::Github(tool.glyph);
+    }
     match name {
         "shell" | "experiment" => Icon::Terminal,
         "codemode" => Icon::Braces,
@@ -604,6 +607,7 @@ pub fn child(c: &mut Canvas, child: &ChildRef) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ev_live::row::GithubGlyph;
 
     #[test]
     fn a_call_keeps_its_kind_when_its_state_changes() {
@@ -611,6 +615,29 @@ mod tests {
             ("shell", Icon::Terminal),
             ("grep_files", Icon::Search),
             ("session_self", Icon::Wrench),
+            (
+                "mcp__ev_github__get_pull_request",
+                Icon::Github(GithubGlyph::Pull),
+            ),
+            ("mcp__ev_github__get_body", Icon::Github(GithubGlyph::Body)),
+            (
+                "mcp__ev_github__get_checks",
+                Icon::Github(GithubGlyph::Checks),
+            ),
+            (
+                "mcp__ev_github__get_job_log",
+                Icon::Github(GithubGlyph::Log),
+            ),
+            (
+                "mcp__ev_github__create_pull_request",
+                Icon::Github(GithubGlyph::OpenPull),
+            ),
+            (
+                "mcp__ev_github__merge_pull_request",
+                Icon::Github(GithubGlyph::Merge),
+            ),
+            ("mcp__ev_github__future_tool", Icon::Plug),
+            ("mcp__another__get_checks", Icon::Plug),
         ] {
             for (state, ink) in [
                 (ToolState::Running, slot::TEXT_DIM),

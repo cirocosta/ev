@@ -125,6 +125,41 @@ const EVENTS: &[Specimen] = &[
 
 const TOOLS: &[Specimen] = &[
     Specimen(
+        Tool("mcp__ev_github__get_pull_request", ToolState::Done),
+        "GitHub · pull request",
+        "Read PR #2430",
+    ),
+    Specimen(
+        Tool("mcp__ev_github__get_body", ToolState::Done),
+        "GitHub · body",
+        "Read PR description #2430",
+    ),
+    Specimen(
+        Tool("mcp__ev_github__list_pull_files", ToolState::Done),
+        "GitHub · changed files",
+        "Read changed files #2430",
+    ),
+    Specimen(
+        Tool("mcp__ev_github__get_checks", ToolState::Done),
+        "GitHub · CI checks",
+        "Read CI checks #2430",
+    ),
+    Specimen(
+        Tool("mcp__ev_github__get_job_log", ToolState::Done),
+        "GitHub · Actions log",
+        "Read Actions log job #301",
+    ),
+    Specimen(
+        Tool("mcp__ev_github__create_pull_request", ToolState::Done),
+        "GitHub · create PR",
+        "Opened PR octo/project",
+    ),
+    Specimen(
+        Tool("mcp__ev_github__merge_pull_request", ToolState::Running),
+        "GitHub · merge PR",
+        "Merging PR #2430",
+    ),
+    Specimen(
         Tool("shell", ToolState::Done),
         "shell / experiment",
         "Ran git status --short",
