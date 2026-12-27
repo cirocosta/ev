@@ -704,7 +704,7 @@ fn walk(
                 || !entry.file_type().is_some_and(|kind| kind.is_dir())
                 || !matches!(
                     entry.file_name().to_str(),
-                    Some(".git" | "node_modules" | ".ev.local" | ".agi.local")
+                    Some(".git" | "node_modules" | ".ev.local")
                 )
         })
         .build();
