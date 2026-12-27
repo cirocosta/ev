@@ -5805,6 +5805,21 @@ fn lisp_refuses_input_that_would_lose_a_program_or_hide_a_changed_one() {
         2,
         "would overwrite the program",
     );
+    // another name for the program's file is the program's file.
+    fs::hard_link(root.join("sum.lisp"), root.join("link.jsonl")).unwrap();
+    fails(
+        &run(
+            root,
+            &["lisp", "run", "-f", "sum.lisp", "--record", "link.jsonl"],
+        ),
+        2,
+        "--record link.jsonl would overwrite the program",
+    );
+    // and so is the file that standard input reads.
+    let mut ev = command(root);
+    ev.stdin(fs::File::open(root.join("sum.lisp")).unwrap())
+        .args(["lisp", "run", "-f", "-", "--record", "sum.lisp"]);
+    fails(&bounded(ev), 2, "would overwrite the program");
     assert_eq!(fs::read_to_string(root.join("sum.lisp")).unwrap(), program);
     fails(
         &run(root, &["lisp", "run", "-e", "1", "-e", "2"]),
@@ -5856,6 +5871,43 @@ fn lisp_refuses_input_that_would_lose_a_program_or_hide_a_changed_one() {
         "missing/dir/out.jsonl",
     );
     assert!(!root.join("made.txt").exists());
+}
+
+#[test]
+fn lisp_debugs_what_its_run_was_answered_whatever_became_of_the_file() {
+    let dir = lisp_fixture();
+    let root = dir.path();
+    // a recording of another program, which this program puts in place of
+    // its own while it runs.
+    checked(run(
+        root,
+        &["lisp", "run", "-e", "(+ 1 2)", "--record", "other.jsonl"],
+    ));
+    let other = fs::read_to_string(root.join("other.jsonl")).unwrap();
+    let source = format!(
+        "(do (call \"write_file\" {{\"path\": \"own.jsonl\", \"content\": {}}}) 7)",
+        serde_json::to_string(&other).unwrap()
+    );
+    let session = checked(run(
+        root,
+        &[
+            "lisp",
+            "debug",
+            "-e",
+            &source,
+            "--record",
+            "own.jsonl",
+            "-ex",
+            "run",
+            "-ex",
+            "quit",
+        ],
+    ));
+    let stdout = String::from_utf8(session.stdout).unwrap();
+    let stderr = String::from_utf8(session.stderr).unwrap();
+    assert!(stdout.contains("the program finished: 7"), "{stdout}");
+    assert!(stderr.contains("(1 recorded)"), "{stderr}");
+    assert!(!stderr.contains("does not repeat"), "{stderr}");
 }
 
 #[test]

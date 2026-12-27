@@ -103,9 +103,11 @@ This excerpt of a recording shows the first line and one call. The reply's
 ```
 
 The file is created before the program runs, and each line is written when
-its call finishes, so a run that dies leaves what it read. A recording holds
-the tools' full replies, which include file contents and absolute paths.
-Treat one like the data it was made from.
+its call finishes, so a run that dies leaves what it read. `--record` refuses
+the file the program was read from, under any name or through standard
+input, since creating the recording would empty it. A recording holds the
+tools' full replies, which include file contents and absolute paths. Treat
+one like the data it was made from.
 
 A file is read as a recording only when every line is well formed: a first
 line that holds the version alone, then one request per line with an outcome
