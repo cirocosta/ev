@@ -5707,3 +5707,143 @@ fn top_shows_each_busy_session_from_the_difference_of_two_readings() {
         assert!(view.starts_with("ev top: 2 busy sessions over "), "{view}");
     }
 }
+
+/// A directory holding `sum.lisp`, which totals the `rows.json` beside it.
+fn lisp_fixture() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("rows.json"), r#"[{"n":2},{"n":5}]"#).unwrap();
+    fs::write(
+        dir.path().join("sum.lisp"),
+        "(defn total (rows)\n  (sum row rows (get row \"n\")))\n(total (json (get (call \"read_file\" {\"path\": \"rows.json\"}) \"data\" \"content\")))\n",
+    )
+    .unwrap();
+    dir
+}
+
+#[track_caller]
+fn fails(output: &Output, code: i32, message: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(code), "{stderr}");
+    assert!(stderr.contains(message), "{stderr}");
+}
+
+#[test]
+fn lisp_runs_a_program_against_local_tools_or_a_recording_of_them() {
+    let dir = lisp_fixture();
+    let root = dir.path();
+    let stdout = |output: Output| String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        stdout(checked(run(
+            root,
+            &["lisp", "run", "-f", "sum.lisp", "--record", "sum.jsonl"]
+        ))),
+        "7\n"
+    );
+    // the recording answers for the file once it is gone, and no tool runs.
+    fs::remove_file(root.join("rows.json")).unwrap();
+    assert_eq!(
+        stdout(checked(run(
+            root,
+            &["lisp", "run", "-f", "sum.lisp", "--replay", "sum.jsonl"]
+        ))),
+        "7\n"
+    );
+    fails(
+        &run(root, &["lisp", "run", "-f", "sum.lisp"]),
+        1,
+        "ev: line 3, column 19: read_file failed",
+    );
+    // a recording answers only the program it was made from.
+    let other = "(call \"read_file\" {\"path\": \"x\"})";
+    fails(
+        &run(root, &["lisp", "run", "-e", other, "--replay", "sum.jsonl"]),
+        1,
+        "the recording diverges at event 1",
+    );
+    fails(
+        &run(root, &["lisp", "run", "-e", "1", "--replay", "sum.jsonl"]),
+        1,
+        "sum.jsonl has 1 more events",
+    );
+    assert_eq!(
+        stdout(checked(run(root, &["lisp", "check", "-f", "sum.lisp"]))),
+        "ok\n"
+    );
+    fails(
+        &run(root, &["lisp", "check", "-e", "(len 1 2)"]),
+        1,
+        "ev: line 1, column 1: (len value); got 2 arguments",
+    );
+    // a program reaches this machine's tools, never a session's.
+    fails(
+        &run(root, &["lisp", "run", "-e", "(call \"subagent\" {})"]),
+        1,
+        "code mode cannot call subagent",
+    );
+    assert!(!root.join("state").exists());
+}
+
+#[test]
+fn lisp_debugs_a_recorded_program_from_piped_commands() {
+    let dir = lisp_fixture();
+    let root = dir.path();
+    checked(run(
+        root,
+        &["lisp", "run", "-f", "sum.lisp", "--record", "sum.jsonl"],
+    ));
+    // commands come from each -ex, then from standard input, empty here.
+    let session = checked(run(
+        root,
+        &[
+            "lisp",
+            "debug",
+            "-f",
+            "sum.lisp",
+            "--replay",
+            "sum.jsonl",
+            "-ex",
+            "break total",
+            "-ex",
+            "run",
+            "-ex",
+            "bt",
+            "-ex",
+            "reverse-step",
+        ],
+    ));
+    assert_eq!(
+        String::from_utf8(session.stdout).unwrap(),
+        "(ev-lisp) break total\nbreakpoint 1 at line 2, column 3\n(ev-lisp) run\nbreakpoint 1\ntick 11, line 2, column 3, in total\n2\t  (sum row rows (get row \"n\")))\n\t  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n(ev-lisp) bt\n#0  total (rows=[{\"n\":2},{\"n\":5}]), line 3\n#1  the program\n(ev-lisp) reverse-step\ntick 9, line 3, column 1\n3\t(total (json (get (call \"read_file\" {\"path\": \"rows.json\"}) \"data\" \"content\")))\n\t^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
+    );
+    // without a recording the program runs once against the tools first.
+    let live = checked(run(
+        root,
+        &["lisp", "debug", "-f", "sum.lisp", "-ex", "continue"],
+    ));
+    assert_eq!(
+        String::from_utf8(live.stdout).unwrap(),
+        "(ev-lisp) continue\ntick 28: the program finished: 7\n"
+    );
+    for (args, message) in [
+        (&["lisp", "frob"][..], "unknown ev lisp command frob"),
+        (
+            &["lisp", "run"],
+            "give the program with -f FILE or -e SOURCE",
+        ),
+        (
+            &["lisp", "run", "-e", "1", "--ex", "c"],
+            "unknown argument --ex",
+        ),
+        (
+            &["lisp", "run", "-e", "1", "--record", "a", "--replay", "b"],
+            "--record and --replay exclude each other",
+        ),
+        (
+            &["lisp", "debug", "-f", "-"],
+            "the debugger reads its commands from standard input",
+        ),
+    ] {
+        fails(&run(root, args), 2, message);
+    }
+    assert!(!root.join("state").exists());
+}
