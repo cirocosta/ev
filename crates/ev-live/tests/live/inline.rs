@@ -569,3 +569,106 @@ fn releasing_the_parent_releases_every_child() {
     parent.inline_child(RowId(7), true);
     assert_eq!(parent.take_actions(), []);
 }
+
+#[test]
+fn child_snapshots_follow_the_first_slot_in_current_row_order() {
+    let prefix = parent_events("p", &[]);
+    let key = SessionKey::new("m", "shared");
+    // distinct call rows may follow the same session. put both near the
+    // tail so repeated deliveries exercise the indexed path as well.
+    let calls = |reverse| {
+        let mut calls: Vec<_> = (0..64).map(|i| json!({"id":format!("pad{i}"),"name":"subagent","arguments":{"session":format!("other{i}")}})).collect();
+        let pair = if reverse { ["b", "a"] } else { ["a", "b"] };
+        for (i, id) in pair.into_iter().enumerate() {
+            calls.insert(
+                if reverse { 32 + i } else { 64 + i },
+                json!({"id":id,"name":"subagent","arguments":{"session":"shared"}}),
+            );
+        }
+        raw(3, "message", json!({"role":"assistant","tool_calls":calls}))
+    };
+    let mut parent = folder("p", &prefix);
+    parent.apply(signals(&[calls(false)]));
+    let closed = snap(&mut parent);
+    let rows: Vec<_> = closed
+        .rows
+        .iter()
+        .filter(|r| matches!(&*r.body, RowBody::Child(_)))
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(rows.len(), 66);
+    let (a, b) = (rows[64], rows[65]);
+    assert_ne!(a, b);
+    for &call in rows.iter().rev() {
+        parent.inline_child(call, true);
+    }
+    assert_eq!(parent.take_actions().len(), rows.len());
+    let mut child = folder("shared", &child_events("shared", "p", "a", &[]));
+    let latest = snap(&mut child);
+    let deliver = |p: &mut Folder, s: &Arc<SessionSnap>| {
+        for _ in 0..32 {
+            p.child_snapshot(&key, s);
+        }
+    };
+    let owner = |p: &mut Folder, marker: &str| {
+        let shown = snap(p);
+        let mut call = None;
+        let mut hits = Vec::new();
+        for row in &shown.rows {
+            match &*row.body {
+                RowBody::Child(_) => call = Some(row.id),
+                RowBody::Text(t) if &*t.text == marker => hits.push(call.unwrap()),
+                _ => {}
+            }
+        }
+        assert_eq!(hits.len(), 1, "{marker}");
+        hits[0]
+    };
+    deliver(&mut parent, &latest);
+    assert_eq!(owner(&mut parent, "the child's task"), a);
+    parent.inline_child(a, false);
+    assert!(parent.take_actions().is_empty());
+    drop(snap(&mut parent));
+    child.apply(signals(&number_after(&latest, &["while closed"])));
+    let updated = snap(&mut child);
+    deliver(&mut parent, &updated);
+    assert!(!parent.has_pending());
+    parent.inline_child(a, true);
+    assert_eq!(owner(&mut parent, "while closed"), a);
+
+    parent.apply([Signal::Reset]);
+    assert_eq!(owner(&mut parent, "while closed"), a);
+    parent.apply(signals(&prefix));
+    assert!(
+        !snap(&mut parent)
+            .rows
+            .iter()
+            .any(|r| r.id == a || r.id == b)
+    );
+    parent.apply(signals(&[calls(true)]));
+    let replayed = snap(&mut parent);
+    assert_eq!((child_row(&replayed, 32), child_row(&replayed, 33)), (b, a));
+    child.apply(signals(&number_after(&updated, &["after reorder"])));
+    let moved = snap(&mut child);
+    deliver(&mut parent, &moved);
+    assert_eq!(owner(&mut parent, "after reorder"), b);
+
+    // a closed running first slot consumes the final delivery, then
+    // the next delivery belongs to the duplicate which shifted into it.
+    parent.inline_child(b, false);
+    let mut done = snap(&mut child);
+    Arc::get_mut(&mut done).unwrap().running = false;
+    parent.child_snapshot(&key, &done);
+    assert_eq!(parent.take_actions(), [ChildAction::Release(key.clone())]);
+    deliver(&mut parent, &done);
+    assert_eq!(owner(&mut parent, "after reorder"), a);
+    parent.inline_child(a, false);
+    assert_eq!(parent.take_actions(), [ChildAction::Release(key.clone())]);
+    parent.inline_child(b, true);
+    deliver(&mut parent, &done);
+    assert_eq!(owner(&mut parent, "after reorder"), b);
+    parent.release_children();
+    drop(snap(&mut parent));
+    parent.child_snapshot(&key, &done);
+    assert!(!parent.has_pending());
+}
