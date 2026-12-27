@@ -103,6 +103,30 @@ pub fn prepare(raw: &[u8]) -> Result<Prepared, String> {
     })
 }
 
+/// Prepares owned straight RGBA clipboard pixels with the same policy as file uploads.
+pub fn prepare_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Result<Prepared, String> {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels == 0 || pixels > MAX_PIXELS || u64::try_from(rgba.len()).ok() != Some(pixels * 4) {
+        return Err("Invalid clipboard image dimensions".into());
+    }
+    let decoded = DynamicImage::ImageRgba8(
+        image::RgbaImage::from_raw(width, height, rgba).ok_or_else(|| NOT_AN_IMAGE.to_owned())?,
+    );
+    let scaled = if width.max(height) <= MAX_SIDE {
+        decoded
+    } else {
+        decoded.resize(MAX_SIDE, MAX_SIDE, FilterType::Triangle)
+    };
+    let (bytes, mime) = encode(&scaled)?;
+    Ok(Prepared {
+        bytes: bytes.into(),
+        mime,
+        icon: attachment_icon(&scaled),
+        width: scaled.width(),
+        height: scaled.height(),
+    })
+}
+
 /// Builds an attachment thumbnail from already decoded straight RGBA.
 pub fn icon_from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Option<Raster> {
     let image = image::RgbaImage::from_raw(width, height, rgba)?;
@@ -181,6 +205,21 @@ mod tests {
             .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
             .expect("png");
         bytes
+    }
+
+    #[test]
+    fn clipboard_rgba_uses_the_upload_policy_and_checks_the_pixel_buffer() {
+        let prepared = prepare_rgba(2, 1, vec![255; 8]).unwrap();
+        assert_eq!(
+            (prepared.width, prepared.height, prepared.mime),
+            (2, 1, "image/png")
+        );
+        assert_eq!(
+            image::guess_format(&prepared.bytes).unwrap(),
+            ImageFormat::Png
+        );
+        assert!(prepare_rgba(2, 1, vec![255; 4]).is_err());
+        assert!(prepare_rgba(u32::MAX, u32::MAX, vec![]).is_err());
     }
 
     #[test]

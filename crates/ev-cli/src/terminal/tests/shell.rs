@@ -77,6 +77,112 @@ fn record(ui: &mut Ui<'_>, kind: &str, field: &str, body: &Value) {
     .unwrap();
 }
 
+fn background_yield(ui: &mut Ui<'_>, n: u32) {
+    let call = format!("run-{n}");
+    let id = format!("sh{n}");
+    let command = format!("sh checks/scan.sh {n}");
+    record(
+        ui,
+        "message",
+        "message",
+        &json!({
+            "role":"assistant","tool_calls":[{"id":call,"name":"shell","arguments":{"command":command}}]
+        }),
+    );
+    record(
+        ui,
+        "shell.lifecycle",
+        "shell_lifecycle",
+        &json!({
+            "id":id,"time":"2026-10-23T00:00:00Z","phase":"started","call_id":call,
+            "command":command,"cwd":"/tmp","pid":n
+        }),
+    );
+    record(
+        ui,
+        "message",
+        "message",
+        &json!({
+            "role":"tool","tool_call_id":call,
+            "text":json!({"id":id,"running":true,"output":""}).to_string(),
+            "facts":{"shell":{"id":id,"background":true}}
+        }),
+    );
+}
+
+fn background_exit(ui: &mut Ui<'_>, n: u32, code: i64) {
+    record(
+        ui,
+        "shell.lifecycle",
+        "shell_lifecycle",
+        &json!({
+            "id":format!("sh{n}"),"time":"2026-10-23T00:00:02Z","phase":"exited",
+            "duration_ms":2000,"exit_code":code
+        }),
+    );
+}
+
+#[test]
+fn background_shells_remain_visible_until_their_own_lifecycle_ends() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.tty = true;
+    replay_header(&mut ui, "fixture");
+    record(&mut ui, "turn.start", "turn_start", &json!({"id":"busy"}));
+    background_yield(&mut ui, 1);
+    background_yield(&mut ui, 2);
+    ui.live = true;
+    ui.controller = ui.client.id().into();
+    ui.activity = "waiting for model".into();
+    let status = ui.status(80);
+    assert!(status.contains("waiting for model"), "{status}");
+    assert!(status.contains("2 shells: sh1, sh2"), "{status}");
+    let status = ui.status(28);
+    assert!(status.contains("2 shells"), "{status}");
+    assert!(super::super::feed::cells(&status) < 28, "{status}");
+    ui.live = false;
+    background_exit(&mut ui, 2, 7);
+    record(
+        &mut ui,
+        "turn.end",
+        "turn_end",
+        &json!({"id":"busy","status":"done"}),
+    );
+    ui.live = true;
+    assert!(ui.status(80).contains("1 shell: sh1"), "{}", ui.status(80));
+    ui.reconnect = Reconnect::Disconnected;
+    assert!(!ui.status(80).contains("sh1"));
+    let feed = ui.take_replay("abc");
+    let exits = feed
+        .iter()
+        .filter(|row| row.text.contains("[exit 7 | sh2]"))
+        .collect::<Vec<_>>();
+    assert_eq!(exits.len(), 1);
+    assert!(exits[0].text.contains("sh checks/scan.sh 2"));
+}
+
+#[test]
+fn an_image_only_draft_sends_the_staged_reference_and_clears_after_admission() {
+    let app = test_app();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ui, listener, updates) = attached(&app, dir.path());
+    replay_header(&mut ui, "fixture");
+    let image = ev_protocol::Attachment {
+        reference: "ab".repeat(32),
+        name: "Screenshot.png".into(),
+        mime: "image/png".into(),
+        ..Default::default()
+    };
+    ui.draft.attachments.push(image.clone());
+    assert!(ui.status(80).contains("1 image"));
+    press(&mut ui, KeyCode::Tab);
+    let (wire, body) = request(&listener);
+    assert!(body.to_string().contains(&image.reference), "{body}");
+    assert_eq!(ui.draft.attachments, []);
+    accept(wire);
+    completed(&mut ui, &updates);
+}
+
 #[test]
 fn a_watcher_reads_recorded_direct_shell_output_beyond_the_preview() {
     const CHILD: &str = "EV_TEST_RECORDED_SHELL_OUTPUT";

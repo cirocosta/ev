@@ -300,6 +300,8 @@ Keys:
   Enter send/steer  Tab queue
   Ctrl-J newline    ↑/↓ recall
   Ctrl-P/N move between lines
+  Ctrl-G edit draft in $VISUAL or $EDITOR
+  Ctrl-V paste image  Alt-V remove image
   Ctrl-R history    Ctrl-T files
   Ctrl-X cut draft  Ctrl-Y yank
   Ctrl-W cut word  Ctrl-Z suspend
@@ -415,6 +417,10 @@ impl Ui<'_> {
     }
 
     pub(super) fn queue_message(&mut self, text: &str, delivery: Delivery) -> Result<bool> {
+        if self.images.blocked() {
+            self.print("ev: wait for the screenshot or remove it with Alt-V; draft kept")?;
+            return Ok(false);
+        }
         // far enough over this, the server's answer is lost to a transport error.
         if text.len() > ev_protocol::MAX_INPUT_TEXT {
             if self.draft.is_empty() {
@@ -439,7 +445,9 @@ impl Ui<'_> {
                 let turn = self
                     .retry_input
                     .as_ref()
-                    .filter(|retry| retry.text == text)
+                    .filter(|retry| {
+                        retry.text == text && retry.attachments == self.draft.attachments
+                    })
                     .and_then(|retry| retry.turn.as_deref())
                     .unwrap_or(self.turn.as_str());
                 ("steer", Some(turn), None)
@@ -449,11 +457,11 @@ impl Ui<'_> {
                 expected_planning,
             } => ("queue", None, Some((lineage, expected_planning))),
         };
-        if let Some(retry) = self
-            .retry_input
-            .as_ref()
-            .filter(|retry| retry.implementation.is_none() && retry.text == text)
-        {
+        if let Some(retry) = self.retry_input.as_ref().filter(|retry| {
+            retry.implementation.is_none()
+                && retry.text == text
+                && retry.attachments == self.draft.attachments
+        }) {
             if self.input_seen(&retry.id) {
                 self.retry_input = None;
                 self.retry_input_uncertain = false;
@@ -469,6 +477,7 @@ impl Ui<'_> {
         let input = match self.retry_input.as_ref().filter(|retry| {
             retry.implementation.is_none()
                 && retry.text == text
+                && retry.attachments == self.draft.attachments
                 && retry.mode == mode
                 && retry.turn.as_deref() == turn
         }) {
@@ -478,6 +487,7 @@ impl Ui<'_> {
                 mode: mode.into(),
                 turn: turn.map(Into::into),
                 text: text.to_owned(),
+                attachments: self.draft.attachments.clone(),
                 ..Input::default()
             },
         };
@@ -796,7 +806,7 @@ impl Ui<'_> {
             return self.command(&text);
         }
         if observing {
-            if text.trim().is_empty() {
+            if text.trim().is_empty() && !self.has_images() {
                 return self.print(super::OBSERVING);
             }
             let guard = match self.input_guard(None) {
@@ -829,6 +839,10 @@ impl Ui<'_> {
 
     fn send_message_line(&mut self, text: String, mode: &str) -> Result<()> {
         if self.planning_waiting && mode == "steer" {
+            if self.has_images() {
+                return self
+                    .print("ev: wait for Plan mode to confirm before sending images; draft kept");
+            }
             self.planning_send = Some(text);
             return self.print("ev: will queue this draft after Plan mode is confirmed");
         }
