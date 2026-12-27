@@ -173,6 +173,9 @@ fn a_lost_reply_counts_only_a_merge_by_the_same_account() {
         }
         let status = run(owner.submit(OWNER, REPO, "desk", merge())).unwrap();
         assert_eq!(status["phase"], phase, "{by}: {status}");
+        if phase == "applied" {
+            assert_eq!(status["receipt"]["base"], "main");
+        }
         assert_eq!(fixture.count("PUT", MERGE), 1, "a merge is sent once");
     }
 }
@@ -313,6 +316,7 @@ fn an_observed_merge_receipt_does_not_send_or_settle_the_ledger() {
         let observed = run(owner.observe_operation(OWNER, REPO, &merge().id)).unwrap();
         assert_eq!(observed["phase"], phase);
         assert_eq!(observed["observed_receipt"]["merged"], true);
+        assert_eq!(observed["observed_receipt"]["base"], "main");
         assert_eq!(
             observed["observed_receipt"]["requested_merge_method"],
             "squash"

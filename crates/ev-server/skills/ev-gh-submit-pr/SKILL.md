@@ -39,6 +39,9 @@ request reviewers unless asked.
 
 Only if the user asks to merge, read the target base, mergeability, and
 `merge_methods` with `get_pull_request`. Verify `get_checks` names the same
-head. Call `merge_pull_request` with that head as `commit_id`, the target
+head, and tell the user if its `summary` is not `passed`: GitHub may allow a
+merge with failed optional checks. If they asked to merge once checks pass, merge
+only on `passed`; wait with `watch_pull_request`, or report what is failed,
+missing, or partial. Call `merge_pull_request` with that head as `commit_id`, the target
 branch as `base`, and the requested allowed method. If delivery is unclear,
 read `get_operation` with the same ID; do not retry.

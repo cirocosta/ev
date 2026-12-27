@@ -368,7 +368,9 @@ one, and checks again before sending.
 
 Use `merge_pull_request` only when the user asks to merge. Read
 `get_pull_request` for `head_sha`, `item.base.ref`, `merge_methods`, and
-mergeability, then check the same head with `get_checks`. Pass that checked
+mergeability, then check the same head with `get_checks`. A matching head
+can still have failed or partial checks: when the merge depends on them, its
+`summary` must be `passed`. Pass that checked
 SHA as `commit_id`, the target branch as `base`, and the requested
 `merge_method`. GitHub refuses methods the repository does not allow and
 still enforces its branch rules. GitHub guarantees the checked head SHA,

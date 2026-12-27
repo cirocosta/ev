@@ -556,7 +556,7 @@ const READS: &[Read] = &[
     ),
     (
         "get_job_log",
-        "Read an Actions job log window; omit offsets to start near the failure. Use before or offset to navigate. Its text enters the model context and session journal, so sessions without full access ask first.",
+        "Read an Actions job log window; omit offsets to start near the failure. Use before or offset to navigate. Its text enters the model context and session journal, so ask sessions ask first and read-only sessions refuse it.",
         &["job_id", "offset", "before"],
         &["job_id"],
     ),
@@ -812,7 +812,7 @@ impl Builtin for GithubMcp {
         }
         for &(tool, kind, description) in WRITES {
             let (fields, required) = writes::write_fields(kind).expect("GitHub write kind");
-            tools.insert(tool.into(), definition(tool, format!("{description}. Sessions without full access ask first. Set operation_id before submitting; check get_operation if delivery is uncertain. Use ev attribution on generated GitHub content."), fields, required, true));
+            tools.insert(tool.into(), definition(tool, format!("{description}. Full-access sessions send it without asking, ask sessions ask first, and read-only sessions refuse it. Set operation_id before submitting; check get_operation if delivery is uncertain. Use ev attribution on generated GitHub content."), fields, required, true));
         }
         tools
     }
