@@ -424,16 +424,12 @@ identities. If saving a draft fails, Desk keeps the window open on Quit so you c
 Details edit also stops Quit: Desk reveals its editor, even for a closed tab, so you can finish the
 edit or press Esc to discard it. Use separate state directories when running an older viewer.
 
-For finished work, use `/archive` or **Archive** from the session menu. Archiving stops work, closes the
-session and its unarchived children. It keeps history and directories you chose, but discards EV-owned session workspaces, including uncommitted changes. Publish or copy work you want to keep before archiving.
-Unsaved file edits or a pending save can block archiving.
+Use `/archive` or **Archive** in the session menu to stop work and close the session and its children. Unsaved edits or a pending save can block archiving.
+History and directories you chose survive. Publish or copy work first because EV discards owned workspaces, including uncommitted changes. If cleanup fails after closure, [retry with `ev close ID`](sessions.md#fork-close-or-delete).
 
-Choose **Archive** at the bottom of the sidebar to open **Archives**. Search archived records, open **Full
-record**, or use **Start from context** to stage a reviewed summary in a new-session draft. Check one or
-more records, then **Delete** and **Delete permanently** to remove their history and attachments for
-good, including archived children and unsaved editor drafts. Permanent deletion removes an ev-owned
-volume belonging to the deleted session, not a directory you chose. A live child or an offline machine
-that could hide a child blocks deletion. Archive review isn't available in Desk.
+Open **Archive** at the bottom of the sidebar to search **Archives**, open **Full record**, or use **Start from context** to stage a reviewed summary in a new-session draft.
+Select records, then **Delete** and **Delete permanently** to erase history, attachments, archived children, unsaved editor drafts and any remaining EV-owned volumes. Directories you chose survive.
+A live child or an offline machine that could hide a child blocks deletion. Archive review isn't available in Desk.
 
 ## Settings and shortcuts
 

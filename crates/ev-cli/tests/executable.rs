@@ -1464,6 +1464,66 @@ fn closing_a_session_of_this_machine_reports_workspace_disposition() {
 }
 
 #[test]
+fn close_retries_owned_cleanup_from_a_fresh_client_without_restarting() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let source = root.join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("original"), "keep").unwrap();
+    let provider = fixture_chat(root, 1, |_| json!({"role":"assistant","content":"answer"}));
+    let client = human(root);
+    let _guard = ServerGuard(client.clone());
+    let input = format!("code=dir:{}", source.display());
+    checked(run(root, &["ask", "--input", &input, "go"]));
+    provider.join().unwrap();
+    let owner = client.list().unwrap().pop().unwrap();
+    let id = &owner.id;
+    let workspace = Path::new(&owner.cwd);
+    fs::write(workspace.join("notes"), "discard").unwrap();
+    let dependent = client
+        .create(&ev_client::Create {
+            id: ev_client::new_input_id(),
+            cwd: owner.cwd.clone(),
+            permissions: "ask".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let close = || run(root, &["close", id]);
+    let first = close();
+    assert!(!first.status.success());
+    let pending = client.session(id).unwrap();
+    assert_eq!(pending.status, "closed");
+    let receipt = pending.archive.unwrap();
+    assert!(!receipt.complete && !receipt.keep_workspace);
+    assert_eq!(receipt.volume_cleanup.as_deref(), Some("pending"));
+    let prefix = journal(root, id);
+    let blocked = close();
+    assert!(!blocked.status.success());
+    let message = String::from_utf8_lossy(&blocked.stderr);
+    assert!(message.contains(&dependent.id), "{message}");
+    assert!(workspace.join("notes").is_file());
+    assert_eq!(journal(root, id), prefix);
+
+    checked(run(root, &["close", &dependent.id]));
+    let retry = checked(close());
+    assert!(String::from_utf8_lossy(&retry.stderr).contains("not the owned workspace"));
+    let done = client.session(id).unwrap();
+    assert_eq!(done.incarnation, owner.incarnation);
+    assert_eq!(done.controller, pending.controller);
+    let receipt = done.archive.unwrap();
+    assert!(receipt.complete && !receipt.keep_workspace);
+    assert_eq!(receipt.volume_cleanup.as_deref(), Some("reclaimed"));
+    assert!(journal(root, id).starts_with(&prefix));
+    assert!(!workspace.exists());
+    assert!(matches!(
+        client.volume(&owner.volume.unwrap().handle),
+        Err(ev_client::Error::Refused { status: 404, .. })
+    ));
+    assert_eq!(fs::read_to_string(source.join("original")).unwrap(), "keep");
+}
+
+#[test]
 fn ask_with_only_an_id_continues_the_session_and_with_inputs_retries() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -3401,6 +3461,41 @@ fn expected_close_message(id: &str, disposition: &str) -> String {
     } else {
         format!("ev: closed {id}\nev: {disposition}\n")
     }
+}
+
+#[test]
+fn close_never_retries_retired_cleanup_by_id_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let id = "0123456789abcdef0123456789abcdef";
+    let (listener, info, sessions) = fixture_server(root, id);
+    let mut row = serde_json::from_str::<Vec<Value>>(&sessions)
+        .unwrap()
+        .remove(0);
+    row["status"] = json!("closed");
+    row["volume"] = json!({"handle":id});
+    row["archive"] = json!({"complete":false,"keep_workspace":false,"volume_cleanup":"retired"});
+    let route = format!("/v1/sessions/{id}");
+    let replies = vec![
+        (format!("GET {route}"), "200 OK", row),
+        (
+            format!("DELETE {route}/incarnations/selected/archive/workspace"),
+            "404 Not Found",
+            json!({"error":"unknown route"}),
+        ),
+    ];
+    let server = close_fixture(listener, info, replies, None);
+    let output = run(root, &["close", id]);
+    drop(std::os::unix::net::UnixStream::connect(root.join("state/ev.sock")).unwrap());
+    assert_eq!(server.join().unwrap(), 0);
+    assert!(!output.status.success());
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        message.contains("could not confirm workspace cleanup"),
+        "{message}"
+    );
+    assert!(!message.contains("ev: closed"));
 }
 
 #[test]

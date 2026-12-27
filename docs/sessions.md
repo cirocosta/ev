@@ -387,11 +387,12 @@ If a fork reply is lost, retry the same command or inspect the target with
 `/resume ID`. `/fork --forget` drops the local retry only. Do not infer
 that a fork owns a new session just because an ID exists.
 
-Close keeps your directory and any ev-owned session volume. An unfinished
-child can block close: finish or stop it through its immediate parent
-before retrying. If close reports an error, refresh before retrying and
-check whether the session closed. See [archive
-recovery](http-api-routes.md#archiving-a-session).
+An unfinished child can block close. Finish or stop it through its
+immediate parent first. If close reports an error, check whether the
+session closed. If it closed but workspace cleanup is incomplete,
+resolve the reported problem and run `ev close ID` again with the same
+session ID. This finishes the recorded cleanup without reopening the
+session or taking control. See [archive recovery](http-api-routes.md#archiving-a-session).
 
 Delete requires a closed session, a full ID or unique prefix (not `last`),
 and terminal confirmation. `--yes` skips confirmation and is required

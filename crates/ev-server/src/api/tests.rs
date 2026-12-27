@@ -1918,6 +1918,89 @@ async fn archive_review_cannot_replace_an_incomplete_legacy_receipt() {
 }
 
 #[tokio::test]
+async fn archive_cleanup_checks_the_incarnation_and_waits_for_uncertain_users() {
+    let (_root, app) = fixture(false);
+    let id = "a".repeat(32);
+    let session = app.sessions.create_volumes(
+        json!({"id":id,"inputs":[],"settings":{"provider":"codex","model":"m","permissions":"ask"}}),
+        Vec::new(),
+        &tokio_util::sync::CancellationToken::new(),
+        &|_| {},
+    ).unwrap();
+    let info = session.info();
+    let incarnation = info["incarnation"].as_str().unwrap();
+    let cwd = std::path::PathBuf::from(session.cwd());
+    let path = format!("/v1/sessions/{id}/incarnations/{incarnation}/archive/workspace");
+    assert_eq!(
+        remote_request(app.clone(), "DELETE", &path).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert!(!session.is_closed());
+
+    // A failed journal sync leaves another session's workspace use uncertain.
+    let other = "b".repeat(32);
+    let keep = seed_archive_directory(&app, &other);
+    let user = app.sessions.get(&other).unwrap();
+    user.fail_journal_sync_for("archive");
+    app.sessions.archive(&other, "test", false).unwrap_err();
+    session.claim("original").unwrap();
+    let error = app
+        .sessions
+        .archive_session(
+            &session,
+            "original",
+            ev_protocol::ArchiveRequest {
+                discard_owned_volume: true,
+                expected_incarnation: Some(incarnation.into()),
+                ..Default::default()
+            },
+            |_| {},
+        )
+        .unwrap_err();
+    assert_eq!(error.reason, Some("archive_closed"));
+    let pending = session.events();
+    let refused = remote_request(app.clone(), "DELETE", &path).await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert!(
+        value(refused).await["error"]
+            .as_str()
+            .unwrap()
+            .contains("workspace use is uncertain")
+    );
+
+    app.sessions.archive(&other, "test", false).unwrap();
+    assert_eq!(
+        request(app.clone(), "DELETE", &path, "").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let stale = format!("/v1/sessions/{id}/incarnations/previous/archive/workspace");
+    let refused = remote_request(app.clone(), "DELETE", &stale).await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        value(refused).await["reason"],
+        "session_incarnation_mismatch"
+    );
+    assert_eq!(session.events(), pending);
+    assert!(cwd.is_dir());
+    assert_eq!(
+        remote_request(app.clone(), "DELETE", &path).await.status(),
+        StatusCode::OK
+    );
+    assert!(!cwd.exists());
+    assert!(keep.is_dir());
+    assert_eq!(session.info()["controller"], "original");
+    assert_eq!(session.info()["archive"]["volume_cleanup"], "reclaimed");
+    let complete = session.events();
+    assert!(complete.starts_with(&pending));
+    assert_eq!(
+        remote_request(app.clone(), "DELETE", &path).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(session.events(), complete);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn archive_cleanup_only_preserves_the_existing_archive_decision() {
     let (root, app) = fixture(true);
     let id = "e".repeat(32);

@@ -73,6 +73,7 @@ Settings writes compare `revision` (`409` if stale); malformed bodies return `40
 | `POST /v1/sessions/{id}/questions/{question}/{action}` | client | [Reply, resume, or close](#mutate-once) a card; body at most 128 KiB. |
 | `PUT /v1/sessions/{id}/archive` | client | Archives (closes) the session: its turn stops and it takes no more input. Keeps existing directories and history; reclaims the session-owned volume with explicit intent. Optional body: `review`, [`expected_turn`, `expected_incarnation`, `discard_owned_volume`, and `stop_children`](#archiving-a-session). A retry keeps the original archive receipt. |
 | `DELETE /v1/sessions/{id}/archive/workspace` | client | Retries resource teardown and pending owned-volume reclamation after closure. Never creates a new discard intent. |
+| `DELETE /v1/sessions/{id}/incarnations/{incarnation}/archive/workspace` | client | Retries the recorded cleanup for the selected incarnation. A mismatch returns `409 session_incarnation_mismatch` before teardown. |
 | `POST /v1/sessions/{id}/forks` | client | Forks this session at `seq` (at least 1) into `id`. Set `expected_incarnation` to guard the [source session](#fork-a-session). |
 | `POST /v1/sessions/{id}/label` | client | Regenerates the generated title and summary with a model call. Can take minutes. |
 | `PUT /v1/sessions/{id}/labels` | client | Replaces [organizational labels](#session-labels) without waking the session. |
@@ -85,6 +86,11 @@ Settings writes compare `revision` (`409` if stale); malformed bodies return `40
 A current client archives a volume-backed session with `{"discard_owned_volume":true,"expected_incarnation":"<selected incarnation>"}`. The server stops work and preserves the transcript and metadata, then reclaims the exact session-owned volume (including uncommitted changes, every composed repository, and root files). Existing directories and cached source volumes are not removed. Publish or copy any work you want to keep before archiving. Missing explicit discard intent or incarnation is refused before closing a volume session. An older completed archive is not retroactively reclaimed.
 
 The durable archive reports `volume_cleanup` as `pending`, `retired`, `reclaimed`, or `absent`; `complete:true` means cleanup finished. A failure after closure leaves a retryable archive rather than permitting new input.
+
+For a closed session with incomplete `pending` or `retired` cleanup, send the incarnation-specific
+`DELETE` with no body. A new client can finish the original decision without claiming control.
+The server still checks ownership and refuses retirement while workspace use is uncertain.
+If the server lacks this route, upgrade it before retrying. Never fall back to an ID-only request.
 
 `expected_turn: ""` requires idle; a turn ID includes approval/question waits. Omit it to allow stopping whichever turn is active. Mismatch: `409 archive_turn_mismatch`. Bind `expected_incarnation` to the displayed session: empty is `400`; mismatch or a journal without one is `409 archive_incarnation_mismatch` before any child work. Neither guard allows `null`.
 

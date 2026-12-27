@@ -590,6 +590,25 @@ impl Client {
         ))
     }
 
+    /// Finish an existing archive only for the selected session incarnation.
+    /// Never fall back to an ID-only request on an older server.
+    pub fn confirm_archive_cleanup_guarded(
+        &self,
+        session: &str,
+        incarnation: &str,
+    ) -> Result<(), Error> {
+        let path = incarnation_path(session, incarnation, "archive/workspace")?;
+        let response = http::request(
+            &self.endpoint,
+            "DELETE",
+            &path,
+            &self.id,
+            None,
+            (CLOSE, CLOSE),
+        )?;
+        answer(response, &path).map(drop)
+    }
+
     /// Stops a turn, if it still runs.
     pub fn interrupt(&self, session: &str, turn: &str) -> Result<(), Error> {
         self.accepted(session, &interrupt(turn))

@@ -466,7 +466,11 @@ pub(crate) fn retry_workspace(call: &Call) -> Reply {
 }
 /// Retries teardown of an archived session's shells and tool resources.
 pub(crate) fn confirm_archive_cleanup(call: &Call) -> Reply {
-    let session = call.app.sessions.get(call.param(0))?;
+    let session = session(call)?;
+    // Check the selected incarnation before draining even one terminal.
+    if let Some(expected) = call.params.get(1) {
+        session.check_incarnation(expected)?;
+    }
     close_terminals_if_closed(call, &session);
     call.app.sessions.confirm_archive_cleanup_loaded(&session)?;
     Ok(done())
