@@ -567,8 +567,18 @@ impl ToolExtension for McpTools {
                                 }
                             }
                             let mut output = json!({"selected": selected, "errors": errors});
-                            // Store only whole definitions in the bounded journal reply.
+                            // Prefer whole definitions to diagnostics in the bounded journal reply.
                             let mut text = serde_json::to_string(&output)?;
+                            if text.len() > crate::MAX_OUTPUT && !selected.is_empty() && !errors.is_empty() {
+                                output["errors"] = json!({});
+                                text = serde_json::to_string(&output)?;
+                                let mut summary = output.clone();
+                                summary["omitted_errors"] = json!(errors.len());
+                                let summarized = serde_json::to_string(&summary)?;
+                                if summarized.len() <= crate::MAX_OUTPUT {
+                                    text = summarized;
+                                }
+                            }
                             if text.len() > crate::MAX_OUTPUT {
                                 output["selected"] = json!({});
                                 output["note"] = json!("Selected tools are callable next request but do not survive reload: reply exceeded the journal limit. Select in smaller batches to keep them on reload.");
