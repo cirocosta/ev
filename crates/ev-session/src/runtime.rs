@@ -109,7 +109,13 @@ impl Session {
         if owner.state.queue().is_empty() && !Self::has_delegation_result(owner) {
             return;
         }
-        let id = new_id();
+        // A queue receipt can name the opening turn before the worker starts it.
+        let id = owner
+            .state
+            .queue()
+            .first()
+            .filter(|input| input.mode == "queue" && !input.compact)
+            .map_or_else(new_id, |input| input.id.clone());
         // the opening records share one write. A turn start changes none of
         // what the others carry: the voice context, the next queued input,
         // and finished delegations.

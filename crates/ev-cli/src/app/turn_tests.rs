@@ -503,6 +503,7 @@ fn changed_incarnation_in_replay_does_not_send_input() {
         TurnSubmission {
             input: &input,
             plan: false,
+            detach: false,
             guard: &Once::new(),
             expected: "original",
         },
@@ -546,6 +547,7 @@ fn follow_plan(client: &Client, plan: bool, bound: Duration) -> Result<()> {
         TurnSubmission {
             input: &input,
             plan,
+            detach: false,
             guard: &Once::new(),
             expected: "original",
         },
@@ -699,6 +701,7 @@ fn guarded_restart_emits_each_answer_once_and_rejects_changed_history() {
             TurnSubmission {
                 input: &input,
                 plan: false,
+                detach: false,
                 guard: &Once::new(),
                 expected: "original",
             },

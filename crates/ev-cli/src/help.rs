@@ -10,12 +10,15 @@ Usage:
   ev [flags] [PROMPT]                Start an interactive session
   Without a terminal, use ev ask, a quoted prompt, or ev -- ...
   ev ask \"Explain this repository\"   Print one answer
+  ev ask --detach --json \"Review this change\"  Start work in the background
+  ev sessions --json last            Inspect the latest session
   ev show --answer last              Read the latest answer
   ev resume last                     Return to the latest session
   ev assistant                       Talk to this machine's assistant
 
 Commands:
-  Sessions   assistant  ask  steer  decide  questions  resume  sessions  show  close
+  Turns      ask  steer  wait  interrupt  decide
+  Sessions   assistant  questions  resume  sessions  show  close
   Clients    open  view  dictate  pair
   Machines   machines  top  volumes
   Server     serve  restart  stop  remote  mcp  schedules
@@ -72,12 +75,15 @@ pub(super) fn print(args: &[String]) -> Result<()> {
         writeln!(out, "\nSee ev help flags for session flags.")?;
     }
     let examples = match topic {
+        Some("wait") => "  ev wait --timeout 60 --json last",
+        Some("interrupt") => "  ev interrupt last",
+        Some("steer") => "  ev steer last \"also check the tests\"",
         Some("show") => "  ev show --answer last\n  ev show --transcript --last 3 --json last",
         Some("ask") => {
             "  ev ask --json \"explain this repository\"\n  ev ask --id last \"summarize the changes\"\n  git diff --stat | ev ask --stdin \"summarize this diff\"\n  ev ask --plan -- \"add a --dry-run flag\""
         }
         Some("sessions") => {
-            "  ev sessions --last 5\n  ev sessions --status running\n  ev sessions --search \"release notes\""
+            "  ev sessions --last 5\n  ev sessions --status running\n  ev sessions --json last\n  ev sessions --search \"release notes\""
         }
         Some("resume") => "  ev resume last",
         Some("assistant") => {

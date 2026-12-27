@@ -26,6 +26,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "decide",
     "dictate",
     "help",
+    "interrupt",
     "machines",
     "mcp",
     "open",
@@ -44,7 +45,10 @@ pub(crate) const COMMANDS: &[&str] = &[
     "version",
     "view",
     "volumes",
+    "wait",
 ];
+
+mod turn_control;
 
 /// The command, and the word that names the session wherever an ID can.
 const ASSISTANT: &str = "assistant";
@@ -101,23 +105,7 @@ pub fn run(input: &[String]) -> Result<()> {
         .map_or(("", input), |(command, rest)| (command.as_str(), rest));
     match command {
         "serve" => App::serve(rest),
-        "stop" | "restart" => {
-            let booleans: &[&str] = if command == "restart" {
-                &["force"]
-            } else {
-                &[]
-            };
-            let args = Args::plain(rest, &[], booleans)?;
-            let app = App::find()?;
-            no_words(&args)?;
-            let client = app.paths.client(&app.client_id);
-            if command == "restart" {
-                app.paths.restart(&client, args.flag("force"))?;
-            } else {
-                app.paths.stop(&client)?;
-            }
-            Ok(())
-        }
+        "stop" | "restart" => App::stop_server(rest, command == "restart"),
         "remote" => App::remote(rest),
         "pair" => crate::pair::run(rest),
         "open" => App::open(rest),
@@ -130,6 +118,8 @@ pub fn run(input: &[String]) -> Result<()> {
         "dictate" => crate::dictate::run(rest),
         "ask" => App::ask(rest),
         "steer" => App::steer(rest),
+        "wait" => turn_control::wait(rest),
+        "interrupt" => turn_control::interrupt(rest),
         // its exit status 1 means no, so failures take another, and only
         // a yes exits 0, help included.
         "decide" => App::judge(rest).map_err(|error| match error {
@@ -244,6 +234,18 @@ impl ListedSession<'_> {
             .then_with(|| self.session.id.cmp(&other.session.id))
     }
 
+    fn json(&self) -> serde_json::Value {
+        let session = &self.session;
+        serde_json::json!({
+            "id": session.id, "machine": self.machine, "parent": session.parent,
+            "status": session.status, "updated": session.updated, "cwd": session.cwd,
+            "title": session.display_title(),
+            "turn": session.turn, "started": session.started, "activity": session.activity,
+            "last_seq": session.last_seq, "question": session.question,
+            "waiting_question": session.waiting_question,
+        })
+    }
+
     fn write(
         &self,
         out: &mut impl Write,
@@ -310,6 +312,30 @@ impl App {
             .build()?
             .block_on(ev_server::run(config))
             .map_err(|error| Error::Message(error.to_string()))
+    }
+
+    fn stop_server(input: &[String], restart: bool) -> Result<()> {
+        let args = Args::plain(input, &[], if restart { &["force"] } else { &[] })?;
+        if !restart && let [reference] = args.words.as_slice() {
+            let reference =
+                if !reference.is_empty() && reference.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                    reference.clone()
+                } else {
+                    format!("-- {}", ev_remote::ssh::shell_quote(reference))
+                };
+            return Err(Error::Usage(format!(
+                "ev stop stops the server; use ev interrupt {reference} to stop a session's turn"
+            )));
+        }
+        no_words(&args)?;
+        let app = Self::find()?;
+        let client = app.paths.client(&app.client_id);
+        if restart {
+            app.paths.restart(&client, args.flag("force"))?;
+        } else {
+            app.paths.stop(&client)?;
+        }
+        Ok(())
     }
 
     pub fn connect(&self, remote: &str) -> Result<Client> {
@@ -635,7 +661,7 @@ impl App {
     }
 
     fn ask(input: &[String]) -> Result<()> {
-        let args = Args::parse(input, &[], &["json", "stdin", "plan"])?;
+        let args = Args::parse(input, &[], &["json", "stdin", "plan", "detach"])?;
         let app = Self::find()?;
         if args.continues() && args.has("cwd") {
             return Err(Error::Usage(
@@ -658,7 +684,7 @@ impl App {
             let session = app.create(&client, &args)?;
             (client, session)
         };
-        if !args.flag("json") {
+        if args.flag("detach") || !args.flag("json") {
             return app.ask_session(&client, &args, &session, &prompt);
         }
         // a script is owed the session from here on, whatever fails.
@@ -766,7 +792,7 @@ impl App {
         // what follows can block, and a signal must not end ev without the
         // object. only past the check above: the watcher interrupts the
         // session, and a busy one runs work that is not this input's.
-        if args.flag("json") {
+        if args.flag("json") && !args.flag("detach") {
             watch_signals(client, args, session);
         }
         run_ask(self, client, args, session, prompt)
@@ -825,28 +851,75 @@ impl App {
         let args = Args::plain(
             input,
             &["remote", "status", "search", "last"],
-            &["top-level", "plain"],
+            &["top-level", "plain", "json"],
         )?;
         let last_count = args.last_count()?;
         let app = Self::find()?;
-        no_words(&args)?;
+        let json = args.flag("json");
+        if !json || args.words.len() > 1 {
+            no_words(&args)?;
+        }
         let search = args.get("search").trim();
         let matches = crate::selection::search_phrase(search);
         let statuses = session_statuses(&args)?;
-        let servers = app.session_servers(args.get("remote"))?;
+        let top_level = args.flag("top-level");
+        let eligible = |session: &SessionInfo| {
+            (statuses.is_empty() || statuses.contains(&session.status.as_str()))
+                && (!top_level || session.parent.is_none())
+                && (search.is_empty()
+                    || matches(&single_line(session.display_title()))
+                    || matches(&single_line(&session.cwd)))
+        };
+        if let [reference] = args.words.as_slice() {
+            let (client, session, remote) = app.locate_to_read(&args, reference)?;
+            let machine = if remote.is_empty() && app.local_client(&client) {
+                client
+                    .info()
+                    .ok()
+                    .map(|info| info.name)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| "local".into())
+            } else {
+                remote
+            };
+            let rows: Vec<_> = eligible(&session)
+                .then(|| {
+                    ListedSession {
+                        machine: &machine,
+                        session,
+                    }
+                    .json()
+                })
+                .into_iter()
+                .collect();
+            return turn_control::print_json(&rows);
+        }
+        app.list_sessions(&args, last_count, eligible)
+    }
+
+    fn list_sessions(
+        &self,
+        args: &Args,
+        last_count: Option<usize>,
+        eligible: impl Fn(&SessionInfo) -> bool,
+    ) -> Result<()> {
+        let servers = self.session_servers(args.get("remote"))?;
+        let json = args.flag("json");
+        let search = args.get("search").trim();
+        let top_level = args.flag("top-level");
         let mut out = std::io::stdout().lock();
-        let layout = (out.is_terminal() && !args.flag("plain"))
+        let layout = (!json && out.is_terminal() && !args.flag("plain"))
             .then(|| terminal::SessionRows::for_stdout(&out, search));
-        if layout.is_none() {
+        if !json && layout.is_none() {
             writeln!(
                 out,
                 "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE\tPERMISSIONS"
             )?;
         }
         let mut recent = Vec::new();
+        let mut rows = Vec::new();
         let mut empty = true;
         let status_hint = args.get("status").to_owned();
-        let top_level = args.flag("top-level");
         let owner_limit = last_count.filter(|_| search.is_empty());
         let list = move |client: &ev_client::Client| {
             client.session_listing(&status_hint, top_level, owner_limit)
@@ -872,12 +945,7 @@ impl App {
                 sessions.sort_by_key(|session| std::cmp::Reverse(session.updated));
             }
             for session in sessions {
-                if !statuses.is_empty() && !statuses.contains(&session.status.as_str())
-                    || top_level && session.parent.is_some()
-                    || !search.is_empty()
-                        && !matches(&single_line(session.display_title()))
-                        && !matches(&single_line(&session.cwd))
-                {
+                if !eligible(&session) {
                     continue;
                 }
                 empty = false;
@@ -892,6 +960,8 @@ impl App {
                         recent.select_nth_unstable_by(limit, ListedSession::newest_first);
                         recent.truncate(limit);
                     }
+                } else if json {
+                    rows.push(row.json());
                 } else {
                     row.write(&mut out, layout.as_ref())?;
                 }
@@ -901,11 +971,19 @@ impl App {
         if let Some(limit) = last_count {
             recent.sort_unstable_by(ListedSession::newest_first);
             for row in recent.into_iter().take(limit) {
-                row.write(&mut out, layout.as_ref())?;
+                if json {
+                    rows.push(row.json());
+                } else {
+                    row.write(&mut out, layout.as_ref())?;
+                }
             }
         }
+        if json {
+            drop(out);
+            return turn_control::print_json(&rows);
+        }
         if layout.is_some() && empty {
-            if !search.is_empty() || top_level || !statuses.is_empty() {
+            if !search.is_empty() || top_level || args.has("status") {
                 writeln!(out, "No matching sessions.")?;
             } else {
                 writeln!(out, "No sessions listed.")?;
@@ -1533,22 +1611,33 @@ fn run_turn(
     {
         configure(client, &session.id, change, expected)?;
     }
-    say!("ev: session {}", session.id);
-    watch_signals(client, args, session);
+    let detach = args.flag("detach");
+    if !detach {
+        say!("ev: session {}", session.id);
+        watch_signals(client, args, session);
+    }
     let bound = app.local_client(client).then_some(LOST_SERVER_BOUND);
     let submission = TurnSubmission {
         input: &input,
         plan,
+        detach,
         guard: &SUBMIT,
         expected,
     };
+    if detach {
+        turn_control::require_detach(client, args, session)?;
+    }
     let result = follow_turn(client, &session.id, submission, &resume, bound, observe);
     // the signal's watcher owns the exit; this bound outlives only its death.
     if STOPPING.load(Ordering::Acquire) {
         std::thread::sleep(2 * STOP_WAIT);
     }
     release(client, session);
-    result
+    result?;
+    if detach {
+        turn_control::detached(args, &session.id, &input.id)?;
+    }
+    Ok(())
 }
 
 /// API 11 remains readable. Writing input also needs guarded setup and receipts.
@@ -2078,6 +2167,7 @@ fn discarded_input() -> Error {
 struct TurnSubmission<'a> {
     input: &'a Input,
     plan: bool,
+    detach: bool,
     guard: &'a Once,
     expected: &'a str,
 }
@@ -2135,6 +2225,9 @@ fn follow_turn(
                 submission.start(client, session, &state, outage, bound, resume)?;
                 history.submitted(submission.expected, state.last_seq);
                 submitted = true;
+                if submission.detach {
+                    return Ok(true);
+                }
             }
             return Ok(false);
         }

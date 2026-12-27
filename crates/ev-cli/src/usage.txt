@@ -2,14 +2,16 @@ ev: a coding agent whose sessions live on a server
 
 Usage:
   ev [flags] [PROMPT]  Without a terminal, quote a multi-word prompt, use ev ask, or put -- before its first word.
-  ev ask [--json] [--stdin] [--plan] [flags] [PROMPT]  --json: one JSON object on stdout, with session, turn, status, answer, usage. --plan: Plan mode before the prompt
-  ev ask --id ID|PREFIX|last [flags] [PROMPT]  Continues that idle session, taking control of it
+  ev ask [--detach] [--json] [--stdin] [--plan] [flags] [PROMPT]  --detach returns after submission with the session ID (session and turn with --json). Otherwise --json returns session, turn, status, answer, and usage. --plan enters Plan mode before submitting.
+  ev ask --id ID|PREFIX|last [--detach] [flags] [PROMPT]  Continues that idle session, taking control to submit the prompt.
   ev steer [--json] [--stdin] ID|PREFIX|last [PROMPT]  Takes control and sends a message to the running turn, without waiting for its answer. --stdin appends piped text; --json prints session and turn.
+  ev wait [--remote NAME] [--turn TURN] [--timeout SECONDS] [--json] ID|PREFIX|last  Read the running or last ended turn without taking control; --turn selects an exact turn, including one not yet started. Outputs like ev ask. Exits 4 for a waiting question, 5 on timeout.
+  ev interrupt [--remote NAME] [--json] ID|PREFIX|last  Takes control without prompting, interrupts the running turn, and waits for its end. Succeeds if no turn is running.
   ev decide [flags] QUESTION  Jev's answer as JSON; exits 0 yes, 1 no or uncertain, 3 failed
   ev assistant [--remote NAME] [flags] [PROMPT]  This machine's assistant, or NAME's: one conversation that never ends. With no terminal, prints the answer to PROMPT and takes --json, --stdin and --plan. The word assistant also works wherever a session ID does.
   ev resume [--observe] [flags] [ID|PREFIX|last]  Follow a session. --observe leaves its controller in place.
   ev show [--remote NAME] [--answer|--transcript [--last N] [--plain]] [--json] ID|PREFIX|last  Shows the last ended turn's answer or a transcript without taking control. --last N shows the most recent N turns in order. --plain uses the piped transcript format.
-  ev sessions [--remote NAME] [--status STATUSES] [--top-level] [--search TEXT] [--last N] [--plain]  With --last, lists the newest matches across machines. Pipes and --plain use tab-separated rows.
+  ev sessions [--remote NAME] [--status STATUSES] [--top-level] [--search TEXT] [--last N] [--plain | --json [ID|PREFIX|last]]  With --last, lists the newest matches across machines. --json emits one array with turn, status, started, updated, and waiting questions. Pipes and --plain use tab-separated rows.
   ev questions list [--remote NAME] SESSION  Lists outstanding async questions as JSON
   ev questions show [--remote NAME] SESSION QUESTION  Reads a card and its saved target as JSON
   ev questions reply [--remote NAME] --target FILE --operation-id ID --answers FILE [--take-control]  Admits a typed reply once
@@ -33,7 +35,7 @@ Usage:
   ev view --linux-preview [--demo | --socket ABSOLUTE_PATH]  Experimental Linux X11 viewer
   ev close [--remote NAME] ID|last
   ev serve [--listen ADDR] [--tailscale=false] [--tailscale-announce=false] [--mdns=false]
-  ev stop
+  ev stop  Stops the local server. To stop only a session's turn, use ev interrupt ID.
   ev restart [--force]
   ev remote add NAME --url URL --token-stdin [--default]
   ev remote list | remove NAME

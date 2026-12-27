@@ -107,6 +107,9 @@ pub struct Outcome {
     /// What plain `ev ask` says of a failure, less its `ev: `.
     #[serde(skip_serializing_if = "String::is_empty")]
     error: String,
+    /// A question that paused a passive wait.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<ev_protocol::Question>,
     /// Whether the answer holds a message, which may be an empty line.
     #[serde(skip)]
     said: bool,
@@ -121,6 +124,7 @@ impl Outcome {
             answer: None,
             usage: None,
             error: String::new(),
+            question: None,
             said: false,
         }
     }
@@ -147,6 +151,10 @@ impl Outcome {
             self.usage.get_or_insert_default().add(end.usage);
             self.answer.get_or_insert_default();
         }
+    }
+
+    pub fn name_turn(&mut self, turn: &str) {
+        turn.clone_into(&mut self.turn);
     }
 
     /// Names what ended the wait when a finished turn did not; what is

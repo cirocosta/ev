@@ -199,6 +199,7 @@ pub(crate) fn info(call: &Call) -> Reply {
     let providers = app.providers.info()?;
     let mut capabilities = vec![
         ev_protocol::SESSION_INPUTS_CAPABILITY,
+        ev_protocol::QUEUED_TURN_ID_CAPABILITY,
         ev_protocol::GUARDED_ANSWER_CAPABILITY,
         ev_protocol::SESSION_PAGE_CAPABILITY,
         ev_protocol::session_labels::CAPABILITY,
