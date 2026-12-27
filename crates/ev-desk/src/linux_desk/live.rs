@@ -13,6 +13,7 @@ use crate::app::Desk;
 
 type PreviewScript = Script<Driver<Desk, Preview>>;
 
+const KMOD_MODE: u16 = 0x4000; // SDL AltGr
 const DEMAND_INTERVAL: Duration = Duration::from_nanos(8_333_333);
 
 // keep a fixed phase across late wakes and skip missed slots.
@@ -147,38 +148,7 @@ fn input(
         SdlEvent::Text(ref text) => {
             Event::Text(TextEvent::Commit(text.as_str().to_owned()), stamped)
         }
-        SdlEvent::Key {
-            down,
-            scancode,
-            symbol,
-            repeat,
-            modifiers: raw,
-        } => {
-            let (key, code, modifiers) = if let Some((key, code)) =
-                edit_key(symbol).or_else(|| terminal_shortcut(symbol, scancode, raw))
-            {
-                (key, code, modifiers)
-            } else {
-                if !copy_symbol(symbol, modifiers) {
-                    return None;
-                }
-                let driver = script.handler();
-                let normal_copy = driver.focused_node_id().is_some_and(|focus| {
-                    !driver
-                        .app()
-                        .terms()
-                        .iter()
-                        .any(|tab| tab.view().presented_id() == focus)
-                });
-                copy_key(symbol, modifiers, normal_copy)?
-            };
-            let mut key = KeyEvent::new(if down { KeyState::Down } else { KeyState::Up }, key)
-                .with_code(code)
-                .with_modifiers(modifiers)
-                .with_time(stamped);
-            key.repeat = repeat;
-            Event::Key(key)
-        }
+        SdlEvent::Key { .. } => Event::Key(key_input(script.handler(), event, stamped)?),
         SdlEvent::Motion(x, y) => {
             let mut pointer = Pointer::new(PointerKind::Moved, point((x, y)))
                 .with_modifiers(modifiers)
@@ -219,6 +189,53 @@ fn input(
         ),
         _ => return None,
     })
+}
+
+/// Translates an SDL key for the focused Desk window, without generating text.
+#[must_use]
+pub fn key_input<P: ev_ui::Presenter>(
+    driver: &Driver<Desk, P>,
+    event: &SdlEvent,
+    stamped: ev_host::Time,
+) -> Option<KeyEvent> {
+    let SdlEvent::Key {
+        down,
+        scancode,
+        symbol,
+        repeat,
+        modifiers: raw,
+    } = *event
+    else {
+        return None;
+    };
+    let modifiers = sdl_modifiers(raw);
+    let (key, code, modifiers) = if let Some((key, code)) =
+        edit_key(symbol).or_else(|| terminal_shortcut(symbol, scancode, raw))
+    {
+        (key, code, modifiers)
+    } else if raw & KMOD_MODE != 0 {
+        return None;
+    } else if let Some((key, code)) = control_edit(symbol, modifiers) {
+        (key, code, modifiers)
+    } else {
+        if !copy_symbol(symbol, modifiers) {
+            return None;
+        }
+        let normal_copy = driver.focused_node_id().is_some_and(|focus| {
+            !driver
+                .app()
+                .terms()
+                .iter()
+                .any(|tab| tab.view().presented_id() == focus)
+        });
+        copy_key(symbol, modifiers, normal_copy)?
+    };
+    let mut key = KeyEvent::new(if down { KeyState::Down } else { KeyState::Up }, key)
+        .with_code(code)
+        .with_modifiers(modifiers)
+        .with_time(stamped);
+    key.repeat = repeat;
+    Some(key)
 }
 
 fn configure(
@@ -292,7 +309,6 @@ fn edit_key(symbol: i32) -> Option<(Key, u16)> {
 
 fn terminal_shortcut(symbol: i32, scancode: i32, modifiers: u16) -> Option<(Key, u16)> {
     const SDL_SCANCODE_GRAVE: i32 = 53;
-    const KMOD_MODE: u16 = 0x4000;
     let physical_grave = scancode == SDL_SCANCODE_GRAVE;
     if (!physical_grave && symbol != i32::from(b'`'))
         || modifiers & KMOD_MODE != 0
@@ -310,6 +326,22 @@ fn terminal_shortcut(symbol: i32, scancode: i32, modifiers: u16) -> Option<(Key,
         .filter(|c| !c.is_control())
         .map_or(Key::Other(code), Key::char);
     Some((key, code))
+}
+
+// keep layout letters as raw Ctrl keys: the focused field or terminal
+// decides what they mean. Ctrl-V needs an external clipboard read, not
+// the last value the scripted host happened to copy.
+fn control_edit(symbol: i32, modifiers: Modifiers) -> Option<(Key, u16)> {
+    let letter = u8::try_from(symbol).ok()?.to_ascii_lowercase();
+    let code = match letter {
+        b'a' if modifiers == Modifiers::CTRL => code::A,
+        b'x' if modifiers == Modifiers::CTRL => code::X,
+        b'z' if modifiers == Modifiers::CTRL || modifiers == Modifiers::CTRL | Modifiers::SHIFT => {
+            code::Z
+        }
+        _ => return None,
+    };
+    Some((Key::char(char::from(letter)), code))
 }
 
 fn copy_symbol(symbol: i32, modifiers: Modifiers) -> bool {
