@@ -77,8 +77,8 @@ reconnect.
 | `api` | The API version, a number. |
 | `build` | The server's build string. |
 | `name` | The machine's name on the tailnet; empty when the tailnet listener is not up. |
-| `defaults` | The settings a new session gets: `provider`, `model`, `effort`, `permissions`. |
-| `capabilities` | A list of strings. `"session-page-v1"` and `"session-inputs-v3"` advertise [session paging and guarded input](http-api-routes.md#session-pages-and-input-recovery). `"guarded-answer-v1"` advertises [guarded blocking answers](http-api-routes.md#questionanswer). `"conditional-file-read-v1"` advertises [conditional file reads](http-api-routes.md#session-files). `"assistant-v1"` advertises the [assistant](http-api-routes.md#assistant). `"pull-write-viewer-v1"` advertises `expected_login` on a pull request write and the repository-scoped operation read. `"jira-browse-v1"` requires configured [Jira](http-api-routes.md#jira). `"goals-v2"` requires [goal tools](http-api-routes.md#goal-tools). |
+| `defaults` | The settings a new session gets: `provider`, `model` and `effort`. |
+| `capabilities` | A list of strings. `"session-page-v1"` and `"session-inputs-v3"` advertise [session paging and guarded input](http-api-routes.md#session-pages-and-input-recovery).md#questionanswer). `"conditional-file-read-v1"` advertises [conditional file reads](http-api-routes.md#session-files). `"assistant-v1"` advertises the [assistant](http-api-routes.md#assistant). `"jira-browse-v1"` requires configured [Jira](http-api-routes.md#jira). `"goals-v2"` requires [goal tools](http-api-routes.md#goal-tools). |
 | `sessions_directory` | The directory that holds the session logs. |
 | `owner_domain` | `server_id` and `account_id`: 32 hexadecimal characters each, stable for this installation and account. |
 | `service_providers`, `service_defaults` | The configured providers and the effective role assignments; see [provider configuration source](../crates/ev-server/src/providers.rs). |
@@ -154,11 +154,7 @@ is lost, repeating the same ID and directory can recover the original
 entry. That replay does not compare all settings. Read the returned entry
 instead of assuming a replay applied new settings.
 
-### Legacy tool decisions
-
-The server no longer waits for tool decisions. Old journals retain the old
-records; the [legacy command](http-api-routes.md#approvaldecide) remains
-for retries.
+Saved journals can contain historical approval and decision records. These records describe what happened; they do not make a tool call actionable.
 
 ## The session entry
 
@@ -176,11 +172,10 @@ while displaying its parent, and treat missing or stale observations as unknown.
 | --- | --- |
 | `id`, `cwd` | The session id and its working directory. |
 | `incarnation` | A durable identity assigned at creation. Older journals can lack it. Use it to guard input and archive requests. |
-| `status` | `idle`, `running`, `approval` (a tool call waits for a decision), `question` (the model waits for an answer), `provisioning` (a workspace is not ready), or `closed`. |
+| `status` | `idle`, `running`, `question` (the model waits for an answer), `provisioning` (a workspace is not ready), or `closed`. |
 | `provisioning` | Present for a volume workspace. `ready` says whether setup finished. A failed attempt reports `error.message` and may include `error.code`; successful setup clears the error. A session [recorded before its sources](http-api-routes.md#volumes) queues input meanwhile; retry preparation with `POST /v1/sessions/{id}/workspace`. |
 | `title`, `meta` | The shown title, and the title and description that a person set. `meta.title_revision` and `meta.description_revision` are the `seq` of the record that last set or cleared each one, absent when none did. |
 | `provider`, `model`, `effort` | The settings that the next turn uses. |
-| `permissions` | Always `full-access` on this server. Older servers can report a different value. |
 | `controller` | The client name that holds control; empty when none does. |
 | `last_seq` | The `seq` of the last record in the log. |
 | `turn` | The id of the running turn; empty when none runs. |
@@ -189,7 +184,7 @@ while displaying its parent, and treat missing or stale observations as unknown.
 | `created`, `updated` | RFC 3339 times. |
 | `ended` | Present after a turn ended: `turn`, `status`, `time`, `error`, and `usage` of the last one. |
 | `companion_usage` | Present once a session label recorded its model call: what those calls used, which no turn's `usage` includes. It holds `calls`, their summed `usage`, and `models`, a list with `model`, `calls`, and `usage` for each model. A `usage` leaves out `cost_usd` when the provider reported no cost. See [session context source](../crates/ev-session/src/lib.rs). |
-| `approval`, `question` | Present while one waits: the payload of the waiting record, including its `id`. |
+| `question` | Present while one waits: the payload of the waiting record, including its `id`. |
 | `waiting_question` | Present while [nonblocking question cards](http-api-routes.md#nonblocking-session-questions) wait for a reply. `count` is the number of waiting cards, not the number of questions. `text` is the first question on the oldest waiting card. These cards do not change the session status. |
 | `proposal` | Present while a plan presented in Plan mode waits for review and no turn runs: `version`, the revision of the saved plan. |
 | `labels`, `label_revision` | Effective organizational labels and their guarded edit revision. See [session labels](http-api-routes.md#session-labels). |
@@ -470,7 +465,7 @@ For delegated work, `input.voice` records `request`, `human`, `revision`, and op
 | `other_ns` | counter | ns | Turn-thread time outside the other regimes. |
 | `model_ns` | counter | ns | Turn-thread time in provider calls (model turns, compaction, diagram repair) and the hosted Claude Code runtime's run. |
 | `tools_ns` | counter | ns | Turn-thread time in tool calls, including a subagent wait inside one. |
-| `human_ns` | counter | ns | Turn-thread time waiting for a person's approval or answer. |
+| `human_ns` | counter | ns | Turn-thread time waiting for a person's answer. |
 | `journal_ns` | counter | ns | Turn-thread time writing and syncing journal records. |
 | `lock_ns` | counter | ns | Turn-thread time blocked on a contended lock in the session code. |
 | `dropped` | counter | count | Transient frames a full subscriber queue could not take. |

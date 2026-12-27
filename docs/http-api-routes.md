@@ -92,7 +92,7 @@ For a closed session with incomplete `pending` or `retired` cleanup, send the in
 The server still checks ownership and refuses retirement while workspace use is uncertain.
 If the server lacks this route, upgrade it before retrying. Never fall back to an ID-only request.
 
-`expected_turn: ""` requires idle; a turn ID includes approval/question waits. Omit it to allow stopping whichever turn is active. Mismatch: `409 archive_turn_mismatch`. Bind `expected_incarnation` to the displayed session: empty is `400`; mismatch or a journal without one is `409 archive_incarnation_mismatch` before any child work. Neither guard allows `null`.
+`expected_turn: ""` requires idle; a turn ID includes question waits. Omit it to allow stopping whichever turn is active. Mismatch: `409 archive_turn_mismatch`. Bind `expected_incarnation` to the displayed session: empty is `400`; mismatch or a journal without one is `409 archive_incarnation_mismatch` before any child work. Neither guard allows `null`.
 
 `409 child_blockers` lists direct children as `{id,machine,status,unverified}` (empty machine is local; `unverified` means state/outcome is unconfirmed). Send `expected_turn` and `stop_children: {incarnation,children}` with confirmed IDs to stop them and archive. The server validates before stopping, fences new parent work until close, skips finished children, and does not recurse. If outcomes are uncertain, the parent stays open but stops sent may still take effect. Without incarnation, stop children individually.
 
@@ -125,7 +125,6 @@ A named chapter has `assistant.owner` set to its stable assistant ID. Legacy Def
 | `general` | Allocate a persistent private directory without a selected working directory. If true, leave `cwd` blank and omit `parent`. |
 | `labels` | Optional array of [organizational labels](#session-labels), stored at creation. Omission snapshots a local parent's labels if there is one. `[]` overrides inheritance. |
 | `provider`, `model`, `effort` | Override the server defaults. |
-| `permissions` | Legacy input accepted and ignored. Every session has `full-access`. |
 | `env` | Array of `NAME=value` strings. Only honored on the Unix socket; otherwise the server supplies its own environment. |
 | `parent` | Child's parent: `session`, `machine`, and `call`. |
 
@@ -178,8 +177,8 @@ The uncached (`Cache-Control: no-store`) response is an object with
 order. Status is one of:
 
 - `observed_running`: a current recorded turn owns an uncancelled worker.
-- `waiting_approval` or `waiting_question`: such a worker is waiting for
-  a blocking tool approval or recorded question. Native child runtimes
+- `waiting_question`: such a worker is waiting for
+  a recorded question. Native child runtimes
   refuse direct user questions; the latter status defensively describes
   a valid recorded question, not a new permission to ask.
 - `unknown`: the observation is unavailable or ambiguous, including a
@@ -226,7 +225,7 @@ Required `id` and `mode` (`queue` or `steer`); text up to 1 MiB, or up to eight 
 
 Different content for a used ID gives `409`. Only treat an explicit `steer_turn_mismatch` as such on the pinned journal; a generic conflict or replacement journal does not prove the original turn ended. Offer the user a new queue action rather than converting a failed steer automatically.
 
-With `queued-turn-id-v1` in `/v1/info`, an ordinary `queue` input reserves
+An ordinary `queue` input reserves
 its own `id` as the ID of the turn it opens. The input receipt can therefore
 identify that turn before `turn.start`. This does not apply to compaction,
 steering, or turns opened without an input. A discarded input has no turn.
@@ -247,13 +246,9 @@ Discard accepts `input` (queued input ID); already delivered/discarded is a no-o
 
 Without `expect`, interrupt the active turn or succeed idle. With `expected_incarnation`, `stop_children` or takeover, send `expect.turn`. Only `stop_children` allows `""` for a confirmed idle parent; its own confirmation names the parent incarnation and direct child IDs, so omit `expected_incarnation`. Optional `expect.last_input` requires both turn and incarnation and cannot be combined with takeover or stopping children. This is the most recent **delivered** input (not a queued row); a new delivery, shell or manual compaction yields `409 interrupt_input_changed`. A changed incarnation (`409 session_incarnation_mismatch`) or wrong turn does not cancel a replacement or transfer control. Takeover occurs only on first cancellation acceptance; a repeat during cancellation is `200` without another control frame. Follow `turn.end`. Child interruption fences new parent work and waits; `409 child_blockers` lists remaining IDs, may follow partial cancellation, and never archives the parent.
 
-### `approval.decide`
-
-Legacy command: `approval` ID, `approved` Boolean, optional `reason`. A matching recorded decision can be acknowledged; otherwise the server returns `409`. It does not run a tool or transfer control.
-
 ### `question.answer`
 
-Question: `question` waiting ID, optional `answers` in query order (`options` zero-based indexes and/or `text`), or empty/omitted answers with nonblank `reason` to withdraw. An explicit human decline uses `reason: "The user declined to answer."` and no replies. When the owner advertises `guarded-answer-v1`, add `guard: {"expected_incarnation":"…","turn":"…"}` to require that the same session life, turn, and question are still waiting. A guarded answer cannot take control; repeating it after resolution conflicts without another write. These commands settle blocking questions, not [nonblocking cards](#nonblocking-session-questions).
+Question: `question` waiting ID, optional `answers` in query order (`options` zero-based indexes and/or `text`), or empty/omitted answers with nonblank `reason` to withdraw. An explicit human decline uses `reason: "The user declined to answer."` and no replies. Add `guard: {"expected_incarnation":"…","turn":"…"}` to require that the same session life, turn, and question are still waiting. A guarded answer cannot take control; repeating it after resolution conflicts without another write. These commands settle blocking questions, not [nonblocking cards](#nonblocking-session-questions).
 
 ### Take control with a decision
 
@@ -261,7 +256,7 @@ Optional `take_control` records a new valid blocking answer and then transfers c
 
 ### `settings.change`
 
-Settings accepts `provider`, `model`, `effort`, and `expected_incarnation`. Absent/empty settings keep their values; a new provider without a model picks its first listed model. An unknown provider or incompatible supplied or retained effort returns `400` without a record. Settings apply next turn and repeat appends again. `permissions` is not accepted.
+Settings accepts `provider`, `model`, `effort`, and `expected_incarnation`. Absent/empty settings keep their values; a new provider without a model picks its first listed model. An unknown provider or incompatible supplied or retained effort returns `400` without a record. Settings apply next turn and repeat appends again.
 
 ### `meta.change`
 
@@ -273,7 +268,7 @@ Planning accepts `enabled` and optional `expected_incarnation`; needs an open se
 
 ### Session labels
 
-Check for `session-labels-v1` on the selected server before sending `labels` to either create route or to `POST /v1/sessions/{id}/forks`. Labels are separate from workspace inputs, permissions, and the automatic title routine. Each entry is `{id,name}`. Use a stable lowercase 32-hex ID for a new label; `project:<id>` identifies a label migrated from a retired work project. Names need not be unique. A set holds at most 32 distinct IDs, with nonblank names of at most 256 UTF-8 bytes and no control characters. The server sorts sets by ID. Omission and an explicit empty array have different creation identities. Local children inherit a creation snapshot; remote children do not implicitly inherit. Forks snapshot labels at the selected message unless `labels` overrides them. Subsequent edits to either side do not propagate.
+Check for `session-labels-v1` on the selected server before sending `labels` to either create route or to `POST /v1/sessions/{id}/forks`. Labels are separate from workspace inputs and the automatic title routine. Each entry is `{id,name}`. Use a stable lowercase 32-hex ID for a new label; `project:<id>` identifies a label migrated from a retired work project. Names need not be unique. A set holds at most 32 distinct IDs, with nonblank names of at most 256 UTF-8 bytes and no control characters. The server sorts sets by ID. Omission and an explicit empty array have different creation identities. Local children inherit a creation snapshot; remote children do not implicitly inherit. Forks snapshot labels at the selected message unless `labels` overrides them. Subsequent edits to either side do not propagate.
 
 Read `labels`, `label_revision`, and `incarnation` from `GET /v1/sessions/{id}`. Send `PUT /v1/sessions/{id}/labels` with `{request_id,expected_incarnation,expected_revision,labels}` to replace the entire set. The request ID is a fresh lowercase 32-hex ID. Stale revisions, wrong incarnations, and reuse of a request ID with different content conflict (`409`). Exact retries return the original `{request_id,revision,labels}` and the current revision as `current_revision`. On an uncertain result retry with the same ID and content. The route does not require or transfer session control, prepare a workspace, or start a turn. Archived history can be labeled unless it's fenced for reclamation. A journal that predates incarnations has no `incarnation` to read: send an empty `expected_incarnation` for it.
 
@@ -331,7 +326,7 @@ Compare ID, incarnation and pinned lineage. Receipts prove admission, not contro
 
 ### Read the card
 
-Native root `ask_async` returns `{status:"posted",question_id}` when the owner commits a card, not an answer or approval. Use `ask` if work depends on the answer. `GET /v1/sessions/{session}/questions` lists at most eight outstanding cards in posting order; append `/{question}` to also read answered/closed cards. Reads require no control. Keep `{target,card}`; the target binds persisted `owner:{server_id,account_id}`, full `session`, durable journal `lineage` and `question`. It survives owner restart, unlike a stream cursor lineage. A fork does not inherit reply authority.
+Native root `ask_async` returns `{status:"posted",question_id}` when the owner commits a card, not an answer. Use `ask` if work depends on the answer. `GET /v1/sessions/{session}/questions` lists at most eight outstanding cards in posting order; append `/{question}` to also read answered/closed cards. Reads require no control. Keep `{target,card}`; the target binds persisted `owner:{server_id,account_id}`, full `session`, durable journal `lineage` and `question`. It survives owner restart, unlike a stream cursor lineage. A fork does not inherit reply authority.
 
 | `card.status` | Meaning |
 | --- | --- |

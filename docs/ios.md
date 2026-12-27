@@ -2,7 +2,7 @@
 
 The experimental native SwiftUI app (iOS 26 or later) connects to an ev
 server. It lists and follows sessions live and sends prompts, image
-attachments, approval decisions, answers, and interrupts. Credentials,
+attachments, answers, and interrupts. Credentials,
 drafts, and operations awaiting a receipt are kept on the device.
 
 ## Build and run
@@ -184,10 +184,7 @@ xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile \
   -only-testing:EvMobileUITests/GalleryTests
 ```
 
-Omit `TEST_RUNNER_EV_GALLERY_ONLY` for all sections. The live
-`FlowTests` need `TEST_RUNNER_EV_URL`, `TEST_RUNNER_EV_TOKEN` and
-`TEST_RUNNER_EV_OPEN`; they approve the waiting call and send a
-follow-up. `RealWorkTests` require `TEST_RUNNER_EV_REAL=1` in addition
+Omit `TEST_RUNNER_EV_GALLERY_ONLY` for all sections. `RealWorkTests` require `TEST_RUNNER_EV_REAL=1` in addition
 to the URL and token. They start a new scratch session and let the model
 write and run code. Both can spend model tokens.
 
