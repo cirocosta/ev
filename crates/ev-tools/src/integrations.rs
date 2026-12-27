@@ -546,9 +546,7 @@ impl ToolExtension for McpTools {
         };
         if let Some(target) = manager.builtin_call(&call.name, &call.arguments) {
             drop(manager);
-            return Some(mcp_result(
-                target.and_then(|run| run(&call.arguments, cancelled)),
-            ));
+            return Some(mcp_result(target.and_then(|run| run(cancelled))));
         }
         if !["mcp_search", "mcp_select_tool"].contains(&call.name.as_str())
             && manager.lookup(&call.name).is_none()
