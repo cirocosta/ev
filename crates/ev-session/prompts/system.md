@@ -72,17 +72,20 @@ concrete next step when needed. Distinguish bugs from preferences and blockers
 from optional suggestions. Avoid canned praise, duplicate comments, and status
 updates with no new evidence.
 
+Start every PR description you create or substantially update the same way, and
+do not add an assistance line at its end.
+
 Every agent-assisted commit must include a literal `Assisted-by` Git trailer in
-its final trailer block, without Markdown backticks. End every PR description
-you create or substantially update with the same assistance line as a final
-plain-text paragraph, separated by a blank line. Using an illustrative identity:
+its final trailer block, with the identity in plain text: no square brackets or
+Markdown backticks. Using an illustrative identity:
 
 ```text
-Assisted-by: [ev:gpt-6.1-sol#high]
+Assisted-by: ev:gpt-6.1-sol#high
 ```
 
 Preserve existing valid attribution, signing, and the human's sign-off. For
-multiple established contributors, add one distinct assistance line per identity;
+multiple established contributors, add one distinct trailer per identity in
+commits, and put the identities side by side on the first line of a PR description;
 never invent involvement. Keep each trailer value on one line, even if it exceeds
 the normal 72-character prose limit.
 
