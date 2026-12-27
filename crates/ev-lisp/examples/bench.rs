@@ -2,8 +2,9 @@
 //!
 //! `cargo run --release -p ev-lisp --example bench [workload] [runs]`
 //!
-//! Prints the median and minimum time per run of each workload. One named
-//! workload with a run count suits `perf stat`.
+//! Prints the median and minimum time per run of each workload, and the
+//! median time to compile it. One named workload with a run count suits
+//! `perf stat`.
 
 use ev_lisp::{Data, Host, Limits, Program, Reply};
 use std::fmt::Write as _;
@@ -104,10 +105,18 @@ fn main() {
             times.push(start.elapsed());
         }
         times.sort();
+        let mut compiles = Vec::with_capacity(runs);
+        for _ in 0..runs {
+            let start = Instant::now();
+            black_box(Program::compile(black_box(&source), &Limits::default()).expect("compiles"));
+            compiles.push(start.elapsed());
+        }
+        compiles.sort();
         println!(
-            "{name:16} median {:>9.1} us  min {:>9.1} us  output {} bytes",
+            "{name:16} median {:>9.1} us  min {:>9.1} us  compile {:>6.2} us  output {} bytes",
             times[runs / 2].as_secs_f64() * 1e6,
             times[0].as_secs_f64() * 1e6,
+            compiles[runs / 2].as_secs_f64() * 1e6,
             output.len()
         );
     }
