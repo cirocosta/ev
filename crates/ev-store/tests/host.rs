@@ -285,3 +285,21 @@ fn notification_projection_preserves_questions_and_stays_quiet_for_watchers() {
     assert_eq!(goal.kind, "goal");
     assert_eq!(goal.actions[0].effect, "resume_goal");
 }
+
+#[test]
+fn review_regression_settled_sessions_drop_persisted_approval_notifications() {
+    let previous = Notification {
+        kind: "approval".into(),
+        ..notification("approval:a")
+    };
+    for session in [
+        json!({"id":"s", "status":"running", "ended":{"turn":"t"}}),
+        json!({"id":"s", "status":"idle", "parent":"p", "ended":{"turn":"t"}}),
+        json!({"id":"s", "status":"idle"}),
+    ] {
+        assert!(
+            from_session(&session, None, Some(&previous)).is_none(),
+            "{session}"
+        );
+    }
+}
