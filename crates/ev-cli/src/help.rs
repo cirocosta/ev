@@ -15,7 +15,7 @@ Usage:
   ev assistant                       Talk to this machine's assistant
 
 Commands:
-  Sessions   assistant  ask  decide  questions  resume  sessions  show  close
+  Sessions   assistant  ask  steer  decide  questions  resume  sessions  show  close
   Clients    open  view  dictate  pair
   Machines   machines  top  volumes
   Server     serve  restart  stop  remote  mcp  schedules

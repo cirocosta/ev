@@ -34,6 +34,10 @@ impl Args {
         Self::parse_options(input, values, booleans, true, true)
     }
 
+    pub fn prompt(input: &[String], booleans: &[&str]) -> Result<Self> {
+        Self::parse_options(input, &[], booleans, false, true)
+    }
+
     /// The session flags, for a command that takes no prompt.
     pub fn promptless(input: &[String], values: &[&str], booleans: &[&str]) -> Result<Self> {
         Self::parse_options(input, values, booleans, true, false)

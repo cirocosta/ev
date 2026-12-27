@@ -425,6 +425,23 @@ means another input reached the session after yours. ev stops following
 rather than return the other input's answer. If setup fails before a
 session exists, stdout stays empty.
 
+Use `ev steer` to send a follow-up to a **running** turn from a script:
+
+```sh
+ev steer last "also explain the configuration changes"
+git diff | ev steer --stdin last "take this into account"
+```
+
+`ev steer ID|PREFIX|last` takes control without confirmation. It uses the
+same prompt and stdin rules as `ev ask`. It prints the session ID once the
+server accepts the message; `--json` instead prints one object with
+`session` and `turn`. It does not wait for the answer. An `ev ask` already
+waiting for that turn still prints its final answer. If the turn pauses
+for approval or a question after takeover, use `ev resume ID` to respond.
+If the target turn ends before the server accepts the message, the
+message cannot start a new turn. To continue an idle session, use
+`ev ask --id ID "PROMPT"`.
+
 `ev show ID` prints the last completed answer without sending input or
 claiming control, including from a closed session. Use `--json` for
 structured output or `--transcript` to read the conversation. A "still
