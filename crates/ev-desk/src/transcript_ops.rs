@@ -293,6 +293,9 @@ impl Desk {
                 .map_or(fallback, |rect| rect.w);
             out = transcript::show(ui, &styles, marks, floats, page, width, grab);
         });
+        if out.scrolled && ui.presentation_visible() {
+            self.workbench.last_transcript_scroll = Some(ui.frame_time().now);
+        }
         crate::icons::clip_view_marks(&mut self.mark_clips, self.marks.len(), out.marks);
         if out.retry {
             page.resume();
