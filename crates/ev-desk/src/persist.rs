@@ -13,7 +13,7 @@
 //! Compatibility with the old viewer: `view-layout.json` and the
 //! workbench keep their shapes, and fields this version does not know
 //! survive a rewrite. Native column placement is resolved after resources
-//! register. Legacy flat setters remain available for older callers.
+//! register.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -29,8 +29,7 @@ use crate::record::Seen;
 use crate::record::layout::Compact;
 use crate::record::recorder::Receipt;
 use crate::record::workbench::{
-    self, Anchor, Column, Draft, Loaded, OpenFile, OpenView, SavedChip, SessionState, Tab,
-    WorkbenchFile,
+    self, Anchor, Draft, Loaded, OpenFile, OpenView, SavedChip, SessionState, Tab, WorkbenchFile,
 };
 use crate::record::{Layout, Recorder, Records, atomic, draft_payload};
 
@@ -300,12 +299,8 @@ struct Model {
     placement: Option<workbench::Workbench>,
     placement_changed: bool,
     claimed: Vec<Tab>,
-    tabs: Vec<SessionKey>,
-    active: Option<usize>,
     files: Vec<OpenFile>,
     views: Vec<OpenView>,
-    terminals: Vec<(SessionKey, String)>,
-    terminal_active: Option<usize>,
     sessions: FxHashMap<SessionKey, PerSession>,
     dirty: bool,
     generation: u64,
@@ -491,12 +486,8 @@ impl Persist {
             placement: None,
             placement_changed: false,
             claimed: Vec::new(),
-            tabs: restored.tabs.clone(),
-            active: restored.active,
             files: restored.files.clone(),
             views: restored.views.clone(),
-            terminals: restored.terminals.clone(),
-            terminal_active: restored.terminal_active,
             sessions: restored
                 .sessions
                 .iter()
@@ -569,17 +560,6 @@ impl Persist {
         self.touch_seen(model);
     }
 
-    /// Remembers the open tabs and the active one.
-    pub fn tabs<'a>(&self, keys: impl Iterator<Item = &'a SessionKey>, active: Option<usize>) {
-        let mut model = lock(&self.shared.model);
-        let keys: Vec<SessionKey> = keys.cloned().collect();
-        if model.tabs != keys || model.active != active {
-            model.tabs = keys;
-            model.active = active;
-            self.touch(model);
-        }
-    }
-
     /// Remembers the open file tabs. Only what changed is written.
     pub fn files(&self, files: &[OpenFile]) {
         let mut model = lock(&self.shared.model);
@@ -621,25 +601,6 @@ impl Persist {
         let mut model = lock(&self.shared.model);
         if model.views != views {
             model.views = views.to_vec();
-            self.touch(model);
-        }
-    }
-
-    /// Remembers the terminals the workbench keeps and the one on screen
-    /// (an index into `terminals`). The ids are what a restart attaches
-    /// to; one stays here until the server answered its close.
-    pub fn terminals<'a>(
-        &self,
-        terminals: impl Iterator<Item = (&'a SessionKey, &'a str)>,
-        shown: Option<usize>,
-    ) {
-        let mut model = lock(&self.shared.model);
-        let terminals: Vec<(SessionKey, String)> = terminals
-            .map(|(key, id)| (key.clone(), id.to_owned()))
-            .collect();
-        if model.terminals != terminals || model.terminal_active != shown {
-            model.terminals = terminals;
-            model.terminal_active = shown;
             self.touch(model);
         }
     }
@@ -1207,8 +1168,6 @@ fn merged(model: &Model) -> WorkbenchFile {
                 &model.claimed,
             );
         }
-    } else {
-        merge_legacy_placement(model, &mut state.workbench);
     }
     for (key, entry) in &model.sessions {
         let state: &mut SessionState = state.sessions.entry(&record_key(key));
@@ -1221,67 +1180,6 @@ fn merged(model: &Model) -> WorkbenchFile {
         }
     }
     file
-}
-
-// compatibility for callers that still submit the old flat session API.
-fn merge_legacy_placement(model: &Model, bench: &mut workbench::Workbench) {
-    let tabs: Vec<Tab> = model
-        .tabs
-        .iter()
-        .map(|key| Tab::Session(record_key(key)))
-        .collect();
-    let terminal_tab = |(owner, id): &(SessionKey, String)| Tab::Terminal {
-        owner: record_key(owner),
-        id: id.clone(),
-    };
-    let terminals: Vec<Tab> = model.terminals.iter().map(terminal_tab).collect();
-    let session_active = model
-        .active
-        .and_then(|at| model.tabs.get(at))
-        .map(|key| Tab::Session(record_key(key)));
-    // a terminal on screen is the focused tab, as the old viewer's is
-    let active = model
-        .terminal_active
-        .and_then(|at| model.terminals.get(at))
-        .map(terminal_tab)
-        .or(session_active);
-    if let Some(column) = bench.columns.first_mut() {
-        {
-            let others: Vec<Tab> = column
-                .tabs
-                .iter()
-                .filter(|t| !matches!(t, Tab::Session(_) | Tab::Terminal { .. }))
-                .cloned()
-                .collect();
-            column.tabs = tabs.into_iter().chain(terminals).chain(others).collect();
-            column.active.clone_from(&active);
-        }
-    } else {
-        {
-            bench.columns.push(Column {
-                id: 1,
-                tabs: tabs.into_iter().chain(terminals).collect(),
-                active: active.clone(),
-                width: 640.0,
-                extra: std::collections::BTreeMap::default(),
-            });
-            bench.next_id = bench.next_id.max(2);
-        }
-    }
-    // the session tabs of other columns were folded into the first
-    for column in bench.columns.iter_mut().skip(1) {
-        column
-            .tabs
-            .retain(|t| !matches!(t, Tab::Session(_) | Tab::Terminal { .. }));
-        if column
-            .active
-            .as_ref()
-            .is_some_and(|a| matches!(a, Tab::Session(_) | Tab::Terminal { .. }))
-        {
-            column.active = None;
-        }
-    }
-    bench.focused = active;
 }
 
 fn file_identity(file: &OpenFile) -> Tab {
@@ -1853,6 +1751,30 @@ mod tests {
         }
     }
 
+    fn arrange<'a>(
+        persist: &Persist,
+        keys: impl Iterator<Item = &'a SessionKey>,
+        active: Option<usize>,
+    ) {
+        let tabs: Vec<_> = keys.map(|key| Tab::Session(record_key(key))).collect();
+        for tab in &tabs {
+            persist.claim(tab.clone());
+        }
+        let focused = active.map(|at| tabs[at].clone());
+        persist.arrangement(workbench::Workbench {
+            columns: vec![workbench::Column {
+                id: 1,
+                tabs,
+                active: focused.clone(),
+                width: 640.0,
+                extra: BTreeMap::new(),
+            }],
+            focused,
+            next_id: 2,
+            ..Default::default()
+        });
+    }
+
     fn key(n: usize) -> SessionKey {
         SessionKey::new("alpha", &format!("s{n}"))
     }
@@ -1888,7 +1810,7 @@ mod tests {
         quit_while_the_writer_holds_an_older_snapshot(
             &records,
             |persist| {
-                persist.tabs([key(1)].iter(), Some(0));
+                arrange(persist, [key(1)].iter(), Some(0));
                 persist.draft(&key(1), "older");
             },
             |persist| persist.draft(&key(1), "newer"),
@@ -2037,8 +1959,8 @@ mod tests {
         std::fs::write(records.workbench(), r#"{"version":9}"#).expect("write");
         quit_while_the_writer_holds_an_older_snapshot(
             &records,
-            |persist| persist.tabs([key(1)].iter(), Some(0)),
-            |persist| persist.tabs([key(1), key(2)].iter(), Some(1)),
+            |persist| arrange(persist, [key(1)].iter(), Some(0)),
+            |persist| arrange(persist, [key(1), key(2)].iter(), Some(1)),
         );
         let aside = records
             .workbench_directory()
@@ -2136,7 +2058,7 @@ mod tests {
         let records = Records::new(dir.path());
         let at = chrono::DateTime::parse_from_rfc3339("2026-11-02T09:30:00Z").expect("date");
         let (persist, _) = Persist::open(records.clone()).expect("open");
-        persist.tabs([key(1)].iter(), Some(0));
+        arrange(&persist, [key(1)].iter(), Some(0));
         persist.flush().expect("flush");
         std::fs::remove_file(records.workbench()).expect("the workbench");
         std::fs::remove_file(records.layout()).expect("the layout");
@@ -2180,7 +2102,7 @@ mod tests {
             assert_eq!(restored.tabs, []);
             persist.layout(333.0, false);
             let keys = [key(1), key(2), key(3)];
-            persist.tabs(keys.iter(), Some(1));
+            arrange(&persist, keys.iter(), Some(1));
             anchored(&persist, &key(2), Some((77, 12.5)));
             let folds = Folds {
                 expanded: [9u64, 4].into_iter().collect(),
@@ -2248,7 +2170,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
         let (persist, _) = Persist::open(records.clone()).expect("open");
-        persist.tabs((1..=4).map(key).collect::<Vec<_>>().iter(), Some(0));
+        arrange(
+            &persist,
+            (1..=4).map(key).collect::<Vec<_>>().iter(),
+            Some(0),
+        );
         for n in 1..=3 {
             persist.draft(&key(n), &format!("{n}{}", "\"\\\n".repeat(250_000)));
         }
@@ -2422,7 +2348,7 @@ mod tests {
                     Ok(())
                 })
                 .unwrap();
-            persist.tabs([&session].into_iter(), Some(0));
+            arrange(&persist, [&session].into_iter(), Some(0));
             persist.draft(&session, DRAFT);
             std::thread::scope(|scope| {
                 let shutdown = scope.spawn(move || drop(persist));
@@ -2497,7 +2423,7 @@ mod tests {
                     std::fs::write(records.workbench(), file.encode().unwrap()).unwrap();
                 }
                 let (persist, _) = Persist::open(records.clone()).unwrap();
-                persist.tabs([&session, &small].into_iter(), Some(0));
+                arrange(&persist, [&session, &small].into_iter(), Some(0));
                 persist.draft(&session, PRIOR_DRAFT);
                 persist.draft(&small, SMALL_DRAFT);
                 persist.flush().unwrap();
@@ -2690,7 +2616,7 @@ mod tests {
         let (persist, _) = Persist::open(records.clone()).expect("open");
         let (sent, other) = (key(1), key(2));
         let other_text = "keep this draft";
-        persist.tabs([&sent, &other].into_iter(), Some(0));
+        arrange(&persist, [&sent, &other].into_iter(), Some(0));
         persist.draft(&other, other_text);
 
         let read_manifest = || {
@@ -2773,7 +2699,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let records = Records::new(dir.path()).isolated();
         let (persist, _) = Persist::open(records.clone()).unwrap();
-        persist.tabs([key(1)].iter(), Some(0));
+        arrange(&persist, [key(1)].iter(), Some(0));
         persist.draft(&key(1), "kept");
         let handle = persist.flush_handle();
         drop(persist);
@@ -2806,7 +2732,7 @@ mod tests {
         let session = key(1);
         let name = record_key(&session).name();
         let original = "recover this exact text: café\n";
-        persist.tabs([&session].into_iter(), Some(0));
+        arrange(&persist, [&session].into_iter(), Some(0));
         persist.draft(&session, original);
         persist.flush().expect("publish original draft");
         drop(persist);
@@ -2819,7 +2745,7 @@ mod tests {
 
         let (persist, restored) = Persist::open(records.clone()).expect("open");
         assert_eq!(restored.session(&session).draft, "");
-        persist.tabs([&session].into_iter(), Some(0));
+        arrange(&persist, [&session].into_iter(), Some(0));
         persist.draft(&session, "new draft");
         persist.flush().expect("publish after set-aside");
         drop(persist);
@@ -2844,7 +2770,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
         let (persist, _) = Persist::open(records.clone()).expect("open");
-        persist.tabs([key(1), key(2)].iter(), Some(0));
+        arrange(&persist, [key(1), key(2)].iter(), Some(0));
         persist.draft(&key(1), "previous");
         persist.flush().expect("seed");
         persist.draft(&key(1), &"x".repeat(1024 * 1024 + 1));
@@ -2875,7 +2801,11 @@ mod tests {
         let plain = "abc".repeat(250_000);
         let escaped = "\"\\\n".repeat(250_000);
         assert_eq!(plain.len(), escaped.len());
-        persist.tabs((1..=4).map(key).collect::<Vec<_>>().iter(), Some(0));
+        arrange(
+            &persist,
+            (1..=4).map(key).collect::<Vec<_>>().iter(),
+            Some(0),
+        );
         let metadata = |text: &str| serde_json::json!([text, text, text]);
         lock(&persist.shared.model)
             .file
@@ -2987,7 +2917,7 @@ mod tests {
         let records = Records::new(dir.path());
         let (persist, _) = Persist::open(records.clone()).expect("open");
         std::fs::create_dir_all(records.workbench()).expect("block manifest");
-        persist.tabs([key(1)].iter(), Some(0));
+        arrange(&persist, [key(1)].iter(), Some(0));
         persist.draft(&key(1), "latest draft");
         persist.home_draft(Some("latest Home".into()));
         persist.flush().expect_err("blocked manifest");
@@ -3009,7 +2939,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
         let (persist, _) = Persist::open(records.clone()).expect("open");
-        persist.tabs([key(1), key(2)].iter(), Some(0));
+        arrange(&persist, [key(1), key(2)].iter(), Some(0));
         persist.draft(&key(1), "previous");
         persist.flush().expect("seed");
         let payload = draft_payload::save(&records, "latest").expect("seed unreferenced payload");
@@ -3039,7 +2969,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
         let (persist, _) = Persist::open(records.clone()).expect("open");
-        persist.tabs([key(1), key(2), key(3)].iter(), Some(0));
+        arrange(&persist, [key(1), key(2), key(3)].iter(), Some(0));
         persist.flush().expect("seed tabs");
         drop(persist);
         let mut file = published(&records);
@@ -3063,7 +2993,7 @@ mod tests {
         let records = Records::new(dir.path());
         let (persist, _) = Persist::open(records.clone()).expect("open");
         let started = std::time::Instant::now();
-        persist.tabs([key(1)].iter(), Some(0));
+        arrange(&persist, [key(1)].iter(), Some(0));
         while !records.workbench().exists() {
             assert!(started.elapsed() < Duration::from_secs(20), "never written");
             std::thread::sleep(Duration::from_millis(10));
@@ -3101,7 +3031,7 @@ mod tests {
         let records = Records::new(dir.path());
         {
             let (persist, _) = Persist::open(records.clone()).expect("open");
-            persist.tabs([key(1)].iter(), Some(0));
+            arrange(&persist, [key(1)].iter(), Some(0));
             anchored(&persist, &key(1), Some((5, 1.0)));
             anchored(&persist, &key(1), None);
             persist.flush().expect("flush");
@@ -3116,7 +3046,7 @@ mod tests {
         let records = Records::new(dir.path());
         {
             let (persist, _) = Persist::open(records.clone()).expect("open");
-            persist.tabs([key(1), key(2)].iter(), Some(0));
+            arrange(&persist, [key(1), key(2)].iter(), Some(0));
             // an empty feed that never followed is at its end, not following
             while !persist.anchor(&key(1), None, false) {
                 std::thread::yield_now();
@@ -3138,9 +3068,9 @@ mod tests {
         let records = Records::new(dir.path());
         {
             let (persist, _) = Persist::open(records.clone()).expect("open");
-            persist.tabs([key(1)].iter(), Some(0));
+            arrange(&persist, [key(1)].iter(), Some(0));
             anchored(&persist, &key(1), Some((5, 1.0)));
-            persist.tabs(std::iter::empty(), None);
+            arrange(&persist, std::iter::empty(), None);
             persist.flush().expect("flush");
         }
         {
@@ -3158,7 +3088,7 @@ mod tests {
         let records = Records::new(dir.path());
         {
             let (persist, _) = Persist::open(records.clone()).expect("open");
-            persist.tabs([key(1)].iter(), Some(0));
+            arrange(&persist, [key(1)].iter(), Some(0));
             anchored(&persist, &key(1), Some((5, 1.0)));
             // the writer holds the model: the tail is not taken, and the
             // anchor stays where it was until it is offered again
@@ -3191,7 +3121,7 @@ mod tests {
         std::fs::write(records.workbench(), text).expect("write");
         let (persist, restored) = Persist::open(records.clone()).expect("open");
         assert_eq!(restored.tabs, vec![key(1)]);
-        persist.tabs([key(1), key(2)].iter(), Some(1));
+        arrange(&persist, [key(1), key(2)].iter(), Some(1));
         persist.flush().expect("flush");
         let back = std::fs::read_to_string(records.workbench()).expect("read");
         assert!(back.contains("\"future\":7"), "{back}");
@@ -3207,7 +3137,7 @@ mod tests {
         std::fs::write(records.workbench(), r#"{"version":9}"#).expect("write");
         let (persist, _) = Persist::open(records.clone()).expect("open");
         persist.draft(&key(1), "recover me");
-        persist.tabs([key(1)].iter(), Some(0));
+        arrange(&persist, [key(1)].iter(), Some(0));
         std::fs::create_dir(
             records
                 .workbench_directory()
@@ -3233,7 +3163,7 @@ mod tests {
         std::fs::create_dir(&blocked_aside).expect("block backup");
         let (persist, restored) = Persist::open(records.clone()).expect("open");
         assert_eq!(restored.tabs, []);
-        persist.tabs([key(1)].iter(), Some(0));
+        arrange(&persist, [key(1)].iter(), Some(0));
         assert!(
             persist.flush().is_err(),
             "a failed backup refuses replacement"
@@ -3244,7 +3174,7 @@ mod tests {
             r#"{"version":9}"#
         );
         std::fs::remove_dir(blocked_aside).expect("unblock backup");
-        persist.tabs([key(1), key(2)].iter(), Some(1));
+        arrange(&persist, [key(1), key(2)].iter(), Some(1));
         persist.flush().expect("flush");
         let aside = records
             .workbench_directory()
