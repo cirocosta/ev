@@ -575,6 +575,8 @@ fn stop_reader(stop: &AtomicBool, wake: &PipeWriter) {
     // server. the write can fail only once the reader is gone.
     let _ = (&*wake).write(&[0]);
 }
+/// The frame memory a quiet server keeps for its next message.
+const KEPT_FRAME: usize = 1 << 20;
 /// Read a stdio server's messages until its output ends, the receiver
 /// goes or [`stop_reader`] is called. Output and the wake end the reader's
 /// sleep, so a quiet server costs no wakeups.
@@ -597,6 +599,8 @@ fn read_stdio(
                     if *byte == b'\n' {
                         let parsed = serde_json::from_slice::<Value>(&frame);
                         frame.clear();
+                        // one large reply does not hold its memory for good.
+                        frame.shrink_to(KEPT_FRAME);
                         // a stray line does not disturb the framing around it.
                         let Ok(value) = parsed else { continue };
                         // a full queue drains as calls read it; the
