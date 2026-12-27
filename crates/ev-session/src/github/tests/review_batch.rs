@@ -196,6 +196,34 @@ fn a_recorded_review_can_be_asked_about_after_the_head_moves() {
 }
 
 #[test]
+fn review_is_refused_if_pull_closes_during_diff_read() {
+    fn closes(world: &mut World, request: &Request, url: &str) -> Reply {
+        let reply = route(world, request, url);
+        if request.path == FILES {
+            world.extra["state"] = json!("closed");
+        }
+        reply
+    }
+    let fixture = Fixture::start(closes);
+    let home = home();
+    let comments = json!([{"path": "src/a.rs", "side": "RIGHT", "line": 3, "body": "x"}]);
+    let error = preview(&fixture, &home, &review("COMMENT", &comments)).unwrap_err();
+    assert!(error.contains("changed"), "{error}");
+    assert_eq!(fixture.count("POST", REVIEWS), 0);
+}
+
+#[test]
+fn summary_review_honors_an_explicit_base() {
+    let fixture = Fixture::start(route);
+    let home = home();
+    let mut args = review("COMMENT", &Value::Null);
+    args["base_sha"] = json!("5".repeat(40));
+    let error = preview(&fixture, &home, &args).unwrap_err();
+    assert!(error.contains("base changed"), "{error}");
+    assert_eq!(fixture.count("POST", REVIEWS), 0);
+}
+
+#[test]
 fn inline_comments_are_not_sent_on_another_base_than_the_reviewed_one() {
     let fixture = Fixture::start(route);
     let home = home();
@@ -219,6 +247,25 @@ fn inline_comments_are_not_sent_on_another_base_than_the_reviewed_one() {
     other.as_object_mut().unwrap().remove("base_sha");
     let error = preview(&fixture, &home, &other).unwrap_err();
     assert!(error.contains("base_sha"), "{error}");
+}
+
+#[test]
+fn an_unreadably_large_record_is_not_written_or_sent() {
+    let fixture = Fixture::start(route);
+    let home = home();
+    let comment =
+        json!({"path": "src/a.rs", "side": "RIGHT", "line": 3, "body": "x".repeat(50_000)});
+    let mut request = review("COMMENT", &json!(vec![comment; 530]));
+    let fields = request.as_object_mut().unwrap();
+    fields.remove("repository");
+    let id = fields.remove("operation_id").unwrap();
+    fields.insert("id".into(), id.clone());
+    fields.insert("kind".into(), json!("review.create"));
+    let service = service(&fixture, home.path(), "t1");
+    let result = run(service.submit(OWNER, REPO, "ios", serde_json::from_value(request).unwrap()));
+    assert!(result.is_err());
+    assert!(run(service.operation(id.as_str().unwrap())).is_err());
+    assert_eq!(fixture.count("POST", REVIEWS), 0);
 }
 
 #[test]

@@ -1413,6 +1413,11 @@ impl Service {
         let directory = self.operations();
         let path = directory.join(format!("{}.json", record.request.id));
         let bytes = serde_json::to_vec(record)?;
+        if bytes.len() as u64 > MAX_RECORD {
+            return Err(SessionError::unavailable(
+                "the GitHub operation record exceeds its readable size",
+            ));
+        }
         tokio::task::spawn_blocking(move || {
             ev_store::fs::private_dir(&directory)?;
             ev_store::fs::replace(&path, &bytes)
