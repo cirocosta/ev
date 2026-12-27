@@ -138,21 +138,17 @@ impl Auth {
     ) -> Result<Credential> {
         let (path, _lock) = self.lock(entry, cancel)?;
         self.config.revalidate(entry)?;
-        let bytes = read_bounded(&path, true).map_err(|_| {
-            err(format!(
-                "MCP OAuth credentials missing; run ev mcp auth {}",
-                entry.name
-            ))
-        })?;
+        let bytes = read_bounded(&path, true)
+            .map_err(|_| sign_in(entry, "MCP OAuth credentials missing"))?;
         let mut record: Record = crate::decode(&bytes)
-            .map_err(|_| err("invalid saved MCP OAuth credentials; sign in again"))?;
+            .map_err(|_| sign_in(entry, "invalid saved MCP OAuth credentials"))?;
         validate_record(entry, &record, expected_login)?;
         if record
             .expires_at
             .is_some_and(|at| at < Utc::now() + chrono::Duration::minutes(1))
         {
             if record.refresh_token.is_empty() {
-                return Err(err("MCP OAuth access expired; sign in again"));
+                return Err(sign_in(entry, "MCP OAuth access expired"));
             }
             let values = BTreeMap::from([
                 ("grant_type".into(), "refresh_token".into()),
@@ -160,7 +156,18 @@ impl Auth {
                 ("client_id".into(), record.client_id.clone()),
                 ("resource".into(), entry.server.url.clone()),
             ]);
-            self.exchange(entry, &mut record, values, cancel)?;
+            self.exchange(entry, &mut record, values, cancel)
+                .map_err(|error| {
+                    let refused =
+                        matches!(error, HttpError::Status(status) if status.is_client_error());
+                    let error = crate::Error::from(error);
+                    let reason = format!("MCP OAuth refresh failed: {error}");
+                    if refused {
+                        sign_in(entry, &reason)
+                    } else {
+                        err(reason)
+                    }
+                })?;
             // token rotation remains durable even if cancellation arrives after the response.
             save_json(&path, &record)?;
             self.config.revalidate(entry)?;
@@ -262,7 +269,7 @@ impl Auth {
         record: &mut Record,
         mut values: BTreeMap<String, String>,
         cancel: &AtomicBool,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), HttpError> {
         endpoint_url(&record.token_url, &record.issuer, "token")?;
         let oauth = entry
             .server
@@ -291,7 +298,7 @@ impl Auth {
             || !token.token_type.eq_ignore_ascii_case("bearer")
             || !(0..=31_536_000).contains(&token.expires_in)
         {
-            return Err(err("OAuth token response invalid"));
+            return Err(err("OAuth token response invalid").into());
         }
         record.access_token = token.access_token;
         if !token.refresh_token.is_empty() {
@@ -395,6 +402,9 @@ fn binding(entry: &Entry) -> Result<String> {
         oauth: &entry.server.oauth,
     })?))
 }
+fn sign_in(entry: &Entry, reason: &str) -> crate::Error {
+    err(format!("{reason}; run ev mcp auth {}", entry.name))
+}
 fn validate_record(entry: &Entry, record: &Record, expected: Option<&str>) -> Result<()> {
     if record.login_id.is_empty()
         || record.binding != binding(entry)?
@@ -402,7 +412,7 @@ fn validate_record(entry: &Entry, record: &Record, expected: Option<&str>) -> Re
         || record.access_token.is_empty()
         || record.access_token.bytes().any(|b| b < 32 || b == 127)
     {
-        return Err(err("MCP OAuth definition changed; sign in again"));
+        return Err(sign_in(entry, "MCP OAuth definition changed"));
     }
     if expected.is_some_and(|id| !id.is_empty() && id != record.login_id) {
         return Err(err("MCP OAuth login changed; ev connects again next turn"));
@@ -416,7 +426,7 @@ fn validate_record(entry: &Entry, record: &Record, expected: Option<&str>) -> Re
         || record.token_url.is_empty()
         || !config.issuer.is_empty() && config.issuer != record.issuer
     {
-        return Err(err("saved OAuth issuer mismatch; sign in again"));
+        return Err(sign_in(entry, "saved OAuth issuer mismatch"));
     }
     metadata_url(&record.issuer, &entry.server.url)?;
     endpoint_url(&record.token_url, &record.issuer, "token")
@@ -505,16 +515,14 @@ fn discover_issuer(resource: &str, cancel: &AtomicBool) -> Result<String> {
     url.set_path(&path);
     url.set_query(None);
     let value = match http_json("GET", url.as_str(), None, None, cancel) {
-        Ok(v) => v,
-        Err(e) if e.0 == "OAuth metadata endpoint not found" => {
+        Err(HttpError::Status(reqwest::StatusCode::NOT_FOUND)) => {
             url.set_path("/.well-known/oauth-protected-resource");
             match http_json("GET", url.as_str(), None, None, cancel) {
-                Ok(v) => v,
-                Err(e) if e.0 == "OAuth metadata endpoint not found" => return Ok(origin),
-                Err(e) => return Err(e),
+                Err(HttpError::Status(reqwest::StatusCode::NOT_FOUND)) => return Ok(origin),
+                result => result?,
             }
         }
-        Err(e) => return Err(e),
+        result => result?,
     };
     let reported = value.get("resource").and_then(Value::as_str).unwrap_or("");
     if reported != resource
@@ -532,29 +540,52 @@ fn discover_issuer(resource: &str, cancel: &AtomicBool) -> Result<String> {
         .map(String::from)
         .ok_or_else(|| err("invalid OAuth authorization server"))
 }
+enum HttpError {
+    Status(reqwest::StatusCode),
+    Other(crate::Error),
+}
+impl From<crate::Error> for HttpError {
+    fn from(error: crate::Error) -> Self {
+        Self::Other(error)
+    }
+}
+impl From<HttpError> for crate::Error {
+    fn from(error: HttpError) -> Self {
+        match error {
+            HttpError::Status(status) => {
+                err(format!("OAuth endpoint returned HTTP {}", status.as_u16()))
+            }
+            HttpError::Other(error) => error,
+        }
+    }
+}
 fn http_json(
     method: &str,
     address: &str,
     body: Option<Value>,
     form: Option<BTreeMap<String, String>>,
     cancel: &AtomicBool,
-) -> Result<Value> {
+) -> std::result::Result<Value, HttpError> {
     validate_http_url(address)?;
     check_cancel(cancel)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()?;
+        .build()
+        .map_err(crate::Error::from)?;
     runtime.block_on(async {
         let client=reqwest::Client::builder().no_proxy().retry(reqwest::retry::never()).redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(10)).build().map_err(|_|err("OAuth HTTP client unavailable"))?;
         let operation=async {
             let mut request=client.request(method.parse().map_err(|_|err("invalid OAuth request"))?,address).header("Accept","application/json").timeout(Duration::from_secs(30));
             if let Some(body)=body{request=request.json(&body);}
             if let Some(form)=form{request=request.form(&form);}
-            let mut response=request.send().await.map_err(|_|err("OAuth network request failed"))?;
-            if response.status()==reqwest::StatusCode::NOT_FOUND{return Err(err("OAuth metadata endpoint not found"));}
-            if !response.status().is_success(){return Err(err("OAuth endpoint rejected request"));}
-            let mut bytes=Vec::new();while let Some(chunk)=response.chunk().await.map_err(|_|err("OAuth response unavailable"))?{if bytes.len()+chunk.len()>1<<20{return Err(err("OAuth response exceeds limit"));}bytes.extend_from_slice(&chunk);}
-            serde_json::from_slice(&bytes).map_err(|_|err("invalid OAuth endpoint response"))
+            let mut response=request.send().await.map_err(|e| {
+                if e.is_timeout() { err("OAuth request timed out") } else { err("OAuth network request failed") }
+            })?;
+            if !response.status().is_success(){return Err(HttpError::Status(response.status()));}
+            let mut bytes=Vec::new();while let Some(chunk)=response.chunk().await.map_err(|e| {
+                if e.is_timeout() { err("OAuth request timed out") } else { err("OAuth response unavailable") }
+            })?{if bytes.len()+chunk.len()>1<<20{return Err(err("OAuth response exceeds limit").into());}bytes.extend_from_slice(&chunk);}
+            serde_json::from_slice(&bytes).map_err(|_|err("invalid OAuth endpoint response").into())
         };
         tokio::pin!(operation);
         loop {tokio::select!{result=&mut operation=>return result,()=tokio::time::sleep(Duration::from_millis(20))=>check_cancel(cancel)?,}}
@@ -977,14 +1008,32 @@ mod integration_tests {
     #[derive(Clone, Copy)]
     enum Change {
         Logout,
+        Expire,
+        RefreshRefused,
+        RefreshUnreachable,
+        Reject,
         NewLogin,
         Disable,
     }
     #[test]
     fn each_rpc_rechecks_oauth_generation_and_trust_after_catalog_response() {
-        for change in [Change::Logout, Change::NewLogin, Change::Disable] {
+        for change in [
+            Change::Logout,
+            Change::Expire,
+            Change::Reject,
+            Change::NewLogin,
+            Change::Disable,
+        ] {
             guard_dispatch(change);
         }
+    }
+    #[test]
+    fn refused_refresh_suggests_signing_in() {
+        guard_dispatch(Change::RefreshRefused);
+    }
+    #[test]
+    fn unreachable_refresh_does_not_suggest_signing_in() {
+        guard_dispatch(Change::RefreshUnreachable);
     }
     #[expect(
         clippy::too_many_lines,
@@ -1000,13 +1049,17 @@ mod integration_tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
-        let issuer = format!("http://{address}");
+        let issuer = if matches!(change, Change::RefreshUnreachable) {
+            "http://127.0.0.1:0".into()
+        } else {
+            format!("http://{address}")
+        };
         config
             .save(
                 "local",
                 crate::Server {
                     transport: "http".into(),
-                    url: format!("{issuer}/mcp"),
+                    url: format!("http://{address}/mcp"),
                     oauth: Some(crate::OAuthConfig {
                         client_id: "fixture".into(),
                         issuer: issuer.clone(),
@@ -1030,8 +1083,15 @@ mod integration_tests {
                 client_id: "fixture".into(),
                 issuer: issuer.clone(),
                 token_url: format!("{issuer}/token"),
-                access_token: "access".into(),
-                refresh_token: String::new(),
+                access_token: "access-token".into(),
+                refresh_token: if matches!(
+                    change,
+                    Change::RefreshRefused | Change::RefreshUnreachable
+                ) {
+                    "refresh-token".into()
+                } else {
+                    String::new()
+                },
                 expires_at: Some(Utc::now() + chrono::Duration::hours(1)),
             },
         )
@@ -1054,9 +1114,23 @@ mod integration_tests {
                     Err(e) => panic!("{e}"),
                 };
                 let (head, body) = read_request(&mut stream);
+                if head.starts_with("POST /token ") {
+                    assert!(matches!(change, Change::RefreshRefused));
+                    assert!(
+                        String::from_utf8(body)
+                            .unwrap()
+                            .contains("grant_type=refresh_token")
+                    );
+                    write!(
+                        stream,
+                        "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                    continue;
+                }
                 assert!(
                     head.to_ascii_lowercase()
-                        .contains("authorization: bearer access")
+                        .contains("authorization: bearer access-token")
                 );
                 let request: Value = serde_json::from_slice(&body).unwrap();
                 let method = request["method"].as_str().unwrap();
@@ -1075,16 +1149,29 @@ mod integration_tests {
                         if catalogs == 2 {
                             match change {
                                 Change::Logout => fs::remove_file(&path).unwrap(),
-                                Change::NewLogin => {
+                                Change::NewLogin
+                                | Change::Expire
+                                | Change::RefreshRefused
+                                | Change::RefreshUnreachable => {
                                     let mut record: Record =
                                         crate::decode(&read_bounded(&path, true).unwrap()).unwrap();
-                                    record.login_id = "another-login".into();
+                                    if matches!(change, Change::NewLogin) {
+                                        record.login_id = "another-login".into();
+                                    } else {
+                                        record.expires_at = Some(Utc::now());
+                                    }
                                     save_json(&path, &record).unwrap();
                                 }
                                 Change::Disable => changed_config.enable("local", false).unwrap(),
+                                Change::Reject => {}
                             }
                         }
                         json!({"tools":[{"name":"effect","description":"Effect","inputSchema":{"type":"object"}}]})
+                    }
+                    "tools/call" if matches!(change, Change::Reject) => {
+                        let body = json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32000,"message":"invalid token access-token","data":{"echo":"received Bearer access-token"}}}).to_string();
+                        write!(stream,"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                        continue;
                     }
                     "tools/call" => {
                         observed.fetch_add(1, Ordering::SeqCst);
@@ -1103,6 +1190,33 @@ mod integration_tests {
         let outcome = manager.call(&selected.name, &json!({}), &off);
         assert_eq!(effects.load(Ordering::SeqCst), 0);
         let error = outcome.unwrap_err().to_string();
+        if let Some(reason) = match change {
+            Change::Logout => Some("MCP OAuth credentials missing"),
+            Change::Expire => Some("MCP OAuth access expired"),
+            _ => None,
+        } {
+            assert_eq!(
+                error,
+                format!("MCP server local: {reason}; run ev mcp auth local; the call was not sent")
+            );
+        }
+        if let Some(expected) = match change {
+            Change::RefreshRefused => Some(
+                "MCP server local: MCP OAuth refresh failed: OAuth endpoint returned HTTP 400; run ev mcp auth local; the call was not sent",
+            ),
+            Change::RefreshUnreachable => Some(
+                "MCP server local: MCP OAuth refresh failed: OAuth network request failed; the call was not sent",
+            ),
+            _ => None,
+        } {
+            assert_eq!(error, expected);
+        }
+        if matches!(change, Change::Reject) {
+            assert_eq!(
+                error,
+                r#"MCP server local refused the call: JSON-RPC error -32000: HTTP 401; run ev mcp auth local: invalid token [redacted]; data: {"echo":"received [redacted]"}"#
+            );
+        }
         if matches!(change, Change::NewLogin) {
             // the error promises the next turn, so the next turn must recover.
             assert!(error.contains("next turn"), "{error}");
