@@ -4194,7 +4194,8 @@ fn a_long_command_leaves_what_is_pending_in_the_status() {
         },
         80,
     );
-    let at_80 = |ui: &Ui<'_>| editor::Layout::new(&ui.draft, "> ", &ui.status(80), 80, 24).status;
+    let at_80 =
+        |ui: &Ui<'_>| editor::Layout::new(&ui.draft, "> ", true, &ui.status(80), 80, 24).status;
     let status = at_80(&ui);
     assert!(status.contains("1 queued"), "{status}");
     assert!(status.contains("planning"), "{status}");
@@ -4239,7 +4240,7 @@ fn streamed_preview_is_bounded_by_characters_and_last_line() {
     assert_eq!(preview(&format!("e{}old", "\u{301}".repeat(72))), "[old] ");
     let controls = format!("{}tail", "\0".repeat(72));
     let status = stream_preview(&controls, 400, false, 0);
-    let layout = editor::Layout::new(&editor::Draft::default(), "> ", &status, 400, 24);
+    let layout = editor::Layout::new(&editor::Draft::default(), "> ", true, &status, 400, 24);
     assert!(layout.status.ends_with("tail]"), "{}", layout.status);
     assert_eq!(preview("first\nsecond"), "[second] ");
     assert_eq!(preview("first\n"), "[first] ");

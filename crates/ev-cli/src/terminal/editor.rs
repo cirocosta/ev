@@ -616,7 +616,14 @@ pub(super) fn fit_status_tail(text: &str, columns: usize, reserved: usize) -> &s
 }
 
 impl Layout {
-    pub fn new(draft: &Draft, prompt: &str, status: &str, columns: usize, rows: u16) -> Self {
+    pub fn new(
+        draft: &Draft,
+        prompt: &str,
+        multiline: bool,
+        status: &str,
+        columns: usize,
+        rows: u16,
+    ) -> Self {
         use unicode_width::UnicodeWidthStr as _;
         // leave the last column untouched, including for the margin and prompt.
         let budget = columns.saturating_sub(1);
@@ -635,8 +642,6 @@ impl Layout {
             },
             budget,
         );
-        let multiline = !matches!(short, "y/N> " | "retry y> " | "retry n> " | "wait> ")
-            && !matches!(prompt.as_str(), "find> " | "file> ");
         let position = idle_message.then(|| draft.position_hint(columns.saturating_sub(3)));
         let mut layout = Self::with_label(
             draft,
@@ -843,10 +848,10 @@ mod tests {
     #[test]
     fn activity_has_blank_lines_above_and_below_but_idle_stays_compact() {
         let draft = Draft::default();
-        let active = Layout::new(&draft, "> ", "[thinking]", 80, 24);
+        let active = Layout::new(&draft, "> ", true, "[thinking]", 80, 24);
         assert_eq!(active.footprint(80).rows_around_cursor(80).0, 3);
         assert_eq!(active.footprint(80).rows_around_cursor(100).0, 3);
-        let idle = Layout::new(&draft, "> ", "", 80, 24);
+        let idle = Layout::new(&draft, "> ", true, "", 80, 24);
         assert_eq!(idle.footprint(80).rows_around_cursor(80).0, 1);
     }
 
@@ -860,7 +865,7 @@ mod tests {
         draft.set(ligature);
         for cursor in [0, 3, 6, 9] {
             draft.cursor = cursor;
-            let layout = Layout::new(&draft, "> ", "", 80, 24);
+            let layout = Layout::new(&draft, "> ", true, "", 80, 24);
             assert_eq!(layout.draft, ligature);
             assert_eq!(layout.after, usize::from(cursor < 9));
             assert_eq!(layout.footprint(80).cursor, if cursor < 9 { 2 } else { 3 });
@@ -898,7 +903,7 @@ mod tests {
             assert_eq!(draft.cursor, 0);
             loop {
                 for columns in [0, 1, 2, 3, 4, 5, 8, 10, 80] {
-                    let layout = Layout::new(&draft, "> ", text, columns, 24);
+                    let layout = Layout::new(&draft, "> ", true, text, columns, 24);
                     assert!(
                         layout
                             .draft
@@ -945,7 +950,7 @@ mod tests {
             (draft.text.len(), 0),
         ] {
             draft.cursor = cursor;
-            let layout = Layout::new(&draft, "> ", "", 80, 24);
+            let layout = Layout::new(&draft, "> ", true, "", 80, 24);
             assert_eq!(layout.draft, "👩‍💻👩‍💻👩‍💻");
             assert_eq!(layout.after, after);
             assert_eq!(layout.footprint(80).cursor, 8 - after);
@@ -964,7 +969,14 @@ mod tests {
         draft.set("hello 界 world\nnext");
         for columns in [0, 1, 2, 10, 14, 80] {
             for prompt in ["> ", "answer [blank skips]> ", "find> "] {
-                let layout = Layout::new(&draft, prompt, "long status 界", columns, 24);
+                let layout = Layout::new(
+                    &draft,
+                    prompt,
+                    prompt != "find> ",
+                    "long status 界",
+                    columns,
+                    24,
+                );
                 assert!(layout.status.width() <= columns.saturating_sub(1));
                 assert!(
                     layout
@@ -985,11 +997,11 @@ mod tests {
         let mut draft = Draft::default();
         draft.set(&"x".repeat(100));
         let prompt = "answer [blank skips]> ";
-        let narrow = Layout::new(&draft, prompt, "", 24, 24);
+        let narrow = Layout::new(&draft, prompt, true, "", 24, 24);
         assert_eq!(narrow.prompt, "?« ");
         assert!(narrow.draft.width() >= 15, "{:?}", narrow.draft);
         assert_eq!(
-            Layout::new(&draft, prompt, "", 80, 24).prompt,
+            Layout::new(&draft, prompt, true, "", 80, 24).prompt,
             prompt.replace('>', "«")
         );
     }
@@ -999,7 +1011,7 @@ mod tests {
         let mut draft = Draft::default();
         draft.set("fix");
         for rows in 1..=5 {
-            let layout = Layout::new(&draft, "> ", "[working]", 80, rows);
+            let layout = Layout::new(&draft, "> ", true, "[working]", 80, rows);
             assert_eq!(layout.draft, "fix");
             assert_eq!(layout.status.is_empty(), rows == 1);
             assert_eq!(layout.leading_gap, rows >= 3);
@@ -1008,7 +1020,7 @@ mod tests {
                 layout.footprint(80).rows_around_cursor(80),
                 (usize::from(rows.min(4) - 1), 0)
             );
-            let idle = Layout::new(&draft, "> ", "", 80, rows);
+            let idle = Layout::new(&draft, "> ", true, "", 80, rows);
             assert_eq!(
                 idle.footprint(80).rows_around_cursor(80),
                 (usize::from(rows > 1), 0)
@@ -1022,14 +1034,14 @@ mod tests {
         draft.set(&"0123456789".repeat(12));
         for (cursor, label) in [(0, "» "), (60, "↔ "), (120, "« ")] {
             draft.cursor = cursor;
-            let layout = Layout::new(&draft, "> ", "", 40, 2);
+            let layout = Layout::new(&draft, "> ", true, "", 40, 2);
             assert_eq!(layout.prompt, label);
             assert_eq!(layout.prompt.width(), 2);
             assert_eq!(layout.status, "");
             assert_eq!(layout.footprint(40).rows_around_cursor(40), (1, 0));
             assert_eq!((layout.draft, layout.after), draft.display(38));
             for hint in ["[thinking]", "Right completes $fixture-note"] {
-                let active = Layout::new(&draft, "> ", hint, 40, 2);
+                let active = Layout::new(&draft, "> ", true, hint, 40, 2);
                 assert_eq!(active.prompt, label);
                 assert_eq!(active.status.trim(), hint);
             }
@@ -1039,11 +1051,18 @@ mod tests {
                 "loading> ",
                 "retry yes [Enter]> ",
             ] {
-                let row = Layout::new(&draft, prompt, "", 64, 2);
+                let row = Layout::new(
+                    &draft,
+                    prompt,
+                    !matches!(prompt, "find> " | "retry yes [Enter]> "),
+                    "",
+                    64,
+                    2,
+                );
                 assert_eq!(row.prompt, prompt.replace("> ", label));
             }
-            assert_eq!(Layout::new(&draft, "> ", "", 40, 1).prompt, label);
-            assert_eq!(Layout::new(&draft, "> ", "", 160, 2).prompt, "> ");
+            assert_eq!(Layout::new(&draft, "> ", true, "", 40, 1).prompt, label);
+            assert_eq!(Layout::new(&draft, "> ", true, "", 160, 2).prompt, "> ");
         }
     }
 
@@ -1052,7 +1071,7 @@ mod tests {
         let mut draft = Draft::default();
         draft.set("first\n\n界last");
         draft.edit(key(KeyCode::Char('p'), KeyModifiers::CONTROL));
-        let layout = Layout::new(&draft, "> ", "[thinking]", 40, 5);
+        let layout = Layout::new(&draft, "> ", true, "[thinking]", 40, 5);
         assert_eq!(layout.draft, "first\n  \n  界last");
         assert_eq!(layout.caret, Some((1, 2)));
         assert_eq!(layout.footprint(40).rows_around_cursor(40), (3, 1));
@@ -1063,7 +1082,7 @@ mod tests {
     fn idle_multiline_drafts_show_the_current_line_without_losing_the_clip_marker() {
         let mut draft = Draft::default();
         draft.insert("first\r\nthis is a longer middle line\r\n");
-        let layout = |draft: &Draft, width| Layout::new(draft, "> ", "", width, 8);
+        let layout = |draft: &Draft, width| Layout::new(draft, "> ", true, "", width, 8);
         assert_eq!(
             layout(&draft, 80).status,
             "  line 3/3  ·  Ctrl-P/N move  ·  Ctrl-J newline"
@@ -1074,14 +1093,14 @@ mod tests {
         assert_eq!(narrow.prompt, "» ");
         assert_eq!(layout(&draft, 10).status, "");
         assert_eq!(
-            Layout::new(&draft, "> ", "[working]", 80, 8).status,
+            Layout::new(&draft, "> ", true, "[working]", 80, 8).status,
             "  [working]"
         );
         assert_eq!(
-            Layout::new(&draft, "answer [blank skips]> ", "", 80, 8).status,
+            Layout::new(&draft, "answer [blank skips]> ", true, "", 80, 8).status,
             ""
         );
-        assert_eq!(Layout::new(&draft, "> ", "", 80, 1).status, "");
+        assert_eq!(Layout::new(&draft, "> ", true, "", 80, 1).status, "");
         draft.set(r"literal\ntext");
         assert_eq!(layout(&draft, 80).status, "");
         draft.set(&"界".repeat(30_000));
@@ -1144,7 +1163,7 @@ mod tests {
                 assert!(window.len() <= 2 * WINDOW_SIDE_BYTES);
                 assert!(window.graphemes(true).count() <= 2 * WINDOW_SIDE_SEQUENCES);
                 assert!(local <= window.len());
-                let layout = Layout::new(&draft, "> ", &text, 80, 24);
+                let layout = Layout::new(&draft, "> ", true, &text, 80, 24);
                 assert!(layout.draft.width() + layout.prompt.width() < 80);
                 assert!(layout.status.width() < 80);
                 assert!(layout.after <= layout.draft.width());

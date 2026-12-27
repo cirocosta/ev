@@ -71,16 +71,7 @@ impl Ui<'_> {
             Err(error) => return self.print(&format!("ev: cannot paste image: {error}")),
         };
         // Capture this paste, not whatever is on the clipboard when the lane runs.
-        let pixels = match clipboard() {
-            Ok(pixels) => pixels,
-            Err(error) => {
-                self.images.failed = true;
-                self.planning_send = None;
-                return self.print(&format!(
-                    "ev: image not attached: {error}. Ctrl-V retries; Alt-V removes"
-                ));
-            }
-        };
+        let capture = std::thread::spawn(clipboard);
         let ticket = Arc::new(());
         let weak = Arc::downgrade(&ticket);
         let report = self.reporter();
@@ -91,7 +82,10 @@ impl Ui<'_> {
                     if weak.strong_count() == 0 {
                         return Err(Error::Message("paste cancelled".into()));
                     }
-                    let prepared = ev_raster::prepare::prepare_rgba(pixels.0, pixels.1, pixels.2)
+                    let (width, height, pixels) = capture
+                        .join()
+                        .map_err(|_| Error::Message("clipboard capture panicked".into()))??;
+                    let prepared = ev_raster::prepare::prepare_rgba(width, height, pixels)
                         .map_err(Error::Message)?;
                     fence.check()?;
                     if weak.strong_count() == 0 {
