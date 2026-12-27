@@ -91,7 +91,8 @@ fn retry_line(event: &Event) -> Option<String> {
     use ev_protocol::RetryReason;
     let retry = event.live.as_ref()?.status.provider_retry.as_ref()?;
     let reason = match retry.reason {
-        RetryReason::RateLimited => "429 rate limited",
+        RetryReason::RateLimited => "rate limited",
+        RetryReason::Http(429) => "429 rate limited",
         RetryReason::Overloaded => "provider overloaded",
         RetryReason::Connection => "could not connect to provider",
         RetryReason::Transport => "provider connection interrupted",
@@ -226,7 +227,7 @@ mod tests {
         })).unwrap();
         assert_eq!(
             retry_line(&event).as_deref(),
-            Some("ev: provider retry 2 of 5 in 8 s: 429 rate limited")
+            Some("ev: provider retry 2 of 5 in 8 s: rate limited")
         );
     }
 
