@@ -2328,10 +2328,7 @@ fn a_reply_a_recording_would_read_back_changed_stops_the_recorded_run() {
         assert_eq!(live, text);
         let (recorded, log) = record(source, &mut Reserved(key));
         let error = recorded.unwrap_err().message;
-        assert!(
-            error.contains("cannot be recorded") && error.contains(key),
-            "{error}"
-        );
+        assert!(error.contains("cannot be recorded"), "{error}");
         // and nothing of the reply is left for a replay to read back.
         assert_eq!(log, "{\"recording\":1}\n");
     }
@@ -2397,4 +2394,62 @@ fn a_parameter_list_is_names_whatever_they_spell() {
     // a body is still read for the closer it lost.
     let error = err("(defn f (xs) (len xs (+ 1 2)))\n(f [1]");
     assert!(error.contains("(len ...) has 2 arguments"), "{error}");
+}
+
+/// Answers with data nested as deep as a program may hold it.
+struct Deep(usize);
+impl Host for Deep {
+    fn call(&mut self, _: &str, _: &str) -> Result<Reply, String> {
+        let mut data = json!(0);
+        for _ in 0..self.0 {
+            data = serde_json::Value::Array(vec![data]);
+        }
+        Ok(Reply {
+            text: String::new(),
+            data: Data::Value(data),
+        })
+    }
+}
+
+#[test]
+fn a_recording_holds_only_what_reads_back_as_it_was_written() {
+    let source = r#"(type (get (call "x" {}) "data"))"#;
+    // the reader nests less deep than a program's values may.
+    assert_eq!(
+        eval_with(source, &defaults(), &mut Deep(126)).unwrap(),
+        r#""array""#
+    );
+    let (recorded, log) = record(source, &mut Deep(126));
+    let error = recorded.unwrap_err().message;
+    assert!(error.contains("cannot be recorded"), "{error}");
+    assert_eq!(log, "{\"recording\":1}\n");
+    // shallower data records, and replays as it ran.
+    let (first, log) = record(source, &mut Deep(100));
+    let mut replay = record::Replay::parse(&log).unwrap();
+    assert_eq!(eval_with(source, &defaults(), &mut replay), first);
+    // a recording the recorder did not write: its object would read back
+    // as the number 123.
+    let old = concat!(
+        "{\"recording\":1}\n",
+        r#"{"call":{"name":"x","arguments":"{}"},"reply":{"text":"","data":{"value":{"a":[{ "$serde_json::private::Number" : "123"}]}}}}"#
+    );
+    let error = record::Replay::parse(old).unwrap_err();
+    assert!(
+        error.contains("recording line 2") && error.contains("$serde_json::private::Number"),
+        "{error}"
+    );
+    // a key is matched after its escapes, as the reader matches it.
+    let escaped = old.replace("$serde_json", "\\u0024serde_json");
+    let error = record::Replay::parse(&escaped).unwrap_err();
+    assert!(error.contains("$serde_json::private::Number"), "{error}");
+    // a reserved key that does not open its object is a key like any other.
+    let later = old.replace("{ \"$serde", "{\"!\":1, \"$serde");
+    assert_ne!(later, old);
+    record::Replay::parse(&later).unwrap();
+    // the same text inside a string is data.
+    let quoted = concat!(
+        "{\"recording\":1}\n",
+        r#"{"call":{"name":"x","arguments":"{}"},"reply":{"text":"{\"$serde_json::private::Number\":\"123\"}","data":{"json":"{\"$serde_json::private::RawValue\":\"1\"}"}}}"#
+    );
+    record::Replay::parse(quoted).unwrap();
 }

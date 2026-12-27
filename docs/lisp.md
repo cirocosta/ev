@@ -111,11 +111,18 @@ A file is read as a recording only when every line is well formed: a first
 line that holds the version alone, then one request per line with an outcome
 that request can have, and no unknown field.
 
-One kind of reply cannot be recorded. `serde_json` keeps the object keys
+A reply is recorded only when it reads back from the file as it is. Two
+kinds do not. `serde_json` keeps the object keys
 `$serde_json::private::Number` and `$serde_json::private::RawValue` for
-itself, and reads an object with one of them back from text as another
-value. A recorded run that receives such an object in a reply's data stops
-with `the reply cannot be recorded`. Run that program without `--record`.
+itself, and reads an object that starts with one of them back from text as
+another value. It also reads data nested less deep than a program may hold
+it: a line nests at most 128 deep, a few levels of which are the line's own.
+A recorded run that receives either stops with
+`the reply cannot be recorded`. Run that program without `--record`.
+
+Replay applies the same rule to a file it did not write: it refuses a
+recording in which an object starts with one of those keys, and names the
+line.
 
 A recording answers only the program it was made from. Replay stops when the
 program asks for something the recording does not hold next:
