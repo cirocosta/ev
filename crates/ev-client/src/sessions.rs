@@ -79,8 +79,6 @@ impl SessionPageRequest<'_> {
 impl Client {
     /// Suggests an owner-side limit after status and parent filters. Callers still
     /// rank and filter the result, and must omit the limit for client-only filters.
-    /// A bounded recent listing requires a server with the session page route,
-    /// including when an older server speaks the same API version.
     pub fn list_with_recent_hint(
         &self,
         status: &str,
@@ -123,11 +121,6 @@ impl Client {
                 cursor: cursor.as_deref(),
             };
             let page = match self.session_page(&request) {
-                Err(Error::Refused { status: 404, .. }) if cursor.is_none() => {
-                    return Err(Error::Invalid(
-                        "server does not support session paging; update the ev server".into(),
-                    ));
-                }
                 Err(error @ Error::Refused { status: 409, .. })
                     if error.reason() == Some("session_page_changed") && !restarted =>
                 {
@@ -338,31 +331,6 @@ mod tests {
         // No usable prefix on the first page. Do not present an empty list.
         let error = client.session_listing("", false, Some(2)).unwrap_err();
         assert_eq!(error.reason(), Some("session_page_row_too_large"));
-        server.join().unwrap();
-    }
-
-    #[test]
-    fn a_page_404_is_actionable_without_matching_server_text() {
-        for body in [
-            r#"{"code":"not_found","error":"unknown API route"}"#,
-            r#"{"code":"missing","error":"not here"}"#,
-            "not JSON",
-        ] {
-            let (client, server) = crate::tests::raw_server(vec![(404, body.into())]);
-            let error = client.session_listing("", false, Some(1)).unwrap_err();
-            assert!(
-                matches!(error, Error::Invalid(ref message) if message.contains("update the ev server"))
-            );
-            assert_eq!(
-                server.join().unwrap()[0].0,
-                "GET /v1/session-page?limit=1 HTTP/1.1"
-            );
-        }
-        let (client, server) = crate::tests::raw_server(vec![(404, "not JSON".into())]);
-        assert!(matches!(
-            client.session_page(&SessionPageRequest::default()),
-            Err(Error::Refused { status: 404, .. })
-        ));
         server.join().unwrap();
     }
 
