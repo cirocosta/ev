@@ -63,6 +63,133 @@ fn merge() -> OperationRequest {
 }
 
 #[test]
+fn merge_checks_must_pass_before_dispatch() {
+    let fixture = Fixture::start(route);
+    fixture.world.lock().unwrap().statuses_fail = true;
+    let home = home();
+    let owner = service(&fixture, home.path(), "t1");
+    let request = OperationRequest {
+        checks: Some("passed".into()),
+        ..merge()
+    };
+    let status = run(owner.submit(OWNER, REPO, "desk", request)).unwrap();
+    assert_eq!(status["phase"], "rejected", "{status}");
+    let message = text(&status["error"], "message");
+    for phrase in [
+        "checks=passed",
+        "deploy: failed",
+        "statuses could not be read",
+        "Bad Gateway",
+        HEAD,
+        "Nothing was sent",
+        "get_checks",
+        "number=3",
+        "new operation_id",
+    ] {
+        assert!(message.contains(phrase), "missing {phrase}: {message}");
+    }
+    assert_eq!(fixture.count("PUT", MERGE), 0);
+}
+
+#[test]
+fn merge_names_empty_checks_plainly() {
+    let fixture = Fixture::start(|world, request, url| {
+        if request.path.ends_with("/check-runs") {
+            return Reply::Paged(json!({"check_runs": []}), None);
+        }
+        if request.path.ends_with("/status") {
+            return Reply::Paged(json!({"statuses": []}), None);
+        }
+        route(world, request, url)
+    });
+    let home = home();
+    let owner = service(&fixture, home.path(), "t1");
+    let status = run(owner.submit(
+        OWNER,
+        REPO,
+        "desk",
+        OperationRequest {
+            checks: Some("passed".into()),
+            ..merge()
+        },
+    ))
+    .unwrap();
+    assert_eq!(status["phase"], "rejected", "{status}");
+    let message = text(&status["error"], "message");
+    for phrase in ["there are no checks.", "Nothing was sent", "get_checks"] {
+        assert!(message.contains(phrase), "missing {phrase}: {message}");
+    }
+    assert!(!message.contains('('), "{message}");
+    assert_eq!(fixture.count("PUT", MERGE), 0);
+}
+
+#[test]
+fn a_merge_reads_checks_only_when_requested() {
+    for checks in [None, Some("any"), Some("passed")] {
+        let fixture = Fixture::start(|world, request, url| {
+            if request.path.ends_with("/check-runs") {
+                return Reply::Paged(
+                    json!({"check_runs": [{"id": 77, "name": "build",
+                    "status": "completed", "conclusion": "success"}]}),
+                    None,
+                );
+            }
+            route(world, request, url)
+        });
+        let home = home();
+        let owner = service(&fixture, home.path(), "t1");
+        let status = run(owner.submit(
+            OWNER,
+            REPO,
+            "desk",
+            OperationRequest {
+                checks: checks.map(str::to_owned),
+                ..merge()
+            },
+        ))
+        .unwrap();
+        assert_eq!(status["phase"], "applied", "{checks:?}: {status}");
+        assert_eq!(fixture.count("PUT", MERGE), 1);
+        for endpoint in ["check-runs", "status"] {
+            assert_eq!(
+                fixture.count("GET", &format!("/repos/o/r/commits/{HEAD}/{endpoint}")),
+                usize::from(checks == Some("passed")),
+                "{checks:?}: {endpoint}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_retarget_during_passing_checks_is_not_merged() {
+    let fixture = Fixture::start(|world, request, url| {
+        if request.path.ends_with("/check-runs") {
+            world.extra["pull"]["base"] = json!({"ref": "next", "repo": {"full_name": "o/r"}});
+            return Reply::Paged(json!({"check_runs": []}), None);
+        }
+        route(world, request, url)
+    });
+    let home = home();
+    let owner = service(&fixture, home.path(), "t1");
+    let status = run(owner.submit(
+        OWNER,
+        REPO,
+        "desk",
+        OperationRequest {
+            checks: Some("passed".into()),
+            ..merge()
+        },
+    ))
+    .unwrap();
+    assert_eq!(status["phase"], "rejected", "{status}");
+    assert!(
+        text(&status["error"], "message").contains("now merges into next"),
+        "{status}"
+    );
+    assert_eq!(fixture.count("PUT", MERGE), 0);
+}
+
+#[test]
 fn a_merge_pins_the_head_and_applies_once() {
     let fixture = Fixture::start(route);
     let home = home();
@@ -193,10 +320,16 @@ fn a_refused_merge_gives_githubs_reason() {
         fixture.world.lock().unwrap().extra["refuse"] = json!(refuse);
         let status = run(owner.submit(OWNER, REPO, "desk", merge())).unwrap();
         assert_eq!(status["phase"], "rejected", "{refuse}: {status}");
-        assert_eq!(
-            status["error"]["message"],
-            "GitHub refused the merge: Pull Request is not mergeable"
-        );
+        let message = text(&status["error"], "message");
+        for phrase in [
+            "Pull Request is not mergeable",
+            "no merge was applied",
+            "get_pull_request",
+            "number=3",
+            "merge_methods",
+        ] {
+            assert!(message.contains(phrase), "{message}");
+        }
     }
 }
 

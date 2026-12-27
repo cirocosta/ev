@@ -191,7 +191,7 @@ pub(crate) fn pull_files(call: Call) -> Pending {
         Ok(json_response(
             call.app
                 .github
-                .pull_files(call.param(0), call.param(1), n, page)
+                .pull_files(call.param(0), call.param(1), n, page, None)
                 .await?,
         ))
     })

@@ -307,9 +307,11 @@ fn own_pull_refusal_names_githubs_reason() {
     fixture.world.lock().unwrap().extra = json!({"own": true});
     let status = run(owner.submit(OWNER, REPO, "ios", draft())).unwrap();
     assert_eq!(status["phase"], "rejected", "{status}");
-    assert_eq!(
-        status["error"]["message"],
-        "GitHub refused the review: Review Can not approve your own pull request"
+    let message = text(&status["error"], "message");
+    assert!(message.contains("Unprocessable Entity"), "{message}");
+    assert!(
+        message.contains("Review Can not approve your own pull request"),
+        "{message}"
     );
     assert_eq!(fixture.count("POST", REVIEWS), 1);
 }

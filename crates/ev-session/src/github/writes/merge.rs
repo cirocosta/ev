@@ -76,7 +76,10 @@ impl Service {
         } else if pull["draft"] == true {
             "is a draft".to_owned()
         } else if Some(head) != record.request.commit_id.as_deref() {
-            "has new commits".to_owned()
+            format!(
+                "has new commits: commit_id was {}; current head is {head}",
+                record.request.commit_id.as_deref().unwrap_or_default()
+            )
         } else if Some(base) != record.request.base.as_deref() {
             // GitHub moves it to another branch when its base is deleted
             format!("now merges into {base}")
@@ -88,6 +91,56 @@ impl Service {
         record.current = json!({"head_sha": head, "base": base});
         Err(SessionError::conflict(format!(
             "the pull request {why}; nothing was sent"
+        )))
+    }
+
+    pub(super) async fn check_merge_checks(&self, access: &Access, record: &Record) -> Result<()> {
+        if record.request.checks.as_deref() != Some("passed") {
+            return Ok(());
+        }
+        let head = record.request.commit_id.as_deref().unwrap_or_default();
+        let number = record.request.number.unwrap_or_default();
+        let checks = self.checks_for_head(access, number, head, false).await?;
+        let summary = text(&checks, "summary");
+        if summary == "passed" {
+            return Ok(());
+        }
+        let mut issues = ["check_runs", "statuses"]
+            .into_iter()
+            .flat_map(|key| checks[key].as_array().into_iter().flatten())
+            .filter(|row| !matches!(text(row, "outcome"), "passed" | "neutral" | "skipped"))
+            .take(5)
+            .map(|row| {
+                format!(
+                    "{}: {}",
+                    ev_tools::cap_at(text(row, "name"), 80),
+                    text(row, "outcome")
+                )
+            })
+            .collect::<Vec<_>>();
+        issues.extend(
+            checks["missing"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|row| {
+                    format!(
+                        "{} could not be read: {}",
+                        text(row, "source"),
+                        ev_tools::cap_at(text(row, "error"), 512)
+                    )
+                }),
+        );
+        let problem = if summary == "empty" {
+            "there are no checks".into()
+        } else if issues.is_empty() {
+            format!("got {summary}")
+        } else {
+            format!("got {summary} ({})", issues.join("; "))
+        };
+        Err(SessionError::conflict(format!(
+            "checks=passed requires complete passing checks for commit_id={head}; {problem}. Nothing was sent. Read get_checks with repository={:?}, number={number}. When passed, use a new operation_id",
+            record.repository
         )))
     }
 
@@ -114,19 +167,20 @@ impl Service {
             Ok(answer) if answer.status.as_u16() == 200 && answer.body["merged"] == true => {
                 Outcome::Applied(receipt(record, &answer.body["sha"]))
             }
-            // a branch rule answers 405 and a moved head 409, each in words
-            // that say what to do about it.
             Ok(answer)
-                if matches!(answer.status.as_u16(), 405 | 409 | 422)
-                    && !text(&answer.body, "message").is_empty() =>
+                if super::definitive(&answer)
+                    || matches!(answer.status.as_u16(), 405 | 409 | 422) =>
             {
-                Outcome::Rejected(SessionError::invalid(format!(
-                    "GitHub refused the merge: {}",
-                    text(&answer.body, "message")
-                )))
-            }
-            Ok(answer) if super::definitive(&answer) => {
-                Outcome::Rejected(super::refusal(&answer, "the merge"))
+                let error = super::refusal(&answer, "the merge");
+                Outcome::Rejected(SessionError::new(
+                    error.code,
+                    format!(
+                        "{} GitHub rejected the request; no merge was applied. Read get_pull_request with repository={:?}, number={}; check head_sha, item.base.ref, and merge_methods before making a new request",
+                        error.message,
+                        record.repository,
+                        request.number.unwrap_or_default()
+                    ),
+                ))
             }
             Ok(answer) => Outcome::Unknown(format!(
                 "GitHub answered {}; the merge may have happened",

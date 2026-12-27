@@ -356,6 +356,43 @@ fn github_session(
     (manager, session)
 }
 
+#[test]
+fn github_mcp_codemode_failure_after_a_read_has_no_effect_warning() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    let (manager, session) = github_session(
+        &fixture,
+        home.path(),
+        "full-access",
+        "read then fail",
+        vec![
+            call(
+                "select",
+                "mcp_select_tool",
+                json!({"server":"ev_github","tool":"get_issue"}),
+            ),
+            call(
+                "read",
+                "codemode",
+                json!({"source":r#"(do (call "mcp__ev_github__get_issue" {"repository":"o/r","number":7}) (get null "x"))"#}),
+            ),
+        ],
+    );
+    done(&session);
+    let events = session.events();
+    let result = events
+        .iter()
+        .find(|event| event["message"]["tool_call_id"] == "read")
+        .expect("codemode result");
+    let message = text(&result["message"], "text");
+    assert!(message.contains("started=1 completed=1"), "{message}");
+    assert!(
+        message.contains("no started call could have had an effect"),
+        "{message}"
+    );
+    manager.shutdown().unwrap();
+}
+
 /// The same comment, called directly and from a program.
 fn posts() -> [Message; 2] {
     let write = json!({"repository":"o/r","number":7,"operation_id":"ad".repeat(16),"body":"fixture reply"});
@@ -507,6 +544,7 @@ fn github_mcp_merges_the_checked_head_with_session_permissions() {
         {
             let detail = result("pr");
             assert_eq!(detail["head_sha"], head);
+            assert_eq!(detail["merge_base_sha"], "3".repeat(40));
             assert_eq!(detail["item"]["base"]["ref"], "main");
             assert_eq!(detail["merge_methods"], json!(["squash", "rebase"]));
             assert_eq!(detail["item"]["mergeable"], true);
