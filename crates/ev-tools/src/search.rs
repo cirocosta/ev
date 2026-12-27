@@ -1,3 +1,5 @@
+pub(crate) const INTERRUPTED: &str = "search interrupted";
+
 use crate::{Result, Returns, ToolError, ToolResult, cut, resolve};
 use ev_protocol::{Facts, SearchFacts};
 use globset::{GlobBuilder, GlobMatcher};
@@ -125,7 +127,7 @@ pub(crate) fn prepared_grep(
             let mut first = true;
             for (index, line) in text.lines().enumerate() {
                 if cancelled.load(Ordering::Acquire) {
-                    return Err(ToolError("search interrupted".into()));
+                    return Err(ToolError(INTERRUPTED.into()));
                 }
                 if query.is_match(line) {
                     if !hits.push(relative, Some((index + 1, line)), first)? {
@@ -168,7 +170,7 @@ impl Skipped {
             let _ = self.read(path);
         }
         if cancelled.load(Ordering::Acquire) {
-            return Err(ToolError("search interrupted".into()));
+            return Err(ToolError(INTERRUPTED.into()));
         }
         Ok(None)
     }
@@ -379,7 +381,7 @@ pub(crate) fn grep(
                     break;
                 }
                 if cancelled.load(Ordering::Acquire) {
-                    return Err(ToolError("search interrupted".into()));
+                    return Err(ToolError(INTERRUPTED.into()));
                 }
                 if query.is_match(line) {
                     found.push(Hit {
@@ -710,7 +712,7 @@ fn walk(
         .build();
     for entry in walker {
         if cancelled.load(Ordering::Acquire) {
-            return Err(ToolError("search interrupted".into()));
+            return Err(ToolError(INTERRUPTED.into()));
         }
         // an unreadable directory or ignore file below the root skips only
         // its own entries.

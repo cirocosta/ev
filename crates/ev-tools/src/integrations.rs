@@ -659,6 +659,7 @@ fn mcp_result(result: ev_mcp::Result<ev_mcp::ToolResult>) -> ToolResult {
             data: result.data,
             ..ToolResult::default()
         },
+        Err(ev_mcp::Error::Cancelled(message)) => ToolResult::cancelled(message),
         Err(error) => ToolResult::failure(error),
     }
 }

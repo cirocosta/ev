@@ -79,6 +79,8 @@ pub enum ReadPolicy {
 pub struct ToolResult {
     pub text: String,
     pub failed: bool,
+    /// The tool observed cancellation rather than an independent failure.
+    pub cancelled: bool,
     pub facts: Option<Facts>,
     pub attachments: Vec<Attachment>,
     /// What a code-mode program reads as `data`, instead of parsing `text`.
@@ -90,6 +92,12 @@ impl ToolResult {
         Self {
             text: text.into(),
             ..Self::default()
+        }
+    }
+    pub(crate) fn cancelled(message: &str) -> Self {
+        Self {
+            cancelled: true,
+            ..Self::failure(message)
         }
     }
     pub fn failure(error: impl fmt::Display) -> Self {

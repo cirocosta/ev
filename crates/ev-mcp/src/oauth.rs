@@ -506,11 +506,15 @@ fn discover_issuer(resource: &str, cancel: &AtomicBool) -> Result<String> {
     url.set_query(None);
     let value = match http_json("GET", url.as_str(), None, None, cancel) {
         Ok(v) => v,
-        Err(e) if e.0 == "OAuth metadata endpoint not found" => {
+        Err(e) if matches!(&e, crate::Error::Message(text) if text == "OAuth metadata endpoint not found") =>
+        {
             url.set_path("/.well-known/oauth-protected-resource");
             match http_json("GET", url.as_str(), None, None, cancel) {
                 Ok(v) => v,
-                Err(e) if e.0 == "OAuth metadata endpoint not found" => return Ok(origin),
+                Err(e) if matches!(&e, crate::Error::Message(text) if text == "OAuth metadata endpoint not found") =>
+                {
+                    return Ok(origin);
+                }
                 Err(e) => return Err(e),
             }
         }
