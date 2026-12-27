@@ -627,7 +627,7 @@ fn child_snapshots_follow_the_first_slot_in_current_row_order() {
     deliver(&mut parent, &latest);
     assert_eq!(owner(&mut parent, "the child's task"), a);
     parent.inline_child(a, false);
-    assert!(parent.take_actions().is_empty());
+    assert_eq!(parent.take_actions(), []);
     drop(snap(&mut parent));
     child.apply(signals(&number_after(&latest, &["while closed"])));
     let updated = snap(&mut child);
