@@ -6,7 +6,10 @@
 //! of what the tools answered reruns the program without them, and the
 //! debugger always runs against one.
 
+use std::fs::File;
 use std::io::{BufRead as _, IsTerminal as _, Read as _, Write as _};
+use std::os::fd::AsFd as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
@@ -64,15 +67,6 @@ fn options(input: &[String], allowed: &[&str]) -> Result<Options> {
             "--record and --replay exclude each other: a replay calls no tool to record".into(),
         ));
     }
-    // the recording is created before the program runs, and would empty it.
-    if let (Some(record), Some(file)) = (&options.record, &options.file)
-        && let Ok(target) = std::fs::canonicalize(record)
-        && std::fs::canonicalize(file).is_ok_and(|file| file == target)
-    {
-        return Err(Error::Usage(format!(
-            "--record {record} would overwrite the program"
-        )));
-    }
     Ok(options)
 }
 
@@ -93,24 +87,96 @@ fn bounded(input: impl std::io::Read, name: &str) -> Result<String> {
         .map_err(|_| Error::Message(format!("{name}: the program is not UTF-8")))
 }
 
-/// The program's text: a file, standard input for `-`, or `-e`'s argument.
-fn source(options: &Options, stdin: bool) -> Result<String> {
+/// Which file an open file is. Its path does not say: a link is another
+/// path to it, and standard input has none.
+type Identity = (u64, u64);
+
+fn identity(file: &File) -> Option<Identity> {
+    let metadata = file.metadata().ok()?;
+    Some((metadata.dev(), metadata.ino()))
+}
+
+/// A program's text and the file it was read from, if it was read from one.
+struct Source {
+    text: String,
+    file: Option<Identity>,
+}
+
+/// The program: a file, standard input for `-`, or `-e`'s argument.
+fn source(options: &Options, stdin: bool) -> Result<Source> {
     match (&options.file, &options.source) {
         (Some(_), Some(_)) => Err(Error::Usage("give -f FILE or -e SOURCE, not both".into())),
         (None, None) => Err(Error::Usage(
             "give the program with -f FILE or -e SOURCE".into(),
         )),
-        (None, Some(source)) => Ok(source.clone()),
-        (Some(file), None) if file == "-" && stdin => bounded(std::io::stdin(), "standard input"),
+        (None, Some(source)) => Ok(Source {
+            text: source.clone(),
+            file: None,
+        }),
+        (Some(file), None) if file == "-" && stdin => {
+            let input = std::io::stdin();
+            let redirected = input.as_fd().try_clone_to_owned().map(File::from);
+            Ok(Source {
+                text: bounded(input, "standard input")?,
+                file: redirected.ok().as_ref().and_then(identity),
+            })
+        }
         (Some(file), None) if file == "-" => Err(Error::Usage(
             "the debugger reads its commands from standard input; give the program with -f FILE"
                 .into(),
         )),
-        (Some(file), None) => bounded(
-            std::fs::File::open(file)
-                .map_err(|error| Error::Message(format!("{file}: {error}")))?,
-            file,
-        ),
+        (Some(path), None) => {
+            let file =
+                File::open(path).map_err(|error| Error::Message(format!("{path}: {error}")))?;
+            Ok(Source {
+                file: identity(&file),
+                text: bounded(file, path)?,
+            })
+        }
+    }
+}
+
+/// Opens the file a recording goes to and empties it, unless it is the file
+/// the program was read from: the program would be lost. The two are
+/// compared once both are open, which a path under another name, a link or
+/// a redirection cannot get around.
+fn create(path: &str, program: Option<Identity>) -> Result<File> {
+    let failed = |error| Error::Message(format!("{path}: {error}"));
+    let file = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(failed)?;
+    if program.is_some() && identity(&file) == program {
+        return Err(Error::Usage(format!(
+            "--record {path} would overwrite the program"
+        )));
+    }
+    file.set_len(0).map_err(failed)?;
+    Ok(file)
+}
+
+/// A recording as it is written: to its file when it has one, and kept.
+/// The debugger replays what was kept and not the file, which the program
+/// it ran could have replaced.
+#[derive(Default)]
+struct Kept {
+    file: Option<File>,
+    text: Vec<u8>,
+}
+
+impl std::io::Write for Kept {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if let Some(file) = &mut self.file {
+            file.write_all(bytes)?;
+        }
+        self.text.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.as_mut().map_or(Ok(()), std::io::Write::flush)
     }
 }
 
@@ -132,12 +198,13 @@ pub fn run(input: &[String]) -> Result<()> {
     match command.as_str() {
         "check" => {
             let options = options(rest, &COMMON[..4])?;
-            compile(&source(&options, true)?)?;
+            compile(&source(&options, true)?.text)?;
             Ok(writeln!(std::io::stdout(), "ok")?)
         }
         "run" => {
             let options = options(rest, &[COMMON, &["record", "replay"]].concat())?;
-            let program = compile(&source(&options, true)?)?;
+            let source = source(&options, true)?;
+            let program = compile(&source.text)?;
             let result = if let Some(path) = &options.replay {
                 let mut replay = recording(path)?;
                 let result = execute(&program, &mut replay);
@@ -153,13 +220,15 @@ pub fn run(input: &[String]) -> Result<()> {
                     Err(error) => Err(Error::Message(format!("{error}; {left}"))),
                 }
             } else {
+                // the recording is created first: a path that cannot be
+                // written fails before any effect.
+                let file = match &options.record {
+                    Some(path) => Some(create(path, source.file)?),
+                    None => None,
+                };
                 let mut local = Local::new(options.cwd.as_deref())?;
-                let result = match &options.record {
-                    Some(path) => {
-                        let file = std::fs::File::create(path)
-                            .map_err(|error| Error::Message(format!("{path}: {error}")))?;
-                        execute(&program, &mut Recorder::new(&mut local, file)?)
-                    }
+                let result = match file {
+                    Some(file) => execute(&program, &mut Recorder::new(&mut local, file)?),
                     None => execute(&program, &mut local),
                 };
                 local.tools.close();
@@ -185,7 +254,7 @@ fn execute(program: &Program, host: &mut dyn Host) -> Result<String> {
 }
 
 fn debug(options: &Options) -> Result<()> {
-    let source = source(options, false)?;
+    let Source { text: source, file } = source(options, false)?;
     let program = compile(&source)?;
     let replay = if let Some(path) = &options.replay {
         recording(path)?
@@ -193,35 +262,34 @@ fn debug(options: &Options) -> Result<()> {
         // once for real, so that going backward never repeats an effect.
         // the recording is created first: a path that cannot be written
         // fails before any effect, and each reply is kept as it arrives.
+        let mut kept = Kept::default();
+        if let Some(path) = &options.record {
+            kept.file = Some(create(path, file)?);
+        }
         let mut local = Local::new(options.cwd.as_deref())?;
-        let (live, text) = if let Some(path) = &options.record {
-            let failed = |error: std::io::Error| Error::Message(format!("{path}: {error}"));
-            let file = std::fs::File::create(path).map_err(failed)?;
-            let live = execute(&program, &mut Recorder::new(&mut local, file)?);
-            (live, std::fs::read_to_string(path).map_err(failed)?)
-        } else {
-            let mut log = Vec::new();
-            let live = execute(&program, &mut Recorder::new(&mut local, &mut log)?);
-            let text = String::from_utf8(log).map_err(|error| Error::Message(error.to_string()))?;
-            (live, text)
-        };
+        let live = execute(&program, &mut Recorder::new(&mut local, &mut kept)?);
         local.tools.close();
+        let text =
+            String::from_utf8(kept.text).map_err(|error| Error::Message(error.to_string()))?;
         let replay = Replay::parse(&text).map_err(Error::Message)?;
         say!(
             "ev: the program ran once against this machine's tools; the debugger replays what they answered ({} recorded)",
             replay.unused()
         );
-        // the debugger shows the replay, so it must end as the run did.
-        let again = execute(&program, &mut replay.rewound());
+        // the debugger shows the replay, so it must end as the run did,
+        // after it asked for all that the run was answered.
+        let mut replayed = replay.rewound();
+        let again = execute(&program, &mut replayed);
         let shown = |end: &Result<String>| match end {
             Ok(result) => format!("returned {result}"),
             Err(error) => format!("failed: {error}"),
         };
-        if shown(&live) != shown(&again) {
+        if shown(&live) != shown(&again) || replayed.unused() > 0 {
             say!(
-                "ev: the recording does not repeat that run, which {}; the debugger shows the replay, which {}",
+                "ev: the recording does not repeat that run, which {}; the debugger shows the replay, which {} with {} recorded left",
                 shown(&live),
-                shown(&again)
+                shown(&again),
+                replayed.unused()
             );
         }
         replay
