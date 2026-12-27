@@ -236,16 +236,19 @@ impl Rows {
     /// Puts other rows below the headings of some files, in ascending
     /// order, and returns the changes. The starts move once for all.
     fn replace(&mut self, files: Vec<(usize, FileRows)>) -> Vec<Change> {
-        let starts = Arc::make_mut(&mut self.starts);
         let mut changes = Vec::with_capacity(files.len());
         let (mut moved, mut added, mut cut) = (0, 0, 0);
         for (file, rows) in files {
-            for start in &mut starts[moved..=file] {
-                *start = *start + added - cut;
+            let old = self.starts[file] + 1..self.starts[file + 1];
+            // share the offsets until a replacement moves a later file.
+            if added != cut {
+                for start in &mut Arc::make_mut(&mut self.starts)[moved..=file] {
+                    *start = *start + added - cut;
+                }
             }
             moved = file + 1;
-            let new = starts[file] + 1..starts[file] + 1 + rows.body();
-            let old = new.start + cut - added..starts[moved];
+            let start = self.starts[file] + 1;
+            let new = start..start + rows.body();
             added += new.len();
             cut += old.len();
             self.files.set(file, rows);
@@ -253,8 +256,10 @@ impl Rows {
                 changes.push(Change { old, new });
             }
         }
-        for start in &mut starts[moved..] {
-            *start = *start + added - cut;
+        if added != cut {
+            for start in &mut Arc::make_mut(&mut self.starts)[moved..] {
+                *start = *start + added - cut;
+            }
         }
         changes
     }
@@ -1041,18 +1046,22 @@ impl Diff {
         rows
     }
 
-    /// Shows `rows` in the place of rows it has none of. A new surface
-    /// takes them in one insert: `set_rows` would first look for each new
-    /// row among the old ones.
+    /// A large replacement is cheaper as one insert on a new surface.
+    /// For small previews, looking up a few rows costs less than a new
+    /// surface's retirement buffers.
     fn replace_rows(&mut self, rows: Rows) {
         let change = Change {
             old: 0..self.rows.len(),
             new: 0..rows.len(),
         };
         let surface = self.view.surface_mut();
-        let mut built = Surface::new(Arc::clone(&self.draw), &self.pool);
-        built.fill(rows.clone(), [], surface.estimate_width());
-        surface.adopt(&mut built, &[change]);
+        if rows.len() <= 32 && self.rows.len() <= 32 {
+            surface.set_rows(rows.clone(), &[change]);
+        } else {
+            let mut built = Surface::new(Arc::clone(&self.draw), &self.pool);
+            built.fill(rows.clone(), [], surface.estimate_width());
+            surface.adopt(&mut built, &[change]);
+        }
         self.rows = rows;
     }
 
@@ -1510,6 +1519,13 @@ fn unified_rows(patch: &Patch) -> PatchRows {
     // room for the labels too: a text that outgrows its size doubles, and
     // stays so for as long as the review lasts
     let hunks = &patch.diff.hunks;
+    if hunks.is_empty()
+        && patch.diff.more == 0
+        && !patch.no_newline_before
+        && !patch.no_newline_after
+    {
+        return items;
+    }
     let lines = || hunks.iter().flat_map(|hunk| &hunk.lines);
     let sections: usize = hunks.iter().map(|hunk| hunk.section.len() + LABEL).sum();
     items.rows.reserve(lines().count() + hunks.len() + 2);
