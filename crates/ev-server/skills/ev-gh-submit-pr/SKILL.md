@@ -8,11 +8,10 @@ description: >
 # Submit a pull request
 
 Use the `ev_github` MCP tools for everything on GitHub, not `gh`. Git runs in
-the shell. Enable the tools together, with several `mcp_select_tool` calls in
-one response: `list_pull_requests`, `create_pull_request`,
+the shell. You can select known `ev_github` tools together with `mcp_select_tool`
+and its `tools` list: `list_pull_requests`, `create_pull_request`,
 `update_pull_request`, `get_pull_request`, `get_checks`, and `get_operation`.
-If they are missing or refuse the
-repository, report the exact error and stop.
+If they are missing or refuse the repository, report the exact error and stop.
 
 1. Find the repository and base from the remote. Read the branch's status,
    commits, and full diff against the merge base. Stop if the branch is the
@@ -24,24 +23,34 @@ repository, report the exact error and stop.
    same commit. Never report a check that did not run.
 4. Write the title and body for the whole branch. Follow the repository's
    template if it has one; otherwise say what changed, why, how it was verified,
-   and what is missing. Follow the user's rules for attribution.
+   and what is missing. Follow the user's rules for attribution. Use the branch
+   commits' `Assisted-by` trailers as evidence of contributors. Preserve
+   user-supplied text, but flag anything that is now false.
 5. Show the title, body, base, and draft state. Use a draft if work or checks
    are missing. Push only if the user asked for a push or a submitted pull
    request. Never force-push. Check that the remote branch is at local HEAD.
 6. Call `create_pull_request` or `update_pull_request` once, with a new
    `operation_id`. An `ask` session asks first; read-only refuses. If the outcome
    is unclear, call `get_operation` with the same id; do not send it again.
-7. Read the pull request back. Check its head SHA, base, title, and body, then
-   read its checks once.
+7. Read the pull request back even if the user supplied the title and body.
+   Verify the head SHA, base, title, and body. For a submission without a merge,
+   read `get_checks` alongside `get_pull_request` and verify it names that head.
 
-Report the URL, head SHA, draft state, and checks. Do not mark it ready or
-request reviewers unless asked.
+Report the URL, head SHA, draft state, and any checks you read. Do not request
+reviewers unless asked.
 
-Only if the user asks to merge, read the target base, mergeability, and
-`merge_methods` with `get_pull_request`. Verify `get_checks` names the same
-head, and tell the user if its `summary` is not `passed`: GitHub may allow a
-merge with failed optional checks. If they asked to merge once checks pass, merge
-only on `passed`; wait with `watch_pull_request`, or report what is failed,
-missing, or partial. Call `merge_pull_request` with that head as `commit_id`, the target
-branch as `base`, and the requested allowed method. If delivery is unclear,
-read `get_operation` with the same ID; do not retry.
+A request to merge is enough. Select `merge_pull_request` and any tools needed
+for the steps below. Read `get_pull_request` for the head, target branch, and
+allowed merge methods. If it is a draft, read
+`get_pull_ready_context` and call `mark_pull_ready` first. Call
+`merge_pull_request` with the PR's `head_sha` as `commit_id` and `item.base.ref`
+as `base`. Use the method the user named, or one from `merge_methods` if none
+was named. Keep the named head and base pinned throughout.
+
+Only if the user made the merge depend on checks, wait with
+`watch_pull_request` (pass the last `version` as `seen`) for passing checks on
+that head, and merge with `checks: "passed"`. Otherwise omit `checks` or use
+`checks: "any"`. After a successful merge, report failed or missing checks on
+that head in one line if replies already read show them. Do not add a check
+read or a question for that report. If either write's delivery is unclear,
+use `get_operation` with its operation ID; do not resend it.

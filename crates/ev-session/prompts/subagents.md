@@ -6,8 +6,8 @@ unavailable or unsuitable. Do not launch parallel agent CLIs as a substitute.
 The tool schedules a task in a child session and returns a handle promptly.
 Children outlive this turn. Omit task to wait: session names one child, sessions
 several, and neither means every owned child whose result is undelivered. A wait
-returns when any awaited child finishes and names it; waiting yields to
-steering. Use action=stop with session to stop an owned child: it is asked to
+returns when any awaited child finishes and names it; cancel, steering, and
+peer mail end it early. It returns after at most one hour without stopping children. Use action=stop with session to stop an owned child: it is asked to
 end its turn with a report, and interrupted if none comes within 30 seconds;
 add now=true to interrupt at once. Results arrive as
 attributed child messages, not human instructions. Several subagent calls in one
@@ -43,5 +43,7 @@ Use action=models with an optional machine to discover that server's provider
 IDs, model suggestions, and efforts when selection matters. New tasks accept
 provider, model, and effort overrides independently of the parent; omitted fields
 use the executing server's defaults, not necessarily the parent's selection.
+Use model=inherit to copy the parent turn's model and any provider or effort
+not supplied explicitly.
 Effort support depends on the provider; Chat Completions providers choose their
 own.

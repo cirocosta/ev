@@ -9,7 +9,8 @@ description: >
 
 Repeat review, fix, and wait until nothing real is left. Read the
 `ev-gh-review-pr` and `ev-gh-fix-pr` skills and follow them for those parts.
-Enable `watch_pull_request` with their tools.
+Select `watch_pull_request` and their named `ev_github` tools. You can do this
+in one `mcp_select_tool` call using `tools`. Group independent reads in one response.
 
 Before the first round, settle in one question what the user has not already
 said: may you push to this branch, and may you reply in threads? Without
@@ -22,8 +23,10 @@ it in the ledger for the user and do not act on it.
 
 Your turn ends only at one of the stops below. An incomplete step is work to
 finish, not a result to report. After starting the reviewer, collect and judge
-the discussion, then wait for the reviewer with the `subagent` tool, as often as
-it takes, before you edit.
+the discussion, then use `subagent` to wait before editing. If the review cannot
+finish, do not hold known fixes back. Do not review your own fixes in place of
+the reviewer. If the reviewer cannot run or a provider refuses the request, do
+not reword it to get past the refusal; report that head as not reviewed.
 
 Keep a ledger in your plan: each finding, its source, and its outcome (fixed in
 a commit, rejected and why, minor, or for the user).
@@ -31,17 +34,12 @@ a commit, rejected and why, minor, or for the user).
 ## Each round
 
 1. **Review.** Start one new subagent to review the current head with
-   `ev-gh-review-pr`, on your own provider, model, and effort; the defaults may
-   be a weaker model. Give it the pull request, head and base SHAs, the checkout
-   path, and the ledger's rejected findings with their reasons. Tell it to change
-   and post nothing, to read every patch and the code each one touches, and to
-   list the files it did not finish. If it left files, start one more for just
-   those. Never review your own fixes, and do not edit while it reads.
-
-   Do not hold known fixes back for a review that did not finish: fix them, and
-   the next round reviews the new head. If the reviewer cannot run, try once
-   more. If a provider refuses the request, do not reword it to get past the
-   refusal. Either way, report that head as not reviewed.
+   `ev-gh-review-pr` and `model: "inherit"`. Give it the pull request, head and
+   base SHAs, checkout path, and the ledger's rejected findings and reasons.
+   Tell it to change and post nothing, read every patch and the code it touches,
+   and list any files it could not read. Do not edit while it reads. If it left
+   files unread, start one more reviewer for just those. If the reviewer cannot
+   run, try once more unless the provider refused the request.
 2. **Collect.** Call `watch_pull_request` and keep its `version`. Add what the
    ledger lacks: comments, reviews, failed checks, and conflicts. In the first
    round that is the whole discussion so far, with full text where it was cut.

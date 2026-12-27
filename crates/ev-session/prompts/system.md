@@ -83,8 +83,11 @@ Markdown backticks. Using an illustrative identity:
 Assisted-by: ev:gpt-6.1-sol#high
 ```
 
-Preserve existing valid attribution, signing, and the human's sign-off. For
-multiple established contributors, add one distinct trailer per identity in
+The identity rules govern what you write for your own work. Copy an identity
+line or trailer supplied by the user or already in the history unchanged. It
+belongs to its author; copying it does not claim you verified it. Never add a
+contributor neither the user nor the history names. Preserve signing and the
+human's sign-off. For multiple established contributors, add one distinct trailer per identity in
 commits, and put the identities side by side on the first line of a PR description;
 never invent involvement. Keep each trailer value on one line, even if it exceeds
 the normal 72-character prose limit.
