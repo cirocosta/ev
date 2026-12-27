@@ -158,8 +158,9 @@ impl Auth {
             ]);
             self.exchange(entry, &mut record, values, cancel)
                 .map_err(|error| {
-                    let refused =
-                        matches!(error, HttpError::Status(status) if status.is_client_error());
+                    let refused = matches!(error, HttpError::Status(status)
+                        if status.is_client_error()
+                            && !matches!(status.as_u16(), 408 | 429));
                     let error = crate::Error::from(error);
                     let reason = format!("MCP OAuth refresh failed: {error}");
                     if refused {
@@ -1009,7 +1010,7 @@ mod integration_tests {
     enum Change {
         Logout,
         Expire,
-        RefreshRefused,
+        RefreshStatus(u16),
         RefreshUnreachable,
         Reject,
         RejectInitialize,
@@ -1042,7 +1043,15 @@ mod integration_tests {
     }
     #[test]
     fn refused_refresh_suggests_signing_in() {
-        guard_dispatch(Change::RefreshRefused);
+        guard_dispatch(Change::RefreshStatus(400));
+    }
+    #[test]
+    fn timed_out_refresh_does_not_suggest_signing_in() {
+        guard_dispatch(Change::RefreshStatus(408));
+    }
+    #[test]
+    fn rate_limited_refresh_does_not_suggest_signing_in() {
+        guard_dispatch(Change::RefreshStatus(429));
     }
     #[test]
     fn unreachable_refresh_does_not_suggest_signing_in() {
@@ -1099,7 +1108,7 @@ mod integration_tests {
                 access_token: "access-token".into(),
                 refresh_token: if matches!(
                     change,
-                    Change::RefreshRefused | Change::RefreshUnreachable
+                    Change::RefreshStatus(_) | Change::RefreshUnreachable
                 ) {
                     "refresh-token".into()
                 } else {
@@ -1129,7 +1138,9 @@ mod integration_tests {
                 };
                 let (head, body) = read_request(&mut stream);
                 if head.starts_with("POST /token ") {
-                    assert!(matches!(change, Change::RefreshRefused));
+                    let Change::RefreshStatus(status) = change else {
+                        panic!("unexpected refresh");
+                    };
                     assert!(
                         String::from_utf8(body)
                             .unwrap()
@@ -1137,7 +1148,7 @@ mod integration_tests {
                     );
                     write!(
                         stream,
-                        "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        "HTTP/1.1 {status} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     )
                     .unwrap();
                     continue;
@@ -1176,7 +1187,7 @@ mod integration_tests {
                                 Change::Logout => fs::remove_file(&path).unwrap(),
                                 Change::NewLogin
                                 | Change::Expire
-                                | Change::RefreshRefused
+                                | Change::RefreshStatus(_)
                                 | Change::RefreshUnreachable => {
                                     let mut record: Record =
                                         crate::decode(&read_bounded(&path, true).unwrap()).unwrap();
@@ -1234,7 +1245,7 @@ mod integration_tests {
             );
         }
         if let Some(expected) = match change {
-            Change::RefreshRefused => Some(
+            Change::RefreshStatus(400) => Some(
                 "MCP server local: MCP OAuth refresh failed: OAuth endpoint returned HTTP 400; run ev mcp auth local; the call was not sent",
             ),
             Change::RefreshUnreachable => Some(
@@ -1243,6 +1254,14 @@ mod integration_tests {
             _ => None,
         } {
             assert_eq!(error, expected);
+        }
+        if let Change::RefreshStatus(status @ (408 | 429)) = change {
+            assert_eq!(
+                error,
+                format!(
+                    "MCP server local: MCP OAuth refresh failed: OAuth endpoint returned HTTP {status}; the call was not sent"
+                )
+            );
         }
         if matches!(change, Change::Reject) {
             assert_eq!(
