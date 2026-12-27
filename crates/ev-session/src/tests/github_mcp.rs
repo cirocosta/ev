@@ -92,45 +92,44 @@ fn github_mcp_watch_jumps_to_recent_discussion_and_rechecks_pins() {
 }
 
 #[test]
-fn github_mcp_job_log_requires_the_approved_instance_and_window() {
-    use ev_mcp::Builtin as _;
-    let old = Fixture::start(github);
-    let new = Fixture::start(github);
-    let home = home();
-    let tools =
-        crate::github::mcp::GithubMcp::new(Arc::new(service(&old, home.path(), "token")), new_id());
-    let args = json!({"repository":"o/r","job_id":501,"offset":8});
-    let cancel = AtomicBool::new(false);
-    let preview = tools
-        .approval_preview("get_job_log", &args, &cancel)
-        .unwrap()
-        .unwrap();
-    assert!(preview.contains("as \"owner\""));
-    assert!(preview.contains("\"offset\": 8"));
-    assert!(
-        tools
-            .call(
-                "get_job_log",
-                &json!({"repository":"o/r","job_id":502}),
-                &cancel
-            )
-            .expect_err("different job")
-            .to_string()
-            .contains("preview")
-    );
-    tools
-        .approval_preview("get_job_log", &args, &cancel)
-        .unwrap()
-        .unwrap();
-    service(&new, home.path(), "token");
-    assert!(
-        tools
-            .call("get_job_log", &args, &cancel)
-            .expect_err("different instance")
-            .to_string()
-            .contains("changed since approval")
-    );
-    assert_eq!(new.count("GET", "/repos/o/r/actions/jobs/501"), 0);
+fn github_mcp_job_log_follows_the_session_permissions() {
+    let read = || {
+        vec![
+            call(
+                "enable",
+                "mcp_select_tool",
+                json!({"server":"ev_github","tool":"get_job_log"}),
+            ),
+            call(
+                "log",
+                "mcp__ev_github__get_job_log",
+                json!({"repository":"o/r","job_id":501}),
+            ),
+        ]
+    };
+    let asked = |session: &Session| {
+        session
+            .events()
+            .iter()
+            .any(|event| text(event, "type") == "approval")
+    };
+    for permissions in ["full-access", "read-only", "ask"] {
+        let fixture = Fixture::start(github);
+        let home = home();
+        let (manager, session) = posting(&fixture, home.path(), permissions, read());
+        if permissions == "ask" {
+            wait(|| asked(&session));
+            session.interrupt("client", "").unwrap();
+        }
+        done(&session);
+        assert_eq!(asked(&session), permissions == "ask", "{permissions}");
+        assert_eq!(
+            fixture.count("GET", "/repos/o/r/actions/jobs/501") > 0,
+            permissions == "full-access",
+            "{permissions}"
+        );
+        manager.shutdown().unwrap();
+    }
 }
 
 #[test]

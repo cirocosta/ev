@@ -230,7 +230,16 @@ impl GithubMcp {
             }
             "get_checks" => service.checks(owner, repo, number).await,
             "get_job_log" => {
-                unreachable!("job log requires an approved access snapshot")
+                let access = service.access(owner, repo).await?;
+                service
+                    .job_log_window(
+                        &access,
+                        a.job_id.unwrap_or_default(),
+                        a.offset,
+                        a.before,
+                        Some(8 << 10),
+                    )
+                    .await
             }
             "get_pull_ready_context" => service.pull_ready(owner, repo, number).await,
             "get_operation" => {
@@ -524,7 +533,7 @@ const READS: &[Read] = &[
     ),
     (
         "get_job_log",
-        "Read an Actions job log window; omit offsets to start near the failure. Use before or offset to navigate. Requires approval because log text enters the model context and session journal.",
+        "Read an Actions job log window; omit offsets to start near the failure. Use before or offset to navigate. Its text enters the model context and session journal, so sessions without full access ask first.",
         &["job_id", "offset", "before"],
         &["job_id"],
     ),
@@ -745,8 +754,8 @@ fn read_args(tool: &str, args: &Value) -> Result<ReadArgs> {
     Ok(out)
 }
 
-/// The repository and the action of a call that a person must approve.
-fn needs_approval(tool: &str, args: &Value) -> Option<Result<(String, &'static str)>> {
+/// The repository and the action of a call that is more than a plain read.
+fn action(tool: &str, args: &Value) -> Option<Result<(String, &'static str)>> {
     if let Some(&(_, kind, description)) = WRITES.iter().find(|entry| entry.0 == tool) {
         return Some(write_args(args, kind).map(|(repo, _)| (repo, description)));
     }
@@ -780,7 +789,7 @@ impl Builtin for GithubMcp {
     }
 
     fn effect(&self, tool: &str, args: &Value) -> Result<Option<String>> {
-        if let Some(needed) = needs_approval(tool, args) {
+        if let Some(needed) = action(tool, args) {
             return needed.map(|(repo, description)| Some(format!("{description} in {repo}")));
         }
         read_args(tool, args).map(|_| None)
@@ -792,7 +801,8 @@ impl Builtin for GithubMcp {
         args: &Value,
         cancel: &AtomicBool,
     ) -> Option<Result<String>> {
-        let needed = needs_approval(tool, args)?;
+        // reading a log follows the session's permissions; a write always asks.
+        let needed = action(tool, args).filter(|_| WRITES.iter().any(|entry| entry.0 == tool))?;
         Some(needed.and_then(|(repo, description)| {
             self.remember_preview(tool, args, &repo, description, cancel)
         }))
@@ -821,32 +831,9 @@ impl Builtin for GithubMcp {
                 ))
                 .map_err(|e| Error(format!("{e}; query get_operation for {id} before retrying")))?
         } else {
-            let approved = if tool == "get_job_log" {
-                Some(self.take_preview(tool, args)?)
-            } else {
-                None
-            };
             let args = read_args(tool, args)?;
             let limit = Duration::from_secs(60 + args.wait_seconds.unwrap_or_default());
-            let read = async {
-                if let Some(approved) = approved {
-                    let access = self
-                        .service
-                        .recheck_approval(&approved.owner, &approved.name, &approved)
-                        .await?;
-                    self.service
-                        .job_log_window(
-                            &access,
-                            args.job_id.unwrap_or_default(),
-                            args.offset,
-                            args.before,
-                            Some(8 << 10),
-                        )
-                        .await
-                } else {
-                    self.read(tool, &args).await
-                }
-            };
+            let read = self.read(tool, &args);
             runtime.block_on(async {
                 tokio::select! {
                     value = tokio::time::timeout(limit, read) => match value {
