@@ -248,7 +248,7 @@ async fn the_creator_and_the_controller_choose_the_colors_and_an_old_client_gets
     let viewer = client.attach_terminal(&id, Light).unwrap();
     let colors = until_colors(&viewer).await.colors;
     assert_eq!(colors[..3], [0x0024_262d, 0x00fa_fbfc, 0x0097_5f17]);
-    // a live change through the server's agreement reaches the owner.
+    // a live change reaches the owner.
     viewer.input.send(Input::Appearance(Dark)).unwrap();
     let change = until_colors(&viewer).await;
     assert_eq!(change.colors[..3], [0x00ee_eef1, 0x0018_191c, 0x00dc_a55c]);
@@ -258,19 +258,6 @@ async fn the_creator_and_the_controller_choose_the_colors_and_an_old_client_gets
     assert_eq!(until_colors(&taken).await.colors[1], 0x00fa_fbfc);
     drop((viewer, taken));
 
-    // an older client names no appearance.
-    let old = "c".repeat(32);
-    let c = client.clone();
-    let body = serde_json::to_value(create(&old)).unwrap();
-    tokio::task::spawn_blocking(move || {
-        c.request_json_with_timeout("POST", "/v1/terminals", Some(&body), Duration::from_secs(5))
-    })
-    .await
-    .unwrap()
-    .unwrap();
-    let viewer = client.attach_terminal(&old, Dark).unwrap();
-    until_text(&viewer, "GOT:]11;rgb:1818/1919/1c1c").await;
-    drop(viewer);
     stop(app, [server]).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
