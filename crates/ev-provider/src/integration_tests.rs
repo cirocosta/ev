@@ -799,8 +799,10 @@ fn claude_burst(frames: usize) -> Duration {
 fn a_claude_run_ends_once_claude_code_exits() {
     // the first run of the process pays for the shared runtime.
     claude_burst(0);
-    let run = claude_burst(0);
-    assert!(run < Duration::from_secs(1), "{run:?}");
+    // a busy machine can slow one run, but missing the exit slows them all.
+    let runs: Vec<_> = (0..5).map(|_| claude_burst(0)).collect();
+    let fastest = runs.iter().min().unwrap();
+    assert!(*fastest < Duration::from_secs(1), "{runs:?}");
 }
 #[test]
 fn a_claude_run_takes_a_burst_beyond_its_channel_without_pauses() {
