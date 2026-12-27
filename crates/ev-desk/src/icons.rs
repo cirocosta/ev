@@ -151,7 +151,9 @@ pub enum Icon {
     GitMerge,
     /// A commit.
     GitCommit,
-    /// GitHub's mark with an action in the corner.
+    /// GitHub's unmodified brand mark, drawn beside the action.
+    Octocat,
+    /// An action glyph in a GitHub tool row.
     Github(GithubGlyph),
     /// Labels.
     Tag,
@@ -167,7 +169,8 @@ pub enum Icon {
     Waveform,
 }
 
-const SOURCES: [(Icon, &str); 70] = [
+const SOURCES: [(Icon, &str); 71] = [
+    (Icon::Octocat, github::OCTOCAT),
     (Icon::Wrench, include_str!("../assets/icons/wrench.svg")),
     (Icon::Mail, include_str!("../assets/icons/mail.svg")),
     (
@@ -455,6 +458,20 @@ fn source_of(icon: Icon) -> (usize, &'static str) {
     (at, SOURCES[at].1)
 }
 
+// Let the two symbols use 22 of the 24 gutter points without changing
+// the row or overlapping either badge ink or the branding mark.
+fn github_parts(icon: Icon, at: Point, ink: u8) -> [(Icon, Point, f32, u8); 2] {
+    [
+        (
+            Icon::Octocat,
+            Point::new(at.x - 3.0, at.y + 1.0),
+            12.0,
+            crate::theme::slots::GITHUB_MARK,
+        ),
+        (icon, Point::new(at.x + 11.0, at.y + 8.0), 8.0, ink),
+    ]
+}
+
 /// An icon `size` points square with its top-left corner at `at`, in the
 /// palette slot `ink`, on whole device pixels, in the chunk under
 /// construction.
@@ -466,19 +483,25 @@ pub fn put(
     ink: u8,
 ) {
     let scale = scale.0.max(1.0);
+    builder.use_atlas(atlas);
+    if matches!(icon, Icon::Github(_)) {
+        for (part, at, size, ink) in github_parts(icon, at, ink) {
+            builder.fore(glyph_at(atlas, part, at, size, scale, ink));
+        }
+    } else {
+        builder.fore(glyph_at(atlas, icon, at, size, scale, ink));
+    }
+}
+
+fn glyph_at(atlas: &Atlas, icon: Icon, at: Point, size: f32, scale: f32, ink: u8) -> Instance {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let px = (size * scale).round().max(1.0) as u32;
-    builder.use_atlas(atlas);
     let glyph = slot_of(atlas, icon, px);
     #[allow(clippy::cast_precision_loss)] // a few dozen pixels
     let edge = px as f32 / scale;
     let x = (at.x * scale).round() / scale;
     let y = (at.y * scale).round() / scale;
-    builder.fore(Instance::glyph(
-        Rect::new(x, y, edge, edge),
-        glyph,
-        Paint::indexed(ink),
-    ));
+    Instance::glyph(Rect::new(x, y, edge, edge), glyph, Paint::indexed(ink))
 }
 
 /// The icons of the chrome, drawn through one atlas.
@@ -565,6 +588,18 @@ impl Icons {
             return;
         }
         let scale = cx.scale().0;
+        if matches!(mark.icon, Icon::Github(_)) {
+            let at = Point::new(
+                node.x + (node.w - mark.size) / 2.0,
+                node.y + (node.h - mark.size) / 2.0,
+            );
+            let slot = mark_slot(cx, clip, last);
+            for (icon, at, size, ink) in github_parts(mark.icon, at, mark.slot) {
+                let instance = glyph_at(&self.atlas, icon, at, size, scale, ink);
+                cx.frame().mid(instance, slot);
+            }
+            return;
+        }
         // the SVG rasterizer limits a raster to twice the icon's own
         // size (24 points): that is far above any size used here
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -579,15 +614,23 @@ impl Icons {
         }
         let glyph = self.slot(mark.icon, px);
         let instance = Instance::glyph(bounds, glyph, Paint::indexed(mark.slot));
-        let slot = match *last {
-            Some((previous, slot)) if previous == clip => slot,
-            _ => {
-                let slot = cx.frame().slot(Slot::new(Point::default(), clip, 1.0));
-                *last = Some((clip, slot));
-                slot
-            }
-        };
+        let slot = mark_slot(cx, clip, last);
         cx.frame().mid(instance, slot);
+    }
+}
+
+fn mark_slot(
+    cx: &mut PaintCx,
+    clip: Rect,
+    last: &mut Option<(Rect, ev_draw::frame::SlotId)>,
+) -> ev_draw::frame::SlotId {
+    match *last {
+        Some((previous, slot)) if previous == clip => slot,
+        _ => {
+            let slot = cx.frame().slot(Slot::new(Point::default(), clip, 1.0));
+            *last = Some((clip, slot));
+            slot
+        }
     }
 }
 
@@ -631,23 +674,30 @@ mod tests {
     }
 
     #[test]
-    fn github_masks_have_distinct_native_size_glyphs_and_a_clear_cutout() {
-        let mut masks = std::collections::HashSet::new();
-        for &(glyph, source) in github::SOURCES {
-            let svg = ev_raster::svg::prepare(source).expect("a valid GitHub SVG");
-            let image = svg.render(16, 16).expect("native-size mask");
-            assert!(image.rgba.as_chunks::<4>().0.iter().any(|p| p[3] > 200));
-            assert!(masks.insert(image.rgba), "duplicate action mask: {glyph:?}");
+    fn github_badges_fit_the_gutter_separately_from_the_mark() {
+        for px in [8, 16] {
+            let mut masks = std::collections::HashSet::new();
+            for &(glyph, source) in github::SOURCES {
+                let svg = ev_raster::svg::prepare(source).expect("a valid GitHub SVG");
+                let image = svg.render(px, px).expect("native-size badge");
+                assert!(
+                    image.rgba.as_chunks::<4>().0.iter().any(|p| p[3] > 150),
+                    "{glyph:?} at {px}"
+                );
+                assert!(masks.insert(image.rgba), "duplicate action mask: {glyph:?}");
+            }
         }
 
-        let (_, svg) = source_of(Icon::Github(GithubGlyph::OpenPull));
-        let image = ev_raster::svg::prepare(svg)
-            .unwrap()
-            .render(82, 82)
-            .unwrap();
-        let alpha = |x: usize, y: usize| image.rgba[(y * 82 + x) * 4 + 3];
-        assert_eq!(alpha(32, 4), 255, "Octocat stays visible");
-        assert_eq!(alpha(60, 40), 0, "the bite cuts through the mark");
-        assert_eq!(alpha(60, 60), 255, "the badge stays visible");
+        let icon = Icon::Github(GithubGlyph::OpenPull);
+        use crate::theme::slots;
+        let [
+            (brand, left, large, brand_ink),
+            (badge, right, small, action_ink),
+        ] = github_parts(icon, Point::new(4.0, 1.0), slots::FAILED);
+        assert_eq!((brand, badge), (Icon::Octocat, icon));
+        assert_eq!((brand_ink, action_ink), (slots::GITHUB_MARK, slots::FAILED));
+        assert!(left.x >= 0.0 && right.x + small <= 24.0);
+        assert!(left.y + large <= 18.0 && right.y + small <= 18.0);
+        assert!(left.x + large < right.x && left.y < right.y);
     }
 }

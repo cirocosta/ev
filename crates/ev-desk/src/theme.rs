@@ -33,6 +33,8 @@ pub mod slots {
     pub const QUESTION_HOVER: u8 = 61;
     /// The question button's fill while it is down.
     pub const QUESTION_PRESSED: u8 = 62;
+    /// The black or white GitHub mark, independent of tool state.
+    pub const GITHUB_MARK: u8 = 63;
     /// Code and tool output blocks: [`FILL_1`].
     pub const CODE_BG: u8 = FILL_1;
     /// The code fill over the preview background, opaque across chunk joins.
@@ -215,6 +217,7 @@ const COLORS: &[(u8, u32, u32)] = &[
     (slot::PRESS, 0xeeee_f129, 0x2426_2d26),
     (slot::FOCUS, 0x8ab4_f8ff, 0x3567_adff),
     (slots::FAINT, 0x8d90_9bff, 0x7379_84ff),
+    (slots::GITHUB_MARK, 0xffff_ffff, 0x0000_00ff),
     (slots::FILL_1, 0xeeee_f112, 0x2426_2d0f),
     (slots::BUBBLE, 0xeeee_f11c, 0x2426_2d1a),
     (slots::ACTIVE_TAB, 0x3a3c_45ff, 0xd2db_eaff),
