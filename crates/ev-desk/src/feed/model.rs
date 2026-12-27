@@ -909,12 +909,7 @@ impl FeedList {
     fn feed_row(&self, index: usize) -> Option<FeedRow> {
         #[cfg(feature = "probe")]
         self.count_read();
-        let mut around = self
-            .rows
-            .range(index.saturating_sub(1)..index.saturating_add(2));
-        let first = around.next()?;
-        let row = if index == 0 { first } else { around.next()? };
-        let after = around.next();
+        let (row, after) = self.rows.get_with_next(index)?;
         let mut next = after.map_or(Next::Other, |r| Next::of(&r.body));
         let clip = self.clips.get(row.id.0).copied();
         let mut default = default_fold(row, next, self.compact, clip.as_ref());
