@@ -457,7 +457,8 @@ impl Manager {
         })
     }
 
-    /// Admit only selected independent reads for execution outside the manager lock.
+    /// Admit selected built-in reads for execution outside the manager lock.
+    /// Group eligibility is narrower: a watch releases the lock but is not grouped.
     pub fn builtin_call(
         &self,
         name: &str,
@@ -467,15 +468,18 @@ impl Manager {
         let builtin = self
             .builtin
             .as_ref()
-            .filter(|builtin| builtin.name() == server && builtin.independent_read(tool))?;
-        Some((|| {
-            check_object(args)?;
-            let (builtin, tool, args) = (builtin.clone(), tool.to_owned(), args.clone());
-            Ok(move |cancel: &AtomicBool| {
-                check_cancel(cancel)?;
-                builtin.call(&tool, &args, cancel)
-            })
-        })())
+            .filter(|builtin| builtin.name() == server)?;
+        if let Err(error) = check_object(args) {
+            return Some(Err(error));
+        }
+        if !matches!(builtin.effect(tool, args), Ok(None)) {
+            return None;
+        }
+        let (builtin, tool, args) = (builtin.clone(), tool.to_owned(), args.clone());
+        Some(Ok(move |cancel: &AtomicBool| {
+            check_cancel(cancel)?;
+            builtin.call(&tool, &args, cancel)
+        }))
     }
 
     pub fn call(&mut self, name: &str, args: &Value, cancel: &AtomicBool) -> Result<ToolResult> {
