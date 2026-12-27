@@ -100,6 +100,9 @@ pub struct OperationRequest {
     /// `squash`, `merge` or `rebase`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_method: Option<String>,
+    /// A review's inline comments, posted with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments: Option<Vec<super::ReviewComment>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -457,19 +460,7 @@ impl Service {
 
     async fn authorized(&self, record: &Record) -> Result<()> {
         let settings = self.settings()?;
-        let listed = settings
-            .repositories
-            .iter()
-            .any(|repository| repository.eq_ignore_ascii_case(&record.repository));
-        if !listed {
-            return Err(SessionError::new(
-                ErrorCode::Forbidden,
-                format!(
-                    "{} is not a repository this server is configured for",
-                    record.repository
-                ),
-            ));
-        }
+        settings.check_allowed(&record.repository)?;
         let settings = self.credentialed(settings).await?;
         if super::credential(&settings) != record.credential {
             return Err(SessionError::new(
@@ -1214,26 +1205,8 @@ impl Service {
             .ok_or_else(|| {
                 SessionError::unavailable("could not verify the GitHub account; nothing was sent")
             })?;
-        let number = record.request.number.unwrap_or_default();
-        let path = format!("/pulls/{number}");
-        let pull = self.get(access, &path, &[], "pull request").await?;
-        if positive_number(&pull.body) != Some(number)
-            || !text(&pull.body["base"]["repo"], "full_name")
-                .eq_ignore_ascii_case(&record.repository)
-        {
-            return Err(SessionError::unavailable(
-                "could not verify the GitHub pull request; nothing was sent",
-            ));
-        }
-        let head = text(&pull.body["head"], "sha");
-        if text(&pull.body, "state") != "open" || Some(head) != record.request.commit_id.as_deref()
-        {
-            record.current = json!({"head_sha": head});
-            return Err(SessionError::conflict(
-                "pull request is closed or its reviewed head changed; nothing was sent",
-            ));
-        }
-        Ok(())
+        self.check_review(access, &record.request, &mut record.current)
+            .await
     }
 
     /// The one request of a write. It is never repeated here: a reply that
@@ -1411,6 +1384,11 @@ impl Service {
         self.state.join("operations")
     }
 
+    /// Whether a write was submitted under `id`.
+    pub(super) fn recorded(&self, id: &str) -> Result<bool> {
+        Ok(self.load(id)?.is_some())
+    }
+
     fn load(&self, id: &str) -> Result<Option<Record>> {
         let path = self.operations().join(format!("{id}.json"));
         match ev_store::fs::read(&path, 1 << 20) {
@@ -1480,7 +1458,7 @@ fn label_membership_confirmed(step: &LabelStep, body: &Value) -> bool {
     })
 }
 
-fn positive_number(body: &Value) -> Option<u64> {
+pub(super) fn positive_number(body: &Value) -> Option<u64> {
     body["number"].as_u64().filter(|number| *number > 0)
 }
 
@@ -1621,6 +1599,15 @@ fn upstream(request: &OperationRequest) -> (Method, String, Value) {
             );
             put("commit_id", request.commit_id.clone().map(Value::from));
             put("event", request.event.clone().map(Value::from));
+            put(
+                "comments",
+                request.comments.as_ref().map(|comments| {
+                    comments
+                        .iter()
+                        .map(super::ReviewComment::upstream)
+                        .collect()
+                }),
+            );
             (Method::POST, format!("/pulls/{number}/reviews"))
         }
         "comment.create" => {
@@ -1781,6 +1768,7 @@ pub(super) fn write_fields(kind: &str) -> Result<(FieldNames, FieldNames)> {
                 "body",
                 "review_login",
                 "expected_login",
+                "comments",
             ],
             &["number", "commit_id", "event", "review_login"],
         ),
@@ -1907,12 +1895,11 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
                 .is_some_and(|method| merge::METHODS.contains(&method)),
         ),
         ("expect", r.expect.is_some(), r.expect.is_some()),
+        ("comments", r.comments.is_some(), r.comments.is_some()),
         (
             "path",
             r.path.is_some(),
-            r.path
-                .as_deref()
-                .is_some_and(|path| !path.is_empty() && path.len() <= 4096 && !path.contains('\0')),
+            r.path.as_deref().is_some_and(valid_path),
         ),
         (
             "side",
@@ -1943,7 +1930,13 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
     {
         return Err(SessionError::invalid(format!("{} needs {field}", r.kind)));
     }
-    Ok(())
+    r.comments.as_deref().map_or(Ok(()), |comments| {
+        super::review::validate_comments(comments, MAX_BODY)
+    })
+}
+
+pub(super) fn valid_path(path: &str) -> bool {
+    !path.is_empty() && path.len() <= 4096 && !path.contains('\0')
 }
 
 /// The digest of what a write asks for, to tell a retry from a reuse.

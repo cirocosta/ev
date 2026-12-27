@@ -40,11 +40,25 @@ impl GithubMcp {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
+        let review = (tool == "submit_review")
+            .then(|| write_args(args, "review.create"))
+            .transpose()?;
+        let prepare = async {
+            let access = self.service.approval_access(owner, name).await?;
+            // a person is not asked about a review that cannot be sent. one
+            // already recorded answers with its status instead.
+            if let Some((_, request)) = &review
+                && !self.service.recorded(&request.id)?
+            {
+                self.service
+                    .check_review(&access, request, &mut Value::Null)
+                    .await?;
+            }
+            crate::Result::Ok(access)
+        };
         let access = runtime.block_on(async {
             tokio::select! {
-                access = self.service.approval_access(owner, name) => {
-                    access.map_err(|e| Error(e.to_string()))
-                }
+                access = prepare => access.map_err(|e| Error(e.to_string())),
                 () = cancelled(cancel) => Err(Error("GitHub approval preview cancelled".into())),
             }
         })?;
@@ -205,10 +219,13 @@ impl GithubMcp {
                 let mut result = service.pull_files(owner, repo, number, page).await?;
                 if let Some(items) = result["items"].as_array_mut() {
                     for item in items {
-                        if item["path"].as_str() != a.path.as_deref() {
+                        if a.patches != Some(true) && item["path"].as_str() != a.path.as_deref() {
                             item.as_object_mut().expect("file row").remove("patch");
                         }
                     }
+                }
+                if a.patches == Some(true) {
+                    fit_patches(&mut result)?;
                 }
                 Ok(result)
             }
@@ -330,6 +347,7 @@ struct ReadArgs {
     page: Option<u32>,
     state: Option<String>,
     path: Option<String>,
+    patches: Option<bool>,
     job_id: Option<u64>,
     comment_id: Option<u64>,
     offset: Option<u64>,
@@ -391,8 +409,8 @@ const READS: &[Read] = &[
     ),
     (
         "list_pull_files",
-        "List a page of PR changed files, pinned to head and base. Pass an exact path on that page to include its patch, if available.",
-        &["number", "page", "path"],
+        "List a page of PR changed files, pinned to head and base. Set patches to include every patch on that page that fits the reply; read one marked omitted by its exact path, and one marked too_large from the checkout.",
+        &["number", "page", "path", "patches"],
         &["number"],
     ),
     (
@@ -457,7 +475,7 @@ const WRITES: &[(&str, &str, &str)] = &[
     (
         "submit_review",
         "review.create",
-        "Submit a formal PR review at the named commit as review_login",
+        "Submit a formal PR review at the named commit as review_login, with its inline comments in one write. Refused before approval if the head moved, or if a comment is outside the diff",
     ),
     (
         "post_inline_comment",
@@ -494,7 +512,7 @@ fn property(name: &str) -> Value {
         }
         "offset" | "before" => json!({"type":"integer","minimum":0}),
         "wait_seconds" => json!({"type":"integer","minimum":0,"maximum":30}),
-        "draft" | "resolved" => json!({"type":"boolean"}),
+        "draft" | "resolved" | "patches" => json!({"type":"boolean"}),
         "labels" | "add" | "remove" => json!({"type":"array","items":{"type":"string"}}),
         "operation_id" => {
             json!({"type":"string","pattern":"^[0-9a-f]{32}$","description":"32 lowercase hex characters. Keep this ID for status lookup; never change it to retry an uncertain write."})
@@ -512,6 +530,9 @@ fn property(name: &str) -> Value {
             json!({"type":"string","enum":["issue","pull","comments","reviews","threads"]})
         }
         "side" => json!({"type":"string","enum":["LEFT","RIGHT"]}),
+        "comments" => {
+            json!({"type":"array","minItems":1,"maxItems":50,"description":"Inline comments on source lines of the diff: RIGHT for added or unchanged lines, LEFT for deleted ones. start_line begins a range that ends at line, in one hunk.","items":{"type":"object","additionalProperties":false,"required":["path","side","line","body"],"properties":{"path":property("path"),"side":property("side"),"start_line":property("line"),"line":property("line"),"body":property("body")}}})
+        }
         "event" => json!({"type":"string","enum":["COMMENT","APPROVE","REQUEST_CHANGES"]}),
         _ => json!({"type":"string"}),
     }
@@ -603,6 +624,7 @@ fn read_args(tool: &str, args: &Value) -> Result<ReadArgs> {
             && matches!(tool, "get_issue" | "get_pull_request")
             && out.section.is_none())
         || (out.offset.is_some() && out.before.is_some())
+        || (out.path.is_some() && out.patches.is_some())
         || (tool == "get_body"
             && out.offset.is_some_and(|offset| offset > 0)
             && out.body_version.is_none())
@@ -821,6 +843,38 @@ fn trim_body(row: &mut Value, limit: usize, trimmed: &mut bool) {
         row["body_truncated"] = json!(true);
         *trimmed = true;
     }
+}
+
+/// Drops the patches that would take the reply over the size the model reads,
+/// keeping the smaller ones after a large one.
+fn fit_patches(result: &mut Value) -> crate::Result<()> {
+    let mut patches = Vec::new();
+    for item in result["items"].as_array_mut().into_iter().flatten() {
+        patches.push(item["patch"].take());
+    }
+    result["patches_omitted"] = json!(patches.len());
+    let mut size = serde_json::to_vec(result)?.len();
+    let mut omitted = 0;
+    for (item, patch) in result["items"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .zip(patches)
+    {
+        if patch.is_null() {
+            continue;
+        }
+        let added = serde_json::to_vec(&patch)?.len();
+        if size + added <= ev_tools::MAX_OUTPUT {
+            size += added;
+            item["patch"] = patch;
+        } else {
+            item["patch_state"] = json!("omitted");
+            omitted += 1;
+        }
+    }
+    result["patches_omitted"] = json!(omitted);
+    Ok(())
 }
 
 fn reply(value: Value) -> Result<ToolResult> {

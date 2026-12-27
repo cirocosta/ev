@@ -4,11 +4,11 @@ See the [main route reference](http-api-routes.md) for the access legend,
 server and session routes.
 
 ## GitHub
-These routes act with the server's GitHub credential on the repositories that `$EV_HOME/github.json` lists. Without that file they answer `503`; for an unlisted repository, `403`.
+These routes act with the server's GitHub credential: the token in `$EV_HOME/github.json`, or else the machine's GitHub CLI login. Without either they answer `503`. If the file lists `repositories`, any other repository answers `403`.
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |
-| `GET /v1/github` | client | The account and the configured repositories. |
+| `GET /v1/github` | client | The account and the repositories `github.json` lists; empty if it lists none. |
 | `GET /v1/github/repos/{owner}/{name}` | client | The account's permission in the repository and separate `open_issues` and `open_pulls` totals when GitHub provides them. A draft pull request counts as open. An unknown total is null. Use `view=viewer` for account and branch metadata or `view=counts` for totals alone. |
 | `GET /v1/github/repos/{owner}/{name}/labels` | client | Read a page of the label catalog. |
 | `GET /v1/github/repos/{owner}/{name}/issues` | client | A page of issues. Query: `state` (`open`, `closed`, `all`), `page`. |
