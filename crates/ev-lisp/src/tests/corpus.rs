@@ -70,7 +70,10 @@ fn every_corpus_program_ends_as_expected_however_it_is_run() {
             Ok(text) => {
                 Replay::parse(&text).unwrap_or_else(|error| panic!("{name}.jsonl: {error}"))
             }
-            Err(_) => Replay::empty(),
+            // a program that calls nothing has none; one that cannot be
+            // read is not a program that calls nothing.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Replay::empty(),
+            Err(error) => panic!("{name}.jsonl: {error}"),
         };
         let actual = ends(name, &read("lisp").unwrap(), &recording);
         if std::env::var("EV_LISP_BLESS").as_deref() == Ok("1") {
