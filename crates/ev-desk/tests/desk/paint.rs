@@ -1901,6 +1901,112 @@ fn process_line(process: Option<ev_live::row::ProcessStatus>) -> ev_live::row::T
 }
 
 #[test]
+fn calls_without_process_reports_show_their_status_at_the_right() {
+    let bench = Bench::new();
+    for (state, expected, ink) in [
+        (ToolState::Running, "Running", ev_ui::slot::TEXT_DIM),
+        (ToolState::Failed, "Failed", ev_desk::theme::slots::FAILED),
+        (
+            ToolState::Interrupted,
+            "Interrupted",
+            ev_desk::theme::slots::FAILED,
+        ),
+    ] {
+        let mut line = process_line(None);
+        line.name = "grep_files".into();
+        line.verb = "Search".into();
+        line.hint = "really long search preview · +10 more".into();
+        line.state = state;
+        line.reason = None;
+        let row = FeedRow::standalone(
+            ev_live::Row {
+                id: ev_live::RowId(1),
+                rev: 1,
+                depth: 1,
+                fold: Fold::Closed,
+                body: Arc::new(RowBody::Tool(line)),
+            },
+            false,
+            false,
+            ev_desk::feed::model::Next::Other,
+        );
+        for width in [240.0, 840.0] {
+            let painted = bench.paint(&row, width, 1.0);
+            assert_eq!(
+                painted.ink_of(expected),
+                Some(ev_draw::color::Paint::indexed(ink)),
+                "{width}: {:?}",
+                painted.texts()
+            );
+            assert_eq!(
+                painted
+                    .texts()
+                    .iter()
+                    .filter(|label| label.as_str() == expected)
+                    .count(),
+                1
+            );
+        }
+    }
+}
+
+#[test]
+fn a_call_keeps_its_diagnostic_visible_without_overlapping_timing() {
+    let bench = Bench::new();
+    for (state, reason) in [
+        (
+            ToolState::Interrupted,
+            "Worker stopped before reporting an outcome",
+        ),
+        (
+            ToolState::Failed,
+            "The worker could not open the requested workspace",
+        ),
+    ] {
+        let mut line = process_line(None);
+        line.name = "grep_files".into();
+        line.verb = "Search all source files and generated documentation".into();
+        line.hint = "API_VERSION".into();
+        line.state = state;
+        line.reason = Some(reason.into());
+        line.duration_ms = Some(12_000);
+        let row = FeedRow::standalone(
+            ev_live::Row {
+                id: ev_live::RowId(1),
+                rev: 1,
+                depth: 2,
+                fold: Fold::None,
+                body: Arc::new(RowBody::Tool(line)),
+            },
+            false,
+            false,
+            ev_desk::feed::model::Next::Other,
+        );
+        let wide = bench.paint(&row, 900.0, 1.0);
+        assert!(
+            wide.texts().iter().any(|text| text.contains(reason)),
+            "{:?}",
+            wide.texts()
+        );
+        for width in [230.0, 270.0, 340.0, 430.0] {
+            let narrow = bench.paint(&row, width, 1.0);
+            let mut spans: Vec<_> = narrow
+                .chunk
+                .texts()
+                .iter()
+                .map(|place| (place.origin.x, place.origin.x + place.lines.lines[0].width))
+                .collect();
+            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert!(
+                spans.windows(2).all(|pair| pair[0].1 <= pair[1].0 + 0.1),
+                "{width}: {:?}",
+                narrow.texts()
+            );
+        }
+    }
+}
+
+#[test]
 fn a_process_surface_says_where_the_process_stands_unless_it_completed() {
     use ev_live::row::ProcessStatus;
     let bench = Bench::new();

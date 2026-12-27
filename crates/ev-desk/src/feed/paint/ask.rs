@@ -387,14 +387,7 @@ fn question_header(c: &mut Canvas, q: &QuestionRow, state: &str, pending: bool) 
     let st = c.st;
     let (x, w) = (c.left, c.w);
     if pending {
-        // a kind icon in the gutter, as a call's: a "?" glyph sat off the
-        // icon column and smaller than the icons around it
-        c.gutter_kind(
-            crate::icons::Icon::MessageSquareText,
-            slots::FAINT,
-            x,
-            (0.0, LABEL),
-        );
+        c.gutter_kind(Icon::MessageSquareHelp, slots::FAINT, x, (0.0, LABEL));
     } else {
         c.gutter_chevron(c.row.open(), x, (0.0, LABEL));
     }
@@ -601,7 +594,7 @@ pub fn card(c: &mut Canvas, q: &AsyncQuestionRow) -> f32 {
     let look = c.row.card().cloned().unwrap_or_default();
     let waits = card_waits(q);
     c.gutter_kind(
-        crate::icons::Icon::MessageSquareText,
+        Icon::MessageSquareHelp,
         if waits { slots::QUESTION } else { slots::FAINT },
         x,
         (0.0, LABEL),

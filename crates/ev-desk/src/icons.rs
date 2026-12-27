@@ -80,8 +80,10 @@ pub enum Icon {
     Plug,
     /// Thinking.
     Brain,
-    /// Any other tool.
+    /// A completed step or successful outcome.
     CircleCheck,
+    /// A tool without a dedicated glyph.
+    Wrench,
     /// A call that runs.
     Loader,
     /// Copies a message.
@@ -102,6 +104,10 @@ pub enum Icon {
     RefreshCw,
     /// A line of the file list that says something went wrong.
     CircleAlert,
+    /// An error notice in the feed.
+    TriangleAlert,
+    /// A peer message in the feed.
+    Mail,
     /// An attachment chip that has no picture yet.
     Image,
     /// A chip's Retry.
@@ -110,6 +116,8 @@ pub enum Icon {
     Info,
     /// A view of a turn's prompt.
     MessageSquareText,
+    /// A question in the feed.
+    MessageSquareHelp,
     /// Back in the tab history.
     ArrowLeft,
     /// Forward in the tab history.
@@ -154,7 +162,17 @@ pub enum Icon {
     Waveform,
 }
 
-const SOURCES: [(Icon, &str); 66] = [
+const SOURCES: [(Icon, &str); 70] = [
+    (Icon::Wrench, include_str!("../assets/icons/wrench.svg")),
+    (Icon::Mail, include_str!("../assets/icons/mail.svg")),
+    (
+        Icon::TriangleAlert,
+        include_str!("../assets/icons/triangle-alert.svg"),
+    ),
+    (
+        Icon::MessageSquareHelp,
+        include_str!("../assets/icons/message-square-help.svg"),
+    ),
     (
         Icon::ListChecks,
         include_str!("../assets/icons/list-checks.svg"),
