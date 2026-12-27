@@ -715,6 +715,22 @@ impl Compiler {
             }
             "map" | "filter" | "sort-by" | "group-by" | "sum" => {
                 arity(n == 3, "item array expression")?;
+                if matches!(name, "sort-by" | "group-by")
+                    && let (Node::Name(array), Node::Name(item)) = (&args[0].node, &args[1].node)
+                    && self.scope.iter().any(|(n, _)| n == array)
+                    && !self.scope.iter().any(|(n, _)| n == item)
+                {
+                    let key = match &args[2].node {
+                        Node::Name(key) => key.as_str(),
+                        _ => "<key expression>",
+                    };
+                    return Err((
+                        format!(
+                            "{name}: the item name comes first; use ({name} {item} {array} {key})"
+                        ),
+                        args[0].at,
+                    ));
+                }
                 self.expr(&args[1])?;
                 let kind = match name {
                     "map" => Iter::Map,
