@@ -28,7 +28,7 @@ struct FeedRow: View {
             MarkdownText(source: text)
                 .textSelection(.enabled)
         case let .tool(t):
-            ApprovalCard(tool: t, model: model)
+            ToolLine(tool: t)
         case let .question(q):
             QuestionRow(item: q)
         case let .asyncQuestion(card):
@@ -329,30 +329,6 @@ struct MessageBubble: View {
     }
 }
 
-/// A call that waits for a decision, which is never folded away.
-struct ApprovalCard: View {
-    let tool: ToolItem
-    let model: SessionModel
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    var body: some View {
-        // the decision itself lives in the bottom bar, always in reach;
-        // here the call is a line of the record, marked by its raised
-        // hand as the one that waits. what the model meant it for goes
-        // above it, in its own words: the call and its state stay its own.
-        VStack(alignment: .leading, spacing: Space.tight) {
-            if let intent = tool.intent {
-                Text(intent)
-                    .font(.aside)
-                    .foregroundStyle(Theme.inkDim)
-                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
-                    .accessibilityIdentifier("approval-intent")
-            }
-            ToolLine(tool: tool)
-        }
-    }
-}
-
 struct ToolState: View {
     let tool: ToolItem
     /// How the call went, as the row read it from the result.
@@ -360,11 +336,9 @@ struct ToolState: View {
 
     var body: some View {
         Group {
-            if tool.awaitsDecision {
-                Image(systemName: "hand.raised.fill").foregroundStyle(Theme.waiting)
-            } else if tool.isRunning {
+            if tool.isRunning {
                 ProgressView().controlSize(.mini)
-            } else if tool.approved == false || tool.failed || tool.interrupted {
+            } else if tool.refused || tool.failed || tool.interrupted {
                 Image(systemName: "xmark").foregroundStyle(Theme.failed)
             } else if outcome.isBackground {
                 Image(systemName: "play").foregroundStyle(Theme.inkDim)
@@ -462,105 +436,5 @@ struct FullText: View {
         }
         .presentationDetents([.medium, .large])
         .presentationBackgroundInteraction(.enabled(upThrough: .medium))
-    }
-}
-
-/// The step-in card for a call that waits: what it would do, and the
-/// two answers, in the bottom bar where they cannot scroll away.
-struct ApprovalPrompt: View {
-    let approval: Approval
-    let model: SessionModel
-    /// Called once the server took an approval. the bar plays its haptic,
-    /// since this card may be gone by the time the answer is in.
-    let approved: () -> Void
-    @State private var working = false
-    @State private var denied = 0
-    @Environment(\.dynamicTypeSize) private var type
-    @Environment(\.readWhole) private var read
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Wants to use \(approval.tool)", systemImage: "hand.raised.fill")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Theme.waiting)
-            if !approval.effect.isEmpty {
-                Button {
-                    read?(Reading(title: "Approval Details", text: approval.effect))
-                } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: Space.close) {
-                        Text(inlineMarkdown(approval.effect))
-                            .font(.callout)
-                            .lineLimit(type.isAccessibilitySize ? 2 : 3)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Image(systemName: "chevron.right")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Theme.inkDim)
-                    }
-                    .frame(minHeight: 44)
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("Opens the full approval details")
-            }
-            Group {
-                // side by side the labels truncate at accessibility sizes;
-                // stacked, the answer most often given comes first.
-                if type.isAccessibilitySize {
-                    VStack(spacing: 10) { approve; deny }
-                } else {
-                    HStack(spacing: 10) { deny; approve }
-                }
-            }
-            .buttonBorderShape(.capsule)
-            .controlSize(.large)
-            // an approval replayed from history may already be decided
-            // further on; act only on the one that waits now.
-            .disabled(working || !live)
-        }
-        .padding(14)
-        .glassEffect(.regular, in: .rect(cornerRadius: Radius.panel))
-        .sensoryFeedback(.impact(weight: .medium), trigger: denied)
-    }
-
-    private var deny: some View {
-        Button(role: .destructive) {
-            decide(false)
-        } label: {
-            Label("Deny", systemImage: "xmark")
-                .frame(maxWidth: .infinity)
-        }
-        // filled, not glass: glass stays on the card around them.
-        .buttonStyle(.bordered)
-    }
-
-    private var approve: some View {
-        Button {
-            decide(true)
-        } label: {
-            Label("Approve", systemImage: "checkmark")
-                .foregroundStyle(Theme.onAccent)
-                .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.borderedProminent)
-    }
-
-    private var live: Bool {
-        model.caughtUp && model.state.pendingApproval?.id == approval.id
-    }
-
-    private func decide(_ approved: Bool) {
-        guard live else { return }
-        working = true
-        if !approved {
-            denied += 1
-        }
-        Task {
-            await model.decide(approval, approved: approved)
-            // success is the server's to say, not the tap's.
-            if approved, model.error == nil {
-                self.approved()
-            }
-            working = false
-        }
     }
 }

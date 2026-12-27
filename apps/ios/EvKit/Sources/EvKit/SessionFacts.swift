@@ -12,7 +12,7 @@ public extension SessionInfo {
     }
 
     /// What the details page lists of the session, in the order it reads:
-    /// where it works, then what it runs on, then who may do what. Only
+    /// where it works, then what it runs on, then who controls it. Only
     /// what the client already holds, and nothing that is empty. `machine`
     /// is what the app calls the machine that runs it, nil when it cannot
     /// tell: that is said, since a session always runs somewhere.
@@ -26,7 +26,6 @@ public extension SessionInfo {
             Fact(name: "Provider", value: provider),
             Fact(name: "Model", value: model),
             Fact(name: "Effort", value: effort.sentenceCased),
-            Fact(name: "Permissions", value: permissions.replacingOccurrences(of: "-", with: " ").sentenceCased),
             Fact(name: "Controlled by", value: controller),
         ]
         return all.filter { !$0.value.isEmpty }

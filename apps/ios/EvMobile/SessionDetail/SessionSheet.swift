@@ -2,8 +2,8 @@ import EvKit
 import SwiftUI
 
 /// A session's details, to read: its title whole, what it is about, its
-/// goal and plan when it has them, and where it works, on what, and with
-/// what permissions. It follows the session while open. What can be done
+/// goal and plan when it has them, and where it works and on what. It
+/// follows the session while open. What can be done
 /// with a session is in its menu; its labels, a detail like the others,
 /// are changed from here.
 struct SessionSheet: View {

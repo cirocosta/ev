@@ -8,7 +8,6 @@ import XCTest
 ///
 ///     send TEXT      type into the composer and tap Send
 ///     type TEXT      type into the composer without sending
-///     approve, deny  decide the waiting call
 ///     at X Y         tap that point of the screen, as fractions of it
 ///     pressat X Y    hold that point of the screen, as fractions of it
 ///     tap LABEL      tap the first button whose label contains LABEL
@@ -102,8 +101,6 @@ final class DriverTests: XCTestCase {
         switch op {
         case "send": send(app, arg)
         case "type": compose(app, arg)
-        case "approve": decide(app, "Approve")
-        case "deny": decide(app, "Deny")
         case "tap", "option":
             // a button first; else any element, such as a title with a menu.
             tap(
@@ -166,16 +163,6 @@ final class DriverTests: XCTestCase {
         composer.typeText(text)
         app.buttons["Send"].firstMatch.tap()
         return "sent\n"
-    }
-
-    private func decide(_ app: XCUIApplication, _ title: String) -> String {
-        let button = app.buttons[title]
-        for _ in 0 ..< 5 where button.exists && !button.isHittable {
-            app.swipeUp()
-        }
-        guard button.exists else { return "error: no \(title) button\n" }
-        button.tap()
-        return "done\n"
     }
 
     private func tap(_ element: XCUIElement, _ name: String) -> String {

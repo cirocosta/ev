@@ -86,7 +86,7 @@ private func list(_ count: Int, title: String) -> Data {
     for status in ["running", "provisioning"] {
         #expect(try session(status).isAtWork, "\(status)")
     }
-    for status in ["idle", "approval", "question", "closed", ""] {
+    for status in ["idle", "question", "closed", ""] {
         #expect(try !session(status).isAtWork, "\(status)")
     }
 }

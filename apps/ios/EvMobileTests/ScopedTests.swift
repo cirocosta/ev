@@ -37,7 +37,7 @@ private func placeholder(_ model: SessionsModel, _ scope: Scope, _ query: String
     }
     rows[0].status = "question"
     rows[1].status = "provisioning"
-    rows[3].status = "approval"
+    rows[3].status = "question"
 
     let shown = rows.sections(in: .label(app), query: " REPLAY ")
     #expect(shown.needs.map(\.id) == ["a", "d"])

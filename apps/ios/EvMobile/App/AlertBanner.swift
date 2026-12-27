@@ -1,7 +1,7 @@
 import EvKit
 import SwiftUI
 
-/// A question or approval of another session, over the top of
+/// A question of another session, over the top of
 /// whatever is on screen, as the system shows a notification: glass, a
 /// tap opens it, a flick up puts it away, and it leaves by itself.
 struct AlertBanner: View {
@@ -20,14 +20,14 @@ struct AlertBanner: View {
     var body: some View {
         Button(action: open) {
             HStack(spacing: Space.block) {
-                Image(systemName: symbol)
+                Image(systemName: "questionmark.bubble.fill")
                     .font(.title3)
                     .foregroundStyle(Theme.waiting)
                     .symbolEffect(.bounce, value: reduceMotion ? "" : alert.id)
                     .frame(width: 32)
                 VStack(alignment: .leading, spacing: Space.hair) {
                     HStack(alignment: .firstTextBaseline) {
-                        Text(alert.notice.title.isEmpty ? fallbackTitle : alert.notice.title)
+                        Text(title)
                             .font(.subheadline.weight(.semibold))
                         Spacer(minLength: Space.close)
                         if let machine {
@@ -89,17 +89,12 @@ struct AlertBanner: View {
         }
     }
 
-    private var symbol: String {
-        alert.notice.kind == "approval" ? "hand.raised.fill" : "questionmark.bubble.fill"
-    }
-
-    private var fallbackTitle: String {
-        alert.notice.kind == "approval" ? "Approval needed" : "Question"
+    private var title: String {
+        alert.notice.title.isEmpty ? "Question" : alert.notice.title
     }
 
     private var announcement: String {
-        [alert.notice.title.isEmpty ? fallbackTitle : alert.notice.title, alert.notice.detail]
-            .filter { !$0.isEmpty }.joined(separator: ": ")
+        [title, alert.notice.detail].filter { !$0.isEmpty }.joined(separator: ": ")
     }
 }
 

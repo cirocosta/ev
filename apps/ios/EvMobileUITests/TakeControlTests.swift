@@ -121,40 +121,4 @@ final class TakeControlTests: XCTestCase {
         let answers = try await server.count("answer", in: id)
         XCTAssertEqual(answers, 1)
     }
-
-    func testAnApprovalRefusedForControlOffersTakeControl() async throws {
-        let server = try server()
-        // a session that asks before it runs a command, made here, as the
-        // phone starts its own with the server's usual permissions.
-        let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        let cwd = NSTemporaryDirectory() + "ev-take-control-\(id.prefix(8))"
-        try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
-        _ = try await URLSession.shared.data(for: server.request(
-            "/v1/sessions", body: #"{"id":"\#(id)","cwd":"\#(cwd)","permissions":"ask"}"#
-        ))
-        try await server.command(id, #"{"type":"control.claim"}"#)
-        let input = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        let ask = "Run the shell command date and tell me what it printed."
-        try await server.command(id, #"{"type":"input.submit","id":"\#(input)","mode":"queue","text":"\#(ask)"}"#)
-        let app = XCUIApplication()
-        app.launchEnvironment = ["EV_URL": "\(server.url)#throwaway", "EV_TOKEN": server.token, "EV_OPEN": id]
-        app.launch()
-        let approve = app.buttons["Approve"].firstMatch
-        XCTAssertTrue(approve.waitForExistence(timeout: 90), "no approval was asked for")
-        // Desk holds control: the test claimed it before the phone opened.
-        approve.tap()
-        let take = app.buttons["take-control"].firstMatch
-        XCTAssertTrue(take.waitForExistence(timeout: 10), "the refusal offers Take Control")
-        keep("3-approval-refused", of: app)
-        let refused = try await server.count("decision", in: id)
-        XCTAssertEqual(refused, 0, "the refused decision was not recorded")
-        take.tap()
-        XCTAssertFalse(take.waitForExistence(timeout: 3), "control taken: the offer goes")
-        keep("4-approval-after-take-control", of: app)
-        let took = try await server.count("decision", in: id)
-        XCTAssertEqual(took, 0, "taking control sent no decision")
-        approve.tap()
-        let decided = try await server.count("decision", in: id)
-        XCTAssertEqual(decided, 1, "approved once, by the person")
-    }
 }

@@ -86,29 +86,25 @@ struct InterruptControlTests {
         #expect(!Self.asked(client).contains { $0.contains("control.claim") })
     }
 
-    /// An answer and an approval decision from a phone that does not
-    /// control the session (#1500): control comes only with the accepted
-    /// decision, never as a claim of its own.
-    @Test(arguments: [
-        Command.answer(question: "q1", answers: [Reply(options: [0])]),
-        Command.decide(approval: "a1", approved: true),
-    ])
-    func aGuardedServerTakesControlOnlyWithTheDecision(_ decision: Command) async throws {
+    /// An answer from a phone that does not control the session (#1500):
+    /// control comes only with the accepted answer, never as a claim of
+    /// its own.
+    @Test func aGuardedServerTakesControlOnlyWithTheAnswer() async throws {
         let client = ServerStub.client { n, _ in
             switch n {
             case 0: Self.notController
             default: ServerStub.Answer(body: Data(#"{"seq":0}"#.utf8))
             }
         }
-        try await client.commandClaiming("s", decision)
+        try await client.commandClaiming("s", .answer(question: "q1", answers: [Reply(options: [0])]))
         let asked = Self.asked(client)
         #expect(asked.count == 2)
         #expect(!asked.contains { $0.contains("control.claim") }, "no claim of its own")
         #expect(asked.last?.contains(#""take_control":true"#) == true)
     }
 
-    /// A stale decision the guarded server refuses moves no control.
-    @Test func aStaleGuardedDecisionChangesNoController() async {
+    /// A stale answer the guarded server refuses moves no control.
+    @Test func aStaleGuardedAnswerChangesNoController() async {
         let client = ServerStub.client { n, _ in
             switch n {
             case 0: Self.notController
@@ -120,23 +116,6 @@ struct InterruptControlTests {
         await #expect(throws: EvError.self) {
             try await client.commandClaiming("s", .answer(question: "q1", answers: [Reply(options: [0])]))
         }
-        #expect(!Self.asked(client).contains { $0.contains("control.claim") })
-    }
-
-    /// A guarded decision refused because a delegated approval needs control
-    /// taken first is not followed by a claim either.
-    @Test func aRefusedDelegatedDecisionIsNotClaimed() async {
-        let refusal = #"{"error":"take control explicitly before deciding a delegated approval","code":"conflict"}"#
-        let client = ServerStub.client { n, _ in
-            switch n {
-            case 0: Self.notController
-            default: ServerStub.Answer(status: 409, body: Data(refusal.utf8))
-            }
-        }
-        let error = await #expect(throws: EvError.self) {
-            try await client.commandClaiming("s", .decide(approval: "a1", approved: true))
-        }
-        #expect(error?.refusesControl == true, "said as control to take, for the person")
         #expect(!Self.asked(client).contains { $0.contains("control.claim") })
     }
 }

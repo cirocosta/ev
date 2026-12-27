@@ -13,7 +13,7 @@ struct PendingStartRetirementTests {
         let photo = Composer.Photo(bytes: Data([1]), mime: "image/png")
         _ = attempt.confirms(
             StartSettings(provider: "codex", model: "model", effort: "low"), projectID: nil,
-            permissions: "full-access", prompt: Draft(text: "hello", revision: 1),
+            prompt: Draft(text: "hello", revision: 1),
             photos: [StartPhoto(photo: photo)], issues: []
         )
         attempt.pairing = Endpoint(baseURL: server, token: "token", pairing: "pair")

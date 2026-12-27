@@ -3,8 +3,8 @@ import Foundation
 /// Where a link into the app leads, as the Home Screen widget's parts do:
 /// `ev://new`, `ev://new?speak=1`, `ev://new?live=1`, `ev://sessions`;
 /// and to one session, as an alert does: `ev://session?machine=…&id=…`,
-/// with `&question=…` or `&approval=…` for what it waits on. A pairing
-/// link (`ev://connect…`) is not one of these; see `Pairing`.
+/// with `&question=…` for what it waits on. A pairing link
+/// (`ev://connect…`) is not one of these; see `Pairing`.
 public enum Launch: Equatable, Sendable {
     /// The page that starts a session, and how it opens.
     case new(Opening)
@@ -56,8 +56,8 @@ public enum Launch: Equatable, Sendable {
 }
 
 /// One session of one machine, and what it waited on when the link was
-/// made. The question or approval is named by its id: a link made for one
-/// that has since been answered leads to the session and says so, and
+/// made. The question is named by its id: a link made for one that
+/// has since been answered leads to the session and says so, and
 /// never to the one that replaced it.
 public struct SessionLink: Hashable, Sendable {
     /// The machine's address, as the app keeps it.
@@ -67,7 +67,6 @@ public struct SessionLink: Hashable, Sendable {
 
     public enum Ask: Hashable, Sendable {
         case question(String)
-        case approval(String)
     }
 
     public init(server: URL, id: String, ask: Ask? = nil) {
@@ -84,7 +83,7 @@ public struct SessionLink: Hashable, Sendable {
         }
         self.init(
             server: server, id: id,
-            ask: item("question").map(Ask.question) ?? item("approval").map(Ask.approval)
+            ask: item("question").map(Ask.question)
         )
     }
 
@@ -96,10 +95,8 @@ public struct SessionLink: Hashable, Sendable {
         allowed.remove(charactersIn: "&=#+")
         let escape = { (value: String) in value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value }
         var pairs = [("machine", server.absoluteString), ("id", id)]
-        switch ask {
-        case let .question(id): pairs.append(("question", id))
-        case let .approval(id): pairs.append(("approval", id))
-        case nil: break
+        if case let .question(id)? = ask {
+            pairs.append(("question", id))
         }
         var components = URLComponents()
         components.scheme = "ev"

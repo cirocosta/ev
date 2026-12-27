@@ -105,9 +105,6 @@ struct SessionHeader: ViewModifier {
 
     private var state: String {
         let t = model.state
-        if t.pendingApproval != nil {
-            return "approval"
-        }
         if t.pendingQuestion != nil {
             return "question"
         }

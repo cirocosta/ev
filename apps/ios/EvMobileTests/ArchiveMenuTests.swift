@@ -39,16 +39,11 @@ import Testing
     }
 }
 
-/// A decision refused for control, by another client's hold or a delegated
-/// approval, says so in the words that bring Take Control (#1500); any
-/// other failure says what it was.
+/// A decision refused for control says so in the words that bring Take
+/// Control (#1500); any other failure says what it was.
 @MainActor @Test func aControlRefusalOffersTakeControl() {
     let held = EvError(status: 409, code: "not_controller", message: "another client controls this session")
-    let delegated = EvError(
-        status: 409, code: "conflict", message: "take control explicitly before deciding a delegated approval"
-    )
     #expect(SessionModel.saying(held)?.summary == SessionModel.controlRefusal)
-    #expect(SessionModel.saying(delegated)?.summary == SessionModel.controlRefusal)
     let stale = EvError(status: 409, code: "conflict", message: "answer for a question that does not wait")
     #expect(SessionModel.saying(stale)?.summary != SessionModel.controlRefusal)
 }

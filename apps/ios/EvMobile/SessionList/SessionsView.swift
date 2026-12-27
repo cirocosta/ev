@@ -319,14 +319,11 @@ struct SessionsView: View {
         }
     }
 
-    /// What a long press can settle without opening the session: an
-    /// approval, or a question with one single-choice query.
+    /// What a long press can settle without opening the session: a
+    /// question with one single-choice query.
     @ViewBuilder
     private func decisions(for s: SessionInfo) -> some View {
-        if s.approval != nil {
-            Button("Approve", systemImage: "checkmark") { Task { await model.decide(s, approved: true) } }
-            Button("Deny", systemImage: "xmark", role: .destructive) { Task { await model.decide(s, approved: false) } }
-        } else if let q = s.question, q.questions.count == 1, let query = q.questions.first, !query.multiple {
+        if let q = s.question, q.questions.count == 1, let query = q.questions.first, !query.multiple {
             Section(query.question) {
                 ForEach(Array(query.options.enumerated()), id: \.offset) { i, option in
                     Button(option.recommended ? "\(option.title) (suggested)" : option.title) {

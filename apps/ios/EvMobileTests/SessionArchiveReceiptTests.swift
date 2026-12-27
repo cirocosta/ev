@@ -5,7 +5,7 @@ import Testing
 
 /// A replacement has reached the list while the success for an archive of
 /// the old session is still on its way. The success belongs to the old row.
-@MainActor @Test(arguments: ["running", "approval"])
+@MainActor @Test(arguments: ["running", "question"])
 func aDelayedArchiveSuccessPreservesAnAlreadyVisibleReplacement(status: String) async throws {
     let server = try #require(URL(string: "http://archive.test:7448"))
     let client = EvClient(endpoint: Endpoint(baseURL: server, token: ""))
@@ -29,7 +29,7 @@ func aDelayedArchiveSuccessPreservesAnAlreadyVisibleReplacement(status: String) 
     #expect(model.session(ref)?.incarnation == "replacement")
     #expect(model.machineCounts == [server: 1])
     #expect(model.machines[0].running == (status == "running" ? 1 : 0))
-    #expect(model.machines[0].waiting == (status == "approval" ? 1 : 0))
+    #expect(model.machines[0].waiting == (status == "question" ? 1 : 0))
     await lists.settle(requests: 3)
     #expect(lists.tags[2] == "replacement", "the current snapshot still matches the server's tag")
     lists.answerUnchanged(2)

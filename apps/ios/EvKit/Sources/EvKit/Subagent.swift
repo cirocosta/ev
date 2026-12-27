@@ -23,9 +23,9 @@ public struct SubagentCall: Equatable, Sendable {
     public var result: String?
 
     /// Nil for a call that is not to a subagent, and for one that stops a
-    /// child or lists models: those read as ordinary calls.
+    /// child, lists models or was refused: those read as ordinary calls.
     public init?(_ tool: ToolItem) {
-        guard tool.call.name == "subagent" else { return nil }
+        guard tool.call.name == "subagent", !tool.refused else { return nil }
         let arg = { (key: String) in tool.call.arguments[key]?.string ?? "" }
         guard arg("action").isEmpty else { return nil }
         task = arg("task")

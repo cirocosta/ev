@@ -36,9 +36,8 @@ func fold(_ name: String) throws -> Transcript {
     }
 }
 
-@Test func approvalIsDecidedAndToolGetsResult() throws {
+@Test func anApprovedCallGetsItsResult() throws {
     let t = try fold("approval.jsonl")
-    #expect(t.pendingApproval == nil)
     #expect(!t.isRunning)
     let tools = t.items.compactMap {
         if case let .tool(x) = $0.kind {
@@ -48,8 +47,8 @@ func fold(_ name: String) throws -> Transcript {
         }
     }
     let approved = try #require(tools.first { $0.approval != nil })
-    #expect(approved.approval?.tool == "subagent")
-    #expect(approved.approved == true)
+    #expect(approved.call.name == "subagent")
+    #expect(approved.approved == true && !approved.refused)
     #expect(approved.result != nil)
     #expect(approved.call.arguments["machine"]?.string == "xps")
 }
@@ -232,7 +231,7 @@ func fold(_ name: String) throws -> Transcript {
         }
     }
     #expect(!groups.isEmpty)
-    // no tool row is left outside a group unless it waits for a decision.
+    // no tool row is left outside a group.
     #expect(!t.blocks.contains {
         if case let .item(i) = $0, case .tool = i.kind {
             true
@@ -243,21 +242,6 @@ func fold(_ name: String) throws -> Transcript {
     let shells = groups.flatMap(\.self).filter { $0.call.name == "shell" }.count
     let summary = ToolSummary.describe(groups.flatMap(\.self))
     #expect(summary.hasPrefix(shells == 1 ? "Ran a command" : "Ran \(shells) commands"))
-}
-
-@Test func waitingCallStandsAlone() throws {
-    var t = Transcript()
-    for e in try events("approval.jsonl").prefix(6) {
-        t.apply(e)
-    }
-    #expect(t.pendingApproval != nil)
-    #expect(t.blocks.contains {
-        if case let .item(i) = $0, case let .tool(tool) = i.kind {
-            tool.awaitsDecision
-        } else {
-            false
-        }
-    })
 }
 
 @Test func inputsStayQueuedUntilDelivered() throws {

@@ -72,9 +72,8 @@ struct BulkArchiveTests {
     @Test func onlyIdleSessionsArePickable() throws {
         #expect(try row("1", "idle").pickable)
         #expect(try !row("2", "running").pickable)
-        #expect(try !row("3", "approval").pickable)
-        #expect(try !row("4", "question").pickable)
-        #expect(try !row("5", "provisioning").pickable)
+        #expect(try !row("3", "question").pickable)
+        #expect(try !row("4", "provisioning").pickable)
     }
 
     /// Picked idle rows go through the single-row archive; one picked as a

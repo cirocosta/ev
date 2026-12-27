@@ -38,8 +38,7 @@ public enum Command: Encodable, Sendable {
     /// interrupt, under one lock.
     case interrupt(turn: String?, takeControl: Bool = false, expectedIncarnation: String? = nil)
     /// `takeControl` takes control only if the server accepts this
-    /// decision, under one lock.
-    case decide(approval: String, approved: Bool, reason: String? = nil, takeControl: Bool = false)
+    /// answer, under one lock.
     case answer(question: String, answers: [Reply], reason: String? = nil, takeControl: Bool = false)
     case changeSettings(
         provider: String? = nil,
@@ -86,7 +85,7 @@ public enum Command: Encodable, Sendable {
 
     private enum Keys: String, CodingKey {
         case type, id, text, mode, attachments, input, expect, turn, lineage
-        case approval, approved, reason, question, answers
+        case reason, question, answers
         case provider, model, effort, enabled, objective, implementation, version, content, goal
         case title, revision
         case request = "request_id"
@@ -114,7 +113,7 @@ public enum Command: Encodable, Sendable {
         case let .discard(input):
             try c.encode("input.discard", forKey: .type)
             try c.encode(input, forKey: .input)
-        case .interrupt, .decide, .answer:
+        case .interrupt, .answer:
             try encodeResponse(into: &c)
         case .changeSettings, .setPlanning:
             try encodeSettings(into: &c)
@@ -200,12 +199,6 @@ public enum Command: Encodable, Sendable {
             }
             try c.encodeIfTrue(takeControl, forKey: .takeControl)
             try c.encodeIfPresent(incarnation, forKey: .expectedIncarnation)
-        case let .decide(approval, approved, reason, takeControl):
-            try c.encode("approval.decide", forKey: .type)
-            try c.encode(approval, forKey: .approval)
-            try c.encode(approved, forKey: .approved)
-            try c.encodeUnlessEmpty(reason, forKey: .reason)
-            try c.encodeIfTrue(takeControl, forKey: .takeControl)
         case let .answer(question, answers, reason, takeControl):
             try c.encode("question.answer", forKey: .type)
             try c.encode(question, forKey: .question)
@@ -375,8 +368,6 @@ extension Command {
             .goalActionGuarded(action, expectedIncarnation: life, expect: expect, takeControl: true)
         case let .interrupt(turn?, false, incarnation) where !turn.isEmpty:
             .interrupt(turn: turn, takeControl: true, expectedIncarnation: incarnation)
-        case let .decide(approval, approved, reason, false):
-            .decide(approval: approval, approved: approved, reason: reason, takeControl: true)
         case let .answer(question, answers, reason, false):
             .answer(question: question, answers: answers, reason: reason, takeControl: true)
         default: nil
@@ -406,7 +397,6 @@ extension Command {
         case .claimControlGuarded: true
         case let .setGoal(_, _, _, _, takeControl), let .goalActionGuarded(_, _, _, takeControl): takeControl
         case let .interrupt(_, takeControl, _): takeControl
-        case let .decide(_, _, _, takeControl): takeControl
         case let .answer(_, _, _, takeControl): takeControl
         default: false
         }

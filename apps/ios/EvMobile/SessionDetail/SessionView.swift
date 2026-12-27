@@ -529,9 +529,7 @@ private struct Announcer: View {
         Color.clear
             .sensoryFeedback(.warning, trigger: model.attentionTick)
             .onChange(of: model.attentionTick) {
-                AccessibilityNotification.Announcement(
-                    model.state.pendingQuestion != nil ? "The session has a question" : "The session waits for approval"
-                ).post()
+                AccessibilityNotification.Announcement("The session has a question").post()
             }
             .onChange(of: model.state.endedTurns) { old, new in
                 guard model.caughtUp, new > old else { return }

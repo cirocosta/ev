@@ -1,9 +1,9 @@
 import EvKit
 import SwiftUI
 
-/// The app's home: say what to do, and a session starts. Where it runs,
-/// on what model, and with what permissions are quiet menus with good
-/// defaults; Start sends the first message in a new session.
+/// The app's home: say what to do, and a session starts. Where it runs
+/// and on what model are quiet menus with good defaults; Start sends the
+/// first message in a new session.
 struct NewSessionView: View {
     /// Set by a link that asked to dictate or for live voice: the page
     /// listens at once, or starts a session to talk to.
@@ -26,7 +26,6 @@ struct NewSessionView: View {
     /// The model by its provider, and its effort: one choice. A name alone
     /// does not say whose model it is when two providers share it.
     @State var selection = ModelSelection(choice: ModelChoice(provider: "", model: ""), effort: "")
-    @State private var permissions = "full-access"
     @State var catalogRead: (key: StartCatalogKey, models: Catalog?)?
     @State var catalogRetry = 0
     @State private var starting = false
@@ -174,7 +173,7 @@ struct NewSessionView: View {
         } model: {
             StartModelPicker(
                 catalog: catalog, catalogAnswered: currentCatalog != nil, usualName: usualName,
-                selection: $selection, permissions: $permissions
+                selection: $selection
             ) {
                 error = nil
                 catalogRetry += 1
@@ -318,7 +317,7 @@ private extension NewSessionView {
         }
         // a resume sends the photos of its first try, as its words.
         guard attempt.confirms(
-            now, projectID: projectID, permissions: permissions, prompt: payload?.draft,
+            now, projectID: projectID, prompt: payload?.draft,
             photos: payload?.photos ?? [], issues: issues
         ) else {
             sessionStart.attempt = attempt // the menu moved on since it was sent: said once.
@@ -536,7 +535,6 @@ private extension NewSessionView {
         project = restored.project
         labels = restored.labels ?? []
         machine = start.server
-        permissions = start.permissions ?? permissions
     }
 
     /// The person would rather send the draft under the same id. An

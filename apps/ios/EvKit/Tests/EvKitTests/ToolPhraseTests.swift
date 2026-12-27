@@ -10,8 +10,7 @@ private func read(_ id: String, running: Bool = false) throws -> ToolItem {
 }
 
 /// One row, keyed by its first call, shows runs of different keys over
-/// its life: A to C settle and get a phrase, D waits for approval in a
-/// block of its own, then joins the run. The phrase of A to C is not one
+/// its life: A to C settle and get a phrase, then D joins the run. The phrase of A to C is not one
 /// of A to D: the row is back to its tally, in text and for VoiceOver,
 /// which read the same value, until the new run has a phrase (#1313).
 @Test func aPhraseIsOfTheRunItWasMadeFor() throws {
@@ -117,9 +116,12 @@ struct ToolPhraseOutcomeTests {
 
     @Test func aDeniedOrSkippedCallKeepsTheTally() throws {
         var tools = try ["first", "second", "third"].map { try read($0) }
+        tools[1].approval = "ap"
+        #expect(ToolDigest.key(of: tools, after: "", scope: "s") == nil, "never decided")
         tools[1].approved = false
         #expect(ToolDigest.key(of: tools, after: "", scope: "s") == nil)
-        tools[1].approved = nil
+        tools[1].approved = true
+        #expect(ToolDigest.key(of: tools, after: "", scope: "s") != nil)
         tools[1].skipped = true
         #expect(ToolDigest.key(of: tools, after: "", scope: "s") == nil)
     }

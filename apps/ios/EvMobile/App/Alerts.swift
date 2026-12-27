@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Tells the person when a session other than the one on screen waits on
 /// them: follows each machine's notifications while the app is active
-/// and shows a question or approval as a banner. A banner stays put
+/// and shows a question as a banner. A banner stays put
 /// while others arrive, which wait behind it, so a banner VoiceOver
 /// focuses is not taken from under it (#1407). The streams
 /// read and decode off the main actor; each frame costs it a fold into a
@@ -13,7 +13,7 @@ import SwiftUI
 /// frame redraws nothing beneath.
 @MainActor @Observable
 final class Alerts {
-    /// A question or approval of one session, on one machine.
+    /// A question of one session, on one machine.
     struct Alert: Identifiable, Equatable {
         let server: URL
         let notice: Notice
@@ -37,7 +37,7 @@ final class Alerts {
     /// newest is shown next. Bounded: Needs you lists every one.
     @ObservationIgnored private var queued: [Alert] = []
     private static let queueLimit = 8
-    /// A question or approval a link asked to open, until the session's
+    /// A question a link asked to open, until the session's
     /// page has taken it.
     private(set) var asked: SessionLink?
     /// Each machine's stream, folded.
@@ -202,8 +202,7 @@ final class Alerts {
 
 /// Opens what a link or banner asked of this session's page: the
 /// question it names, as soon as the session's state has it. The page may
-/// appear before its events arrive, so the ask is held until then. An
-/// approval needs nothing opened: the page shows it in its bar.
+/// appear before its events arrive, so the ask is held until then.
 struct AskedOpen: ViewModifier {
     let model: SessionModel
     @Binding var answering: Question?

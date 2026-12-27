@@ -50,7 +50,7 @@ struct PendingStartTests {
         let photo = Composer.Photo(bytes: Data([1, 2, 3]), mime: "image/png")
         _ = attempt.confirms(
             StartSettings(provider: "codex", model: "gpt-6.2-sol", effort: "low"), projectID: "pid",
-            permissions: "full-access", prompt: Draft(text: "/plan look", revision: 4),
+            prompt: Draft(text: "/plan look", revision: 4),
             photos: Array(repeating: StartPhoto(photo: photo), count: photos), issues: issues
         )
         attempt.pairing = pairing
@@ -151,7 +151,7 @@ struct PendingStartTests {
         #expect(resumed.issues == original.issues && resumed.issues.map(\.number) == [12, 13])
         #expect(resumed.place == original.place && resumed.project == "p" && resumed.projectID == "pid")
         #expect(resumed.labels == [SessionLabel(named: "release")])
-        #expect(resumed.settings == original.settings && resumed.permissions == "full-access")
+        #expect(resumed.settings == original.settings)
         #expect(resumed.prompt?.message == "look" && resumed.prompt?.mode == .plan)
         #expect(resumed.photos.map(\.staged) == [StagedPhoto(bytes: Data([1, 2, 3]), mime: "image/png")])
         #expect(resumed.uncertain && resumed.pairing == pairing)

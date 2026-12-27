@@ -2,7 +2,7 @@ import XCTest
 
 /// A longer session against a live server with a real model, as a person
 /// would use the app: start a session from the home page, ask for work,
-/// approve its calls, answer a question, and stop a turn. Runs only with
+/// answer a question, and stop a turn. Runs only with
 /// `TEST_RUNNER_EV_REAL` set, because the model writes and runs code in
 /// the folder the server gives the session.
 @MainActor
@@ -23,20 +23,13 @@ final class RealWorkTests: XCTestCase {
         stopRunningCommand()
     }
 
-    /// A session from the home page, asking before it acts, started by
-    /// saying what to do: real work, each call approved from the feed.
+    /// A session from the home page, started by saying what to do.
     private func startSession() {
         // a text view or a text field, as `send` takes; right after launch
         // neither is there yet, so wait for either before choosing.
         let either = app.descendants(matching: .any).matching(identifier: "composer").firstMatch
         XCTAssertTrue(either.waitForExistence(timeout: 20), "the home page did not open")
         let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
-        // permissions live in the title's menu, with the model and effort.
-        let title = app.navigationBars.buttons.element(boundBy: 1)
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
-        title.tap()
-        app.buttons["Permissions"].firstMatch.tap()
-        app.buttons["Ask before acting"].firstMatch.tap()
         composer.tap()
         composer.typeText("""
         Create fizzbuzz.py that prints FizzBuzz for 1 to 15, run it with python3, \
@@ -44,7 +37,7 @@ final class RealWorkTests: XCTestCase {
         """)
         snap("1-home")
         app.buttons["Start"].tap()
-        approveUntilTurnEnds(turns: 1)
+        waitForTurnEnd(turns: 1)
         snap("2-fizzbuzz")
     }
 
@@ -64,16 +57,14 @@ final class RealWorkTests: XCTestCase {
         rust.tap()
         snap("4-question-sheet")
         app.buttons["send-answer"].tap()
-        approveUntilTurnEnds(turns: 2)
+        waitForTurnEnd(turns: 2)
         snap("5-port")
     }
 
     /// Stop a command while it runs.
     private func stopRunningCommand() {
         send("Run `sleep 120` in the shell and wait for it to finish.")
-        XCTAssertTrue(waitState { $0.hasPrefix("approval") }, "the sleep was not put to approval")
-        approveVisible()
-        XCTAssertTrue(waitState { $0.hasPrefix("running") }, "the approval did not go through")
+        XCTAssertTrue(waitState { $0.hasPrefix("running") }, "the turn did not start")
         // give the command a moment to start before stopping it.
         sleep(4)
         snap("6-running-sleep")
@@ -86,8 +77,8 @@ final class RealWorkTests: XCTestCase {
         snap("7-interrupted")
     }
 
-    /// `session-state`'s value: `idle`, `running`, `approval`, or
-    /// `question`, then the number of ended turns.
+    /// `session-state`'s value: `idle`, `running`, or `question`, then
+    /// the number of ended turns.
     private var state: String {
         app.descendants(matching: .any)["session-state"].firstMatch.value as? String ?? ""
     }
@@ -103,14 +94,6 @@ final class RealWorkTests: XCTestCase {
         return false
     }
 
-    private func approveVisible() {
-        let approve = app.buttons["Approve"]
-        for _ in 0 ..< 5 where !approve.isHittable {
-            app.swipeUp()
-        }
-        approve.tap()
-    }
-
     private func send(_ text: String) {
         let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
         XCTAssertTrue(composer.waitForExistence(timeout: 20))
@@ -119,21 +102,9 @@ final class RealWorkTests: XCTestCase {
         app.buttons["Send"].firstMatch.tap()
     }
 
-    /// Approves every call that waits until `turns` turns have ended in
-    /// this session.
-    private func approveUntilTurnEnds(turns: Int, timeout: TimeInterval = 300) {
-        var approvals = 0
-        let ok = waitState(timeout: timeout) { st in
-            if st.hasPrefix("approval") {
-                if approvals == 0 {
-                    snap("approval")
-                }
-                approveVisible()
-                approvals += 1
-                sleep(2)
-            }
-            return st == "idle \(turns)"
-        }
+    /// Waits until `turns` turns have ended in this session.
+    private func waitForTurnEnd(turns: Int, timeout: TimeInterval = 300) {
+        let ok = waitState(timeout: timeout) { $0 == "idle \(turns)" }
         XCTAssertTrue(ok, "turn \(turns) did not end within \(Int(timeout))s; state \(state)")
     }
 

@@ -74,15 +74,6 @@ extension SessionModel {
 
 /// What is asked of the session beyond a message.
 extension SessionModel {
-    func decide(_ approval: Approval, approved: Bool) async {
-        do {
-            try await submit(.decide(approval: approval.id, approved: approved))
-            error = nil
-        } catch {
-            self.error = Self.saying(error)
-        }
-    }
-
     /// What a decision refused for control says, here and in the question
     /// sheet: the page offers Take Control beside it (#1500).
     static let controlRefusal = "Another client controls this session. Take control, then decide again."

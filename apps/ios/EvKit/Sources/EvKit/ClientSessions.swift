@@ -37,7 +37,6 @@ public extension EvClient {
         place: Place,
         project: String? = nil,
         labels: [SessionLabel]? = nil,
-        permissions: String? = nil,
         provider: String? = nil,
         model: String? = nil,
         effort: String? = nil
@@ -48,21 +47,19 @@ public extension EvClient {
             var id: String
             var cwd: String
             var general: Bool?
-            var permissions: String?
             var provider: String?
             var model: String?
             var effort: String?
 
             enum CodingKeys: String, CodingKey {
                 case projectID = "project_id"
-                case labels, id, cwd, general, permissions, provider, model, effort
+                case labels, id, cwd, general, provider, model, effort
             }
         }
         let nonempty = { (s: String?) in s.flatMap { $0.isEmpty ? nil : $0 } }
         var body = Body(
             projectID: nonempty(project), labels: labels, id: id, cwd: "",
-            permissions: nonempty(permissions), provider: nonempty(provider),
-            model: nonempty(model), effort: nonempty(effort)
+            provider: nonempty(provider), model: nonempty(model), effort: nonempty(effort)
         )
         switch place {
         case .ownFolder: body.general = true

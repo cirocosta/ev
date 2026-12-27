@@ -85,7 +85,6 @@ public struct LinkedStatusRequest: Hashable, Sendable {
 
 public enum LinkedWorkerStatus: String, Sendable, Decodable {
     case running = "observed_running"
-    case approval = "waiting_approval"
     case question = "waiting_question"
     case unknown
 }

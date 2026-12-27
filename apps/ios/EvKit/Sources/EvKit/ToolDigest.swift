@@ -57,7 +57,7 @@ public struct ToolDigest: Sendable, Equatable {
 
     private static func canSummarize(_ tool: ToolItem) -> Bool {
         guard !tool.isRunning, tool.preamble == nil, !tool.failed, !tool.interrupted,
-              !tool.skipped, tool.approved != false
+              !tool.skipped, !tool.refused
         else { return false }
         let status = tool.status
         if status.isBackground || status.exitCode.map({ $0 != 0 }) == true {

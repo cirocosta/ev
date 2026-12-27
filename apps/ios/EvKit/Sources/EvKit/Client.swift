@@ -298,8 +298,8 @@ public final class EvClient: Sendable {
     ///
     /// Guarded inputs return a refusal to the caller. Only the caller can
     /// verify that the draft and its session still match the original action.
-    /// A stop of a named turn, an approval decision and an answer take
-    /// control only with themselves (#1567, #1500): one the server
+    /// A stop of a named turn and an answer take control only with
+    /// themselves (#1567, #1500): one the server
     /// refuses, as stale, leaves the controller as it was, and one already
     /// sent that way is never followed by a claim. A goal with an
     /// expectation also takes control only with the guarded action.
@@ -547,9 +547,8 @@ public struct Catalog: Decodable, Sendable {
 }
 
 public extension EvError {
-    /// The server refused because another client controls the session, or
-    /// because a delegated approval needs control taken first.
+    /// The server refused because another client controls the session.
     var refusesControl: Bool {
-        status == 409 && (code == "not_controller" || message.contains("take control explicitly"))
+        status == 409 && code == "not_controller"
     }
 }

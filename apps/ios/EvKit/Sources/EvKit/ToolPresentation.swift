@@ -22,7 +22,7 @@ public struct ToolPresentation: Sendable, Equatable {
     /// where the row that opens says exactly how it went.
     public static func headline(_ tool: ToolItem) -> String {
         let kind = Kind(tool.call)
-        let verb = tool.isRunning ? kind.words.active : kind.words.done
+        let verb = refusal(tool, kind.words) ?? (tool.isRunning ? kind.words.active : kind.words.done)
         let subject = firstLine(of: kind.subject).line
         return subject.isEmpty ? verb : "\(verb) \(subject)"
     }
@@ -143,13 +143,16 @@ public struct ToolPresentation: Sendable, Equatable {
         }
     }
 
+    /// The verb for a call an old log shows denied, or never decided on.
+    private static func refusal(_ tool: ToolItem, _ words: Words) -> String? {
+        guard tool.refused else { return nil }
+        return tool.approved == nil ? "Did not \(words.attempt)" : "Denied: \(words.attempt)"
+    }
+
     /// The verb for the call's state, claiming no more than it shows.
     private static func verb(_ tool: ToolItem, _ words: Words, _ outcome: ToolStatus) -> String {
-        if tool.awaitsDecision {
-            return "Wants to \(words.attempt)"
-        }
-        if tool.approved == false {
-            return "Denied: \(words.attempt)"
+        if let refusal = refusal(tool, words) {
+            return refusal
         }
         if tool.skipped {
             return "Skipped \(words.active.lowercased())"
@@ -221,20 +224,15 @@ public extension ToolItem {
         status.isBackground
     }
 
-    /// Waits for a person's decision.
-    var awaitsDecision: Bool {
-        approval != nil && approved == nil
-    }
-
     /// The model's intent as a row shows it: only on the first call its
-    /// preamble labels, so a run split around a waiting call says it once.
+    /// preamble labels, so a run says it once.
     var intent: String? {
         leads ? preamble : nil
     }
 }
 
 /// What the feed shows: messages as they are, with successive calls and
-/// reasoning folded together. A call waiting for a decision stands alone.
+/// reasoning folded together.
 public enum FeedBlock: Identifiable, Sendable {
     case item(FeedItem)
     case work(id: String, WorkRun)
@@ -266,7 +264,7 @@ public extension Transcript {
         var out: [FeedBlock] = []
         var run: [FeedItem] = []
         // hold attached commentary until we know its first call is visible
-        // in the run. An approval card presents its own commentary.
+        // in the run.
         var pending: [FeedItem] = []
         func flush() {
             guard let first = run.first else { return }
@@ -278,12 +276,12 @@ public extension Transcript {
             out.append(.work(id: id, WorkRun(items: run)))
             run = []
         }
-        func flushAtBoundary(approvalIntent: String? = nil) {
+        func flushAtBoundary() {
             for item in pending {
-                if case let .assistant(text) = item.kind, item.isPreamble {
+                if case .assistant = item.kind {
                     flush()
                     var note = item
-                    note.isPreamble = text.trimmingCharacters(in: .whitespacesAndNewlines) == approvalIntent
+                    note.isPreamble = false
                     out.append(.item(note))
                 } else {
                     run.append(item)
@@ -298,13 +296,10 @@ public extension Transcript {
                 pending.append(item)
             case .assistant where item.isPreamble:
                 pending.append(item)
-            case let .tool(tool) where !tool.awaitsDecision:
+            case .tool:
                 run.append(contentsOf: pending)
                 pending = []
                 run.append(item)
-            case let .tool(tool):
-                flushAtBoundary(approvalIntent: tool.intent)
-                out.append(.item(item))
             default:
                 flushAtBoundary()
                 out.append(.item(item))
@@ -316,12 +311,14 @@ public extension Transcript {
 }
 
 /// One line for a run of tool calls, such as "Ran 3 commands, read 2
-/// files".
+/// files". A refused call is counted for what it is, not as work done.
 public enum ToolSummary {
     public static func describe(_ tools: [ToolItem]) -> String {
         var tallies: [Tally] = []
         for tool in tools {
-            let phrase = Tally.phrase(for: tool.call.name)
+            let phrase = tool.refused
+                ? Tally(one: "a call did not run", many: "%d calls did not run")
+                : Tally.phrase(for: tool.call.name)
             if let i = tallies.firstIndex(where: { $0.one == phrase.one }) {
                 tallies[i].count += 1
             } else {
@@ -363,13 +360,5 @@ public extension String {
     /// The first letter in upper case, the rest as written.
     var sentenceCased: String {
         prefix(1).uppercased() + dropFirst()
-    }
-}
-
-extension ToolCall {
-    init(id: String, name: String) {
-        self.id = id
-        self.name = name
-        arguments = .null
     }
 }

@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// A session's state by shape as well as color: running pulses, a
-/// raised hand waits for approval, a question mark for an answer.
+/// A session's state by shape as well as color: running pulses,
+/// a question mark waits for an answer.
 struct StatusGlyph: View {
     let status: String
     @ScaledMetric(relativeTo: .body) private var width = 14.0
@@ -15,8 +15,6 @@ struct StatusGlyph: View {
                     .font(.system(size: width * 0.55))
                     .foregroundStyle(Theme.running)
                     .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion)
-            case "approval":
-                Image(systemName: "hand.raised.fill").foregroundStyle(Theme.waiting)
             case "question":
                 Image(systemName: "questionmark.circle.fill").foregroundStyle(Theme.waiting)
             case "plan":
@@ -41,7 +39,6 @@ struct StatusGlyph: View {
     static func label(_ status: String) -> String {
         switch status {
         case "running", "provisioning": "Running"
-        case "approval": "Waiting for approval"
         case "question": "Has a question"
         case "plan": "Plan ready for review"
         case "failed": "Last turn failed"

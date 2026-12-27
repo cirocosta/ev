@@ -74,7 +74,7 @@ func finishedTodayAsksTheCalendarOnlyForTheDays() throws {
     let now = try at("2026-11-23T15:00:00Z")
     let start = try at("2026-11-22T00:30:00Z")
     // an hour apart over yesterday, today and tomorrow; every fifth failed.
-    let states = ["idle", "running", "approval", "idle", "provisioning", "question"]
+    let states = ["idle", "running", "question", "idle", "provisioning", "running"]
     let list = try (0 ..< 72).map { i in
         let end = start.addingTimeInterval(Double(i) * 3600).ISO8601Format()
         let outcome = i.isMultiple(of: 5) ? "error" : "done"

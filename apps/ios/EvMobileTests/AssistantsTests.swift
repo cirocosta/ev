@@ -60,7 +60,7 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
             fetched.info = try info("mini", ["assistant-v1"])
             fetched.sessions = try rows("""
             [{"id":"first","status":"closed","assistant":{"chapter":1}},
-             {"id":"now","status":"approval","assistant":{"chapter":2}},
+             {"id":"now","status":"question","assistant":{"chapter":2}},
              {"id":"work","status":"idle","title":"Work"}]
             """)
         case hosts[1]:
@@ -134,7 +134,7 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
     await lists.settle(requests: 1)
     var fetched = SessionsModel.Fetched()
     fetched.info = try info("mini", ["assistant-v1"])
-    fetched.sessions = try rows(#"[{"id":"now","status":"approval","assistant":{"chapter":1}}]"#)
+    fetched.sessions = try rows(#"[{"id":"now","status":"question","assistant":{"chapter":1}}]"#)
     lists.answer(0, with: fetched)
     await task.value
     #expect(model.count(in: .machine(host)) == 0)

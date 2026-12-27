@@ -34,7 +34,6 @@ struct PendingStart: Codable, Equatable {
     /// Nil also for a start kept before there were labels.
     let labels: [SessionLabel]?
     let settings: StartSettings
-    let permissions: String?
     let at: Date
 
     init?(_ attempt: Attempt, inbox: ShareInbox? = nil, now: Date = .now) {
@@ -55,7 +54,6 @@ struct PendingStart: Codable, Equatable {
         projectID = attempt.projectID
         labels = attempt.labels
         self.settings = settings
-        permissions = attempt.permissions
         at = now
     }
 
@@ -74,7 +72,6 @@ struct PendingStart: Codable, Equatable {
         attempt.issues = issues
         attempt.settings = settings
         attempt.projectID = projectID
-        attempt.permissions = permissions
         // revision -1: never the page's draft, which stays as typed.
         attempt.prompt = Draft(text: text, revision: -1, mode: mode.flatMap(Draft.Mode.init(rawValue:)))
         attempt.photos = photos.enumerated().map { i, photo in

@@ -7,14 +7,14 @@ import Testing
 @Test func aSessionsDetailsAreWhatTheClientHolds() throws {
     let info = try session(
         #""cwd":"/work/ev","repo":"cirocosta/ev","provider":"codex","model":"gpt-6.2-sol","effort":"high","#
-            + #""permissions":"full-access","controller":"ev-ios-1""#
+            + #""controller":"ev-ios-1""#
     )
     let facts = info.facts(machine: "mini")
     #expect(facts.map(\.name) == [
-        "Repository", "Workspace", "Machine", "Provider", "Model", "Effort", "Permissions", "Controlled by",
+        "Repository", "Workspace", "Machine", "Provider", "Model", "Effort", "Controlled by",
     ])
     #expect(facts.map(\.value) == [
-        "cirocosta/ev", "/work/ev", "mini", "codex", "gpt-6.2-sol", "High", "Full access", "ev-ios-1",
+        "cirocosta/ev", "/work/ev", "mini", "codex", "gpt-6.2-sol", "High", "ev-ios-1",
     ])
     // a chat has no workspace worth naming, and nothing empty is listed.
     let chat = try session(#""cwd":"/var/ev/3f9a","general":true,"model":"gpt-6.2-sol""#)

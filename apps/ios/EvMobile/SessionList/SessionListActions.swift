@@ -2,12 +2,6 @@ import EvKit
 import Foundation
 
 extension SessionsModel {
-    /// Decides the approval the row shows; the server refuses a stale one.
-    func decide(_ s: SessionInfo, approved: Bool) async {
-        guard let approval = s.approval else { return }
-        await run(s, .decide(approval: approval.id, approved: approved))
-    }
-
     /// Answers a one-query question with one of its options.
     func answer(_ s: SessionInfo, option: Int) async {
         guard let question = s.question else { return }
@@ -28,7 +22,6 @@ extension SessionsModel {
     /// What a command is called where it fails.
     private static func name(of command: Command) -> String {
         switch command {
-        case .decide: "Could not send the decision"
         case .answer: "Could not send the answer"
         default: "That did not go through"
         }

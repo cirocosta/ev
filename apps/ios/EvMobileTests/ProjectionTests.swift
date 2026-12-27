@@ -164,7 +164,7 @@ func keptLinesFollowPreamblesThatBecomeLabels() throws {
 }
 
 @Test
-func keptActivitySurvivesCommentaryAndAnApproval() throws {
+func keptActivitySurvivesCommentaryAndAnOldApproval() throws {
     var told = Told()
     try told.input(1)
     try told.apply(#""type":"turn.start","turn_start":{"id":"t"}"#)
@@ -176,7 +176,7 @@ func keptActivitySurvivesCommentaryAndAnApproval() throws {
     try told.call("second")
     try told.apply(#""type":"approval","approval":{"id":"ap","call_id":"second","tool":"read_file","effect":"Read"}"#)
     #expect(told.kept.lines.contains { $0.id == group })
-    #expect(told.kept.lines.last?.id == "call-second")
+    #expect(told.kept.lines.last?.id == group, "the call stays in its run")
     try told.apply(#""type":"decision","decision":{"approval":"ap","approved":true}"#)
     try told.result("second")
     try told.call("third")

@@ -184,7 +184,7 @@ struct LinkedSessionsSection: View {
             ($0.id, observations.status($0, scope: current, now: sampled))
         })
         let running = unresolved.filter { statuses[$0.id] == .running }
-        let waiting = unresolved.filter { statuses[$0.id] == .approval || statuses[$0.id] == .question }
+        let waiting = unresolved.filter { statuses[$0.id] == .question }
         let unknown = unresolved.filter { statuses[$0.id] == .unknown }
 
         if !children.isEmpty {
@@ -290,7 +290,6 @@ struct LinkedSessionsSection: View {
             .finished ? (child.status == "done" ? "Done" : child.status == "error" ? "Failed" : "Interrupted") : {
                 switch observed {
                 case .running: "Running"
-                case .approval: "Waiting for approval"
                 case .question: "Waiting for answer"
                 case .unknown: "Status unknown"
                 }

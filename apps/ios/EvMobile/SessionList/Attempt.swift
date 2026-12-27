@@ -110,9 +110,8 @@ struct Attempt: Equatable {
     /// then.
     var settings: StartSettings?
     /// The rest of the first request: the project as that machine names
-    /// it, the permissions, and the words, nil for a voice start.
+    /// it and the words, nil for a voice start.
     var projectID: String?
-    var permissions: String?
     var prompt: Draft?
     /// The photos the words were sent with, frozen with them (#1568).
     var photos: [StartPhoto] = []
@@ -137,7 +136,6 @@ struct Attempt: Equatable {
 
     struct Shown: Equatable {
         var settings: StartSettings
-        var permissions: String?
         var mode: Draft.Mode?
     }
 
@@ -221,24 +219,22 @@ struct Attempt: Equatable {
     /// once, and the next try goes. A new one also keeps the rest of its
     /// request: retries never take what the page shows by then.
     mutating func confirms(
-        _ now: StartSettings, projectID: String?, permissions: String?, prompt: Draft?, photos: [StartPhoto] = [],
+        _ now: StartSettings, projectID: String?, prompt: Draft?, photos: [StartPhoto] = [],
         issues: [EvClient.GitHubIssueInput] = []
     ) -> Bool {
         guard let settings else {
-            (settings, self.projectID, self.permissions, self.prompt) = (now, projectID, permissions, prompt)
+            (settings, self.projectID, self.prompt) = (now, projectID, prompt)
             (self.photos, self.issues) = (photos, issues)
             return true
         }
-        // other permissions are a change like another model: a retry never
-        // runs with other access than the page now asks without saying so.
         let mode = prompt?.mode
-        if settings == now, self.permissions == permissions, self.prompt?.mode == mode {
+        if settings == now, self.prompt?.mode == mode {
             warnedAt = nil
             return true
         }
         // a warning answers for what it was shown over, once: a change
         // since, or another try after this one, is warned of again.
-        let shown = Shown(settings: now, permissions: permissions, mode: mode)
+        let shown = Shown(settings: now, mode: mode)
         if warnedAt == shown {
             warnedAt = nil
             return true
@@ -248,7 +244,7 @@ struct Attempt: Equatable {
     }
 
     mutating func confirms(_ now: StartSettings) -> Bool {
-        confirms(now, projectID: projectID, permissions: permissions, prompt: prompt, photos: photos, issues: issues)
+        confirms(now, projectID: projectID, prompt: prompt, photos: photos, issues: issues)
     }
 
     /// The first request as the person can check it, for the warning that
@@ -259,8 +255,7 @@ struct Attempt: Equatable {
         case .goal: " in Goal mode"
         case nil: ""
         }
-        let model = (settings?.model ?? "its model") + style
-        return permissions.map { "\(model), with \($0) permissions" } ?? model
+        return (settings?.model ?? "its model") + style
     }
 
     /// A refusal can release this ID only when no earlier send is in doubt.
@@ -493,13 +488,13 @@ extension Attempt {
         guard let settings else { throw URLError(.badServerResponse) }
         if case .ownFolder = place, issues.isEmpty {
             return try await client.createSession(
-                id: id, place: .ownFolder, project: projectID, labels: labels, permissions: permissions,
+                id: id, place: .ownFolder, project: projectID, labels: labels,
                 provider: settings.provider, model: settings.model, effort: settings.effort
             )
         }
         let steps = client.createSession(
             id: id, from: place.chosen, issues: issues, project: projectID, labels: labels,
-            permissions: permissions, provider: settings.provider, model: settings.model, effort: settings.effort
+            provider: settings.provider, model: settings.model, effort: settings.effort
         )
         for try await step in steps {
             switch step {
