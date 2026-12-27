@@ -4480,7 +4480,9 @@ fn settings_acknowledgement_waits_for_the_journal() {
     let (client, worker) = one_command(
         "200 OK",
         r#"{"seq":2}"#,
-        Some(r#"{"models":["fixture-model"]}"#),
+        Some(
+            r#"{"providers":[{"name":"codex","models":["fixture-model"],"efforts":[],"model_efforts":{}}]}"#,
+        ),
     );
     let (sender, updates) = mpsc::sync_channel(64);
     let mut ui = Ui::new(

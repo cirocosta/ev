@@ -91,12 +91,10 @@ impl Source for Server {
         let provider = |name: &str, models: &[&str]| Provider {
             name: name.into(),
             models: models.iter().map(|m| (*m).to_owned()).collect(),
-            efforts: None,
+            efforts: ["low", "medium", "high"].map(String::from).to_vec(),
             ..Default::default()
         };
         let models = Models {
-            models: Vec::new(),
-            efforts: ["low", "medium", "high"].map(String::from).to_vec(),
             providers: vec![
                 provider("codex", &["gpt-a", "gpt-b"]),
                 provider("claude", &["opus"]),

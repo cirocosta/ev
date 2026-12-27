@@ -332,9 +332,12 @@ impl Source for Firehose {
         let names = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
         Box::pin(async move {
             Ok(ev_client::Models {
-                models: names(&["synthetic", "synthetic-large"]),
-                efforts: names(&["low", "medium", "high"]),
-                providers: Vec::new(),
+                providers: vec![ev_client::Provider {
+                    name: "codex".into(),
+                    models: names(&["synthetic", "synthetic-large"]),
+                    efforts: names(&["low", "medium", "high"]),
+                    ..Default::default()
+                }],
             })
         })
     }

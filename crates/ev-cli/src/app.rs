@@ -1621,11 +1621,10 @@ pub(crate) fn session_settings(
         && (args.get("provider") != settings.provider || settings.model.is_empty())
     {
         let models = client.models()?;
-        if !models.providers.is_empty()
-            && !models
-                .providers
-                .iter()
-                .any(|provider| provider.name == args.get("provider"))
+        if !models
+            .providers
+            .iter()
+            .any(|provider| provider.name == args.get("provider"))
         {
             return Err(Error::Usage("unknown provider connection".into()));
         }

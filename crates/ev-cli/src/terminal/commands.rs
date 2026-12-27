@@ -1685,8 +1685,11 @@ mod tests {
     #[test]
     fn the_catalog_warning_names_a_few_and_counts_the_rest() {
         let models = ev_client::Models {
-            models: (0..400).map(|n| format!("model-{n}")).collect(),
-            ..Default::default()
+            providers: vec![ev_client::Provider {
+                name: "codex".into(),
+                models: (0..400).map(|n| format!("model-{n}")).collect(),
+                ..Default::default()
+            }],
         };
         let change = command::Configure {
             model: "typo".into(),

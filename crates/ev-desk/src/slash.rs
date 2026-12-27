@@ -271,10 +271,6 @@ impl Choices<'_> {
     fn providers(&self) -> &[Provider] {
         self.catalog.map_or(&[], |m| &m.providers)
     }
-
-    fn fallback_models(&self) -> &[String] {
-        self.catalog.map_or(&[], |m| m.of(self.provider))
-    }
 }
 
 /// The suggestions for the text of the box, best first; `None` when the
@@ -318,15 +314,11 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
     }
     let (options, current) = match command {
         Command::Model => {
-            let mut models = qualified_models(choices.providers()).peekable();
-            if models.peek().is_some() {
-                return Some(suggest_models(
-                    models,
-                    arg,
-                    (choices.provider, choices.model),
-                ));
-            }
-            (choices.fallback_models(), choices.model)
+            return Some(suggest_models(
+                qualified_models(choices.providers()),
+                arg,
+                (choices.provider, choices.model),
+            ));
         }
         _ => (choices.efforts, choices.effort),
     };
@@ -450,7 +442,7 @@ fn with_values(command: Command, detail: &str, choices: &Choices) -> String {
             let providers = choices.providers();
             let count: usize = providers.iter().map(|p| p.models.len()).sum();
             match count {
-                0 => choices.fallback_models(),
+                0 => return detail.to_string(),
                 1..=6 => {
                     let labels: Vec<_> = qualified_models(providers).map(|m| m.label()).collect();
                     return format!("{detail}: {}", labels.join(", "));
@@ -516,7 +508,6 @@ mod tests {
                     ..Default::default()
                 },
             ],
-            ..Default::default()
         };
         let choices = Choices {
             catalog: Some(&catalog),
@@ -571,8 +562,11 @@ mod tests {
     #[test]
     fn model_and_effort_list_the_values_and_mark_the_one_in_use() {
         let catalog = Models {
-            models: vec!["gpt-5".into(), "o3".into()],
-            ..Default::default()
+            providers: vec![ev_client::Provider {
+                name: "codex".into(),
+                models: vec!["gpt-5".into(), "o3".into()],
+                ..Default::default()
+            }],
         };
         let choices = Choices {
             catalog: Some(&catalog),
@@ -587,10 +581,13 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert!(!items[0].current && items[1].current);
         assert_eq!(items[1].detail, "In use now");
-        assert_eq!(items[0].detail, "Use gpt-5 from the next message");
+        assert_eq!(items[0].detail, "Use codex / gpt-5 from the next message");
         assert_eq!(
-            suggest("/model o", &choices).unwrap()[0].pick,
-            Pick::With(Command::Model, "o3".into())
+            suggest("/model o3", &choices).unwrap()[0].pick,
+            Pick::Model {
+                provider: "codex".into(),
+                model: "o3".into(),
+            }
         );
     }
 

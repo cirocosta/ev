@@ -214,7 +214,7 @@ impl FakeServer {
                 capabilities: Vec::new(),
                 name: name.into(),
                 machines: Vec::new(),
-                models: json!({"models": ["alpha", "beta"], "efforts": ["low", "high"]}),
+                models: json!({"providers": [{"name":"codex", "models": ["alpha", "beta"], "efforts": ["low", "high"], "model_efforts": {}}]}),
                 labels: HashMap::new(),
                 routes: HashMap::new(),
                 defaults: json!({}),

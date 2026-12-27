@@ -92,8 +92,7 @@ impl Staged {
     }
 }
 
-/// The provider whose models list `model`, or Codex when the lists name
-/// none (an older server's historical empty name).
+/// The provider whose models list `model`, or an empty selection.
 pub fn provider_of(models: Option<&Models>, model: &str) -> String {
     models
         .and_then(|m| {
@@ -359,17 +358,6 @@ fn model_rows(ui: &mut Ui, styles: &Styles, models: &Models, facts: &Facts, out:
     };
     let mut row = 0u64;
     let mut chosen = false;
-    if models.providers.is_empty() {
-        for model in &models.models {
-            row += 1;
-            let on = *model == current_model;
-            if item(ui, styles, row, model, on) {
-                out.model = Some((String::new(), model.clone()));
-                chosen = true;
-            }
-        }
-        return chosen;
-    }
     for provider in models.providers.iter().filter(|p| !p.models.is_empty()) {
         let head = Id::new("head").with(row);
         Popup::MENU.section(ui, styles, head, provider_label(&provider.name));
@@ -486,24 +474,19 @@ mod tests {
 
     fn models() -> Models {
         Models {
-            models: vec![],
-            efforts: vec![
-                "minimal".into(),
-                "low".into(),
-                "medium".into(),
-                "high".into(),
-            ],
             providers: vec![
                 Provider {
                     name: "codex".into(),
                     models: vec!["gpt-a".into(), "gpt-b".into()],
-                    efforts: None,
+                    efforts: ["minimal", "low", "medium", "high"]
+                        .map(String::from)
+                        .to_vec(),
                     ..Default::default()
                 },
                 Provider {
                     name: "claude".into(),
                     models: vec!["opus".into()],
-                    efforts: Some(vec!["low".into(), "medium".into(), "high".into()]),
+                    efforts: vec!["low".into(), "medium".into(), "high".into()],
                     ..Default::default()
                 },
             ],

@@ -336,14 +336,7 @@ pub struct PlanProgress {
 /// `GET /v1/models`: what a session may switch to.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Models {
-    /// The models of the first provider, from servers that predate
-    /// providers too.
-    #[serde(default)]
-    pub models: Vec<String>,
-    #[serde(default)]
-    pub efforts: Vec<String>,
-    /// What may run a session's turns. Historical empty names mean Codex.
-    #[serde(default)]
+    /// What may run a session's turns.
     pub providers: Vec<Provider>,
 }
 
@@ -351,39 +344,30 @@ pub struct Models {
 /// first.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Provider {
-    #[serde(default)]
     pub name: String,
-    #[serde(default)]
     pub models: Vec<String>,
-    /// The model used for an empty selection; absent on older servers.
-    #[serde(default)]
+    /// Explicit default model for connections whose default isn't the first listed model.
     pub default_model: Option<String>,
-    /// Connection-specific choices; absent on older servers.
-    #[serde(default)]
-    pub efforts: Option<Vec<String>>,
-    /// Model-specific choices; absent on older servers.
-    #[serde(default)]
+    pub efforts: Vec<String>,
     pub model_efforts: BTreeMap<String, Vec<String>>,
 }
 
 impl Models {
     pub fn efforts_for(&self, provider: &str, model: &str) -> &[String] {
-        self.provider(provider)
-            .and_then(|p| {
-                let model = if model.is_empty() {
-                    p.default_model
-                        .as_deref()
-                        .or_else(|| p.models.first().map(String::as_str))
-                        .unwrap_or_default()
-                } else {
-                    model
-                };
-                p.model_efforts
-                    .get(model)
-                    .map(Vec::as_slice)
-                    .or(p.efforts.as_deref())
-            })
-            .unwrap_or(&self.efforts)
+        self.provider(provider).map_or(&[], |p| {
+            let model = if model.is_empty() {
+                p.default_model
+                    .as_deref()
+                    .or_else(|| p.models.first().map(String::as_str))
+                    .unwrap_or_default()
+            } else {
+                model
+            };
+            p.model_efforts
+                .get(model)
+                .map(Vec::as_slice)
+                .unwrap_or(&p.efforts)
+        })
     }
 
     fn provider(&self, provider: &str) -> Option<&Provider> {
@@ -395,21 +379,9 @@ impl Models {
         self.providers.iter().find(|p| p.name == provider)
     }
 
-    /// The models of `provider` (Codex for a historical empty name),
-    /// or `models` from a server that lists no providers.
+    /// The models of `provider` (Codex for a historical empty name).
     pub fn of(&self, provider: &str) -> &[String] {
-        if self.providers.is_empty() {
-            return &self.models;
-        }
-        let provider = if provider.is_empty() {
-            "codex"
-        } else {
-            provider
-        };
-        self.providers
-            .iter()
-            .find(|p| p.name == provider)
-            .map_or(&[], |p| &p.models)
+        self.provider(provider).map_or(&[], |p| &p.models)
     }
 }
 
