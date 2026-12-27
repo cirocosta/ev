@@ -64,8 +64,8 @@ pub(super) struct Reader {
 
 impl Reader {
     #[cfg(feature = "probe")]
-    pub(super) fn sticky_path(&self) -> Option<&str> {
-        self.sticky.path()
+    pub(super) fn sticky_chunk(&self) -> Option<&ev_draw::chunk::Chunk> {
+        self.sticky.chunk()
     }
 
     pub(super) fn new(cx: &Context, keys: Id) -> Self {
@@ -463,23 +463,19 @@ impl Reader {
         let split = can_split && review.patch.split;
         self.split = split;
         let changed_format = review.drawn_split != split;
-        let mut jump = self.file_jump;
         if review.diff_dirty || changed_format {
             let reset = std::mem::take(&mut review.reset_diff);
-            if changed_format
+            let keep_source = changed_format
                 && !reset
-                && jump.is_none()
-                && matches!(self.reading, Some(Reading::Patch(_)))
-            {
-                jump = review.diff.leading_file();
-            }
-            review.adopt_stack(split, reset || changed_format, || {});
+                && self.file_jump.is_none()
+                && matches!(self.reading, Some(Reading::Patch(_)));
+            review.adopt_stack(split, reset || changed_format, keep_source, || {});
             if matches!(self.reading, Some(Reading::Patch(_))) {
                 self.reading = Some(Reading::Patch(review.diff.view.surface().anchor()));
             }
             review.drawn_split = split;
         }
-        if let Some(index) = jump
+        if let Some(index) = self.file_jump
             && let Some(id) = review.diff.heading_id(index)
         {
             self.reading = Some(Reading::Patch(Anchor::Row { id, offset: 0.0 }));
