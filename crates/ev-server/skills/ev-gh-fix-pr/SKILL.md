@@ -7,11 +7,9 @@ description: >
 
 # Fix a pull request
 
-One round of fixes. Use the `ev_github` MCP tools for everything on GitHub, not
-`gh`. Git runs in the shell. You can select known `ev_github` tools together
-with `mcp_select_tool` and its `tools` list: `get_pull_request`, `get_checks`,
-`get_job_log`, `reply_to_review_thread`, and `get_operation`. If they are
-missing or refuse the repository, report the exact error and stop.
+One round of fixes. Use `ev_github` for supported operations and `gh` for what
+it lacks. Select `get_pull_request`, `get_checks`, `get_job_log`,
+`reply_to_review_thread`, and `get_operation` together with `mcp_select_tool`.
 
 1. Check that the checkout is on the pull request's branch, at its head, with
    no unrelated edits. If not, stop and say so.

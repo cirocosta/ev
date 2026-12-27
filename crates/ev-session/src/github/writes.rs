@@ -833,7 +833,7 @@ impl Service {
         mut record: Record,
     ) -> Result<ControlFlow<Record, Record>> {
         if record.request.kind == "pull.mark_ready" {
-            let target = match self.ready_target(access, &record.request).await {
+            let target = match self.ready_target(access, &mut record.request).await {
                 Ok(target) => target,
                 Err(error) => return self.reject(record, &error).await.map(ControlFlow::Break),
             };
@@ -857,8 +857,8 @@ impl Service {
             }
         }
         if record.request.kind == "review_thread.set_resolution" {
-            let request = &record.request;
-            let target = match self.review_thread(access, request).await {
+            let request = &mut record.request;
+            let target = match self.review_thread_target(access, request).await {
                 Ok(target) => target,
                 Err(error) => return self.reject(record, &error).await.map(ControlFlow::Break),
             };
@@ -943,7 +943,7 @@ impl Service {
 
     async fn label_target(&self, access: &Access, record: &Record, number: u64) -> Result<()> {
         self.label_permission(access).await?;
-        let issue = record.request.kind == "issue.labels.update";
+        let issue = record.request.kind.starts_with("issue.");
         let path = if issue { "issues" } else { "pulls" };
         let answer = self
             .get(
@@ -953,7 +953,7 @@ impl Service {
                 "the label target",
             )
             .await?;
-        if issue && answer.body.get("pull_request").is_some() {
+        if issue && !record.turn_bound && answer.body.get("pull_request").is_some() {
             return Err(SessionError::new(
                 ErrorCode::NotFound,
                 format!("#{number} is a pull request"),
@@ -1039,7 +1039,7 @@ impl Service {
                 record.phase = Phase::Queued;
             }
             self.save(&record).await?;
-            if record.request.kind != "issue.labels.update" {
+            if record.turn_bound || record.request.kind != "issue.labels.update" {
                 self.invalidate_pull_list(&record.repository);
             }
         }
@@ -1206,6 +1206,40 @@ impl Service {
         Ok(differs.then(|| json!({"title": title, "body": body})))
     }
 
+    async fn review_thread_target(
+        &self,
+        access: &Access,
+        request: &mut OperationRequest,
+    ) -> Result<Value> {
+        if request.thread_id.is_none() {
+            let comment = request.comment_id.unwrap_or_default();
+            let row = self
+                .get(
+                    access,
+                    &format!("/pulls/comments/{comment}"),
+                    &[],
+                    "the review comment",
+                )
+                .await?
+                .body;
+            let number = text(&row, "pull_request_url")
+                .rsplit_once("/pulls/")
+                .and_then(|(_, number)| number.parse::<u64>().ok())
+                .filter(|&number| number > 0)
+                .ok_or_else(|| {
+                    SessionError::invalid("GitHub did not identify the comment's pull request")
+                })?;
+            request.thread_id = self.thread_id(access, number, comment).await;
+            if request.thread_id.is_none() {
+                return Err(SessionError::invalid(
+                    "no resolvable review thread with that root comment",
+                ));
+            }
+            request.number = Some(number);
+        }
+        self.review_thread(access, request).await
+    }
+
     async fn review_thread(&self, access: &Access, request: &OperationRequest) -> Result<Value> {
         let query = "query($id:ID!){node(id:$id){__typename ... on PullRequestReviewThread{id pullRequest{number} repository{nameWithOwner} comments(first:1){nodes{fullDatabaseId}} isResolved viewerCanResolve viewerCanUnresolve}}}";
         let body = json!({"query":query,"variables":{"id":request.thread_id}});
@@ -1278,6 +1312,9 @@ impl Service {
         if record.phase == Phase::Claimed {
             record = self.interrupted(record).await?;
         }
+        if record.request.pull_node_id.is_none() {
+            return Ok(status(&record));
+        }
         let target = self.ready_record_target(&record).await?;
         if record.phase == Phase::Queued || (!reconcile && record.phase == Phase::Unknown) {
             return Ok(status(&record));
@@ -1301,11 +1338,15 @@ impl Service {
         Ok(result)
     }
 
-    async fn ready_target(&self, access: &Access, request: &OperationRequest) -> Result<Value> {
+    async fn ready_target(&self, access: &Access, request: &mut OperationRequest) -> Result<Value> {
         let data = self
             .ready_observation(access, request.number.unwrap_or_default())
             .await?;
         let pull = &data["repository"]["pullRequest"];
+        if request.pull_node_id.is_none() {
+            request.pull_node_id = pull["id"].as_str().map(str::to_owned);
+            request.viewer_node_id = data["viewer"]["id"].as_str().map(str::to_owned);
+        }
         if data["viewer"]["id"].as_str() != request.viewer_node_id.as_deref()
             || pull["id"].as_str() != request.pull_node_id.as_deref()
         {
@@ -1410,13 +1451,7 @@ impl Service {
             .await
             .ok()
             .filter(|answer| answer.status.is_success())
-            .filter(|answer| {
-                record
-                    .request
-                    .review_login
-                    .as_ref()
-                    .is_some_and(|login| text(&answer.body, "login").eq_ignore_ascii_case(login))
-            })
+            .filter(|answer| text(&answer.body, "login").eq_ignore_ascii_case(&access.login))
             .and_then(|answer| answer.body["id"].as_u64())
             .filter(|id| *id > 0)
             .ok_or_else(|| {
@@ -1426,27 +1461,30 @@ impl Service {
             .await
     }
 
-    /// The one request of a write. It is never repeated here: a reply that
-    /// does not arrive leaves the outcome unknown.
+    async fn dispatch_ready(&self, access: &Access, request: &OperationRequest) -> Outcome {
+        let body = json!({"query":"mutation($input:MarkPullRequestReadyForReviewInput!){markPullRequestReadyForReview(input:$input){pullRequest{id isDraft state}}}","variables":{"input":{"pullRequestId":request.pull_node_id,"clientMutationId":request.id}}});
+        match self.graphql_mutation(&access.settings, &body).await {
+            Ok(answer) if answer.status.is_success() && answer.body.get("errors").is_none() => {
+                let pull = &answer.body["data"]["markPullRequestReadyForReview"]["pullRequest"];
+                if pull["id"].as_str() == request.pull_node_id.as_deref()
+                    && pull["isDraft"] == false
+                    && pull["state"] == "OPEN"
+                {
+                    Outcome::Applied(ready_receipt(request, "marked_ready"))
+                } else {
+                    Outcome::Unknown("GitHub returned an unusable ready receipt".into())
+                }
+            }
+            Err(Transport::NotSent) => Outcome::not_sent(),
+            _ => Outcome::Unknown("GitHub did not confirm the ready mutation".into()),
+        }
+    }
+
+    // Once claimed, an operation never resends an uncertain mutation.
     async fn dispatch(&self, access: &Access, record: &Record) -> Outcome {
         let request = &record.request;
         if request.kind == "pull.mark_ready" {
-            let body = json!({"query":"mutation($input:MarkPullRequestReadyForReviewInput!){markPullRequestReadyForReview(input:$input){pullRequest{id isDraft state}}}","variables":{"input":{"pullRequestId":request.pull_node_id,"clientMutationId":request.id}}});
-            return match self.graphql_mutation(&access.settings, &body).await {
-                Ok(answer) if answer.status.is_success() && answer.body.get("errors").is_none() => {
-                    let pull = &answer.body["data"]["markPullRequestReadyForReview"]["pullRequest"];
-                    if pull["id"].as_str() == request.pull_node_id.as_deref()
-                        && pull["isDraft"] == false
-                        && pull["state"] == "OPEN"
-                    {
-                        Outcome::Applied(ready_receipt(request, "marked_ready"))
-                    } else {
-                        Outcome::Unknown("GitHub returned an unusable ready receipt".into())
-                    }
-                }
-                Err(Transport::NotSent) => Outcome::not_sent(),
-                _ => Outcome::Unknown("GitHub did not confirm the ready mutation".into()),
-            };
+            return self.dispatch_ready(access, request).await;
         }
         if request.kind == "review_thread.set_resolution" {
             return self.dispatch_thread(access, request).await;
@@ -1480,16 +1518,65 @@ impl Service {
             },
             Ok(answer) if answer.status.is_success() => {
                 if request.labeled_create() && positive_number(&answer.body).is_none() {
-                    Outcome::Unknown("GitHub did not return a usable pull request number".into())
+                    Outcome::Unknown("GitHub did not return a usable number".into())
                 } else {
-                    Outcome::Applied(receipt(&answer.body))
+                    let mut result = receipt(&answer.body);
+                    if record.turn_bound && request.kind.starts_with("pull.") {
+                        result["head"] = answer.body["head"]["ref"].clone();
+                        result["head_sha"] = answer.body["head"]["sha"].clone();
+                        result["base"] = answer.body["base"]["ref"].clone();
+                        result["base_sha"] = answer.body["base"]["sha"].clone();
+                        result["draft"] = answer.body["draft"].clone();
+                    }
+                    Outcome::Applied(result)
                 }
             }
-            Ok(answer) if definitive(&answer) => Outcome::Rejected(refusal(&answer, "the write")),
+            Ok(answer) if definitive(&answer) => {
+                let mut error = refusal(&answer, "the write");
+                if request.kind == "pull.create"
+                    && error.message.contains("A pull request already exists")
+                {
+                    self.name_duplicate_pull(access, request, &mut error).await;
+                }
+                Outcome::Rejected(error)
+            }
             Ok(answer) => Outcome::Unknown(format!(
                 "GitHub answered {}; the write may have been applied",
                 answer.status.as_u16()
             )),
+        }
+    }
+
+    async fn name_duplicate_pull(
+        &self,
+        access: &Access,
+        request: &OperationRequest,
+        error: &mut SessionError,
+    ) {
+        let head = request.head.as_deref().unwrap_or_default();
+        let head = if head.contains(':') {
+            head.to_owned()
+        } else {
+            format!("{}:{head}", access.owner)
+        };
+        let query = [
+            ("head", head),
+            ("base", request.base.clone().unwrap_or_default()),
+            ("state", "open".into()),
+        ];
+        if let Ok(answer) = self
+            .get(access, "/pulls", &query, "the existing pull request")
+            .await
+            && let Some(rows) = answer.body.as_array()
+            && let [pull] = rows.as_slice()
+            && let Some(number) = positive_number(pull)
+        {
+            use std::fmt::Write as _;
+            let _ = write!(
+                error.message,
+                "; existing PR #{number} {}",
+                text(pull, "html_url")
+            );
         }
     }
 
@@ -1972,12 +2059,12 @@ type FieldNames = &'static [&'static str];
 pub(super) fn write_fields(kind: &str) -> Result<(FieldNames, FieldNames)> {
     // the fields each kind takes, and those it needs.
     let fields: (FieldNames, FieldNames) = match kind {
-        "issue.create" => (&["title", "body"], &["title"]),
+        "issue.create" => (&["title", "body", "labels"], &["title"]),
         "pull.create" => (
             &["title", "body", "head", "base", "draft", "labels"],
             &["title", "head", "base"],
         ),
-        "issue.labels.update" => (&["number", "add", "remove"], &["number", "add", "remove"]),
+        "issue.labels.update" => (&["number", "add", "remove"], &["number"]),
         "pull.labels.add" => (&["number", "add"], &["number", "add"]),
         "issue.update" | "pull.update" => {
             (&["number", "title", "body", "state", "expect"], &["number"])
@@ -1995,7 +2082,7 @@ pub(super) fn write_fields(kind: &str) -> Result<(FieldNames, FieldNames)> {
                 "expected_login",
                 "comments",
             ],
-            &["number", "commit_id", "event", "review_login"],
+            &["number", "commit_id", "event"],
         ),
         "review_comment.create" => {
             let anchor = &["number", "body", "path", "side", "line", "commit_id"];
@@ -2018,12 +2105,12 @@ pub(super) fn write_fields(kind: &str) -> Result<(FieldNames, FieldNames)> {
         ),
         "pull.mark_ready" => {
             let fields = &["number", "pull_node_id", "viewer_node_id"];
-            (fields, fields)
+            (fields, &["number"])
         }
-        "review_thread.set_resolution" => {
-            let fields = &["number", "comment_id", "thread_id", "resolved"];
-            (fields, fields)
-        }
+        "review_thread.set_resolution" => (
+            &["number", "comment_id", "thread_id", "resolved"],
+            &["comment_id", "resolved"],
+        ),
         _ => return Err(SessionError::invalid("unknown write kind")),
     };
     Ok(fields)

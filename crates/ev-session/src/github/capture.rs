@@ -173,11 +173,59 @@ impl Service {
         )))
     }
 
+    /// The state, review decision, merge state and checks of a pull request
+    /// in one request, without its text or discussion.
+    pub(super) async fn pull_status(&self, access: &Access, number: u64) -> Result<Value> {
+        let body = json!({"query":"query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){number url state isDraft merged mergeCommit{oid} headRefName headRefOid baseRefName baseRefOid reviewDecision mergeStateStatus commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}",
+            "variables":{"owner":access.owner,"name":access.name,"number":number}});
+        let answer = self
+            .request(
+                &access.settings,
+                Method::POST,
+                super::graphql_path(&access.settings),
+                &[],
+                Some(&body),
+            )
+            .await
+            .map_err(|_| SessionError::unavailable("GitHub PR status read failed"))?;
+        let pull = &answer.body["data"]["repository"]["pullRequest"];
+        if !answer.status.is_success() || pull["number"].as_u64() != Some(number) {
+            return Err(SessionError::unavailable("GitHub did not return PR status"));
+        }
+        Ok(
+            json!({"number":number,"url":pull["url"],"state":pull["state"],"draft":pull["isDraft"],
+            "merged":pull["merged"],"merge_commit_sha":pull["mergeCommit"]["oid"],"head":pull["headRefName"],
+            "head_sha":pull["headRefOid"],"base":pull["baseRefName"],"base_sha":pull["baseRefOid"],
+            "review_decision":pull["reviewDecision"],"merge_state":pull["mergeStateStatus"],
+            "checks_rollup":pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]}),
+        )
+    }
+
     /// Whether each review thread is resolved and outdated, by the id of
     /// its first comment. REST does not say; GraphQL does. None when it
     /// could not be read: the threads then say their resolution is unknown.
     pub(super) async fn resolution(&self, access: &Access, number: u64) -> Option<Vec<Resolution>> {
         self.read_resolution(access, number, false).await.0
+    }
+
+    /// The GraphQL id of the one resolvable thread that `comment` started.
+    pub(super) async fn thread_id(
+        &self,
+        access: &Access,
+        number: u64,
+        comment: u64,
+    ) -> Option<String> {
+        let mut matching = self
+            .resolution(access, number)
+            .await?
+            .into_iter()
+            .filter(|thread| thread.root == comment);
+        let target = matching.next()?.target?;
+        matching
+            .next()
+            .is_none()
+            .then(|| target["thread_id"].as_str().map(str::to_owned))
+            .flatten()
     }
 
     /// The same read, with the pull request's commits and the head's checks

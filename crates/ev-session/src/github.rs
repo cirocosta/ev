@@ -815,6 +815,19 @@ impl Service {
         state: &str,
         page: u32,
     ) -> Result<Value> {
+        self.list_filtered(owner, name, kind, state, page, None)
+            .await
+    }
+
+    async fn list_filtered(
+        &self,
+        owner: &str,
+        name: &str,
+        kind: Kind,
+        state: &str,
+        page: u32,
+        head: Option<&str>,
+    ) -> Result<Value> {
         if !matches!(state, "open" | "closed" | "all") {
             return Err(SessionError::invalid("state is open, closed or all"));
         }
@@ -826,7 +839,10 @@ impl Service {
         // shows nothing, so follow a few upstream pages for one that shows.
         for _ in 0..3 {
             let Some(current) = cursor else { break };
-            let query = list_query(state, current);
+            let mut query = list_query(state, current).to_vec();
+            if let Some(head) = head {
+                query.push(("head", head.into()));
+            }
             let answer = self
                 .get(&access, kind.list_path(), &query, kind.plural())
                 .await?;

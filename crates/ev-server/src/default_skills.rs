@@ -234,11 +234,11 @@ mod tests {
     #[test]
     fn regression_submit_pr_orders_checks_and_readiness() {
         let text = include_str!("../skills/ev-gh-submit-pr/SKILL.md");
-        let wait = text.find("wait with\n`watch_pull_request`").unwrap();
-        let ready = text.find("call `mark_pull_ready`").unwrap();
-        let merge = text.find("Call\n`merge_pull_request`").unwrap();
-        assert!(wait < ready && ready < merge);
-        assert!(text.contains("checks only on ready pull requests"));
+        assert!(text.contains("Merge marks a draft ready itself"));
+        assert!(text.contains("call `mark_pull_ready` before waiting"));
+        assert!(text.contains("`list_pull_requests` with `head:"));
+        assert!(!text.contains("get_pull_ready_context"));
+        assert!(!text.contains("Read the pull request back"));
     }
 
     #[test]
