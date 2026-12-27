@@ -373,3 +373,58 @@ fn a_failure_with_recorded_calls_left_names_them() {
         "{out}"
     );
 }
+
+#[test]
+fn a_failure_at_the_first_op_is_shown_like_any_other() {
+    // the list cannot be paid for, so the program's first op fails.
+    let source = "(list)";
+    let limits = Limits {
+        values: 0,
+        ..Limits::default()
+    };
+    let program = Program::compile(source, &limits).unwrap();
+    let mut debugger = Debugger::new(source, &program, Replay::empty());
+    let out = debugger.command("continue").unwrap();
+    assert!(
+        out.starts_with("tick 0: the program failed: line 1, column 1: program exceeds 0 values"),
+        "{out}"
+    );
+    assert_eq!(debugger.tick(), 0);
+    assert!(debugger.command("bt").unwrap().contains("the program"));
+}
+
+#[test]
+fn a_result_that_fails_with_recorded_calls_left_names_them() {
+    // the changed program makes no call, and its result is not a value.
+    let recording = recorded(r#"(call "a" {})"#, &mut Ledger);
+    let source = r#"(defer "read_file" {"path": "a"})"#;
+    let program = Program::compile(source, &limits()).unwrap();
+    let mut debugger = Debugger::new(source, &program, recording);
+    let out = debugger.command("continue").unwrap();
+    assert!(
+        out.contains("the recording has 1 more events: it was made by another program"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_breakpoint_column_that_is_not_a_number_is_refused() {
+    let out = session(
+        "(+ 1 2)",
+        &mut Ledger,
+        &[
+            "break 1:abc",
+            "break 1:",
+            "break 1:4294967296",
+            "break :1",
+            "info breakpoints",
+        ],
+    );
+    assert_eq!(
+        out.matches("break takes LINE, LINE:COLUMN, or a function's name")
+            .count(),
+        4,
+        "{out}"
+    );
+    assert!(out.ends_with("no breakpoints or watches\n"), "{out}");
+}

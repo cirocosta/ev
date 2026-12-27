@@ -345,31 +345,40 @@ impl<'a> Debugger<'a> {
                     return Some(Hit::Ended);
                 }
                 Ok(_) => (format!("the program finished, {}", self.left()), None),
-                Err(failure) => failure,
+                Err(failure) => self.with_left(failure),
             },
-            Err(failure) => failure,
+            Err(failure) => self.with_left(failure),
         };
-        let (mut message, op) = failure;
-        // a run that fails where its recording did has asked for all of it.
-        if op.is_some() && self.host.unused() > 0 && !self.host.diverged() {
-            let _ = write!(message, "; {}", self.left());
-        }
+        let (message, op) = failure;
         let error = match op {
             Some(op) => {
                 // the op that failed did not run, so the position is before
                 // it. it may have taken what it read or closed its loop on
                 // the way, so the state there comes from running to it again.
+                // a fresh machine is already before the first op.
                 let tick = self.tick - 1;
                 self.restart();
-                let points = std::mem::take(&mut self.points);
-                self.resume(Until::Tick(tick));
-                self.points = points;
+                if tick > 0 {
+                    let points = std::mem::take(&mut self.points);
+                    self.resume(Until::Tick(tick));
+                    self.points = points;
+                }
                 Error::at(message, &self.program.lines, self.program.marks[op].at)
             }
             None => Error::new(message),
         };
         self.state = State::Failed(error.to_string());
         Some(Hit::Ended)
+    }
+
+    /// A failure, with what the run left of its recording: a run that fails
+    /// where its recording did has asked for all of it, and a divergence
+    /// has already said what differs.
+    fn with_left(&self, (mut message, op): (String, Option<usize>)) -> (String, Option<usize>) {
+        if self.host.unused() > 0 && !self.host.diverged() {
+            let _ = write!(message, "; {}", self.left());
+        }
+        (message, op)
     }
 
     /// What a run that ended early left of its recording.
@@ -749,8 +758,13 @@ impl<'a> Debugger<'a> {
 
     fn add_break(&mut self, place: &str) -> String {
         let marks = &self.program.marks;
+        const SHAPE: &str = "break takes LINE, LINE:COLUMN, or a function's name";
         let (line, column) = match place.split_once(':') {
-            Some((line, column)) => (line.parse::<u32>().ok(), column.parse::<u32>().ok()),
+            // a column that is not a number is not a line alone.
+            Some((line, column)) => match (line.parse::<u32>(), column.parse::<u32>()) {
+                (Ok(line), Ok(column)) => (Some(line), Some(column)),
+                _ => return SHAPE.into(),
+            },
             None => (place.parse::<u32>().ok(), None),
         };
         let found = if let Some(function) =
@@ -777,7 +791,7 @@ impl<'a> Debugger<'a> {
         } else if let Some(line) = line {
             self.first_stop((0..marks.len()).filter(|&pc| self.line_column(marks[pc].at).0 == line))
         } else {
-            return "break takes LINE, LINE:COLUMN, or a function's name".into();
+            return SHAPE.into();
         };
         let Some(pc) = found else {
             return format!("no form to stop at for {place}");
