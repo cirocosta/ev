@@ -145,18 +145,47 @@ impl Meter<'_> {
     }
 }
 
+/// Whether dropping the value frees nothing, so that forgetting it is enough.
+#[inline]
+fn plain(value: &Value) -> bool {
+    matches!(value, Value::Null | Value::Bool(_) | Value::Num(_))
+}
+
 /// Drops a value without calling drop glue for variants that own nothing.
 #[inline]
 fn release(value: Value) {
-    match value {
-        Value::Null | Value::Bool(_) | Value::Num(_) => std::mem::forget(value),
-        owned => drop(owned),
+    if plain(&value) {
+        std::mem::forget(value);
+    } else {
+        drop(value);
     }
 }
 
+/// Drops the value on top of the stack where it lies. Popping it first
+/// moves it, and the optimizer does not always keep that copy behind the
+/// check for a value that owns nothing; here no path copies.
+#[inline]
+fn discard(stack: &mut Vec<Value>) {
+    let top = stack
+        .len()
+        .checked_sub(1)
+        .expect("compiled stack effects balance");
+    if plain(&stack[top]) {
+        std::mem::forget(stack.pop());
+    } else {
+        stack.truncate(top);
+    }
+}
+
+/// Replaces a slot's value, dropping the old one where it lies; see
+/// [`discard`].
 #[inline]
 fn put(slot: &mut Value, value: Value) {
-    release(std::mem::replace(slot, value));
+    if plain(slot) {
+        std::mem::forget(std::mem::replace(slot, value));
+    } else {
+        *slot = value;
+    }
 }
 
 pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Result<String, Fail> {
@@ -257,7 +286,7 @@ impl<'a> Machine<'a> {
                     Op::Load(slot) => stack.push(window[slot as usize].clone()),
                     Op::Store(slot) => put(&mut window[slot as usize], pop(stack)),
                     Op::Clear(slot) => put(&mut window[slot as usize], Value::Null),
-                    Op::Pop => release(pop(stack)),
+                    Op::Pop => discard(stack),
                     Op::Jump(target) => {
                         pc = target as usize;
                         continue;
@@ -299,8 +328,8 @@ impl<'a> Machine<'a> {
                         if result.abs() > value::MAX_SAFE {
                             past_safe(*x, *y, result).map_err(|e| (e, Some(pc)))?;
                         }
-                        release(pop(stack));
-                        stack[n - 2] = Value::Num(result);
+                        discard(stack);
+                        put(&mut stack[n - 2], Value::Num(result));
                     }
                     Op::Lt | Op::Gt | Op::Le | Op::Ge => {
                         let n = stack.len();
@@ -317,7 +346,7 @@ impl<'a> Machine<'a> {
                             Op::Le => order != Order::Greater,
                             _ => order != Order::Less,
                         };
-                        release(pop(stack));
+                        discard(stack);
                         put(&mut stack[n - 2], Value::Bool(b));
                     }
                     Op::Eq => {
@@ -333,7 +362,7 @@ impl<'a> Machine<'a> {
                                 Some(pc),
                             )
                         })?;
-                        release(pop(stack));
+                        discard(stack);
                         put(&mut stack[n - 2], Value::Bool(equal));
                     }
                     Op::Not => match stack.last_mut() {
