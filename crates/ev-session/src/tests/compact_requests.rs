@@ -1262,7 +1262,6 @@ fn a_claude_session_refuses_a_compaction_request() {
             Settings {
                 provider: "claude".into(),
                 model: "claude-sonnet-5-5".into(),
-                permissions: "full-access".into(),
                 ..Settings::default()
             },
             None,

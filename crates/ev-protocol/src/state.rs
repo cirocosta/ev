@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use crate::command::InputState;
 use crate::event::{
-    Approval, Compact, Event, Input, Plan, QUEUE, Question, ROLE_TOOL, STEER, Session, TYPE_ANSWER,
-    TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT, TYPE_MESSAGE,
-    TYPE_META, TYPE_QUESTION, TYPE_SESSION, TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START, Usage,
+    Compact, Event, Input, Plan, QUEUE, Question, ROLE_TOOL, STEER, Session, TYPE_ANSWER,
+    TYPE_CLOSE, TYPE_COMPACT, TYPE_DISCARD, TYPE_INPUT, TYPE_MESSAGE, TYPE_META, TYPE_QUESTION,
+    TYPE_SESSION, TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START, Usage,
 };
 
 const TITLE_CHARS: usize = 80;
@@ -61,8 +61,6 @@ pub struct State {
     pub prompt: Option<Arc<crate::Prompt>>,
     /// The failed compaction turn, until a human input is accepted.
     pub compaction_paused: Option<String>,
-    /// The approval that waits for a decision.
-    pub approval: Option<Approval>,
     /// The question that waits for an answer.
     pub question: Option<Question>,
     async_questions: async_questions::Questions,
@@ -370,8 +368,6 @@ impl State {
                 self.apply_diagram_repair(e);
                 Ok(())
             }
-            TYPE_APPROVAL => self.apply_approval(e),
-            TYPE_DECISION => self.apply_decision(e),
             TYPE_QUESTION => self.apply_question(e),
             TYPE_ANSWER => self.apply_answer(e),
             TYPE_TURN_END => self.apply_turn_end(e),
@@ -407,8 +403,6 @@ impl State {
                     | TYPE_TURN_END
                     | TYPE_QUESTION
                     | TYPE_ANSWER
-                    | TYPE_APPROVAL
-                    | TYPE_DECISION
                     | TYPE_DISCARD
             )
         {
@@ -607,7 +601,6 @@ impl State {
                     machine: change.machine.clone(),
                     task: change.task.clone(),
                     cwd: change.cwd.clone(),
-                    permissions: "full-access".into(),
                     status: change.status.clone(),
                     remote_launch: change.remote_launch,
                     owns: change.owns.clone(),
@@ -772,7 +765,6 @@ impl State {
         Self::check_session_event(e)?;
         let session = e.session.as_ref().expect("validated session");
         self.session = (**session).clone();
-        self.session.settings.permissions = "full-access".into();
         self.session.created = Some(e.time);
         // its first message is one of many, not what it is about.
         if let Some(assistant) = &self.session.assistant {
@@ -1003,18 +995,6 @@ impl State {
             && (r.replacement_seq == 0 || r.replacement_seq == self.diagram_latest)
     }
 
-    fn apply_approval(&mut self, e: &Event) -> Result<(), String> {
-        self.check_approval_event(e)?;
-        self.approval = Some((**e.approval.as_ref().expect("validated approval")).clone());
-        Ok(())
-    }
-
-    fn apply_decision(&mut self, e: &Event) -> Result<(), String> {
-        self.check_decision_event(e)?;
-        self.approval = None;
-        Ok(())
-    }
-
     fn apply_question(&mut self, e: &Event) -> Result<(), String> {
         self.check_question_event(e)?;
         self.question = Some((**e.question.as_ref().expect("validated question")).clone());
@@ -1042,13 +1022,6 @@ impl State {
         self.turn = None;
         if let Some(enabled) = self.planning_pending.take() {
             self.set_planning(enabled);
-        }
-        if self
-            .approval
-            .as_ref()
-            .is_some_and(|a| a.delegation.is_empty())
-        {
-            self.approval = None;
         }
         self.question = None;
         self.usage.add(end.usage);

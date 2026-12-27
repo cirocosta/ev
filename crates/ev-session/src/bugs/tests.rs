@@ -139,7 +139,6 @@ impl Fixture {
                 Settings {
                     provider: "test".into(),
                     model: "fixture".into(),
-                    permissions: "full-access".into(),
                     ..Default::default()
                 },
                 None,
@@ -541,7 +540,6 @@ fn status_is_bound_to_source_session_and_validation_precedes_queue() {
             fixture.root.to_str().unwrap(),
             vec![],
             Settings {
-                permissions: "full-access".into(),
                 ..Default::default()
             },
             None,
@@ -790,7 +788,6 @@ fn restart_retries_a_pending_source(summary_blocked: bool) {
             Settings {
                 provider: "test".into(),
                 model: "fixture".into(),
-                permissions: "full-access".into(),
                 ..Default::default()
             },
             None,
@@ -907,7 +904,6 @@ fn restart_loads_only_sessions_with_pending_reports() {
     let settings = Settings {
         provider: "test".into(),
         model: "fixture".into(),
-        permissions: "full-access".into(),
         ..Default::default()
     };
     let cwd = fixture.root.to_str().unwrap().to_owned();

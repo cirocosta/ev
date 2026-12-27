@@ -89,7 +89,7 @@ pub const METRICS: &[Metric] = {
             "human_ns",
             Counter,
             Nanoseconds,
-            "Turn-thread time waiting for a person's approval or answer.",
+            "Turn-thread time waiting for a person's answer.",
         ),
         metric(
             "journal_ns",
@@ -224,7 +224,7 @@ pub struct Regimes {
     pub model_ns: u64,
     /// Tool calls, including a subagent wait inside one.
     pub tools_ns: u64,
-    /// Waiting for a person's approval or answer.
+    /// Waiting for a person's answer.
     pub human_ns: u64,
     /// Writing and syncing journal records.
     pub journal_ns: u64,

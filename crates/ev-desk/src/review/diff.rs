@@ -849,8 +849,7 @@ impl PreparedPatch {
         })
     }
 
-    /// The exact words of an older server's file-local refusal.
-    pub(super) fn unavailable(message: &str) -> Self {
+    fn unavailable(message: &str) -> Self {
         Self {
             unavailable: Some(message.into()),
             ..Self::of(PatchRows::new(""))

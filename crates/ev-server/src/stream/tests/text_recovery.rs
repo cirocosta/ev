@@ -167,7 +167,6 @@ fn scripted_session(
             Settings {
                 provider: "test".into(),
                 model: "test-model".into(),
-                permissions: "full-access".into(),
                 ..Settings::default()
             },
             None,

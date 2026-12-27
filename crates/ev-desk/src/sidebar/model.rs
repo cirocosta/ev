@@ -41,8 +41,6 @@ pub fn row_id(key: &SessionKey) -> u64 {
 /// What a row's status word says, in the order that it presses.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Mark {
-    /// An approval waits.
-    Approval,
     /// A question waits.
     Question,
     /// A turn runs.
@@ -61,7 +59,6 @@ pub enum Mark {
 /// unreachable machine after what waits for the reader.
 fn pressing(mark: Mark) -> u8 {
     match mark {
-        Mark::Approval => 0,
         Mark::Question => 1,
         Mark::Offline => 2,
         Mark::NewResult => 3,
@@ -87,7 +84,6 @@ pub fn shown(own: Mark, below: Mark) -> Mark {
 /// reader saw takes part.
 fn below_mark(below: &Descendants) -> Mark {
     match below.strongest {
-        Attention::Approval => Mark::Approval,
         Attention::Question => Mark::Question,
         Attention::Running => Mark::Working,
         Attention::Quiet => Mark::Quiet,
@@ -109,7 +105,6 @@ pub(crate) fn mark_of(
 
 fn own_mark_of(summary: &Summary, offline: bool, unread: bool) -> Mark {
     match summary.status {
-        SessionStatus::Approval => Mark::Approval,
         SessionStatus::Question => Mark::Question,
         _ if offline => Mark::Offline,
         SessionStatus::Running => Mark::Working,
@@ -437,13 +432,11 @@ mod tests {
 
     #[test]
     fn a_row_shows_its_own_mark_or_the_more_pressing_one_below_it() {
-        use Mark::{Approval, Failed, NewResult, Offline, Question, Quiet, Working};
-        assert_eq!(super::shown(Quiet, Approval), Approval);
+        use Mark::{Failed, NewResult, Offline, Question, Quiet, Working};
         assert_eq!(super::shown(NewResult, Question), Question);
         assert_eq!(super::shown(Working, NewResult), NewResult);
         assert_eq!(super::shown(Quiet, Working), Working);
         assert_eq!(super::shown(Quiet, Failed), Failed);
-        assert_eq!(super::shown(Approval, Working), Approval);
         // work below does not outrank the row's own failed turn
         assert_eq!(super::shown(Failed, Working), Failed);
         assert_eq!(super::shown(Working, Failed), Working);

@@ -429,7 +429,7 @@ fn notes(rows: &Tree<Row>) -> Vec<String> {
 fn approvals(rows: &Tree<Row>) -> Vec<String> {
     rows.iter()
         .filter_map(|row| match &*row.body {
-            RowBody::Approval(a) => Some(format!("{} {:?}", a.tool, a.decision)),
+            RowBody::Tool(t) => t.reason.as_deref().map(str::to_owned),
             _ => None,
         })
         .collect()
@@ -492,15 +492,18 @@ fn approval_journal() -> Vec<Event> {
 fn a_decision_updates_its_approval_row_wherever_it_is() {
     let events = approval_journal();
     let whole = same_every_way("approval", &events);
-    assert_eq!(approvals(&whole.rows), ["bash Denied"]);
+    assert_eq!(approvals(&whole.rows), ["Denied: runs ls"]);
     let mut folder = Folder::new(Arc::from("s"));
     folder.apply(signals(&events[..events.len() - 1]));
     let before = snap(&mut folder);
-    assert_eq!(approvals(&before.rows), ["bash Pending"]);
+    assert_eq!(
+        approvals(&before.rows),
+        ["Approval requested (historical): runs ls"]
+    );
     let id = before
         .rows
         .iter()
-        .find(|r| matches!(&*r.body, RowBody::Approval(_)))
+        .find(|r| matches!(&*r.body, RowBody::Tool(t) if t.reason.is_some()))
         .map(|r| (r.id, r.rev))
         .expect("approval row");
     folder.apply(signals(&events[events.len() - 1..]));
@@ -508,7 +511,7 @@ fn a_decision_updates_its_approval_row_wherever_it_is() {
     let now = after
         .rows
         .iter()
-        .find(|r| matches!(&*r.body, RowBody::Approval(_)))
+        .find(|r| matches!(&*r.body, RowBody::Tool(t) if t.reason.is_some()))
         .map(|r| (r.id, r.rev))
         .expect("approval row");
     assert_eq!(now.0, id.0, "the same row");
@@ -683,19 +686,27 @@ fn an_approval_names_its_call_and_what_it_allows_whole() {
         .map(|r| r.id)
         .collect();
     assert_eq!(tool_rows.len(), 2);
-    let approval = shown
+    let reasons: Vec<_> = shown
         .rows
         .iter()
-        .find_map(|r| match &*r.body {
-            RowBody::Approval(a) => Some(a),
+        .filter_map(|row| match &*row.body {
+            RowBody::Tool(tool) => Some(tool.reason.as_deref()),
             _ => None,
         })
-        .expect("approval row");
-    // the second call, not "the nearest unfinished one of the same tool".
-    assert_eq!(approval.call, Some(tool_rows[1]));
-    assert_eq!(&*approval.call_id, "c1");
-    assert_eq!(&*approval.subject, command, "the command is not cut");
-    assert_eq!(&*approval.effect, "runs a long command");
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            None,
+            Some("Approval requested (historical): runs a long command")
+        ]
+    );
+    assert!(
+        !shown
+            .rows
+            .iter()
+            .any(|row| matches!(&*row.body, RowBody::Approval(_)))
+    );
 }
 
 #[test]

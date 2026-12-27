@@ -44,9 +44,9 @@ pub type AssistantCatalog = Option<Vec<AssistantCatalogEntry>>;
 pub type AssistantReply<T> = tokio::sync::oneshot::Receiver<Result<T, RequestError>>;
 pub use defaults::ServerDefaults;
 pub use directory::{
-    ApprovalLine, ArchiveLine, Attention, Descendants, Directory, DirectorySnap, DirectoryUpdate,
-    Extra, Filter, Interner, LabelFilter, LabelLine, LastTurn, MachineSnap, MachineStatus,
-    PlanLine, SessionKey, SessionStatus, SidebarRow, Summary, SummaryChange, TurnEnd,
+    ArchiveLine, Attention, Descendants, Directory, DirectorySnap, DirectoryUpdate, Extra, Filter,
+    Interner, LabelFilter, LabelLine, LastTurn, MachineSnap, MachineStatus, PlanLine, SessionKey,
+    SessionStatus, SidebarRow, Summary, SummaryChange, TurnEnd,
 };
 pub use facts::{Described, EndedTurn, SessionFacts, SkillCatalog};
 pub use file::{

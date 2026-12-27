@@ -471,7 +471,6 @@ fn info_summary(info: &Value) -> PeerSummary {
             .flatten(),
         updated: text(info, "updated").into(),
         last_seq: info["last_seq"].as_u64().unwrap_or_default(),
-        approval: info["approval"].is_object(),
         question: info["question"].is_object(),
         children: Vec::new(),
     }

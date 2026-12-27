@@ -76,10 +76,7 @@ fn call_status(line: &ToolLine) -> &str {
         .reason
         .as_deref()
         .filter(|reason| !reason.trim().is_empty());
-    match line.state {
-        ToolState::Running => "Running",
-        state => reason.unwrap_or(state_word(state)),
-    }
+    reason.unwrap_or(state_word(line.state))
 }
 
 /// What sits at the right of a line, from the right edge in: the status
@@ -154,7 +151,6 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
                         | ProcessStatus::Running
                         | ProcessStatus::NotReported
                         | ProcessStatus::Awaiting
-                        | ProcessStatus::AwaitingApproval
                 )
             )));
     // the verb in muted ink (the failure color when it failed), then the
@@ -479,6 +475,14 @@ fn shell_status(
     let critical = matches!(line.state, ToolState::Failed | ToolState::Interrupted)
         || matches!(line.process, Some(ProcessStatus::Failed(_)));
     let status = match (line.state, line.process) {
+        (_, _)
+            if line
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.starts_with(['A', 'D'])) =>
+        {
+            Cow::Borrowed(call_status(line))
+        }
         (ToolState::Interrupted, _) => Cow::Borrowed("Interrupted"),
         (_, Some(p @ ProcessStatus::Failed(_))) => p.label(),
         (ToolState::Failed | ToolState::Skipped, _) => Cow::Borrowed(call_status(line)),

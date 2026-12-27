@@ -28,7 +28,6 @@ async fn fork_source(app: &App, workspace: &std::path::Path, id: &str) -> u64 {
             vec![],
             Settings {
                 provider: "unconfigured-fork-test".into(),
-                permissions: "read-only".into(),
                 ..Settings::default()
             },
             None,
@@ -123,7 +122,6 @@ fn input_receipt_fixture(
             ev_protocol::Settings {
                 provider: "fixture".into(),
                 model: "held-fixture".into(),
-                permissions: "ask".into(),
                 ..Default::default()
             },
             None,
@@ -1440,7 +1438,6 @@ async fn archive_checks_the_turn_the_client_observed() {
                 root.path().to_str().unwrap(),
                 vec!["PATH=/usr/bin:/bin".into()],
                 Settings {
-                    permissions: "full-access".into(),
                     ..Settings::default()
                 },
                 None,
@@ -2539,10 +2536,6 @@ async fn the_assistant_is_one_session_that_no_client_can_end() {
     let info = value(request(app.clone(), "GET", "/v1/info", "").await).await;
     let capabilities = info["capabilities"].as_array().unwrap();
     assert!(capabilities.contains(&json!("assistant-v1")), "{info}");
-    assert!(
-        capabilities.contains(&json!("pull-write-viewer-v1")),
-        "{info}"
-    );
 
     let first = value(request(app.clone(), "PUT", "/v1/assistant", "{}").await).await;
     assert_eq!(first["title"], "Assistant", "{first}");
@@ -2772,30 +2765,6 @@ async fn prepared_stream_serializes_session_error_code_as_text() {
     assert_eq!(error["type"], "error");
     assert_eq!(error["code"], "invalid");
     assert_ne!(error["message"].as_str().unwrap(), "");
-    app.sessions.shutdown().unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn legacy_permissions_do_not_change_volume_session_identity() {
-    let (_root, app) = fixture(true);
-    let id = "f".repeat(32);
-    let create = async |mode: &str| {
-        let body = json!({"id":id,"inputs":[],"settings":{"provider":"codex","model":"m","permissions":mode}}).to_string();
-        let response = request(app.clone(), "POST", "/v1/volume-sessions", &body).await;
-        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-        let last = bytes.split(|b| *b == b'\n').rev().nth(1).unwrap();
-        serde_json::from_slice::<Value>(last).unwrap()
-    };
-    let created = create("ask").await;
-    assert_eq!(created["type"], "result", "{created}");
-    assert_eq!(created["result"]["permissions"], "full-access");
-    for mode in ["read-only", "full-access"] {
-        let retried = create(mode).await;
-        assert_eq!(retried["type"], "result", "{retried}");
-        for field in ["id", "incarnation", "volume", "permissions"] {
-            assert_eq!(retried["result"][field], created["result"][field]);
-        }
-    }
     app.sessions.shutdown().unwrap();
 }
 
@@ -3163,7 +3132,6 @@ async fn question_take_control_is_target_bound_and_receipts_do_not_claim() {
             ev_protocol::Settings {
                 provider: "fixture".into(),
                 model: "decision-fixture".into(),
-                permissions: "ask".into(),
                 ..Default::default()
             },
             None,
@@ -4025,7 +3993,6 @@ async fn info_advertises_route_capabilities() {
     let info = value(request(local.clone(), "GET", "/v1/info", "").await).await;
     let capabilities = info["capabilities"].as_array().unwrap();
     assert!(capabilities.contains(&json!("session-inputs-v3")), "{info}");
-    assert!(capabilities.contains(&json!("guarded-answer-v1")), "{info}");
     assert!(capabilities.contains(&json!("session-page-v1")), "{info}");
     assert!(
         capabilities.contains(&json!("conditional-file-read-v1")),
@@ -4034,153 +4001,6 @@ async fn info_advertises_route_capabilities() {
     local.sessions.shutdown().unwrap();
 }
 
-#[tokio::test]
-async fn remote_auth_refuses_browser_and_wrong_token() {
-    let (_root, app) = fixture(false);
-    let response = request(app.clone(), "GET", "/v1/info", "").await;
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    let request = Request::builder()
-        .uri("/v1/info")
-        .header("Authorization", "Bearer secret")
-        .header("Origin", "https://example.com")
-        .body(Body::empty())
-        .unwrap();
-    let response = crate::router(app.clone()).oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let request = Request::builder()
-        .method("POST")
-        .uri("/v1/shutdown")
-        .header("Authorization", "Bearer secret")
-        .body(Body::empty())
-        .unwrap();
-    let response = crate::router(app).oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-}
-/// The lineage header survives the path the iOS client takes: the compact
-/// view, compressed (#1562).
-#[tokio::test]
-async fn a_gzip_accepting_compact_stream_names_its_lineage() {
-    let (root, app) = fixture(true);
-    let id = "0123456789abcdef0123456789abcdef";
-    let body = json!({"id":id,"cwd":root.path()}).to_string();
-    assert_eq!(
-        request(app.clone(), "POST", "/v1/sessions", &body)
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    let mut serve = crate::Serve {
-        app: app.clone(),
-        compress: true,
-    };
-    let request = Request::builder()
-        .uri(format!("/v1/sessions/{id}/events?after=0&view=compact"))
-        .header("X-Ev-Client", "test")
-        .header("Accept-Encoding", "gzip")
-        .body(Body::empty())
-        .unwrap();
-    let response = tower::Service::call(&mut serve, request).await.unwrap();
-    // through the compression wrapper, which compresses only a replay
-    // longer than its threshold and keeps the response's parts either way.
-    assert_eq!(response.headers()["Vary"], "Accept-Encoding");
-    let lineage = response.headers()["x-ev-lineage"].to_str().unwrap();
-    assert_ne!(lineage, "");
-    app.shutdown.send_replace(true);
-}
-#[tokio::test]
-async fn create_claim_and_replay_preserve_cursor_contract() {
-    let (root, app) = fixture(true);
-    let id = "0123456789abcdef0123456789abcdef";
-    let body = json!({"id":id,"cwd":root.path(),"permissions":"ask"}).to_string();
-    let response = request(app.clone(), "POST", "/v1/sessions", &body).await;
-    assert_eq!(
-        response.status(),
-        StatusCode::OK,
-        "{}",
-        value(response).await
-    );
-    assert_eq!(claim(&app, id).await.status(), StatusCode::OK);
-    let response = request(
-        app.clone(),
-        "GET",
-        &format!("/v1/sessions/{id}/events?after=2"),
-        "",
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    assert_eq!(value(response).await["code"], "cursor");
-    let response = request(
-        app.clone(),
-        "GET",
-        &format!("/v1/sessions/{id}/events?after=0"),
-        "",
-    )
-    .await;
-    assert_eq!(response.headers()["Content-Type"], "application/x-ndjson");
-    app.shutdown.send_replace(true);
-    let bytes = tokio::time::timeout(
-        Duration::from_secs(2),
-        to_bytes(response.into_body(), 1 << 20),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    let frames: Vec<Value> = bytes
-        .split(|b| *b == b'\n')
-        .filter(|s| !s.is_empty())
-        .map(|s| serde_json::from_slice(s).unwrap())
-        .collect();
-    assert_eq!(frames[0]["seq"], 1);
-    assert_eq!(frames[0]["type"], "session");
-    assert_eq!(frames[1]["type"], "live");
-    assert_eq!(frames[1]["live"]["controller"], "test");
-    assert!(frames[1].get("seq").is_none());
-}
-#[tokio::test]
-async fn create_ignores_legacy_permissions_and_reports_full_access() {
-    let (root, app) = fixture(true);
-    let create = async |id: String, mode: &str| {
-        let body = json!({"id":id,"cwd":root.path(),"permissions":mode}).to_string();
-        request(app.clone(), "POST", "/v1/sessions", &body).await
-    };
-    for (index, mode) in ["", "ask", "read-only", "full-access"]
-        .into_iter()
-        .enumerate()
-    {
-        let id = index.to_string().repeat(32);
-        let response = create(id.clone(), mode).await;
-        assert_eq!(response.status(), StatusCode::OK, "{mode}");
-        // the row names the mode beside the model, not the settings.
-        let created = value(response).await;
-        assert_eq!(created["permissions"], "full-access", "{created}");
-        assert!(created.get("settings").is_none(), "{created}");
-        let listed = value(request(app.clone(), "GET", "/v1/sessions", "").await).await;
-        let row = listed
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["id"] == id);
-        assert_eq!(row.unwrap()["permissions"], "full-access", "{listed}");
-        assert_eq!(claim(&app, &id).await.status(), StatusCode::OK);
-        let change = json!({"type":"settings.change","permissions":"read-only"}).to_string();
-        let path = format!("/v1/sessions/{id}/commands");
-        let response = request(app.clone(), "POST", &path, &change).await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{mode}");
-        let change = json!({"type":"settings.change","effort":"high"}).to_string();
-        let response = request(app.clone(), "POST", &path, &change).await;
-        assert_eq!(response.status(), StatusCode::OK, "{mode}");
-        let events = app.sessions.get(&id).unwrap().events();
-        assert_eq!(
-            events[0]["session"]["settings"]["permissions"],
-            "full-access"
-        );
-        // the change of effort is the only settings record.
-        let changes: Vec<_> = events.iter().filter(|e| e["type"] == "settings").collect();
-        assert_eq!(changes.len(), 1);
-        assert!(changes[0]["settings"].get("permissions").is_none());
-    }
-    app.sessions.shutdown().unwrap();
-}
 #[tokio::test]
 async fn unknown_provider_from_observer_is_invalid_without_appending() {
     let (root, app, _) = info_fixture(&[]);
@@ -4225,7 +4045,6 @@ async fn settings_change_ignores_a_broken_machine_work_default() {
                 provider: "codex".into(),
                 model: "gpt-6.2-sol".into(),
                 effort: "medium".into(),
-                permissions: "read-only".into(),
             },
             None,
         )
@@ -4289,7 +4108,6 @@ async fn settings_same_provider_preserves_custom_model() {
                     provider: provider.into(),
                     model: "custom/model-v1".into(),
                     effort: "low".into(),
-                    permissions: "read-only".into(),
                 },
                 None,
             )
@@ -4404,10 +4222,6 @@ async fn create_retry_survives_removed_provider() {
     for body in &requests {
         let response = request(app.clone(), "POST", "/v1/sessions", &body.to_string()).await;
         assert_eq!(response.status(), StatusCode::OK, "{body}");
-        let mut restricted = body.clone();
-        restricted["permissions"] = json!("read-only");
-        let response = request(app.clone(), "POST", "/v1/sessions", &restricted.to_string()).await;
-        assert_eq!(response.status(), StatusCode::OK, "{restricted}");
     }
     let mut collision = requests[0].clone();
     collision["general"] = json!(true);
@@ -4525,7 +4339,6 @@ async fn settings_change_checks_the_target_models_effort_before_appending() {
                     provider: provider.into(),
                     model: model.into(),
                     effort: effort.into(),
-                    permissions: "read-only".into(),
                 },
                 None,
             )
@@ -4605,7 +4418,6 @@ async fn settings_changes_reach_the_next_claude_turn() {
                 provider: "codex".into(),
                 model: "gpt-6.2-sol".into(),
                 effort: "low".into(),
-                permissions: "read-only".into(),
             },
             None,
         )
@@ -5281,7 +5093,6 @@ async fn a_kept_listing_answers_until_something_it_shows_changes() {
                     cwd,
                     Vec::new(),
                     Settings {
-                        permissions: "ask".into(),
                         ..Settings::default()
                     },
                     None,
@@ -6144,7 +5955,7 @@ async fn info_keeps_the_provider_row_schema() {
     assert_eq!(info["service_defaults"], settings["effective"]);
     assert_eq!(
         info["defaults"],
-        json!({"provider":"codex","model":"gpt-6.1-terra","effort":"low","permissions":"full-access"})
+        json!({"provider":"codex","model":"gpt-6.1-terra","effort":"low"})
     );
     assert!(
         info["capabilities"]
@@ -6814,7 +6625,6 @@ async fn stale_goal_notification_cannot_change_goal_or_controller() {
                 vec![],
                 Settings {
                     provider: "unconfigured-goal-test".into(),
-                    permissions: "read-only".into(),
                     ..Settings::default()
                 },
                 None,
@@ -6967,7 +6777,6 @@ async fn notification_resume_retries_its_failed_sync_over_http() {
             vec![],
             Settings {
                 provider: "unconfigured-goal-test".into(),
-                permissions: "read-only".into(),
                 ..Settings::default()
             },
             None,

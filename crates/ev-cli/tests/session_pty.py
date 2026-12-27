@@ -22,7 +22,7 @@ other_path = "/v1/sessions/" + other
 stamp = "2026-11-13T00:00:00Z"
 session = dict(id=sid, cwd=root, status="running", updated=stamp,
                model="fixture-model", effort="medium")
-capabilities = [] if scenario in ("unsupported", "observe") else ["session-inputs-v3"]
+capabilities = [] if scenario == "observe" else ["session-inputs-v3"]
 if capabilities:
     session["incarnation"] = "selected"
 commands = []
@@ -175,7 +175,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_PUT = do_PATCH = do_DELETE = unexpected_write
 
     def do_POST(self):
-        if scenario in ("observe", "unsupported") or not self.path.endswith("/commands"):
+        if scenario == "observe" or not self.path.endswith("/commands"):
             self.unexpected_write()
             return
         cmd = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -501,7 +501,7 @@ def exercise(proc):
         # the attachment and the way out only.
         assert commands == ["control.claim", "control.release"], commands
         return
-if scenario in ("navigation", "unsupported", "preview", "goal-draft", "goal-start", "goal-observer"):
+if scenario in ("navigation", "preview", "goal-draft", "goal-start", "goal-observer"):
     session["status"] = "idle"
 if scenario == "observe":
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -513,16 +513,6 @@ else:
     args = []
 with server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    if scenario == "unsupported":
-        for args in (["ask", "hello"], ["ask", "--id", sid, "hello"],
-                     ["ask", "--plan", "--id", sid, "hello"],
-                     ["resume", sid], ["resume", "--effort", "high", sid], ["--", "hello"]):
-            result = subprocess.run([binary, *args], cwd=root, env=env, stdin=slave,
-                                    stdout=slave, stderr=subprocess.PIPE, timeout=5)
-            assert not commands, (args, commands)
-            assert result.returncode == 1 and b"session-inputs-v3" in result.stderr, result
-            assert b"update" in result.stderr.lower(), result
-        sys.exit(0)
     launched = time.perf_counter_ns()
     proc = subprocess.Popen([binary, "resume", *args, sid], cwd=root, env=env, stdin=slave,
                             stdout=slave, stderr=slave, start_new_session=True)

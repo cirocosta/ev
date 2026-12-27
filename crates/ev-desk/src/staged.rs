@@ -42,8 +42,6 @@ pub struct Staged {
     /// After the chart's first dozen reports, the explicit check is
     /// held or refused for the Refresh showcase poses.
     machine_refresh: Option<bool>,
-    /// the dedicated approvals world accepts requests without a journal update.
-    approval_requests: bool,
     home_folders: usize,
     /// The assistants of the machines that have one.
     assistants: Vec<SessionKey>,
@@ -74,7 +72,6 @@ impl Staged {
             infos: Arc::default(),
             streaming: String::new(),
             machine_refresh: None,
-            approval_requests: false,
             home_folders: 0,
             assistants: Vec::new(),
             #[cfg(all(test, target_os = "macos"))]
@@ -85,12 +82,6 @@ impl Staged {
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn capture_fork_target(&self) -> Option<SessionKey> {
         self.fork.as_ref()?.target.lock().unwrap().clone()
-    }
-
-    /// accept only control/decision requests, leaving their journal unsettled.
-    pub(crate) fn accepting_approvals(mut self) -> Self {
-        self.approval_requests = true;
-        self
     }
 
     /// The same source whose sessions' running turns stream `text`.
@@ -253,20 +244,9 @@ impl Source for Staged {
     fn request(
         &self,
         _: SessionKey,
-        command: ev_live::Command,
+        _: ev_live::Command,
     ) -> BoxFuture<'static, Result<(), ev_live::RequestError>> {
-        let accepted = self.approval_requests
-            && matches!(
-                command,
-                ev_live::Command::Claim | ev_live::Command::Decide { .. }
-            );
-        Box::pin(async move {
-            if accepted {
-                Ok(())
-            } else {
-                Err(ev_live::RequestError::new("this source sends no commands"))
-            }
-        })
+        Box::pin(async { Err(ev_live::RequestError::new("this source sends no commands")) })
     }
 
     fn refresh_machine(
@@ -474,7 +454,7 @@ impl Source for Staged {
     }
 }
 
-/// The notifications of the inbox world: an approval, a failed turn, a
+/// The notifications of the inbox world: a failed turn, a
 /// finished one and a quiet note from today, and one from two days ago.
 pub fn notifications() -> Vec<ev_live::Notification> {
     let now = crate::showcase::NOW_MS;
@@ -499,16 +479,6 @@ pub fn notifications() -> Vec<ev_live::Notification> {
         .unwrap_or_else(|e| panic!("a notification: {e}"))
     };
     vec![
-        note(
-            "n1",
-            "approval",
-            "important",
-            "Approval needed",
-            "Fix the flaky scheduler test: shell rm -rf build",
-            2,
-            json!([{"id": "approve", "label": "Approve", "effect": "approve", "primary": true},
-                   {"id": "deny", "label": "Deny", "effect": "deny"}]),
-        ),
         note(
             "n2",
             "failed",
@@ -836,8 +806,8 @@ pub fn roster() -> Staged {
             summary(
                 "alpha",
                 "p0000002",
-                "Approve the schema migration",
-                SessionStatus::Approval,
+                "Choose the migration strategy",
+                SessionStatus::Question,
                 now - 600_000,
             ),
             summary(
@@ -921,68 +891,6 @@ pub fn assistants() -> Staged {
         SessionKey::new("alpha", "a0000001"),
         SessionKey::new("beta", "a0000002"),
     ])
-}
-
-/// The id of the session of the approval worlds.
-pub const ASK_ID: &str = "fedcba9876543210fedcba9876543210";
-
-/// A session that waits for an approval: a shell command about 300
-/// characters long, with pipes and a long path (`edit` false), or an
-/// edit of a file with a long path (`edit` true).
-pub fn approval(edit: bool, decided: bool) -> (Staged, SessionKey) {
-    let command = "cd /Users/dev/workspace/platform/services/billing-gateway && grep -rhoE 'host-[0-9]+: (pushing|restarting|rollback)[^\\n]*' /var/log/deploy/2026-11/*.log | sort | uniq -c | sort -rn | awk '$1 > 3 {print $2, $3}' | head -n 50 | xargs -I{} sh -c 'echo checking {}; ssh {} uptime'";
-    let (prompt, call, effect) = if edit {
-        (
-            "Rename the retry helper everywhere it is used.",
-            json!({"id": "call_edit", "name": "edit_file", "arguments": {
-                "path": "/Users/dev/workspace/platform/services/billing-gateway/internal/retry/backoff_policy_test_helpers.go",
-                "old_string": "func retryWithBackoff(", "new_string": "func retryWithJitter("}}),
-            "edit /Users/dev/workspace/platform/services/billing-gateway/internal/retry/backoff_policy_test_helpers.go".to_owned(),
-        )
-    } else {
-        (
-            "Find out which hosts the failed deploy touched.",
-            json!({"id": "call_shell", "name": "shell", "arguments": {"action": "run", "command": command,
-                "yield_ms": 1000}}),
-            format!("run {command} in /Users/dev/workspace/platform/services/billing-gateway"),
-        )
-    };
-    let mut lines = vec![
-        json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
-            "id": ASK_ID, "cwd": "/Users/dev/workspace/platform",
-            "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}}),
-        json!({"seq":2,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"i0","text":prompt,"mode":"queue"}}),
-        json!({"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t0"}}),
-        json!({"seq":4,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"user","text":prompt,"input":"i0"}}),
-        json!({"seq":5,"time":"2026-10-18T10:00:05Z","type":"message","message":{"role":"assistant",
-            "tool_calls":[call.clone()]}}),
-        json!({"seq":6,"time":"2026-10-18T10:00:06Z","type":"approval","approval":{
-            "id":"a0","call_id": call["id"], "tool": call["name"], "effect": effect}}),
-    ];
-    if decided {
-        lines.push(
-            json!({"seq":7,"time":"2026-10-18T10:00:10Z","type":"decision",
-            "decision":{"approval":"a0","approved":true}}),
-        );
-    }
-    let events: Vec<ev_protocol::Event> = lines
-        .into_iter()
-        .map(|line| serde_json::from_value(line).expect("an event"))
-        .collect();
-    let key = SessionKey::new("alpha", ASK_ID);
-    let listing = DirectoryUpdate::Listing {
-        machine: "alpha".into(),
-        sessions: vec![summary(
-            "alpha",
-            ASK_ID,
-            prompt,
-            SessionStatus::Approval,
-            crate::showcase::NOW_MS - 60_000,
-        )],
-    };
-    let mut journals = HashMap::new();
-    journals.insert(ASK_ID.to_owned(), events);
-    (Staged::new(vec![listing], journals), key)
 }
 
 // ---- worlds for the pictures, the shell surfaces and the composer ----

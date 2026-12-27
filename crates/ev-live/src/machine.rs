@@ -187,7 +187,7 @@ impl Tally {
         for summary in directory.rows.iter().filter(|s| *s.key.machine == *machine) {
             match summary.status {
                 SessionStatus::Running => tally.running += 1,
-                SessionStatus::Approval | SessionStatus::Question => tally.waiting += 1,
+                SessionStatus::Question => tally.waiting += 1,
                 SessionStatus::Idle => tally.idle += 1,
                 SessionStatus::Closed => {}
             }

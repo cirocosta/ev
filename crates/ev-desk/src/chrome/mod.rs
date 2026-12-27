@@ -47,9 +47,7 @@ use crate::theme::slots;
 /// The palette slot of the dot that shows how a session stands: waiting
 /// for you, running, failed (lost), or at rest.
 pub fn snapshot_dot(snap: &SessionSnap) -> u8 {
-    if snap.approval.is_some() {
-        slots::WAITING
-    } else if snap.question.is_some() {
+    if snap.question.is_some() {
         slots::QUESTION
     } else if matches!(
         snap.status,

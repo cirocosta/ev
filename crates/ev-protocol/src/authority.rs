@@ -54,7 +54,6 @@ pub struct AuthoritativeState {
     pub mcp_selections: Vec<McpSelection>,
     pending_mcp: BTreeMap<String, Arc<model::ToolCall>>,
     session_update_noops: HashMap<String, String>,
-    pub approval: Option<Value>,
     pub question: Option<Value>,
     pub closed: bool,
     pub compact: Value,
@@ -534,11 +533,6 @@ impl AuthoritativeState {
         self.last_seq = seq;
         self.turn.clone_from(&self.view.turn);
         self.closed = self.view.closed;
-        if self.view.approval.is_none() {
-            self.approval = None;
-        } else if event.kind == "approval" {
-            self.approval = Some(raw["approval"].clone());
-        }
         if self.view.question.is_none() {
             self.question = None;
         } else if event.kind == "question" {

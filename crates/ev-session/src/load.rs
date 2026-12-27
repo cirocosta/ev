@@ -140,15 +140,6 @@ impl Manager {
 
 impl Session {
     pub(super) fn recover(&self, owner: &mut Inner) -> Result<()> {
-        if let Some(approval) = owner.state.approval.as_ref() {
-            self.append(
-                owner,
-                "decision",
-                "decision",
-                json!({"approval":approval["id"],"approved":false,"reason":"tool approvals are retired"}),
-                AppendClass::ArchiveReplayableFinalization,
-            )?;
-        }
         let unfinished: Vec<_> = owner
             .state
             .view

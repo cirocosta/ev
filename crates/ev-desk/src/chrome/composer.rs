@@ -53,7 +53,20 @@
 //! Not built: the comment mode, mentions, review comments,
 //! and voice.
 
-pub(crate) mod decision;
+pub(crate) fn question_current(
+    shown: &ev_live::SessionSnap,
+    latest: &ev_live::SessionSnap,
+    row: ev_live::RowId,
+) -> bool {
+    !shown.closed
+        && !latest.closed
+        && shown.question_row == Some(row)
+        && latest.question_row == Some(row)
+        && shown.reset_epoch == latest.reset_epoch
+        && shown.question.is_some()
+        && shown.question == latest.question
+}
+
 pub(crate) mod gallery;
 
 use std::borrow::Cow;
@@ -475,9 +488,6 @@ pub struct Composer {
     discarding: HashSet<String>,
     /// The discard requests that are on their way, with their inputs.
     discards: Vec<(RequestId, String)>,
-    /// the approval action stays busy through request acceptance until
-    /// its exact pending journal target changes or disappears.
-    deciding: Option<decision::Pending>,
     /// What the reader picked for the next message: sent with it.
     pub staged: Staged,
     /// The models and efforts the server offers; none until it answers.
@@ -2159,11 +2169,6 @@ impl Composer {
         self.stopping.is_some()
     }
 
-    /// Whether the decision of an approval is on its way.
-    pub fn is_deciding(&self) -> bool {
-        self.deciding.is_some()
-    }
-
     pub(crate) fn request_stop(
         &self,
         hub: &Hub,
@@ -2286,7 +2291,6 @@ impl Composer {
         revision == self.draft_revision()
             && !self.planning_unconfirmed
             && snap.status == ev_live::Status::Live
-            && snap.approval.is_none()
             && snap.question.is_none()
             && self.replying.is_none()
             && self.other_controller().is_none()
@@ -2547,12 +2551,7 @@ impl Composer {
 
     /// Whether the hub's next word changes what this composer shows.
     pub fn awaits(&self) -> bool {
-        self.sending()
-            || self
-                .deciding
-                .as_ref()
-                .is_some_and(|d| d.request().is_some())
-            || self.slash_sent.is_some()
+        self.sending() || self.slash_sent.is_some()
     }
 
     pub(crate) fn refuse_stale_decline(&mut self) {

@@ -1162,6 +1162,7 @@ impl DraftState {
 fn merged(model: &Model) -> WorkbenchFile {
     let mut file = model.file.clone();
     let state = &mut file.content.state;
+    state.extra.remove("surfaces");
     state.files = model
         .files
         .iter()
@@ -1987,7 +1988,6 @@ mod tests {
             provider: "codex".into(),
             model: "gpt-6.2-sol".into(),
             effort: "high".into(),
-            permission: "auto".into(),
             ..Default::default()
         };
         {

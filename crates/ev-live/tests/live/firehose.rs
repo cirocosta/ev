@@ -219,60 +219,6 @@ mod commands {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_session_that_asks_waits_until_decided() {
-        let mut f = follow(Params {
-            approval_every: 1,
-            ..params()
-        });
-        f.until_quiet().await;
-        let approval = f.last("approval").expect("an approval").approval.clone();
-        let approval = approval.expect("payload");
-        assert!(f.seen.last().is_some_and(|e| e.kind == "approval"));
-        let before = f.seen.len();
-        f.until_quiet().await;
-        assert_eq!(f.seen.len(), before, "nothing flows while it waits");
-
-        // a wrong id is refused and changes nothing.
-        let wrong = f
-            .request(Command::Decide {
-                approval: "nope".into(),
-                approved: true,
-                reason: String::new(),
-            })
-            .await;
-        assert!(wrong.is_err(), "{wrong:?}");
-
-        f.request(Command::Decide {
-            approval: approval.id.clone(),
-            approved: false,
-            reason: "not now".into(),
-        })
-        .await
-        .expect("the decision");
-        f.until_quiet().await;
-        let decision = f
-            .seen
-            .iter()
-            .filter_map(|e| e.decision.as_deref())
-            .find(|d| d.approval == approval.id)
-            .expect("a decision event for it");
-        assert_eq!(
-            (decision.approval.as_str(), decision.approved),
-            (approval.id.as_str(), false)
-        );
-        assert_eq!(decision.reason, "not now");
-        // the session goes on to its next wait.
-        assert!(
-            f.last("approval")
-                .expect("approval")
-                .approval
-                .as_ref()
-                .is_some_and(|a| a.id != approval.id)
-        );
-        f.stop().await;
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn a_question_waits_for_its_answer() {
         let mut f = follow(Params {
             question_every: 1,
@@ -345,7 +291,7 @@ mod commands {
     #[tokio::test(start_paused = true)]
     async fn a_steer_reaches_the_open_turn_and_a_queued_input_waits() {
         let mut f = follow(Params {
-            approval_every: 1,
+            question_every: 1,
             ..params()
         });
         // a turn is open, blocked on its approval.
@@ -412,7 +358,7 @@ mod commands {
     #[tokio::test(start_paused = true)]
     async fn a_discard_removes_a_queued_input_and_a_kept_one_runs_once() {
         let mut f = follow(Params {
-            approval_every: 1,
+            question_every: 1,
             ..params()
         });
         f.until_quiet().await;
@@ -446,16 +392,18 @@ mod commands {
             .collect();
         assert_eq!(discards, ["drop"]);
         // the turn ends; the kept input starts the next one.
-        f.request(Command::Decide {
-            approval: f
-                .last("approval")
-                .and_then(|e| e.approval.as_ref().map(|a| a.id.clone()))
-                .expect("an approval waits"),
-            approved: true,
-            reason: String::new(),
+        f.request(Command::Answer {
+            question: f
+                .last("question")
+                .and_then(|e| e.question.as_ref().map(|q| q.id.clone()))
+                .expect("a question waits"),
+            answers: vec![ev_protocol::Reply {
+                options: vec![0],
+                text: String::new(),
+            }],
         })
         .await
-        .expect("decided");
+        .expect("answered");
         for _ in 0..40 {
             f.firehose.resume_live();
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -497,7 +445,7 @@ mod commands {
     #[tokio::test(start_paused = true)]
     async fn an_interrupt_ends_the_turn_and_a_claim_names_the_client() {
         let mut f = follow(Params {
-            approval_every: 1,
+            question_every: 1,
             client: "viewer-1".into(),
             ..params()
         });

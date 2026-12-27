@@ -94,7 +94,6 @@ fn status_word(status: SessionStatus) -> &'static str {
     match status {
         SessionStatus::Idle => "idle",
         SessionStatus::Running => "running",
-        SessionStatus::Approval => "approval",
         SessionStatus::Question => "question",
         SessionStatus::Closed => "closed",
     }

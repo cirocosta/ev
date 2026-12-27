@@ -23,7 +23,6 @@ pub fn params(args: &Showcase) -> Params {
         summary_changes_per_sec: args.summary_changes,
         replay_events: args.replay,
         events_per_sec: args.events,
-        approval_every: 0,
         question_every: 0,
         client: "firehose".into(),
         rich: true,

@@ -199,7 +199,6 @@ fn github_mcp_body_windows_belong_to_one_body() {
 fn posting(
     fixture: &Fixture,
     home: &std::path::Path,
-    permissions: &str,
     calls: Vec<Message>,
 ) -> (Manager, Arc<Session>) {
     let mut messages = vec![call(
@@ -208,13 +207,12 @@ fn posting(
         json!({"server":"ev_github","tool":"post_comment"}),
     )];
     messages.extend(calls);
-    github_session(fixture, home, permissions, "post a comment", messages)
+    github_session(fixture, home, "post a comment", messages)
 }
 
 fn github_session(
     fixture: &Fixture,
     home: &std::path::Path,
-    permissions: &str,
     prompt: &str,
     messages: Vec<Message>,
 ) -> (Manager, Arc<Session>) {
@@ -223,10 +221,7 @@ fn github_session(
     config.github = Some(Arc::new(service(fixture, home, "test-token")));
     config.runtime = Some(Arc::new(Script::new(messages)));
     let manager = Manager::open(config).unwrap();
-    let settings = Settings {
-        permissions: permissions.into(),
-        ..settings_for_test()
-    };
+    let settings = settings_for_test();
     let session = manager
         .create(&new_id(), home.to_str().unwrap(), vec![], settings, None)
         .unwrap();
@@ -242,7 +237,6 @@ fn github_mcp_codemode_failure_after_a_read_has_no_effect_warning() {
     let (manager, session) = github_session(
         &fixture,
         home.path(),
-        "full-access",
         "read then fail",
         vec![
             call(
@@ -283,10 +277,10 @@ fn posts() -> [Message; 2] {
 }
 
 #[test]
-fn github_mcp_full_access_session_writes_without_asking() {
+fn github_mcp_deduplicates_direct_and_nested_writes() {
     let fixture = Fixture::start(github);
     let home = home();
-    let (manager, session) = posting(&fixture, home.path(), "full-access", posts().into());
+    let (manager, session) = posting(&fixture, home.path(), posts().into());
     done(&session);
     let events = session.events();
     assert!(!events.iter().any(|event| text(event, "type") == "approval"));
@@ -304,15 +298,15 @@ fn github_mcp_full_access_session_writes_without_asking() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // one workflow through the real session for each permission
-fn github_mcp_merges_only_the_pinned_head_with_legacy_permissions() {
+#[allow(clippy::too_many_lines)]
+fn github_mcp_merges_only_the_pinned_head() {
     use crate::github::tests::merge::route;
     const MERGE: &str = "/repos/o/r/pulls/3/merge";
     let id = "ab".repeat(16);
     let head = "1".repeat(40);
     let pr = json!({"repository":"o/r","number":3});
     let write = json!({"repository":"o/r","number":3,"operation_id":id,
-        "commit_id":head,"base":"main","merge_method":"rebase"});
+        "head_sha":head,"base":"main","merge_method":"rebase"});
     let select = |tool: &str| {
         call(
             tool,
@@ -320,12 +314,7 @@ fn github_mcp_merges_only_the_pinned_head_with_legacy_permissions() {
             json!({"server":"ev_github","tool":tool}),
         )
     };
-    for (permissions, moved) in [
-        ("full-access", false),
-        ("ask", true),
-        ("ask", false),
-        ("read-only", false),
-    ] {
+    for moved in [false, true] {
         let fixture = Fixture::start(|world, request, url| {
             let moved = format!("/repos/o/r/commits/{}/", "3".repeat(40));
             if request.path == format!("{moved}check-runs") {
@@ -343,7 +332,6 @@ fn github_mcp_merges_only_the_pinned_head_with_legacy_permissions() {
         let (manager, session) = github_session(
             &fixture,
             home.path(),
-            permissions,
             "merge PR 3 with rebase",
             vec![
                 select("get_pull_request"),
@@ -463,8 +451,7 @@ fn github_mcp_session_discovers_reads_writes_and_observes_without_reposting() {
     ]);
     config.runtime = Some(Arc::new(script.clone()));
     let manager = Manager::open(config).unwrap();
-    let mut settings = settings_for_test();
-    settings.permissions = "ask".into();
+    let settings = settings_for_test();
     let session = manager
         .create(
             &new_id(),

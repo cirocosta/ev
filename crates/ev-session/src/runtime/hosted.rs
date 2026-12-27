@@ -135,7 +135,6 @@ mod tests {
         let settings = Settings {
             provider: "claude".into(),
             model: "claude-test".into(),
-            permissions: "full-access".into(),
             ..Settings::default()
         };
         let session = manager

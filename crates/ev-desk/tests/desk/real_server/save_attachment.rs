@@ -65,7 +65,6 @@ fn exercise_preview(
             cwd: work.display().to_string(),
             provider: "fixture".into(),
             model: "fixture-model".into(),
-            permissions: "full-access".into(),
             ..Create::default()
         })
         .unwrap();

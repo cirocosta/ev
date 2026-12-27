@@ -1,5 +1,5 @@
-//! What a session's details panel shows besides its rows: provider and
-//! permissions, when it started, the goal, the label,
+//! What a session's details panel shows besides its rows: provider,
+//! when it started, the goal, the label,
 //! the skills it was offered, and the inputs of its state line.
 //!
 //! Contract: [`SessionSnap::facts`](crate::SessionSnap) is one
@@ -14,8 +14,6 @@
 use std::sync::Arc;
 
 use ev_protocol::{CompanionUsage, Goal, Item, Label, PlanningState, Skill, Time, Transcript};
-
-use crate::row::hints;
 
 /// How a session's last turn ended, for its state line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,7 +90,6 @@ pub struct SessionFacts {
     /// The provider as the session records it; empty is codex, ev's own
     /// loop. The model and effort are on the snapshot.
     pub provider: Arc<str>,
-    pub permissions: Arc<str>,
     /// When the session started; `None` for a log that does not say.
     pub created: Option<Time>,
     /// The session's working directory as its log records it, empty
@@ -131,7 +128,7 @@ pub struct SessionFacts {
     pub planning_selection_blocker: Option<&'static str>,
     /// Why the server would refuse to implement a presented plan now.
     pub planning_busy: Option<&'static str>,
-    /// What the state line shows of a waiting approval or question: the
+    /// What the state line shows of a waiting question: the
     /// call in one line, the tool's name, or the first question.
     pub waiting: Arc<str>,
     /// When the open turn started.
@@ -156,7 +153,6 @@ impl SessionFacts {
                 prev.and_then(|p| p.assistant.as_ref()),
             ),
             provider: shared_str(&settings.provider, prev.map(|p| &p.provider)),
-            permissions: shared_str(&settings.permissions, prev.map(|p| &p.permissions)),
             created: session.created,
             cwd: shared_str(&session.cwd, prev.map(|p| &p.cwd)),
             native_file_root: session.created.is_some()
@@ -223,27 +219,10 @@ impl SessionFacts {
     }
 }
 
-/// The line a waiting approval or question gives the state line: the
-/// approved call as its row says it (else the tool's name), or the first
+/// The line a waiting question gives the state line: the
 /// question. Empty when nothing waits.
 fn waiting(transcript: &Transcript) -> String {
     let state = &transcript.state;
-    if let Some(approval) = &state.approval {
-        let call = transcript
-            .last_turn()
-            .and_then(|turn| {
-                turn.items.iter().find_map(|item| match item {
-                    Item::Tool(tool)
-                        if tool.call.id == approval.call_id && tool.call.name == approval.tool =>
-                    {
-                        Some(hints::hint(tool, &state.session.cwd))
-                    }
-                    _ => None,
-                })
-            })
-            .filter(|hint| !hint.is_empty());
-        return call.unwrap_or_else(|| approval.tool.clone());
-    }
     state
         .question
         .as_ref()

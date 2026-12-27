@@ -1,6 +1,6 @@
 //! root pending-row identities captured only while their items derive.
 
-use ev_protocol::{Approval, Item, Question, State};
+use ev_protocol::{Item, Question, State};
 
 use super::RowId;
 
@@ -12,7 +12,6 @@ struct Candidate<T> {
 
 #[derive(Default)]
 pub(super) struct WaitRows {
-    approval: Option<Candidate<Approval>>,
     question: Option<Candidate<Question>>,
 }
 
@@ -42,20 +41,10 @@ fn target<T: PartialEq>(slot: Option<&Candidate<T>>, pending: Option<&T>) -> Opt
 
 impl WaitRows {
     pub(super) fn record(&mut self, state: &State, item: &Item, at: (usize, usize), row: RowId) {
-        if self.approval.as_ref().is_some_and(|old| old.at == at) {
-            self.approval = None;
-        }
         if self.question.as_ref().is_some_and(|old| old.at == at) {
             self.question = None;
         }
         match item {
-            Item::Approval {
-                approval,
-                decision: None,
-                ..
-            } if state.approval.as_ref() == Some(approval) => {
-                record(&mut self.approval, approval, at, row);
-            }
             Item::Question {
                 question,
                 answer: None,
@@ -68,29 +57,20 @@ impl WaitRows {
     }
 
     pub(super) fn clear_entry(&mut self, entry: usize) {
-        if self.approval.as_ref().is_some_and(|c| c.at.0 == entry) {
-            self.approval = None;
-        }
         if self.question.as_ref().is_some_and(|c| c.at.0 == entry) {
             self.question = None;
         }
     }
 
     pub(super) fn truncate(&mut self, entry: usize) {
-        if self.approval.as_ref().is_some_and(|c| c.at.0 >= entry) {
-            self.approval = None;
-        }
         if self.question.as_ref().is_some_and(|c| c.at.0 >= entry) {
             self.question = None;
         }
     }
 
     /// called after derivation; matching an id or call alone is insufficient.
-    pub(super) fn targets(&self, state: &State) -> (Option<RowId>, Option<RowId>) {
-        (
-            target(self.approval.as_ref(), state.approval.as_ref()),
-            target(self.question.as_ref(), state.question.as_ref()),
-        )
+    pub(super) fn targets(&self, state: &State) -> Option<RowId> {
+        target(self.question.as_ref(), state.question.as_ref())
     }
 }
 
@@ -101,14 +81,6 @@ mod tests {
 
     #[test]
     fn changed_pending_protocol_objects_never_reuse_the_old_row() {
-        let approval = Approval {
-            id: "a".into(),
-            call_id: "call".into(),
-            tool: "shell".into(),
-            effect: "run".into(),
-            required: true,
-            ..Approval::default()
-        };
         let question = Question {
             id: "q".into(),
             call_id: "call".into(),
@@ -118,27 +90,24 @@ mod tests {
             }],
         };
         let mut state = State::default();
-        state.approval = Some(approval.clone());
         state.question = Some(question.clone());
         let mut waits = WaitRows::default();
-        record(&mut waits.approval, &approval, (0, 0), RowId(11));
         record(&mut waits.question, &question, (0, 1), RowId(12));
-        assert_eq!(waits.targets(&state), (Some(RowId(11)), Some(RowId(12))));
+        assert_eq!(waits.targets(&state), Some(RowId(12)));
         // ids and call ids stay equal while other protocol fields change.
-        state.approval.as_mut().expect("approval").required = false;
         state.question.as_mut().expect("question").questions[0].hint = "new hint".into();
-        assert_eq!(waits.targets(&state), (None, None));
+        assert_eq!(waits.targets(&state), None);
     }
 
     #[test]
     fn older_rebuilt_items_cannot_steal_a_newer_equal_pending_object() {
-        let approval = Approval {
+        let question = Question {
             id: "same".into(),
-            ..Approval::default()
+            ..Question::default()
         };
         let mut slot = None;
-        record(&mut slot, &approval, (2, 3), RowId(20));
-        record(&mut slot, &approval, (0, 4), RowId(10));
-        assert_eq!(target(slot.as_ref(), Some(&approval)), Some(RowId(20)));
+        record(&mut slot, &question, (2, 3), RowId(20));
+        record(&mut slot, &question, (0, 4), RowId(10));
+        assert_eq!(target(slot.as_ref(), Some(&question)), Some(RowId(20)));
     }
 }

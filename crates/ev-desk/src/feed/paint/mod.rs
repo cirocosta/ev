@@ -765,7 +765,7 @@ impl FeedPrepare {
             RowBody::Diff(chunk) => detail::estimate_diff(chunk, shown),
             RowBody::Tests(_) | RowBody::TestFile(_) => 26.0,
             RowBody::TestCase(case) => detail::estimate_case(case, w),
-            RowBody::Approval(a) => ask::estimate_approval(row, a, w),
+            RowBody::Approval(_) => ask::LINE,
             RowBody::Question(q) => ask::estimate_question_row(row, q, w),
             RowBody::AsyncQuestion(q) => ask::estimate_card(row, q, w),
             RowBody::Plan(plan) => ask::estimate_plan(plan, w, shown, st),

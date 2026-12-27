@@ -35,8 +35,6 @@ pub struct Action {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub primary: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
-    pub approval: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub question: String,
     #[serde(skip_serializing_if = "is_zero")]
     pub option: usize,
@@ -50,8 +48,6 @@ fn is_zero(value: &usize) -> bool {
 impl Action {
     pub fn done(&self) -> String {
         match self.effect.as_str() {
-            "approve" => "Approved".into(),
-            "deny" => "Denied".into(),
             "answer" => format!("Answered {}", self.label),
             "steer" => "Continued".into(),
             "retry" => "Retried".into(),
@@ -672,7 +668,7 @@ fn title(session: &Value) -> String {
 }
 fn settled(previous: Option<&Notification>) -> Option<Notification> {
     let mut previous = previous?.clone();
-    if ["approval", "question"].contains(&previous.kind.as_str()) {
+    if previous.kind == "question" {
         return None;
     }
     previous.actions.clear();
@@ -711,9 +707,6 @@ fn project(
         target,
         ..Notification::default()
     };
-    if let Some(approval) = session.get("approval").filter(|value| !value.is_null()) {
-        return Some(approval_notification(notification, session, approval));
-    }
     if let Some(question) = session.get("question").filter(|value| !value.is_null()) {
         return Some(question_notification(notification, session, question));
     }
@@ -761,47 +754,6 @@ fn project(
         "done" => finished_notification(notification, session, turn, verdict, previous, seen),
         _ => settled(previous),
     }
-}
-
-fn approval_notification(
-    mut notification: Notification,
-    session: &Value,
-    approval: &Value,
-) -> Notification {
-    let id = text(approval, "id");
-    let effect = if text(approval, "hint").is_empty() {
-        text(approval, "effect")
-    } else {
-        text(approval, "hint")
-    };
-    notification.kind = "approval".into();
-    notification.level = "important".into();
-    notification.title = "Approval needed".into();
-    notification.detail = format!(
-        "{}: {} {}",
-        title(session),
-        text(approval, "tool"),
-        line(effect, 160)
-    );
-    notification.state = format!("approval:{id}");
-    notification.actions = vec![
-        Action {
-            id: "approve".into(),
-            label: "Approve".into(),
-            effect: "approve".into(),
-            approval: id.into(),
-            primary: true,
-            ..Action::default()
-        },
-        Action {
-            id: "deny".into(),
-            label: "Deny".into(),
-            effect: "deny".into(),
-            approval: id.into(),
-            ..Action::default()
-        },
-    ];
-    notification
 }
 
 fn question_notification(

@@ -196,7 +196,6 @@ mod recovery_tests {
                 root.to_str().unwrap(),
                 Vec::new(),
                 ev_protocol::Settings {
-                    permissions: "ask".into(),
                     ..ev_protocol::Settings::default()
                 },
                 None,

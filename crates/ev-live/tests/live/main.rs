@@ -25,8 +25,6 @@ mod fake_server;
 mod fake_terminal;
 
 // tests, alphabetical
-mod approval_labels;
-mod approval_relays;
 mod archive_ops;
 mod archive_peers;
 mod archives;
@@ -61,7 +59,6 @@ mod pending;
 mod pickers;
 mod planning;
 mod process;
-mod process_approval;
 mod providers;
 mod queries;
 mod requests;

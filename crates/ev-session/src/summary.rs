@@ -82,8 +82,6 @@ pub(super) fn summarize(
     } else if state.workspace_pending() {
         // preparing, or failed to prepare: provisioning.error says which.
         "provisioning"
-    } else if state.approval.is_some() {
-        "approval"
     } else if state.question.is_some() {
         "question"
     } else if state.turn.is_some() {
@@ -119,7 +117,6 @@ pub(super) fn summarize(
     for field in ["model", "effort"] {
         object.insert(field.into(), state.session["settings"][field].clone());
     }
-    object.insert("permissions".into(), json!("full-access"));
     if let Some(ended) = &state.ended {
         let mut summary = ended.clone();
         summary["turn"] = ended["id"].clone();
@@ -128,9 +125,6 @@ pub(super) fn summarize(
             object.remove("id");
         }
         object.insert("ended".into(), summary);
-    }
-    if let Some(approval) = &state.approval {
-        object.insert("approval".into(), approval.clone());
     }
     if let Some(question) = &state.question {
         object.insert("question".into(), question.clone());

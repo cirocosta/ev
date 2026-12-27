@@ -74,7 +74,6 @@ impl Endpoint {
                 Vec::new(),
                 ev_protocol::Settings {
                     provider: "codex".into(),
-                    permissions: "read-only".into(),
                     ..Default::default()
                 },
                 None,
@@ -242,7 +241,6 @@ async fn release_by_attempt_rejects_wrong_scope_and_missing_credentials() {
             endpoint.root.path().to_str().unwrap(),
             Vec::new(),
             ev_protocol::Settings {
-                permissions: "read-only".into(),
                 ..Default::default()
             },
             None,

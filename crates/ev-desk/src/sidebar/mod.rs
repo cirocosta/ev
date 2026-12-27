@@ -572,19 +572,19 @@ mod tests {
             &"beta".into(),
             &[
                 summary("p", None, SessionStatus::Idle),
-                summary("c", Some("p"), SessionStatus::Approval),
+                summary("c", Some("p"), SessionStatus::Question),
             ],
         );
         let list = SidebarList::new(directory.snapshot().shown.clone(), 180_000, None);
         let row = list.get(0).expect("the parent");
         let mut label = CursorLabel::default();
-        assert_eq!(label.get(&row), "title p, Approval, beta, 3m");
+        assert_eq!(label.get(&row), "title p, Question, beta, 3m");
         let before = thread_counts().0;
         for _ in 0..64 {
             black_box(label.get(black_box(&row)));
         }
         assert_eq!(thread_counts().0 - before, 0);
         let later = list.with_now_ms(240_000).get(0).expect("the parent");
-        assert_eq!(label.get(&later), "title p, Approval, beta, 4m");
+        assert_eq!(label.get(&later), "title p, Question, beta, 4m");
     }
 }

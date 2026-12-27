@@ -44,7 +44,7 @@ impl Notifications {
     ) {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            let drawn = rig.pump();
+            rig.pump();
             if done(rig.desk()) {
                 return;
             }
@@ -52,7 +52,6 @@ impl Notifications {
                 .received
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             {
-                super::wait_failure::report(rig, drawn);
                 panic!("waiting for {what}: {error}");
             }
         }

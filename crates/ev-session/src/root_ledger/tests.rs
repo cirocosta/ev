@@ -28,7 +28,6 @@ impl Fixture {
                 vec![],
                 Settings {
                     provider: "test".into(),
-                    permissions: "full-access".into(),
                     ..Settings::default()
                 },
                 None,
@@ -498,7 +497,6 @@ fn child_cannot_own_a_ledger_but_binding_reports_its_own_parent() {
             vec![],
             Settings {
                 provider: "test".into(),
-                permissions: "full-access".into(),
                 ..Settings::default()
             },
             Some(parent.clone()),

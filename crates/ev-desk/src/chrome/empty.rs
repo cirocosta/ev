@@ -143,7 +143,7 @@ pub(crate) struct HomeOut {
     pub remove: Option<usize>,
     /// A word of the line above the box: change that part.
     pub change: Option<Kind>,
-    /// What the model, effort and permission pickers picked.
+    /// What the model and effort pickers picked.
     pub pick: picker::Out,
     /// Start (or Retry, in its place) was clicked.
     pub start: bool,
@@ -453,7 +453,7 @@ fn fit(room: f32, widths: &RowWidths) -> Fit {
 }
 
 /// The card's footer: a quiet hint of what `@` does (what is wrong, when a
-/// reference does not read), the model, effort and permission pickers, and
+/// reference does not read), the model and effort pickers, and
 /// Start, the one primary action, on the card's right edge.
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)] // one declaration, left to right
 fn footer(
@@ -519,7 +519,7 @@ fn footer(
             ui.container(Id::new("pickers"), &fit, |ui| {
                 out.pick = picker::show(ui, styles, open, focus, picks, marks);
                 // side by side or not, what they would take on one row
-                let shown = [Which::Model, Which::Effort, Which::Permission];
+                let shown = [Which::Model, Which::Effort];
                 let sum: f32 = shown
                     .iter()
                     .filter_map(|&w| ui.rect(picker::trigger_id(w)))

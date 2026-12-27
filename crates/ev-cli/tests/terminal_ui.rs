@@ -74,14 +74,6 @@ fn switching_sessions_keeps_a_server_upgraded_since_attachment() {
 }
 
 #[test]
-fn a_current_api_peer_without_guarded_inputs_receives_no_session_writes() {
-    pty_script(
-        include_str!("session_pty.py"),
-        &[&ev_protocol::API.to_string(), "unsupported"],
-    );
-}
-
-#[test]
 fn passive_resume_keeps_questions_read_only() {
     pty_script(
         include_str!("session_pty.py"),

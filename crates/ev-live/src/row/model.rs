@@ -509,9 +509,6 @@ pub enum ProcessStatus {
     NotReported,
     /// No report has arrived yet.
     Awaiting,
-    /// No report has arrived, and the approval that lets the call run is
-    /// still pending: the call has not started.
-    AwaitingApproval,
 }
 
 impl ProcessStatus {
@@ -525,7 +522,6 @@ impl ProcessStatus {
             Self::Running => "Running when last observed".into(),
             Self::NotReported => "Status not reported".into(),
             Self::Awaiting => "Awaiting observation".into(),
-            Self::AwaitingApproval => "Waiting for your approval".into(),
         }
     }
 }

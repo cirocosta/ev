@@ -14,9 +14,9 @@ fn notification(n: u32, minute_of_day: u32) -> Notification {
     let day = 1 + n / 1440 % 28;
     let at = format!("2026-10-{day:02}T{hour:02}:{minute:02}:00Z");
     serde_json::from_value(serde_json::json!({
-        "id": format!("session/{n:08x}"), "kind": "approval",
+        "id": format!("session/{n:08x}"), "kind": "question",
         "level": if n.is_multiple_of(7) { "quiet" } else { "important" },
-        "title": "Approval needed", "created": at, "updated": at, "read": false,
+        "title": "Question", "created": at, "updated": at, "read": false,
     }))
     .unwrap_or_else(|e| panic!("a notification: {e}"))
 }

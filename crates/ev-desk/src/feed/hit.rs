@@ -41,8 +41,6 @@ pub enum Hit {
     Source,
     /// Restores the ready inline Mermaid overview.
     Fit,
-    /// "Approve" (`true`) or "Deny" (`false`) on an approval that waits.
-    Decide(bool),
     /// "Context" at a turn's end line, for a turn with no prompt bubble to
     /// carry the button: opens the Transcript of that turn.
     Context,
@@ -108,7 +106,6 @@ impl Hit {
             Self::Clip => (8, 0),
             Self::Preview(index) => (9, u64::from(index)),
             Self::Source => (10, 0),
-            Self::Decide(approved) => (12, u64::from(approved)),
             Self::Context => (13, 0),
             Self::Fit => (15, 0),
             Self::ExpandSvg => (17, 0),
@@ -137,7 +134,6 @@ impl Hit {
             8 => Self::Clip,
             9 => Self::Preview(u32::try_from(payload).ok()?),
             10 => Self::Source,
-            12 => Self::Decide(payload != 0),
             13 => Self::Context,
             15 => Self::Fit,
             17 if payload == 0 => Self::ExpandSvg,
@@ -169,8 +165,6 @@ mod tests {
             Hit::Preview(0),
             Hit::Preview(3),
             Hit::Source,
-            Hit::Decide(false),
-            Hit::Decide(true),
             Hit::Context,
             Hit::Fit,
             Hit::ExpandSvg,
@@ -212,8 +206,6 @@ mod tests {
             Hit::Clip,
             Hit::Preview(0),
             Hit::Source,
-            Hit::Decide(false),
-            Hit::Decide(true),
             Hit::Context,
             Hit::Fit,
             Hit::ExpandSvg,

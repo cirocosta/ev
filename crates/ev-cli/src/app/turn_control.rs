@@ -10,22 +10,6 @@ use super::{
 };
 use crate::{Error, Result, args::Args, selection::single_line, terminal, turn::Outcome};
 
-pub(super) fn require_detach(client: &Client, args: &Args, session: &SessionInfo) -> Result<()> {
-    if !client
-        .info()?
-        .capabilities
-        .iter()
-        .any(|cap| cap == ev_protocol::QUEUED_TURN_ID_CAPABILITY)
-    {
-        return Err(Error::Message(format!(
-            "session {}: this server does not support --detach; {} PROMPT waits for the answer",
-            session.id,
-            session_command("ask --id", args, &session.id)
-        )));
-    }
-    Ok(())
-}
-
 pub(super) fn detached(args: &Args, session: &str, turn: &str) -> Result<()> {
     if args.flag("json") {
         print_json(&serde_json::json!({"session":session,"turn":turn}))

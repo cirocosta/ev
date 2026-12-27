@@ -1,6 +1,6 @@
 //! Home's settings and the wait for the server (`docs/desk.md`,
 //! "Open and create sessions"; the composer's "Model and effort"): the
-//! model, effort and permission pickers rest on the server's defaults, a
+//! model and effort pickers rest on the server's defaults, a
 //! provider that cannot run is shown and not offered, Start sends what
 //! was picked, and while the server prepares the session the box keeps
 //! taking keys, through the window over a recording source.
@@ -211,13 +211,6 @@ fn the_pickers_rest_on_the_servers_defaults_and_start_sends_the_picks() {
     // the resting labels are the server's
     assert!(rig.center_of("gpt-a").is_some(), "the default model");
     assert!(rig.center_of("high").is_some(), "the default effort");
-    // the permission picker lists the modes the server accepts
-    rig.click_label("Permissions: read-only");
-    for mode in ["Ask first", "Full access", "Read-only"] {
-        assert!(rig.center_of(mode).is_some(), "{mode} is offered");
-    }
-    rig.click_label("Ask first");
-    assert!(rig.center_of("Permissions: ask").is_some());
     // a provider that is not signed in is listed with why, and not taken
     rig.click_label("gpt-a");
     assert!(rig.center_of("Not signed in").is_some(), "the reason shows");
@@ -231,7 +224,6 @@ fn the_pickers_rest_on_the_servers_defaults_and_start_sends_the_picks() {
     rig.click_label("Start");
     rig.settle("the session is asked for", |_| !created(&ledger).is_empty());
     let (_, create) = created(&ledger).remove(0);
-    assert_eq!(create.permissions, "ask");
     assert_eq!((&*create.provider, &*create.model), ("codex", "gpt-b"));
     assert_eq!(create.effort, "", "an effort not picked is the server's");
 }
@@ -240,8 +232,6 @@ fn the_pickers_rest_on_the_servers_defaults_and_start_sends_the_picks() {
 fn homes_picks_come_back_on_the_next_launch_for_the_same_machine() {
     let picks = {
         let (mut rig, _ledger) = rig();
-        rig.click_label("Permissions: read-only");
-        rig.click_label("Ask first");
         rig.click_label("gpt-a");
         rig.click_label("gpt-b");
         rig.desk()
@@ -249,7 +239,7 @@ fn homes_picks_come_back_on_the_next_launch_for_the_same_machine() {
             .cloned()
             .expect("the picks are kept")
     };
-    assert_eq!((&*picks.model, &*picks.permission), ("gpt-b", "ask"));
+    assert_eq!(picks.model, "gpt-b");
     // the next launch reads them from the records
     let ledger = Arc::new(Ledger::default());
     let mut setup = Setup::new(Arc::new(Server(Arc::clone(&ledger))));
@@ -265,12 +255,11 @@ fn homes_picks_come_back_on_the_next_launch_for_the_same_machine() {
         rig.center_of("gpt-b").is_some(),
         "the model picked last time"
     );
-    assert!(rig.center_of("Permissions: ask").is_some());
     rig.type_text("fix the build");
     rig.click_label("Start");
     rig.settle("the session is asked for", |_| !created(&ledger).is_empty());
     let (_, create) = created(&ledger).remove(0);
-    assert_eq!((&*create.model, &*create.permissions), ("gpt-b", "ask"));
+    assert_eq!(create.model, "gpt-b");
 
     // picks made on another machine are that machine's
     let ledger = Arc::new(Ledger::default());
@@ -314,11 +303,9 @@ fn homes_picks_come_back_on_the_next_launch_for_the_same_machine() {
 }
 
 #[test]
-fn restored_picks_wait_for_the_models_through_a_permission_edit_and_a_start() {
+fn start_uses_defaults_while_restored_picks_wait_for_the_models() {
     let picks = {
         let (mut rig, _ledger) = rig();
-        rig.click_label("Permissions: read-only");
-        rig.click_label("Ask first");
         rig.click_label("gpt-a");
         rig.click_label("gpt-b");
         rig.desk()
@@ -342,14 +329,10 @@ fn restored_picks_wait_for_the_models_through_a_permission_edit_and_a_start() {
     rig.until_shown("gpt-a");
     assert!(!rig.desk().start_lists_in(), "the models are held");
     assert!(rig.center_of("gpt-b").is_none(), "not the unchecked pick");
-    // a permission edit while the models are held keeps the model unchecked
-    rig.click_label("Permissions: ask");
-    rig.click_label("Read-only");
     rig.type_text("fix the build");
     rig.click_label("Start");
     rig.settle("the session is asked for", |_| !created(&ledger).is_empty());
     let (_, create) = created(&ledger).remove(0);
-    assert_eq!(create.permissions, "read-only", "the explicit permission");
     assert_eq!(
         (&*create.model, &*create.effort),
         ("", ""),
@@ -566,13 +549,8 @@ fn nothing_picked_leaves_every_setting_to_the_server() {
     rig.settle("the session is asked for", |_| !created(&ledger).is_empty());
     let (_, create) = created(&ledger).remove(0);
     assert_eq!(
-        (
-            &*create.provider,
-            &*create.model,
-            &*create.effort,
-            &*create.permissions
-        ),
-        ("", "", "", ""),
+        (&*create.provider, &*create.model, &*create.effort),
+        ("", "", ""),
         "empty takes the server's defaults"
     );
 }
@@ -690,16 +668,16 @@ fn a_narrow_window_puts_start_on_a_row_of_its_own_before_cutting_anything() {
     rig.pump();
     rig.nudge();
     let start = rig.rect_of("Start").expect("Start");
-    let permission = rig.rect_of("Permissions: read-only").expect("permissions");
+    let effort = rig.rect_of("high").expect("the effort picker");
     assert!(
-        start.1 > permission.1 + permission.3,
-        "Start wraps under the pickers: {start:?} {permission:?}"
+        start.1 + start.3 >= effort.1,
+        "Start is not above the pickers"
     );
     // in the card the chips are above the box, the controls under it
     let line = rig.rect_of("Change machine").expect("the machine chip");
     let field = rig.rect_of("New session message").expect("the box");
     assert!(
-        line.1 + line.3 <= field.1 && permission.1 >= field.1 + field.3,
-        "the line above the box, the controls under it: {line:?} {field:?} {permission:?}"
+        line.1 + line.3 <= field.1 && effort.1 >= field.1 + field.3,
+        "the line above the box, the controls under it: {line:?} {field:?} {effort:?}"
     );
 }

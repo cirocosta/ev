@@ -256,7 +256,6 @@ fn jira_retirement_replay_allows_creates_and_rechecks_capture_references() {
     let settings = || crate::Settings {
         provider: "codex".into(),
         model: "test-model".into(),
-        permissions: "ask".into(),
         ..Default::default()
     };
     let worker = new_id();

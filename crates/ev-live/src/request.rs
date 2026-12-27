@@ -168,12 +168,6 @@ pub enum Command {
     },
     /// Runs a command in the selected session, without a model turn.
     Shell { id: String, command: String },
-    /// Decides the approval that waits.
-    Decide {
-        approval: String,
-        approved: bool,
-        reason: String,
-    },
     /// Answers the question that waits.
     Answer {
         question: String,

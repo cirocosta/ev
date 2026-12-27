@@ -39,7 +39,6 @@ fn settings(model: &str) -> Settings {
     Settings {
         provider: "test".into(),
         model: model.into(),
-        permissions: "full-access".into(),
         ..Settings::default()
     }
 }

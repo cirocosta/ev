@@ -179,7 +179,7 @@ fn fixed_keys_stay_fixed_whatever_the_bindings() {
 fn next_session_needing_you_walks_the_sessions_that_wait_and_wraps() {
     use ev_desk::sidebar::Mark;
     let mut params = calm();
-    params.approval_every = 7;
+    params.sessions = 200;
     params.question_every = 11;
     let mut rig = Rig::new(params, 0);
     rig.ready();
@@ -188,10 +188,7 @@ fn next_session_needing_you_walks_the_sessions_that_wait_and_wraps() {
     let mut waiting = Vec::new();
     for at in 0..rows {
         let row = rig.desk().sidebar().row(at).expect("row");
-        if matches!(
-            row.mark(),
-            Mark::Approval | Mark::Question | Mark::NewResult
-        ) {
+        if matches!(row.mark(), Mark::Question | Mark::NewResult) {
             waiting.push(row.summary.key.clone());
         }
     }

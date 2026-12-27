@@ -302,7 +302,6 @@ impl Fixture {
                 Settings {
                     provider: "test".into(),
                     model: format!("stopper:{model}"),
-                    permissions: "full-access".into(),
                     ..Settings::default()
                 },
                 None,
@@ -319,7 +318,6 @@ impl Fixture {
                 Settings {
                     provider: "test".into(),
                     model: format!("parent:{model}:{count}"),
-                    permissions: "full-access".into(),
                     ..Settings::default()
                 },
                 None,
@@ -636,7 +634,6 @@ fn launches_short_of_a_resource_retry_while_others_are_observed() {
             Settings {
                 provider: "test".into(),
                 model: "parent:quick:4".into(),
-                permissions: "full-access".into(),
                 ..Settings::default()
             },
             None,
@@ -826,7 +823,6 @@ fn child_of_call(
             Settings {
                 provider: "test".into(),
                 model: "quick".into(),
-                permissions: "full-access".into(),
                 ..Settings::default()
             },
             Some(Parent {

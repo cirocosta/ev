@@ -607,7 +607,7 @@ impl Session {
     fn attention(&self) -> Value {
         let manager = self.manager().ok();
         let shells = self.shells();
-        let (mail, children, approval) = {
+        let (mail, children) = {
             let owner = lock(&self.inner);
             let mail: Vec<Value> = owner
                 .state
@@ -616,10 +616,7 @@ impl Session {
                     json!({"id":mail.id,"from":mail.from,"preview":ev_tools::cap_at(&mail.text,256)})
                 })
                 .collect();
-            let approval = owner.state.approval.as_ref().map(|approval| {
-                json!({"tool":approval["tool"],"effect":ev_tools::cap_at(text(approval,"effect"),1024),"delegation":approval["delegation"],"required":approval["required"].as_bool().unwrap_or_default()})
-            });
-            (mail, owner.state.view.delegations().to_vec(), approval)
+            (mail, owner.state.view.delegations().to_vec())
         };
         let first_child = children.len().saturating_sub(ATTENTION_ITEMS);
         let children: Vec<Value> = children[first_child..]
@@ -631,7 +628,6 @@ impl Session {
                     && let Some(info) = manager.as_ref().and_then(|m| m.describe(&d.child).ok())
                 {
                     child["session_status"] = info["status"].clone();
-                    child["approval"] = json!(info["approval"].is_object());
                     child["question"] = json!(info["question"].is_object());
                     child["observed"] = json!("live");
                 }
@@ -654,7 +650,6 @@ impl Session {
             "children_omitted":first_child,
             "shells":shells,
             "shells_omitted":shell_total.saturating_sub(ATTENTION_ITEMS),
-            "approval":approval,
             "note":"nothing here was consumed; pending mail arrives at the next safe boundary, and shell status is not output",
         })
     }

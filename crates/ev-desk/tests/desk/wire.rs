@@ -31,7 +31,7 @@ fn wait(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 #[test]
-fn decline_requires_guarded_answer_support_and_never_claims() {
+fn decline_is_guarded_and_never_claims() {
     let server = FakeServer::start("alpha");
     server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     let journal = fixture("question")
@@ -58,20 +58,6 @@ fn decline_requires_guarded_answer_support_and_never_claims() {
     rig.settle("the blocking question is shown", |desk| {
         desk.feed().is_some_and(|f| f.snapshot().question.is_some())
     });
-    rig.click_label("Decline to answer");
-    rig.settle("the old server gets an upgrade notice", |desk| {
-        desk.feed()
-            .unwrap()
-            .composer
-            .error()
-            .is_some_and(|err| err.contains("Upgrade the server"))
-    });
-    assert_eq!(server.commands(ID), [] as [serde_json::Value; 0]);
-
-    server.set_capabilities(&[
-        ev_protocol::SESSION_INPUTS_CAPABILITY,
-        ev_protocol::GUARDED_ANSWER_CAPABILITY,
-    ]);
     server.fault([fake_server::Fault::Refuse(409, "not_controller")]);
     rig.click_label("Decline to answer");
     rig.settle("the controller refusal is shown", |desk| {

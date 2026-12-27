@@ -88,7 +88,7 @@ impl Cache {
         report["dir"] = json!(cwd.to_str().unwrap_or_default());
         report["checkouts"] = Value::Array(state.checkouts.clone());
         report["sessions"] =
-            json!({"running":loaded.running,"approval":loaded.waiting,"idle":loaded.idle});
+            json!({"running":loaded.running,"question":loaded.waiting,"idle":loaded.idle});
         report["shells"] = json!(loaded.shells);
         report
     }
@@ -451,7 +451,7 @@ mod tests {
         );
         assert_eq!(
             report["sessions"],
-            json!({"running":1,"approval":1,"idle":1})
+            json!({"running":1,"question":1,"idle":1})
         );
         assert_eq!(report["shells"], 2);
         assert!(report["cpus"].as_u64().unwrap() > 0);

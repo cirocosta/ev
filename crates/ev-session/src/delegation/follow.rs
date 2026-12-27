@@ -599,7 +599,6 @@ fn launch_child(
             }
         }
     }
-    settings.permissions = text(intent, "permissions").into();
     let cwd = if text(intent, "cwd").is_empty() {
         parent_cwd.as_str()
     } else {

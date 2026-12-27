@@ -214,7 +214,6 @@ async fn reasoning_turn(summary: Option<&'static str>) -> (Vec<u8>, Vec<u8>, Vec
             Settings {
                 provider: "test".into(),
                 model: "test-model".into(),
-                permissions: "full-access".into(),
                 ..Settings::default()
             },
             None,

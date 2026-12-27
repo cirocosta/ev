@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ev_live::row::{Decision, NoteKind, Role, TurnState};
+use ev_live::row::{NoteKind, Role, TurnState};
 use ev_live::{Fold, Folder, Row, RowBody, SessionSnap, Signal, ToolState, Tree};
 use ev_protocol::Event;
 use serde_json::json;
@@ -198,20 +198,8 @@ fn a_tool_call_carries_its_result() {
 }
 
 #[test]
-fn an_approval_and_a_subagent_show_as_rows() {
+fn a_subagent_tool_row_shows_recorded_approval() {
     let snap = fold_at_once(&load("approval"));
-    let approval = snap
-        .rows
-        .iter()
-        .find_map(|r| match &*r.body {
-            RowBody::Approval(a) => Some(a),
-            _ => None,
-        })
-        .expect("approval row");
-    assert_eq!(
-        (&*approval.tool, approval.decision),
-        ("subagent", Decision::Approved)
-    );
     let at = snap
         .rows
         .iter()
@@ -221,6 +209,11 @@ fn an_approval_and_a_subagent_show_as_rows() {
         panic!("tool");
     };
     assert_eq!((&*tool.name, tool.state), ("subagent", ToolState::Done));
+    assert!(
+        tool.reason
+            .as_deref()
+            .is_some_and(|why| why.starts_with("Approved"))
+    );
     assert!(output_of(&snap, at).contains("c3a1ab727d78"));
     let RowBody::Child(child) = &*row(&snap, at + 1).body else {
         panic!("a child row under the call");

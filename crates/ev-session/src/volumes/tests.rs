@@ -1258,7 +1258,6 @@ fn archive_cleanup_retries_unrecorded_retirement_with_missing_disjoint_cwd() {
             crate::Settings {
                 provider: "codex".into(),
                 model: "test-model".into(),
-                permissions: "ask".into(),
                 ..Default::default()
             },
             None,
@@ -1329,7 +1328,6 @@ fn absent_workspace_still_blocks_known_consumer() {
             crate::Settings {
                 provider: "codex".into(),
                 model: "test-model".into(),
-                permissions: "ask".into(),
                 ..Default::default()
             },
             None,
@@ -1413,7 +1411,6 @@ fn archive_reclaims_with_missing_disjoint_in_place_cwd() {
             crate::Settings {
                 provider: "codex".into(),
                 model: "test-model".into(),
-                permissions: "ask".into(),
                 ..Default::default()
             },
             None,
@@ -1466,7 +1463,6 @@ fn archive_reclamation_waits_for_other_session_using_the_workspace() {
             crate::Settings {
                 provider: "codex".into(),
                 model: "test-model".into(),
-                permissions: "ask".into(),
                 ..Default::default()
             },
             None,
@@ -1658,7 +1654,6 @@ fn archive_physical_removal_does_not_hold_session_admission_fence() {
             crate::Settings {
                 provider: "codex".into(),
                 model: "test-model".into(),
-                permissions: "ask".into(),
                 ..Default::default()
             },
             None,
@@ -1737,7 +1732,6 @@ fn busy_session_volume(delete: bool) {
             crate::Settings {
                 provider: "codex".into(),
                 model: "test-model".into(),
-                permissions: "ask".into(),
                 ..Default::default()
             },
             None,
@@ -2215,7 +2209,6 @@ fn bench_owned_volume_archive() {
                 crate::Settings {
                     provider: "codex".into(),
                     model: "test-model".into(),
-                    permissions: "ask".into(),
                     ..Default::default()
                 },
                 None,
@@ -2247,7 +2240,6 @@ fn bench_owned_volume_archive() {
                         crate::Settings {
                             provider: "codex".into(),
                             model: "test-model".into(),
-                            permissions: "ask".into(),
                             ..Default::default()
                         },
                         None,

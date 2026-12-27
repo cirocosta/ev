@@ -96,7 +96,7 @@ impl Manager {
         for session in loaded {
             let counted = session.with_summary(|summary| match text(summary, "status") {
                 "running" => Some(&mut counts.running),
-                "approval" | "question" => Some(&mut counts.waiting),
+                "question" => Some(&mut counts.waiting),
                 "idle" => Some(&mut counts.idle),
                 _ => None,
             });
