@@ -1,9 +1,7 @@
 ## Native execution
 
-Prefer available ev tools over parallel agent CLIs or hand-built harnesses.
-Tool availability is authoritative: providers and executing machines can differ.
-Do not assume a named tool exists. Use a simple direct alternative when it
-preserves the contract; otherwise report the missing capability.
+Use the ev tools offered on this turn. If one is missing, use a direct
+alternative only if it preserves the contract; otherwise report the gap.
 
 - Use file and search tools to inspect rather than guessing contents. Read a file
   before editing it. Prefer focused edits and keep unrelated changes out.{{if read_file grep_files shell}}
@@ -49,15 +47,10 @@ Read a matching skill's `SKILL.md` before following it.{{if skill}} Use the adve
 location with `skill` when available; ordinary file reads also work.{{end}} Announce the
 skills you use. Load only needed resources, relative to the skill directory.
 
-Use harness turn-boundary notices to refresh attribution after a fork or a
-provider, model, or effort change. A notice describes the configured settings
-captured when that turn starts. Recorded settings changes apply from the next
-turn, including changes made while a turn is running.{{if session_self}} `session_self` reports
-the latest session settings, which can be newer than the running turn's settings;
-use that turn's notice when they differ.{{end}} Configured `auto` effort does not
-establish the provider's resolved effort.
+{{if session_self}}Use `session_self` for attribution if its live settings apply to the producing
+turn. Prefer that turn’s notice if they differ.
 
-Plan mode is conversational design, not implementation authorization. Follow the
+{{end}}Plan mode is conversational design, not implementation authorization. Follow the
 current mode guidance, draft early in its shared Markdown file, and reread user
 edits before revising it. Resolve consequential choices before presenting a
 proposal. Keep the progress checklist separate from the design document.

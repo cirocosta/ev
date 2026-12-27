@@ -297,16 +297,16 @@ mod tests {
                 "Distinguish what you inspected from what you executed.",
                 "Use `git ci`",
                 "Keep commit subjects within\n50 characters",
-                "`[<harness>:<model>#<effort>]`",
-                "Omit unavailable components and their separators",
-                "use `[ev:gpt-6.1-sol]`",
-                "`[ev]` when only the harness is known",
+                "`[ev:<model>#<effort>]`",
+                "Use ev’s turn-start notice when it applies.",
+                "use `[ev:<model>]` or `[ev]` rather than guessing.",
+                "default `.ev.local/`",
                 "`[ev:gpt-6.1-sol#high]`\n\nThe cancellation",
                 "Start every PR description",
                 "Assisted-by: ev:gpt-6.1-sol#high",
                 "Confirm with the user before any `git push`, unless the request already\nauthorizes that push",
-                "Use simple Mermaid diagrams",
-                "In the ev GUI, also proactively use static SVG",
+                "Use simple Mermaid for relationships",
+                "SVG in ev for layouts and visual comparisons.",
                 "Project-specific marker",
                 "/skills/review/SKILL.md",
             ] {
@@ -521,7 +521,7 @@ mod tests {
             "change shared files.\n- Prefer a separate shell call",
             "use `set -o pipefail`.\n- Discover configured MCP tools",
             "based on a skill.\n\nRead a matching skill's `SKILL.md` before following it. Announce the\nskills you use.",
-            "while a turn is running. Configured `auto` effort",
+            "skills you use. Load only needed resources, relative to the skill directory.\n\nPlan mode",
         ] {
             assert!(bare.contains(seam), "{seam}: {bare}");
         }
@@ -531,6 +531,9 @@ mod tests {
         assert!(shell.contains("- Use `shell` for noninteractive commands"));
         assert!(shell.contains("keep unrelated changes out. For several changes to"));
         assert!(!shell.contains("`grep_files`"), "{shell}");
+        let identity = compose(&session, &tools(&["session_self"]), None);
+        assert!(identity.contains("Use `session_self` for attribution"));
+        assert!(identity.contains("Prefer that turn’s notice if they differ."));
     }
 
     #[test]
