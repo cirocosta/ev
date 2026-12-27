@@ -1,0 +1,61 @@
+(ev-lisp) break 5
+breakpoint 1 at line 5, column 11
+(ev-lisp) run
+breakpoint 1
+tick 11, line 5, column 11
+5	     paid (filter row rows (= (get row "status") "paid"))
+	          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(ev-lisp) next
+tick 39, line 5, column 6
+5	     paid (filter row rows (= (get row "status") "paid"))
+	     ^^^^
+paid = [{"cents":120,"status":"paid"},{"cents":35,"status":"paid"}]
+(ev-lisp) next
+tick 42, line 6, column 15
+6	     {"paid": (len paid)
+	              ^^^^^^^^^^
+(ev-lisp) step
+=> 2
+tick 45, line 7, column 16
+7	      "cents": (total paid)})
+	               ^^^^^^^^^^^^
+(ev-lisp) finish
+not inside a loop or a call
+(ev-lisp) step
+tick 47, line 2, column 3, in total
+2	  (sum row rows (get row "cents")))
+	  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(ev-lisp) step
+tick 51, line 2, column 17, in sum row
+2	  (sum row rows (get row "cents")))
+	                ^^^^^^^^^^^^^^^^^
+(ev-lisp) bt
+#0  sum row, item 1 of 2, line 2
+#1  total (rows=[{"cents":120,"status":"paid"},{"cents": ...), line 7
+#2  the program
+(ev-lisp) info locals
+rows = [{"cents":120,"status":"paid"},{"cents":35,"status":"paid"}]
+row = {"cents":120,"status":"paid"}
+(ev-lisp) p (get row "cents")
+120
+(ev-lisp) p (total rows)
+155
+(ev-lisp) info budget
+steps 36 of 16000000
+values 18 of 1000000
+data bytes 112 of 67108864
+calls 1 of 32
+nested function calls 1 of 1000
+(ev-lisp) finish
+=> 120
+tick 64, line 6, column 6
+6	     {"paid": (len paid)
+	     ^^^^^^^^^^^^^^^^^^^
+(ev-lisp) list
+ 1	(defn total (rows)
+ 2	  (sum row rows (get row "cents")))
+ 3	(let reply (call "read_file" {"path": "ledger.json"})
+ 4	     rows (get reply "data")
+ 5	     paid (filter row rows (= (get row "status") "paid"))
+>6	     {"paid": (len paid)
+ 7	      "cents": (total paid)})

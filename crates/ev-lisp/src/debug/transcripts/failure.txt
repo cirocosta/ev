@@ -1,0 +1,22 @@
+(ev-lisp) continue
+tick 19: the program failed: line 2, column 17: get path segment 1 ("n"): missing key "n"; keys are "m"
+line 2, column 17, in map row
+2	  (map row rows (get row "n")))
+	                ^^^^^^^^^^^^^
+(ev-lisp) p row
+{"m":2}
+(ev-lisp) bt
+#0  map row, item 2 of 2, line 2
+#1  the program
+(ev-lisp) step
+tick 19: the program failed: line 2, column 17: get path segment 1 ("n"): missing key "n"; keys are "m"
+line 2, column 17, in map row
+2	  (map row rows (get row "n")))
+	                ^^^^^^^^^^^^^
+use a reverse command, or run to start again
+(ev-lisp) reverse-step
+tick 13, line 2, column 17, in map row
+2	  (map row rows (get row "n")))
+	                ^^^^^^^^^^^^^
+(ev-lisp) p row
+{"n":1}

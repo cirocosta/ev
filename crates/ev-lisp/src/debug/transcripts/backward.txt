@@ -1,0 +1,56 @@
+(ev-lisp) continue
+tick 68: the program finished: {"cents":155,"paid":2}
+(ev-lisp) continue
+tick 68: the program finished: {"cents":155,"paid":2}
+use a reverse command, or run to start again
+(ev-lisp) watch row
+watch 1: row
+(ev-lisp) reverse-continue
+tick 55, line 2, column 22, in sum row
+2	  (sum row rows (get row "cents")))
+	                     ^^^
+(ev-lisp) p row
+{"cents":35,"status":"paid"}
+(ev-lisp) reverse-continue
+tick 49, line 2, column 22, in sum row
+2	  (sum row rows (get row "cents")))
+	                     ^^^
+(ev-lisp) p row
+{"cents":120,"status":"paid"}
+(ev-lisp) delete 1
+deleted 1
+(ev-lisp) reverse-step
+tick 47, line 2, column 3, in total
+2	  (sum row rows (get row "cents")))
+	  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(ev-lisp) reverse-finish
+tick 45, line 7, column 16
+7	      "cents": (total paid)})
+	               ^^^^^^^^^^^^
+(ev-lisp) reverse-next
+tick 42, line 6, column 15
+6	     {"paid": (len paid)
+	              ^^^^^^^^^^
+(ev-lisp) reverse-next
+tick 39, line 5, column 6
+5	     paid (filter row rows (= (get row "status") "paid"))
+	     ^^^^
+paid = [{"cents":120,"status":"paid"},{"cents":35,"status":"paid"}]
+(ev-lisp) reverse-next
+tick 11, line 5, column 11
+5	     paid (filter row rows (= (get row "status") "paid"))
+	          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(ev-lisp) tick 0
+tick 0, line 3, column 18
+3	(let reply (call "read_file" {"path": "ledger.json"})
+	                 ^^^^^^^^^^^
+(ev-lisp) reverse-step
+at the start of the program
+tick 0, line 3, column 18
+3	(let reply (call "read_file" {"path": "ledger.json"})
+	                 ^^^^^^^^^^^
+(ev-lisp) reverse-stepi
+at the start of the program
+tick 0, line 3, column 18
+3	(let reply (call "read_file" {"path": "ledger.json"})
+	                 ^^^^^^^^^^^
