@@ -1499,7 +1499,12 @@ fn close_retries_owned_cleanup_from_a_fresh_client_without_restarting() {
     checked(run(root, &["close", &dependent.id]));
     let retry = checked(close());
     assert!(String::from_utf8_lossy(&retry.stderr).contains("not the owned workspace"));
+    let complete_journal = journal(root, id);
+    let replay = checked(run(root, &["close", "--remote", "local", id]));
+    assert_eq!(replay.stderr, retry.stderr);
+    assert_eq!(journal(root, id), complete_journal);
     let done = client.session(id).unwrap();
+    assert_eq!(done.id, *id);
     assert_eq!(done.incarnation, owner.incarnation);
     assert_eq!(done.controller, pending.controller);
     let receipt = done.archive.unwrap();
@@ -1512,6 +1517,52 @@ fn close_retries_owned_cleanup_from_a_fresh_client_without_restarting() {
         Err(ev_client::Error::Refused { status: 404, .. })
     ));
     assert_eq!(fs::read_to_string(source.join("original")).unwrap(), "keep");
+}
+
+#[test]
+fn close_replay_keeps_an_intentionally_retained_owned_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    checked(run(root, &["sessions"]));
+    let client = human(root);
+    let _guard = ServerGuard(client.clone());
+    let owner = client
+        .create_volume_session(&client.volume_session_request(Vec::new()).unwrap(), |_| {
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+    let id = &owner.id;
+    let handle = &owner.volume.unwrap().handle;
+    let notes = Path::new(&owner.cwd).join("notes");
+    fs::write(&notes, "keep me").unwrap();
+    checked(run(root, &["stop"]));
+
+    // seed the historical keep decision while this disposable server is stopped.
+    let path = root.join(format!("state/sessions/{id}.jsonl"));
+    let last: Value = serde_json::from_str(journal(root, id).lines().last().unwrap()).unwrap();
+    let seq = last["seq"].as_u64().unwrap();
+    let time = &last["time"];
+    let mut file = OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(file, "{}", json!({"seq":seq+1,"time":time,"type":"close","close":{"archive":{"expected_turn":"","keep_workspace":true}}})).unwrap();
+    writeln!(file, "{}", json!({"seq":seq+2,"time":time,"type":"archive","archive":{"keep_workspace":true,"complete":true}})).unwrap();
+    drop(file);
+    checked(run(root, &["sessions"]));
+    let controller = client.session(id).unwrap().controller;
+    let before = journal(root, id);
+    let replay = checked(run(root, &["close", "--remote", "local", id]));
+    assert_eq!(
+        String::from_utf8(replay.stderr).unwrap(),
+        expected_close_message(id, "archive does not record removal of the owned workspace")
+    );
+    assert_eq!(journal(root, id), before);
+    let kept = client.session(id).unwrap();
+    assert_eq!(kept.incarnation, owner.incarnation);
+    assert_eq!(kept.controller, controller);
+    let receipt = kept.archive.unwrap();
+    assert!(receipt.complete && receipt.keep_workspace && receipt.volume_cleanup.is_none());
+    assert_eq!(client.volume(handle).unwrap().handle, *handle);
+    assert_eq!(fs::read_to_string(notes).unwrap(), "keep me");
 }
 
 #[test]
@@ -3452,6 +3503,67 @@ fn close_never_retries_retired_cleanup_by_id_alone() {
 }
 
 #[test]
+fn close_replay_requires_the_same_complete_receipt() {
+    let id = "0123456789abcdef0123456789abcdef";
+    for case in [
+        "replaced",
+        "wrong id",
+        "open",
+        "missing",
+        "incomplete",
+        "changed choice",
+        "absent",
+        "conflicting phase",
+        "no selected receipt",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        local_home(root);
+        let (listener, info, sessions) = fixture_server(root, id);
+        let mut row = serde_json::from_str::<Vec<Value>>(&sessions)
+            .unwrap()
+            .remove(0);
+        row["status"] = json!("closed");
+        row["volume"] = json!({"handle":id});
+        row["archive"] = json!({"complete":true,"keep_workspace":true});
+        if case == "no selected receipt" {
+            row["archive"] = Value::Null;
+        }
+        if case == "conflicting phase" {
+            row["archive"]["volume_cleanup"] = json!("reclaimed");
+        }
+        let mut exact = row.clone();
+        match case {
+            "replaced" => exact["incarnation"] = json!("replacement"),
+            "wrong id" => exact["id"] = json!("fedcba9876543210fedcba9876543210"),
+            "open" => exact["status"] = json!("idle"),
+            "missing" => exact["archive"] = Value::Null,
+            "incomplete" => exact["archive"]["complete"] = json!(false),
+            "changed choice" => exact["archive"]["keep_workspace"] = json!(false),
+            _ => {}
+        }
+        let get = format!("GET /v1/sessions/{id}");
+        let mut replies = vec![(get.clone(), "200 OK", row)];
+        if case != "no selected receipt" {
+            replies.push(if case == "absent" {
+                (get, "404 Not Found", json!({"error":"not found"}))
+            } else {
+                (get, "200 OK", exact)
+            });
+        }
+        let server = close_fixture(listener, info, replies, None);
+        let output = run(root, &["close", "--remote", "local", id]);
+        drop(std::os::unix::net::UnixStream::connect(root.join("state/ev.sock")).unwrap());
+        assert_eq!(server.join().unwrap(), 0, "{case}");
+        assert!(!output.status.success(), "{case}");
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).contains("ev: closed"),
+            "{case}"
+        );
+    }
+}
+
+#[test]
 fn close_reports_only_the_exact_archived_workspace_disposition() {
     const GONE: &str = "archive retains conversation history, not the owned workspace";
     const HISTORICAL: &str = "archive does not record removal of the owned workspace";
@@ -3501,14 +3613,12 @@ fn close_reports_only_the_exact_archived_workspace_disposition() {
             "wrong id" => closed["id"] = json!("fedcba9876543210fedcba9876543210"),
             _ => {}
         }
-        if matches!(case, "historical" | "kept") {
-            row = closed.clone(); // replay an already complete archive
+        let replay = matches!(case, "historical" | "kept");
+        if replay {
+            row = closed.clone();
         }
         let route = format!("/v1/sessions/{id}");
-        let mut replies = vec![
-            (format!("GET {route}"), "200 OK", row),
-            (format!("POST {route}/commands"), "200 OK", json!({"seq":1})),
-        ];
+        let mut replies = vec![(format!("GET {route}"), "200 OK", row)];
         let (status, body) = if case == "refused" {
             (
                 "503 Service Unavailable",
@@ -3517,7 +3627,10 @@ fn close_reports_only_the_exact_archived_workspace_disposition() {
         } else {
             ("200 OK", json!({}))
         };
-        replies.push((format!("PUT {route}/archive"), status, body));
+        if !replay {
+            replies.push((format!("POST {route}/commands"), "200 OK", json!({"seq":1})));
+            replies.push((format!("PUT {route}/archive"), status, body));
+        }
         if owned && case != "refused" {
             let (status, body) = if case == "not found" {
                 ("404 Not Found", json!({"error":"not found"}))

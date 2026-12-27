@@ -1019,7 +1019,30 @@ impl App {
         let app = Self::find()?;
         let (client, session, _) = app.locate(&args, &args.words[0])?;
         let expected = session_incarnation(&session)?;
-        if session.status == ev_client::SESSION_CLOSED
+        let read_archive = || client.session_with_timeout(&session.id, Duration::from_secs(2));
+        let replay = session.status == ev_client::SESSION_CLOSED
+            && session.archive.as_ref().is_some_and(|a| a.complete);
+        if replay {
+            // selection may come from a listing. verify the same receipt on the selected machine.
+            let row = read_archive()?;
+            if row.incarnation.as_deref() != Some(expected)
+                || row.status != ev_client::SESSION_CLOSED
+                || row.archive != session.archive
+                || row.volume != session.volume
+                || !row
+                    .archive
+                    .as_ref()
+                    .is_some_and(|a| match a.volume_cleanup.as_deref() {
+                        None => true, // older receipts do not attest to removal
+                        Some("absent" | "reclaimed") => row.volume.is_some() && !a.keep_workspace,
+                        _ => false,
+                    })
+            {
+                return Err(Error::Message(
+                    "could not verify the completed archive receipt".into(),
+                ));
+            }
+        } else if session.status == ev_client::SESSION_CLOSED
             && session.volume.is_some()
             && let Some(archive) = &session.archive
             && !archive.complete
@@ -1035,6 +1058,10 @@ impl App {
                 .map_err(|error| {
                     Error::at("could not confirm workspace cleanup", Error::Client(error))
                 })?;
+        } else if session.status == ev_client::SESSION_CLOSED {
+            return Err(Error::Message(
+                "could not verify an archive receipt for the closed session".into(),
+            ));
         } else {
             claim(&client, &session.id, expected)?;
             client.close(
@@ -1049,14 +1076,17 @@ impl App {
         say!("ev: closed {}", session.id);
         if session.volume.is_some() {
             // replaying a completed archive preserves its original disposition.
-            let archive = client
-                .session_with_timeout(&session.id, Duration::from_secs(2))
-                .ok()
-                .filter(|row| {
-                    row.incarnation.as_deref() == Some(expected)
-                        && row.status == ev_client::SESSION_CLOSED
-                })
-                .and_then(|row| row.archive);
+            let archive = if replay {
+                session.archive
+            } else {
+                read_archive()
+                    .ok()
+                    .filter(|row| {
+                        row.incarnation.as_deref() == Some(expected)
+                            && row.status == ev_client::SESSION_CLOSED
+                    })
+                    .and_then(|row| row.archive)
+            };
             let message = match archive
                 .as_ref()
                 .map(|a| (a.complete, a.keep_workspace, a.volume_cleanup.as_deref()))
