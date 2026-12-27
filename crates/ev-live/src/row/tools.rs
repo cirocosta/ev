@@ -77,16 +77,18 @@ pub fn shell_output(result: &ToolResult) -> Option<String> {
     observation(&result.text).map(|o| o.output)
 }
 
+fn created_file(result: Option<&ToolResult>) -> bool {
+    succeeded(result)
+        .and_then(facts)
+        .and_then(|f| f.edit.as_ref())
+        .is_some_and(|e| e.created)
+}
+
 pub fn verb(call: &ToolCall, result: Option<&ToolResult>) -> Cow<'static, str> {
     if matches!(call.name.as_str(), "shell" | "experiment") {
         return shell_verb(call, result);
     }
-    if call.name == "write_file"
-        && succeeded(result)
-            .and_then(facts)
-            .and_then(|f| f.edit.as_ref())
-            .is_some_and(|e| e.created)
-    {
+    if call.name == "write_file" && created_file(result) {
         return Cow::Borrowed("Created");
     }
     if let Some(action) = super::github_tool(&call.name) {

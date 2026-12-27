@@ -72,7 +72,10 @@ pub fn github_tool(name: &str) -> Option<GithubTool> {
 }
 
 fn read_tool(key: &str) -> Option<GithubTool> {
-    use GithubGlyph::*;
+    use GithubGlyph::{
+        Body, Checks, Diff, Discussion, Issue, Label, ListIssues, ListPulls, Log, Pull, Receipt,
+        Search, Watch,
+    };
     Some(match key {
         "search_issues" => read(
             Search,
@@ -133,7 +136,10 @@ fn read_tool(key: &str) -> Option<GithubTool> {
 }
 
 fn write_tool(key: &str) -> Option<GithubTool> {
-    use GithubGlyph::*;
+    use GithubGlyph::{
+        Comment, CommentEdit, Edit, InlineComment, IssueLabels, Merge, OpenIssue, OpenPull,
+        PullLabels, Ready, Reply, Review, Thread,
+    };
     Some(match key {
         "post_comment" => write(
             Comment,
