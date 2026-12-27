@@ -891,13 +891,16 @@ impl Session {
             // a retry's status lasts until the attempt after it answers.
             let mut retrying = false;
             let model = timing::enter(Regime::Model);
-            let response = provider.complete(&request, cancel, &mut |progress| {
-                let retry = matches!(progress, Progress::Retry { .. });
-                if std::mem::replace(&mut retrying, retry) && !retry {
-                    self.activity(&format!("waiting for {}", provider.model()));
-                }
-                self.progress(progress);
-            });
+            let response = self.measure_provider(
+                |progress| provider.complete(&request, cancel, progress),
+                |progress| {
+                    let retry = matches!(progress, Progress::Retry { .. });
+                    if std::mem::replace(&mut retrying, retry) && !retry {
+                        self.activity(&format!("waiting for {}", provider.model()));
+                    }
+                    self.progress(progress);
+                },
+            );
             let elapsed = start.elapsed();
             drop(model);
             if let Err(error) =
@@ -1380,7 +1383,10 @@ impl Session {
             self.verify_named_project()?;
             self.capture_prompt(&prefix, "system")?;
         }
-        let response = match provider.compact(&prefix, cancel, &mut shown) {
+        let response = match self.measure_provider(
+            |progress| provider.compact(&prefix, cancel, progress),
+            &mut shown,
+        ) {
             Ok(response) => response,
             Err(error) if matches!(error.cause(), ev_provider::Error::Cancelled) => {
                 usage.add(error.usage());
@@ -1401,13 +1407,15 @@ impl Session {
                     self.verify_named_project()?;
                     self.capture_prompt(&summary, "compaction-summary")?;
                 }
-                let mut response =
-                    provider
-                        .complete(&summary, cancel, &mut shown)
-                        .map_err(|e| {
-                            usage.add(e.usage());
-                            SessionError::unavailable(e.to_string())
-                        })?;
+                let mut response = self
+                    .measure_provider(
+                        |progress| provider.complete(&summary, cancel, progress),
+                        &mut shown,
+                    )
+                    .map_err(|e| {
+                        usage.add(e.usage());
+                        SessionError::unavailable(e.to_string())
+                    })?;
                 // fallback compaction persists only the textual summary.
                 response.message.replay = None;
                 response
@@ -1639,12 +1647,36 @@ impl Session {
             )),
         }
     }
+    /// Time the gaps within a provider call, not between calls while tools run.
+    fn measure_provider<T>(
+        &self,
+        call: impl FnOnce(&mut dyn FnMut(Progress)) -> T,
+        mut show: impl FnMut(Progress),
+    ) -> T {
+        let mut previous = None;
+        let mut longest = Duration::ZERO;
+        let outcome = call(&mut |progress| {
+            let now = Instant::now();
+            if let Some(previous) = previous.replace(now) {
+                longest = longest.max(now.duration_since(previous));
+            }
+            show(progress);
+        });
+        if !longest.is_zero() {
+            let mut owner = lock(&self.inner);
+            owner.provider_silence = owner.provider_silence.max(longest);
+        }
+        outcome
+    }
+
     fn progress(&self, progress: Progress) {
         match progress {
             Progress::Retry {
                 attempt,
                 delay,
                 error,
+                limit,
+                reason,
             } => {
                 let mut owner = lock(&self.inner);
                 if let Err(error) = self.finish_thinking_locked(&mut owner, true) {
@@ -1656,10 +1688,16 @@ impl Session {
                     "Retrying (attempt {attempt}, {:.1}s backoff): {error}",
                     delay.as_secs_f64()
                 );
+                let retry = ev_protocol::ProviderRetry {
+                    attempt,
+                    limit,
+                    delay_ms: delay.as_millis().try_into().unwrap_or(u64::MAX),
+                    reason,
+                };
                 let live = frame(
                     "live",
                     "live",
-                    json!({"lineage":owner.journal.lineage,"controller":owner.controller,"status":{"activity":owner.activity},"text":""}),
+                    json!({"lineage":owner.journal.lineage,"controller":owner.controller,"status":{"activity":owner.activity,"provider_retry":retry},"text":""}),
                 );
                 self.broadcast(&mut owner, live);
                 self.summary_changed();
@@ -1972,6 +2010,10 @@ impl Session {
 
     fn record_turn_end(&self, owner: &mut Inner, mut end: Value) -> Result<()> {
         Self::turn_goal_fields(owner, &mut end);
+        let silence = u64::try_from(owner.provider_silence.as_millis()).unwrap_or(u64::MAX);
+        if silence != 0 {
+            end["provider_silence_ms"] = silence.into();
+        }
         self.append(
             owner,
             "turn.end",
@@ -1979,6 +2021,7 @@ impl Session {
             end.clone(),
             AppendClass::Finalization,
         )?;
+        owner.provider_silence = Duration::ZERO;
         let result = self.finish_goal_turn(owner, &end);
         owner.turn_goal = None;
         result
@@ -2486,6 +2529,8 @@ mod compaction_tests {
             attempt: 2,
             delay: std::time::Duration::from_secs(2),
             error: "provider overloaded [request ID: req-123]".into(),
+            limit: Some(5),
+            reason: ev_protocol::RetryReason::Overloaded,
         });
         assert_eq!(lock(&session.inner).partial, "");
         assert!(lock(&session.inner).state.view.thinking.is_none());
@@ -2495,6 +2540,12 @@ mod compaction_tests {
             .find(|e| e["type"] == "live")
             .unwrap();
         assert_eq!(reset["live"]["text"], "");
+        assert_eq!(
+            reset["live"]["status"]["provider_retry"],
+            json!({
+                "attempt": 2, "limit": 5, "delay_ms": 2000, "reason": "overloaded"
+            })
+        );
         assert_eq!(
             reset["live"]["lineage"],
             subscription.live["live"]["lineage"]
@@ -2520,6 +2571,8 @@ mod compaction_tests {
             attempt: 3,
             delay: std::time::Duration::from_secs(4),
             error: "overloaded".into(),
+            limit: Some(5),
+            reason: ev_protocol::RetryReason::Overloaded,
         });
         assert!(lock(&session.subscribers).senders.is_empty());
         let reattached = session.subscribe(0).unwrap();
@@ -2939,6 +2992,8 @@ mod compaction_tests {
                 attempt: 2,
                 delay: Duration::from_secs(1),
                 error: "503".into(),
+                limit: Some(5),
+                reason: ev_protocol::RetryReason::Http(503),
             });
             if self.output {
                 progress(Progress::Text("part of the summary".into()));

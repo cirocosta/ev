@@ -359,6 +359,9 @@ impl<'a> TurnWait<'a> {
             {
                 return Err(Error::Message(format!("no such turn {target}")));
             }
+            if !self.interrupt && self.target == self.state.turn {
+                crate::turn::report_retry(event);
+            }
         }
         if self.live
             && !self.interrupt
