@@ -154,7 +154,7 @@ impl ArchiveReview {
 }
 
 /// How many nonblocking questions wait, and what the oldest one asks.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct WaitingQuestion {
     pub count: usize,
     pub text: String,

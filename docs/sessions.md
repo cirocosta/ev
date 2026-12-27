@@ -396,6 +396,40 @@ means another input reached the session after yours. ev stops following
 rather than return the other input's answer. If setup fails before a
 session exists, stdout stays empty.
 
+To start work without keeping a client attached, use `ev ask --detach`.
+It returns after the server accepts the prompt, not after the model starts.
+Plain output is the session ID; `--json` returns `session` and `turn`.
+It also works with `--id` to continue an idle session. Detached turns leave
+questions for a person rather than answering them.
+
+```sh
+started=$(ev ask --detach --json "Review this change")
+session=$(printf '%s\n' "$started" | jq -r .session)
+turn=$(printf '%s\n' "$started" | jq -r .turn)
+ev sessions --json "$session"
+# Once the listing shows this turn running:
+ev steer "$session" "Also check the error paths"
+ev wait --turn "$turn" --timeout 120 --json "$session"
+```
+
+`ev sessions --json [ID|PREFIX|last]` prints one array and accepts the usual
+listing filters. `status` and `activity` show what the session is doing;
+`turn`, `started`, and `updated` identify the running turn, its start, and
+when the server last updated the row. `question` shows a question blocking
+the turn. `waiting_question` summarizes nonblocking questions. Fields unavailable from the server can be empty
+or null. Use `--remote NAME` to select the owner explicitly.
+
+`ev wait` does not take control, even across `ev steer`. With `--turn`, it
+follows that exact turn, including while it is queued; without it, it returns
+the current turn or, if idle, the last ended turn. Output and turn exit codes
+match `ev ask`. Exit 4 means a question needs an answer: use the printed
+`ev resume` command. Exit 5 means the wait timed out without stopping the
+turn; retry the wait with the same turn ID.
+
+`ev interrupt [--json] ID|PREFIX|last` takes control without a prompt and
+returns once the selected turn ends. If no turn was running, it succeeds
+with `status: "idle"` in JSON. `ev stop` instead stops the local server.
+
 Use `ev steer` to send a follow-up to a **running** turn from a script:
 
 ```sh

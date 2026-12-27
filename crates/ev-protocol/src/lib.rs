@@ -12,6 +12,9 @@ pub const API: u32 = 11;
 /// targeted interrupts and control transfer on fresh input admission.
 pub const SESSION_INPUTS_CAPABILITY: &str = "session-inputs-v3";
 
+/// An ordinary queued input reserves its opening turn ID.
+pub const QUEUED_TURN_ID_CAPABILITY: &str = "queued-turn-id-v1";
+
 /// Blocking question answers can name the expected incarnation and turn.
 pub const GUARDED_ANSWER_CAPABILITY: &str = "guarded-answer-v1";
 

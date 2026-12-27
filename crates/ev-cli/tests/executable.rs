@@ -3055,6 +3055,169 @@ fn ask_json_with_an_id_reports_the_turn_it_ran() {
 }
 
 #[test]
+fn scripting_detach_and_wait_match_ask() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let (release, held) = mpsc::channel();
+    let (started, running) = mpsc::channel();
+    let mut first = true;
+    let provider = fixture_chat(root, 2, move |_| {
+        if !std::mem::take(&mut first) {
+            started.send(()).unwrap();
+            held.recv_timeout(Duration::from_secs(15)).unwrap();
+        }
+        json!({"role":"assistant","content":"answer"})
+    });
+    let server = guard(root);
+    let plain = json_result(&checked(run(root, &["ask", "--json", "first"])).stdout);
+    let id = plain["session"].as_str().unwrap();
+    let detached = json_result(
+        &checked(run(
+            root,
+            &["ask", "--id", id, "--detach", "--json", "second"],
+        ))
+        .stdout,
+    );
+    assert_eq!(detached["session"], id);
+    assert_ne!(detached["turn"], plain["turn"]);
+    let turn = detached["turn"].as_str().unwrap();
+    running.recv_timeout(Duration::from_secs(15)).unwrap();
+    assert_eq!(listed(&server.0, id).turn, turn);
+    release.send(()).unwrap();
+    let waited = json_result(
+        &checked(run(
+            root,
+            &["wait", "--json", "--turn", turn, "--timeout", "10", id],
+        ))
+        .stdout,
+    );
+    assert_eq!(waited["turn"], turn);
+    assert_eq!(waited["session"], plain["session"]);
+    for field in ["status", "answer", "usage"] {
+        assert_eq!(waited[field], plain[field]);
+    }
+    assert_eq!(
+        waited,
+        json_result(&checked(run(root, &["wait", "--json", "last"])).stdout)
+    );
+    provider.join().unwrap();
+}
+
+#[test]
+fn scripting_wait_returns_a_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let provider = fixture_chat(root, 1, |_| {
+        tool_call(
+            "ask",
+            &json!({"questions":[{"question":"Which one?","options":[{"title":"a"},{"title":"b"}]}]}),
+        )
+    });
+    let _guard = guard(root);
+    let detached =
+        json_result(&checked(run(root, &["ask", "--detach", "--json", "choose"])).stdout);
+    let id = detached["session"].as_str().unwrap();
+    let turn = detached["turn"].as_str().unwrap();
+    let output = run(
+        root,
+        &["wait", "--json", "--turn", turn, "--timeout", "10", id],
+    );
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    let result = json_result(&output.stdout);
+    assert_eq!(result["status"], "question");
+    assert_eq!(result["turn"], turn);
+    assert!(result["question"].to_string().contains("Which one?"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains(&format!("ev resume {id}")));
+    for args in [
+        vec!["sessions", "--json", "--status", "question", &id[..8]],
+        vec!["sessions", "--json", "--status", "question"],
+    ] {
+        let listing: Vec<Value> =
+            serde_json::from_slice(&checked(run(root, &args)).stdout).unwrap();
+        assert_eq!(listing.len(), 1);
+        assert_eq!(listing[0]["id"], id);
+        assert_eq!(listing[0]["turn"], turn);
+        assert_eq!(listing[0]["question"], result["question"]);
+        assert_eq!(listing[0].get("started"), Some(&Value::Null));
+        assert!(listing[0]["updated"].is_string());
+    }
+    provider.join().unwrap();
+}
+
+#[test]
+fn scripting_interrupt_ends_ask_and_idle_interrupt_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let requests = silent_provider(dir.path());
+    let mut ask = RunningAsk::spawn(dir.path(), &["--json", "test prompt"]);
+    requests.recv_timeout(Duration::from_secs(15)).unwrap();
+    let id = ask.session.clone();
+    let interrupted = checked(run(dir.path(), &["interrupt", "--json", &id]));
+    let interrupted = json_result(&interrupted.stdout);
+    let (status, stderr) = ask.finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    let mut stdout = Vec::new();
+    ask.child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut stdout)
+        .unwrap();
+    let result = json_result(&stdout);
+    assert_eq!(result["status"], "interrupted");
+    assert_eq!(interrupted["turn"], result["turn"]);
+    let idle = json_result(&checked(run(dir.path(), &["interrupt", "--json", "last"])).stdout);
+    assert_eq!(idle, json!({"session":id,"status":"idle"}));
+    let stop = run(dir.path(), &["stop", &id]);
+    assert_eq!(stop.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&stop.stderr).contains(&format!("ev interrupt {id}")));
+}
+
+#[test]
+fn scripting_wait_times_out_without_taking_control() {
+    let dir = tempfile::tempdir().unwrap();
+    let requests = silent_provider(dir.path());
+    let mut ask = RunningAsk::start(dir.path(), &requests);
+    let before = listed(&ask.server.0, &ask.session);
+    let output = run(
+        dir.path(),
+        &["wait", "--timeout", "0.1", "--json", &ask.session],
+    );
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    let result = json_result(&output.stdout);
+    assert_eq!(result["status"], "timeout");
+    assert_eq!(result["turn"], before.turn);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("still running"));
+    let after = listed(&ask.server.0, &ask.session);
+    assert_eq!(after.turn, before.turn);
+    assert_eq!(after.controller, before.controller);
+    ask.child.kill().unwrap();
+    ask.finish();
+}
+
+fn spawn_waiter(root: &Path, client: &ev_client::Client, before: &ev_client::SessionInfo) -> Child {
+    let mut child = command(root)
+        .args([
+            "wait",
+            "--json",
+            "--timeout",
+            "15",
+            "--turn",
+            &before.turn,
+            &before.id,
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until("wait subscribes before steer", || {
+        child.try_wait().unwrap().is_some() || listed(client, &before.id).watchers > before.watchers
+    });
+    child
+}
+
+#[test]
 fn steer_takes_control_without_ending_the_waiting_ask() {
     for json in [false, true] {
         let dir = tempfile::tempdir().unwrap();
@@ -3091,6 +3254,7 @@ fn steer_takes_control_without_ending_the_waiting_ask() {
         running.recv_timeout(Duration::from_secs(15)).unwrap();
         let before = listed(&ask.server.0, &ask.session);
         assert_ne!(before.turn, "");
+        let waiter = spawn_waiter(root, &ask.server.0, &before);
         let steered = if json {
             let (reader, mut writer) = std::io::pipe().unwrap();
             writer.write_all(b"context\n").unwrap();
@@ -3133,6 +3297,14 @@ fn steer_takes_control_without_ending_the_waiting_ask() {
             .unwrap();
         let ends = turn_ends(root, &ask.session);
         assert_eq!(ends.len(), 1);
+        let output = checked(waiter.wait_with_output().unwrap());
+        assert_eq!(
+            json_result(&output.stdout),
+            json!({
+                "session":ask.session,"turn":before.turn,"status":"done",
+                "answer":"final answer","usage":usage_of(&ends),
+            })
+        );
         if json {
             assert_eq!(
                 json_result(&stdout),

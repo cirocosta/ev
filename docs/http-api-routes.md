@@ -226,6 +226,11 @@ Required `id` and `mode` (`queue` or `steer`); text up to 1 MiB, or up to eight 
 
 Different content for a used ID gives `409`. Only treat an explicit `steer_turn_mismatch` as such on the pinned journal; a generic conflict or replacement journal does not prove the original turn ended. Offer the user a new queue action rather than converting a failed steer automatically.
 
+With `queued-turn-id-v1` in `/v1/info`, an ordinary `queue` input reserves
+its own `id` as the ID of the turn it opens. The input receipt can therefore
+identify that turn before `turn.start`. This does not apply to compaction,
+steering, or turns opened without an input. A discarded input has no turn.
+
 ### `input.submit_plan`
 
 Send `lineage` beside nested `input` (ordinary nonblank input, with its incarnation/takeover inside). Optional `expected_planning` is also top-level and requires queue; `true` is Plan and `false` Go, including a pending mode selection. Omission requires active Plan. This checks a selection, not a specific activation of that mode. Another lineage conflicts even for an accepted ID; an exact retry on the same lineage may succeed after the selection changes without another append or takeover.
