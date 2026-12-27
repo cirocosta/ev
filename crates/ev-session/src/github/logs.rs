@@ -15,8 +15,6 @@ use std::time::{Duration, Instant};
 
 /// Simultaneous cold downloads (each can hold a full log body).
 pub(super) const LOG_DOWNLOADS: usize = 2;
-/// Absorb a short burst without keeping a signed URL queued near expiry.
-const WAIT_FOR_DOWNLOAD: Duration = Duration::from_millis(750);
 /// The largest log the server reads; a larger one is offered by link.
 const MAX_LOG: usize = 32 << 20;
 /// How many completed logs stay downloaded for paging, and for how long.
@@ -143,10 +141,8 @@ impl Service {
             if let Some(log) = crate::lock(&self.kept_logs).get(&key) {
                 return Ok(log);
             }
-            let _permit = tokio::time::timeout(WAIT_FOR_DOWNLOAD, self.log_downloads.acquire())
-                .await
-                .map_err(|_| "error")?
-                .map_err(|_| "error")?;
+            // The caller owns the deadline and can cancel this wait by dropping it.
+            let _permit = self.log_downloads.acquire().await.map_err(|_| "error")?;
             // A request may have finished this log while we waited. This
             // page already obtained its own fresh authorization above.
             if let Some(log) = crate::lock(&self.kept_logs).get(&key) {

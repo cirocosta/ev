@@ -1302,16 +1302,6 @@ fn cold_job_log_slots_leave_warm_pages_open_and_release_on_abort_and_error() {
         assert_eq!(fixture.count("GET", "/download/501"), 1);
         assert_eq!(fixture.count("GET", "/repos/o/r/actions/jobs/501/logs"), 2);
 
-        let saturated = tokio::time::timeout(
-            Duration::from_secs(5),
-            service.job_log(OWNER, REPO, 505, None, None),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(saturated["state"], "error");
-        assert_eq!(fixture.count("GET", "/repos/o/r/actions/jobs/505/logs"), 1);
-        assert_eq!(fixture.count("GET", "/download/505"), 0);
         assert_eq!(service.log_downloads.available_permits(), 0);
 
         one.abort();
@@ -1334,6 +1324,47 @@ fn cold_job_log_slots_leave_warm_pages_open_and_release_on_abort_and_error() {
             service.log_downloads.available_permits(),
             logs::LOG_DOWNLOADS
         );
+    });
+}
+
+#[test]
+fn four_cold_job_logs_wait_for_download_slots_and_return_text() {
+    let fixture = Fixture::start(|world, request, url| {
+        if let Some(job) = request.path.strip_prefix("/download/") {
+            return Reply::HeldBody(format!("job {job}\n"));
+        }
+        github(world, request, url)
+    });
+    let home = home();
+    let service = Arc::new(service(&fixture, home.path(), "t1"));
+    run(async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let jobs = [501, 502, 503, 504].map(|job| {
+                let service = service.clone();
+                (
+                    job,
+                    tokio::spawn(
+                        async move { service.job_log(OWNER, REPO, job, Some(0), None).await },
+                    ),
+                )
+            });
+            while !jobs.iter().all(|(job, _)| {
+                fixture.count("GET", &format!("/repos/o/r/actions/jobs/{job}/logs")) == 1
+            }) || service.log_downloads.available_permits() != 0
+            {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            // Keep the slots occupied past the former 750 ms wait limit.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            fixture.open_gate();
+            for (job, result) in jobs {
+                let result = result.await.unwrap().unwrap();
+                assert_eq!(result["state"], "readable", "job {job}: {result}");
+                assert_eq!(result["segment"]["text"], format!("job {job}\n"));
+            }
+        })
+        .await
+        .unwrap();
     });
 }
 
