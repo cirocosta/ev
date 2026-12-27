@@ -15,6 +15,14 @@ const RECORD: &str = ".ev-defaults.json";
 const MAX_BYTES: u64 = 1600 << 10;
 const DEFAULTS: &[(&str, &str)] = &[
     (
+        "ev-gh-babysit-pr/SKILL.md",
+        include_str!("../skills/ev-gh-babysit-pr/SKILL.md"),
+    ),
+    (
+        "ev-gh-fix-pr/SKILL.md",
+        include_str!("../skills/ev-gh-fix-pr/SKILL.md"),
+    ),
+    (
         "ev-gh-review-pr/SKILL.md",
         include_str!("../skills/ev-gh-review-pr/SKILL.md"),
     ),

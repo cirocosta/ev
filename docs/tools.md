@@ -111,8 +111,12 @@ The server installs these in `$EV_HOME/skills` when it starts:
 - `ev-git-commit` turns working-tree changes into logical local commits.
 - `ev-gh-submit-pr` opens or updates the branch's pull request.
 - `ev-gh-review-pr` reviews a pull request, and posts the review if asked.
+- `ev-gh-fix-pr` does one round of fixes for findings, comments, failed checks,
+  or conflicts.
+- `ev-gh-babysit-pr` repeats review and fixes until the pull request is ready.
+  A new subagent reviews each round, and it stops after three rounds of fixes.
 
-The two pull request skills need the [GitHub tools](#built-in-github-mcp),
+The pull request skills need the [GitHub tools](#built-in-github-mcp),
 which Claude Code sessions do not have.
 A new server version updates a skill you have not changed. A skill you edit,
 replace, or delete stays as you left it. To get ev's version back, delete the
