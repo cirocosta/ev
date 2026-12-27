@@ -42,3 +42,42 @@ fn bench_workload_http_metadata() {
         );
     }
 }
+
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_workload_request_write() {
+    use super::{Body, Conn, Exchange, Head, Source};
+    use std::io;
+    use std::os::unix::net::UnixStream;
+
+    let head = Head {
+        method: "POST",
+        path: "/fixture",
+        client: "bench",
+        unless: None,
+    };
+    for size in [64, 4096, 65536] {
+        let bytes = vec![b'a'; size];
+        let mut body = Body {
+            content_type: "application/json",
+            source: Source::Bytes(&bytes),
+            progress: &mut |_| {},
+        };
+        let (socket, mut peer) = UnixStream::pair().unwrap();
+        let drain = std::thread::spawn(move || io::copy(&mut peer, &mut io::sink()).unwrap());
+        let wait = Duration::from_secs(5);
+        let mut exchange = Exchange::new(Conn::Unix(socket), None, None, (wait, wait));
+        let start = Instant::now();
+        let ops = 4096;
+        for _ in 0..ops {
+            exchange.write(&head, Some(&mut body)).unwrap();
+        }
+        let ns = start.elapsed().as_nanos();
+        drop(exchange);
+        assert!(drain.join().unwrap() > (size * ops) as u64);
+        println!(
+            "EV_BENCH {}",
+            serde_json::json!({"workload":format!("client.http.request_write.bytes{size}"), "ops":ops,"input_bytes":size,"ns_total":ns,"ns_per_op":ns/ops as u128})
+        );
+    }
+}
