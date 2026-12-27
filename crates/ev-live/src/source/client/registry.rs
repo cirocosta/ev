@@ -13,7 +13,7 @@ use std::time::Duration;
 use ev_client::{Client, Endpoint, Server, Transport};
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
-use tokio::sync::{Notify, OnceCell, watch};
+use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
 use super::ClientConfig;
@@ -33,9 +33,6 @@ pub(super) struct Known {
     pub(super) missing_since: Option<Instant>,
     registration: u64,
     current: Arc<AtomicBool>,
-    capabilities: Arc<OnceCell<Capabilities>>,
-    /// advances on invalidation, not on an optional-capability cache miss
-    capability_epoch: u64,
     file_current: Arc<AtomicBool>,
     client: Client,
 }
@@ -49,20 +46,8 @@ impl Known {
             origin: Arc::clone(&beacon.origin),
             registration: self.registration,
             current: self.current.clone(),
-            capabilities: Arc::clone(&self.capabilities),
-            capability_epoch: self.capability_epoch,
             file_current: Arc::clone(&self.file_current),
         }
-    }
-
-    fn invalidate_capabilities(&mut self) {
-        self.capabilities = Arc::default();
-        self.capability_epoch += 1;
-    }
-
-    fn reset_capabilities(&mut self) {
-        self.invalidate_capabilities();
-        self.reset_file();
     }
 
     fn reset_file(&mut self) {
@@ -94,30 +79,10 @@ pub(super) struct Routed {
     pub(super) origin: Arc<AtomicBool>,
     registration: u64,
     pub(super) current: Arc<AtomicBool>,
-    pub(super) capabilities: Arc<OnceCell<Capabilities>>,
-    capability_epoch: u64,
     pub(super) file_current: Arc<AtomicBool>,
 }
 
-/// Keep only the capabilities used by the data plane. The full server
-/// report can also contain a large model catalogue.
-#[derive(Debug)]
-pub(super) struct Capabilities {
-    pub(super) session_inputs: Result<(), ev_client::Error>,
-}
-
 impl Routed {
-    pub(super) async fn capabilities(&self) -> Result<&Capabilities, ev_client::Error> {
-        self.capabilities
-            .get_or_try_init(|| async {
-                let info = self.transport.info().await?;
-                Ok(Capabilities {
-                    session_inputs: info.require_session_inputs(),
-                })
-            })
-            .await
-    }
-
     /// Resolves when the machine's endpoint generation may have moved;
     /// never when the registry is gone.
     pub(super) async fn moved_wake(&mut self) {
@@ -246,25 +211,6 @@ impl Registry {
         Some(known.routed(beacon))
     }
 
-    /// Recheck a refused capability on the next explicit request. Missing
-    /// optional support is not evidence that the route or its other capabilities changed.
-    pub(super) fn recheck_capabilities(&self, machine: &str, route: &Routed) {
-        let mut state = self.state.lock();
-        if let Some(known) = state.machines.get_mut(machine)
-            && Arc::ptr_eq(&known.capabilities, &route.capabilities)
-        {
-            if known
-                .capabilities
-                .get()
-                .is_some_and(|caps| caps.session_inputs.is_err())
-            {
-                known.invalidate_capabilities();
-            } else {
-                known.capabilities = Arc::default();
-            }
-        }
-    }
-
     pub(super) fn routed(&self, machine: &str) -> Option<Routed> {
         let state = self.state.lock();
         Some(
@@ -276,7 +222,7 @@ impl Registry {
     }
 
     /// A reconnect can expose a new server at the same endpoint.
-    pub(super) fn reset_capabilities(&self, machine: &str, generation: u64) {
+    pub(super) fn reset_file_route(&self, machine: &str, generation: u64) {
         let mut state = self.state.lock();
         if state
             .beacons
@@ -284,7 +230,7 @@ impl Registry {
             .is_some_and(|beacon| beacon.generation == generation)
             && let Some(known) = state.machines.get_mut(machine)
         {
-            known.reset_capabilities();
+            known.reset_file();
         }
     }
 
@@ -372,21 +318,8 @@ impl Registry {
         })
     }
 
-    /// Whether capability negotiation still belongs to the same route epoch.
-    pub(super) fn holds_capabilities(&self, machine: &str, route: &Routed) -> bool {
-        let state = self.state.lock();
-        state.machines.get(machine).is_some_and(|known| {
-            known.registration == route.registration
-                && known.capability_epoch == route.capability_epoch
-                && state
-                    .beacons
-                    .get(machine)
-                    .is_some_and(|beacon| beacon.generation == route.generation)
-        })
-    }
-
     pub(super) fn holds_file_route(&self, machine: &str, route: &Routed) -> bool {
-        self.holds_capabilities(machine, route) && route.file_current.load(Ordering::Acquire)
+        self.holds_route(machine, route) && route.file_current.load(Ordering::Acquire)
     }
 
     /// The transport and generation of `machine` if its endpoint is not
@@ -519,7 +452,7 @@ impl Registry {
             match state.machines.get_mut(&name) {
                 Some(known) if known.client.endpoint() == server.client.endpoint() => {
                     if known.missing_since.take().is_some() {
-                        known.reset_capabilities();
+                        known.reset_file();
                         changed = true;
                     }
                 }
@@ -528,7 +461,7 @@ impl Registry {
                     if let Ok(transport) = server.client.transport() {
                         known.current.store(false, Ordering::Release);
                         known.current = Arc::new(AtomicBool::new(true));
-                        known.reset_capabilities();
+                        known.reset_file();
                         known.transport = transport;
                         known.client = server.client;
                         known.generation += 1;
@@ -554,8 +487,6 @@ impl Registry {
                                 missing_since: None,
                                 registration,
                                 current: Arc::new(AtomicBool::new(true)),
-                                capabilities: Arc::default(),
-                                capability_epoch: 0,
                                 file_current: Arc::new(AtomicBool::new(true)),
                                 client: server.client,
                             },
@@ -711,7 +642,7 @@ mod tests {
     }
 
     #[test]
-    fn capability_cache_expires_on_reconnect_and_route_replacement() {
+    fn file_route_expires_on_reconnect_and_route_replacement() {
         let server = |address| Server {
             machine: "remote".to_owned(),
             client: Client::from_url(address, "regression").unwrap(),
@@ -725,26 +656,26 @@ mod tests {
         let first = registry.routed("remote").unwrap();
         let file = crate::FolderRoute(Arc::clone(&first.file_current));
         let directory = registry.registered_route("remote").unwrap();
-        assert!(registry.holds_capabilities("remote", &first));
-        registry.reset_capabilities("remote", first.generation);
-        assert!(!registry.holds_capabilities("remote", &first));
+        assert!(registry.holds_route("remote", &first));
+        registry.reset_file_route("remote", first.generation);
+        assert!(!registry.holds_file_route("remote", &first));
         assert!(!file.is_current(), "a held file result must become stale");
         assert!(
             directory.is_current(),
             "the unrelated directory route stays current"
         );
         let reconnected = registry.routed("remote").unwrap();
-        assert!(registry.holds_capabilities("remote", &reconnected));
+        assert!(registry.holds_route("remote", &reconnected));
         registry.found(vec![server("http://127.0.0.1:1235")], now);
-        assert!(!registry.holds_capabilities("remote", &reconnected));
+        assert!(!registry.holds_route("remote", &reconnected));
         // A late reset from the old generation must not invalidate the replacement.
         let replacement = registry.routed("remote").unwrap();
-        registry.reset_capabilities("remote", reconnected.generation);
-        assert!(registry.holds_capabilities("remote", &replacement));
+        registry.reset_file_route("remote", reconnected.generation);
+        assert!(registry.holds_file_route("remote", &replacement));
         registry.found(Vec::new(), now);
         registry.found(vec![server("http://127.0.0.1:1235")], now);
-        assert!(!registry.holds_capabilities("remote", &replacement));
-        assert!(registry.holds_capabilities("remote", &registry.routed("remote").unwrap()));
+        assert!(!registry.holds_route("remote", &replacement));
+        assert!(registry.holds_route("remote", &registry.routed("remote").unwrap()));
     }
 
     #[test]
