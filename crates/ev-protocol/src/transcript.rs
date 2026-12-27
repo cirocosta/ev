@@ -2706,7 +2706,7 @@ mod tests {
                 // overlays the spawn before its own delegation exists.
                 json!(["delegation", {"action": "pause"}]),
                 json!(["delegation", {"action": "start", "child": child, "call": call,
-                    "task": "work", "permissions": "ask", "status": "starting"}]),
+                    "task": "work", "status": "starting"}]),
                 json!(["message", {"role": "tool", "tool_call_id": call, "text": "handle"}]),
                 json!(["delegation", {"action": "update", "child": child, "status": "running"}]),
                 json!(["delegation", {"action": "update", "child": child, "status": "running",
@@ -2735,7 +2735,7 @@ mod tests {
             // a delegation that starts before its call's row, and a row
             // that reuses the first spawn's call id.
             json!(["delegation", {"action": "start", "child": child_id("parent", "late"),
-                "call": "late", "task": "work", "permissions": "ask", "status": "starting"}]),
+                "call": "late", "task": "work", "status": "starting"}]),
             json!(["message", {"role": "assistant", "tool_calls": [
                 {"id": "late", "name": "subagent", "arguments": {"task": "work"}},
                 {"id": "spawn0", "name": "subagent", "arguments": {"task": "work"}},
@@ -2915,7 +2915,7 @@ mod tests {
                     {"id": call, "name": "subagent", "arguments": {"task": "work"}},
                 ]}]),
                 json!(["delegation", {"action": "start", "child": child, "call": call,
-                    "task": "work", "permissions": "ask", "status": "starting"}]),
+                    "task": "work", "status": "starting"}]),
                 json!(["delegation", {"action": "update", "child": child, "status": "done",
                     "text": "ok"}]),
                 json!(["message", {"role": "tool", "tool_call_id": call, "text": "handle"}]),

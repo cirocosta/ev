@@ -420,7 +420,7 @@ fn route_scale() {
             if i < unique {
                 emit(
                     "delegation",
-                    json!({"action":"start","child":child,"call":call,"task":"work","machine":"alpha","permissions":"ask","status":"starting"}),
+                    json!({"action":"start","child":child,"call":call,"task":"work","machine":"alpha","status":"starting"}),
                 );
                 rows.push(summary(&child, Some(FIXTURE), 3));
             }

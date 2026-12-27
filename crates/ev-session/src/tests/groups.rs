@@ -700,7 +700,7 @@ fn a_repaired_refused_opening_does_not_run_its_turn() {
                 )
                 .unwrap();
             session
-                .append(&mut owner, "delegation", "delegation", json!({"action":"start","child":child,"call":"call_d","task":"look","permissions":"full-access","status":"starting"}), AppendClass::Normal)
+                .append(&mut owner, "delegation", "delegation", json!({"action":"start","child":child,"call":"call_d","task":"look","status":"starting"}), AppendClass::Normal)
                 .unwrap();
             session
                 .append(&mut owner, "delegation", "delegation", json!({"action":"update","child":child,"status":"done","text":"answer".repeat(1024)}), AppendClass::Normal)
@@ -1024,7 +1024,7 @@ fn a_crash_inside_a_turn_opening_recovers_each_prefix() {
         }
         let child = ev_protocol::child_id(&id, "call_d");
         session
-            .append(&mut owner, "delegation", "delegation", json!({"action":"start","child":child,"call":"call_d","task":"look","permissions":"full-access","status":"starting"}), AppendClass::Normal)
+            .append(&mut owner, "delegation", "delegation", json!({"action":"start","child":child,"call":"call_d","task":"look","status":"starting"}), AppendClass::Normal)
             .unwrap();
         session
             .append(&mut owner, "delegation", "delegation", json!({"action":"update","child":child,"status":"done","text":"the child's answer"}), AppendClass::Normal)

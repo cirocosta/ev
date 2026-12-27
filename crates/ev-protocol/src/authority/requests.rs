@@ -229,7 +229,7 @@ mod tests {
             "session",
             "session",
             json!({"id":"0123456789abcdef0123456789abcdef","cwd":"/w",
-                "settings":{"provider":"codex","model":"m","permissions":"full-access"}}),
+                "settings":{"provider":"codex","model":"m"}}),
         )
     }
 

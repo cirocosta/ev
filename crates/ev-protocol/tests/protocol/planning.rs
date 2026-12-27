@@ -126,7 +126,7 @@ fn planning_command_waits_for_delegations_even_when_paused() {
             apply(
                 "delegation",
                 json!({"action":"start","call":"call","child":child,
-                "task":"test","permissions":"ask","status":"starting"}),
+                "task":"test","status":"starting"}),
             );
             apply(
                 "delegation",

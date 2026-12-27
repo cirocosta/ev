@@ -981,10 +981,14 @@ fn fork_staging_rechecks_volume_reader_before_publication() {
     let fixture = Fixture::new();
     let manager = &fixture.manager;
     let id = new_id();
-    let source = manager.create_volumes(
-        json!({"id":id,"inputs":[],"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
-        Vec::new(), &CancellationToken::new(), &|_| {},
-    ).unwrap();
+    let source = manager
+        .create_volumes(
+            json!({"id":id,"inputs":[],"settings":{"provider":"codex","model":"test-model"}}),
+            Vec::new(),
+            &CancellationToken::new(),
+            &|_| {},
+        )
+        .unwrap();
     let (boundary, reference) = record_attachment(&source);
     record(
         &source,
@@ -1654,7 +1658,7 @@ fn unavailable_provider_retry_does_not_guess_missing_legacy_settings() {
     fixture
         .manager
         .create_raw(
-            json!({"id":id,"cwd":fixture.root,"settings":{"permissions":"ask"}}),
+            json!({"id":id,"cwd":fixture.root,"settings":{}}),
             Vec::new(),
         )
         .unwrap();
@@ -1900,7 +1904,7 @@ fn deletion_requires_root_release_ack_and_removes_journal_last() {
                 "delegation",
                 json!({
                     "action":"start","child":child_id,"call":call,"task":"task",
-                    "permissions":"full-access","status":"starting","tree_budget":true
+                    "status":"starting","tree_budget":true
                 }),
                 AppendClass::Normal,
             )

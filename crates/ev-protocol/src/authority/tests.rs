@@ -525,7 +525,7 @@ fn a_delegation_result_is_retained_clipped_for_the_model() {
             s,
             "delegation",
             "delegation",
-            json!({"action":"start","child":child,"call":call,"task":"work","permissions":"ask","status":"starting"}),
+            json!({"action":"start","child":child,"call":call,"task":"work","status":"starting"}),
         );
         apply(
             s,
@@ -570,7 +570,8 @@ fn a_delegation_result_names_the_owned_items_its_report_skips() {
     // `owns`, and the delivery the journal holds.
     let mut read = |call: &str, owns: Value, report: &str| {
         let child = crate::child_id(&parent, call);
-        let mut intent = json!({"action":"start","child":child,"call":call,"task":"work","permissions":"ask","status":"starting"});
+        let mut intent =
+            json!({"action":"start","child":child,"call":call,"task":"work","status":"starting"});
         if !owns.is_null() {
             intent["owns"] = owns;
         }

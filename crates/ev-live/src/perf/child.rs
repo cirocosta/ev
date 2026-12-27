@@ -24,7 +24,7 @@ fn delegate(parent: &mut Folder, id: &str, call: &str, seq: u64) -> SessionKey {
     let child = ev_protocol::child_id(id, call);
     parent.apply([
         event(seq + 1, "message", &json!({"role": "assistant", "tool_calls": [{"id": call, "name": "subagent", "arguments": {"task": "work"}}]})),
-        event(seq + 2, "delegation", &json!({"action": "start", "child": child, "call": call, "task": "work", "permissions": "ask", "status": "running"})),
+        event(seq + 2, "delegation", &json!({"action": "start", "child": child, "call": call, "task": "work", "status": "running"})),
         event(seq + 3, "message", &json!({"role": "tool", "tool_call_id": call, "text": "handle"})),
     ]);
     SessionKey::new("m", &child)

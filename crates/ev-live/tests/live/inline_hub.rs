@@ -54,7 +54,7 @@ fn parent_events(parent: &str, call: &str) -> Vec<Event> {
             0,
             "delegation",
             json!({"action":"start","child":child,"call":call,"task":"work",
-                "permissions":"ask","status":"running"}),
+                "status":"running"}),
         ),
         raw(
             0,

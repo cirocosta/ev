@@ -27,7 +27,7 @@ fn bench_legacy_label_decoration() {
         "legacy_label_project": perf::id(3),
         "labels": [{"id": format!("project:{}", perf::id(3)), "name": perf::id(3)}],
         "ended": {"time": now, "status": "done", "turn": "t"},
-        "settings": {"provider": "fixture", "model": "fixture", "permissions": "ask"}
+        "settings": {"provider": "fixture", "model": "fixture"}
     });
     for (case, name) in [
         ("no override", None),

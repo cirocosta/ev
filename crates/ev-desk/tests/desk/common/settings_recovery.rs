@@ -143,7 +143,7 @@ fn events(id: &str, child: Option<(&str, &str)>, connection: &str) -> Vec<ev_pro
     if let Some((machine, child)) = child {
         j.push(0, "turn.start", json!({"id":"delegating"}));
         j.push(0,"message",json!({"role":"assistant","tool_calls":[{"id":"child-call","name":"subagent","arguments":{"task":"inspect","machine":machine}}]}));
-        j.push(0,"delegation",json!({"action":"start","child":child,"call":"child-call","machine":machine,"task":"inspect","permissions":"ask","status":"starting"}));
+        j.push(0,"delegation",json!({"action":"start","child":child,"call":"child-call","machine":machine,"task":"inspect","status":"starting"}));
         j.push(
             0,
             "message",

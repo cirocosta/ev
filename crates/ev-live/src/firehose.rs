@@ -315,7 +315,7 @@ impl Source for Firehose {
             "api": 4,
             "name": &*machine,
             "build": "2026.11.15-synthetic",
-            "defaults": {"model": "synthetic", "effort": "medium", "permissions": "ask"},
+            "defaults": {"model": "synthetic", "effort": "medium"},
             "host": {"os": "macos", "arch": "arm64", "cpus": 8, "load1": load,
                 "mem_total": 32u64 << 30, "mem_available": (12u64 + n % 5) << 30,
                 "uptime": 3 * 86_400 + 4 * 3600, "shells": 2,

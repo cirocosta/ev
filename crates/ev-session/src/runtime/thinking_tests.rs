@@ -66,7 +66,12 @@ impl Fixture {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!("ev-thinking-coalesce-{}", new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
-        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        let session = manager
+            .create_raw(
+                json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+                Vec::new(),
+            )
+            .unwrap();
         session
             .append(
                 &mut lock(&session.inner),

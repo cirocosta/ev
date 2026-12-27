@@ -1351,7 +1351,7 @@ pub(crate) mod tests {
                 1,
                 "session",
                 "session",
-                json!({"id":id,"cwd":"/tmp","parent":parent,"settings":{"model":"fixture","permissions":"ask"}}),
+                json!({"id":id,"cwd":"/tmp","parent":parent,"settings":{"model":"fixture"}}),
             ),
             event(
                 2,
@@ -1561,7 +1561,7 @@ pub(crate) mod tests {
         let parent = "b".repeat(32);
         let input = "c".repeat(32);
         let remote_parent = json!({"session":parent,"call":"delegate-call","machine":"local-host"});
-        let description = json!({"id":id,"cwd":"/tmp","parent":remote_parent,"provider":"codex","model":"fixture","permissions":"ask"});
+        let description = json!({"id":id,"cwd":"/tmp","parent":remote_parent,"provider":"codex","model":"fixture"});
         let events = awaiting_events(&id, &remote_parent, &input);
         let completed = completed_events();
         let replies = vec![
@@ -1649,7 +1649,7 @@ pub(crate) mod tests {
             1,
             "session",
             "session",
-            json!({"id":id,"cwd":"/tmp","parent":parent,"settings":{"model":"fixture","permissions":"ask"}}),
+            json!({"id":id,"cwd":"/tmp","parent":parent,"settings":{"model":"fixture"}}),
         );
         let accepted = event(
             2,
@@ -1691,7 +1691,7 @@ pub(crate) mod tests {
         let handle = pool
             .launch(
                 "worker",
-                json!({"id":id,"cwd":"/tmp","parent":parent,"permissions":"ask"}),
+                json!({"id":id,"cwd":"/tmp","parent":parent}),
                 Input {
                     id: input_id,
                     text: "task".into(),

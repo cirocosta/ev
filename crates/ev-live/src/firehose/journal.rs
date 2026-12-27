@@ -129,7 +129,7 @@ impl Templates {
                 "session": {"id": "", "cwd": "", "instructions": "", "instruction_sources": [],
                     "skills": [], "parent": null,
                     "settings": {"provider": "codex", "model": "gpt-5.5",
-                        "permissions": "full-access", "effort": "high"}}})),
+                        "effort": "high"}}})),
             input: template(json!({"seq": 1, "time": when, "type": "input",
                 "input": {"id": "", "mode": "queue", "text": ""}})),
             turn_start: template(json!({"seq": 1, "time": when, "type": "turn.start",
@@ -388,7 +388,7 @@ impl Journal {
                 let (provider, model, effort) = &self.settings;
                 let mut event = template(json!({"seq": 1, "time": "2026-10-18T12:00:00+02:00",
                     "type": "settings", "settings": {"provider": provider, "model": model,
-                        "effort": effort, "permissions": "ask"}}));
+                        "effort": effort}}));
                 self.seq += 1;
                 self.stamp(&mut event);
                 out.push(Signal::Event(Box::new(event)));

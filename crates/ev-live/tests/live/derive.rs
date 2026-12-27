@@ -304,7 +304,7 @@ fn delegation_journal(first: &str, second: &str) -> Vec<Event> {
         ("message", subagent("call1")),
         (
             "delegation",
-            json!({"action":"start","child":c1,"call":"call1","task":"work","permissions":"ask","status":"starting"}),
+            json!({"action":"start","child":c1,"call":"call1","task":"work","status":"starting"}),
         ),
         (
             "message",
@@ -315,7 +315,7 @@ fn delegation_journal(first: &str, second: &str) -> Vec<Event> {
         ("message", subagent("call2")),
         (
             "delegation",
-            json!({"action":"start","child":c2,"call":"call2","task":"work","permissions":"ask","status":"starting"}),
+            json!({"action":"start","child":c2,"call":"call2","task":"work","status":"starting"}),
         ),
         (
             "message",

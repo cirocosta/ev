@@ -19,7 +19,7 @@ fn setup() -> (Transcript, String) {
     apply(
         &mut t,
         "delegation",
-        json!({"action":"start","child":child,"call":"call","task":"work","permissions":"ask","status":"starting"}),
+        json!({"action":"start","child":child,"call":"call","task":"work","status":"starting"}),
     );
     apply(
         &mut t,

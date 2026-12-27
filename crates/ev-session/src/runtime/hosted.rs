@@ -179,7 +179,7 @@ mod tests {
     fn hosted_requests_retain_compacted_turn_notices() {
         let root = std::env::temp_dir().join(format!("ev-notice-claude-{}", crate::new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
-        let session = manager.create_raw(json!({"id":crate::new_id(),"cwd":root,"settings":{"provider":"claude","model":"claude-test","permissions":"full-access"}}), Vec::new()).unwrap();
+        let session = manager.create_raw(json!({"id":crate::new_id(),"cwd":root,"settings":{"provider":"claude","model":"claude-test"}}), Vec::new()).unwrap();
         {
             let mut owner = lock(&session.inner);
             session
@@ -223,7 +223,7 @@ mod tests {
     fn claude_approval_journals_pending_thinking_first() {
         let root = std::env::temp_dir().join(format!("ev-thinking-approve-{}", crate::new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
-        let session = manager.create_raw(json!({"id":crate::new_id(),"cwd":root,"settings":{"provider":"claude","model":"claude-test","permissions":"full-access"}}), Vec::new()).unwrap();
+        let session = manager.create_raw(json!({"id":crate::new_id(),"cwd":root,"settings":{"provider":"claude","model":"claude-test"}}), Vec::new()).unwrap();
         session
             .append(
                 &mut lock(&session.inner),
@@ -268,7 +268,7 @@ mod tests {
     fn full_access_claude_approval_is_fenced_after_thinking_write_failure() {
         let root = std::env::temp_dir().join(format!("ev-thinking-claude-{}", crate::new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
-        let session = manager.create_raw(json!({"id":crate::new_id(),"cwd":root,"settings":{"provider":"claude","model":"claude-test","permissions":"full-access"}}), Vec::new()).unwrap();
+        let session = manager.create_raw(json!({"id":crate::new_id(),"cwd":root,"settings":{"provider":"claude","model":"claude-test"}}), Vec::new()).unwrap();
         let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut owner = lock(&session.inner);

@@ -178,7 +178,7 @@ fn a_frame_that_takes_in_a_turn_allocates_within_its_bound() {
 /// A turn that runs: its prompt is in, its answer streams.
 fn running() -> String {
     [
-        r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"0123456789abcdef0123456789abcdef","cwd":"/w","settings":{"model":"m","permissions":"ask"}}}"#,
+        r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"0123456789abcdef0123456789abcdef","cwd":"/w","settings":{"model":"m"}}}"#,
         r#"{"seq":2,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"i1","text":"write","mode":"queue"}}"#,
         r#"{"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t"}}"#,
         r#"{"seq":4,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"user","text":"write","input":"i1"}}"#,

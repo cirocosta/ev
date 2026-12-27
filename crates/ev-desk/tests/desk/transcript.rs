@@ -631,7 +631,7 @@ fn the_show_turn_context_command_opens_the_latest_turns_context() {
 fn a_turn_with_no_prompt_bubble_keeps_context_on_its_end_line() {
     // a turn the reader typed nothing for: no bubble carries its controls
     let journal = [
-        r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"0123456789abcdef0123456789abcdef","cwd":"/w","settings":{"model":"m","permissions":"ask"}}}"#,
+        r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"0123456789abcdef0123456789abcdef","cwd":"/w","settings":{"model":"m"}}}"#,
         r#"{"seq":2,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#,
         r#"{"seq":3,"time":"2026-10-18T10:00:32Z","type":"message","message":{"role":"assistant","text":"Tests pass."}}"#,
         r#"{"seq":4,"time":"2026-10-18T10:00:32Z","type":"turn.end","turn_end":{"id":"t1","status":"done","usage":{"input_tokens":100,"output_tokens":10}}}"#,
@@ -701,7 +701,7 @@ fn a_prompt_sent_while_its_turn_runs_acts_on_that_turn() {
 /// reply that calls a tool, and the answer.
 fn two_requests() -> String {
     [
-        r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"0123456789abcdef0123456789abcdef","incarnation":"life","cwd":"/w","settings":{"provider":"codex","model":"m","permissions":"full-access"},"skills":[{"name":"release","path":"/s/release/SKILL.md"},{"name":"triage","path":"/s/triage/SKILL.md"}]}}"#,
+        r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"0123456789abcdef0123456789abcdef","incarnation":"life","cwd":"/w","settings":{"provider":"codex","model":"m"},"skills":[{"name":"release","path":"/s/release/SKILL.md"},{"name":"triage","path":"/s/triage/SKILL.md"}]}}"#,
         r#"{"seq":2,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"i","text":"count them","mode":"queue"}}"#,
         r#"{"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t"}}"#,
         r#"{"seq":4,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"user","text":"count them","input":"i"}}"#,
