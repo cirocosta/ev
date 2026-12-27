@@ -132,7 +132,7 @@ without returning partial rows. Omit `format` to read the raw text instead.
 A failed call stops the program; earlier effects are not rolled back.
 A timed-out shell can still be running. Programs cannot recurse into
 code mode or call session, question, or subagent tools. The
-[code-mode tool description](../crates/ev-tools/src/codemode/mod.rs)
+[code-mode tool description](../crates/ev-tools/prompts/codemode-tool.md)
 lists the language and limits.
 
 ## Browser and desktop
