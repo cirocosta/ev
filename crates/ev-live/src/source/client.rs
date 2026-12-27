@@ -356,10 +356,6 @@ impl Source for ClientSource {
         ))
     }
 
-    fn has_assistant(&self, machine: Arc<str>) -> BoxFuture<'static, Result<bool, RequestError>> {
-        Box::pin(requests::has_assistant(Arc::clone(&self.inner), machine))
-    }
-
     fn assistant(
         &self,
         machine: Arc<str>,

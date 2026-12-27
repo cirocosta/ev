@@ -499,13 +499,6 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source starts no sessions")) })
     }
 
-    /// Whether the machine's server has an assistant. An answer that did
-    /// not come is an error, not no.
-    fn has_assistant(&self, machine: Arc<str>) -> BoxFuture<'static, Result<bool, RequestError>> {
-        let _ = machine;
-        Box::pin(async { Ok(false) })
-    }
-
     /// The machine's assistant: its one lasting session, which the server
     /// creates on first use.
     fn assistant(

@@ -153,14 +153,6 @@ pub(crate) fn home_folders(folders: usize) -> Staged {
 }
 
 impl Source for Staged {
-    fn has_assistant(
-        &self,
-        machine: Arc<str>,
-    ) -> BoxFuture<'static, Result<bool, ev_live::RequestError>> {
-        let has = self.assistants.iter().any(|key| key.machine == machine);
-        Box::pin(async move { Ok(has) })
-    }
-
     fn assistant(
         &self,
         machine: Arc<str>,
