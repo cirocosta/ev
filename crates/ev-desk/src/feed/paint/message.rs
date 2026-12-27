@@ -49,16 +49,20 @@ pub fn message_at(rows: &Tree<LiveRow>, at: usize) -> Option<(Range<usize>, Role
     let same = |row: &LiveRow| role_of(&row.body) == Some(role) && row.depth == first.depth;
     let opens = |row: &LiveRow| matches!(&*row.body, RowBody::Text(block) if block.opens);
     let mut start = at;
-    let mut current = first;
-    while start > 0 && at - start < SCAN && !opens(current) {
-        let Some(previous) = rows.get(start - 1) else {
-            break;
-        };
-        if !same(previous) {
-            break;
+    if !opens(first) {
+        let limit = at.saturating_sub(SCAN);
+        'back: while start > limit {
+            let leaf = rows.leaf_prefix(start - 1)?;
+            for previous in leaf.iter().rev().take(start - limit) {
+                if !same(previous) {
+                    break 'back;
+                }
+                start -= 1;
+                if opens(previous) {
+                    break 'back;
+                }
+            }
         }
-        start -= 1;
-        current = previous;
     }
     let mut end = at + 1;
     if rows.get(end).is_some_and(|row| same(row) && !opens(row)) {

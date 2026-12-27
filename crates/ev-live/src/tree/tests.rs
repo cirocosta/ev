@@ -685,3 +685,38 @@ fn differing_leaves(a: &Tree<u64>, b: &Tree<u64>) -> usize {
     a.diff(b, |x, y| x == y, |_| regions += 1);
     regions
 }
+
+#[test]
+fn leaf_prefix_ends_at_index_and_starts_at_actual_leaf_boundary() {
+    // Walk leaves in order, independent of the counts used by `locate`.
+    fn visit(node: &Node<usize>, tree: &Tree<usize>, index: &mut usize) {
+        match node {
+            Node::Leaf(items) => {
+                for end in 0..items.len() {
+                    assert_eq!(tree.leaf_prefix(*index), Some(&items[..=end]));
+                    *index += 1;
+                }
+            }
+            Node::Branch(b) => {
+                for kid in &b.kids {
+                    visit(&kid.node, tree, index);
+                }
+            }
+        }
+    }
+
+    for len in [0, 1, MAX, MAX + 1, MAX * MAX + 1] {
+        let mut tree: Tree<usize> = (0..len).collect();
+        if len > MAX {
+            // Leave a short interior leaf so boundaries aren't multiples of MAX.
+            tree.splice(1..MAX - 1, [len]);
+        }
+        let mut index = 0;
+        if let Some(root) = &tree.root {
+            visit(root, &tree, &mut index);
+        }
+        assert_eq!(index, tree.len());
+        assert_eq!(tree.leaf_prefix(index), None);
+        assert_eq!(tree.leaf_prefix(usize::MAX), None);
+    }
+}
