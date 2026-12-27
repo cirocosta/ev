@@ -707,21 +707,6 @@ pub(super) async fn create_session(
     })
 }
 
-pub(super) async fn has_assistant(
-    inner: Arc<Inner>,
-    machine: Arc<str>,
-) -> Result<bool, RequestError> {
-    let routed = inner
-        .registry
-        .routed(&machine)
-        .ok_or_else(|| RequestError::new("no route to the machine"))?;
-    routed
-        .capabilities()
-        .await
-        .map(|capabilities| capabilities.assistant)
-        .map_err(|error| failure(&error, false, false))
-}
-
 pub(super) async fn assistant(
     inner: Arc<Inner>,
     machine: Arc<str>,

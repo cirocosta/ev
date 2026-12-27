@@ -631,7 +631,6 @@ impl Desk {
             again = controls::button(ui, &self.styles, None, Id::new("again"), look);
         });
         if again {
-            self.ask_for_own_assistant();
             if let Some(panel) = &mut self.panel {
                 panel.wants = true;
             }
