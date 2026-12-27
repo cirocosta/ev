@@ -76,7 +76,7 @@ impl Gallery {
             .padding(Edges::all(space::S12))
             .gap(space::S8);
         ui.container(Id::new("component-gallery"), &page, |ui| {
-            appearance = self.navigation(ui, styles, dark);
+            appearance = self.navigation(ui, styles, dark, (width - 2.0 * space::S12).max(0.0));
             ui.label(
                 Id::new("local-only"),
                 "Real widgets · local interactions only · no requests are sent",
@@ -101,7 +101,7 @@ impl Gallery {
                             &mut self.fields,
                             &mut self.focus_field,
                             &mut self.icon_on,
-                            &mut self.choice,
+                            (&mut self.choice, width),
                         );
                     }
                     Section::Composers => self.composers.show(
@@ -119,9 +119,9 @@ impl Gallery {
         appearance
     }
 
-    fn navigation(&mut self, ui: &mut Ui, styles: &Styles, dark: bool) -> Option<bool> {
+    fn navigation(&mut self, ui: &mut Ui, styles: &Styles, dark: bool, width: f32) -> Option<bool> {
         let mut appearance = None;
-        let narrow = ui.input().size.w < 800.0;
+        let narrow = width < 800.0;
         let navigation = if narrow {
             Style::column()
         } else {
@@ -140,7 +140,7 @@ impl Gallery {
                 &styles.title,
                 false,
             );
-            let controls = if ui.input().size.w < 460.0 {
+            let controls = if width < 500.0 {
                 Style::column()
             } else {
                 Style::row()
@@ -149,7 +149,14 @@ impl Gallery {
             .gap(space::S8);
             ui.container(Id::new("controls"), &controls, |ui| {
                 let row = Style::row().size(Sizing::FIT, Sizing::FIT).gap(space::S8);
-                ui.container(Id::new("sections"), &row, |ui| {
+                let sections = if width < 400.0 {
+                    Style::column()
+                        .size(Sizing::FIT, Sizing::FIT)
+                        .gap(space::S8)
+                } else {
+                    row.clone()
+                };
+                ui.container(Id::new("sections"), &sections, |ui| {
                     for (at, section, label) in [
                         (0, Section::Composers, "Composers"),
                         (1, Section::Buttons, "Controls"),
@@ -223,10 +230,10 @@ fn buttons(
     states: &mut [TextFieldState; 3],
     focus_field: &mut bool,
     icon_on: &mut bool,
-    choice: &mut usize,
+    (choice, width): (&mut usize, f32),
 ) {
-    // a narrow window lays the four states out two by two
-    let narrow = ui.input().size.w < 900.0;
+    // a narrow pane lays the four states out two by two
+    let narrow = width < 900.0;
     let per = if narrow { 2 } else { STATES.len() };
     let page = Style::column()
         .grow()

@@ -43,6 +43,44 @@ fn journal(script: &str, running: bool) -> String {
 }
 
 #[test]
+fn an_unreported_shell_status_outlasts_optional_timing() {
+    for duration in [900, 1500] {
+        let mut j = Journal::new(json!({}));
+        j.push(
+            0,
+            "input",
+            json!({"id":"i","text":"Check the build","mode":"queue"}),
+        );
+        j.push(0, "turn.start", json!({"id":"t"}));
+        j.push(
+            0,
+            "message",
+            json!({"role":"user","text":"Check the build","input":"i"}),
+        );
+        j.call(
+            1,
+            "c",
+            "shell",
+            json!({"action":"run","command":"make"}),
+            json!({
+                "text": json!({"id":"sh1","output":"x\n"}).to_string(),
+                "run": {"start":"2026-10-18T10:00:01Z","duration_ms":duration}
+            }),
+        );
+        let mut rig = Rig::with_journal(&j.text());
+        rig.resize(396.0, 800.0);
+        let id = rows_where(
+            &mut rig,
+            |b| matches!(b, RowBody::Tool(t) if &*t.name == "shell"),
+        )[0]
+        .1;
+        let row = painted(&mut rig, id);
+        assert!(row.has("Status"), "{duration}: {}", row.line());
+        assert!(!row.has("1.5s"), "{duration}: {}", row.line());
+    }
+}
+
+#[test]
 fn a_shell_preview_keeps_its_whole_count_without_overlapping_metadata() {
     let long = format!("echo {}", "x".repeat(80));
     for running in [false, true] {
