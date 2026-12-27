@@ -3281,11 +3281,13 @@ fn ask_and_wait_report_provider_retry_on_stderr() {
         assert!(!stderr.contains("private provider body"), "{stderr}");
         assert!(!stderr.contains("fixture-secret"), "{stderr}");
     }
-    let ends = turn_ends(root, &ask.session);
-    assert!(
-        ends[0]["provider_silence_ms"].as_u64().unwrap() >= 1_900,
-        "{ends:?}"
-    );
+    let events = journal_events(root, &ask.session);
+    let call = events
+        .iter()
+        .find_map(|event| event["message"].get("call"))
+        .expect("model call recorded in the journal");
+    assert_eq!(call["retries"], 1, "{call}");
+    assert!(call["retry_wait_ms"].as_u64().unwrap() >= 2_000, "{call}");
     provider.join().unwrap();
 }
 
