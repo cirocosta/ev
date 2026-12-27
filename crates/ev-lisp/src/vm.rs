@@ -300,9 +300,10 @@ impl<'a> Machine<'a> {
                         continue;
                     }
                     Op::BranchFalse(target) | Op::BranchTrue(target) => {
-                        let Some(Value::Bool(b)) = stack.pop() else {
+                        let Some(&Value::Bool(b)) = stack.last() else {
                             return Err(("conditions must be booleans".into(), Some(pc)));
                         };
+                        discard(stack);
                         if b == matches!(op, Op::BranchTrue(_)) {
                             pc = target as usize;
                             continue;
@@ -377,9 +378,7 @@ impl<'a> Machine<'a> {
                             current = get(current, key, segment + 1).map_err(|e| (e, Some(pc)))?;
                         }
                         let found = current.clone();
-                        for v in stack.drain(base + 1..) {
-                            release(v);
-                        }
+                        stack.truncate(base + 1);
                         put(&mut stack[base], found);
                     }
                     Op::Next(slot, target) => {
@@ -490,31 +489,36 @@ impl<'a> Machine<'a> {
 impl Vm<'_> {
     #[inline]
     fn collect(&mut self) -> Result<(), String> {
-        let v = pop(&mut self.stack);
+        let stack = &mut self.stack;
         let frame = self.frames.last_mut().expect("compiled iteration");
+        let top = stack.last().expect("compiled stack effects balance");
         match frame.kind {
-            Iter::Map => frame.out.push(v),
-            Iter::Filter => match v {
-                Value::Bool(true) => frame.out.push(frame.items.items[frame.next - 1].clone()),
-                Value::Bool(false) => {}
-                _ => return Err("filter predicates must return booleans".into()),
-            },
+            Iter::Map => frame.out.push(pop(stack)),
+            Iter::Filter => {
+                match top {
+                    Value::Bool(true) => frame.out.push(frame.items.items[frame.next - 1].clone()),
+                    Value::Bool(false) => {}
+                    _ => return Err("filter predicates must return booleans".into()),
+                }
+                discard(stack);
+            }
             Iter::Sort | Iter::Group => {
                 frame.out.push(frame.items.items[frame.next - 1].clone());
-                frame.keys.push(v);
+                frame.keys.push(pop(stack));
             }
-            Iter::Sum => match v {
-                Value::Num(n) => {
+            Iter::Sum => match top {
+                &Value::Num(n) => {
                     let total = frame.total + n;
                     if total.abs() > value::MAX_SAFE {
                         past_safe(frame.total, n, total)?;
                     }
                     frame.total = total;
+                    discard(stack);
                 }
                 Value::Null => {
                     return Err("sum needs numbers, not null; handle null explicitly in the sum body if the task defines a default. get-or preserves present null".into());
                 }
-                big @ Value::Big(_) => return Err(arithmetic_error(&big, &Value::Null)),
+                big @ Value::Big(_) => return Err(arithmetic_error(big, &Value::Null)),
                 other => return Err(format!("sum needs numbers, not {}", other.kind())),
             },
             Iter::Reduce => unreachable!("reduce stores its accumulator"),
