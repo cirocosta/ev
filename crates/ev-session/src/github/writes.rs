@@ -264,7 +264,7 @@ impl Service {
         client: &str,
         request: OperationRequest,
     ) -> Result<Value> {
-        self.submit_with_settings(owner, name, client, request, None)
+        self.submit_with_settings(owner, name, client, request, None, None)
             .await
     }
 
@@ -275,16 +275,22 @@ impl Service {
         client: &str,
         request: OperationRequest,
         approved: Option<&Access>,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<Value> {
         validate(&request)?;
         let repository = format!("{owner}/{name}");
         let fingerprint = fingerprint(&repository, &request)?;
         let claim = self.claim(&request.id);
         let _held = claim.lock().await;
-        let access = if let Some(approved) = approved {
-            Some(self.recheck_approval(owner, name, approved).await?)
+        let (access, recheck_error) = if let Some(approved) = approved {
+            match self.recheck_approval(owner, name, approved).await {
+                Ok(access) => (Some(access), None),
+                // Use the preview's identity only to retire a never-claimed ID.
+                Err(error) if write_cancelled(cancel) => (Some(approved.clone()), Some(error)),
+                Err(error) => return Err(error),
+            }
         } else {
-            None
+            (None, None)
         };
         let record = if let Some(record) = self.load(&request.id)? {
             if access.as_ref().is_some_and(|approved| {
@@ -293,6 +299,16 @@ impl Service {
                 return Err(SessionError::conflict(
                     "operation belongs to a different GitHub account or credential",
                 ));
+            }
+            if write_cancelled(cancel)
+                && record.fingerprint == fingerprint
+                && record.phase == Phase::Queued
+                && record.claimed.is_empty()
+            {
+                return Ok(status(&self.reject_cancelled(record).await?));
+            }
+            if let Some(error) = recheck_error {
+                return Err(error);
             }
             let record = self.retained(record).await?;
             if record.fingerprint != fingerprint {
@@ -336,10 +352,25 @@ impl Service {
                 reconciled: false,
                 label_steps: Vec::new(),
             };
+            if write_cancelled(cancel) || recheck_error.is_some() {
+                return Ok(status(&self.reject_cancelled(record).await?));
+            }
             self.save(&record).await?;
             record
         };
-        let record = self.drive(record).await?;
+        let id = record.request.id.clone();
+        let record = match self.drive(record, cancel).await {
+            // A failed preparation read can leave the operation queued.
+            Err(_)
+                if write_cancelled(cancel)
+                    && let Some(record) = self.load(&id)?
+                    && record.phase == Phase::Queued
+                    && record.claimed.is_empty() =>
+            {
+                self.reject_cancelled(record).await?
+            }
+            result => result?,
+        };
         Ok(status(&record))
     }
 
@@ -412,7 +443,7 @@ impl Service {
             ));
         }
         let record = self.retained(record).await?;
-        let record = self.drive(record).await?;
+        let record = self.drive(record, None).await?;
         Ok(status(&record))
     }
 
@@ -515,7 +546,7 @@ impl Service {
                 let _ = self.reject(record, &error).await;
                 continue;
             }
-            let _ = self.drive(record).await;
+            let _ = self.drive(record, None).await;
         }
         unfinished
     }
@@ -528,7 +559,11 @@ impl Service {
     }
 
     /// Moves a record as far as it can go now. The caller holds its lock.
-    async fn drive(&self, mut record: Record) -> Result<Record> {
+    async fn drive(
+        &self,
+        mut record: Record,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Record> {
         // Freeze admission age at service startup, independent of which caller
         // gets the lock first or when a create's marker becomes visible.
         let stale = chrono::DateTime::parse_from_rfc3339(&record.created).is_ok_and(|created| {
@@ -538,7 +573,7 @@ impl Service {
         });
         loop {
             if record.pending_label_step().is_some() {
-                return self.drive_labels(record, stale).await;
+                return self.drive_labels(record, stale, cancel).await;
             }
             match record.phase {
                 Phase::Applied | Phase::Rejected => return Ok(record),
@@ -561,7 +596,7 @@ impl Service {
                     }
                     return Ok(record);
                 }
-                Phase::Queued => match self.drive_queued(record, stale).await? {
+                Phase::Queued => match self.drive_queued(record, stale, cancel).await? {
                     ControlFlow::Break(done) => return Ok(done),
                     ControlFlow::Continue(next) => record = next,
                 },
@@ -573,7 +608,11 @@ impl Service {
         &self,
         mut record: Record,
         stale: bool,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<ControlFlow<Record, Record>> {
+        if write_cancelled(cancel) {
+            return self.reject_cancelled(record).await.map(ControlFlow::Break);
+        }
         if stale && record.request.uses_startup_admission() {
             let why = if record.request.kind == "pull.merge" {
                 "the merge could not be sent when it was asked for; nothing was sent"
@@ -626,6 +665,9 @@ impl Service {
             ControlFlow::Break(done) => return Ok(ControlFlow::Break(done)),
             ControlFlow::Continue(next) => next,
         };
+        if write_cancelled(cancel) {
+            return self.reject_cancelled(record).await.map(ControlFlow::Break);
+        }
         record.phase = Phase::Claimed;
         record.claimed = now();
         // the claim is durable before anything leaves.
@@ -804,7 +846,12 @@ impl Service {
         Ok(())
     }
 
-    async fn drive_labels(&self, mut record: Record, stale: bool) -> Result<Record> {
+    async fn drive_labels(
+        &self,
+        mut record: Record,
+        stale: bool,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Record> {
         let number = positive_number(&record.receipt)
             .ok_or_else(|| SessionError::unavailable("the saved label target is unreadable"))?;
         while let Some(index) = record.pending_label_step() {
@@ -828,6 +875,9 @@ impl Service {
                     Err(_) if record.request.labeled_create() => return Ok(record),
                     Err(error) => return Err(retryable(error)),
                     Ok(access) => {
+                        if record.claimed.is_empty() && write_cancelled(cancel) {
+                            return self.reject_cancelled(record).await;
+                        }
                         record.label_steps[index].phase = LabelPhase::Claimed;
                         if record.request.explicit_labels() {
                             record.phase = Phase::Claimed;
@@ -960,6 +1010,19 @@ impl Service {
         ) {
             self.invalidate_pull_list(&record.repository);
         }
+    }
+
+    async fn reject_cancelled(&self, mut record: Record) -> Result<Record> {
+        // Retire this ID, including any label steps prepared before the first claim.
+        record.label_steps.clear();
+        record.receipt = Value::Null;
+        self.reject(
+            record,
+            &SessionError::conflict(
+                "GitHub write cancelled before sending; nothing was sent. If the user still wants the write, submit it with a new operation_id",
+            ),
+        )
+        .await
     }
 
     async fn reject(&self, mut record: Record, error: &SessionError) -> Result<Record> {
@@ -1430,6 +1493,10 @@ impl Service {
             ))
         })
     }
+}
+
+fn write_cancelled(cancel: Option<&std::sync::atomic::AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
 }
 
 /// A refusal that will not change on a retry: the write is rejected.
