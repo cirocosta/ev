@@ -111,6 +111,46 @@ fn a_successful_merge_reports_a_retargeted_or_unverified_base() {
 }
 
 #[test]
+fn a_stop_during_the_base_read_leaves_the_merge_applied() {
+    let fixture = Fixture::start(|world, request, url| {
+        if request.method == "GET" && request.path == PULL && world.extra["pull"]["merged"] == true
+        {
+            return Reply::Hold;
+        }
+        route(world, request, url)
+    });
+    let home = home();
+    let owner = service(&fixture, home.path(), "t1");
+    run(async {
+        tokio::select! {
+            status = owner.submit(OWNER, REPO, "http", merge()) => panic!("write settled early: {status:?}"),
+            reached = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while fixture.count("GET", PULL) < 2 {
+                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                }
+            }) => reached.expect("missing post-merge base read"),
+        }
+        // Dropping the submission while the read is held simulates a stop.
+    });
+    drop(owner);
+    fixture.open_gate();
+    let restarted = service(&fixture, home.path(), "t1");
+    assert_eq!(
+        run(restarted.recover()),
+        0,
+        "the merge must already be applied"
+    );
+    let status = run(restarted.operation(&merge().id)).unwrap();
+    assert_eq!(status["phase"], "applied", "{status}");
+    assert_eq!(status["receipt"]["sha"], "9".repeat(40));
+    assert_eq!(
+        status["receipt"]["warning"],
+        "Merge succeeded, but the target branch is unverified"
+    );
+    assert_eq!(fixture.count("PUT", MERGE), 1);
+}
+
+#[test]
 fn a_pull_request_that_moved_is_not_merged() {
     for (change, said) in [
         (json!({"head": {"sha": "2".repeat(40)}}), "has new commits"),

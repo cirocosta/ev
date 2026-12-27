@@ -149,6 +149,9 @@ struct Record {
     review_user_id: u64,
     credential: String,
     client: String,
+    /// A model write that must not start without its turn.
+    #[serde(default)]
+    turn_bound: bool,
     phase: Phase,
     created: String,
     #[serde(default)]
@@ -342,6 +345,7 @@ impl Service {
                 review_user_id: 0,
                 credential: access.credential.clone(),
                 client: client.into(),
+                turn_bound: cancel.is_some(),
                 phase: Phase::Queued,
                 created: now(),
                 claimed: String::new(),
@@ -509,9 +513,9 @@ impl Service {
         Ok(())
     }
 
-    /// Moves every unfinished operation on once: after a restart, queued
-    /// writes are sent and interrupted ones are looked for. Returns how
-    /// many were unfinished.
+    /// Moves every unfinished operation on once after a restart. Queued
+    /// writes without a turn requirement can start; interrupted ones are
+    /// looked for. Returns how many were unfinished.
     pub async fn recover(&self) -> usize {
         let Ok(entries) = std::fs::read_dir(self.operations()) else {
             return 0;
@@ -596,6 +600,11 @@ impl Service {
                     }
                     return Ok(record);
                 }
+                // only the turn that asked passes a cancel: a restart or a
+                // status lookup must not start its write for it.
+                Phase::Queued if record.turn_bound && cancel.is_none() => {
+                    return self.reject_turn_gone(record).await;
+                }
                 Phase::Queued => match self.drive_queued(record, stale, cancel).await? {
                     ControlFlow::Break(done) => return Ok(done),
                     ControlFlow::Continue(next) => record = next,
@@ -670,8 +679,11 @@ impl Service {
         }
         record.phase = Phase::Claimed;
         record.claimed = now();
-        // the claim is durable before anything leaves.
+        // the durable claim is not the dispatch boundary: saving can take time.
         self.save(&record).await?;
+        if write_cancelled(cancel) {
+            return self.reject_cancelled(record).await.map(ControlFlow::Break);
+        }
         match self.dispatch(&access, &record).await {
             Outcome::Applied(receipt) => {
                 record.phase = Phase::Applied;
@@ -692,6 +704,9 @@ impl Service {
         if record.phase != Phase::Unknown {
             if record.phase == Phase::Applied {
                 self.invalidate_after_write(&record);
+                if record.request.kind == "pull.merge" {
+                    self.verify_merged_base(&access, &mut record).await;
+                }
                 if record.pending_label_step().is_some() {
                     return Ok(ControlFlow::Continue(record));
                 }
@@ -875,17 +890,21 @@ impl Service {
                     Err(_) if record.request.labeled_create() => return Ok(record),
                     Err(error) => return Err(retryable(error)),
                     Ok(access) => {
-                        if record.claimed.is_empty() && write_cancelled(cancel) {
+                        let first = record.request.explicit_labels() && record.claimed.is_empty();
+                        if first && write_cancelled(cancel) {
                             return self.reject_cancelled(record).await;
                         }
                         record.label_steps[index].phase = LabelPhase::Claimed;
                         if record.request.explicit_labels() {
                             record.phase = Phase::Claimed;
-                            if record.claimed.is_empty() {
+                            if first {
                                 record.claimed = now();
                             }
                         }
                         self.save(&record).await?;
+                        if first && write_cancelled(cancel) {
+                            return self.reject_cancelled(record).await;
+                        }
                         self.dispatch_label(&access, number, &record.label_steps[index])
                             .await
                     }
@@ -1012,17 +1031,31 @@ impl Service {
         }
     }
 
-    async fn reject_cancelled(&self, mut record: Record) -> Result<Record> {
-        // Retire this ID, including any label steps prepared before the first claim.
-        record.label_steps.clear();
-        record.receipt = Value::Null;
-        self.reject(
+    async fn reject_cancelled(&self, record: Record) -> Result<Record> {
+        self.reject_unsent(
             record,
             &SessionError::conflict(
                 "GitHub write cancelled before sending; nothing was sent. If the user still wants the write, submit it with a new operation_id",
             ),
         )
         .await
+    }
+
+    async fn reject_turn_gone(&self, record: Record) -> Result<Record> {
+        self.reject_unsent(
+            record,
+            &SessionError::unavailable(
+                "the server stopped before sending this GitHub write; nothing was sent. If the user still wants the write, submit it with a new operation_id",
+            ),
+        )
+        .await
+    }
+
+    async fn reject_unsent(&self, mut record: Record, error: &SessionError) -> Result<Record> {
+        // retire this ID, including any label steps prepared before dispatch.
+        record.label_steps.clear();
+        record.receipt = Value::Null;
+        self.reject(record, error).await
     }
 
     async fn reject(&self, mut record: Record, error: &SessionError) -> Result<Record> {
@@ -1473,6 +1506,8 @@ impl Service {
     }
 
     async fn save(&self, record: &Record) -> Result<()> {
+        #[cfg(test)]
+        tests::before_save(record.phase)?;
         let directory = self.operations();
         let path = directory.join(format!("{}.json", record.request.id));
         let bytes = serde_json::to_vec(record)?;
@@ -2032,6 +2067,148 @@ fn fingerprint(repository: &str, request: &OperationRequest) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::github::mcp::GithubMcp;
+    use crate::github::tests::{Fixture, Reply, github, home, run, service};
+    use ev_mcp::Builtin;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    type SaveHook = Box<dyn Fn(Phase) -> Result<()>>;
+    thread_local! {
+        static SAVE_HOOK: std::cell::RefCell<Option<SaveHook>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn before_save(phase: Phase) -> Result<()> {
+        SAVE_HOOK.with_borrow(|hook| hook.as_ref().map_or(Ok(()), |hook| hook(phase)))
+    }
+
+    const COMMENT: &str = "/repos/o/r/issues/7/comments";
+    const LABELS: &str = "/repos/o/r/issues/7/labels";
+
+    fn mcp_write(
+        service: Service,
+        tool: &str,
+        args: &Value,
+        cancel: &AtomicBool,
+    ) -> ev_mcp::Result<ev_mcp::ToolResult> {
+        let mcp = GithubMcp::new(Arc::new(service), "session".into());
+        mcp.approval_preview(tool, args, cancel).unwrap().unwrap();
+        mcp.call(tool, args, cancel)
+    }
+
+    #[test]
+    fn interrupt_during_claim_save_stops_dispatch() {
+        for (tool, path) in [("post_comment", COMMENT), ("update_issue_labels", LABELS)] {
+            let fixture = Fixture::start(|world, request, url| {
+                if request.method == "POST" && request.path == LABELS {
+                    return Reply::Json(200, json!([{"name":"new"}]));
+                }
+                github(world, request, url)
+            });
+            let home = home();
+            let cancel = Arc::new(AtomicBool::new(false));
+            SAVE_HOOK.set(Some(Box::new({
+                let cancel = cancel.clone();
+                move |phase| {
+                    if phase == Phase::Claimed {
+                        cancel.store(true, Ordering::Release);
+                    }
+                    Ok(())
+                }
+            })));
+            let mut args = json!({"repository":"o/r", "operation_id":"ab".repeat(16), "number":7});
+            if tool == "post_comment" {
+                args["body"] = json!("hello");
+            } else {
+                args["add"] = json!(["new"]);
+                args["remove"] = json!(["old"]);
+            }
+            let result = mcp_write(service(&fixture, home.path(), "t1"), tool, &args, &cancel);
+            SAVE_HOOK.set(None);
+            let status = result.unwrap().data.unwrap();
+            assert!(
+                cancel.load(Ordering::Acquire),
+                "claim not reached: {status}"
+            );
+            assert_eq!(
+                fixture.count("POST", path),
+                0,
+                "sent after interrupt: {tool}"
+            );
+            assert_eq!(status["phase"], "rejected", "{status}");
+            assert!(text(&status["error"], "message").contains("nothing was sent"));
+        }
+    }
+
+    fn restart_never_claimed_comment(model: bool, lookup: bool) -> Value {
+        let fixture = Fixture::start(github);
+        let home = home();
+        let id = "ab".repeat(16);
+        let cancel = Arc::new(AtomicBool::new(false));
+        SAVE_HOOK.set(Some(Box::new({
+            let cancel = cancel.clone();
+            move |phase| {
+                if model && phase == Phase::Queued {
+                    cancel.store(true, Ordering::Release);
+                }
+                if phase
+                    == if model {
+                        Phase::Rejected
+                    } else {
+                        Phase::Claimed
+                    }
+                {
+                    return Err(SessionError::unavailable("simulated stop before save"));
+                }
+                Ok(())
+            }
+        })));
+        let first = service(&fixture, home.path(), "t1");
+        if model {
+            let args = json!({"repository":"o/r", "operation_id":id, "number":7, "body":"hello"});
+            let error = mcp_write(first, "post_comment", &args, &cancel).unwrap_err();
+            assert!(error.to_string().contains("simulated stop before save"));
+        } else {
+            let error = run(first.submit("o", "r", "http", comment(&id))).unwrap_err();
+            assert_eq!(error.message, "simulated stop before save");
+        }
+        SAVE_HOOK.set(None);
+        let restarted = service(&fixture, home.path(), "t1");
+        let queued = restarted.load(&id).unwrap().unwrap();
+        assert_eq!(queued.phase, Phase::Queued);
+        assert_eq!(queued.claimed, "");
+        assert_eq!(fixture.count("POST", COMMENT), 0);
+        if !lookup {
+            assert_eq!(run(restarted.recover()), 1);
+        }
+        let status = run(restarted.operation(&id)).unwrap();
+        assert_eq!(fixture.count("POST", COMMENT), usize::from(!model));
+        status
+    }
+
+    #[test]
+    fn restart_rejects_an_interrupted_never_claimed_model_comment() {
+        for lookup in [false, true] {
+            let status = restart_never_claimed_comment(true, lookup);
+            assert_eq!(status["phase"], "rejected", "{status}");
+            let message = text(&status["error"], "message");
+            for words in [
+                "server stopped before sending",
+                "nothing was sent",
+                "new operation_id",
+            ] {
+                assert!(message.contains(words), "{message}");
+            }
+        }
+    }
+
+    #[test]
+    fn restart_sends_a_never_claimed_http_comment() {
+        let status = restart_never_claimed_comment(false, false);
+        assert_eq!(status["phase"], "applied", "{status}");
+    }
 
     fn comment(id: &str) -> OperationRequest {
         OperationRequest {

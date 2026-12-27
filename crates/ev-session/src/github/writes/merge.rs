@@ -44,6 +44,8 @@ fn receipt(record: &Record, sha: &Value) -> Value {
         "merged": true,
         "sha": sha,
         "merge_method": record.request.merge_method,
+        "base": null,
+        "warning": "Merge succeeded, but the target branch is unverified",
     })
 }
 
@@ -110,28 +112,7 @@ impl Service {
                 "the reply from GitHub was lost ({message}); the merge may have happened"
             )),
             Ok(answer) if answer.status.as_u16() == 200 && answer.body["merged"] == true => {
-                let mut receipt = receipt(record, &answer.body["sha"]);
-                let pull = self.merge_pull(access, record).await.ok();
-                let base = pull
-                    .as_ref()
-                    .filter(|pull| pull["merged"] == true)
-                    .map(|pull| text(&pull["base"], "ref"))
-                    .filter(|base| !base.is_empty());
-                receipt["base"] = json!(base);
-                match base {
-                    None => {
-                        receipt["warning"] =
-                            json!("Merge succeeded, but the target branch is unverified");
-                    }
-                    Some(base) if Some(base) != request.base.as_deref() => {
-                        let requested = request.base.as_deref().unwrap_or_default();
-                        receipt["warning"] = json!(format!(
-                            "Merged into {base}, not the requested branch {requested}"
-                        ));
-                    }
-                    Some(_) => {}
-                }
-                Outcome::Applied(receipt)
+                Outcome::Applied(receipt(record, &answer.body["sha"]))
             }
             // a branch rule answers 405 and a moved head 409, each in words
             // that say what to do about it.
@@ -151,6 +132,32 @@ impl Service {
                 "GitHub answered {}; the merge may have happened",
                 answer.status.as_u16()
             )),
+        }
+    }
+
+    /// Enrich the saved receipt without making a confirmed merge fail.
+    pub(super) async fn verify_merged_base(&self, access: &Access, record: &mut Record) {
+        let Ok(pull) = self.merge_pull(access, record).await else {
+            return;
+        };
+        let base = text(&pull["base"], "ref");
+        if pull["merged"] != true || base.is_empty() {
+            return;
+        }
+        let mut verified = record.clone();
+        verified.receipt["base"] = json!(base);
+        let requested = record.request.base.as_deref().unwrap_or_default();
+        if base == requested {
+            if let Some(receipt) = verified.receipt.as_object_mut() {
+                receipt.remove("warning");
+            }
+        } else {
+            verified.receipt["warning"] = json!(format!(
+                "Merged into {base}, not the requested branch {requested}"
+            ));
+        }
+        if self.save(&verified).await.is_ok() {
+            *record = verified;
         }
     }
 
