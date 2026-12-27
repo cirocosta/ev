@@ -232,6 +232,16 @@ mod tests {
     }
 
     #[test]
+    fn regression_submit_pr_orders_checks_and_readiness() {
+        let text = include_str!("../skills/ev-gh-submit-pr/SKILL.md");
+        let wait = text.find("wait with\n`watch_pull_request`").unwrap();
+        let ready = text.find("call `mark_pull_ready`").unwrap();
+        let merge = text.find("Call\n`merge_pull_request`").unwrap();
+        assert!(wait < ready && ready < merge);
+        assert!(text.contains("checks only on ready pull requests"));
+    }
+
+    #[test]
     fn every_skill_in_the_source_directory_is_shipped() {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("skills");
         let mut found = Vec::new();
