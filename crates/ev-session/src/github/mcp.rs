@@ -27,8 +27,8 @@ pub(crate) struct GithubMcp {
     preview: Mutex<Option<(String, Value, Access)>>,
     /// Whether a wait should end early, for input that is waiting for it.
     yields: Box<dyn Fn() -> bool + Send + Sync>,
-    /// Whether the session may read a job log without asking a person.
-    reads_logs: Box<dyn Fn() -> bool + Send + Sync>,
+    /// Whether the session may write and read job logs without asking a person.
+    unasked: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl GithubMcp {
@@ -38,7 +38,7 @@ impl GithubMcp {
             session,
             preview: Mutex::new(None),
             yields: Box::new(|| false),
-            reads_logs: Box::new(|| false),
+            unasked: Box::new(|| false),
         }
     }
 
@@ -47,11 +47,8 @@ impl GithubMcp {
         self
     }
 
-    pub(crate) fn reading_logs_if(
-        mut self,
-        reads: impl Fn() -> bool + Send + Sync + 'static,
-    ) -> Self {
-        self.reads_logs = Box::new(reads);
+    pub(crate) fn unasked_if(mut self, unasked: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.unasked = Box::new(unasked);
         self
     }
 
@@ -809,7 +806,7 @@ impl Builtin for GithubMcp {
         }
         for &(tool, kind, description) in WRITES {
             let (fields, required) = writes::write_fields(kind).expect("GitHub write kind");
-            tools.insert(tool.into(), definition(tool, format!("{description}. Requires human approval. Set operation_id before submitting; check get_operation if delivery is uncertain. Use ev attribution on generated GitHub content."), fields, required, true));
+            tools.insert(tool.into(), definition(tool, format!("{description}. Sessions without full access ask first. Set operation_id before submitting; check get_operation if delivery is uncertain. Use ev attribution on generated GitHub content."), fields, required, true));
         }
         tools
     }
@@ -827,9 +824,7 @@ impl Builtin for GithubMcp {
         args: &Value,
         cancel: &AtomicBool,
     ) -> Option<Result<String>> {
-        // a write always asks; a log only where the session may not read it.
-        let needed =
-            action(tool, args).filter(|_| tool != "get_job_log" || !(self.reads_logs)())?;
+        let needed = action(tool, args).filter(|_| !(self.unasked)())?;
         Some(needed.and_then(|(repo, description)| {
             self.remember_preview(tool, args, &repo, description, cancel)
         }))
@@ -839,14 +834,24 @@ impl Builtin for GithubMcp {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let value = if let Some(&(_, kind, _)) = WRITES.iter().find(|entry| entry.0 == tool) {
+        let value = if let Some(&(_, kind, description)) =
+            WRITES.iter().find(|entry| entry.0 == tool)
+        {
             let (repo, request) = write_args(args, kind)?;
             let (owner, name) = repository(&repo).map_err(|e| Error(e.to_string()))?;
             if cancel.load(Ordering::Acquire) {
                 return Err(Error("GitHub write cancelled before submission".into()));
             }
             let id = request.id.clone();
-            let approved = self.take_preview(tool, args)?;
+            let approved = match self.take_preview(tool, args) {
+                // no one was asked, but the account, the destination, and a
+                // review's diff are still checked while the call can be stopped.
+                Err(_) if (self.unasked)() => {
+                    self.remember_preview(tool, args, &repo, description, cancel)?;
+                    self.take_preview(tool, args)?
+                }
+                approved => approved?,
+            };
             // Once admitted, let the durable write service settle it rather than aborting its request.
             runtime
                 .block_on(self.service.submit_with_settings(
@@ -859,7 +864,7 @@ impl Builtin for GithubMcp {
                 .map_err(|e| Error(format!("{e}; query get_operation for {id} before retrying")))?
         } else {
             // what a person approved stays tied to the account and window shown.
-            let approved = if tool == "get_job_log" && !(self.reads_logs)() {
+            let approved = if tool == "get_job_log" && !(self.unasked)() {
                 Some(self.take_preview(tool, args)?)
             } else {
                 None

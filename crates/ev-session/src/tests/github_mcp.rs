@@ -386,6 +386,27 @@ fn github_mcp_interrupt_ends_a_held_approval_preview() {
 }
 
 #[test]
+fn github_mcp_full_access_session_writes_without_asking() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    let (manager, session) = posting(&fixture, home.path(), "full-access", posts().into());
+    done(&session);
+    let events = session.events();
+    assert!(!events.iter().any(|event| text(event, "type") == "approval"));
+    for id in ["direct", "nested"] {
+        let result = events
+            .iter()
+            .find(|event| event["message"]["tool_call_id"] == id)
+            .unwrap();
+        let result = text(&result["message"], "text");
+        assert!(result.contains("applied"), "{id}: {result}");
+    }
+    // both calls name the same operation, so it is sent once.
+    assert_eq!(fixture.count("POST", "/repos/o/r/issues/7/comments"), 1);
+    manager.shutdown().unwrap();
+}
+
+#[test]
 fn an_interrupt_before_an_approval_leaves_nothing_to_decide() {
     let (root, manager, session) = fixture(&Script::default());
     let write = ToolCall {
@@ -471,7 +492,7 @@ fn github_mcp_session_discovers_reads_approves_and_observes_without_reposting() 
     config.runtime = Some(Arc::new(script.clone()));
     let manager = Manager::open(config).unwrap();
     let mut settings = settings_for_test();
-    settings.permissions = "full-access".into();
+    settings.permissions = "ask".into();
     let session = manager
         .create(
             &new_id(),

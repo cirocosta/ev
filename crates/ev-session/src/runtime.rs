@@ -437,7 +437,7 @@ impl Session {
                             .yielding_to(move || {
                                 session.upgrade().is_none_or(|s| s.pending_steer())
                             })
-                            .reading_logs_if(move || {
+                            .unasked_if(move || {
                                 reader.upgrade().is_some_and(|s| {
                                     lock(&s.inner).state.view.session.settings.permissions
                                         == "full-access"
