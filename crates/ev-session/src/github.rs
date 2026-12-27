@@ -29,6 +29,7 @@ mod issue_input;
 mod logs;
 pub(crate) mod mcp;
 mod review;
+mod search;
 mod warm;
 mod writes;
 pub use attachments::{MAX_IMAGE_BYTES, PreviewRequest};
@@ -1077,7 +1078,8 @@ fn graphql_path(settings: &Settings) -> &'static str {
 }
 
 /// Issues or pull requests.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Issue,
     Pull,
@@ -1117,7 +1119,13 @@ fn list_query(state: &str, page: u32) -> [(&str, String); 5] {
 /// is `draft`, `open`, `closed` or `merged`; an issue's `open` or `closed`.
 fn summary(row: &Value, kind: Kind) -> Value {
     let state = match (kind, text(row, "state")) {
-        (Kind::Pull, _) if row["merged_at"].is_string() || row["merged"] == true => "merged",
+        (Kind::Pull, _)
+            if row["merged_at"].is_string()
+                || row["pull_request"]["merged_at"].is_string()
+                || row["merged"] == true =>
+        {
+            "merged"
+        }
         (Kind::Pull, "open") if row["draft"] == true => "draft",
         (_, "open") => "open",
         _ => "closed",
@@ -1279,6 +1287,10 @@ pub(crate) fn check(answer: Answer, what: &str) -> Result<Answer> {
 }
 
 pub(crate) fn refusal(answer: &Answer, what: &str) -> SessionError {
+    refusal_with_query_hint(answer, what, None)
+}
+
+fn refusal_with_query_hint(answer: &Answer, what: &str, query_hint: Option<&str>) -> SessionError {
     // a 422's message is often only "Unprocessable Entity"; the reason,
     // such as refusing a review of one's own pull request, is in `errors`.
     let mut details = Vec::new();
@@ -1330,6 +1342,8 @@ pub(crate) fn refusal(answer: &Answer, what: &str) -> SessionError {
             })
             .unwrap_or(60);
         format!("Wait at least {wait} seconds before another request")
+    } else if let (422, Some(hint)) = (status, query_hint) {
+        hint.into()
     } else if status == 401 {
         "Check the server credential with gh auth status; renew it with gh auth login on the server if needed".into()
     } else if status == 403 {

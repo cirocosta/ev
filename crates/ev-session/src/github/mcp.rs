@@ -132,6 +132,17 @@ impl GithubMcp {
         match tool {
             "list_issues" => service.list(owner, repo, Kind::Issue, state, page).await,
             "list_pull_requests" => service.list(owner, repo, Kind::Pull, state, page).await,
+            "search_issues" => {
+                service
+                    .search_issues(
+                        owner,
+                        repo,
+                        a.query.as_deref().unwrap_or_default(),
+                        a.kind,
+                        page,
+                    )
+                    .await
+            }
             "list_labels" => service.labels(owner, repo, page).await,
             "get_issue" => {
                 let mut result = service.issue(owner, repo, number).await?;
@@ -536,6 +547,8 @@ fn repository(full: &str) -> crate::Result<(&str, &str)> {
 #[serde(deny_unknown_fields)]
 struct ReadArgs {
     repository: String,
+    query: Option<String>,
+    kind: Option<Kind>,
     number: Option<u64>,
     page: Option<u32>,
     state: Option<String>,
@@ -582,6 +595,12 @@ const READS: &[Read] = &[
         "List one page of repository pull requests.",
         &["state", "page"],
         &[],
+    ),
+    (
+        "search_issues",
+        "Search one repository's issues and pull requests (both unless kind is set) with GitHub syntax: words, exact phrases, and qualifiers like is:open, author:, label:, in:title, and sort:updated-desc. The repository sets the scope: omit org:, user:, and any repo: that names another repository.",
+        &["query", "kind", "page"],
+        &["query"],
     ),
     (
         "list_labels",
@@ -731,6 +750,7 @@ fn property(name: &str) -> Value {
         "section" => {
             json!({"type":"string","enum":["issue","pull","comments","reviews","threads"]})
         }
+        "kind" => json!({"type":"string","enum":["issue","pull"]}),
         "side" => json!({"type":"string","enum":["LEFT","RIGHT"]}),
         "comments" => {
             json!({"type":"array","minItems":1,"description":"Inline comments on source lines of the diff: RIGHT for added or unchanged lines, LEFT for deleted ones. start_line begins a range that ends at line, in one hunk.","items":{"type":"object","additionalProperties":false,"required":["path","side","line","body"],"properties":{"path":property("path"),"side":property("side"),"start_line":property("line"),"line":property("line"),"body":property("body")}}})
@@ -897,7 +917,7 @@ fn field_errors(
             "repository" if value.as_str().is_none_or(|s| repository(s).is_err()) => {
                 Some("owner/name".into())
             }
-            "section" | "merge_method" | "checks" | "side" | "event" => {
+            "kind" | "section" | "merge_method" | "checks" | "side" | "event" => {
                 let choices = if key == "section" {
                     section_choices(tool)
                 } else {
@@ -1353,6 +1373,190 @@ mod tests {
     const PULL: &str = "/repos/o/r/pulls/3";
     const MERGE: &str = "/repos/o/r/pulls/3/merge";
     const COMMENT: &str = "/repos/o/r/issues/7/comments";
+
+    #[test]
+    fn search_issues_keeps_github_syntax_and_projects_one_page() {
+        let fixture = Fixture::start(|world, req, url| {
+            if req.path != "/search/issues" {
+                return github(world, req, url);
+            }
+            assert_eq!(req.method, "GET");
+            assert_eq!(req.authorization.as_deref(), Some("Bearer t1"));
+            assert_eq!(req.query["per_page"], "25");
+            let repository_url = format!("{url}/repos/O/R");
+            match req.query["page"].as_str() {
+                "1" => {
+                    assert_eq!(
+                        req.query["q"],
+                        r#"repo:o/r "repo: literal + café" is:open author:@me label:"help wanted" in:title sort:updated-desc"#
+                    );
+                    Reply::Headers(
+                        200,
+                        format!("Link: <{url}/search/issues?page=2>; rel=\"next\"\r\n"),
+                        json!({
+                            "total_count": 50, "incomplete_results": true,
+                            "items": [
+                                {"repository_url": repository_url, "number": 7, "title": "One", "state": "open",
+                                "user": {"login": "alice"}, "labels": [{"name": "help wanted"}], "comments": 3,
+                                "updated_at": "2025-10-12T00:00:00Z", "html_url": "https://github.com/o/r/issues/7",
+                                "body": format!("A short preview. {}", "é".repeat(500))},
+                                {"repository_url": repository_url, "number": 8, "state": "closed", "pull_request": {"merged_at": "2025-10-10T00:00:00Z"}},
+                                {"repository_url": repository_url, "number": 9, "state": "open", "draft": true, "pull_request": {}}
+                            ]
+                        }),
+                    )
+                }
+                "2" => {
+                    assert_eq!(
+                        req.query["q"],
+                        "repo:o/r is:pull-request topic Repo:\"O/R\""
+                    );
+                    Reply::Json(
+                        200,
+                        json!({"total_count":25,"incomplete_results":false,"items":[]}),
+                    )
+                }
+                "40" => {
+                    assert_eq!(req.query["q"], "repo:o/r is:issue topic");
+                    Reply::Headers(
+                        200,
+                        format!("Link: <{url}/search/issues?page=41>; rel=\"next\"\r\n"),
+                        json!({
+                            "total_count":1005,"incomplete_results":false,"items":[]
+                        }),
+                    )
+                }
+                page => panic!("unexpected search page {page}"),
+            }
+        });
+        let home = home();
+        let mcp = GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
+        let tools = mcp.tools();
+        let schema = &tools["search_issues"].parameters;
+        assert_eq!(schema["required"], json!(["repository", "query"]));
+        assert_eq!(
+            schema["properties"]["kind"]["enum"],
+            json!(["issue", "pull"])
+        );
+        let search = |args: Value| {
+            assert_eq!(mcp.effect("search_issues", &args).unwrap(), None);
+            mcp.call("search_issues", &args, &AtomicBool::new(false))
+                .unwrap()
+                .data
+                .unwrap()
+        };
+        let result = search(
+            json!({"repository":"o/r","query":r#""repo: literal + café" is:open author:@me label:"help wanted" in:title sort:updated-desc"#}),
+        );
+        assert_eq!(result["repository"], "o/r");
+        assert_eq!(result["page"], 1);
+        assert_eq!(result["total_count"], 50);
+        assert_eq!(result["next"], 2);
+        assert_eq!(result["incomplete_results"], true);
+        assert_eq!(
+            result["note"],
+            "GitHub says these search results are incomplete."
+        );
+        assert_search_issue_row(&result["items"][0]);
+        assert_eq!(result["items"][1]["kind"], "pull");
+        assert_eq!(result["items"][1]["state"], "merged");
+        assert_eq!(result["items"][2]["state"], "draft");
+        let end =
+            search(json!({"repository":"o/r","query":"topic Repo:\"O/R\"","kind":"pull","page":2}));
+        assert_eq!(end["items"], json!([]));
+        assert!(end["next"].is_null());
+        assert!(end.get("incomplete_results").is_none());
+        let capped = search(json!({"repository":"o/r","query":"topic","kind":"issue","page":40}));
+        assert_eq!(capped["total_count"], 1005);
+        assert!(capped["next"].is_null());
+        assert_eq!(fixture.count("GET", "/search/issues"), 3);
+    }
+
+    fn assert_search_issue_row(issue: &Value) {
+        assert_eq!(issue["number"], 7);
+        assert_eq!(issue["kind"], "issue");
+        assert_eq!(issue["title"], "One");
+        assert_eq!(issue["state"], "open");
+        assert_eq!(issue["author"]["login"], "alice");
+        assert_eq!(issue["labels"], json!(["help wanted"]));
+        assert_eq!(issue["comments"], 3);
+        assert_eq!(issue["updated_at"], "2025-10-12T00:00:00Z");
+        assert_eq!(issue["html_url"], "https://github.com/o/r/issues/7");
+        let excerpt = issue["excerpt"].as_str().unwrap();
+        assert!(excerpt.starts_with("A short preview."));
+        assert!(excerpt.len() < 400);
+    }
+
+    #[test]
+    fn search_issues_errors_say_how_to_retry() {
+        let fixture = Fixture::start(|world, req, url| {
+            if req.path != "/search/issues" {
+                return github(world, req, url);
+            }
+            match req.query["q"].as_str() {
+                "repo:o/r bad" => Reply::Json(
+                    422,
+                    json!({"message":"Validation Failed",
+                    "errors":[{"resource":"Search","field":"q","code":"invalid","message":"Unknown search qualifier"}]}),
+                ),
+                "repo:o/r busy" => Reply::Headers(
+                    403,
+                    "Retry-After: 17\r\n".into(),
+                    json!({"message":"API rate limit exceeded"}),
+                ),
+                "repo:o/r outside" => Reply::Json(
+                    200,
+                    json!({"total_count":1,"incomplete_results":false,
+                    "items":[{"repository_url":format!("{url}/repos/other/r"),"title":"Do not return this"}]}),
+                ),
+                q => panic!("unexpected search query {q}"),
+            }
+        });
+        let home = home();
+        let mcp = GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
+        let error = |repo: &str, query: &str, page: u32| {
+            mcp.call(
+                "search_issues",
+                &json!({"repository":format!("o/{repo}"),"query":query,"page":page}),
+                &AtomicBool::new(false),
+            )
+            .err()
+            .unwrap()
+            .to_string()
+        };
+        for query in [
+            "repo:other/r",
+            "topic OR (Org:other)",
+            "-USER:other",
+            "repo:o/r repo:\"other/r\"",
+        ] {
+            assert_eq!(
+                error("r", query, 1),
+                "Search is scoped to repository o/r; omit org:, user:, and repo: qualifiers that name another repository."
+            );
+        }
+        assert_eq!(
+            error("r", "topic", 41),
+            "GitHub search only returns the first 1,000 results; narrow the query."
+        );
+        assert_eq!(
+            error("r", "bad", 1),
+            "GitHub answered 422 for issue search: Validation Failed; Search q invalid Unknown search qualifier. Correct the query and try again."
+        );
+        assert_eq!(
+            error("r", "busy", 1),
+            "GitHub answered 403 for issue search: API rate limit exceeded. Wait at least 17 seconds before another request."
+        );
+        assert_eq!(
+            error("r", "outside", 1),
+            "GitHub issue search returned an item outside the requested repository; no results were returned."
+        );
+        assert_eq!(
+            error("unlisted", "topic", 1),
+            "o/unlisted is not a repository this server is configured for"
+        );
+        assert_eq!(fixture.count("GET", "/search/issues"), 3);
+    }
 
     #[test]
     fn file_path_searches_pages_and_returns_only_one_file() {
