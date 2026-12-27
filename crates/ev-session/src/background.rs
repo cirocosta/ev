@@ -941,6 +941,7 @@ fn source_kind(kind: &str) -> bool {
             | "turn.end"
             | "question"
             | "answer"
+            | "approval"
             | "decision"
             | "discard"
     )

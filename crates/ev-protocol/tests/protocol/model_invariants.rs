@@ -123,3 +123,21 @@ fn companion_ids_keep_the_domain_prefix_and_hex_contract() {
         assert_eq!(companion_id(root), expected[..32]);
     }
 }
+
+#[test]
+fn review_regression_observations_can_cite_historical_approvals_and_decisions() {
+    for (kind, payload) in [
+        ("approval", json!({"id":"a", "tool":"shell"})),
+        ("decision", json!({"approval":"a", "approved":true})),
+    ] {
+        let mut state = state();
+        state
+            .apply(&event(3, "approval", json!({"id":"a", "tool":"shell"})))
+            .unwrap();
+        state.apply(&event(4, kind, payload)).unwrap();
+        let mut publication = observation(1, "historical");
+        publication["through"] = 4.into();
+        publication["milestones"][0]["seq"] = 4.into();
+        state.apply(&event(5, "observation", publication)).unwrap();
+    }
+}
