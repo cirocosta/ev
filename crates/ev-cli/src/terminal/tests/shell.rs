@@ -161,18 +161,162 @@ fn background_shells_remain_visible_until_their_own_lifecycle_ends() {
     assert!(exits[0].text.contains("sh checks/scan.sh 2"));
 }
 
+fn screenshot_fixture() -> ev_protocol::Attachment {
+    ev_protocol::Attachment {
+        reference: "ab".repeat(32),
+        name: "Screenshot.png".into(),
+        mime: "image/png".into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn review_image_only_draft_survives_unconfirmed_input_capabilities() {
+    let app = test_app();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ui, listener, updates) = attached(&app, dir.path());
+    replay_header(&mut ui, "fixture");
+    let image = screenshot_fixture();
+    ui.draft.attachments.push(image.clone());
+    ui.disconnect();
+    press(&mut ui, KeyCode::Tab);
+    assert_eq!(ui.draft.attachments, [image]);
+    quiet(&ui, &updates, &listener);
+}
+
+#[test]
+fn review_acknowledgement_cannot_clear_a_draft_during_or_after_paste() {
+    for pending in [false, true] {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        replay_header(&mut ui, "fixture");
+        ui.live = true;
+        let input = Input {
+            id: ev_client::new_input_id(),
+            mode: ev_protocol::QUEUE.into(),
+            text: "keep this caption".into(),
+            ..Default::default()
+        };
+        ui.unconfirmed.push((input.id.clone(), input.text.clone()));
+        ui.queued_here.insert(input.id.clone());
+        ui.input_failed(input.clone(), None, &Error::Message("response lost".into()))
+            .unwrap();
+        assert!(ui.draft.recovery.is_some());
+        let image = screenshot_fixture();
+        let ticket = ui.fixture_pending_paste();
+        if !pending {
+            ui.image_pasted(&ticket, Ok(image.clone())).unwrap();
+        }
+        record(&mut ui, "input", "input", &json!(input));
+        assert!(
+            ui.retry_input.is_none(),
+            "the acknowledgement was not reconciled"
+        );
+        if pending {
+            ui.image_pasted(&ticket, Ok(image.clone())).unwrap();
+        }
+        assert_eq!(&*ui.draft, input.text);
+        assert_eq!(ui.draft.attachments, [image]);
+    }
+}
+
+#[test]
+fn review_cancelled_paste_still_reconciles_the_original_draft() {
+    for ack_while_pending in [false, true] {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        replay_header(&mut ui, "fixture");
+        ui.live = true;
+        let input = Input {
+            id: ev_client::new_input_id(),
+            mode: ev_protocol::QUEUE.into(),
+            text: "already submitted".into(),
+            ..Default::default()
+        };
+        ui.queued_here.insert(input.id.clone());
+        ui.input_failed(input.clone(), None, &Error::Message("response lost".into()))
+            .unwrap();
+        let ticket = ui.fixture_pending_paste();
+        if ack_while_pending {
+            record(&mut ui, "input", "input", &json!(input));
+            assert_eq!(&*ui.draft, input.text);
+        }
+        ui.remove_draft_image();
+        if !ack_while_pending {
+            assert_eq!(&*ui.draft, input.text);
+            record(&mut ui, "input", "input", &json!(input));
+        }
+        ui.image_pasted(&ticket, Ok(screenshot_fixture())).unwrap();
+        assert!(ui.retry_input.is_none());
+        assert_eq!(&*ui.draft, "");
+        assert_eq!(ui.draft.attachments, []);
+    }
+}
+
+#[test]
+fn review_removing_an_image_owns_a_recovered_draft() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    replay_header(&mut ui, "fixture");
+    ui.live = true;
+    let input = Input {
+        id: ev_client::new_input_id(),
+        mode: ev_protocol::QUEUE.into(),
+        text: "keep this caption".into(),
+        attachments: vec![screenshot_fixture()],
+        ..Default::default()
+    };
+    ui.queued_here.insert(input.id.clone());
+    ui.input_failed(input.clone(), None, &Error::Message("response lost".into()))
+        .unwrap();
+    assert!(ui.draft.recovery.is_some());
+    let token = ui.paint_prompt();
+    let key =
+        crossterm::event::KeyEvent::new(KeyCode::Char('v'), crossterm::event::KeyModifiers::ALT);
+    ui.key_read(key, token).unwrap();
+    record(&mut ui, "input", "input", &json!(input));
+    assert!(ui.retry_input.is_none());
+    assert_eq!(&*ui.draft, input.text);
+    assert_eq!(ui.draft.attachments, []);
+}
+
+#[test]
+fn review_image_only_steer_retries_with_the_original_wire_input() {
+    let app = test_app();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ui, listener, updates) = attached(&app, dir.path());
+    replay_header(&mut ui, "fixture");
+    record(&mut ui, "turn.start", "turn_start", &json!({"id":"busy"}));
+    let input = Input {
+        id: ev_client::new_input_id(),
+        mode: ev_protocol::STEER.into(),
+        turn: Some("busy".into()),
+        attachments: vec![screenshot_fixture()],
+        ..Default::default()
+    };
+    ui.unconfirmed.push((input.id.clone(), String::new()));
+    ui.input_failed(input.clone(), None, &Error::Message("response lost".into()))
+        .unwrap();
+    press(&mut ui, KeyCode::Enter);
+    assert!(ui.draft.is_empty(), "recovered steer was not scheduled");
+    let (wire, body) = request(&listener);
+    assert_eq!(body["type"], "input.submit");
+    assert_eq!(body["id"], input.id);
+    assert_eq!(body["mode"], ev_protocol::STEER);
+    assert_eq!(body["turn"], "busy");
+    assert!(body.get("text").is_none_or(|text| text == ""));
+    assert_eq!(body["attachments"], json!(input.attachments));
+    accept(wire);
+    completed(&mut ui, &updates);
+}
+
 #[test]
 fn an_image_only_draft_sends_the_staged_reference_and_clears_after_admission() {
     let app = test_app();
     let dir = tempfile::tempdir().unwrap();
     let (mut ui, listener, updates) = attached(&app, dir.path());
     replay_header(&mut ui, "fixture");
-    let image = ev_protocol::Attachment {
-        reference: "ab".repeat(32),
-        name: "Screenshot.png".into(),
-        mime: "image/png".into(),
-        ..Default::default()
-    };
+    let image = screenshot_fixture();
     ui.draft.attachments.push(image.clone());
     assert!(ui.status(80).contains("1 image"));
     press(&mut ui, KeyCode::Tab);

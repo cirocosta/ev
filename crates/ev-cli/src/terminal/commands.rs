@@ -300,8 +300,9 @@ Keys:
   Enter send/steer  Tab queue
   Ctrl-J newline    ↑/↓ recall
   Ctrl-P/N move between lines
-  Ctrl-G edit draft in $VISUAL or $EDITOR
-  Ctrl-V paste image  Alt-V remove image
+  Ctrl-G edit in $VISUAL/$EDITOR
+  Ctrl-V paste image
+  Alt-V remove image
   Ctrl-R history    Ctrl-T files
   Ctrl-X cut draft  Ctrl-Y yank
   Ctrl-W cut word  Ctrl-Z suspend
@@ -423,7 +424,7 @@ impl Ui<'_> {
         }
         // far enough over this, the server's answer is lost to a transport error.
         if text.len() > ev_protocol::MAX_INPUT_TEXT {
-            if self.draft.is_empty() {
+            if self.draft.is_empty() && !self.has_images() {
                 self.recover_draft(&message_spelling(text));
             }
             self.print("ev: a message must fit within 1 MB; draft kept")?;
@@ -494,7 +495,7 @@ impl Ui<'_> {
         let guard = match self.input_guard(Some(&input)) {
             Ok(guard) => guard,
             Err(error) => {
-                if self.draft.is_empty() {
+                if self.draft.is_empty() && !self.has_images() {
                     self.recover_draft(&message_spelling(text));
                 }
                 self.print(&format!("ev: {error}; draft kept"))?;
@@ -1512,6 +1513,7 @@ impl Ui<'_> {
                 Err(reason) => return self.print(&reason),
             },
             ["/steer", _, ..] => return self.steer(text),
+            ["/steer"] if !self.draft.attachments.is_empty() => return self.steer(text),
             ["/skills", ..] => self.report(&super::skills::report(
                 &self.state.session.skills,
                 text["/skills".len()..].trim(),

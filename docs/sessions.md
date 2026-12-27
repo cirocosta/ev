@@ -273,6 +273,10 @@ its next chapter. See the [limits and status](http-api-routes.md#schedule-status
 | Run a command yourself | `/shell COMMAND` requires an idle controlled session and is unavailable in Plan mode and read-only sessions. |
 | Detach without stopping work | Ctrl-D at an empty prompt or `/quit`. |
 
+Pasting a screenshot may upload it to the session server before you send
+the draft. It is not sent to the model until you submit the message.
+Removing it from the draft does not delete an uploaded copy.
+
 At `loading>` you can edit your draft but cannot send it until the live
 prompt appears. `/help COMMAND` shows exact syntax. A leading slash
 invokes a command; type `//etc/hosts` to send `/etc/hosts` literally.

@@ -1404,6 +1404,11 @@ impl<'a> Ui<'a> {
             {
                 self.recover_draft("");
             }
+        } else if self.images.blocked()
+            && matches!(&self.draft.recovery, Some(Recovery::Input(id)) if id == &input.id)
+        {
+            // only a successful attachment changes the recovered payload.
+            self.images.deferred_ack = Some(input.id.clone());
         } else {
             self.settle_recovery(
                 |source| matches!(source, Recovery::Input(id) if id == &input.id),
