@@ -329,12 +329,12 @@ fn terminal_shortcut(symbol: i32, scancode: i32, modifiers: u16) -> Option<(Key,
 }
 
 // keep layout letters as raw Ctrl keys: the focused field or terminal
-// decides what they mean. Ctrl-V needs an external clipboard read, not
-// the last value the scripted host happened to copy.
+// decides what they mean.
 fn control_edit(symbol: i32, modifiers: Modifiers) -> Option<(Key, u16)> {
     let letter = u8::try_from(symbol).ok()?.to_ascii_lowercase();
     let code = match letter {
         b'a' if modifiers == Modifiers::CTRL => code::A,
+        b'v' if modifiers == Modifiers::CTRL => code::V,
         b'x' if modifiers == Modifiers::CTRL => code::X,
         b'z' if modifiers == Modifiers::CTRL || modifiers == Modifiers::CTRL | Modifiers::SHIFT => {
             code::Z

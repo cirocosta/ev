@@ -613,6 +613,40 @@ fn control_and_option_combinations_reach_the_shell_as_named_keys_with_modifiers(
     assert_eq!(rig.desk().terms().len(), 1, "Ctrl-W closed nothing");
 }
 
+#[cfg(all(target_os = "linux", feature = "linux-preview"))]
+#[test]
+fn linux_ctrl_v_pastes_in_the_composer_but_is_raw_in_the_shell() {
+    use ev_draw::linux_egl::SdlEvent;
+    use ev_host::{Event, Time};
+
+    fn ctrl_v(rig: &mut Rig) {
+        for down in [true, false] {
+            let stroke = SdlEvent::Key {
+                down,
+                scancode: 25,
+                symbol: i32::from(b'v'),
+                repeat: false,
+                modifiers: 0x0040,
+            };
+            let key =
+                ev_desk::linux_desk::key_input(rig.script.handler(), &stroke, Time::default())
+                    .expect("Ctrl-V press and release");
+            rig.send(Event::Key(key));
+        }
+        rig.pump();
+    }
+
+    let (mut rig, source) = rig();
+    rig.script.host_mut().clipboard = Some("PRIVATE_X11_PASTE_CONTROL".into());
+    rig.cmd('l', code::L);
+    ctrl_v(&mut rig);
+    assert_eq!(rig.composer_text(), "PRIVATE_X11_PASTE_CONTROL");
+    open_terminal(&mut rig);
+    live(&mut rig);
+    ctrl_v(&mut rig);
+    assert_eq!(received_n(&mut rig, &source, 1), [key("v", 4)]);
+}
+
 #[test]
 fn a_paste_is_sent_as_a_paste_and_a_composition_only_when_committed() {
     let (mut rig, source) = rig();
