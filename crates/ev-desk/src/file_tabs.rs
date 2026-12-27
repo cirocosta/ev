@@ -95,7 +95,7 @@ impl From<&FileTab> for FileReference {
             machine: identity.machine.to_string(),
             root: identity.root.to_string(),
             path: identity.path.clone(),
-            session: Some(crate::persist::record_key(tab.session())),
+            session: crate::persist::record_key(tab.session()),
             extra: std::collections::BTreeMap::new(),
         }
     }

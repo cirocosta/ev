@@ -572,7 +572,7 @@ impl Persist {
     /// A successfully registered reference stays claimed after it closes.
     pub(crate) fn claim(&self, tab: Tab) {
         let mut model = lock(&self.shared.model);
-        if !model.claimed.iter().any(|one| same_placement(one, &tab)) {
+        if !model.claimed.iter().any(|one| one.same_resource(&tab)) {
             model.claimed.push(tab);
             if model.placement_changed {
                 self.touch(model);
@@ -1192,7 +1192,7 @@ fn file_identity(file: &OpenFile) -> Tab {
                 file.root.clone()
             },
             path: crate::file_tabs::normalized(&file.path),
-            session: Some(file.session.clone()),
+            session: file.session.clone(),
             extra: std::collections::BTreeMap::default(),
         },
         extra: std::collections::BTreeMap::default(),
@@ -1201,38 +1201,6 @@ fn file_identity(file: &OpenFile) -> Tab {
 
 fn view_identity(view: &OpenView) -> (&str, &str, &str, &str) {
     (&view.kind, &view.session.0, &view.session.1, &view.root)
-}
-
-// a sessionless reference can resolve to a route, but is not itself that route
-fn same_placement(a: &Tab, b: &Tab) -> bool {
-    a.route_session() == b.route_session() && a.same_resource(b)
-}
-
-fn legacy_placement<'a>(
-    tab: &Tab,
-    original: &'a workbench::Workbench,
-    live: &workbench::Workbench,
-    claimed: &[Tab],
-) -> Option<&'a Tab> {
-    tab.route_session()?;
-    let old = original
-        .columns
-        .iter()
-        .flat_map(|column| &column.tabs)
-        .find(|old| old.route_session().is_none() && old.same_resource(tab))?;
-    // a closed route still counts: the survivor must not inherit ambiguous metadata
-    let unique = live
-        .columns
-        .iter()
-        .flat_map(|column| &column.tabs)
-        .filter(|one| one.same_resource(old))
-        .take(2)
-        .count()
-        == 1
-        && !claimed.iter().any(|one| {
-            one.route_session().is_some() && one.same_resource(old) && !same_placement(one, tab)
-        });
-    unique.then_some(old)
 }
 
 fn copy_tab_extensions(tab: &mut Tab, old: &Tab) {
@@ -1276,7 +1244,6 @@ fn merge_placement(
     let mut bench = live.clone();
     bench.extra.clone_from(&original.extra);
     bench.groups.clone_from(&original.groups);
-    let mut migrated = Vec::new();
     for (column, live_column) in bench.columns.iter_mut().zip(&live.columns) {
         if let Some(old) = original.columns.iter().find(|old| old.id == column.id) {
             column.extra.clone_from(&old.extra);
@@ -1286,12 +1253,7 @@ fn merge_placement(
                 .columns
                 .iter()
                 .flat_map(|column| &column.tabs)
-                .find(|old| same_placement(old, live_tab))
-                .or_else(|| {
-                    let old = legacy_placement(live_tab, original, live, claimed)?;
-                    migrated.push((old, live_tab));
-                    Some(old)
-                });
+                .find(|old| old.same_resource(live_tab));
             if let Some(old) = old {
                 copy_tab_extensions(tab, old);
             }
@@ -1299,19 +1261,14 @@ fn merge_placement(
         column.active = column
             .active
             .as_ref()
-            .and_then(|active| column.tabs.iter().find(|tab| same_placement(tab, active)))
+            .and_then(|active| column.tabs.iter().find(|tab| tab.same_resource(active)))
             .cloned();
     }
     let destination = |tab: &Tab| {
-        migrated
+        live.columns
             .iter()
-            .find_map(|(old, live)| std::ptr::eq(*old, tab).then_some(*live))
-            .or_else(|| {
-                live.columns
-                    .iter()
-                    .flat_map(|column| &column.tabs)
-                    .find(|one| same_placement(one, tab))
-            })
+            .flat_map(|column| &column.tabs)
+            .find(|one| one.same_resource(tab))
     };
     for (at, old) in original.columns.iter().enumerate() {
         let opaque: Vec<_> = old
@@ -1319,7 +1276,7 @@ fn merge_placement(
             .iter()
             .enumerate()
             .filter(|(_, tab)| {
-                destination(tab).is_none() && !claimed.iter().any(|one| same_placement(one, tab))
+                destination(tab).is_none() && !claimed.iter().any(|one| one.same_resource(tab))
             })
             .map(|(at, tab)| (at, tab.clone()))
             .collect();
@@ -1330,7 +1287,7 @@ fn merge_placement(
             for (old_at, tab) in opaque {
                 let before = old.tabs[old_at + 1..].iter().find_map(|next| {
                     let next = destination(next)?;
-                    column.tabs.iter().position(|one| same_placement(one, next))
+                    column.tabs.iter().position(|one| one.same_resource(next))
                 });
                 column.tabs.insert(before.unwrap_or(column.tabs.len()), tab);
             }
@@ -1339,7 +1296,7 @@ fn merge_placement(
             column.tabs = opaque.into_iter().map(|(_, tab)| tab).collect();
             column.active = column
                 .active
-                .filter(|active| column.tabs.iter().any(|tab| same_placement(tab, active)));
+                .filter(|active| column.tabs.iter().any(|tab| tab.same_resource(active)));
             bench.columns.insert(at.min(bench.columns.len()), column);
         }
     }
@@ -1673,72 +1630,6 @@ mod tests {
         assert_eq!(
             merge_placement(&original, &live, &[]).columns[0].tabs,
             original.columns[0].tabs
-        );
-    }
-
-    #[test]
-    fn rewriting_keeps_ambiguous_legacy_file_metadata_separate() {
-        assert_legacy_metadata(
-            "file",
-            serde_json::json!({
-                "file": {"machine":"alpha", "root":"/work", "path":"notes.txt"}
-            }),
-        );
-    }
-
-    #[test]
-    fn rewriting_keeps_ambiguous_legacy_files_view_metadata_separate() {
-        assert_legacy_metadata(
-            "view",
-            serde_json::json!({
-                "view": {"kind":"files", "machine":"alpha", "root":"/work"}
-            }),
-        );
-    }
-
-    fn assert_legacy_metadata(kind: &str, base: serde_json::Value) {
-        let mut legacy = base.clone();
-        legacy[kind]["future"] = serde_json::json!(7);
-        legacy["tab_color"] = serde_json::json!("blue");
-        let mut a = base.clone();
-        a[kind]["session"] = serde_json::json!(["alpha", "a"]);
-        let mut b = base;
-        b[kind]["session"] = serde_json::json!(["alpha", "b"]);
-        let mut saved_a = a.clone();
-        saved_a["tab_color"] = serde_json::json!("green");
-        let bench = |tabs: Vec<serde_json::Value>| -> workbench::Workbench {
-            serde_json::from_value(serde_json::json!({
-                "columns": [{"id": 1, "tabs": tabs, "width": 560}], "next_id": 2
-            }))
-            .unwrap()
-        };
-        let rewritten = |original, live, claimed| {
-            let live = bench(live);
-            let claimed = bench(claimed);
-            let merged = merge_placement(&bench(original), &live, &claimed.columns[0].tabs);
-            serde_json::to_value(&merged.columns[0].tabs).unwrap()
-        };
-
-        // the exact match wins, and the ambiguous record keeps its position
-        // and both extension fields even when both live tabs were claimed.
-        assert_eq!(
-            rewritten(
-                vec![legacy.clone(), saved_a.clone()],
-                vec![a.clone(), b.clone()],
-                vec![a.clone(), b.clone()],
-            ),
-            serde_json::json!([legacy, saved_a, b])
-        );
-        assert_eq!(
-            rewritten(vec![legacy.clone()], vec![a.clone()], vec![a.clone(), b]),
-            serde_json::json!([a, legacy])
-        );
-        let mut migrated = a.clone();
-        migrated[kind]["future"] = serde_json::json!(7);
-        migrated["tab_color"] = serde_json::json!("blue");
-        assert_eq!(
-            rewritten(vec![legacy], vec![a.clone()], vec![a]),
-            serde_json::json!([migrated])
         );
     }
 
@@ -2200,7 +2091,7 @@ mod tests {
         let isolated = legacy.clone().isolated();
         let key = key(1);
         let (old, _) = Persist::open(legacy.clone()).unwrap();
-        old.tabs([&key].into_iter(), Some(0));
+        arrange(&old, [&key].into_iter(), Some(0));
         old.draft(&key, "legacy café");
         old.flush().unwrap();
         let manifest = std::fs::read(legacy.workbench()).unwrap();
@@ -2214,7 +2105,7 @@ mod tests {
         let (new, restored) = Persist::open(isolated.clone()).unwrap();
         assert_eq!(restored.session(&key).draft, "");
         for (writer, records) in [(&old, &legacy), (&new, &isolated)] {
-            writer.tabs([&key].into_iter(), Some(0));
+            arrange(writer, [&key].into_iter(), Some(0));
             for draft in ["first edit", "second edit", ""] {
                 writer.draft(&key, draft);
                 writer.flush().unwrap();
