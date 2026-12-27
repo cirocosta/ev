@@ -18,3 +18,8 @@ pub mod view;
 pub use model::{Before, FeedList, FeedRow, FoldAt, Folds};
 pub use paint::FeedPrepare;
 pub use view::{FeedTab, Restore, short};
+
+/// The unfitted heading shared by paint, copy and keyboard focus.
+fn thinking_heading(head: &ev_live::row::ThinkingHead) -> &str {
+    head.preview.as_deref().unwrap_or(&head.label)
+}

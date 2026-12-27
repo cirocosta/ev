@@ -349,11 +349,7 @@ pub fn thinking(c: &mut Canvas, t: &ThinkingHead) -> f32 {
     };
     c.gutter_kind(Icon::Brain, ink, x, (0.0, HEAD));
     let at = x + LEVEL;
-    let text = t
-        .preview
-        .as_deref()
-        .filter(|_| foldable)
-        .unwrap_or(&t.label);
+    let text = super::super::thinking_heading(t);
     let style = super::activity_text(
         &st,
         if t.state == ThinkingState::Live {
@@ -362,11 +358,18 @@ pub fn thinking(c: &mut Canvas, t: &ThinkingHead) -> f32 {
             slot::TEXT_DIM
         },
     );
-    let label = c.fit(text, style, c.right() - at);
-    let meta_at = at + c.label(&label, style, at, 0.0) + space::S8;
+    let room = c.right() - at;
     let limit = "(capture limit reached)";
-    if t.truncated && c.width(limit, st.small) <= c.right() - meta_at {
-        c.label(limit, st.small, meta_at, 0.0);
+    // Keep the warning when both it and a meaningful heading can fit.
+    let with_limit = t
+        .truncated
+        .then(|| c.fit(text, style, room - c.width(limit, st.small) - space::S8))
+        .filter(|label| !label.is_empty() && label != "…");
+    let show_limit = with_limit.is_some();
+    let label = with_limit.unwrap_or_else(|| c.fit(text, style, room));
+    let used = c.label(&label, style, at, 0.0);
+    if show_limit {
+        c.label(limit, st.small, at + used + space::S8, 0.0);
     }
     if foldable {
         c.hit(Rect::new(x - 4.0, -2.0, w + 8.0, HEAD + 4.0), Hit::Fold);
