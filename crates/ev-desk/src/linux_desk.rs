@@ -3,6 +3,9 @@
 mod live;
 mod presenter;
 
+#[cfg(feature = "probe")]
+pub use live::key_input;
+
 /// Opens the experimental Linux window and runs until it closes.
 // keep window setup and graphics worker ownership together.
 #[allow(clippy::too_many_lines)]

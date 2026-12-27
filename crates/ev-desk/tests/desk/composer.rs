@@ -61,7 +61,29 @@ fn settle_sent(rig: &mut Rig, bus: &Bus, count: usize) {
 
 #[cfg(all(target_os = "linux", feature = "linux-preview"))]
 #[test]
-fn linux_control_undo_and_redo_in_the_composer() {
+fn linux_sdl_control_edits_in_the_composer() {
+    use ev_draw::linux_egl::SdlEvent;
+
+    const CTRL: u16 = 0x0040; // SDL KMOD_LCTRL
+    const SHIFT: u16 = 0x0001;
+    fn press(rig: &mut Rig, symbol: i32, scancode: i32, modifiers: u16) {
+        for down in [true, false] {
+            let event = SdlEvent::Key {
+                down,
+                scancode,
+                symbol,
+                repeat: false,
+                modifiers,
+            };
+            if let Some(key) =
+                ev_desk::linux_desk::key_input(rig.script.handler(), &event, Time::default())
+            {
+                rig.send(Event::Key(key));
+                rig.pump();
+            }
+        }
+    }
+
     let mut rig = Rig::with_journal(&calm_session());
     rig.cmd('l', code::L);
     rig.type_text("undo control");
@@ -70,10 +92,27 @@ fn linux_control_undo_and_redo_in_the_composer() {
     rig.type_text(" EXTRA");
     assert_eq!(rig.composer_text(), "undo control EXTRA");
 
-    rig.key(Key::char('z'), Modifiers::CTRL, code::Z);
+    // Neither form of AltGr starts a shortcut while entering text.
+    for modifiers in [CTRL | 0x0100, CTRL | 0x4000] {
+        press(&mut rig, i32::from(b'z'), 29, modifiers);
+        assert_eq!(rig.composer_text(), "undo control EXTRA");
+    }
+    press(&mut rig, i32::from(b'z'), 29, CTRL);
     assert_eq!(rig.composer_text(), "undo control");
-    rig.key(Key::char('z'), Modifiers::CTRL | Modifiers::SHIFT, code::Z);
+    press(&mut rig, i32::from(b'z'), 29, CTRL | SHIFT);
     assert_eq!(rig.composer_text(), "undo control EXTRA");
+
+    press(&mut rig, 0x4000_0050, 80, CTRL | SHIFT); // SDL left arrow
+    press(&mut rig, i32::from(b'x'), 27, CTRL);
+    assert_eq!(rig.composer_text(), "undo control ");
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("EXTRA"));
+    press(&mut rig, i32::from(b'a'), 4, CTRL);
+    press(&mut rig, i32::from(b'x'), 27, CTRL);
+    assert_eq!(rig.composer_text(), "");
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some("undo control ")
+    );
 }
 
 #[test]
