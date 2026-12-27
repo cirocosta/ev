@@ -345,6 +345,22 @@ impl<T> Tree<T> {
         }
     }
 
+    /// The containing leaf up to and including `index`, or `None` out of bounds.
+    /// Use this to scan backward without a root descent per item.
+    pub fn leaf_prefix(&self, mut index: usize) -> Option<&[T]> {
+        let mut node: &Node<T> = self.root.as_deref()?;
+        loop {
+            match node {
+                Node::Leaf(items) => return items.get(..=index),
+                Node::Branch(b) => {
+                    let (at, rest) = locate(&b.kids, index)?;
+                    node = &b.kids[at].node;
+                    index = rest;
+                }
+            }
+        }
+    }
+
     /// The number of leading items for which `pred` holds, in
     /// O(log n) probes, where `pred` holds for a prefix of the items and
     /// fails after it (as [`slice::partition_point`]).
