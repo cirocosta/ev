@@ -22,9 +22,9 @@ use std::sync::Arc;
 
 use ev_draw::geom::Rect;
 use ev_host::{SemanticAction, SemanticNode, SemanticRole, Semantics};
-use ev_ui::{PaintCx, TextFieldState};
+use ev_ui::{Id, PaintCx, TextFieldState};
 
-use crate::chrome::refs::{Kind, Reading, Refs, read_in};
+use crate::chrome::refs::{ATTACHMENTS, Kind, Reading, Refs, attachment_button, read_in};
 
 /// The message box's key.
 pub const MESSAGE: u64 = 1;
@@ -63,6 +63,7 @@ struct Signature {
     can_start: bool,
     field: [u32; 4],
     start: [u32; 4],
+    attachment_scope: Option<Id>,
 }
 
 fn bits(rect: Option<Rect>) -> [u32; 4] {
@@ -90,6 +91,7 @@ pub(crate) struct Frame<'a> {
     /// The box's and Start's rectangles, from the frame on screen.
     pub field: Option<Rect>,
     pub start: Option<Rect>,
+    pub attachment_scope: Option<Id>,
 }
 
 /// Home's side of the screen reader bridge, kept by the window.
@@ -101,6 +103,9 @@ pub(crate) struct HomeSemantics {
     // window snapshot, with Home first so its parent indices stay valid.
     home: Option<Arc<Semantics>>,
     home_changed: bool,
+    /// The source column's heading moves with its fixed-height buttons. Its
+    /// inherited clip is their viewport. Names and order have a refs revision.
+    attachment_layout: Option<(Rect, Rect, f32)>,
     grid: Option<Arc<Semantics>>,
     staged_grid: Option<Arc<Semantics>>,
     /// What the host holds, `None` when it holds no snapshot of Home.
@@ -140,6 +145,9 @@ impl HomeSemantics {
             }
             self.home_changed |= self.home.take().is_some();
         }
+        if let Some(scope) = self.published.and_then(|s| s.attachment_scope) {
+            self.place_attachments(cx, scope);
+        }
         let changed = std::mem::take(&mut self.home_changed);
         if !changed
             && self.staged_grid.as_ref().map(Arc::as_ptr) == self.grid.as_ref().map(Arc::as_ptr)
@@ -162,6 +170,31 @@ impl HomeSemantics {
             }
         };
         cx.set_semantics(snapshot);
+    }
+
+    /// Resolve keys against this paint's layout, not the previous frame's
+    /// build geometry. A steady frame looks up only the shared heading.
+    fn place_attachments(&mut self, cx: &PaintCx, scope: Id) {
+        let layout = cx
+            .geometry()
+            .get(Id::within(scope, ATTACHMENTS))
+            .map(|n| (n.rect(), n.clip(), cx.scale().0));
+        if !self.home_changed && layout == self.attachment_layout {
+            return;
+        }
+        self.attachment_layout = layout;
+        let home = Arc::make_mut(self.home.as_mut().expect("published Home"));
+        if !self.home_changed {
+            home.announcement.clear();
+        }
+        for node in &mut home.nodes {
+            let key = base(node.key);
+            if key & PILL != 0 {
+                let button = Id::within(scope, attachment_button(key & !PILL));
+                node.rect = host_rect(cx.visible_rect(button));
+            }
+        }
+        self.home_changed = true;
     }
 
     /// Home cannot take actions now (a start is in flight): one asked
@@ -259,6 +292,7 @@ impl HomeSemantics {
             can_start: frame.can_start,
             field: bits(frame.field),
             start: bits(frame.start),
+            attachment_scope: frame.attachment_scope,
         };
         if self.published == Some(signature) {
             return;
@@ -347,7 +381,8 @@ fn snapshot(frame: &Frame<'_>, broken: &[Range<usize>]) -> Semantics {
                 parent: Some(list),
                 label: source.label.clone(),
                 value,
-                rect: field,
+                // only inline pills use the field; paint places separate buttons.
+                rect: host_rect(range.and(frame.field)),
                 actions: vec![SemanticAction::Edit, SemanticAction::Remove],
                 focused: frame.refs.open == Some(id),
                 enabled: true,

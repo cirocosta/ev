@@ -162,6 +162,7 @@ pub(crate) struct HomeOut {
     /// the screen reader's elements.
     pub field_rect: Option<ev_draw::geom::Rect>,
     pub start_rect: Option<ev_draw::geom::Rect>,
+    pub attachment_scope: Option<Id>,
 }
 
 /// The placeholder of Home's box.
@@ -211,7 +212,11 @@ pub(crate) fn home(
             let auxiliary = Style::column()
                 .size(Sizing::GROW, Sizing::FIT)
                 .gap(space::S8);
-            ui.scroll(Id::new("context"), &auxiliary, |ui| {
+            let context = Id::new("context");
+            if !facts.locked && refs.has_attachments() {
+                out.attachment_scope = Some(ui.scoped(context));
+            }
+            ui.scroll(context, &auxiliary, |ui| {
                 let heading = TextStyle {
                     size: Type::DISPLAY.size,
                     line_height: Type::DISPLAY.line,

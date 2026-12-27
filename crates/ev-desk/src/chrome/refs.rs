@@ -1137,6 +1137,11 @@ impl Refs {
         self.recovered.is_some()
     }
 
+    pub(crate) fn leave_recovery(&mut self) {
+        debug_assert!(!self.has_attachments());
+        self.recovered = None;
+    }
+
     pub(crate) fn has_attachments(&self) -> bool {
         self.recovered
             .as_ref()
@@ -1665,11 +1670,17 @@ impl Refs {
     }
 }
 
+pub(crate) const ATTACHMENTS: Id = Id::new("attachments");
+
+pub(crate) fn attachment_button(id: u64) -> Id {
+    Id::new("attachment").with(id)
+}
+
 /// Separate controls: their IDs have no positions in the message field.
 pub(crate) fn attachments(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, refs: &mut Refs) {
     let Some(items) = &refs.recovered else { return };
     ui.label(
-        Id::new("attachments"),
+        ATTACHMENTS,
         "Sources · @ words in the message stay text",
         &styles.small,
         true,
@@ -1680,7 +1691,7 @@ pub(crate) fn attachments(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, r
             ui,
             styles,
             Some(marks),
-            Id::new("attachment").with(*id),
+            attachment_button(*id),
             Button::new(ButtonKind::Secondary, &source.name).icon(source.kind.icon()),
         ) {
             clicked = Some(*id);
