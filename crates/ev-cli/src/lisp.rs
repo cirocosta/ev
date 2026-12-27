@@ -91,9 +91,8 @@ fn bounded(input: impl std::io::Read, name: &str) -> Result<String> {
 /// path to it, and standard input has none.
 type Identity = (u64, u64);
 
-fn identity(file: &File) -> Option<Identity> {
-    let metadata = file.metadata().ok()?;
-    Some((metadata.dev(), metadata.ino()))
+fn identity(metadata: &std::fs::Metadata) -> Identity {
+    (metadata.dev(), metadata.ino())
 }
 
 /// A program's text and the file it was read from, if it was read from one.
@@ -115,10 +114,15 @@ fn source(options: &Options, stdin: bool) -> Result<Source> {
         }),
         (Some(file), None) if file == "-" && stdin => {
             let input = std::io::stdin();
-            let redirected = input.as_fd().try_clone_to_owned().map(File::from);
+            // a file unknown is a file unguarded, so this must not fail quietly.
+            let redirected = input
+                .as_fd()
+                .try_clone_to_owned()
+                .and_then(|input| File::from(input).metadata())
+                .map_err(|error| Error::Message(format!("standard input: {error}")))?;
             Ok(Source {
                 text: bounded(input, "standard input")?,
-                file: redirected.ok().as_ref().and_then(identity),
+                file: Some(identity(&redirected)),
             })
         }
         (Some(file), None) if file == "-" => Err(Error::Usage(
@@ -126,10 +130,10 @@ fn source(options: &Options, stdin: bool) -> Result<Source> {
                 .into(),
         )),
         (Some(path), None) => {
-            let file =
-                File::open(path).map_err(|error| Error::Message(format!("{path}: {error}")))?;
+            let failed = |error| Error::Message(format!("{path}: {error}"));
+            let file = File::open(path).map_err(failed)?;
             Ok(Source {
-                file: identity(&file),
+                file: Some(identity(&file.metadata().map_err(failed)?)),
                 text: bounded(file, path)?,
             })
         }
@@ -148,12 +152,16 @@ fn create(path: &str, program: Option<Identity>) -> Result<File> {
         .truncate(false)
         .open(path)
         .map_err(failed)?;
-    if program.is_some() && identity(&file) == program {
+    let metadata = file.metadata().map_err(failed)?;
+    if program == Some(identity(&metadata)) {
         return Err(Error::Usage(format!(
             "--record {path} would overwrite the program"
         )));
     }
-    file.set_len(0).map_err(failed)?;
+    // a device or a pipe holds nothing to empty, and some refuse the attempt.
+    if metadata.is_file() {
+        file.set_len(0).map_err(failed)?;
+    }
     Ok(file)
 }
 
@@ -164,12 +172,15 @@ fn create(path: &str, program: Option<Identity>) -> Result<File> {
 struct Kept {
     file: Option<File>,
     text: Vec<u8>,
+    /// Why the file does not hold what was kept, once a write to it failed.
+    failed: Option<String>,
 }
 
 impl std::io::Write for Kept {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         if let Some(file) = &mut self.file {
-            file.write_all(bytes)?;
+            file.write_all(bytes)
+                .inspect_err(|error| self.failed = Some(error.to_string()))?;
         }
         self.text.extend_from_slice(bytes);
         Ok(bytes.len())
@@ -220,13 +231,14 @@ pub fn run(input: &[String]) -> Result<()> {
                     Err(error) => Err(Error::Message(format!("{error}; {left}"))),
                 }
             } else {
-                // the recording is created first: a path that cannot be
-                // written fails before any effect.
+                // the recording is created before the program runs: a path
+                // that cannot be written fails before any effect. it is
+                // emptied last of what can fail before the run.
+                let mut local = Local::new(options.cwd.as_deref())?;
                 let file = match &options.record {
                     Some(path) => Some(create(path, source.file)?),
                     None => None,
                 };
-                let mut local = Local::new(options.cwd.as_deref())?;
                 let result = match file {
                     Some(file) => execute(&program, &mut Recorder::new(&mut local, file)?),
                     None => execute(&program, &mut local),
@@ -260,15 +272,25 @@ fn debug(options: &Options) -> Result<()> {
         recording(path)?
     } else {
         // once for real, so that going backward never repeats an effect.
-        // the recording is created first: a path that cannot be written
-        // fails before any effect, and each reply is kept as it arrives.
+        // the recording is created before the program runs: a path that
+        // cannot be written fails before any effect, and each reply is kept
+        // as it arrives.
+        let mut local = Local::new(options.cwd.as_deref())?;
         let mut kept = Kept::default();
         if let Some(path) = &options.record {
             kept.file = Some(create(path, file)?);
         }
-        let mut local = Local::new(options.cwd.as_deref())?;
-        let live = execute(&program, &mut Recorder::new(&mut local, &mut kept)?);
+        let live = Recorder::new(&mut local, &mut kept)
+            .map_err(Error::from)
+            .and_then(|mut recorder| execute(&program, &mut recorder));
         local.tools.close();
+        // a file that holds less than the run was answered is not its
+        // recording, and a session must not start as if it were.
+        if let (Some(path), Some(error)) = (&options.record, &kept.failed) {
+            return Err(Error::Message(format!(
+                "{path}: the recording could not be written: {error}"
+            )));
+        }
         let text =
             String::from_utf8(kept.text).map_err(|error| Error::Message(error.to_string()))?;
         let replay = Replay::parse(&text).map_err(Error::Message)?;
@@ -462,5 +484,30 @@ impl Host for Local {
             });
         }
         Ok(replies)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recording_its_file_refused_is_not_kept_as_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.jsonl");
+        std::fs::write(&path, "").unwrap();
+        // opened for reading only, so a write to it fails as a full disk's would.
+        let mut kept = Kept {
+            file: Some(File::open(&path).unwrap()),
+            ..Kept::default()
+        };
+        assert!(kept.write_all(b"{\"recording\":1}\n").is_err());
+        assert!(kept.failed.is_some());
+        assert_eq!(kept.text, b"");
+        // with no file, what is written is kept and nothing fails.
+        let mut kept = Kept::default();
+        kept.write_all(b"{\"recording\":1}\n").unwrap();
+        assert_eq!(kept.text, b"{\"recording\":1}\n");
+        assert!(kept.failed.is_none());
     }
 }
