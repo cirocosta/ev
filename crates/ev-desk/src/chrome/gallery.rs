@@ -1,5 +1,7 @@
 //! Synthetic component pages inside the native showcase window.
 
+mod feed_icons;
+
 use ev_draw::color::{Paint, Rgba};
 use ev_ui::{
     Align, Context, Direction, Edges, Id, LogicalLayoutCx, PaintCx, Sizing, Style, TextFieldState,
@@ -18,6 +20,7 @@ pub enum Section {
     Buttons,
     Composers,
     Changes,
+    FeedIcons,
 }
 
 /// Retained widget state; normal application windows do not allocate it.
@@ -87,7 +90,7 @@ impl Gallery {
                 return;
             }
             ui.scroll(
-                Id::new("specimens"),
+                Id::new("specimens").with(self.section as u64),
                 &Style::column().grow(),
                 |ui| match self.section {
                     Section::Buttons => {
@@ -108,6 +111,7 @@ impl Gallery {
                         marks,
                         (width - 2.0 * space::S12).max(0.0),
                     ),
+                    Section::FeedIcons => feed_icons::show(ui, styles, marks, width),
                     Section::Changes => {}
                 },
             );
@@ -117,7 +121,7 @@ impl Gallery {
 
     fn navigation(&mut self, ui: &mut Ui, styles: &Styles, dark: bool) -> Option<bool> {
         let mut appearance = None;
-        let narrow = ui.input().size.w < 700.0;
+        let narrow = ui.input().size.w < 800.0;
         let navigation = if narrow {
             Style::column()
         } else {
@@ -150,6 +154,7 @@ impl Gallery {
                         (0, Section::Composers, "Composers"),
                         (1, Section::Buttons, "Controls"),
                         (2, Section::Changes, "Changes"),
+                        (3, Section::FeedIcons, "Feed Icons"),
                     ] {
                         if button(
                             ui,

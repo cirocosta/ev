@@ -30,6 +30,13 @@ On **Linux**, the experimental foreground SDL2/OpenGL 4.3 X11 [preview](../READM
 `open`, `review`, `settings`, `monitor`, `sessions`, `dump`, `perf`, and `showcase` are reserved
 subcommands. If a directory has one of those names, use `ev view -- NAME`.
 
+To review the feed’s event glyphs, tool marks, status variants, and controls with synthetic examples,
+run this from the checkout on macOS. It opens the native gallery without a server or installation.
+
+```sh
+cargo run --locked -p ev-desk --bin ev-view -- showcase --gallery feed-icons
+```
+
 On macOS, Desk uses the local Unix socket at `$EV_STATE/ev.sock` (`~/.local/state/ev/ev.sock` by
 default) and starts the local server if absent. It asks that server which other machines to show. A
 second launch with the same state, settings, `CODEX_HOME`, and `HOME` hands the request to the running

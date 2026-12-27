@@ -49,27 +49,26 @@ pub fn estimate_note(row: &FeedRow, n: &NoteRow, width: f32) -> f32 {
 pub fn note(c: &mut Canvas, n: &NoteRow) -> f32 {
     let st = c.st;
     let (x, w) = (c.left, c.w);
-    let (glyph, text_style) = match n.kind {
+    let (glyph, mark, text_style) = match n.kind {
         NoteKind::Close | NoteKind::Mode | NoteKind::Compact => return rule_note(c, &n.text, None),
         NoteKind::Voice => return rule_note(c, &n.text, Some(Icon::Waveform)),
         NoteKind::Automatic(from) => return automatic(c, n, from),
-        NoteKind::Error => ("\u{26A0}", st.error),
+        NoteKind::Error => ("", Some((Icon::TriangleAlert, slots::FAILED)), st.error),
         NoteKind::Mail => return mail(c, n),
-        NoteKind::Fork => ("\u{2442}", st.small),
-        NoteKind::CompactRequested => ("\u{2193}", st.small),
-        NoteKind::Discard => ("\u{2715}", st.small),
-        NoteKind::Diagram | NoteKind::FileEdit => ("\u{2022}", st.small),
+        NoteKind::Fork => ("", Some((Icon::GitFork, slots::FAINT)), st.small),
+        NoteKind::CompactRequested => ("\u{2193}", None, st.small),
+        NoteKind::Discard => ("\u{2715}", None, st.small),
+        NoteKind::Diagram | NoteKind::FileEdit => ("\u{2022}", None, st.small),
     };
     let top = 0.0;
     // a file edit's counts sit at the right as a tool call's do
     let counts = n.lines != (0, 0);
     let w = if counts { w - 90.0 } else { w };
-    let glyph_color = if n.kind == NoteKind::Error {
-        slots::FAILED
+    if let Some((icon, ink)) = mark {
+        c.gutter_kind(icon, ink, x, (top, LABEL));
     } else {
-        slots::FAINT
-    };
-    c.label(glyph, tint(st.small, glyph_color), x, top);
+        c.label(glyph, tint(st.small, slots::FAINT), x, top);
+    }
     let mut y = top
         + c.put(
             &n.text,
@@ -100,7 +99,7 @@ fn mail(c: &mut Canvas, n: &NoteRow) -> f32 {
     let style = super::activity_text(&st, slot::TEXT_DIM);
     let reserve = if c.row.foldable() { LEVEL } else { 0.0 };
     let title = c.fit(&n.text, style, c.right() - at - reserve);
-    c.label("\u{2709}", tint(st.small, slots::FAINT), x, 0.0);
+    c.gutter_kind(Icon::Mail, slots::FAINT, x, (0.0, HEAD));
     let end = at + c.label(&title, style, at, 0.0);
     if c.row.foldable() {
         c.gutter_chevron(c.row.open(), end, (0.0, HEAD));
