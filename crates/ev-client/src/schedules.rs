@@ -59,7 +59,7 @@ pub struct ScheduleBudget {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ScheduleStatus {
     pub id: String,
-    /// `timer` or `ticker`; empty from a server that has only tickers.
+    /// `timer` or `ticker`; unavailable for unreadable records.
     #[serde(default)]
     pub kind: String,
     /// `active`, `paused`, `cancelled`, `expired`, `exhausted`, `done` or
@@ -134,17 +134,13 @@ fn check_id(id: &str) -> Result<(), Error> {
 }
 
 impl Transport {
-    /// One session's schedules, with recent runs. Servers that support the
-    /// session filter return all matches in one response. Older servers
-    /// ignore the filter; their rows lack a kind and are left out.
+    /// All of one session's schedules, with recent runs.
     pub async fn session_schedules(&self, session: &str) -> Result<Vec<ScheduleStatus>, Error> {
         check_id(session)?;
         let page: SchedulePage = self
             .get_json(&format!("{SCHEDULES}?session={session}"))
             .await?;
-        let mut rows = page.schedules;
-        rows.retain(|row| !row.kind.is_empty());
-        Ok(rows)
+        Ok(page.schedules)
     }
 
     pub async fn control_schedule(

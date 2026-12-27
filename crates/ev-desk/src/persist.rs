@@ -1160,14 +1160,14 @@ fn merged(model: &Model) -> WorkbenchFile {
             view
         })
         .collect();
-    if let Some(placement) = &model.placement {
-        if model.placement_changed {
-            state.workbench = merge_placement(
-                &model.file.content.state.workbench,
-                placement,
-                &model.claimed,
-            );
-        }
+    if let Some(placement) = &model.placement
+        && model.placement_changed
+    {
+        state.workbench = merge_placement(
+            &model.file.content.state.workbench,
+            placement,
+            &model.claimed,
+        );
     }
     for (key, entry) in &model.sessions {
         let state: &mut SessionState = state.sessions.entry(&record_key(key));

@@ -74,7 +74,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 replay.set()
                 assert advance.wait(15)
                 body = "Stale session preview"
-            self.reply({"path": "plan.md", "version": "v1", "content": body})
+            self.reply({"path": "plan.md", "version": "v1", "head_version": "v1", "content": body})
         elif scenario in ("navigation", "preview") and self.path.startswith((path + "/events?", other_path + "/events?")):
             self.reply()
             current = other if self.path.startswith(other_path) else sid

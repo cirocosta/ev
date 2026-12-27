@@ -57,28 +57,6 @@ fn at_check(rig: &mut Rig, gate: &mut HeldResponse) {
 }
 
 #[test]
-fn an_old_server_keeps_the_preview_and_requires_an_update() {
-    let server = FakeServer::start("home");
-    server.set_route(
-        "GET",
-        "/v1/info",
-        200,
-        serde_json::json!({"api": ev_protocol::API, "name": "home"}),
-    );
-    seed(&server, "Original\n", "a");
-    let (mut rig, _, preview) = open(&server, "home");
-    rig.settle("old server status retains the preview", |desk| {
-        shows(desk, preview, "Original") && desk.preview_file_is_stale(preview)
-    });
-    assert!(
-        server
-            .seen_where("GET", &format!("/v1/sessions/{ID}/file"))
-            .iter()
-            .all(|request| !request.path.contains("known_version="))
-    );
-}
-
-#[test]
 fn a_moved_route_keeps_painted_rows_and_rejects_its_pending_build() {
     let home = FakeServer::start("home");
     let old = FakeServer::start("ssh:remote");

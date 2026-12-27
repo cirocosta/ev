@@ -494,7 +494,7 @@ fn an_offline_machine_can_be_changed_without_retyping_the_draft() {
         "beta is still available"
     );
     rig.click_label("Machine: alpha");
-    rig.click_label("beta");
+    rig.click_control("beta");
     rig.click_label("Create assistant");
     rig.settle("the new machine receives the draft", |_| {
         !server.0.lock().unwrap().rows.is_empty()

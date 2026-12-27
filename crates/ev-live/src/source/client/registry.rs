@@ -674,7 +674,7 @@ mod tests {
         assert!(registry.holds_file_route("remote", &replacement));
         registry.found(Vec::new(), now);
         registry.found(vec![server("http://127.0.0.1:1235")], now);
-        assert!(!registry.holds_route("remote", &replacement));
+        assert!(!registry.holds_file_route("remote", &replacement));
         assert!(registry.holds_route("remote", &registry.routed("remote").unwrap()));
     }
 

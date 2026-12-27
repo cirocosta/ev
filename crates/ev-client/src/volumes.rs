@@ -181,24 +181,8 @@ impl Client {
         ready: fn(Option<Box<SessionInfo>>, &str) -> Result<SessionInfo, Error>,
     ) -> Result<SessionInfo, Error> {
         let request_bytes = encode(request)?;
-        let info = self.post_stream(path, &request_bytes, ATTEMPT)
-            .and_then(|body| read_stream(body, &request.id, &mut progress, ready)).map_err(|mut error| {
-            if let Error::Refused { text, .. } = &mut error {
-                if text.contains("unknown field `jira`")
-                    && request.inputs.iter().any(|input| !input.jira.is_empty())
-                {
-                    *text = "this ev server does not support Jira session inputs; upgrade the server or remove the Jira input".into();
-                } else if text.contains("unknown field `github_issue`")
-                    && request.inputs.iter().any(|input| !input.github_issue.is_empty())
-                {
-                    *text = "this ev server does not support GitHub issue session inputs; upgrade the server or remove the GitHub issue input".into();
-                }
-            }
-            error
-        })?;
-        // the server validates immutable creation intent; the summary may report
-        // a later organizational move when retrying that exact creation request.
-        Ok(info)
+        self.post_stream(path, &request_bytes, ATTEMPT)
+            .and_then(|body| read_stream(body, &request.id, &mut progress, ready))
     }
 }
 
@@ -300,17 +284,20 @@ mod tests {
     }
 
     #[test]
-    fn older_servers_give_an_actionable_jira_input_refusal() {
+    fn jira_inputs_keep_their_type() {
         let mut request = volume_request();
         request.inputs.push(
             VolumeInput::parse("ticket=jira:https://acme.atlassian.net/browse/PAY-1").unwrap(),
         );
-        let frame = serde_json::json!({"type":"error","message":"unknown field `jira`, expected `name`","code":"invalid","status":400});
+        let frame = serde_json::json!({"type":"error","message":"Jira issue is unavailable","code":"invalid","status":400});
         let (client, task) = crate::tests::server(vec![format!("{frame}\n")]);
         let error = client
             .create_volume_session(&request, |_| ControlFlow::Continue(()))
             .unwrap_err();
-        assert!(error.to_string().contains("upgrade the server"), "{error}");
+        assert!(
+            error.to_string().contains("Jira issue is unavailable"),
+            "{error}"
+        );
         let requests = task.join().unwrap();
         assert_eq!(requests.len(), 1);
         assert_eq!(
@@ -320,18 +307,21 @@ mod tests {
     }
 
     #[test]
-    fn github_issue_inputs_keep_their_type_on_an_older_server() {
+    fn github_issue_inputs_keep_their_type() {
         let mut request = volume_request();
         let url = "https://github.com/owner/repo/issues/42";
         request
             .inputs
             .push(VolumeInput::parse(&format!("issue=github-issue:{url}")).unwrap());
-        let frame = serde_json::json!({"type":"error","message":"unknown field `github_issue`, expected `name`","code":"invalid","status":400});
+        let frame = serde_json::json!({"type":"error","message":"GitHub issue is unavailable","code":"invalid","status":400});
         let (client, task) = crate::tests::server(vec![format!("{frame}\n")]);
         let error = client
             .create_volume_session(&request, |_| ControlFlow::Continue(()))
             .unwrap_err();
-        assert!(error.to_string().contains("upgrade the server"), "{error}");
+        assert!(
+            error.to_string().contains("GitHub issue is unavailable"),
+            "{error}"
+        );
         let requests = task.join().unwrap();
         assert_eq!(requests.len(), 1);
         assert_eq!(
@@ -352,7 +342,6 @@ mod tests {
     #[test]
     fn organizational_labels_go_on_volume_create() {
         let mut request = volume_request();
-        // The new field is absent on unlabeled requests to older servers.
         assert!(
             serde_json::to_value(&request)
                 .unwrap()
