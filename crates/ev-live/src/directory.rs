@@ -976,6 +976,9 @@ impl Directory {
     /// Stores `incoming` in the map, with counters and parent links,
     /// without placing it in the rows. Returns the stored summary.
     fn put(&mut self, mut incoming: Summary, mark: u32) -> Arc<Summary> {
+        fn binding(s: &Summary) -> Option<(&SessionKey, &Arc<str>)> {
+            s.parent.as_ref().map(|p| (p, &s.title))
+        }
         incoming.depth = self.depth_under(&incoming);
         self.count(incoming.status, true);
         let summary = Arc::new(incoming);
@@ -993,9 +996,6 @@ impl Directory {
                 position: u32::MAX,
             });
         self.index.put(entry, self.stale_order);
-        fn binding(s: &Summary) -> Option<(&SessionKey, &Arc<str>)> {
-            s.parent.as_ref().map(|p| (p, &s.title))
-        }
         if old.as_deref().and_then(binding) != binding(&summary) {
             self.child_names = None;
         }
