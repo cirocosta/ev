@@ -531,7 +531,7 @@ fn github_mcp_merges_the_checked_head_with_session_permissions() {
                 assert_eq!(status["phase"], "applied");
                 assert_eq!(
                     status["receipt"],
-                    json!({"number":3,"merged":true,"sha":"9".repeat(40),"merge_method":"rebase"})
+                    json!({"number":3,"merged":true,"sha":"9".repeat(40),"merge_method":"rebase","base":"main"})
                 );
                 assert_eq!(
                     fixture.world.lock().unwrap().extra["sent"],

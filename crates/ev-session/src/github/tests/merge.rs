@@ -10,6 +10,12 @@ pub(crate) fn route(world: &mut World, request: &Request, url: &str) -> Reply {
             json!({"permissions": {"push": true, "pull": true}, "default_branch": "main",
                 "allow_squash_merge": true, "allow_merge_commit": false, "allow_rebase_merge": true}),
         ),
+        ("GET", PULL)
+            if world.extra["unreadable_after_merge"] == true
+                && world.extra["pull"]["merged"] == true =>
+        {
+            Reply::Json(404, json!({"message": "Not Found"}))
+        }
         ("GET", PULL) => {
             let Reply::Json(200, mut pull) = github(world, request, url) else {
                 panic!("missing fixture pull request");
@@ -36,6 +42,9 @@ pub(crate) fn route(world: &mut World, request: &Request, url: &str) -> Reply {
                 "merge_commit_sha": "9".repeat(40),
                 "merged_by": {"login": world.extra["by"].as_str().unwrap_or("owner")},
             });
+            if let Some(base) = world.extra["retarget_on_merge"].as_str() {
+                world.extra["pull"]["base"] = json!({"ref": base, "repo": {"full_name": "o/r"}});
+            }
             match world.after_apply {
                 Some("drop") => Reply::Drop,
                 _ => Reply::Json(200, json!({"merged": true, "sha": "9".repeat(40)})),
@@ -62,7 +71,7 @@ fn a_merge_pins_the_head_and_applies_once() {
     assert_eq!(status["phase"], "applied", "{status}");
     assert_eq!(
         status["receipt"],
-        json!({"number": 3, "merged": true, "sha": "9".repeat(40), "merge_method": "squash"})
+        json!({"number": 3, "merged": true, "sha": "9".repeat(40), "merge_method": "squash", "base": "main"})
     );
     assert_eq!(
         fixture.world.lock().unwrap().extra["sent"],
@@ -72,6 +81,33 @@ fn a_merge_pins_the_head_and_applies_once() {
     let again = run(owner.submit(OWNER, REPO, "desk", merge())).unwrap();
     assert_eq!(again["phase"], "applied");
     assert_eq!(fixture.count("PUT", MERGE), 1);
+}
+
+#[test]
+fn a_successful_merge_reports_a_retargeted_or_unverified_base() {
+    for (extra, base, warning) in [
+        (
+            json!({"retarget_on_merge": "next"}),
+            json!("next"),
+            "Merged into next, not the requested branch main",
+        ),
+        (
+            json!({"unreadable_after_merge": true}),
+            Value::Null,
+            "Merge succeeded, but the target branch is unverified",
+        ),
+    ] {
+        let fixture = Fixture::start(route);
+        let home = home();
+        let owner = service(&fixture, home.path(), "t1");
+        fixture.world.lock().unwrap().extra = extra;
+        let status = run(owner.submit(OWNER, REPO, "desk", merge())).unwrap();
+        assert_eq!(status["phase"], "applied", "{status}");
+        assert_eq!(status["receipt"]["base"], base);
+        assert_eq!(status["receipt"]["warning"], warning);
+        assert_eq!(fixture.count("PUT", MERGE), 1);
+        assert_eq!(fixture.count("GET", PULL), 2);
+    }
 }
 
 #[test]
