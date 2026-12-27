@@ -65,8 +65,8 @@ fn install_from(directory: &Path, defaults: &[(&str, &str)]) -> Vec<String> {
 }
 
 /// Writes `text` if the file is as ev left it, and returns the digest to
-/// record. A file that already holds `text` is recorded without a write, so a
-/// server stopped before it saved the record does not disown the file.
+/// record. A recorded file that already holds `text` needs no write: the server
+/// stopped before it saved the record. An unrecorded one is someone's copy.
 fn install_file(path: &Path, text: &str, recorded: Option<&String>) -> Result<Option<String>> {
     let parent = path.parent().expect("a skill has a directory");
     let wanted = digest(text.as_bytes());
@@ -79,7 +79,7 @@ fn install_file(path: &Path, text: &str, recorded: Option<&String>) -> Result<Op
         Err(error) if error.kind() == ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    if found.as_ref() == Some(&wanted) {
+    if recorded.is_some() && found.as_ref() == Some(&wanted) {
         return Ok(Some(wanted));
     }
     if found.as_ref() != recorded {
@@ -169,6 +169,10 @@ mod tests {
         std::os::unix::fs::symlink(&own, skills.join("b")).unwrap();
         let defaults = [(NAME, "ev"), ("b/SKILL.md", "ev"), ("c/SKILL.md", "ev")];
         assert_eq!(install_from(&skills, &defaults), [""; 0]);
+        assert_eq!(fs::read_to_string(skills.join(NAME)).unwrap(), "mine");
+        // nor is a copy someone made of the same text.
+        assert_eq!(install_from(&skills, &[(NAME, "mine")]), [""; 0]);
+        assert_eq!(install_from(&skills, &[(NAME, "next")]), [""; 0]);
         assert_eq!(fs::read_to_string(skills.join(NAME)).unwrap(), "mine");
         assert!(!own.join("SKILL.md").exists(), "not written through a link");
         assert!(skills.join("c/SKILL.md").exists());
