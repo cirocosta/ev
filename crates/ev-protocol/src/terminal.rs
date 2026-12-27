@@ -11,12 +11,8 @@ pub const MAX_INPUT: usize = 64 << 10;
 /// makes the frames of a slow link small.
 pub const DEFLATE_HEADER: &str = "x-ev-terminal-deflate";
 /// The query parameter by which a viewer names its [`Appearance`] when it
-/// creates or attaches to a terminal. An older server ignores it.
+/// creates or attaches to a terminal.
 pub const APPEARANCE_QUERY: &str = "appearance";
-/// The attachment response header by which a server says it takes
-/// [`Input::Appearance`]. A viewer sends that input only when it is present,
-/// since an older server refuses a command it cannot decode.
-pub const APPEARANCE_HEADER: &str = "x-ev-terminal-appearance";
 pub const MAX_ROWS: usize = 5000;
 pub const MAX_COLS: u16 = 500;
 pub const MAX_LINES: u16 = 200;
@@ -102,8 +98,7 @@ pub enum Input {
     /// The viewer has taken the state of this revision. The owner paces
     /// what it sends by these reports, not by what a socket buffer accepts.
     Seen(u64),
-    /// The controller's appearance changed. Sent only to a server that
-    /// answered the attachment with [`APPEARANCE_HEADER`].
+    /// The controller's appearance changed.
     Appearance(Appearance),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]

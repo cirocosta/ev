@@ -401,7 +401,7 @@ A terminal is a shell that the server runs in a session's working directory.
 | `GET /v1/terminals/{id}/attach` | client | Upgrades the connection to a WebSocket that carries the terminal's input and output. Requires an HTTP/1.1 upgrade. Optional query `appearance`: `light` or `dark`. |
 | `DELETE /v1/terminals/{id}` | client | Closes the terminal and ends its shell. |
 
-`appearance=light` selects the light palette; otherwise it is dark. It applies before shell start and is ignored on a repeated create. On attach the new controller's palette replaces the current one. Send palette changes only if the upgrade returned `x-ev-terminal-appearance: 1` (older servers close on unknown input); stale attachments cannot change it. A palette update does not resend rows. Limits: 32 live terminals, 128 attachments (`409` past either). Terminals do not survive restart. See the [binary frame format](../crates/ev-protocol/src/terminal.rs).
+`appearance=light` selects the light palette; otherwise it is dark. It applies before shell start and is ignored on a repeated create. On attach the new controller's palette replaces the current one. The current attachment may change the palette; stale attachments cannot. A palette update does not resend rows. Limits: 32 live terminals, 128 attachments (`409` past either). Terminals do not survive restart. See the [binary frame format](../crates/ev-protocol/src/terminal.rs).
 
 ## Peers
 Peer routes let sessions find and message each other. They read committed logs without loading or waking a session. The native `session_list` tool applies its filters to the returned candidate page; these routes do not take filter parameters.
