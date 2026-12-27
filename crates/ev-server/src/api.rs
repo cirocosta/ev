@@ -199,7 +199,6 @@ pub(crate) fn info(call: &Call) -> Reply {
     let providers = app.providers.info()?;
     let mut capabilities = vec![
         ev_protocol::SESSION_INPUTS_CAPABILITY,
-        "session-page-v1",
         ev_protocol::session_labels::CAPABILITY,
         ev_protocol::ASSISTANT_CAPABILITY,
     ];

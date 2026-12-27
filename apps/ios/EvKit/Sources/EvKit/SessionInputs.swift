@@ -16,7 +16,7 @@ public struct SessionInput: Decodable, Sendable {
     }
 }
 
-/// One page from a `session-page-v1` server.
+/// One page of the session directory.
 public struct SessionPage: Decodable, Sendable {
     public let sessions: [SessionInfo]
     public let nextCursor: String?
@@ -44,7 +44,7 @@ public extension EvClient {
         return input
     }
 
-    /// Fetch one page. Call only when the server advertises `session-page-v1`.
+    /// Fetch one page of the session directory.
     func sessionPage(
         limit: Int? = nil, status: [String]? = nil, topLevel: Bool? = nil, cursor: String? = nil
     ) async throws -> SessionPage {
