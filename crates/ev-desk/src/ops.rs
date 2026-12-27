@@ -678,6 +678,11 @@ impl Desk {
                     self.open_draft();
                 }
             }
+            Action::AssistantDetails => {
+                if let Some(who) = self.active_key().and_then(|key| self.named_identity(key)) {
+                    self.edit_named_assistant(who);
+                }
+            }
             Action::Palette => self.toggle_palette(crate::palette::Scope::All),
             Action::Files => self.toggle_palette(crate::palette::Scope::Files),
             Action::Voice => self.toggle_voice(),
@@ -849,6 +854,9 @@ impl Desk {
         // a deletion that runs would end without its report
         if self.deleting.is_some() {
             self.notify(crate::archives_ops::QUIT_DELETING.to_owned());
+            return true;
+        }
+        if self.review_home_setup() {
             return true;
         }
         if let Some((&serial, _)) = self

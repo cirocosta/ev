@@ -45,7 +45,7 @@ fn small_field(ui: &Ui, styles: &Styles) -> TextFieldStyle {
     style
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Kind {
     Git,
     Pull,
@@ -67,7 +67,8 @@ pub(crate) fn source_prefixes() -> impl Iterator<Item = &'static str> {
     ["gh:", "gh-pr:", "jira:", "git:"].into_iter()
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Source {
     pub(crate) kind: Kind,
     /// The folder the session sees it under.
@@ -151,6 +152,64 @@ impl Source {
         }
     }
 
+    /// A saved pill has separate fields: `#` in an edited branch is data,
+    /// not a delimiter in the mention grammar.
+    fn valid_saved(&self) -> bool {
+        if !valid_name(&self.name)
+            || self
+                .url
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+            || [&self.label, &self.detail, &self.branch]
+                .iter()
+                .any(|s| s.chars().any(char::is_control))
+        {
+            return false;
+        }
+        if self.kind != Kind::Git && !(self.branch.is_empty() && self.commit.is_empty()) {
+            return false;
+        }
+        match self.kind {
+            Kind::Git => {
+                self.branch.trim() == self.branch
+                    && valid_pin(&self.commit)
+                    && !self.url.contains('#')
+                    && git_url(&self.url).is_some_and(|(_, shown, label)| {
+                        shown == self.detail && label == self.label
+                    })
+                    && github_page(&self.url).is_none()
+            }
+            Kind::Pull => matches!(pull_url(&self.url, Some(&self.name)),
+                Some(Reading::Ready { source, .. }) if source == *self),
+            Kind::Jira => {
+                !self.detail.is_empty()
+                    && ev_protocol::valid_jira_issue_key(&self.label)
+                    && self
+                        .url
+                        .strip_prefix("https://")
+                        .and_then(|s| s.split_once("/browse/"))
+                        == Some((&self.detail, &self.label))
+            }
+        }
+    }
+
+    fn from_input(input: &ev_protocol::VolumeInput) -> Option<Self> {
+        let (kind, url) = if !input.pull_request.is_empty() {
+            ("gh-pr", &input.pull_request)
+        } else if !input.jira.is_empty() {
+            ("jira", &input.jira)
+        } else {
+            ("git", &input.repository)
+        };
+        let Reading::Ready { mut source, .. } = read(&format!("{}={kind}:{url}", input.name))
+        else {
+            return None;
+        };
+        source.branch.clone_from(&input.branch);
+        source.commit.clone_from(&input.commit);
+        (source.valid_saved() && source.input() == *input).then_some(source)
+    }
+
     /// The input the server copies into the session, for a source.
     fn input(&self) -> ev_protocol::VolumeInput {
         let mut input = ev_protocol::VolumeInput {
@@ -226,6 +285,10 @@ fn valid_name(name: &str) -> bool {
     ev_protocol::valid_input_name(name, false)
 }
 
+fn valid_pin(commit: &str) -> bool {
+    commit.is_empty() || (commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// The repository part of a Git URL: its transport, host/path for
 /// display, and the folder it would be cloned as.
 fn git_url(url: &str) -> Option<(&'static str, String, String)> {
@@ -267,6 +330,12 @@ fn github_path(url: &str) -> Option<&str> {
         .or_else(|| url.strip_prefix("http://"))?
         .split_once('/')?;
     is_github(host).then_some(path)
+}
+
+fn github_page(url: &str) -> Option<(&str, &str, &str)> {
+    let (owner, rest) = github_path(url)?.split_once('/')?;
+    let (repo, page) = rest.split_once('/')?;
+    (!page.is_empty()).then_some((owner, repo, page))
 }
 
 /// A pull request by its web address on GitHub or any other host:
@@ -437,11 +506,7 @@ fn read_grammar(token: &str) -> Reading {
                 Some((url, _)) if github_path(url).is_some() => (url, "", ""),
                 _ => (url, branch, commit),
             };
-            if let Some((owner, repo, page)) = github_path(url).and_then(|path| {
-                let (owner, rest) = path.split_once('/')?;
-                let (repo, page) = rest.split_once('/')?;
-                (!page.is_empty()).then_some((owner, repo, page))
-            }) {
+            if let Some((owner, repo, page)) = github_page(url) {
                 return Reading::Wrong(format!(
                     "\u{201c}{page}\u{201d} is a page of {owner}/{repo}: use {owner}/{repo}, \
                      then #branch if not the default"
@@ -488,9 +553,7 @@ fn read_grammar(token: &str) -> Reading {
                     ))
                 };
             };
-            if !commit.is_empty()
-                && (commit.len() != 40 || !commit.chars().all(|c| c.is_ascii_hexdigit()))
-            {
+            if !valid_pin(commit) {
                 return Reading::Wrong("A commit is its full 40-character hash".into());
             }
             let folder = folder(&inferred);
@@ -661,10 +724,13 @@ pub(crate) fn token_at(text: &str, caret: usize) -> Option<(usize, usize)> {
 /// The reading of the token under the caret of `field`, unless Escape
 /// kept that token as plain text: the token's range after `@`, and what
 /// it reads.
-fn reading_of(field: &TextFieldState, literal: &[Range<usize>]) -> Option<(Range<usize>, Reading)> {
+fn reading_of(field: &TextFieldState, refs: &Refs) -> Option<(Range<usize>, Reading)> {
+    if refs.literal_prompt() {
+        return None;
+    }
     let text = field.text();
     let (start, end) = token_at(text, field.selection().1)?;
-    if kept_at(literal, start, end) {
+    if !refs.unattached_token(start, end) {
         return None;
     }
     read_in(&text[start + 1..end]).map(|reading| (start + 1..end, reading))
@@ -833,14 +899,16 @@ impl ev_ui::TextFieldHook for StripKeys<'_> {
         if m.alt() || m.shift() {
             return false;
         }
-        let Some((_, reading)) = reading_of(state, &self.refs.literal) else {
+        let Some((_, reading)) = reading_of(state, self.refs) else {
             return false;
         };
         match (key.key, &reading) {
             (Key::Tab | Key::Enter, Reading::Ready { .. }) => end_token(state),
             (Key::Escape, _) => {
                 let token = token_at(state.text(), state.selection().1);
-                self.refs.literal.extend(token.map(|(s, e)| s..e));
+                if let Some((start, end)) = token {
+                    self.refs.keep_literal(start..end);
+                }
             }
             _ => return false,
         }
@@ -859,7 +927,7 @@ impl ev_ui::TextFieldHook for StripKeys<'_> {
             return takes_tab;
         }
         matches!(
-            reading_of(state, &self.refs.literal),
+            reading_of(state, self.refs),
             Some((_, Reading::Ready { .. }))
         )
     }
@@ -868,8 +936,10 @@ impl ev_ui::TextFieldHook for StripKeys<'_> {
 /// A source referenced inline: its label stands in the text, drawn as a
 /// pill, at `range`. The id keeps an open editor on its pill while others
 /// come and go.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Pill {
+    #[serde(skip)]
     pub(crate) id: u64,
     pub(crate) range: Range<usize>,
     pub(crate) source: Source,
@@ -901,9 +971,17 @@ fn pill_range(pill: &mut Pill) -> &mut Range<usize> {
     &mut pill.range
 }
 
-/// A bare range, for [`shift`].
-fn bare(range: &mut Range<usize>) -> &mut Range<usize> {
-    range
+/// Extending or joining a word changes the token even when none of its
+/// old bytes were replaced. Escape applies only to the complete word.
+fn shift_literals(ranges: &mut Vec<Range<usize>>, text: &str, edit: (usize, usize, usize)) {
+    shift(ranges, |r| r, edit);
+    ranges.retain(|r| {
+        text.get(..r.start)
+            .is_some_and(|s| s.chars().next_back().is_none_or(char::is_whitespace))
+            && text
+                .get(r.end..)
+                .is_some_and(|s| s.chars().next().is_none_or(char::is_whitespace))
+    });
 }
 
 /// The one edit between `old` and `new`: where it starts, where it ends
@@ -955,6 +1033,8 @@ type CaretRead = ((u64, usize, usize), Option<(Range<usize>, Reading)>);
 #[derive(Default)]
 pub(crate) struct Refs {
     pub(crate) pills: Vec<Pill>,
+    /// A recovered prompt is literal, even after removing its last attachment.
+    recovered: Option<Vec<(u64, Source)>>,
     next_id: u64,
     /// The message as the pills last knew it.
     known: String,
@@ -983,6 +1063,109 @@ pub(crate) struct Refs {
 }
 
 impl Refs {
+    // A pill label is display text, not part of a new source's address.
+    fn unattached_token(&self, start: usize, end: usize) -> bool {
+        let next = self.pills.partition_point(|p| p.range.end <= start);
+        self.pills.get(next).is_none_or(|p| p.range.start >= end)
+            && !kept_at(&self.literal, start, end)
+    }
+
+    pub(crate) fn keep_literal(&mut self, token: Range<usize>) {
+        self.literal
+            .retain(|r| r.end <= token.start || r.start >= token.end);
+        self.literal.push(token);
+        self.scan = None;
+        self.caret_read = None;
+    }
+
+    pub(crate) fn valid_spans(text: &str, pills: &[Pill], literal: &[Range<usize>]) -> bool {
+        let mut ranges: Vec<_> = pills.iter().map(|p| &p.range).chain(literal).collect();
+        ranges.sort_unstable_by_key(|r| r.start);
+        let mut end = 0;
+        for r in ranges {
+            if r.start < end || text.get(r.clone()).is_none_or(str::is_empty) {
+                return false;
+            }
+            end = r.end;
+        }
+        literal.iter().all(|r| text[r.clone()].starts_with('@'))
+            && pills
+                .iter()
+                .all(|p| text[p.range.clone()] == p.source.label)
+    }
+
+    pub(crate) fn from_saved(
+        text: &str,
+        mut pills: Vec<Pill>,
+        literal: Vec<Range<usize>>,
+    ) -> Option<Self> {
+        if !Self::valid_spans(text, &pills, &literal) {
+            return None;
+        }
+        pills.sort_by_key(|p| p.range.start);
+        for (id, pill) in pills.iter_mut().enumerate() {
+            if !pill.source.valid_saved() {
+                return None;
+            }
+            pill.id = id as u64;
+        }
+        Some(Self {
+            next_id: pills.len() as u64,
+            known: text.to_owned(),
+            pills,
+            literal,
+            ..Self::default()
+        })
+    }
+
+    pub(crate) fn recorded(inputs: &[ev_protocol::VolumeInput]) -> Result<Self, String> {
+        let mut recovered: Vec<(u64, Source)> = Vec::with_capacity(inputs.len());
+        for (id, input) in inputs.iter().enumerate() {
+            let source = Source::from_input(input)
+                .filter(|s| !recovered.iter().any(|(_, other)| other.name == s.name))
+                .ok_or_else(|| format!("Home cannot edit the recorded source '{}'.", input.name))?;
+            recovered.push((id as u64, source));
+        }
+        Ok(Self {
+            next_id: inputs.len() as u64,
+            recovered: Some(recovered),
+            ..Self::default()
+        })
+    }
+
+    pub(crate) fn literal_prompt(&self) -> bool {
+        self.recovered.is_some()
+    }
+
+    pub(crate) fn leave_recovery(&mut self) {
+        debug_assert!(!self.has_attachments());
+        self.recovered = None;
+    }
+
+    pub(crate) fn has_attachments(&self) -> bool {
+        self.recovered
+            .as_ref()
+            .is_some_and(|items| !items.is_empty())
+    }
+
+    pub(crate) fn sources(&self) -> impl Iterator<Item = (u64, &Source, Option<&Range<usize>>)> {
+        self.pills
+            .iter()
+            .map(|p| (p.id, &p.source, Some(&p.range)))
+            .chain(
+                self.recovered
+                    .iter()
+                    .flatten()
+                    .map(|(id, s)| (*id, s, None)),
+            )
+    }
+
+    fn source(&self, id: u64) -> Option<&Source> {
+        self.sources()
+            .find(|(key, ..)| *key == id)
+            .map(|(_, s, _)| s)
+    }
+
     /// Takes `message` as it is, with no pills: a text set from outside.
     pub(crate) fn reset(&mut self, message: &TextFieldState) {
         self.pills.clear();
@@ -1012,7 +1195,7 @@ impl Refs {
         message.insert(with);
         let edit = (range.start, range.end, with.len());
         shift(&mut self.pills, pill_range, edit);
-        shift(&mut self.literal, bare, edit);
+        shift_literals(&mut self.literal, message.text(), edit);
         message.text().clone_into(&mut self.known);
     }
 
@@ -1029,7 +1212,7 @@ impl Refs {
     /// ended in the old text, and how many bytes it put there.
     fn follow(&mut self, message: &TextFieldState) -> Option<(usize, usize, usize)> {
         let new = message.text();
-        if new == self.known || message.composition().is_some() {
+        if self.literal_prompt() || new == self.known || message.composition().is_some() {
             return None;
         }
         // an edit leaves the caret at its end. the same word twice in a row
@@ -1092,7 +1275,7 @@ impl Refs {
         } else {
             shift(&mut self.pills, pill_range, (from, old_end, new_len));
         }
-        shift(&mut self.literal, bare, (from, old_end, new_len));
+        shift_literals(&mut self.literal, new, (from, old_end, new_len));
         // a redo: a token kept above is its label again, in its place;
         // an ordinary edit that reads the same is only words
         let redone = message.redone();
@@ -1145,8 +1328,10 @@ impl Refs {
     }
 
     pub(crate) fn open_pill(&mut self, id: u64) {
-        let Some(pill) = self.pill(id) else { return };
-        let (name, branch) = (pill.source.name.clone(), pill.source.branch.clone());
+        let Some(source) = self.source(id) else {
+            return;
+        };
+        let (name, branch) = (source.name.clone(), source.branch.clone());
         self.open = Some(id);
         self.name.set_text(&name);
         self.branch.set_text(&branch);
@@ -1166,7 +1351,7 @@ impl Refs {
         let Some(id) = self.open else {
             return true;
         };
-        let Some(source) = self.pill(id).map(|p| p.source.clone()) else {
+        let Some(source) = self.source(id).cloned() else {
             return true;
         };
         let name = self.name.text().trim().to_owned();
@@ -1176,20 +1361,35 @@ impl Refs {
             );
             return false;
         }
-        if self.taken(&name, &source, &[]) {
+        if self.taken(&name, &source, &[])
+            || self
+                .recovered
+                .iter()
+                .flatten()
+                .any(|(key, s)| *key != id && s.name == name)
+        {
             self.name_error = Some(format!("Another source is already ./{name}"));
             return false;
         }
         let branch = self.branch.text().trim().to_owned();
         self.edits += 1;
-        for pill in &mut self.pills {
-            if pill.source.same_as(&source) {
-                pill.source.name.clone_from(&name);
-                // a commit belongs to its branch: another branch drops it
-                if pill.source.kind == Kind::Git && pill.source.branch != branch {
-                    pill.source.branch.clone_from(&branch);
-                    pill.source.commit.clear();
-                }
+        let inline = self
+            .pills
+            .iter_mut()
+            .filter(|p| p.source.same_as(&source))
+            .map(|p| &mut p.source);
+        let recovered = self
+            .recovered
+            .iter_mut()
+            .flatten()
+            .filter(|(key, _)| *key == id)
+            .map(|(_, s)| s);
+        for s in inline.chain(recovered) {
+            s.name.clone_from(&name);
+            // a commit belongs to its branch: another branch drops it
+            if s.kind == Kind::Git && s.branch != branch {
+                s.branch.clone_from(&branch);
+                s.commit.clear();
             }
         }
         self.close_editor();
@@ -1236,6 +1436,12 @@ impl Refs {
 
     /// Removes the pill with the open editor, its words, and one space.
     pub(crate) fn remove_open(&mut self, message: &mut TextFieldState) {
+        if let (Some(items), Some(id)) = (&mut self.recovered, self.open) {
+            items.retain(|(key, _)| *key != id);
+            self.edits += 1;
+            self.close_editor();
+            return;
+        }
         self.follow_edits(message);
         let Some(range) = self
             .open
@@ -1276,11 +1482,14 @@ impl Refs {
         message: &mut TextFieldState,
         ends: &dyn Fn(&str, usize) -> bool,
     ) -> bool {
+        if self.literal_prompt() {
+            return false;
+        }
         let text = message.text().to_owned();
         let caret = message.selection().1;
         let mut found: Vec<(usize, usize, Source)> = tokens(&text)
             .filter(|&(_, end)| ends(&text, end))
-            .filter(|&(start, end)| !kept_at(&self.literal, start, end))
+            .filter(|&(start, end)| self.unattached_token(start, end))
             .filter_map(|(start, end)| match read_in(&text[start + 1..end]) {
                 Some(Reading::Ready { source, .. }) => Some((start, end, source)),
                 _ => None,
@@ -1321,11 +1530,14 @@ impl Refs {
     /// caret is, in the draft as it is now. Scanned once per text revision
     /// and kept-as-text set, not on every frame.
     pub(crate) fn unresolved_all(&mut self, message: &TextFieldState) -> &[Range<usize>] {
+        if self.literal_prompt() {
+            return &[];
+        }
         let key = (message.revision(), self.literal.len());
         if self.scan.as_ref().is_none_or(|(at, _)| *at != key) {
             let text = message.text();
             let found = tokens(text)
-                .filter(|&(start, end)| !kept_at(&self.literal, start, end))
+                .filter(|&(start, end)| self.unattached_token(start, end))
                 .filter(|&(start, end)| {
                     matches!(
                         read_in(&text[start + 1..end]),
@@ -1366,7 +1578,7 @@ impl Refs {
             self.literal.len(),
         );
         if self.caret_read.as_ref().is_none_or(|(at, _)| *at != key) {
-            let read = reading_of(message, &self.literal);
+            let read = reading_of(message, self);
             self.caret_read = Some((key, read));
         }
         let (_, read) = self.caret_read.as_ref()?;
@@ -1442,6 +1654,9 @@ impl Refs {
 
     /// The inputs the pills' sources become, each source once.
     pub(crate) fn inputs(&self) -> Vec<ev_protocol::VolumeInput> {
+        if let Some(items) = &self.recovered {
+            return items.iter().map(|(_, s)| s.input()).collect();
+        }
         let mut seen: Vec<&Source> = Vec::new();
         let mut inputs = Vec::new();
         for pill in &self.pills {
@@ -1455,6 +1670,56 @@ impl Refs {
     }
 }
 
+pub(crate) const ATTACHMENTS: Id = Id::new("attachments");
+
+pub(crate) fn attachment_button(id: u64) -> Id {
+    Id::new("attachment").with(id)
+}
+
+/// Separate controls: their IDs have no positions in the message field.
+pub(crate) fn attachments(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, refs: &mut Refs) {
+    let Some(items) = &refs.recovered else { return };
+    ui.label(
+        ATTACHMENTS,
+        "Sources · @ words in the message stay text",
+        &styles.small,
+        true,
+    );
+    let mut clicked = None;
+    for (id, source) in items {
+        if button(
+            ui,
+            styles,
+            Some(marks),
+            attachment_button(*id),
+            Button::new(ButtonKind::Secondary, &source.name).icon(source.kind.icon()),
+        ) {
+            clicked = Some(*id);
+        }
+    }
+    if let Some(id) = clicked {
+        refs.open_pill(id);
+    }
+}
+
+fn source_heading(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, source: &Source) {
+    icons::declare(
+        ui,
+        marks,
+        Id::new("i"),
+        source.kind.icon(),
+        icon::ROW,
+        role::BLUE,
+    );
+    ui.label(Id::new("label"), &source.label, &styles.ui_medium, false);
+    ui.label(
+        Id::new("from"),
+        &source.detail,
+        &ink(&styles.label, role::TEXT_2),
+        false,
+    );
+}
+
 /// The editor of the open pill, under the message: where the source
 /// comes from, its folder name, a repository's branch, Done and Remove.
 /// It takes focus; Enter applies, Escape closes, both return to the text.
@@ -1465,11 +1730,7 @@ pub(crate) fn editor(
     refs: &mut Refs,
     message: &mut TextFieldState,
 ) {
-    let Some(source) = refs
-        .open
-        .and_then(|id| refs.pill(id))
-        .map(|p| p.source.clone())
-    else {
+    let Some(source) = refs.open.and_then(|id| refs.source(id)).cloned() else {
         return;
     };
     let panel = Style::column()
@@ -1487,25 +1748,24 @@ pub(crate) fn editor(
     let mut remove = false;
     let mut close = false;
     let focus = std::mem::take(&mut refs.focus_editor) && ui.focus_requests_allowed();
+    let recovered = refs.literal_prompt();
     ui.container(Id::new("editor"), &panel, |ui| {
+        let mut origin = |ui: &mut Ui| source_heading(ui, styles, marks, &source);
+        // Keep long endpoints from pushing the recovered source's Remove off screen.
+        if recovered {
+            ui.container(Id::new("origin"), &row, &mut origin);
+        }
         ui.container(Id::new("row"), &row, |ui| {
-            icons::declare(
-                ui,
-                marks,
-                Id::new("i"),
-                source.kind.icon(),
-                icon::ROW,
-                role::BLUE,
-            );
-            ui.label(Id::new("label"), &source.label, &styles.ui_medium, false);
-            ui.label(
-                Id::new("from"),
-                &source.detail,
-                &ink(&styles.label, role::TEXT_2),
-                false,
-            );
-            ui.spacer(Sizing::GROW, Sizing::Fixed(0.0));
-            let w = Style::row().size(Sizing::Fixed(140.0), Sizing::FIT);
+            if !recovered {
+                origin(ui);
+                ui.spacer(Sizing::GROW, Sizing::Fixed(0.0));
+            }
+            let width = if recovered {
+                Sizing::grow_between(0.0, 140.0)
+            } else {
+                Sizing::Fixed(140.0)
+            };
+            let w = Style::row().size(width, Sizing::FIT);
             ui.container(Id::new("name-box"), &w, |ui| {
                 if focus {
                     ui.focus(Id::new("name"));
@@ -1800,6 +2060,82 @@ mod tests {
         let ssh = &refs.pills[0].source;
         assert_eq!((ssh.name.as_str(), ssh.branch.as_str()), ("fonts", "v2"));
         assert_eq!(refs.pills[1].source.detail, "github.com/cirocosta/ev");
+    }
+
+    #[test]
+    fn saved_references_require_disjoint_utf8_labels_and_valid_sources() {
+        let Reading::Ready { source, .. } = read("acme/app") else {
+            panic!("source")
+        };
+        let pill = Pill {
+            id: 42,
+            range: 3..6,
+            source,
+        };
+        let text = "é app @raw";
+        let literal = std::iter::once(7..11).collect::<Vec<_>>();
+        let restored = Refs::from_saved(text, vec![pill.clone()], literal.clone()).unwrap();
+        assert_eq!(restored.pills[0].id, 0);
+        for range in [1..6, 3..3, 2..5, 7..12] {
+            assert!(
+                Refs::from_saved(
+                    text,
+                    vec![Pill {
+                        range,
+                        ..pill.clone()
+                    }],
+                    literal.clone()
+                )
+                .is_none()
+            );
+        }
+        assert!(
+            Refs::from_saved(text, vec![pill.clone(), pill.clone()], literal.clone()).is_none()
+        );
+        assert!(Refs::from_saved("@types/nodes", vec![], vec![0..11, 0..12]).is_none());
+        for token in [
+            "folder=git:https://github.com/acme/répo",
+            "gh-pr:acme/app#32",
+            "jira:https://example.test/jira/browse/APP-4",
+        ] {
+            let Reading::Ready { mut source, .. } = read(token) else {
+                panic!("{token}")
+            };
+            assert!(source.valid_saved(), "{token}");
+            if source.kind != Kind::Git {
+                source.branch = "unexpected".into();
+                assert!(!source.valid_saved());
+            }
+        }
+        let source = &pill.source;
+        for invalid in [
+            Source {
+                name: "../escape".into(),
+                ..source.clone()
+            },
+            Source {
+                url: "no-endpoint".into(),
+                ..source.clone()
+            },
+            Source {
+                commit: "short".into(),
+                ..source.clone()
+            },
+            Source {
+                branch: "foo\nbar".into(),
+                ..source.clone()
+            },
+            Source {
+                detail: "misleading".into(),
+                ..source.clone()
+            },
+            Source {
+                kind: Kind::Pull,
+                ..source.clone()
+            },
+        ] {
+            assert!(!invalid.valid_saved());
+        }
     }
 
     #[test]

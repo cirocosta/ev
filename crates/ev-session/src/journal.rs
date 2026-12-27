@@ -264,14 +264,18 @@ impl Journal {
     /// `after`, as their lines, and the cursor after them.
     #[cfg(test)]
     pub(crate) fn read_after(path: &Path, after: u64) -> Result<(Vec<u8>, u64)> {
+        let (file, metadata) = open_bounded_with_metadata(path)?;
         let (lines, next, _) =
-            Self::read_records(&open_bounded(path)?, 0, u64::MAX, 0, after, 0, |_, _| {})?;
+            Self::read_records(&file, 0, metadata.len(), 0, after, 0, |_, _| {})?;
         Ok((lines, next))
     }
     /// The records of a journal no session holds after the first `after`,
     /// read from byte `offset` of `file` up to byte `limit`, where record
     /// `base` ends, as
     /// their lines; the cursor after them; and the byte where they end.
+    /// `limit` is at most the length that was checked when `file` was
+    /// opened: it is the size of the buffer, and another process can make
+    /// the file longer at any time.
     /// It stops at a line that is not the next record, as one still being
     /// written; the first `checked` records an earlier read already found
     /// whole are only counted, and any other record it passes is checked
@@ -287,12 +291,13 @@ impl Journal {
         checked: u64,
         mut ended: impl FnMut(u64, u64),
     ) -> Result<(Vec<u8>, u64, u64)> {
-        let mut bytes = Vec::new();
+        // a bounded reader gives no size hint: without this the buffer
+        // grows to a long journal's size by doubling.
+        let unread = limit.saturating_sub(offset);
+        let mut bytes = reserved(usize::try_from(unread).unwrap_or(usize::MAX))?;
         let mut reader = file;
         reader.seek(std::io::SeekFrom::Start(offset))?;
-        reader
-            .take(limit.saturating_sub(offset))
-            .read_to_end(&mut bytes)?;
+        reader.take(unread).read_to_end(&mut bytes)?;
         let mut start = 0;
         let mut count = base;
         let shorter = || {
@@ -323,8 +328,13 @@ impl Journal {
             count += 1;
             ended(count, offset + end as u64);
         }
-        bytes.truncate(end);
-        bytes.drain(..start);
+        if end - start < bytes.capacity() {
+            // a viewer may hold these for long: not with the records
+            // before its cursor.
+            let mut lines = reserved(end - start)?;
+            lines.extend_from_slice(&bytes[start..end]);
+            bytes = lines;
+        }
         Ok((bytes, count, offset + end as u64))
     }
     /// The journal at `path` opened to read, as no writer would.
@@ -752,6 +762,13 @@ pub(crate) fn sync(file: &File) -> std::io::Result<Duration> {
     let took = start.elapsed();
     crate::timing::SYNC.record(took);
     synced.map(|()| took)
+}
+
+/// An empty buffer for `len` bytes, or an error when there is no room.
+fn reserved(len: usize) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len)?;
+    Ok(bytes)
 }
 
 pub(super) fn open_bounded(path: &Path) -> Result<File> {
@@ -1554,16 +1571,35 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
+    fn a_read_holds_only_its_records_and_fails_without_room_for_them() {
+        let dir = std::env::temp_dir().join(format!("ev-read-room-{}", crate::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("journal.jsonl");
+        let records = "{\"seq\":1}\n{\"seq\":2}\n{\"seq\":3}\n";
+        std::fs::write(&path, format!("{records}{{\"seq\":")).unwrap();
+        let (file, metadata) = open_bounded_with_metadata(&path).unwrap();
+        let read = |limit, after| Journal::read_records(&file, 0, limit, 0, after, 0, |_, _| {});
+        for after in 0..=3 {
+            let (lines, next, _) = read(metadata.len(), after).unwrap();
+            let skipped = 10 * usize::try_from(after).unwrap();
+            assert_eq!(lines, &records.as_bytes()[skipped..]);
+            assert_eq!((lines.capacity(), next), (lines.len(), 3));
+        }
+        // no allocator has room for this: an error, not an abort.
+        assert_eq!(read(u64::MAX, 0).unwrap_err().code, ErrorCode::Unavailable);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     fn a_cursor_past_a_line_no_read_checked_does_not_mark_it() {
         let dir = std::env::temp_dir().join(format!("ev-read-records-{}", crate::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("journal.jsonl");
         std::fs::write(&path, "{\"seq\":1}\n{\"seq\":2}\nhello\n{\"seq\":4}\n").unwrap();
-        let file = open_bounded(&path).unwrap();
+        let (file, metadata) = open_bounded_with_metadata(&path).unwrap();
         let read = |after, checked| {
             let mut ends = Vec::new();
             let read =
-                Journal::read_records(&file, 0, u64::MAX, 0, after, checked, |records, _| {
+                Journal::read_records(&file, 0, metadata.len(), 0, after, checked, |records, _| {
                     ends.push(records);
                 });
             (

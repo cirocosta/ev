@@ -184,6 +184,7 @@ pub(super) fn adversarial_fence(run: &mut Run) {
 
 pub(super) enum Growth {
     List,
+    FormattedList,
     NestedList,
     Quote,
     Table,
@@ -195,6 +196,7 @@ impl Growth {
     fn text(self, bytes: usize) -> String {
         let (head, row) = match self {
             Self::List => ("", "- an ordinary plain sibling item\n"),
+            Self::FormattedList => ("", "- **Status**: run `cargo test` before publishing.\n"),
             Self::NestedList => ("", "- a parent item\n  - a nested item\n"),
             Self::Quote => ("", "> An ordinary quote paragraph.\n>\n"),
             Self::Table => ("| label | value |\n|---|---:|\n", "| alpha | 12 |\n"),

@@ -236,6 +236,11 @@ pub struct SessionSnap {
     pub running: bool,
     /// Open turn from the authoritative fold, not retained replay rows.
     pub open_turn: Option<Arc<str>>,
+    /// One-based entry position of the open turn within this reset epoch,
+    /// even if it has no command-target ID or reuses one.
+    pub open_turn_entry: Option<usize>,
+    /// Journal start time of the open turn, in Unix milliseconds.
+    pub open_turn_start_ms: Option<i64>,
     /// The running turn executes a shell command, not a model.
     pub human_shell_running: bool,
     pub title: Arc<str>,
@@ -423,6 +428,8 @@ impl SessionSnap {
             fork_seq: None,
             running: false,
             open_turn: None,
+            open_turn_entry: None,
+            open_turn_start_ms: None,
             human_shell_running: false,
             title: Arc::clone(&empty),
             events: 0,
@@ -1196,6 +1203,8 @@ impl Folder {
             snap.fork_seq = self.fork_seq;
             snap.approval_row = None;
             snap.question_row = None;
+            snap.open_turn_entry = None;
+            snap.open_turn_start_ms = None;
             snap.lag = lag;
             snap.reset_epoch = self.reset_epoch;
             // the previous journal stays visible while replay catches up.
@@ -1227,10 +1236,13 @@ impl Folder {
                 first_prompt(&self.transcript)
             };
         }
-        let running = matches!(
-            self.transcript.entries.last(),
-            Some(Entry::Turn(turn)) if turn.end.is_none()
-        );
+        let open = match self.transcript.entries.last() {
+            Some(Entry::Turn(turn)) if turn.end.is_none() => {
+                Some((turn.start.timestamp_millis(), turn.is_human_shell()))
+            }
+            _ => None,
+        };
+        let running = open.is_some();
         let prev_generation = self.generation;
         self.generation += 1;
         let rows_good = self.rows.take_changes(&mut self.changed);
@@ -1292,12 +1304,9 @@ impl Folder {
                 .turn
                 .as_deref()
                 .map(|turn| shared_str(turn, prev.and_then(|p| p.open_turn.as_ref()))),
-            human_shell_running: running
-                && self
-                    .transcript
-                    .turns()
-                    .next_back()
-                    .is_some_and(|turn| turn.end.is_none() && turn.is_human_shell()),
+            open_turn_entry: running.then_some(self.transcript.entries.len()),
+            open_turn_start_ms: open.map(|(start, _)| start),
+            human_shell_running: open.is_some_and(|(_, shell)| shell),
             title: self.title.clone().unwrap_or_else(|| self.opening_title()),
             events: self.events,
             lag,

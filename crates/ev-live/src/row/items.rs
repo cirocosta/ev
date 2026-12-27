@@ -111,7 +111,10 @@ pub(super) fn piece(key: u64, depth: u8, fold: Fold, body: RowBody) -> Piece {
 
 /// Text blocks as pieces; `first` is the part key of the first.
 pub fn text_pieces(blocks: Vec<TextBlock>, first: u64, depth: u8, out: &mut Vec<Piece>) {
-    for (at, block) in blocks.into_iter().enumerate() {
+    for (at, mut block) in blocks.into_iter().enumerate() {
+        if matches!(block.role, Role::User | Role::Answer | Role::Note) {
+            block.message_offset = at;
+        }
         out.push(piece(
             first + at as u64,
             depth,
@@ -334,6 +337,17 @@ pub fn build(
                 detail::attachments(attachments, 1, out);
             } else {
                 message(text, attachments, out);
+                let source = std::num::NonZeroU64::new(*seq);
+                for (i, piece) in out[start..].iter_mut().enumerate() {
+                    match &mut piece.body {
+                        RowBody::Text(block) if block.opens => block.journal_seq = source,
+                        RowBody::Attachments(row) => {
+                            row.journal_seq = source;
+                            row.opens = i == 0;
+                        }
+                        _ => {}
+                    }
+                }
             }
             if cx.transcript.voice.contains_key(input) {
                 for piece in &mut out[start..] {
@@ -387,9 +401,7 @@ pub fn build(
                 && let RowBody::Text(block) = &mut piece.body
             {
                 block.opens = true;
-                if !attached {
-                    block.answer_seq = std::num::NonZeroU64::new(*seq);
-                }
+                block.journal_seq = std::num::NonZeroU64::new(*seq);
             }
             let class = if attached { Class::Run } else { Class::Barrier };
             let mut built = Built::new(id, class, out, start);
@@ -421,7 +433,7 @@ pub fn build(
             let label = match (state, duration_ms) {
                 (ThinkingState::Interrupted, _) => "Thought (interrupted)".to_owned(),
                 (ThinkingState::Live, _) => THINKING.to_owned(),
-                (ThinkingState::Done, Some(ms)) if *ms >= 1000 => {
+                (ThinkingState::Done, Some(ms)) if *ms >= 2000 => {
                     format!("Thought for {}s", ms / 1000)
                 }
                 (ThinkingState::Done, _) => "Thought".to_owned(),
@@ -447,6 +459,7 @@ pub fn build(
                 Fold::Closed,
                 RowBody::Thinking(ThinkingHead {
                     state,
+                    placeholder: false,
                     duration_ms: *duration_ms,
                     truncated: *truncated,
                     label: label.into(),

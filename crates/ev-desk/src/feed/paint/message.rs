@@ -46,21 +46,29 @@ pub fn role_of(body: &RowBody) -> Option<Role> {
 pub fn message_at(rows: &Tree<LiveRow>, at: usize) -> Option<(Range<usize>, Role)> {
     let first = rows.get(at)?;
     let role = role_of(&first.body)?;
-    let same = |index: usize| {
-        rows.get(index)
-            .is_some_and(|r| role_of(&r.body) == Some(role) && r.depth == first.depth)
-    };
-    let opens = |index: usize| {
-        rows.get(index)
-            .is_some_and(|r| matches!(&*r.body, RowBody::Text(block) if block.opens))
-    };
+    let same = |row: &LiveRow| role_of(&row.body) == Some(role) && row.depth == first.depth;
+    let opens = |row: &LiveRow| matches!(&*row.body, RowBody::Text(block) if block.opens);
     let mut start = at;
-    while start > 0 && at - start < SCAN && !opens(start) && same(start - 1) {
+    let mut current = first;
+    while start > 0 && at - start < SCAN && !opens(current) {
+        let Some(previous) = rows.get(start - 1) else {
+            break;
+        };
+        if !same(previous) {
+            break;
+        }
         start -= 1;
+        current = previous;
     }
     let mut end = at + 1;
-    while end < rows.len() && end - at < SCAN && same(end) && !opens(end) {
+    if rows.get(end).is_some_and(|row| same(row) && !opens(row)) {
         end += 1;
+        for row in rows.range(end..rows.len().min(at.saturating_add(SCAN))) {
+            if !same(row) || opens(row) {
+                break;
+            }
+            end += 1;
+        }
     }
     Some((start..end, role))
 }
@@ -703,6 +711,132 @@ mod tests {
     use super::Table::{Body, Header, No};
     use super::*;
 
+    // Kept as the pre-optimization reference for boundary comparisons and timing.
+    fn original(rows: &Tree<LiveRow>, at: usize) -> Option<(Range<usize>, Role)> {
+        let first = rows.get(at)?;
+        let role = role_of(&first.body)?;
+        let same = |index: usize| {
+            rows.get(index)
+                .is_some_and(|r| role_of(&r.body) == Some(role) && r.depth == first.depth)
+        };
+        let opens = |index: usize| {
+            rows.get(index)
+                .is_some_and(|r| matches!(&*r.body, RowBody::Text(block) if block.opens))
+        };
+        let mut start = at;
+        while start > 0 && at - start < SCAN && !opens(start) && same(start - 1) {
+            start -= 1;
+        }
+        let mut end = at + 1;
+        while end < rows.len() && end - at < SCAN && same(end) && !opens(end) {
+            end += 1;
+        }
+        Some((start..end, role))
+    }
+
+    fn fixture() -> (Tree<LiveRow>, Vec<(usize, usize)>) {
+        let mut specs = vec![(Role::Answer, 0, true); 3_000];
+        // Surround each run with different roles, depths and opening markers.
+        let mut runs = Vec::new();
+        for (n, role, depth) in [
+            (1, Role::User, 0),
+            (8, Role::Answer, 0),
+            (80, Role::User, 1),
+            (1000, Role::Answer, 1),
+            (20_000, Role::User, 0),
+            (40_005, Role::Answer, 0),
+            (3, Role::Answer, 0),
+        ] {
+            let start = specs.len();
+            specs.extend((0..n).map(|i| (role, depth, i == 0)));
+            runs.push((start, n));
+        }
+        let user = ev_live::row::internals::parse("text", Role::User)
+            .blocks
+            .remove(0);
+        let answer = ev_live::row::internals::parse("text", Role::Answer)
+            .blocks
+            .remove(0);
+        let rows = specs
+            .into_iter()
+            .enumerate()
+            .map(|(id, (role, depth, opens))| {
+                let mut block = if role == Role::User {
+                    user.clone()
+                } else {
+                    answer.clone()
+                };
+                block.opens = opens;
+                LiveRow {
+                    id: ev_live::RowId(id as u64),
+                    rev: 0,
+                    depth,
+                    fold: ev_live::row::model::Fold::None,
+                    body: std::sync::Arc::new(RowBody::Text(block)),
+                }
+            })
+            .collect();
+        (rows, runs)
+    }
+
+    #[test]
+    fn message_at_matches_original_boundaries() {
+        let (rows, runs) = fixture();
+        assert_eq!(message_at(&Tree::default(), 0), None);
+        for (start, n) in runs {
+            for offset in [0, 1, n / 2, n.saturating_sub(1), 19_999, 20_000, 20_001] {
+                if offset < n {
+                    let at = start + offset;
+                    assert_eq!(message_at(&rows, at), original(&rows, at), "at {at}");
+                }
+            }
+        }
+        for at in [0, 2_999, 3_000] {
+            assert_eq!(message_at(&rows, at), original(&rows, at));
+        }
+        assert_eq!(message_at(&rows, rows.len()), original(&rows, rows.len()));
+        assert_eq!(message_at(&rows, usize::MAX), original(&rows, usize::MAX));
+    }
+
+    #[test]
+    #[ignore = "manual release timing"]
+    fn message_at_timing() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        let (rows, runs) = fixture();
+        for (start, n) in runs.into_iter().take(5) {
+            for (label, at) in [
+                ("head", start),
+                ("mid", start + n / 2),
+                ("tail", start + n - 1),
+            ] {
+                let iterations = (200_000 / n).clamp(20, 20_000);
+                let mut times = [Vec::new(), Vec::new()];
+                for trial in 0..11 {
+                    for k in 0..2 {
+                        let which = (trial + k) % 2;
+                        let f = if which == 0 { original } else { message_at };
+                        let before = Instant::now();
+                        for _ in 0..iterations {
+                            black_box(f(black_box(&rows), black_box(at)));
+                        }
+                        let elapsed = before.elapsed().as_nanos() as f64 / iterations as f64;
+                        if trial > 0 {
+                            times[which].push(elapsed);
+                        }
+                    }
+                }
+                for values in &mut times {
+                    values.sort_by(f64::total_cmp);
+                }
+                println!(
+                    "n={n} {label} iterations={iterations} old p50={:.1} p95={:.1} ns new p50={:.1} p95={:.1} ns",
+                    times[0][5], times[0][9], times[1][5], times[1][9]
+                );
+            }
+        }
+    }
+
     #[test]
     fn message_ranges_stop_at_role_depth_and_opening_changes() {
         let rows: Tree<LiveRow> = [
@@ -713,6 +847,7 @@ mod tests {
             (Role::Answer, 0, true),
             (Role::Answer, 1, false),
             (Role::Answer, 1, false),
+            (Role::Thinking, 1, false),
         ]
         .into_iter()
         .enumerate()
@@ -730,6 +865,9 @@ mod tests {
             }
         })
         .collect();
+        for at in 0..=rows.len() {
+            assert_eq!(message_at(&rows, at), original(&rows, at));
+        }
         assert_eq!(message_at(&rows, 0), Some((0..1, Role::User)));
         for at in 1..4 {
             assert_eq!(message_at(&rows, at), Some((1..4, Role::Answer)));

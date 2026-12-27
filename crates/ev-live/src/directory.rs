@@ -40,6 +40,7 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use crate::tree::{Change, Tree};
 
 mod find;
+mod labels;
 mod order;
 mod sidebar;
 #[cfg(test)]
@@ -75,9 +76,13 @@ impl Hash for SessionKey {
 
 impl Ord for SessionKey {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.machine
-            .cmp(&other.machine)
-            .then_with(|| self.id.cmp(&other.id))
+        if !Arc::ptr_eq(&self.machine, &other.machine) {
+            let order = self.machine.cmp(&other.machine);
+            if order != Ordering::Equal {
+                return order;
+            }
+        }
+        self.id.cmp(&other.id)
     }
 }
 
@@ -555,6 +560,7 @@ pub enum DirectoryUpdate {
 /// A published directory.
 #[derive(Clone, Debug)]
 pub struct DirectorySnap {
+    child_names: Arc<()>,
     /// Every session, in path order, whatever the filter: the full list.
     pub rows: Tree<Arc<Summary>>,
     /// The rows the sidebar shows: the top sessions the filter keeps.
@@ -595,6 +601,7 @@ impl DirectorySnap {
     /// The snapshot of nothing.
     pub fn empty() -> Self {
         Self {
+            child_names: Arc::default(),
             rows: Tree::new(),
             shown: Tree::new(),
             filter: Arc::default(),
@@ -610,6 +617,12 @@ impl DirectorySnap {
             index: Tree::new(),
             full: false,
         }
+    }
+
+    /// Whether the publisher has kept every child's key, parent and title.
+    /// Identity is publisher-specific and survives skipped snapshots.
+    pub fn same_child_names(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.child_names, &other.child_names)
     }
 
     /// Puts into `out` the regions that turn `old_rows`, the rows of the
@@ -639,6 +652,8 @@ struct Entry {
     summary: Arc<Summary>,
     /// The listing that last named the session.
     mark: u32,
+    /// Last position in the key index. Insertions and removals can shift it.
+    position: u32,
 }
 
 #[derive(Default)]
@@ -650,6 +665,7 @@ struct MachineEntry {
 /// The directory's state, owned by one runtime task.
 #[derive(Default)]
 pub struct Directory {
+    child_names: Option<Arc<()>>,
     by_key: FxHashMap<SessionKey, Entry>,
     rows: Tree<Arc<Summary>>,
     /// The sessions that name a key as their parent, whether or not the
@@ -661,7 +677,7 @@ pub struct Directory {
     /// when it went on in the next.
     assistants: BTreeSet<SessionKey>,
     assistants_snap: Option<Arc<[Arc<Summary>]>>,
-    label_choices_snap: Option<Arc<[ev_protocol::session_labels::Label]>>,
+    label_choices: labels::Choices,
     /// Members of parent cycles, and the member of each at which it is
     /// broken (a root).
     cycles: FxHashSet<SessionKey>,
@@ -733,26 +749,7 @@ impl Directory {
         } else {
             Arc::from(&self.changed[..])
         };
-        let label_choices = Arc::clone(self.label_choices_snap.get_or_insert_with(|| {
-            let mut labels = BTreeMap::new();
-            for summary in &self.rows {
-                for label in summary.labels().unwrap_or_default() {
-                    labels
-                        .entry(label.id.as_str())
-                        .and_modify(|kept: &mut &ev_protocol::session_labels::Label| {
-                            // a server without the project lists its id.
-                            let rank = |label: &ev_protocol::session_labels::Label| {
-                                label.unnamed_project().is_some()
-                            };
-                            if (rank(label), &label.name) < (rank(kept), &kept.name) {
-                                *kept = label;
-                            }
-                        })
-                        .or_insert(label);
-                }
-            }
-            labels.into_values().cloned().collect()
-        }));
+        let label_choices = self.label_choices.snapshot();
         let machines = Arc::clone(self.machines_snap.get_or_insert_with(|| {
             self.machines
                 .iter()
@@ -772,6 +769,7 @@ impl Directory {
                 .collect()
         }));
         Arc::new(DirectorySnap {
+            child_names: Arc::clone(self.child_names.get_or_insert_with(Arc::default)),
             rows: self.rows.clone(),
             shown: self.view.clone(),
             filter: Arc::clone(&self.filter),
@@ -978,31 +976,34 @@ impl Directory {
     /// Stores `incoming` in the map, with counters and parent links,
     /// without placing it in the rows. Returns the stored summary.
     fn put(&mut self, mut incoming: Summary, mark: u32) -> Arc<Summary> {
+        fn binding(s: &Summary) -> Option<(&SessionKey, &Arc<str>)> {
+            s.parent.as_ref().map(|p| (p, &s.title))
+        }
         incoming.depth = self.depth_under(&incoming);
         self.count(incoming.status, true);
         let summary = Arc::new(incoming);
-        let old = self
+        let mut old = None;
+        let entry = self
             .by_key
-            .insert(
-                summary.key.clone(),
-                Entry {
-                    summary: Arc::clone(&summary),
-                    mark,
-                },
-            )
-            .map(|entry| entry.summary);
-        self.index_put(&summary);
+            .entry(summary.key.clone())
+            .and_modify(|entry| {
+                old = Some(std::mem::replace(&mut entry.summary, Arc::clone(&summary)));
+                entry.mark = mark;
+            })
+            .or_insert_with(|| Entry {
+                summary: Arc::clone(&summary),
+                mark,
+                position: u32::MAX,
+            });
+        self.index.put(entry, self.stale_order);
+        if old.as_deref().and_then(binding) != binding(&summary) {
+            self.child_names = None;
+        }
         if summary.is_assistant() {
             self.assistants.insert(summary.key.clone());
             self.assistants_snap = None;
         }
-        // Unknown and explicitly empty sets both contribute nothing to the
-        // menu; keep their distinct meanings in the sidebar filter itself.
-        let old_labels = old.as_deref().and_then(Summary::labels).unwrap_or_default();
-        let new_labels = summary.labels().unwrap_or_default();
-        if !std::ptr::eq(old_labels, new_labels) && old_labels != new_labels {
-            self.label_choices_snap = None;
-        }
+        self.label_choices.replace(old.as_deref(), Some(&summary));
         if let Some(old) = &old {
             self.count(old.status, false);
             // a status change does not move the link: skip the sets.
@@ -1031,12 +1032,13 @@ impl Directory {
         self.touch_children(key);
         let entry = self.by_key.remove(key)?;
         self.index_remove(key);
+        if entry.summary.parent.is_some() {
+            self.child_names = None;
+        }
         if self.assistants.remove(key) {
             self.assistants_snap = None;
         }
-        if !entry.summary.labels().unwrap_or_default().is_empty() {
-            self.label_choices_snap = None;
-        }
+        self.label_choices.replace(Some(&entry.summary), None);
         self.touch(&entry.summary);
         self.count(entry.summary.status, false);
         self.child_of(entry.summary.parent.as_ref(), key, false);
@@ -1101,7 +1103,15 @@ impl Directory {
     /// An update that keeps the session under its parent: it stays, or it
     /// moves among its siblings with its descendants.
     fn update_in_place(&mut self, old: &Arc<Summary>, incoming: Summary) {
-        let in_place = sibling_order(old, &incoming) == Ordering::Equal;
+        // An only child has no siblings to move past. A session whose
+        // parent is missing still competes with the other roots.
+        let in_place = sibling_order(old, &incoming) == Ordering::Equal
+            || (old.depth > 0
+                && old
+                    .parent
+                    .as_ref()
+                    .and_then(|key| self.children.get(key))
+                    .is_some_and(|kids| kids.len() == 1));
         // find the old row while the map still holds the old summary:
         // the descendants' rows are compared through their ancestors in
         // the map.
@@ -1251,7 +1261,7 @@ impl Directory {
             });
             if let Some(entry) = self.by_key.get_mut(&moved.key) {
                 entry.summary = Arc::clone(&moved);
-                self.index_put(&moved);
+                self.index.put(entry, self.stale_order);
             }
             *slot = moved;
         }
@@ -1295,13 +1305,11 @@ impl Directory {
         current
     }
 
-    /// The order of two rows: their ancestor chains compare level by
-    /// level from the root, and an ancestor sorts before its descendants.
-    /// Chains are a few levels, so walking up per level costs less than
-    /// storing them.
-    fn path_order(&self, a: &Summary, b: &Summary) -> Ordering {
+    /// Compare two paths whose roots already compare equal. An ancestor
+    /// sorts before its descendants.
+    fn below_root(&self, a: &Summary, b: &Summary) -> Ordering {
         let (depth_a, depth_b) = (usize::from(a.depth), usize::from(b.depth));
-        for level in 0..=depth_a.min(depth_b) {
+        for level in 1..=depth_a.min(depth_b) {
             let order = sibling_order(
                 self.ancestor(a, depth_a - level),
                 self.ancestor(b, depth_b - level),
@@ -1315,8 +1323,15 @@ impl Directory {
 
     /// The first row index that does not sort before `target`.
     fn lower_bound(&self, target: &Summary) -> usize {
-        self.rows
-            .partition_point(|row| self.path_order(row, target) == Ordering::Less)
+        // Every probe compares against the same root. Usually that alone
+        // decides the order, even when the target is several levels down.
+        let root = self.ancestor(target, usize::from(target.depth));
+        self.rows.partition_point(|row| {
+            let other = self.ancestor(row, usize::from(row.depth));
+            sibling_order(other, root)
+                .then_with(|| self.below_root(row, target))
+                .is_lt()
+        })
     }
 
     /// Where `summary`, as the rows hold it, sits.

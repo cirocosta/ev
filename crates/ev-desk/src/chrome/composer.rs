@@ -81,6 +81,7 @@ use crate::keys::{ComposerAction, Keys};
 use crate::record::workbench::SavedChip;
 use crate::slash::{self, Choices, Command as Slashed, Pick, Stand, Suggestion};
 use crate::theme::{Styles, Type, bleed, height, radius, role, size, slots, space};
+pub use crate::voice_ops::Act as VoiceAction;
 
 /// The composer's column: the feed's reading column and one reading
 /// bleed on each side, which the box hangs in.
@@ -501,6 +502,7 @@ pub struct Composer {
     /// The node of the field in the last frame that declared it.
     pub field_id: Option<Id>,
     voice_choices: slash::VoiceChoices,
+    voice_owner: Arc<str>,
     /// The slash commands on offer.
     slash: Slash,
     /// A line the box shows for what a command said (not an error).
@@ -524,7 +526,7 @@ pub struct Composer {
 
 /// What typing `/plan` or `/goal` turns the box into, as on iOS: the
 /// command leaves the text and the box takes the mode's color.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Aim {
     /// Plan mode was asked for; the session's own state takes over once
     /// the server has it.
@@ -690,8 +692,8 @@ pub struct View<'a> {
     pub plan: Option<crate::chrome::plan::View<'a>>,
     pub planning_pending: Option<bool>,
     pub open_turn: Option<&'a std::sync::Arc<str>>,
-    /// Live Voice can start here: the box shows its button.
-    pub voice: bool,
+    /// The room (or pending room) belonging to this session.
+    pub(crate) voice: Option<crate::voice_ops::ComposerVoice<'a>>,
 }
 
 impl Composer {
@@ -1709,9 +1711,10 @@ impl Composer {
         (provider, model, or(&self.staged.effort, &self.now.1))
     }
 
-    pub(crate) fn set_voice_choices(&mut self, choices: slash::VoiceChoices) {
-        if self.voice_choices != choices {
+    pub(crate) fn set_voice_choices(&mut self, choices: slash::VoiceChoices, owner: &Arc<str>) {
+        if self.voice_choices != choices || self.voice_owner != *owner {
             self.voice_choices = choices;
+            self.voice_owner = Arc::clone(owner);
             self.slash.dirty = true;
         }
     }
@@ -1744,6 +1747,7 @@ impl Composer {
             model: &model,
             effort: &effort,
             voice: self.voice_choices,
+            voice_owner: &self.voice_owner,
         };
         let items = slash::suggest(self.field.text(), &choices);
         let shown = items.as_deref().unwrap_or_default();
@@ -2644,8 +2648,8 @@ pub struct Outcome {
     pub aim: Option<Aim>,
     /// Backspace in the empty box of a session in Plan mode.
     pub leave_plan: bool,
-    /// The box's voice button was clicked.
-    pub voice: bool,
+    /// What the reader did to the voice room.
+    pub voice: Option<VoiceAction>,
     /// an explicit history view offered a link back to the assistant.
     pub go_on: bool,
     /// What the reader did to the chips.
@@ -3079,8 +3083,9 @@ pub(crate) fn show(
     }
     let expanded = draft_slot.is_some() && composer.draft.is_some();
     let mut field_style = conversation_field(ui);
-    if view.voice {
-        field_style.padding.right = VOICE_INSET + height::CONTROL + space::S4;
+    if view.voice.is_some() {
+        field_style.padding.right =
+            VOICE_INSET + crate::voice_ops::ComposerVoice::WIDTH + space::S4;
     }
     // the session's own Plan mode takes over from the one asked for
     if composer.aim == Some(Aim::Plan) && view.mode == Mode::Plan {
@@ -3090,7 +3095,15 @@ pub(crate) fn show(
     if mode == Mode::Shell {
         field_style.text.font = styles.mono.font;
     }
-    if let Some((_, slot)) = mode.look() {
+    let accent = if view
+        .voice
+        .is_some_and(crate::voice_ops::ComposerVoice::tinted)
+    {
+        Some(role::MODE_VOICE)
+    } else {
+        mode.look().map(|(_, slot)| slot)
+    };
+    if let Some(slot) = accent {
         // the mode stays recognizable without focus: 30 and 55 percent
         let tint = |alpha: u8| Paint::Indexed {
             index: ev_draw::color::PaletteIndex(slot),
@@ -3117,6 +3130,13 @@ pub(crate) fn show(
         .question
         .filter(|_| expanded || !composer.form.message_mode)
     {
+        if let Some(voice) = view.voice {
+            ui.container(Id::new("voice-before-question"), &outer, |ui| {
+                ui.container(Id::new("column"), &conversation_column(), |ui| {
+                    out.voice = voice_fallback(ui, styles, marks, voice);
+                });
+            });
+        }
         let height = draft_slot
             .as_ref()
             .map_or(ui.input().size.h, |slot| slot.pane_height);
@@ -3140,6 +3160,9 @@ pub(crate) fn show(
             if let Some(slot) = draft_slot
                 && let Some(draft) = composer.draft.as_mut()
             {
+                if let Some(voice) = view.voice {
+                    out.voice = voice_fallback(ui, styles, marks, voice);
+                }
                 if draft.show(
                     ui,
                     styles,
@@ -3155,6 +3178,7 @@ pub(crate) fn show(
                 }
                 return;
             }
+            out.voice = view.voice.and_then(|voice| voice.recovery(ui, styles));
             // The placeholder also names the field for accessibility, even
             // while the draft hides it. A new /goal still asks for an objective.
             let active_goal =
@@ -3229,10 +3253,6 @@ pub(crate) fn show(
             }
             let slash_on = !edit_requested && composer.slash.items.is_some();
             let mut style = field_style;
-            let goal_inset = style.padding.right;
-            if active_goal && !composer.field.is_empty() {
-                style.padding.right += 6.0 * ui.theme().caption.size;
-            }
             style.wants_tabs = slash_on;
             style.submit = if slash_on || edit_requested {
                 Submit::Never
@@ -3395,36 +3415,24 @@ pub(crate) fn show(
             if answer_focus == Some(true) {
                 ui.restore_control(field_id, None);
             }
-            if active_goal && !composer.field.is_empty() {
-                let anchor = ev_ui::Anchor::Inside {
-                    id,
-                    x: Align::End,
-                    y: Align::Center,
-                    offset: ev_draw::geom::Point::new(-goal_inset, 0.0),
-                };
-                let caption = ui.theme().caption;
-                ui.floating_decoration(Id::new("active-goal"), anchor, &Style::row(), |ui| {
-                    ui.label(Id::new("goal"), "Goal active", &caption, false);
-                });
-            }
-            // the voice button floats inside the box's trailing edge,
-            // where the padding keeps text from running under it
-            if view.voice {
+            // Room controls reserve text space but do not move or resize the field.
+            if let Some(voice) = view.voice {
                 let anchor = ev_ui::Anchor::Inside {
                     id,
                     x: Align::End,
                     y: Align::End,
                     offset: ev_draw::geom::Point::new(-VOICE_INSET, -VOICE_INSET),
                 };
-                ui.floating(Id::new("voice-start"), anchor, &Style::row(), |ui| {
-                    out.voice = controls::icon_button(
-                        ui,
-                        marks,
-                        Id::new("button"),
-                        "Start Live Voice",
-                        Icon::Mic,
-                        controls::IconButton::CONTROL,
-                    );
+                let row = Style::row()
+                    .gap(space::S2)
+                    .align(Align::Center, Align::Center);
+                ui.floating(Id::new("voice-controls"), anchor, &row, |ui| {
+                    if let Some(action) = voice.controls(ui, marks, Some(field_id)) {
+                        out.voice = Some(action);
+                        if ui.focused() != Some(field_id) {
+                            composer.focus();
+                        }
+                    }
                 });
             }
             if field.changed
@@ -3666,6 +3674,24 @@ fn asked_of(ui: &Ui, field: Id, keys: &Keys) -> Asked {
         }
     }
     asked
+}
+
+/// Keep the room stoppable when the inline draft is replaced.
+fn voice_fallback(
+    ui: &mut Ui,
+    styles: &Styles,
+    marks: &mut Vec<Mark>,
+    voice: crate::voice_ops::ComposerVoice<'_>,
+) -> Option<crate::voice_ops::Act> {
+    let mut action = voice.recovery(ui, styles);
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(space::S2)
+        .align(Align::End, Align::Center);
+    ui.container(Id::new("voice-controls"), &row, |ui| {
+        action = voice.controls(ui, marks, None).or(action);
+    });
+    action
 }
 
 /// The field: a box of the reading column, and Home's box too. The

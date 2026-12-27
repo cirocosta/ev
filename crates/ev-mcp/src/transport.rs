@@ -532,7 +532,7 @@ impl Process {
         let mut bytes = serde_json::to_vec(value)?;
         bytes.push(b'\n');
         if bytes.len() > MAX_MESSAGE {
-            return Err(err("MCP request exceeds 2 MiB"));
+            return Err(err("MCP request exceeds 50 MiB"));
         }
         let input = self
             .input
@@ -575,6 +575,8 @@ fn stop_reader(stop: &AtomicBool, wake: &PipeWriter) {
     // server. the write can fail only once the reader is gone.
     let _ = (&*wake).write(&[0]);
 }
+/// The frame memory a quiet server keeps for its next message.
+const KEPT_FRAME: usize = 1 << 20;
 /// Read a stdio server's messages until its output ends, the receiver
 /// goes or [`stop_reader`] is called. Output and the wake end the reader's
 /// sleep, so a quiet server costs no wakeups.
@@ -597,6 +599,8 @@ fn read_stdio(
                     if *byte == b'\n' {
                         let parsed = serde_json::from_slice::<Value>(&frame);
                         frame.clear();
+                        // one large reply does not hold its memory for good.
+                        frame.shrink_to(KEPT_FRAME);
                         // a stray line does not disturb the framing around it.
                         let Ok(value) = parsed else { continue };
                         // a full queue drains as calls read it; the
@@ -607,7 +611,7 @@ fn read_stdio(
                     } else {
                         frame.push(*byte);
                         if frame.len() > MAX_MESSAGE {
-                            let _ = sender.try_send(Err(err("MCP response exceeds 2 MiB")));
+                            let _ = sender.try_send(Err(err("MCP response exceeds 50 MiB")));
                             return;
                         }
                     }
@@ -792,7 +796,7 @@ impl Http {
                 })? {
                     received += chunk.len();
                     if received > MAX_MESSAGE {
-                        return Err(err("MCP response exceeds 2 MiB").into());
+                        return Err(err("MCP response exceeds 50 MiB").into());
                     }
                     if sse {
                         if let Some(value) = events.push(&chunk, id)? {
@@ -867,7 +871,7 @@ struct EventDecoder {
 impl EventDecoder {
     fn push(&mut self, bytes: &[u8], id: u64) -> Result<Option<Value>> {
         if self.buffer.len() + bytes.len() > MAX_MESSAGE {
-            return Err(err("MCP event exceeds 2 MiB"));
+            return Err(err("MCP event exceeds 50 MiB"));
         }
         self.buffer.extend_from_slice(bytes);
         let mut cursor = self.scan;
@@ -913,6 +917,16 @@ impl EventDecoder {
 #[cfg(test)]
 mod stream_tests {
     use super::*;
+    #[test]
+    fn sse_accepts_a_message_larger_than_two_mib() {
+        let message = format!(
+            "data: {}\n\n",
+            json!({"jsonrpc":"2.0","id":7,"result":"x".repeat(3 << 20)})
+        );
+        let mut decoder = EventDecoder::default();
+        assert!(decoder.push(message.as_bytes(), 7).unwrap().is_some());
+    }
+
     #[test]
     fn sse_accepts_utf8_and_crlf_split_at_every_byte() {
         let message = format!(

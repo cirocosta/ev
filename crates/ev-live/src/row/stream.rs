@@ -23,20 +23,24 @@
 //! numbered by `first_line`), so a painter sees nothing new. The cut
 //! belongs to the live rows only: inline marks do not span it, and the
 //! recorded message, which parses whole, replaces the rows when it comes.
-//! A plain flat unordered list or a quote of plain single-line paragraphs
-//! reuses rows before its provisional last row. Complex syntax resumes at the
-//! original top-level boundary before publishing the new rows.
+//! Lists with single-line bullets and up to one level of children reuse
+//! rows before the last parent group. Plain quotes keep the last paragraph
+//! provisional. A table is read from its last row on (`table_tail`).
+//! Complex syntax resumes at the original top-level boundary.
 
 use std::borrow::Cow;
+use std::ops::Range;
 use std::sync::Arc;
 
 use super::RowId;
 use super::blocks::{MAX_LINES, Parsed, Top};
 use super::markdown;
-use super::model::{BlockKind, Fold, Role, Row, RowBody, TextBlock};
+use super::model::{BlockKind, Fold, Role, Row, RowBody, TableShape, TextBlock};
 
 mod plain_tail;
+mod table_tail;
 use plain_tail::PlainTail;
+use table_tail::{TableTail, set_shape};
 
 /// How many bytes of a live paragraph or code block pass before a cut.
 pub const CUT: usize = 2048;
@@ -77,7 +81,12 @@ pub struct StreamState {
     parsed: usize,
     resume: Resume,
     plain_tail: PlainTail,
+    table: Option<TableTail>,
 }
+
+/// What a text that may hold a link reference definition holds: from one,
+/// a link anywhere in the text gets its target.
+const DEFINES: &str = "]:";
 
 impl StreamState {
     pub fn rows(&self) -> &[Row] {
@@ -120,39 +129,33 @@ impl StreamState {
             self.parsed = 0;
             self.resume = Resume::Fresh;
             self.plain_tail = PlainTail::default();
+            self.table = None;
             self.id = Some(id);
             self.depth = depth;
         } else if text.len() == self.parsed {
             return (old_len, old_len);
         }
-        let mut next = self.frozen;
-        let mut changed = None;
-        let mut build = |block: TextBlock, next: &mut usize| {
-            let index = *next;
-            *next += 1;
-            let body = RowBody::Text(block);
-            let slot = match self.rows.get_mut(index) {
-                Some(row) if *row.body == body && row.depth == depth => return,
-                slot => slot,
-            };
-            changed.get_or_insert(index);
-            let row = Row {
-                id: id.part(index as u64),
-                rev: rev(),
-                depth,
-                fold: Fold::None,
-                body: Arc::new(body),
-            };
-            match slot {
-                Some(slot) => *slot = row,
-                None => self.rows.push(row),
-            }
+        let mut out = Writer {
+            rows: &mut self.rows,
+            next: self.frozen,
+            changed: None,
+            id,
+            depth,
+            rev,
         };
         let (blocks, keep, next_from) = loop {
             if let Some((row, blocks)) = self.plain_tail.advance(text) {
-                next = row;
+                out.next = row;
                 break (blocks, 0, self.tail_from);
             }
+            if let Some(step) = self.table.as_mut().and_then(|table| table.advance(text)) {
+                if let Some(shape) = step.reshape {
+                    out.reshape(step.first..step.row, &shape);
+                }
+                out.next = step.row;
+                break (step.blocks, 0, self.tail_from);
+            }
+            self.table = None;
             let (src, mut parsed, prefix_len) = parse_tail(&text[self.tail_from..], &self.resume);
             let last = provisional_top(&parsed, &src);
             let (keep, line) = match last {
@@ -170,14 +173,14 @@ impl StreamState {
             };
             if let Some(cut) = cut(&parsed.blocks[keep..], &src[line..], resume) {
                 for block in parsed.blocks.drain(..keep).chain(cut.rows) {
-                    build(block, &mut next);
+                    out.put(block);
                 }
                 // the cut is `at` bytes into the block, `line` into `src`,
                 // and `prefix_len` of those are not in `text`.
                 self.tail_from += line + cut.at - prefix_len;
                 self.resume = cut.resume;
                 self.plain_tail = PlainTail::default();
-                self.frozen = next;
+                self.frozen = out.next;
                 continue;
             }
             let next_from = if keep > 0 {
@@ -190,23 +193,78 @@ impl StreamState {
                 self.plain_tail = PlainTail::default();
             }
             if self.resume == Resume::Fresh && last.is_some_and(|top| top.start == line) {
+                let rows = &parsed.blocks[keep..];
                 self.plain_tail
-                    .seed(&src[line..], &parsed.blocks[keep..], next_from, next + keep);
+                    .seed(&src[line..], rows, next_from, out.next + keep);
+                // a definition above the table is not in the next parse.
+                if !src[..line].contains(DEFINES) {
+                    self.table = TableTail::seed(&src[line..], rows, next_from, out.next + keep);
+                }
             }
             break (parsed.blocks, keep, next_from);
         };
         let count = blocks.len();
         for (at, mut block) in blocks.into_iter().enumerate() {
             block.live = at + 1 == count;
-            build(block, &mut next);
+            out.put(block);
         }
         // `frozen` is the rows before the last block's rows, which the
         // loop left after its cuts.
         self.frozen += keep;
-        self.rows.truncate(next);
+        out.rows.truncate(out.next);
+        let first = out.changed.unwrap_or(out.rows.len());
         self.tail_from = next_from;
         self.parsed = text.len();
-        (changed.unwrap_or(self.rows.len()), old_len)
+        (first, old_len)
+    }
+}
+
+/// Writes the rows from `next` on, and keeps those that say the same.
+struct Writer<'a, F> {
+    rows: &'a mut Vec<Row>,
+    next: usize,
+    /// The first row that is new or changed.
+    changed: Option<usize>,
+    id: RowId,
+    depth: u8,
+    rev: &'a mut F,
+}
+
+impl<F: FnMut() -> u32> Writer<'_, F> {
+    fn put(&mut self, mut block: TextBlock) {
+        let index = self.next;
+        block.opens = index == 0;
+        block.message_offset = index;
+        self.next += 1;
+        let body = RowBody::Text(block);
+        let slot = match self.rows.get_mut(index) {
+            Some(row) if *row.body == body && row.depth == self.depth => return,
+            slot => slot,
+        };
+        self.changed.get_or_insert(index);
+        let row = Row {
+            id: self.id.part(index as u64),
+            rev: (self.rev)(),
+            depth: self.depth,
+            fold: Fold::None,
+            body: Arc::new(body),
+        };
+        match slot {
+            Some(slot) => *slot = row,
+            None => self.rows.push(row),
+        }
+    }
+
+    /// Gives the table rows at `rows` the shape `shape`.
+    fn reshape(&mut self, rows: Range<usize>, shape: &Arc<TableShape>) {
+        self.next = rows.start;
+        for index in rows {
+            if let RowBody::Text(block) = &*self.rows[index].body {
+                let mut block = block.clone();
+                set_shape(&mut block, shape);
+                self.put(block);
+            }
+        }
     }
 }
 
@@ -487,6 +545,12 @@ mod tests {
                 rev
             });
             let mut expected = markdown::parse(&text[..end], Role::Answer).blocks;
+            for (index, block) in expected.iter_mut().enumerate() {
+                block.message_offset = index;
+            }
+            if let Some(head) = expected.first_mut() {
+                head.opens = true;
+            }
             if let Some(last) = expected.last_mut() {
                 last.live = true;
             }
@@ -495,6 +559,265 @@ mod tests {
                 _ => panic!("a text row"),
             });
             assert_eq!(rows.collect::<Vec<_>>(), expected, "{:?}", &text[..end]);
+        }
+    }
+
+    /// The rows as they are when every delta parses the whole of the last
+    /// top-level block, which is what the state must give at less cost.
+    #[derive(Default)]
+    struct Whole {
+        rows: Vec<TextBlock>,
+        frozen: usize,
+        from: usize,
+    }
+
+    impl Whole {
+        fn update(&mut self, text: &str) -> Vec<TextBlock> {
+            let src = &text[self.from..];
+            let (_, parsed, _) = parse_tail(src, &Resume::Fresh);
+            self.rows.truncate(self.frozen);
+            if let Some(top) = provisional_top(&parsed, src)
+                && top.first > 0
+            {
+                self.frozen += top.first;
+                self.from += src[..top.start].rfind('\n').map_or(0, |at| at + 1);
+            }
+            // a tail that is only a definition has no row to be live.
+            let live = !parsed.blocks.is_empty();
+            self.rows.extend(parsed.blocks);
+            let mut rows = self.rows.clone();
+            for (index, block) in rows.iter_mut().enumerate() {
+                block.message_offset = index;
+                block.opens = index == 0;
+            }
+            if let Some(last) = rows.last_mut() {
+                last.live = live;
+            }
+            rows
+        }
+    }
+
+    /// Streams `text`, cut after the character boundaries `ends` holds,
+    /// and compares the rows with those of a whole parse at each step. A
+    /// row before the first one reported keeps its body.
+    fn streams_as_whole(text: &str, ends: impl IntoIterator<Item = usize>) {
+        let mut stream = StreamState::default();
+        let mut whole = Whole::default();
+        let mut rev = 0;
+        for end in ends.into_iter().filter(|&end| text.is_char_boundary(end)) {
+            let read = &text[..end];
+            let before = stream.rows().to_vec();
+            let (first, old_len) = stream.update(RowId(10), 1, read, &mut || {
+                rev += 1;
+                rev
+            });
+            assert_eq!(old_len, before.len());
+            let kept = first.min(stream.rows().len());
+            assert!(
+                before[..kept]
+                    .iter()
+                    .zip(stream.rows())
+                    .all(|(old, new)| old.same(new)),
+                "{read:?}"
+            );
+            let expected = whole.update(read);
+            let rows = stream.rows().iter().map(|row| match &*row.body {
+                RowBody::Text(block) => block.clone(),
+                _ => panic!("a text row"),
+            });
+            let rows: Vec<_> = rows.collect();
+            assert_eq!(rows, expected, "{read:?}");
+            // equal shapes can differ in the row count, which the last has.
+            let count = |rows: &[TextBlock]| match &rows.last()?.kind {
+                BlockKind::TableRow { shape, .. } => Some(shape.rows),
+                _ => None,
+            };
+            assert_eq!(count(&rows), count(&expected), "{read:?}");
+        }
+    }
+
+    fn at_every_size(text: &str) {
+        for size in 1..=text.len() {
+            let steps = (1..text.len()).step_by(size).chain([text.len()]);
+            streams_as_whole(text, steps);
+        }
+    }
+
+    #[test]
+    fn quoted_tables_keep_their_own_headers() {
+        let prefix = "> | A | B |\n> |---|---|\n> | 1 | 2 |\n>\n> | C | D |\n> |---|---|\n> | 3 |";
+        let text = format!("{prefix} 4 |");
+        streams_as_whole(&text, [prefix.len(), text.len()]);
+        at_every_size(&text);
+    }
+
+    #[test]
+    fn a_reference_after_a_table_updates_earlier_cells_at_each_line_ending() {
+        let prefix = "a|b\n--|--\n[r]|1\ns|2";
+        for end in ["\r", "\r\n", "\n"] {
+            let text = format!("{prefix}{end}{end}[r]: /local");
+            streams_as_whole(&text, [prefix.len(), text.len()]);
+            at_every_size(&text);
+        }
+    }
+
+    #[test]
+    fn a_table_read_from_its_last_row_is_the_whole_table() {
+        let head = "| a | b |\n|:--|--:|\n| x | 1 |\n";
+        for rest in [
+            "| y | 2 |\n| wider | 30 |\n| z | no |\n\nAfter.\n",
+            // a row of one, three and no cells, and rows without pipes.
+            "| y\n| y | 2 | 3 |\n||\ny | 2\nplain\n12\n1.5 | 2\n",
+            // escaped pipes, and pipes in code.
+            "| a \\| b | `c | d` |\n| `a\\|b` | \\\\| 3 |\n| `open | 1 |\n| ` | 2 |\n",
+            // marks and tags that stay open to the end of their row.
+            "| **a | b** |\n| [a](/u \"t | x |\n| \" ) | <!-- |\n| --> | *c* |\n",
+            "| ![alt](/i.png) | [l](/u) |\n| ~~s~~ `c` | caf\u{e9} \u{4f60} |\n",
+            // what ends a table.
+            "- item | x\n| y | 2 |\n",
+            "| y | 2 |\n# Head | x\n| z | 3 |\n",
+            "| y | 2 |\n> quote\n",
+            "| y | 2 |\n---\n| z | 3 |\n",
+            "| y | 2 |\n```\n| z | 3 |\n```\n",
+            "| y | 2 |\n<div>\n| z | 3 |\n",
+            "|\n| y | 2 |\n",
+            "| y | 2 |\n   \n| z | 3 |\n|---|---|\n| w | 4 |\n",
+            "| y | 2 |\n    | z | 3 |\n\t| w | 4 |\n",
+            // line ends of other kinds.
+            "| y | 2 |\r\n| z | 3 |\r\n|\r\n",
+            "| y | 2 |\r| z | 3 |\n| w | 4 |\r\r\n| v | 5 |\n",
+            // a definition after the table changes a cell in it.
+            "| [r] | 2 |\n| [r][] | 3 |\n\n[r]: /url\n\nAfter [r].\n",
+            "| [r] | 2 |\n[r]: /url\n| [r] | 3 |\n",
+        ] {
+            at_every_size(&format!("{head}{rest}"));
+        }
+        at_every_size("[r]: /u\n| [r] | b |\n|--|--|\n| [r] | 1 |\n| [r] | 2 |\n");
+        at_every_size("One\n\n[r]: /u\n\n| [r] | b |\n|--|--|\n| [r] | 1 |\n| [r] | 2 |\n");
+        at_every_size("Text\n| a | b |\n|--|--|\n| c | 1 |\n| d | 2 |\n| e | 3 |\n\nEnd");
+        at_every_size("a | b\n--|--\nc | 1\n-5 | 2\n#6 | 3\n");
+    }
+
+    #[test]
+    fn a_list_read_from_its_last_item_is_the_whole_list() {
+        for text in [
+            "- a\n  - b\n  - c\n- d\n  1. e\n  2. f\n- g\n",
+            "- a\n\n  more\n- b\n\n- c\n\n\n- d\nlazy\n  - e\nlazy too\n- f\n",
+            // numbers count on from the first, whatever is written.
+            "3. a\n3. b\n   - x\n9. c\n1. d\n0. e\n\n1. f\n10. g\n2",
+            "1. a\n2) b\n3) c\n5) d\n- e\n* f\n* g\n+ h\n",
+            "- [ ] a\n- [x] b\n- [x]\n- [ ] c\n",
+            // lines that start as an item and become something else.
+            "- a\n- b\n- - -\n- c\n-d\n- e\n--\n- f\n---\n- g\n===\n",
+            "* a\n* b\n* * *\n* c\n**bold** lazy\n* d\n",
+            "1. a\n2. b\n3.5 is lazy\n3. c\n4\n",
+            "- a\n-\n- b\n-\n\n  c\n- d\n-\n",
+            // blocks inside an item.
+            "- a\n  ```\n  - b\n  ```\n- ```\n  c\n- d\n      code\n- e\n",
+            "- > q\n  > r\nlazy\n- # H\n- a\n  # H\n- ***\n- b\n",
+            "- | a | b |\n  |--|--|\n  | c | d |\n- e\n  | a |\n  |--|\n  | c |\n- f\n",
+            "- - a\n  - b\n- - - c\n- 1. d\n     - e\n- f\n",
+            "- <div>\n  a\n- b <!-- c\n- d --> e\n- <!-- f\n- g -->\n",
+            // inline marks that stay open.
+            "- **a\n- b** `c\n- d` [e](/u \"t\n- f\") [g\n- h](/u)\n- i\\\n- j  \n- k\n",
+            "- ![alt](/i.png) after\n- a ![alt](/i.png)\n- b\n",
+            // indents and line ends.
+            " - a\n  - b\n   - c\n    - d\n - e\n- f\n\t- g\n- h\n",
+            "- a\r\n  - b\r\n- c\r\n- d\r- e\r\n- f\n",
+            // what ends a list.
+            "- a\n- b\n\nText\n- c\n- d\n# Head\n- e\n- f\n> q\n- g\n- h\n",
+            "- a\n- b\n\n    code\n- c\n- d\n\n1\n\n2. e\n",
+            // definitions reach back, from inside the list and after it.
+            "- [r] a\n- b [r]\n\n  [r]: /u\n- c [r]\n- d [r]\n",
+            "- [r] a\n- b\n- c\n\n[r]: /u\n\nAfter [r].\n\n- d [r]\n- e\n",
+            "- [r] a\n- b\n- [r\n  s]: /u\n- [r s]\n- `x[0]:` c\n- d\n",
+            "One\n\n[r]: /u\n\n- [r]\n- [r] b\n- c\n",
+            "[r]: /u\n- [r]\n- [r] b\n- c\n",
+        ] {
+            at_every_size(text);
+        }
+    }
+
+    /// Lines of lists and tables in random order, cut at random.
+    #[test]
+    fn random_lists_and_tables_stream_as_the_whole() {
+        const LINES: [&str; 48] = [
+            "- a",
+            "- b",
+            "  - c",
+            "    - d",
+            "* e",
+            "1. f",
+            "2. g",
+            "7. h",
+            "   - i",
+            "1) j",
+            "-",
+            "  ",
+            "",
+            "",
+            "lazy",
+            "  more",
+            "    deep",
+            "# H",
+            "  # H",
+            "> q",
+            "  > q",
+            "---",
+            "===",
+            "```",
+            "  ```",
+            "| a | b |",
+            "|---|--:|",
+            "| c | 1 |",
+            "| wide cell | 22 |",
+            "| d | x |",
+            "| `e | f` | 3 |",
+            "| \\| | **g** |",
+            "|",
+            "| h",
+            "i | 4",
+            "||",
+            "[r]: /u",
+            "- [r]",
+            "| [r] | [r] |",
+            "  [r]: /v",
+            "- [ ] t",
+            "- `x",
+            "- **y",
+            "- z** `",
+            "<div>",
+            "<!--",
+            "-->",
+            "- <b> | \\",
+        ];
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % n as u64).unwrap()
+        };
+        for case in 0..1000 {
+            let mut text = String::new();
+            // a table's head opens every other document.
+            if case % 2 == 0 {
+                text.push_str("| a | b |\n|--|--|\n| c | 1 |\n");
+            }
+            let (from, span) = [(0, 48), (25, 14), (0, 16), (0, 48)][next(4)];
+            for _ in 0..3 + next(12) {
+                text.push_str(LINES[from + next(span)]);
+                text.push_str(["\n", "\n", "\n", "\n", "\n", "\n", "\r\n", "\n\n"][next(8)]);
+            }
+            let most = 1 + next(40);
+            let mut ends = Vec::new();
+            let mut end = 0;
+            while end < text.len() {
+                end = (end + 1 + next(most)).min(text.len());
+                ends.push(end);
+            }
+            streams_as_whole(&text, 1..=text.len());
+            streams_as_whole(&text, ends);
         }
     }
 
@@ -584,7 +907,112 @@ mod perf_tests {
     }
 
     #[test]
-    fn settled_plain_rows_are_outside_the_next_parse() {
+    fn streaming_a_child_reparses_only_its_parent_group() {
+        let group = "- **Parent**\n  - first\n  - second\n";
+        for history in [64, 4096] {
+            let mut text = group.repeat(history);
+            let mut stream = StreamState::default();
+            stream.update(RowId(10), 1, &text, &mut || 1);
+            let settled = text.len() - group.len();
+            for chunk in [" ", " ", "-", " ", "`", "third`\n", "- ", "next"] {
+                text.push_str(chunk);
+                markdown::work::start();
+                stream.update(RowId(10), 1, &text, &mut || 2);
+                let (read, _) = markdown::work::finish();
+                assert_eq!(read, text.len() - settled, "{chunk:?}, {history} groups");
+            }
+            assert_eq!(stream.rows().len(), 3 * history + 2);
+            text.push_str(" parent");
+            markdown::work::start();
+            stream.update(RowId(10), 1, &text, &mut || 3);
+            assert_eq!(markdown::work::finish().0, "- next parent".len());
+        }
+    }
+
+    #[test]
+    fn a_split_underscore_label_reparses_only_the_warm_list_tail() {
+        let item = "- __Status__: passed.\n";
+        for history in [64, 4096] {
+            let mut text = item.repeat(history);
+            let tail = text.len() - item.len();
+            let mut stream = StreamState::default();
+            let id = RowId(10);
+            let mut rev = 0;
+            let mut next_rev = || {
+                rev += 1;
+                rev
+            };
+            stream.update(id, 1, &text, &mut next_rev);
+            let settled = stream.rows()[..history - 1].to_vec();
+            for chunk in ["-", " ", "_", "_", "Next__: repeat."] {
+                text.push_str(chunk);
+                markdown::work::start();
+                stream.update(id, 1, &text, &mut next_rev);
+                let (read, _) = markdown::work::finish();
+                assert_eq!(read, text.len() - tail, "{chunk:?}, {history} rows");
+
+                let expected = markdown::parse_with_parser(&text, Role::Answer).blocks;
+                let count = expected.len();
+                assert_eq!(stream.rows().len(), count);
+                for (i, (row, mut block)) in stream.rows().iter().zip(expected).enumerate() {
+                    block.opens = i == 0;
+                    block.message_offset = i;
+                    block.live = i + 1 == count;
+                    assert_eq!(row.body.as_ref(), &RowBody::Text(block));
+                    assert_eq!(row.id, id.part(i as u64));
+                    if let Some(old) = settled.get(i) {
+                        assert!(row.same(old));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_table_parses_its_head_and_its_last_row() {
+        let head = "| name | n |\n|--|--:|\n";
+        // the cells a painter measures, so that a narrower one is no news.
+        let widest = [10, 11, 12, 13, 14]
+            .map(|n| format!("| cell {n} | {n} |\n"))
+            .concat();
+        let row = "| **alpha** | 12 |\n";
+        for history in [64, 4096] {
+            let mut text = format!("{head}{widest}{}", row.repeat(history - 5));
+            let mut stream = StreamState::default();
+            let mut rev = 0;
+            let mut update = |text: &str| {
+                let before = stream.rows().to_vec();
+                markdown::work::start();
+                let (first, _) = stream.update(RowId(10), 1, text, &mut || {
+                    rev += 1;
+                    rev
+                });
+                let kept = before[..first].iter().zip(stream.rows());
+                assert!(kept.into_iter().all(|(old, new)| old.same(new)));
+                (markdown::work::finish().0, first, stream.rows().len())
+            };
+            update(&text);
+            for (append, first, lines) in [
+                ("|", history, 2),
+                (" beta", history, 2),
+                (" | 1 |\n", history + 1, 1),
+                // a wider cell moves the columns of every row.
+                ("| `a wider cell` | 1 |\n", 0, 2),
+                ("| x | 1 |\n", history + 2, 2),
+            ] {
+                text.push_str(append);
+                let last = text.split_inclusive('\n').rev().take(lines);
+                let read = head.len() + last.map(str::len).sum::<usize>();
+                let rows = text.lines().count() - 1 - usize::from(append == "|");
+                let (bytes, at, len) = update(&text);
+                assert_eq!((at, len), (first, rows + usize::from(append == "|")));
+                assert_eq!(bytes, read, "{append:?}, {history} rows");
+            }
+        }
+    }
+
+    #[test]
+    fn settled_rows_are_outside_the_next_parse() {
         for (item, append, prefixes) in [
             (
                 "> A settled quote paragraph.\n>\n",
@@ -595,6 +1023,21 @@ mod perf_tests {
                 "- A settled list item.\n",
                 "- A new item.",
                 &["-", "- "][..],
+            ),
+            (
+                "- **Status**: passed `cargo test`.\n",
+                "- **Next**: repeat.",
+                &["-", "- ", "- *", "- **"][..],
+            ),
+            (
+                "- __Status__: passed.\n",
+                "- __Next__: repeat.",
+                &["-", "- ", "- _", "- __"][..],
+            ),
+            (
+                "- `cargo test` passed.\n",
+                "- `cargo check` passed.",
+                &["-", "- ", "- `"][..],
             ),
         ] {
             for history in [64, 4096] {

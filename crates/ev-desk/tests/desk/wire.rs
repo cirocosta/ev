@@ -93,7 +93,7 @@ fn decline_requires_guarded_answer_support_and_never_claims() {
 }
 
 #[test]
-fn enter_steers_and_queue_waits_for_a_lineage() {
+fn enter_steers_and_cmd_enter_queues_on_the_observed_lineage() {
     let server = FakeServer::start("alpha");
     server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     // the journal up to the turn's start: a turn that runs
@@ -112,8 +112,13 @@ fn enter_steers_and_queue_waits_for_a_lineage() {
         ..common::calm()
     }));
     let mut rig = Rig::with_setup(setup, firehose);
-    rig.settle("the running turn is shown", |desk| {
-        desk.feed().is_some_and(|f| f.snapshot().running)
+    rig.settle("the running turn is live", |desk| {
+        desk.feed().is_some_and(|f| {
+            let snap = f.snapshot();
+            snap.running
+                && snap.status == ev_live::Status::Live
+                && snap.lineage.as_deref() == Some("fixture-life")
+        })
     });
     assert!(
         rig.center_of("Stop").is_none(),
@@ -133,18 +138,24 @@ fn enter_steers_and_queue_waits_for_a_lineage() {
     });
     rig.type_text("for later");
     rig.key(Key::Enter, Modifiers::META, code::RETURN);
-    assert_eq!(
-        rig.desk().feed().unwrap().composer.field.text(),
-        "for later"
-    );
-    assert_eq!(
-        rig.desk().feed().unwrap().composer.notice(),
-        Some("Wait for the live session before queueing; your draft is kept.")
-    );
+    wait("the queued input arrived", || {
+        server.commands(ID).len() >= 2
+    });
+    rig.settle("the queue was accepted", |desk| {
+        desk.feed().is_some_and(|f| f.composer.field.is_empty())
+    });
     let bodies = server.commands(ID);
-    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies.len(), 2);
     assert_eq!(bodies[0]["type"], "input.submit");
     assert_eq!(bodies[0]["text"], "change course");
     assert_eq!(bodies[0]["mode"], "steer", "Enter steers the running turn");
     assert_eq!(bodies[0]["turn"], "t1", "steer targets the observed turn");
+    let queue = &bodies[1];
+    assert_eq!(queue["type"], "input.submit_plan");
+    assert_eq!(queue["lineage"], "fixture-life");
+    assert_eq!(queue["expected_planning"], false);
+    assert_eq!(queue["input"]["expected_incarnation"], "wire-incarnation");
+    assert_eq!(queue["input"]["text"], "for later");
+    assert_eq!(queue["input"]["mode"], "queue");
+    assert!(queue["input"].get("turn").is_none());
 }

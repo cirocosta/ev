@@ -1175,13 +1175,14 @@ impl Hub {
     pub fn create_session(
         &self,
         machine: &str,
+        route: Option<crate::DirectoryRoute>,
         create: ev_client::Create,
         done: impl FnOnce(Result<crate::CreatedSession, RequestError>) + Send + 'static,
     ) {
         let inner = Arc::clone(&self.inner);
         let machine: Arc<str> = machine.into();
         self.inner.handle.spawn(async move {
-            done(inner.source.create_session(machine, create).await);
+            done(inner.source.create_session(machine, route, create).await);
         });
     }
 
@@ -1289,8 +1290,8 @@ impl Hub {
         receive
     }
 
-    /// Captures the current registration for a volume launch and its retries.
-    pub fn volume_start_route(&self, machine: &str) -> Option<crate::DirectoryRoute> {
+    /// Captures the current registration for a session launch and its retries.
+    pub fn start_route(&self, machine: &str) -> Option<crate::DirectoryRoute> {
         self.inner.source.directory_route(machine)
     }
 

@@ -5,10 +5,11 @@
 //! The server owns the credential. It reads `github.json` in its
 //! configuration directory on every request, so a replaced token or a
 //! removed repository takes effect at once, and it never returns the token.
-//! A file without a token uses the machine's GitHub CLI login, from
-//! `gh auth token`.
-//! Every request names a repository the file authorizes, including reads
-//! of the optional in-memory open pull request page.
+//! Without a token, or without the file, it uses the machine's GitHub CLI
+//! login, from `gh auth token`.
+//! Every request names a repository. A file that lists repositories limits
+//! requests to those, including reads of the optional in-memory open pull
+//! request page; otherwise the credential decides.
 use crate::{ErrorCode, Result, SessionError};
 use ev_protocol::valid_github_segment as valid_segment;
 use reqwest::{Method, StatusCode, header::HeaderMap};
@@ -27,10 +28,12 @@ mod files;
 mod issue_input;
 mod logs;
 pub(crate) mod mcp;
+mod review;
 mod warm;
 mod writes;
 pub use attachments::{MAX_IMAGE_BYTES, PreviewRequest};
 
+pub use review::ReviewComment;
 pub use writes::{OperationRequest, Phase};
 
 /// The settings file, `$EV_HOME/github.json`.
@@ -64,14 +67,16 @@ const GH_PROGRAMS: [&str; 4] = [
 const DISCUSSION_PAGES: u32 = 10;
 
 /// What the operator configured: where GitHub is, the credential, and the
-/// repositories the server may act on.
+/// repositories the server may act on. Every field may be left out.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
     /// Empty: the GitHub CLI's login for `web_url`'s host.
     #[serde(default)]
     token: String,
-    repositories: Vec<String>,
+    /// None: every repository the credential reaches. Empty: none.
+    #[serde(default)]
+    repositories: Option<Vec<String>>,
     #[serde(default = "default_api")]
     api_url: String,
     #[serde(default = "default_web")]
@@ -80,6 +85,27 @@ struct Settings {
     warm_pull_requests_per_hour: usize,
     #[serde(skip)]
     generation: [u8; 32],
+}
+impl Settings {
+    /// The repositories the operator named.
+    fn listed(&self) -> &[String] {
+        self.repositories.as_deref().unwrap_or_default()
+    }
+
+    fn check_allowed(&self, repository: &str) -> Result<()> {
+        if self.repositories.is_none()
+            || self
+                .listed()
+                .iter()
+                .any(|listed| listed.eq_ignore_ascii_case(repository))
+        {
+            return Ok(());
+        }
+        Err(SessionError::new(
+            ErrorCode::Forbidden,
+            format!("{repository} is not a repository this server is configured for"),
+        ))
+    }
 }
 fn default_warm_budget() -> usize {
     900
@@ -241,9 +267,7 @@ impl Service {
         let bytes = match ev_store::fs::read(&self.settings_path, 64 << 10) {
             Ok(bytes) => bytes,
             Err(ev_store::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(SessionError::unavailable(format!(
-                    "GitHub is not configured on this server; add {SETTINGS_FILE} to its configuration directory"
-                )));
+                b"{}".to_vec()
             }
             Err(error) => {
                 return Err(SessionError::unavailable(format!(
@@ -277,7 +301,7 @@ impl Service {
             )));
         }
         if settings
-            .repositories
+            .listed()
             .iter()
             .any(|repository| split_repository(repository).is_none())
         {
@@ -352,8 +376,8 @@ impl Service {
             }
         }
         Err(format!(
-            "{SETTINGS_FILE} has no token and the GitHub CLI has no login for github.com; \
-             run `gh auth login` on this machine, or add a token"
+            "this server has no GitHub login; run `gh auth login` on its machine, \
+             or add a token to {SETTINGS_FILE} in its configuration directory"
         ))
     }
 
@@ -402,13 +426,14 @@ impl Service {
         }
         let path = path.trim_end_matches('/');
         let full = path.strip_suffix(".git").unwrap_or(path);
-        let configured = settings
-            .repositories
+        settings.check_allowed(full).map_err(|_| unavailable())?;
+        // the operator's spelling, if there is one.
+        let named = settings
+            .listed()
             .iter()
-            .find(|repo| repo.eq_ignore_ascii_case(full));
-        let (owner, name) = configured
-            .and_then(|repo| split_repository(repo))
-            .ok_or_else(unavailable)?;
+            .find(|repo| repo.eq_ignore_ascii_case(full))
+            .map_or(full, String::as_str);
+        let (owner, name) = split_repository(named).ok_or_else(unavailable)?;
         Ok(ev_protocol::git_review::GitHubRepository {
             web_url: settings.web_url.trim_end_matches('/').to_owned(),
             owner: owner.into(),
@@ -464,16 +489,7 @@ impl Service {
         if !valid_segment(owner) || !valid_segment(name) {
             return Err(SessionError::invalid("a repository is owner/name"));
         }
-        let listed = settings
-            .repositories
-            .iter()
-            .any(|repository| repository.eq_ignore_ascii_case(&format!("{owner}/{name}")));
-        if !listed {
-            return Err(SessionError::new(
-                ErrorCode::Forbidden,
-                format!("{owner}/{name} is not a repository this server is configured for"),
-            ));
-        }
+        settings.check_allowed(&format!("{owner}/{name}"))?;
         // the repository is authorized before any credential is looked for.
         if settings.token.is_empty() {
             settings.token = self.gh_token(fresh).await?;
@@ -680,7 +696,7 @@ impl Service {
         Ok(json!({
             "web_url": settings.web_url,
             "login": login,
-            "repositories": settings.repositories.iter().map(|full| {
+            "repositories": settings.listed().iter().map(|full| {
                 let (owner, name) = split_repository(full).unwrap_or_default();
                 json!({"owner": owner, "name": name, "full_name": full})
             }).collect::<Vec<_>>(),

@@ -3,7 +3,9 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, TextEvent, code};
+use ev_host::{
+    Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, TextEvent, code,
+};
 use ev_live::{RowBody, row::model::ToolState};
 
 use super::offscreen::Window;
@@ -137,6 +139,7 @@ fn feed_showcase_matches_the_native_grid_and_type() {
             assert!(visible_text(&mut window, "The difference matters"));
             prose_faces(&mut window);
             save(&mut window, target, "prose");
+            answer_menu(&mut window, target);
 
             open(&mut window, 0, "Review");
             assert_eq!(work(&mut window), review_groups);
@@ -476,6 +479,46 @@ fn review(window: &mut Window, target: Option<&Path>) -> [u64; 3] {
     assert!(!folded(window, note));
     assert!(folded(window, sibling));
     [outer, note, sibling]
+}
+
+fn answer_menu(window: &mut Window, target: Option<&Path>) {
+    let at = window
+        .desk()
+        .feed()
+        .unwrap()
+        .view()
+        .surface()
+        .shown_rows()
+        .filter_map(|row| Some((row.rect, row.chunk?)))
+        .find_map(|(rect, chunk)| {
+            let text = chunk.texts().iter().find(|t| {
+                t.selection_start.is_some()
+                    && t.shaped
+                        .source()
+                        .is_some_and(|s| s.starts_with("Use the original"))
+            })?;
+            Some((rect.x + text.origin.x + 6.0, rect.y + text.origin.y + 6.0))
+        })
+        .expect("visible answer paragraph");
+    for kind in [PointerKind::Down, PointerKind::Up] {
+        window.send(Event::Pointer(
+            Pointer::new(kind, at)
+                .with_button(Button::Right)
+                .with_clicks(1),
+        ));
+        window.draw();
+    }
+    let geometry = window.script.handler().geometry();
+    for label in ["Copy Answer", "Show in Transcript", "Fork from This Answer"] {
+        assert!(
+            geometry.iter().any(|node| node.label() == label),
+            "missing {label}"
+        );
+    }
+    if let Some(dir) = target {
+        window.save(dir, "prose-menu");
+    }
+    window.click_at((2.0, 90.0));
 }
 
 fn prose_faces(window: &mut Window) {

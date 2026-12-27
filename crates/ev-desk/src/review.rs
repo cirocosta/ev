@@ -183,7 +183,7 @@ fn totals(files: &[File]) -> (u64, u64) {
     })
 }
 
-type StackPatches = BTreeMap<usize, diff::PreparedPatch>;
+type StackPatches = BTreeMap<usize, Arc<diff::PreparedPatch>>;
 
 #[derive(Default)]
 // view mode, focus and picker visibility are independent
@@ -226,13 +226,13 @@ pub enum Received {
         next: Option<usize>,
         total: Option<usize>,
     },
-    Patch(diff::PreparedPatch),
+    Patch(Arc<diff::PreparedPatch>),
 }
 
 impl Received {
     fn from_shared(answer: Arc<Answer>) -> Self {
         if let Answer::Patch(patch) = &*answer {
-            return Self::Patch(diff::PreparedPatch::new(patch));
+            return Self::Patch(Arc::new(diff::PreparedPatch::new(patch)));
         }
         match Arc::unwrap_or_clone(answer) {
             Answer::Commit(commit) => Self::Commit(body::PreparedCommit::new(commit)),
@@ -1358,7 +1358,7 @@ impl Review {
                 .as_ref()
                 .filter(|route| route.matches(&self.patch, None, path, compare_path))
             {
-                self.accept_patch(route, diff::PreparedPatch::unavailable(refusal));
+                self.accept_patch(route, Arc::new(diff::PreparedPatch::unavailable(refusal)));
             }
             // a stale route consumed this ticket and its refusal
             // named a list that is no longer shown
@@ -1379,7 +1379,7 @@ impl Review {
         );
     }
 
-    fn accept_patch(&mut self, route: &StackRoute, patch: diff::PreparedPatch) {
+    fn accept_patch(&mut self, route: &StackRoute, patch: Arc<diff::PreparedPatch>) {
         let index = route.index;
         if self.patch.patches.get(&index) == Some(&patch) {
             return;

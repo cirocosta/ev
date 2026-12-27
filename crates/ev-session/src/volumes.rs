@@ -137,6 +137,71 @@ fn before_volume_journal(mut error: SessionError) -> SessionError {
 /// Hears of a session once its journal exists.
 type Recorded<'a> = &'a dyn Fn(&Arc<Session>);
 
+// Only a normal missing suffix below a verified disjoint directory is safe.
+fn missing_cwd_disjoint(cwd: &Path, workspace: &Path) -> bool {
+    use std::path::Component;
+    if !cwd.is_absolute()
+        || cwd
+            .components()
+            .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
+    {
+        return false;
+    }
+    let Some(workspace) = canonical_workspace_location(workspace) else {
+        return false;
+    };
+    let mut ancestor = cwd;
+    loop {
+        match fs::symlink_metadata(ancestor) {
+            Ok(metadata) => {
+                if !metadata.is_dir() {
+                    return false;
+                }
+                return ancestor.canonicalize().is_ok_and(|resolved| {
+                    !resolved.starts_with(&workspace) && !workspace.starts_with(&resolved)
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let Some(parent) = ancestor.parent() else {
+                    return false;
+                };
+                ancestor = parent;
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
+// A retired workspace can be absent before its receipt is durable. Resolve
+// only normal missing components under a verified existing directory; the
+// store still verifies the exact creation generation before retirement.
+fn canonical_workspace_location(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
+    {
+        return None;
+    }
+    let mut ancestor = path;
+    loop {
+        match fs::symlink_metadata(ancestor) {
+            Ok(metadata) => {
+                if !metadata.is_dir() {
+                    return None;
+                }
+                let resolved = ancestor.canonicalize().ok()?;
+                return Some(resolved.join(path.strip_prefix(ancestor).ok()?));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                ancestor = ancestor.parent()?;
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
 impl Manager {
     fn project_settings(&self, requested: &RequestSettings) -> Result<Settings> {
         let provider = ev_provider::config::Store::new(
@@ -1239,8 +1304,13 @@ impl Manager {
             if !cwd.is_absolute() || cwd.starts_with(path) {
                 return true;
             }
-            cwd.canonicalize()
-                .map_or(true, |canonical| canonical.starts_with(path))
+            match cwd.canonicalize() {
+                Ok(canonical) => canonical.starts_with(path),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    !missing_cwd_disjoint(cwd, path)
+                }
+                Err(_) => true,
+            }
         };
         for entry in fs::read_dir(&self.config.directory)? {
             let name = entry?.file_name();

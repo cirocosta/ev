@@ -249,16 +249,17 @@ impl Service {
         Ok(render_first(&repo, snapshot, checking, live))
     }
 
-    async fn warm_settings(&self, repo: &str) -> Result<(Settings, Scope)> {
+    pub(super) async fn warm_settings(&self, repo: &str) -> Result<(Settings, Scope)> {
         let settings = self.settings()?;
-        if settings.warm_pull_requests_per_hour == 0 {
+        // only named repositories are warmed: the rest are not worth polling.
+        if settings.warm_pull_requests_per_hour == 0 || settings.repositories.is_none() {
             return Err(SessionError {
                 reason: Some("github_warm_pulls_disabled"),
                 ..SessionError::unavailable("warm GitHub pull requests are disabled")
             });
         }
         if !settings
-            .repositories
+            .listed()
             .iter()
             .take(REPOSITORIES)
             .any(|listed| listed.eq_ignore_ascii_case(repo))
@@ -464,7 +465,7 @@ impl Service {
         let Ok(settings) = self.settings() else {
             return;
         };
-        if settings.warm_pull_requests_per_hour <= 1 {
+        if settings.warm_pull_requests_per_hour <= 1 || settings.listed().is_empty() {
             return;
         }
         let Ok(settings) = self.credentialed(settings).await else {
@@ -473,7 +474,7 @@ impl Service {
         let scope = scope(&settings);
         let rate_key = rate_key(&settings, &scope);
         let mut repos: Vec<_> = settings
-            .repositories
+            .listed()
             .iter()
             .take(REPOSITORIES)
             .map(|repo| repo.to_ascii_lowercase())

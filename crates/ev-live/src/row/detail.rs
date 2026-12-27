@@ -55,39 +55,40 @@ fn text_piece(key: u64, depth: u8, body: RowBody) -> Piece {
     }
 }
 
-#[allow(clippy::naive_bytecount)] // a fixed block: a loop the compiler vectorizes
-fn count_newlines(bytes: &[u8]) -> usize {
-    bytes.iter().filter(|&&b| b == b'\n').count()
-}
-
 /// The newlines of a block of 64 bytes.
 fn count_block(block: &[u8; 64]) -> usize {
     block.iter().map(|&b| usize::from(b == b'\n')).sum()
 }
 
-/// The place of the `n`th newline (from 1) at or after `from`. A result
-/// has hundreds of lines and a chunk ends every 40, so blocks of 64 bytes
-/// are counted whole (a loop the compiler vectorizes) and only the block
-/// that holds the newline is walked.
-fn nth_newline(bytes: &[u8], from: usize, mut n: usize) -> Option<usize> {
+/// The end (excluding the closing newline) and line count of a chunk.
+/// Count whole blocks until the one that holds the last newline. If the
+/// text runs out first, keep the count instead of scanning the tail again.
+fn chunk_end(bytes: &[u8], from: usize, limit: usize) -> (usize, usize) {
     let mut at = from;
-    while let Some(Ok(block)) = bytes.get(at..at + 64).map(<&[u8; 64]>::try_from) {
+    let mut left = limit;
+    for block in bytes[from..].as_chunks::<64>().0 {
         let seen = count_block(block);
-        if seen >= n {
+        if seen >= left {
             break;
         }
-        n -= seen;
+        left -= seen;
         at += 64;
+    }
+    // Often only the closing newline remains. The last line counts
+    // whether the newline is present or the text ends first.
+    if left == 1 {
+        let end = memchr::memchr(b'\n', &bytes[at..]).map_or(bytes.len(), |i| at + i);
+        return (end, limit);
     }
     for (i, &b) in bytes[at..].iter().enumerate() {
         if b == b'\n' {
-            n -= 1;
-            if n == 0 {
-                return Some(at + i);
+            left -= 1;
+            if left == 0 {
+                return (at + i, limit);
             }
         }
     }
-    None
+    (bytes.len(), limit - left + 1)
 }
 
 /// The rows of `text`: chunks of at most 15, then 40 lines, then the
@@ -127,15 +128,7 @@ pub fn output_at(
         } else {
             CHUNK_LINES
         };
-        // the chunk ends before the newline that closes its last line.
-        let (end, last, lines) = match nth_newline(source.as_bytes(), from, limit) {
-            Some(at) => (at, false, limit),
-            None => (
-                source.len(),
-                true,
-                count_newlines(&source.as_bytes()[from..]) + 1,
-            ),
-        };
+        let (end, lines) = chunk_end(source.as_bytes(), from, limit);
         let lines = u32::try_from(lines).unwrap_or(u32::MAX);
         out.push(text_piece(
             base + index,
@@ -153,7 +146,7 @@ pub fn output_at(
         ));
         line += lines;
         index += 1;
-        if last {
+        if end == source.len() {
             break;
         }
         from = end + 1;
@@ -207,8 +200,8 @@ pub fn terminal(surface: &Surface<'_>, depth: u8, out: &mut Vec<Piece>) -> u64 {
     }
     let source: Arc<str> = body.into();
     let bytes = source.as_bytes();
-    let end = process::preview_end(raw).min(body.len());
-    let first = count_newlines(&bytes[..end]) + 1;
+    let cap = body.floor_char_boundary(process::PREVIEW_BYTES);
+    let (end, first) = chunk_end(&bytes[..cap], 0, process::PREVIEW_LINES);
     // the rest starts after the newline that ended the preview, or in
     // the middle of the line a long one was cut in.
     let mut from = end;
@@ -220,7 +213,7 @@ pub fn terminal(surface: &Surface<'_>, depth: u8, out: &mut Vec<Piece>) -> u64 {
     let hidden = if from >= body.len() {
         0
     } else {
-        raw.len() - process::preview_end(raw)
+        raw.len() - end
     };
     out.push(text_piece(
         TERMINAL,
@@ -238,10 +231,7 @@ pub fn terminal(surface: &Surface<'_>, depth: u8, out: &mut Vec<Piece>) -> u64 {
     ));
     let mut index = 1u64;
     while from < body.len() {
-        let (stop, last, lines) = match nth_newline(bytes, from, CHUNK_LINES) {
-            Some(at) => (at, false, CHUNK_LINES),
-            None => (body.len(), true, count_newlines(&bytes[from..]) + 1),
-        };
+        let (stop, lines) = chunk_end(bytes, from, CHUNK_LINES);
         out.push(text_piece(
             TERMINAL + index,
             depth,
@@ -256,14 +246,16 @@ pub fn terminal(surface: &Surface<'_>, depth: u8, out: &mut Vec<Piece>) -> u64 {
                 remaining: 0,
             }),
         ));
+        // A newline advances to the next line, even when it is empty.
+        // Without a newline the chunk ends on its last counted line.
+        if stop == bytes.len() {
+            return (line + lines - 1) as u64;
+        }
         line += lines;
         index += 1;
-        if last {
-            break;
-        }
         from = stop + 1;
     }
-    count_newlines(bytes) as u64 + 1
+    line as u64
 }
 
 /// The attachments of a message or a result as rows of at most 40 each.
@@ -284,6 +276,8 @@ pub fn attachments(list: &[ev_protocol::Attachment], depth: u8, out: &mut Vec<Pi
             ATTACHMENTS + n as u64,
             depth,
             RowBody::Attachments(AttachmentsRow {
+                opens: false,
+                journal_seq: None,
                 source: None,
                 items: items.into(),
             }),
@@ -678,6 +672,82 @@ mod tests {
     use ev_protocol::Hunk;
 
     use super::*;
+
+    #[test]
+    fn terminal_counts_a_split_line_once_and_keeps_empty_final_lines() {
+        use std::borrow::Cow;
+
+        use super::super::model::ProcessStatus;
+
+        for (text, end, first, hidden, next) in [
+            ("x".repeat(1599) + "文", 1599, 1, 3, Some(1)),
+            ("x".repeat(1599) + "\ny", 1600, 2, 1, Some(2)),
+            ("x".repeat(1600) + "\ny", 1600, 1, 2, Some(2)),
+            ("x\n".repeat(12), 23, 12, 0, None),
+            ("x\n".repeat(12) + "\n", 23, 12, 0, None),
+            ("x\n".repeat(52), 23, 12, 81, Some(13)),
+            ("x\n".repeat(52) + "\n", 23, 12, 82, Some(13)),
+        ] {
+            let surface = Surface {
+                status: ProcessStatus::Completed,
+                tail: Cow::Borrowed(&text),
+                omitted: false,
+                originals: false,
+                warning: None,
+                line: None,
+            };
+            let body = text.strip_suffix('\n').unwrap_or(&text);
+            let mut pieces = Vec::new();
+            let lines = terminal(&surface, 1, &mut pieces);
+            assert_eq!(lines, body.split('\n').count() as u64);
+            let mut chunks = pieces.iter().map(|piece| match &piece.body {
+                RowBody::Output(chunk) => chunk,
+                _ => panic!("expected terminal output"),
+            });
+            let preview = chunks.next().unwrap();
+            assert_eq!(preview.range, 0..end);
+            assert_eq!((preview.lines, preview.remaining), (first, hidden));
+            assert_eq!(chunks.next().map(|chunk| chunk.first_line), next);
+        }
+    }
+
+    #[test]
+    fn output_chunk_boundaries_match_a_line_scan() {
+        for limit in [PREVIEW_LINES, CHUNK_LINES] {
+            let mut text = "x\n".repeat(limit - 1) + &"y".repeat(100);
+            let end = text.len();
+            assert_eq!(chunk_end(text.as_bytes(), 0, limit), (end, limit));
+            text.push('\n');
+            assert_eq!(chunk_end(text.as_bytes(), 0, limit), (end, limit));
+        }
+        for text in [
+            String::new(),
+            "\n".repeat(200),
+            "x".repeat(CAP),
+            "é文\r\n".repeat(200),
+            format!(
+                "{}\n{}\n{}\n",
+                "a".repeat(63),
+                "b".repeat(64),
+                "c".repeat(65)
+            )
+            .repeat(20),
+        ] {
+            for from in [0, 1, 63, 64, 65, text.len()] {
+                let Some(tail) = text.get(from..) else {
+                    continue;
+                };
+                for limit in [PREVIEW_LINES, CHUNK_LINES] {
+                    let mut ends = tail.match_indices('\n').map(|(at, _)| from + at);
+                    let expected = match ends.nth(limit - 1) {
+                        Some(end) => (end, limit),
+                        None => (text.len(), tail.split('\n').count()),
+                    };
+                    assert_eq!(chunk_end(text.as_bytes(), from, limit), expected);
+                }
+            }
+        }
+    }
 
     fn facts(lines: usize, more: u64) -> DiffFacts {
         DiffFacts {

@@ -208,6 +208,12 @@ fn check_markdown_prefixes(text: &str, prefixes: impl IntoIterator<Item = usize>
         let current = folder.snapshot(Duration::ZERO);
         let prefix = &text[..end];
         let mut expected = parse(prefix, Role::Answer).blocks;
+        for (index, block) in expected.iter_mut().enumerate() {
+            block.message_offset = index;
+        }
+        if let Some(head) = expected.first_mut() {
+            head.opens = true;
+        }
         if let Some(last) = expected.last_mut() {
             last.live = true;
         }
@@ -237,17 +243,41 @@ fn check_markdown_prefixes(text: &str, prefixes: impl IntoIterator<Item = usize>
     assert!(answer_feed_rows(&recorded).map(|row| row.id).eq(ids));
     // only the first row says where in the journal its message is.
     let mut expected = parse(text, Role::Answer).blocks;
+    for (index, block) in expected.iter_mut().enumerate() {
+        block.message_offset = index;
+    }
     expected[0].opens = true;
-    expected[0].answer_seq = NonZeroU64::new(4);
+    expected[0].journal_seq = NonZeroU64::new(4);
     assert_eq!(answer_rows(&recorded), expected.iter().collect::<Vec<_>>());
 }
 
 #[test]
-fn flat_list_streams_each_prefix_with_the_full_parsers_rows() {
+fn list_streams_each_prefix_with_the_full_parsers_rows() {
     for text in [
         "- alpha\n- bravo café\n- charlie\n- de",
+        "- **Status**: ready\n- `cargo test` passed\n- a *short* answer",
+        "- **2 files**\n- **`src/lib.rs`**: code\n- `--flag` option",
+        "Intro.\n\n- **café**\n- a `code_span`\n- * nested\n  - another",
+        "- **done**\n- **open\n- `unclosed\n- still a sibling",
+        "- _one_\n- __two__\n- _open\n  continuation_\n  - nested",
+        "- __one__\n- _two_\n- ___\n- _ _ _\n- three",
+        "- **one**\n- **two**\n- [link](https://example.org)",
+        "- **one**\n- **two**\n- [x] done\n- **three**",
+        "- **one**\n- **two**\n- * nested\n  - `child`",
+        "- a `code` span\n- **title**\n- ***\n- ---\n",
+        "- **one**\n- **two**\n- ```rust\n  let x = 1;\n  ```",
         "Preamble.\n\n- alpha\n- bravo café\n- charlie\n- de",
         "- alpha\n- bravo\n- charlie\n  - nested\n    continuation\n- delta",
+        "- **one**\n  - café\n  - `two`\n- three\n  - **four**\n- five",
+        "- one\n  - child\n- two\n  - child\n    - deeper\n- three",
+        "- one\n  - child\n- two\n  - [ ] task\n- three",
+        "- one\n  - child\n- two\n  - child\n\n- three\n  - child",
+        "- one\n  - child\n- two\n  ---\n- three",
+        "- one\n  - child\n- two\n  -\n- three",
+        "- one\n  - child\n- two\n  - child\n-x",
+        "- one\n  - child\n- two\n\t- tab",
+        "- one\n  - child\n- two\n  - child\n   - other\n- three",
+        "Intro.\n\n- one\n  - child\n- two\n  - * nested\n\n# Done",
         "- alpha\n- bravo\n- charlie\n\n- delta\n\n   separate",
         "- alpha\n- bravo\n- charlie\nplain continuation\n- delta",
         "- alpha\n- bravo\n- charlie\n+ mixed\n- final",
@@ -269,20 +299,34 @@ fn flat_list_streams_each_prefix_with_the_full_parsers_rows() {
 
 #[test]
 fn flat_list_falls_back_across_a_top_level_boundary_in_one_delta() {
-    let chunks = [
-        "- alpha\n- bravo\n",
-        "- charlie\nlazy continuation\n\nNew paragraph.\n\n- delta\n- echo\n",
-        "- foxtrot",
-    ];
-    let text = chunks.concat();
-    let mut end = 0;
-    check_markdown_prefixes(
-        &text,
-        chunks.map(|chunk| {
-            end += chunk.len();
-            end
-        }),
-    );
+    for chunks in [
+        [
+            "- alpha\n- bravo\n",
+            "- charlie\nlazy continuation\n\nNew paragraph.\n\n- delta\n- echo\n",
+            "- foxtrot",
+        ],
+        ["- **one**\n- **two**\n", "- *", " nested\n- `three`"],
+        [
+            "- one\n  - child\n",
+            "- two\n- three\n  - a\n  - b\n- four\n  -",
+            " child\n- five",
+        ],
+        [
+            "- **one**\n- **two**\n",
+            "- [link][id]",
+            "\n\n[id]: https://example.org",
+        ],
+    ] {
+        let text = chunks.concat();
+        let mut end = 0;
+        check_markdown_prefixes(
+            &text,
+            chunks.map(|chunk| {
+                end += chunk.len();
+                end
+            }),
+        );
+    }
 }
 
 #[test]

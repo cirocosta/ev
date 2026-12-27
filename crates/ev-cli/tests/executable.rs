@@ -3339,6 +3339,172 @@ fn fixture_server(
     (listener, info, sessions)
 }
 
+/// Serves the scripted session requests in order, ignoring build checks.
+fn close_fixture(
+    listener: std::os::unix::net::UnixListener,
+    info: String,
+    replies: Vec<(String, &'static str, Value)>,
+    hold_receipt: Option<mpsc::Receiver<()>>,
+) -> std::thread::JoinHandle<usize> {
+    std::thread::spawn(move || {
+        let mut replies = replies.into_iter();
+        for socket in listener.incoming() {
+            let mut reader = BufReader::new(socket.unwrap());
+            let mut request = String::new();
+            if reader.read_line(&mut request).unwrap() == 0 {
+                break; // the executable has exited
+            }
+            let mut size = 0;
+            for header in (&mut reader)
+                .lines()
+                .map_while(Result::ok)
+                .take_while(|h| !h.is_empty())
+            {
+                if let Some((name, value)) = header.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    size = value.trim().parse().unwrap();
+                }
+            }
+            std::io::copy(&mut (&mut reader).take(size), &mut std::io::sink()).unwrap();
+            let (status, body) = if request.starts_with("GET /v1/info ") {
+                ("200 OK", info.clone())
+            } else {
+                let (expected, status, body) = replies.next().expect("unexpected session request");
+                assert_eq!(request.trim_end(), format!("{expected} HTTP/1.1"));
+                if replies.len() == 0
+                    && let Some(finished) = &hold_receipt
+                {
+                    // keep the last GET unanswered until close exits; a slow client
+                    // instead receives the valid receipt and fails the output check.
+                    let start = Instant::now();
+                    if finished.recv_timeout(Duration::from_secs(8)).is_ok() {
+                        eprintln!("held receipt GET to close exit: {:?}", start.elapsed());
+                        continue;
+                    }
+                }
+                (status, body.to_string())
+            };
+            write!(
+                reader.get_mut(),
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+        replies.len()
+    })
+}
+
+fn expected_close_message(id: &str, disposition: &str) -> String {
+    if disposition.is_empty() {
+        format!("ev: closed {id}\n")
+    } else {
+        format!("ev: closed {id}\nev: {disposition}\n")
+    }
+}
+
+#[test]
+fn close_reports_only_the_exact_archived_workspace_disposition() {
+    const GONE: &str = "archive retains conversation history, not the owned workspace";
+    const HISTORICAL: &str = "archive does not record removal of the owned workspace";
+    const PENDING: &str = "owned workspace cleanup is incomplete";
+    const UNKNOWN: &str = "owned workspace cleanup could not be verified";
+    let id = "0123456789abcdef0123456789abcdef";
+    for (case, phase, complete, expected) in [
+        ("historical", None, true, HISTORICAL),
+        ("kept", None, true, HISTORICAL),
+        ("reclaimed", Some("reclaimed"), true, GONE),
+        ("absent", Some("absent"), true, GONE),
+        ("pending", Some("pending"), false, PENDING),
+        ("retired", Some("retired"), false, PENDING),
+        ("unfinished", Some("reclaimed"), false, UNKNOWN),
+        ("future", Some("future"), true, UNKNOWN),
+        ("missing", None, false, UNKNOWN),
+        ("replaced", Some("reclaimed"), true, UNKNOWN),
+        ("wrong status", Some("reclaimed"), true, UNKNOWN),
+        ("wrong id", Some("reclaimed"), true, UNKNOWN),
+        ("held receipt", Some("reclaimed"), true, UNKNOWN),
+        ("not found", None, false, UNKNOWN),
+        ("existing directory", None, true, ""),
+        ("refused", Some("pending"), false, ""),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        local_home(root);
+        let (listener, info, sessions) = fixture_server(root, id);
+        let owned = case != "existing directory";
+        let mut row = serde_json::from_str::<Vec<Value>>(&sessions)
+            .unwrap()
+            .remove(0);
+        if owned {
+            row["volume"] = json!({"handle":id});
+        }
+        let mut closed = row.clone();
+        closed["status"] = json!("closed");
+        if case != "missing" {
+            closed["archive"] = json!({"complete":complete,"keep_workspace":case == "kept"});
+            if let Some(phase) = phase {
+                closed["archive"]["volume_cleanup"] = json!(phase);
+            }
+        }
+        match case {
+            "replaced" => closed["incarnation"] = json!("replacement"),
+            "wrong status" => closed["status"] = json!("idle"),
+            "wrong id" => closed["id"] = json!("fedcba9876543210fedcba9876543210"),
+            _ => {}
+        }
+        if matches!(case, "historical" | "kept") {
+            row = closed.clone(); // replay an already complete archive
+        }
+        let route = format!("/v1/sessions/{id}");
+        let mut replies = vec![
+            (format!("GET {route}"), "200 OK", row),
+            (format!("POST {route}/commands"), "200 OK", json!({"seq":1})),
+        ];
+        let (status, body) = if case == "refused" {
+            (
+                "503 Service Unavailable",
+                json!({"code":"unavailable","reason":"archive_closed","error":"Session closed; archive cleanup incomplete"}),
+            )
+        } else {
+            ("200 OK", json!({}))
+        };
+        replies.push((format!("PUT {route}/archive"), status, body));
+        if owned && case != "refused" {
+            let (status, body) = if case == "not found" {
+                ("404 Not Found", json!({"error":"not found"}))
+            } else {
+                ("200 OK", closed)
+            };
+            replies.push((format!("GET {route}"), status, body));
+        }
+        let (finished, hold) = mpsc::channel();
+        let server = close_fixture(
+            listener,
+            info,
+            replies,
+            (case == "held receipt").then_some(hold),
+        );
+        let output = run(root, &["close", id]);
+        if case == "held receipt" {
+            finished.send(()).unwrap();
+        }
+        drop(std::os::unix::net::UnixStream::connect(root.join("state/ev.sock")).unwrap());
+        let remaining = server.join().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        if case == "refused" {
+            assert!(!output.status.success());
+            assert!(stderr.contains("archive cleanup incomplete"), "{stderr}");
+            assert!(!stderr.contains("ev: closed"));
+        } else {
+            assert!(output.status.success(), "{case}: {stderr}");
+            assert_eq!(stderr, expected_close_message(id, expected), "{case}");
+        }
+        assert_eq!(remaining, 0, "{case}");
+    }
+}
+
 /// A server on the socket of the state under `root` that lists `session`
 /// as idle and never answers a command; it reports the type of each one it
 /// holds.

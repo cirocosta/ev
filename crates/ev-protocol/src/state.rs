@@ -1093,11 +1093,32 @@ impl State {
 /// A one-line title of at most 80 characters for `text`, as `event.Title`
 /// makes it.
 pub fn title(text: &str) -> String {
-    text.split_whitespace()
-        .enumerate()
-        .flat_map(|(i, word)| (i != 0).then_some(' ').into_iter().chain(word.chars()))
-        .take(TITLE_CHARS)
-        .collect()
+    let text = text.trim_start();
+    let mut out = String::with_capacity(text.len().min(TITLE_CHARS));
+    let mut left = TITLE_CHARS;
+    let mut space = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            space = true;
+            continue;
+        }
+        // Only another word makes the separator part of the title.
+        // The separator itself can be the last character that fits.
+        if space {
+            out.push(' ');
+            space = false;
+            left -= 1;
+            if left == 0 {
+                break;
+            }
+        }
+        out.push(ch);
+        left -= 1;
+        if left == 0 {
+            break;
+        }
+    }
+    out
 }
 
 /// Whether `e` belongs to a direct shell command rather than a conversation.

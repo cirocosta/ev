@@ -246,3 +246,129 @@ async fn outgoing_stall_preserves_playout_and_cut_in() {
         result = tokio::time::timeout(Duration::from_secs(4), scenario) => result.unwrap()
     }
 }
+
+#[tokio::test]
+async fn microphone_callback_keeps_all_five_packets_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let device = wav_device(&dir.path().join("speaker.wav"));
+    let (voice, _commands) = voice(&device);
+    let call = voice.call.as_ref().unwrap();
+    let (mic, mut frames) = mpsc::channel(8);
+    let (mut media, mut peer) = shaped().await;
+    // a single macOS tap can deliver 100 ms of samples at once.
+    let now = Instant::now();
+    for marker in 1..=5 {
+        mic.try_send(device::Captured {
+            pcm: vec![marker; PCM_BYTES],
+            generation: device.generation(),
+            captured_at: now
+                .checked_sub(Duration::from_millis(115 - 20 * u64::from(marker)))
+                .unwrap(),
+        })
+        .unwrap();
+    }
+    let receive = async {
+        // a brief write delay still leaves the whole batch fresh.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        for marker in 1..=5 {
+            assert_capture(peer.next().await.unwrap().unwrap(), 1, marker);
+        }
+        assert!(now.elapsed() >= Duration::from_millis(60));
+    };
+    tokio::select! {
+        result = duplex(call, &device, &mut media, &mut frames) => panic!("media ended early: {result:?}"),
+        result = tokio::time::timeout(Duration::from_secs(1), receive) => result.unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn stalled_write_recovers_at_the_latest_microphone_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut device = wav_device(&dir.path().join("speaker.wav"));
+    // use the real device queue size with deterministic, numbered callbacks.
+    let capture = Arc::get_mut(&mut device).unwrap().take_capture().unwrap();
+    let (mic, mut frames) = mpsc::channel(capture.max_capacity());
+    let (voice, _commands) = voice(&device);
+    let call = voice.call.as_ref().unwrap();
+    let (mut media, mut peer) = shaped().await;
+    let scenario = async {
+        let start = Instant::now();
+        for batch in 0..3 {
+            for i in 1..=5 {
+                let _ = mic.try_send(device::Captured {
+                    pcm: vec![batch * 5 + i; PCM_BYTES],
+                    generation: device.generation(),
+                    captured_at: Instant::now(),
+                });
+            }
+            if batch == 0 {
+                wait_for_submission(call, start).await;
+            }
+            if batch < 2 {
+                tokio::time::sleep(Duration::from_millis(95)).await;
+            }
+        }
+        assert_capture(peer.next().await.unwrap().unwrap(), 1, 1);
+        assert_capture(peer.next().await.unwrap().unwrap(), 1, 15);
+    };
+    tokio::select! {
+        result = duplex(call, &device, &mut media, &mut frames) => panic!("media ended early: {result:?}"),
+        result = tokio::time::timeout(Duration::from_secs(1), scenario) => result.unwrap(),
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires an active microphone with sound; audio stays in an in-memory socket"]
+async fn native_room_delivers_continuous_microphone_audio() {
+    let _lease = MicrophoneLease::for_room().unwrap();
+    device::request_microphone().await.unwrap();
+    let mut mic = Device::open_room(
+        device::Config::default(),
+        &tokio_util::sync::CancellationToken::new(),
+    )
+    .unwrap();
+    let mut frames = mic.take_capture().unwrap();
+    let device = Arc::new(mic);
+    let (voice, _commands) = voice(&device);
+    let call = voice.call.as_ref().unwrap();
+    let (mut media, mut peer) = shaped().await;
+    device.set_muted(false);
+    let mut count = 0;
+    let mut signal = false;
+    let receive = async {
+        while let Some(Ok(Message::Binary(bytes))) = peer.next().await {
+            let packet = Packet::decode(&bytes).unwrap();
+            count += 1;
+            signal |= packet.pcm.iter().any(|&byte| byte != 0);
+            assert_eq!(packet.sequence, count);
+            assert_eq!(packet.epoch, 1);
+        }
+    };
+    tokio::select! {
+        result = duplex(call, &device, &mut media, &mut frames) => panic!("media ended early: {result:?}"),
+        result = tokio::time::timeout(Duration::from_secs(5), receive) => assert!(result.is_err()),
+    }
+    eprintln!("received {count} microphone packets in 5 seconds");
+    assert!(count >= 220);
+    assert!(signal, "every microphone sample was zero");
+}
+
+#[tokio::test]
+async fn missing_microphone_packets_interrupt_an_open_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let device = wav_device(&dir.path().join("speaker.wav"));
+    let (voice, _commands) = voice(&device);
+    let call = voice.call.as_ref().unwrap();
+    let (_mic, mut frames) = mpsc::channel(8);
+    let (mut media, _peer) = shaped().await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(4),
+        duplex(call, &device, &mut media, &mut frames),
+    )
+    .await
+    .expect("room stayed open without microphone packets");
+    let (phase, message) = result.unwrap_err();
+    assert_eq!(phase, Phase::Interrupted);
+    assert!(message.contains("microphone"));
+}

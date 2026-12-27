@@ -22,12 +22,9 @@ use std::sync::Arc;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use super::blocks::{MAX_LINES, Parsed, Top, block, split_into};
-use super::candidates::{Offer, Picker, candidate};
+use super::columns::Columns;
 use super::html;
-use super::model::{
-    Align, BlockKind, Candidate, Role, Span, SpanStyle, TableColumn, TableShape, blank_cell,
-    numeric_cell,
-};
+use super::model::{Align, BlockKind, Role, Span, SpanStyle, TableShape};
 
 /// Bytes that Markdown does not read in a line that starts with a letter:
 /// letters, digits, spaces, and a few marks of prose.
@@ -87,6 +84,23 @@ pub(super) fn plain_prose(text: &str) -> bool {
         && text.bytes().all(|b| PROSE[b as usize])
 }
 
+/// A single bullet's emphasis and code spans cannot reach a sibling.
+/// Keep block openers, links and reference definitions on the full parser.
+pub(super) fn list_prose(text: &str) -> bool {
+    let starts_inline = match text.as_bytes() {
+        // Exclude nested bullets, thematic breaks and fenced code.
+        [b'*', b'*', next, ..] | [b'*', next, ..] => !matches!(next, b' ' | b'*'),
+        [b'_', b'_', next, ..] | [b'_', next, ..] => !matches!(next, b' ' | b'_'),
+        [b'`', next, ..] => *next != b'`',
+        [first, ..] => first.is_ascii_alphabetic(),
+        [] => false,
+    };
+    starts_inline
+        && text
+            .bytes()
+            .all(|b| PROSE[b as usize] || matches!(b, b'*' | b'`' | b'_'))
+}
+
 /// The rows of Markdown `src`.
 pub fn parse(src: &str, role: Role) -> Parsed {
     #[cfg(feature = "perf")]
@@ -120,6 +134,16 @@ pub(crate) mod work {
 /// The rows of Markdown `src` by the parser alone.
 pub fn parse_with_parser(src: &str, role: Role) -> Parsed {
     build(src, Builder::new(role))
+}
+
+/// The rows of Markdown `src`, whose tables are left unmeasured: a
+/// caller that knows the rest of the table gives its rows their shape.
+pub(super) fn parse_unmeasured(src: &str, role: Role) -> Parsed {
+    #[cfg(feature = "perf")]
+    work::add(src.len(), 0);
+    let mut builder = Builder::new(role);
+    builder.measures = false;
+    build(src, builder)
 }
 
 /// The rows of a Markdown document, such as a README or the body of a pull
@@ -199,6 +223,8 @@ struct Builder {
     reads_html: bool,
     /// The HTML block being read.
     html: Option<String>,
+    /// Whether a table's rows get the table's shape.
+    measures: bool,
 }
 
 impl Builder {
@@ -221,6 +247,7 @@ impl Builder {
             image: None,
             reads_html: false,
             html: None,
+            measures: true,
         }
     }
 
@@ -508,7 +535,9 @@ impl Builder {
                 self.emit_pending_item();
             }
             TagEnd::Table => {
-                if let Some(table) = self.table.take() {
+                if let Some(table) = self.table.take()
+                    && self.measures
+                {
                     self.measure(&table);
                 }
             }
@@ -613,103 +642,14 @@ impl Builder {
     /// one shape they share.
     fn measure(&mut self, table: &TableState) {
         let rows = &mut self.done.blocks[table.first..];
-        let mut columns: Vec<TableColumn> = table
-            .aligns
-            .iter()
-            .map(|&align| TableColumn {
-                align,
-                numeric: false,
-                width: 0,
-                chars: 0,
-                prose_width: 0,
-            })
-            .collect();
-        let mut widest: Vec<(u32, &str)> = vec![(0, ""); columns.len()];
-        let mut heads: Vec<Candidate> = columns.iter().map(|_| Candidate::default()).collect();
-        let mut pickers: Vec<Picker> = columns.iter().map(|_| Picker::default()).collect();
-        // per column: every body cell so far is blank or numeric, and
-        // one was numeric.
-        let mut all_numeric: Vec<(bool, bool)> = vec![(true, false); columns.len()];
+        let mut columns = Columns::new(&table.aligns);
         for row in rows.iter() {
-            let BlockKind::TableRow { cells, header, .. } = &row.kind else {
-                continue;
-            };
-            for (at, cell) in cells.iter().enumerate() {
-                if at == columns.len() {
-                    columns.push(TableColumn {
-                        align: Align::None,
-                        numeric: false,
-                        width: 0,
-                        chars: 0,
-                        prose_width: 0,
-                    });
-                    widest.push((0, ""));
-                    pickers.push(Picker::default());
-                    heads.push(Candidate::default());
-                    all_numeric.push((true, false));
-                }
-                let text = row
-                    .text
-                    .get(cell.start as usize..cell.end as usize)
-                    .unwrap_or_default();
-                let column = &mut columns[at];
-                let width = display_width(text);
-                column.width = column.width.max(width);
-                column.chars = column.chars.max(text.chars().count() as u32);
-                if width > column.prose_width && text.split_whitespace().nth(1).is_some() {
-                    column.prose_width = width;
-                }
-                if *header {
-                    heads[at] = candidate(&Offer {
-                        text,
-                        spans: &row.spans,
-                        cell: (cell.start, cell.end),
-                        width,
-                    });
-                    continue;
-                }
-                if width > widest[at].0 {
-                    widest[at] = (width, text);
-                }
-                pickers[at].offer(Offer {
-                    text,
-                    spans: &row.spans,
-                    cell: (cell.start, cell.end),
-                    width,
-                });
-                let (ok, any) = &mut all_numeric[at];
-                let trimmed = text.trim();
-                if *ok && !blank_cell(trimmed) {
-                    if numeric_cell(trimmed) {
-                        *any = true;
-                    } else {
-                        *ok = false;
-                    }
-                }
-            }
+            columns.add(row);
         }
-        for (column, (ok, any)) in columns.iter_mut().zip(&all_numeric) {
-            column.numeric = *ok && *any;
-        }
-        let shape = Arc::new(TableShape {
-            columns,
-            widest: widest.into_iter().map(|(_, text)| text.into()).collect(),
-            heads,
-            candidates: pickers.into_iter().map(Picker::finish).collect(),
-            rows: rows.len() as u32,
-            last: false,
-        });
+        let shape = Arc::new(columns.shape(rows.len() as u32));
         // the last row's shape is a copy that says so; the rows above
         // keep sharing one
-        let end = TableShape {
-            columns: shape.columns.clone(),
-            widest: shape.widest.clone(),
-            heads: shape.heads.clone(),
-            candidates: shape.candidates.clone(),
-            rows: shape.rows,
-            last: true,
-        };
-        let end = Arc::new(end);
+        let end = Arc::new(shape.ending(shape.rows));
         let count = rows.len();
         for (at, row) in rows.iter_mut().enumerate() {
             if let BlockKind::TableRow { shape: own, .. } = &mut row.kind {

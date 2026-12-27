@@ -52,7 +52,7 @@ pub(crate) fn setup() -> Setup {
     let mut journals = std::collections::HashMap::with_capacity(SPECIMENS.len());
     for (at, scene) in SPECIMENS.iter().enumerate() {
         let id = format!("{:032x}", at + 1);
-        let mut log = Journal::new(json!({"id": id}));
+        let mut log = Journal::new(json!({"id": id, "incarnation": "feed-gallery"}));
         log.push(0, "meta", json!({"title": scene.title}));
         let log = (scene.journal)(log);
         let (id, events) = staged::read(&log.text());

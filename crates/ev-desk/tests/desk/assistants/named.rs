@@ -253,6 +253,47 @@ fn live(rig: &mut Rig, id: &NamedAssistantId, chapter: u64) {
     rig.nudge();
 }
 
+fn open_details(rig: &mut Rig, label: &str) {
+    assert!(rig.rect_of("Assistant details").is_none());
+    let tab = rig
+        .script
+        .handler()
+        .geometry()
+        .iter()
+        .find(|node| node.role() == ev_ui::Role::Tab && node.label() == label)
+        .expect("assistant tab")
+        .rect();
+    rig.right_click(tab.x + tab.w / 2.0, tab.y + tab.h / 2.0);
+    rig.click_label("Assistant details");
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn the_named_assistant_has_the_same_inline_voice_controls() {
+    use ev_desk::{VoicePhase, VoiceState};
+    let server = Named::default();
+    let id = server.0.lock().unwrap().seed("Scout");
+    let mut rig = rig(&server);
+    rig.until_shown("Scout, alpha");
+    rig.click_label("Scout, alpha");
+    live(&mut rig, &id, 1);
+    assert!(rig.rect_of("Assistant details").is_none());
+    assert!(rig.rect_of("Start Live Voice").is_none());
+    let field = rig.composer_rect();
+    let key = rig.desk().active_key().unwrap().clone();
+    rig.desk().stage_voice(VoiceState {
+        key: Some(key),
+        attempt: 1,
+        phase: VoicePhase::Listening,
+        ..VoiceState::default()
+    });
+    rig.until_shown("End Live Voice");
+    let (x, y, w, h) = rig.rect_of("End Live Voice").unwrap();
+    assert!(x >= field.x && x + w <= field.x + field.w);
+    assert!(y >= field.y && y + h <= field.y + field.h);
+    assert_eq!(rig.composer_rect(), field);
+}
+
 #[test]
 fn supported_empty_create_rename_and_retry_rejected_instructions() {
     let server = Named::default();
@@ -273,7 +314,7 @@ fn supported_empty_create_rename_and_retry_rejected_instructions() {
     });
     let id = server.0.lock().unwrap().rows[0].config.id.clone();
     live(&mut rig, &id, 1);
-    rig.click_label("Assistant details");
+    open_details(&mut rig, "Scout");
     assert!(rig.rect_of("/project").is_some());
     replace_field(&mut rig, "Name", "Bug Scout");
     replace_field(&mut rig, "Instructions", "Draft across rename and failure");
@@ -301,6 +342,91 @@ fn supported_empty_create_rename_and_retry_rejected_instructions() {
     live(&mut rig, &id, 1);
 }
 
+fn press(rig: &mut Rig, key: ev_host::Key) {
+    rig.key(key, ev_host::Modifiers::NONE, 0);
+}
+
+// the details sheet has no pointer-only entry: the palette opens it and
+// the keyboard edits and saves
+#[test]
+fn assistant_details_can_be_opened_and_edited_without_the_mouse() {
+    use ev_desk::palette::{Scope, Target};
+    use ev_host::Key;
+    let server = Named::default();
+    let id = server.0.lock().unwrap().seed("Scout");
+    let mut rig = rig(&server);
+    rig.settle_frame("Scout is in the sidebar", |rig| {
+        rig.rect_of("Scout, alpha").is_some()
+    });
+    // the pointer only selects the conversation; everything after is keys
+    rig.click_label("Scout, alpha");
+    live(&mut rig, &id, 1);
+    rig.cmd('k', ev_host::code::K);
+    rig.type_text("assistant details");
+    rig.settle_step("the palette lists the action", |rig| {
+        rig.pump();
+        rig.desk().palette().is_some_and(|p| {
+            p.scope() == Scope::All
+                && (0..p.len()).any(|at| {
+                    p.row(at)
+                        .is_some_and(|item| item.label == "Assistant details")
+                })
+        })
+    });
+    let palette = rig.desk().palette().unwrap();
+    let rows = (0..palette.len())
+        .filter_map(|at| palette.row(at))
+        .filter(|item| item.label == "Assistant details")
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 1);
+    assert!(matches!(rows[0].target, Target::Action(_)));
+    press(&mut rig, Key::Enter);
+    rig.settle_step("the details sheet opened", |rig| {
+        rig.pump();
+        rig.desk().palette().is_none() && rig.rect_of("Save instructions").is_some()
+    });
+    // the name field has the keyboard
+    rig.cmd('a', ev_host::code::A);
+    rig.type_text("Bug Scout");
+    let reach = |rig: &mut Rig, label: &str| {
+        for _ in 0..8 {
+            let handler = rig.script.handler();
+            let focused = handler.focused_node_id().and_then(|id| {
+                handler
+                    .geometry()
+                    .get(id)
+                    .map(|node| node.label().to_owned())
+            });
+            if focused.as_deref() == Some(label) {
+                return;
+            }
+            press(rig, Key::Tab);
+        }
+        panic!("Tab never reached {label:?}");
+    };
+    reach(&mut rig, "Rename");
+    press(&mut rig, Key::Enter);
+    rig.settle("the rename was sent", |_| {
+        server.0.lock().unwrap().rows[0].config.name == "Bug Scout"
+    });
+    reach(&mut rig, "Instructions");
+    rig.cmd('a', ev_host::code::A);
+    rig.type_text("From the keyboard");
+    reach(&mut rig, "Save instructions");
+    press(&mut rig, Key::Enter);
+    rig.settle("the instructions were saved", |_| {
+        server.0.lock().unwrap().rows[0].config.instructions == "From the keyboard"
+    });
+    // Escape closes the sheet and the keyboard goes back to the box
+    press(&mut rig, Key::Escape);
+    rig.until_gone("Save instructions");
+    rig.type_text("hello");
+    assert_eq!(rig.composer_text(), "hello");
+    rig.settle_frame("the new name is shown", |rig| {
+        rig.rect_of("Bug Scout, alpha").is_some()
+    });
+}
+
 #[test]
 fn using_the_latest_revision_keeps_edited_instructions() {
     let server = Named::default();
@@ -311,7 +437,7 @@ fn using_the_latest_revision_keeps_edited_instructions() {
     });
     rig.click_label("Scout, alpha");
     live(&mut rig, &id, 1);
-    rig.click_label("Assistant details");
+    open_details(&mut rig, "Scout");
     replace_field(&mut rig, "Instructions", "My unsaved instructions");
     {
         let mut server = server.0.lock().unwrap();

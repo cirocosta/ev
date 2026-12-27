@@ -430,10 +430,20 @@ impl Session {
                     self.config.provider.environment.clone(),
                 );
                 let mcp = if let Some(github) = &self.config.github {
-                    mcp.with_builtin(Arc::new(crate::github::mcp::GithubMcp::new(
-                        github.clone(),
-                        id,
-                    )))
+                    let session = Arc::downgrade(self);
+                    let reader = session.clone();
+                    mcp.with_builtin(Arc::new(
+                        crate::github::mcp::GithubMcp::new(github.clone(), id)
+                            .yielding_to(move || {
+                                session.upgrade().is_none_or(|s| s.pending_steer())
+                            })
+                            .reading_logs_if(move || {
+                                reader.upgrade().is_some_and(|s| {
+                                    lock(&s.inner).state.view.session.settings.permissions
+                                        == "full-access"
+                                })
+                            }),
+                    ))
                 } else {
                     mcp
                 };

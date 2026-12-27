@@ -680,6 +680,7 @@ impl Deriver<'_> {
             _ => {
                 let body = RowBody::Thinking(ThinkingHead {
                     state: ThinkingState::Live,
+                    placeholder: true,
                     duration_ms: None,
                     truncated: false,
                     label: items::THINKING.into(),

@@ -57,6 +57,8 @@ pub(crate) struct Workbench {
     layout_input: Option<(Size, f32, u64)>,
     layout_viewport: Size,
     pub visible: Vec<Resource>,
+    #[cfg(target_os = "macos")]
+    pub last_transcript_scroll: Option<(u64, ev_host::Time)>,
     visible_resources: FxHashSet<Resource>,
     pub facts: Vec<SessionKey>,
     pub details: Vec<SessionKey>,

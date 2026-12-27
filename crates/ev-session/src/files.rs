@@ -6,7 +6,6 @@ use crate::{
 };
 use ev_protocol::MAX_FILE_BYTES as MAX_FILE;
 use rustix::fs::{AtFlags, Mode, OFlags, open, openat, renameat, unlinkat};
-use sha2::{Digest as _, Sha256};
 use std::{
     fs::{File, Metadata},
     io::{Read, Write},
@@ -109,16 +108,12 @@ impl OpenFile {
     }
     fn read_if_changed(&mut self, known_version: Option<&str>) -> Result<Option<Value>> {
         let (content, version) = self.read_text()?;
-        Ok((known_version != Some(&version))
-            .then(|| json!({"path":self.path,"content":content,"version":version})))
+        Ok((known_version != Some(&version)).then(|| file_value(&self.path, content, &version)))
     }
     fn read_text(&mut self) -> Result<(String, String)> {
         let metadata = self.file.metadata()?;
         check_metadata(&metadata)?;
-        let mut bytes = Vec::new();
-        Read::by_ref(&mut self.file)
-            .take((MAX_FILE + 1) as u64)
-            .read_to_end(&mut bytes)?;
+        let bytes = read_bounded(&self.file, &metadata)?;
         if bytes.len() > MAX_FILE || bytes.contains(&0) {
             return Err(SessionError::invalid(
                 "file must be UTF-8 text of at most 2.5 MiB",
@@ -163,6 +158,19 @@ pub(super) fn check_metadata(metadata: &Metadata) -> Result<()> {
     }
     Ok(())
 }
+/// A file as the editor reads it; `json!` would copy the content.
+fn file_value(path: &str, content: String, version: &str) -> Value {
+    let mut file = json!({"path":path,"version":version});
+    file["content"] = Value::String(content);
+    file
+}
+/// What `file` holds, up to one byte past [`MAX_FILE`], in a buffer of the
+/// size `metadata` gives: a bounded reader gives none to start from.
+fn read_bounded(file: &File, metadata: &Metadata) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0).min(MAX_FILE));
+    file.take((MAX_FILE + 1) as u64).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
 pub(crate) fn io_error(error: rustix::io::Errno) -> SessionError {
     if error == rustix::io::Errno::NOENT {
         return SessionError::new(ErrorCode::NotFound, "no such file or directory");
@@ -171,7 +179,9 @@ pub(crate) fn io_error(error: rustix::io::Errno) -> SessionError {
 }
 
 pub fn file_version(metadata: &Metadata, bytes: &[u8]) -> String {
-    let mut hash = Sha256::new();
+    // ring's assembly is several times as fast as sha2, which has no SHA
+    // instructions on arm64.
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -182,13 +192,13 @@ pub fn file_version(metadata: &Metadata, bytes: &[u8]) -> String {
             metadata.mtime().cast_unsigned(),
             metadata.mtime_nsec().cast_unsigned(),
         ] {
-            hash.update(n.to_le_bytes());
+            hash.update(&n.to_le_bytes());
         }
     }
     #[cfg(not(unix))]
-    hash.update(metadata.len().to_le_bytes());
+    hash.update(&metadata.len().to_le_bytes());
     hash.update(bytes);
-    format!("{:x}", hash.finalize())
+    crate::github::hex(hash.finish().as_ref())
 }
 pub fn read_file(root: &str, path: &str) -> Result<Value> {
     OpenFile::open(root, path)?.read()
@@ -425,8 +435,8 @@ impl Session {
         } else {
             OpenFile::captured(key, &path)?
         };
-        let before = opened.read()?;
-        if version.is_empty() || text(&before, "version") != version {
+        let (before, before_version) = opened.read_text()?;
+        if version.is_empty() || before_version != version {
             return Err(SessionError::conflict(
                 "file changed; reload it before saving",
             ));
@@ -444,7 +454,7 @@ impl Session {
             temporary_file.set_permissions(opened.file.metadata()?.permissions())?;
             temporary_file.write_all(content.as_bytes())?;
             temporary_file.sync_all()?;
-            let mut current: File = openat(
+            let current: File = openat(
                 &opened.parent,
                 opened.name.as_str(),
                 OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
@@ -454,10 +464,7 @@ impl Session {
             .into();
             let metadata = current.metadata()?;
             check_metadata(&metadata)?;
-            let mut bytes = Vec::new();
-            Read::by_ref(&mut current)
-                .take((MAX_FILE + 1) as u64)
-                .read_to_end(&mut bytes)?;
+            let bytes = read_bounded(&current, &metadata)?;
             if file_version(&metadata, &bytes) != version {
                 return Err(SessionError::conflict(
                     "file changed; reload it before saving",
@@ -487,9 +494,7 @@ impl Session {
             )
         })?;
         let saved_version = file_version(&metadata, content.as_bytes());
-        let saved = json!({"path":path,"content":content,"version":saved_version});
         // rename committed; failures from here must tell the editor to reload.
-        let before_content = text(&before, "content");
         // the key follows links, but the session and its tools name a file
         // below cwd as cwd spells it, which differs when cwd is a link (on
         // macOS, any path below /tmp or /var).
@@ -497,7 +502,7 @@ impl Session {
             .ok()
             .and_then(|real| Some(Path::new(cwd).join(key.strip_prefix(real).ok()?)))
             .unwrap_or_else(|| key.to_path_buf());
-        let mut facts = ev_tools::files::edit_summary(absolute, before_content, &content, false);
+        let mut facts = ev_tools::files::edit_summary(absolute, &before, &content, false);
         let mut owner = lock(&self.inner);
         if owner
             .state
@@ -529,7 +534,7 @@ impl Session {
                 format!("file saved, but directory sync failed; reload before retrying: {e}"),
             )
         })?;
-        Ok(saved)
+        Ok(file_value(&path, content, &saved_version))
     }
 
     pub fn changes(&self) -> Result<Value> {
@@ -627,7 +632,7 @@ fn render_change(
     }
     let before = text(first, "before");
     if !first["created"].as_bool().unwrap_or(false)
-        && short_hash(before.as_bytes()) != text(first, "before_hash")
+        && ev_tools::files::content_hash(before) != text(first, "before_hash")
     {
         value["note"] = json!("Its first version was not kept, so only its steps show.");
     } else {
@@ -659,16 +664,12 @@ fn render_change(
         if !chained {
             notes.push("It also changed outside this session between its changes.");
         }
-        if !last.is_empty() && short_hash(after.as_bytes()) != *last {
+        if !last.is_empty() && ev_tools::files::content_hash(&after) != *last {
             notes.push("It changed after this session last changed it.");
         }
         value["note"] = json!(notes.join(" "));
     }
     value
-}
-
-fn short_hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))[..16].into()
 }
 
 #[cfg(test)]
@@ -776,6 +777,39 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("second"), &target).unwrap();
         assert!(OpenFile::captured(&target, "alias").is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Clients hold versions across an update of the server.
+    #[test]
+    fn versions_are_the_sha256_of_the_file_identity_and_bytes() {
+        use sha2::{Digest as _, Sha256};
+        use std::os::unix::fs::MetadataExt as _;
+        let path = std::env::temp_dir().join(format!("ev-version-{}", new_id()));
+        for length in [0, 1, 55, 56, 64, 70_000] {
+            let bytes: Vec<u8> = (0..length).map(|n| b"line\n"[n % 5]).collect();
+            fs::write(&path, &bytes).unwrap();
+            let metadata = fs::metadata(&path).unwrap();
+            let mut hash = Sha256::new();
+            for n in [
+                metadata.dev(),
+                metadata.ino(),
+                metadata.len(),
+                metadata.mtime().cast_unsigned(),
+                metadata.mtime_nsec().cast_unsigned(),
+            ] {
+                hash.update(n.to_le_bytes());
+            }
+            hash.update(&bytes);
+            assert_eq!(
+                file_version(&metadata, &bytes),
+                format!("{:x}", hash.finalize())
+            );
+            assert_eq!(
+                crate::blobs::sha256(&bytes),
+                format!("{:x}", Sha256::digest(&bytes))
+            );
+        }
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

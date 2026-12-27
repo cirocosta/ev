@@ -266,6 +266,20 @@ pub struct TableShape {
     pub last: bool,
 }
 
+impl TableShape {
+    /// This shape as the last of `rows` rows has it.
+    pub(super) fn ending(&self, rows: u32) -> Self {
+        Self {
+            columns: self.columns.clone(),
+            widest: self.widest.clone(),
+            heads: self.heads.clone(),
+            candidates: self.candidates.clone(),
+            rows,
+            last: true,
+        }
+    }
+}
+
 impl PartialEq for TableShape {
     fn eq(&self, other: &Self) -> bool {
         self.columns == other.columns
@@ -376,8 +390,10 @@ pub struct TextBlock {
     pub from_voice: bool,
     /// The first block of a message: two messages in a row stay two.
     pub opens: bool,
-    /// The recorded sequence on the first block of an answer in this feed.
-    pub answer_seq: Option<std::num::NonZeroU64>,
+    /// Rows back to the opening block of this message. Zero for standalone text.
+    pub message_offset: usize,
+    /// The main-journal message sequence on its first presented text block.
+    pub journal_seq: Option<std::num::NonZeroU64>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -390,6 +406,8 @@ pub enum ThinkingState {
 #[derive(Debug, PartialEq, Eq)]
 pub struct ThinkingHead {
     pub state: ThinkingState,
+    /// The temporary first row of a turn that has not shown work yet.
+    pub placeholder: bool,
     pub duration_ms: Option<u64>,
     /// The server stopped recording the text at its size limit.
     pub truncated: bool,
@@ -868,6 +886,10 @@ pub struct AttachmentRef {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct AttachmentsRow {
+    /// This row starts an attachment-only user message.
+    pub opens: bool,
+    /// The main-journal user message that supplied these attachments.
+    pub journal_seq: Option<std::num::NonZeroU64>,
     /// The session that owns the blobs when the row is inlined.
     pub source: Option<SessionKey>,
     pub items: Arc<[AttachmentRef]>,

@@ -721,6 +721,13 @@ impl Client {
         Ok(info)
     }
 
+    /// Like [`Self::session`], with a total deadline for reading the response.
+    pub fn session_with_timeout(&self, id: &str, timeout: Duration) -> Result<SessionInfo, Error> {
+        let info = self.get_json_with_timeout(&format!("{SESSIONS}/{}", escape(id)), timeout)?;
+        check_session_id(id, &info)?;
+        Ok(info)
+    }
+
     /// Lists the sessions like `list`, keeping the answer in `last`, and
     /// answers `last` again when the server says nothing changed since:
     /// the same allocation, so a reader can tell it apart by its address.

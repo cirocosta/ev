@@ -679,6 +679,7 @@ impl Desk {
     fn open_tab_menu(&mut self, entry: crate::panes::Resource, at: ev_draw::geom::Point) {
         use crate::chrome::tabmenu::{CopyPath, TabMenu};
         use crate::panes::Resource;
+        let mut assistant = None;
         let (title, place, copy_path) = match entry {
             // Home's and Settings' tabs have nothing to copy or reveal
             Resource::Page(_) => return,
@@ -690,9 +691,9 @@ impl Desk {
                 else {
                     return;
                 };
-                let key = tab.key.clone();
+                assistant = self.named_identity(&tab.key);
                 let title = tab.data.label().to_owned();
-                let place = key.machine.to_string();
+                let place = tab.key.machine.to_string();
                 (title, place, CopyPath::NotFile)
             }
             Resource::View(serial) => {
@@ -717,6 +718,7 @@ impl Desk {
             title,
             place,
             copy_path,
+            assistant,
             target: entry,
             at,
         });
@@ -744,6 +746,10 @@ impl Desk {
         {
             ui.clipboard_set_at(path, order);
             self.again = true;
+        } else if out.assistant_details {
+            if let Some(who) = menu.assistant {
+                self.edit_named_assistant(who);
+            }
         } else if out.close {
             self.actions.push(TabAction::Close(menu.target));
             self.again = true;

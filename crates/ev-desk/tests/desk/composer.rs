@@ -59,6 +59,62 @@ fn settle_sent(rig: &mut Rig, bus: &Bus, count: usize) {
     );
 }
 
+#[cfg(all(target_os = "linux", feature = "linux-preview"))]
+#[test]
+fn linux_sdl_control_edits_in_the_composer() {
+    use ev_draw::linux_egl::SdlEvent;
+
+    const CTRL: u16 = 0x0040; // SDL KMOD_LCTRL
+    const SHIFT: u16 = 0x0001;
+    fn press(rig: &mut Rig, symbol: i32, scancode: i32, modifiers: u16) {
+        for down in [true, false] {
+            let event = SdlEvent::Key {
+                down,
+                scancode,
+                symbol,
+                repeat: false,
+                modifiers,
+            };
+            if let Some(key) =
+                ev_desk::linux_desk::key_input(rig.script.handler(), &event, Time::default())
+            {
+                rig.send(Event::Key(key));
+                rig.pump();
+            }
+        }
+    }
+
+    let mut rig = Rig::with_journal(&calm_session());
+    rig.cmd('l', code::L);
+    rig.type_text("undo control");
+    // Start a separate undo group without sleeping.
+    rig.script.advance(std::time::Duration::from_secs(1));
+    rig.type_text(" EXTRA");
+    assert_eq!(rig.composer_text(), "undo control EXTRA");
+
+    // Neither form of AltGr starts a shortcut while entering text.
+    for modifiers in [CTRL | 0x0100, CTRL | 0x4000] {
+        press(&mut rig, i32::from(b'z'), 29, modifiers);
+        assert_eq!(rig.composer_text(), "undo control EXTRA");
+    }
+    press(&mut rig, i32::from(b'z'), 29, CTRL);
+    assert_eq!(rig.composer_text(), "undo control");
+    press(&mut rig, i32::from(b'z'), 29, CTRL | SHIFT);
+    assert_eq!(rig.composer_text(), "undo control EXTRA");
+
+    press(&mut rig, 0x4000_0050, 80, CTRL | SHIFT); // SDL left arrow
+    press(&mut rig, i32::from(b'x'), 27, CTRL);
+    assert_eq!(rig.composer_text(), "undo control ");
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("EXTRA"));
+    press(&mut rig, i32::from(b'a'), 4, CTRL);
+    press(&mut rig, i32::from(b'x'), 27, CTRL);
+    assert_eq!(rig.composer_text(), "");
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some("undo control ")
+    );
+}
+
 #[test]
 fn shell_enter_sends_only_the_literal_script_and_keeps_the_staged_effort() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
@@ -492,10 +548,86 @@ fn thinking_and_queued_share_the_composer_row_metrics() {
 }
 
 #[test]
-fn the_work_rail_ticks_without_running_the_display_clock() {
+fn the_work_rail_capitalizes_waiting_without_changing_the_model() {
+    let (mut rig, bus) = Rig::with_bus(&head("idle", 4));
+    bus.append(r#"{"seq":0,"time":"2026-10-18T10:00:02Z","type":"status","status":{"activity":"waiting for gpt-6.2-sol"}}"#);
+    rig.settle("the waiting status", |desk| {
+        desk.feed()
+            .is_some_and(|feed| &*feed.snapshot().activity == "waiting for gpt-6.2-sol")
+    });
+    assert!(rig.rect_of("Waiting for gpt-6.2-sol").is_some());
+    assert!(rig.rect_of("waiting for gpt-6.2-sol").is_none());
+}
+
+#[test]
+fn the_work_rail_times_the_turn_across_activity_changes() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    };
     use std::time::Duration;
 
-    let (mut rig, _) = Rig::with_bus(&head("idle", 4));
+    let start = chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let now = Arc::new(AtomicI64::new(start + 133_000));
+    let clock = Arc::clone(&now);
+    let (mut rig, bus) = Rig::with_bus_clock(
+        &head("idle", 4),
+        Arc::new(move || clock.load(Ordering::Relaxed)),
+    );
+    rig.send(Event::Focus(false));
+    rig.nudge();
+    // attaching late shows the age of turn.start, not the age of the window.
+    assert!(rig.rect_of("2m 13s").is_some());
+    bus.append(r#"{"seq":0,"time":"2026-10-18T10:02:13Z","type":"status","status":{"activity":"thinking"}}"#);
+    rig.until_shown("Thinking");
+    assert!(rig.rect_of("2m 13s").is_some());
+
+    // a timer wake, not a pulse, redraws an unfocused window.
+    now.store(start + 134_000, Ordering::Relaxed);
+    rig.script.advance(Duration::from_secs(1));
+    rig.pump();
+    assert!(rig.rect_of("2m 14s").is_some());
+    bus.append(r#"{"seq":0,"time":"2026-10-18T10:02:14Z","type":"status","status":{"activity":"compacting"}}"#);
+    rig.until_shown("Compacting");
+    assert!(rig.rect_of("2m 14s").is_some());
+    let waiting =
+        "Waiting for a very long Model-Identifier that still has to fit beside the elapsed time";
+    bus.append(r#"{"seq":0,"time":"2026-10-18T10:02:14Z","type":"status","status":{"activity":"waiting for a very long Model-Identifier that still has to fit beside the elapsed time"}}"#);
+    rig.until_shown(waiting);
+    rig.resize(420.0, 700.0);
+    let (x, y, w, h) = rig.rect_of(waiting).unwrap();
+    let (elapsed_x, elapsed_y, elapsed_w, elapsed_h) = rig.rect_of("2m 14s").unwrap();
+    assert!(elapsed_x >= x + w && elapsed_x + elapsed_w <= 420.0);
+    assert_eq!((elapsed_y, elapsed_h), (y, h), "the time shares the row");
+
+    bus.append(r#"{"seq":5,"time":"2026-10-18T10:02:14Z","type":"turn.end","turn_end":{"id":"t1","status":"done"}}"#);
+    rig.until_gone("2m 14s");
+    bus.append(
+        r#"{"seq":6,"time":"2026-10-18T10:02:14Z","type":"turn.start","turn_start":{"id":"t2"}}"#,
+    );
+    rig.until_shown("0s");
+}
+
+#[test]
+fn the_work_rail_ticks_without_running_the_display_clock() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    };
+    use std::time::Duration;
+
+    // start one millisecond before the elapsed label rounds to one second.
+    let start = chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let now = Arc::new(AtomicI64::new(start + 499));
+    let clock = Arc::clone(&now);
+    let (mut rig, _) = Rig::with_bus_clock(
+        &head("idle", 4),
+        Arc::new(move || clock.load(Ordering::Relaxed)),
+    );
     rig.send(Event::Focus(true));
     let drawn = rig.nudge();
     assert!(rig.center_of("Working").is_some());
@@ -506,6 +638,7 @@ fn the_work_rail_ticks_without_running_the_display_clock() {
 
     let before = rig.frames();
     for _ in 0..200 {
+        now.fetch_add(10, Ordering::Relaxed);
         rig.script.advance(Duration::from_millis(10));
         rig.pump();
     }
@@ -627,10 +760,25 @@ fn enter_keeps_the_draft_if_the_observed_turn_ends_before_admission() {
 fn enter_keeps_the_draft_if_the_running_turn_has_no_id() {
     let journal =
         head("idle", 3).replace(r#""turn_start":{"id":"t1"}"#, r#""turn_start":{"id":""}"#);
-    let (mut rig, bus) = Rig::with_bus(&journal);
+    let now = chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:12Z")
+        .unwrap()
+        .timestamp_millis();
+    let (mut rig, bus) = Rig::with_bus_at(&journal, now);
     let snap = rig.desk().feed().unwrap().snapshot();
     assert!(snap.running);
     assert!(snap.open_turn.is_none());
+    let placeholder = common::screen::rows_where(
+        &mut rig,
+        |body| matches!(body, ev_live::RowBody::Thinking(head) if head.placeholder),
+    )[0]
+    .1;
+    let before = common::screen::painted(&mut rig, placeholder);
+    assert_ne!(common::ink::glyphs_in(&rig, before.rect), Vec::new());
+    bus.append(r#"{"seq":0,"time":"2026-10-18T10:00:12Z","type":"status","status":{"activity":"thinking"}}"#);
+    rig.until_shown("Thinking");
+    assert!(rig.rect_of("12s").is_some());
+    let after = common::screen::row(&mut rig, placeholder).unwrap();
+    assert_eq!(common::ink::glyphs_in(&rig, after.rect), Vec::new());
     type_and_send(&mut rig, "keep this");
     assert_eq!(rig.composer_text(), "keep this");
     assert_eq!(

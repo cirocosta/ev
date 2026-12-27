@@ -18,7 +18,7 @@ use crate::tree::Tree;
 
 use super::sidebar::query_excludes;
 use super::sidebar::{Filter, Hider};
-use super::{Directory, DirectorySnap, SessionKey, SessionStatus, Summary};
+use super::{Directory, DirectorySnap, Entry, SessionKey, SessionStatus, Summary, sibling_order};
 
 /// Where a session is, as a snapshot has it.
 #[derive(Clone, Debug)]
@@ -94,8 +94,9 @@ impl DirectorySnap {
 
     /// Where the session `key` is and what hides it, or `None` for a
     /// session the directory does not hold. It costs O(log n) and the
-    /// session's ancestors; a session a search leaves out costs a walk of
-    /// the rows too.
+    /// session's ancestors. A search that leaves a session out may also
+    /// need to scan its top session's descendants, or all rows if a
+    /// parent chain exceeds the depth limit.
     pub fn find(&self, key: &SessionKey) -> Option<Found> {
         let summary = Arc::clone(self.session(key)?);
         let top = self.top(&summary);
@@ -157,9 +158,21 @@ impl DirectorySnap {
     /// Whether the search keeps the tree of `top` for one of its sessions.
     /// What is closed and hidden cannot be what matches.
     fn tree_matches(&self, top: &Arc<Summary>, words: &[String], hide_closed: bool) -> bool {
+        // A root and all its descendants sort together. Probe by the root
+        // so the search lands at the start of its group.
+        let at = self
+            .rows
+            .partition_point(|row| sibling_order(self.top(row), top).is_lt());
+        // Depth saturates at 255. On a deeper chain, top() can still be a
+        // child, so check the key before trusting the search.
+        let start = if self.rows.get(at).is_some_and(|row| row.key == top.key) {
+            at
+        } else {
+            0
+        };
         let mut hider = Hider::default();
         self.rows
-            .iter()
+            .range(start..self.rows.len())
             .skip_while(|s| s.key != top.key)
             .enumerate()
             .take_while(|(at, s)| *at == 0 || s.depth > 0)
@@ -176,26 +189,29 @@ pub(super) struct KeyIndex {
     pub(super) stale: bool,
 }
 
-impl Directory {
-    /// Puts `summary` in the index, in place of the session's old one.
-    pub(super) fn index_put(&mut self, summary: &Arc<Summary>) {
-        if self.stale_order || self.index.stale {
-            self.index.stale = true;
+impl KeyIndex {
+    /// Updates usually keep the same key order. Check the remembered
+    /// position before searching, since other sessions can come and go.
+    pub(super) fn put(&mut self, entry: &mut Entry, stale_order: bool) {
+        if stale_order || self.stale {
+            self.stale = true;
             return;
         }
-        let at = self.index.tree.partition_point(|s| s.key < summary.key);
-        if self
-            .index
-            .tree
-            .get(at)
-            .is_some_and(|s| s.key == summary.key)
-        {
-            self.index.tree.set(at, Arc::clone(summary));
-        } else {
-            self.index.tree.splice(at..at, [Arc::clone(summary)]);
+        let summary = &entry.summary;
+        let mut at = entry.position as usize;
+        if self.tree.get(at).is_none_or(|s| s.key != summary.key) {
+            at = self.tree.partition_point(|s| s.key < summary.key);
+            entry.position = u32::try_from(at).unwrap_or(u32::MAX);
+            if self.tree.get(at).is_none_or(|s| s.key != summary.key) {
+                self.tree.splice(at..at, [Arc::clone(summary)]);
+                return;
+            }
         }
+        self.tree.set(at, Arc::clone(summary));
     }
+}
 
+impl Directory {
     /// Takes the session `key` out of the index.
     pub(super) fn index_remove(&mut self, key: &SessionKey) {
         if self.stale_order || self.index.stale {
@@ -213,13 +229,16 @@ impl Directory {
         if !self.index.stale {
             return;
         }
-        let mut all: Vec<Arc<Summary>> = self
-            .by_key
-            .values()
-            .map(|entry| Arc::clone(&entry.summary))
+        let mut all: Vec<_> = self.by_key.iter_mut().collect();
+        all.sort_unstable_by_key(|(key, _)| *key);
+        self.index.tree = all
+            .into_iter()
+            .enumerate()
+            .map(|(at, (_, entry))| {
+                entry.position = u32::try_from(at).unwrap_or(u32::MAX);
+                Arc::clone(&entry.summary)
+            })
             .collect();
-        all.sort_unstable_by(|a, b| a.key.cmp(&b.key));
-        self.index.tree = all.into_iter().collect();
         self.index.stale = false;
     }
 }

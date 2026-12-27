@@ -104,6 +104,14 @@ impl Write for Conn {
         .map_err(expired)
     }
 
+    fn write_vectored(&mut self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        match self {
+            Self::Unix(s) => s.write_vectored(bufs),
+            Self::Tcp(s) => s.write_vectored(bufs),
+        }
+        .map_err(expired)
+    }
+
     fn flush(&mut self) -> io::Result<()> {
         match self {
             Self::Unix(s) => s.flush(),
@@ -563,10 +571,16 @@ impl<'a> Exchange<'a> {
         }) = &body
             && bytes.len() <= CHUNK
         {
-            first.extend_from_slice(bytes);
+            if bytes.len() <= first.capacity() - first.len() {
+                first.extend_from_slice(bytes);
+                conn.write_all(&first)?;
+            } else {
+                write_pair(conn, &first, bytes)?;
+            }
             sent = bytes.len();
+        } else {
+            conn.write_all(&first)?;
         }
-        conn.write_all(&first)?;
         if let Some(body) = body {
             let mut written = sent;
             if sent > 0 {
@@ -600,6 +614,25 @@ impl<'a> Exchange<'a> {
         }
         conn.flush()
     }
+}
+
+/// send the head and body together without growing the head to hold both.
+fn write_pair(conn: &mut impl Write, head: &[u8], body: &[u8]) -> io::Result<()> {
+    let mut slices = &mut [io::IoSlice::new(head), io::IoSlice::new(body)][..];
+    while !slices.is_empty() {
+        match conn.write_vectored(slices) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to write whole buffer",
+                ));
+            }
+            Ok(n) => io::IoSlice::advance_slices(&mut slices, n),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// How a pooled body is framed on its connection.
@@ -664,7 +697,7 @@ impl Drop for Framed {
 /// Idle TCP connections, by server. Over a tailnet a new connection
 /// costs a round trip to the other machine, as much as the request.
 mod pool {
-    use super::{Duration, Mutex, PoisonError, TcpStream, io};
+    use super::{Duration, Mutex, PoisonError, TcpStream};
     use std::time::SystemTime;
 
     /// How long a connection waits idle for its next request: less than
@@ -723,12 +756,57 @@ mod pool {
     /// Whether the server has neither closed the connection nor sent
     /// anything unasked.
     fn quiet(stream: &TcpStream) -> bool {
-        if stream.set_nonblocking(true).is_err() {
-            return false;
+        use rustix::net::{RecvFlags, recv};
+
+        // probe without changing the blocking mode of the socket.
+        matches!(
+            recv(stream, &mut [0_u8], RecvFlags::PEEK | RecvFlags::DONTWAIT),
+            Err(rustix::io::Errno::AGAIN)
+        )
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::io::Write;
+        use std::net::{Shutdown, TcpListener};
+
+        #[test]
+        fn probe_accepts_only_an_idle_connection() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (mut peer, _) = listener.accept().unwrap();
+            let timeout = Some(Duration::from_secs(2));
+            stream.set_read_timeout(timeout).unwrap();
+            stream.set_write_timeout(timeout).unwrap();
+            assert!(quiet(&stream));
+            assert_eq!(stream.read_timeout().unwrap(), timeout);
+            assert_eq!(stream.write_timeout().unwrap(), timeout);
+
+            peer.write_all(b"x").unwrap();
+            let mut byte = [0];
+            assert_eq!(stream.peek(&mut byte).unwrap(), 1);
+            assert!(!quiet(&stream));
+            std::io::Read::read_exact(&mut stream, &mut byte).unwrap();
+            assert_eq!(&byte, b"x");
+            peer.shutdown(Shutdown::Write).unwrap();
+            assert_eq!(stream.peek(&mut byte).unwrap(), 0);
+            assert!(!quiet(&stream));
         }
-        let pending = stream.peek(&mut [0]);
-        stream.set_nonblocking(false).is_ok()
-            && matches!(pending, Err(err) if err.kind() == io::ErrorKind::WouldBlock)
+
+        #[test]
+        fn checkout_evicts_an_expired_connection() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            let stream = TcpStream::connect(&addr).unwrap();
+            let (_peer, _) = listener.accept().unwrap();
+            IDLE.lock().unwrap().push(Idle {
+                addr: addr.clone(),
+                stream,
+                since: SystemTime::now() - IDLE_FOR,
+            });
+            assert!(take(&addr).is_none());
+        }
     }
 }
 
@@ -997,6 +1075,53 @@ pub(crate) fn echo_body_once(listener: std::net::TcpListener) -> std::thread::Jo
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_short_gather_write_resumes_at_the_first_unsent_byte() {
+        struct Script<'a> {
+            steps: &'a [Result<usize, io::ErrorKind>],
+            wire: Vec<u8>,
+        }
+        impl Write for Script<'_> {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                unreachable!()
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                unreachable!()
+            }
+            fn write_vectored(&mut self, slices: &[io::IoSlice<'_>]) -> io::Result<usize> {
+                let (step, rest) = self.steps.split_first().unwrap();
+                self.steps = rest;
+                let n = (*step)?;
+                let bytes = slices.iter().flat_map(|s| s.iter()).take(n);
+                self.wire.extend(bytes);
+                Ok(n)
+            }
+        }
+        for last in [Ok(2), Ok(0), Err(io::ErrorKind::BrokenPipe)] {
+            let steps = [Ok(2), Err(io::ErrorKind::Interrupted), Ok(3), last];
+            let mut writer = Script {
+                steps: &steps,
+                wire: Vec::new(),
+            };
+            let result = write_pair(&mut writer, b"head", b"123");
+            let expected = match last {
+                Ok(0) => Err(io::ErrorKind::WriteZero),
+                Ok(_) => Ok(()),
+                Err(e) => Err(e),
+            };
+            assert_eq!(result.map_err(|e| e.kind()), expected);
+            assert_eq!(
+                writer.wire,
+                if expected.is_ok() {
+                    &b"head123"[..]
+                } else {
+                    b"head1"
+                }
+            );
+            assert_eq!(writer.steps, []);
+        }
+    }
+
     fn chunked(raw: &str) -> io::Result<String> {
         let mut out = String::new();
         Chunked::new(raw.as_bytes()).read_to_string(&mut out)?;
@@ -1221,6 +1346,33 @@ mod pool_tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = Endpoint::Tcp(listener.local_addr().unwrap().to_string());
         (listener, endpoint)
+    }
+
+    #[test]
+    fn byte_upload_progress_matches_the_chunks_on_the_wire() {
+        for size in [0, 64, 4096, CHUNK, CHUNK + 1] {
+            let (listener, endpoint) = server();
+            let task = echo_body_once(listener);
+            let bytes: Vec<_> = (0..=255u8).cycle().take(size).collect();
+            let mut reports = Vec::new();
+            let body = Body {
+                content_type: "application/octet-stream",
+                source: Source::Bytes(&bytes),
+                progress: &mut |n| reports.push(n),
+            };
+            assert_eq!(
+                upload(&endpoint, "/fixture", "test", body, Duration::from_secs(3))
+                    .unwrap()
+                    .status,
+                200
+            );
+            assert_eq!(task.join().unwrap(), bytes);
+            let expected: Vec<_> = (0..size)
+                .step_by(CHUNK)
+                .map(|n| size.min(n + CHUNK))
+                .collect();
+            assert_eq!(reports, expected);
+        }
     }
 
     #[test]

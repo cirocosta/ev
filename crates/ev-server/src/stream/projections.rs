@@ -14,6 +14,10 @@ const KEPT: usize = 8;
 /// other sessions' projections go; a session that alone needs more keeps
 /// none, and its opens project afresh.
 const BUDGET: usize = 64 << 20;
+/// The most bytes a dormant replay holds for each byte it sends. A slice
+/// holds all of the read it is cut from, for as long as a viewer that
+/// reads slowly has not taken it.
+const HELD: usize = 2;
 
 type Key = (String, EventView);
 
@@ -181,20 +185,58 @@ fn replay(
             }
         }
         ev_session::Attached::Dormant(dormant) => {
-            let mut output: Option<Vec<u8>> = None;
-            let mut offset = 0;
-            for line in dormant.replay.split_inclusive(|&b| b == b'\n') {
-                if let Some(bytes) = walk.next(line, view, matchers)? {
-                    let out = output.get_or_insert_with(|| dormant.replay[..offset].to_vec());
-                    out.extend_from_slice(&bytes);
-                } else if let Some(out) = &mut output {
-                    out.extend_from_slice(line);
-                }
-                offset += line.len();
+            let mut pieces = Vec::new();
+            for read in std::mem::take(&mut dormant.replay) {
+                slices(walk, &read, view, matchers, &mut pieces)?;
             }
-            if let Some(output) = output {
-                dormant.replay = output;
+            dormant.replay = pieces;
+        }
+    }
+    Ok(())
+}
+
+/// Adds the whole lines of `read` to `pieces`, each projected record in
+/// place. The runs of records between them stay slices of `read`, so a
+/// long replay is not copied to change some of its records, unless that
+/// would hold more than `HELD` times what is sent: then they are copied
+/// to a buffer of their size, and `read` can go.
+fn slices(
+    walk: &mut Walk,
+    read: &Bytes,
+    view: EventView,
+    matchers: &Matchers,
+    pieces: &mut Vec<Bytes>,
+) -> Result<(), serde_json::Error> {
+    // where `pieces` has the slices of `read`, and the bytes of the rest.
+    let (mut runs, mut changed) = (Vec::new(), 0);
+    // `read` before `taken` is in `pieces`.
+    let (mut taken, mut end) = (0, 0);
+    while end < read.len() {
+        let start = end;
+        end = memchr::memchr(b'\n', &read[start..]).map_or(read.len(), |at| start + at + 1);
+        if let Some(bytes) = walk.next(&read[start..end], view, matchers)? {
+            if taken < start {
+                runs.push(pieces.len());
+                pieces.push(read.slice(taken..start));
             }
+            changed += bytes.len();
+            pieces.push(bytes);
+            taken = end;
+        }
+    }
+    if taken < end {
+        runs.push(pieces.len());
+        pieces.push(read.slice(taken..));
+    }
+    let kept: usize = runs.iter().map(|&at| pieces[at].len()).sum();
+    if read.len() + changed > HELD * (kept + changed) {
+        let mut copy = Vec::with_capacity(kept);
+        for &at in &runs {
+            copy.extend_from_slice(&pieces[at]);
+        }
+        let mut copy = Bytes::from(copy);
+        for at in runs {
+            pieces[at] = copy.split_to(pieces[at].len());
         }
     }
     Ok(())
@@ -214,6 +256,8 @@ struct Walk {
     bytes: usize,
     /// The most bytes kept in all, past which this walk keeps nothing.
     budget: usize,
+    /// Where a record is projected, before a copy of its exact size.
+    out: Vec<u8>,
 }
 
 impl Walk {
@@ -233,6 +277,7 @@ impl Walk {
             run: Vec::new(),
             bytes: 0,
             budget: BUDGET,
+            out: Vec::new(),
         }
     }
 
@@ -262,8 +307,9 @@ impl Walk {
                 _ => None,
             });
         }
-        let mut out = Vec::new();
-        let projected = project_record(line, view, matchers, &mut out)?.then(|| Bytes::from(out));
+        self.out.clear();
+        let projected = project_record(line, view, matchers, &mut self.out)?
+            .then(|| Bytes::copy_from_slice(&self.out));
         if self.extends
             && let Some(bytes) = &projected
         {
@@ -364,6 +410,104 @@ mod tests {
                 .collect();
             let expected: Vec<u64> = [1, 3, 6].into_iter().filter(|&i| i >= after).collect();
             assert_eq!(reused, expected, "after {after}");
+        }
+    }
+
+    /// Asserts `pieces`, all there is of a replay cut from `read`, hold
+    /// at most `HELD` times their bytes, and are copies only when slices
+    /// would hold more. Returns whether they are slices.
+    fn assert_held(read: &Bytes, pieces: &[Bytes], case: &str) -> bool {
+        let within = |piece: &&Bytes| read.as_ptr_range().contains(&piece.as_ptr());
+        let sent: usize = pieces.iter().map(Bytes::len).sum();
+        let shared: usize = pieces.iter().filter(within).map(Bytes::len).sum();
+        // no other handle to `read` is left: it goes with the caller's.
+        // an empty read is static, which is never unique.
+        let sliced = !read.is_empty() && !read.is_unique();
+        assert_eq!(sliced, shared > 0, "{case}");
+        if sliced {
+            assert!(read.len() + sent - shared <= HELD * sent, "{case}");
+        }
+        sliced
+    }
+
+    /// Both sides of the bound: a read whose private bytes are a growing
+    /// share is sliced until slices would hold too much, then copied.
+    #[test]
+    fn a_replay_that_drops_most_of_its_read_does_not_hold_it() {
+        let plain = format!(
+            "{{\"type\":\"meta\",\"seq\":1,\"pad\":\"{}\"}}\n",
+            "p".repeat(1000)
+        );
+        let (view, matchers) = (EventView::Compact, Matchers::new());
+        let mut sides = Vec::new();
+        for private in [0, 500, 900, 1100, 2000, 60_000] {
+            let changed = format!(
+                "{{\"type\":\"message\",\"message\":{{\"text\":\"t\",\"replay\":{{\"items\":[\"{}\"]}}}}}}\n",
+                "x".repeat(private)
+            );
+            let read = Bytes::from(format!("{plain}{changed}").repeat(50));
+            let expected = super::super::project_lines(&read, view, &matchers)
+                .unwrap()
+                .unwrap();
+            let projections = Projections::default();
+            let kept = projections.entry(&key("a")).snapshot("a".into());
+            let mut first = Walk::new(kept.clone(), 0);
+            let mut pieces = Vec::new();
+            slices(&mut first, &read, view, &matchers, &mut pieces).unwrap();
+            assert_eq!(pieces.concat(), expected, "first, {private}");
+            let sliced = assert_held(&read, &pieces, &format!("first, {private}"));
+            drop(pieces);
+
+            let (run, bytes) = first.extension().unwrap();
+            let kept = Kept {
+                covered: first.index,
+                runs: vec![Arc::new(run)],
+                bytes,
+                ..kept
+            };
+            let mut pieces = Vec::new();
+            slices(&mut Walk::new(kept, 0), &read, view, &matchers, &mut pieces).unwrap();
+            assert_eq!(pieces.concat(), expected, "reopen, {private}");
+            assert_eq!(
+                assert_held(&read, &pieces, &format!("reopen, {private}")),
+                sliced
+            );
+            sides.push(sliced);
+        }
+        assert_eq!(sides, [true, true, true, false, false, false]);
+    }
+
+    /// Every arrangement of changed and unchanged records, projected
+    /// afresh and from what an earlier open kept.
+    #[test]
+    fn dormant_pieces_join_to_the_projection_of_the_whole_replay() {
+        let plain = "{\"type\":\"meta\",\"seq\":1}\n";
+        let changed =
+            "{\"type\":\"message\",\"message\":{\"text\":\"t\",\"replay\":{\"items\":[]}}}\n";
+        let (view, matchers) = (EventView::Compact, Matchers::new());
+        for count in 0..=6 {
+            for changes in 0..1u32 << count {
+                let is_changed = |n: usize| changes >> n & 1 == 1;
+                let read: String = (0..count)
+                    .map(|n| if is_changed(n) { changed } else { plain })
+                    .collect();
+                let read = Bytes::from(read);
+                let expected = super::super::project_lines(&read, view, &matchers)
+                    .unwrap()
+                    .unwrap_or_else(|| read.to_vec());
+                let mut kept = Kept::default();
+                for open in ["first", "reopen"] {
+                    let mut walk = Walk::new(kept.clone(), 0);
+                    let mut pieces = Vec::new();
+                    slices(&mut walk, &read, view, &matchers, &mut pieces).unwrap();
+                    assert_eq!(pieces.concat(), expected, "{open} of {changes:b}");
+                    assert_held(&read, &pieces, &format!("{open} of {changes:b}"));
+                    kept.covered = walk.index;
+                    if let Some((run, _)) = walk.extension().filter(|(run, _)| !run.is_empty()) {
+                        kept.runs.push(Arc::new(run));
+                    }
+                }
+            }
         }
     }
 

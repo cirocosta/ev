@@ -1124,6 +1124,56 @@ fn closed_session() -> Rig {
     rig
 }
 
+#[test]
+#[ignore = "Release baseline/candidate measurement, not a native frame test"]
+fn measure_home_quit() {
+    for bytes in [8192, (1 << 20) - 256]
+        .into_iter()
+        .flat_map(|n| std::iter::repeat_n(n, 7))
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (persist, restored) =
+            ev_desk::persist::Persist::open(ev_desk::record::Records::new(dir.path())).unwrap();
+        let (mut setup, firehose) = ev_desk::showcase::setup(calm(), 0);
+        firehose.pause_live();
+        setup.persist = Some(persist);
+        setup.restored = restored;
+        let mut rig = Rig::with_setup(setup, firehose);
+        rig.ready();
+        rig.desk().stage_home(Vec::new(), &"x".repeat(bytes));
+        // Park the box so text layout isn't part of the Quit measurement.
+        rig.desk().open_directory_page();
+        rig.nudge();
+        rig.pump();
+        let idle = thread_counts();
+        for _ in 0..100 {
+            rig.pump();
+        }
+        let after_idle = thread_counts();
+        let start = std::time::Instant::now();
+        rig.script.command(ev_host::Command::QuitRequested);
+        rig.pump();
+        let mut dispatch = start.elapsed();
+        while !rig.desk().quit_requested() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let poll = std::time::Instant::now();
+            rig.pump();
+            dispatch += poll.elapsed();
+        }
+        assert!(rig.script.host().quit_called);
+        let elapsed = start.elapsed();
+        let after = thread_counts();
+        println!(
+            "text={bytes} idle allocs/bytes={}/{}; scripted Quit allocs/bytes={}/{} dispatch={dispatch:?} elapsed={elapsed:?}",
+            after_idle.0 - idle.0,
+            after_idle.1 - idle.1,
+            after.0 - after_idle.0,
+            after.1 - after_idle.1
+        );
+    }
+}
+
 fn home() -> Rig {
     let mut rig = Rig::new_paused(calm(), 0);
     rig.ready();
@@ -1582,6 +1632,13 @@ fn narrow_composer(running: bool) -> Rig {
     rig
 }
 
+fn lowercase_activity() -> Rig {
+    let (mut rig, bus) = Rig::with_bus_at(&head("idle", 4), NOW_MS);
+    bus.append(r#"{"seq":0,"time":"2026-10-18T10:00:02Z","type":"status","status":{"activity":"waiting for Model-X"}}"#);
+    rig.until_shown("Waiting for Model-X");
+    warmed(rig)
+}
+
 states! {
     a_steady_changes_page_allocates_nothing => changes_history();
     recovered_credential_settings_allocates_nothing => common::settings_recovery::recovered();
@@ -1600,6 +1657,7 @@ states! {
     missing_key_prompt_with_footer_allocates_nothing => narrow_credentials(false);
     missing_key_compaction_with_footer_allocates_nothing => narrow_credentials(true);
     a_narrow_running_composer_allocates_nothing => narrow_composer(true);
+    capitalizing_activity_allocates_nothing => lowercase_activity();
     a_narrow_idle_composer_allocates_nothing => narrow_composer(false);
     the_view_menu_open_allocates_nothing => view_menu_open();
     the_filter_menu_with_labels_allocates_nothing => filter_menu_with_labels();

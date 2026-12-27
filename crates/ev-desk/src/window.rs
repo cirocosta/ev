@@ -7,14 +7,55 @@ use std::io::BufWriter;
 use std::path::Path;
 use std::time::Duration;
 
-use ev_host::WindowOptions;
+use ev_host::{Event, FrameTime, PointerKind, WindowOptions};
 use ev_ui::Capture;
 
-use crate::app::Setup;
+use crate::app::{Desk, Setup};
 use crate::meter::{Script, Sink};
 
 /// The window's size at start, in logical pixels.
 pub const SIZE: (f32, f32) = (1400.0, 900.0);
+
+const DEFAULT_LEAD: Duration = Duration::from_millis(3);
+
+const SCROLL_GRACE: Duration = Duration::from_millis(100);
+
+impl Desk {
+    // leave enough time for the drawable at 60 Hz. keep the lead steady
+    // across short scroll gaps: changing it resets presentation feedback.
+    pub(crate) fn transcript_frame_lead(&self) -> Duration {
+        if self.workbench.last_transcript_scroll.is_some() {
+            Duration::from_millis(6)
+        } else {
+            DEFAULT_LEAD
+        }
+    }
+
+    pub(crate) fn expire_transcript_scroll(&mut self, frame: FrameTime) {
+        if let Some((serial, at)) = self.workbench.last_transcript_scroll
+            && (frame.interval < 15_000_000
+                || frame.now.since(at) >= SCROLL_GRACE
+                || !self.resource_visible(crate::panes::Resource::View(serial)))
+        {
+            self.workbench.last_transcript_scroll = None;
+        }
+    }
+
+    // reset before input requests a frame. a latch already armed by the
+    // display clock still belongs to the preceding scroll.
+    pub(crate) fn interrupt_transcript_scroll(&mut self, cx: &mut ev_ui::EventCx, event: &Event) {
+        if let Some((_, at)) = self.workbench.last_transcript_scroll
+            && (matches!(event, Event::Key(_) | Event::Text(..) | Event::Focus(false))
+                || matches!(event, Event::Pointer(p) if p.kind == PointerKind::Down)
+                || cx.now().since(at) >= SCROLL_GRACE)
+        {
+            self.workbench.last_transcript_scroll = None;
+            if let Some(window) = cx.native_window() {
+                window.set_frame_lead(Some(DEFAULT_LEAD));
+            }
+        }
+    }
+}
 
 /// The window's options.
 fn options() -> WindowOptions {
@@ -28,7 +69,7 @@ fn options() -> WindowOptions {
         transparent_titlebar: true,
         // latch input 3 ms before the refresh: fresh input, and a frame
         // takes far less (measured on the M4 Pro at 120 Hz by ev-host)
-        frame_lead: Some(Duration::from_millis(3)),
+        frame_lead: Some(DEFAULT_LEAD),
         ..WindowOptions::default()
     }
 }

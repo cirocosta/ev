@@ -1355,6 +1355,31 @@ fn answered_question_estimates_the_displayed_words() {
 }
 
 #[test]
+fn a_plan_has_a_kind_icon_left_and_disclosure_right() {
+    let bench = Bench::new();
+    let plan = find(|r| matches!(r.body(), RowBody::Plan(_)));
+    for width in [320.0, 780.0] {
+        let drawn = bench.paint(&plan, width, 1.0);
+        let icons = drawn.fore.iter().filter(|i| i.glyph_slot().is_some());
+        assert!(
+            icons.clone().any(|i| {
+                let rect = i.rect();
+                rect.x < 100.0 && (rect.w - 16.0).abs() < 0.01
+            }),
+            "the checklist icon is in the leading gutter at width {width}"
+        );
+        assert!(
+            icons.clone().any(|i| {
+                let rect = i.rect();
+                rect.x > width - 70.0 && (rect.w - 12.0).abs() < 0.01
+            }),
+            "the disclosure is next to progress at width {width}"
+        );
+        assert!(drawn.can_hit(Hit::Fold));
+    }
+}
+
+#[test]
 fn plans_tests_children_notes_and_the_setup_line_paint() {
     let bench = Bench::new();
     let plan = find(|r| matches!(r.body(), RowBody::Plan(_)));
@@ -2238,6 +2263,8 @@ fn attachments_row(items: Vec<ev_live::row::model::AttachmentRef>) -> FeedRow {
             depth: 1,
             fold: Fold::None,
             body: Arc::new(RowBody::Attachments(ev_live::row::model::AttachmentsRow {
+                opens: false,
+                journal_seq: None,
                 source: None,
                 items: items.into(),
             })),

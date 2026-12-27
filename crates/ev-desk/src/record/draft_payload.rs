@@ -9,14 +9,14 @@ use sha2::{Digest, Sha256};
 
 use super::{Records, atomic, workbench::Draft};
 
-const LIMIT: u64 = 1024 * 1024;
+pub(crate) const LIMIT: usize = 1024 * 1024;
 
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
 pub(crate) fn save(records: &Records, text: &str) -> io::Result<Draft> {
-    if text.len() as u64 > LIMIT {
+    if text.len() > LIMIT {
         return Err(io::Error::other("draft exceeds 1 MiB"));
     }
     let id = digest(text.as_bytes());
@@ -72,8 +72,8 @@ fn read(directory: &Path, name: &Path) -> io::Result<Vec<u8>> {
         return Err(io::Error::other("draft payload is not a regular file"));
     }
     let mut bytes = Vec::new();
-    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > LIMIT {
+    file.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > LIMIT {
         return Err(io::Error::other("draft payload exceeds its limit"));
     }
     Ok(bytes)

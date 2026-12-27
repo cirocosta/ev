@@ -263,6 +263,45 @@ final class GalleryTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Opened child 2"].waitForExistence(timeout: 5))
     }
 
+    func testLinkedSessionsAtLargestType() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("linked-sessions", size: "UICTContentSizeCategoryAccessibilityXXXL", appearance: "light")
+        app.buttons["Open Session Details"].tap()
+        let sheet = app.scrollViews.firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+
+        func reveal(_ row: XCUIElement, scrollingBack: Bool = false) {
+            for _ in 0 ..< 10 {
+                if row.exists, row.isHittable, sheet.frame.contains(row.frame) { return }
+                if scrollingBack { sheet.swipeDown(velocity: .slow) } else { sheet.swipeUp(velocity: .slow) }
+            }
+            XCTAssertTrue(row.exists && row.isHittable && sheet.frame.contains(row.frame), "could not reveal \(row)")
+        }
+
+        let rows = sheet.descendants(matching: .any)
+        let remoteID = "linked-00000000000000000000000000000003"
+        let remote = rows[remoteID].firstMatch
+        reveal(remote)
+        XCTAssertEqual(remote.label, "Unreachable worker, Status unknown, remote-machine")
+        XCTAssertFalse(sheet.buttons[remoteID].exists)
+
+        let finished = sheet.buttons["Finished (1)"]
+        reveal(finished)
+        let done = rows["linked-00000000000000000000000000000004"].firstMatch
+        XCTAssertFalse(done.exists)
+        finished.tap()
+        reveal(done)
+        XCTAssertTrue(done.label.contains("Finished review, Done"))
+
+        let localID = "linked-00000000000000000000000000000002"
+        reveal(rows[localID].firstMatch, scrollingBack: true)
+        let local = sheet.buttons[localID]
+        XCTAssertTrue(local.waitForExistence(timeout: 10))
+        XCTAssertTrue(local.label.contains("Check replay behavior, Waiting for answer"))
+        local.tap()
+        XCTAssertTrue(app.staticTexts["Opened child 2"].waitForExistence(timeout: 5))
+    }
+
     func testEverySectionInEveryAppearance() throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["EV_GALLERY_VISUAL"] == "1" else {

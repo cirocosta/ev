@@ -108,6 +108,9 @@ fn activity_path(st: &Styles) -> TextStyle {
 pub fn gap_above(row: &FeedRow) -> f32 {
     use crate::theme::space::{S4, S8, S12, S16, S24, S32, S48};
     let before = row.before();
+    if before == Before::ActivityReturn {
+        return S16;
+    }
     let one_message = matches!(before, Before::Block | Before::Item | Before::Table);
     match row.body() {
         // an open turn has no header: only the space between two turns. The

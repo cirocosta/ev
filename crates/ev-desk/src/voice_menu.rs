@@ -339,7 +339,7 @@ impl Desk {
             let Some(key) = self.voice_ui.menu.target.clone() else {
                 continue;
             };
-            if action == Show || (action == Start && !self.voice_ui.explained) {
+            if action == Show {
                 if let Some(at) = self.tabs.find(&key) {
                     self.activate_tab(at);
                 } else {
@@ -347,9 +347,7 @@ impl Desk {
                 }
                 self.voice_ui.menu.show();
                 self.again = true;
-                if action == Show {
-                    continue;
-                }
+                continue;
             }
             let act = match action {
                 Start | Rejoin => Act::Start,

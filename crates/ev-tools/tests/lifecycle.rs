@@ -19,6 +19,188 @@ fn tools(path: &std::path::Path) -> ToolSet {
     ToolSet::new(path.into(), std::env::vars().collect())
 }
 #[test]
+fn named_csv_keeps_strings_and_physical_spans() {
+    let directory = tempfile::tempdir().unwrap();
+    let tools = tools(directory.path());
+    let cancel = AtomicBool::new(false);
+    std::fs::write(
+        directory.path().join("cells.csv"),
+        "name,note\r\n0007,\"comma, \"\"quote\"\"\r\nnext\"\r\n8,\r\n",
+    )
+    .unwrap();
+    let named = call(
+        "read_file",
+        json!({"path":"cells.csv","format":"csv_header"}),
+    );
+    let want = json!([
+        {"start_line":2,"end_line":3,"value":{"name":"0007","note":"comma, \"quote\"\r\nnext"}},
+        {"start_line":4,"end_line":4,"value":{"name":"8","note":""}},
+    ]);
+    let direct = tools.execute(&named, &cancel);
+    assert!(!direct.failed, "{}", direct.text);
+    let direct: Value = serde_json::from_str(&direct.text).unwrap();
+    assert_eq!(direct["rows"], want);
+    assert_eq!(direct["total_lines"], 4);
+    assert_eq!(direct["truncated"], false);
+    let (result, nested) = tools.execute_structured(&named, &cancel);
+    assert!(!result.failed, "{}", result.text);
+    assert!(!result.text.contains("0007"));
+    let ev_tools::codemode::Data::Value(nested) = nested else {
+        panic!("missing nested CSV data")
+    };
+    assert_eq!(nested, direct);
+    let (result, deferred, seen) = tools.prepare_read(&named).unwrap().execute(&cancel);
+    assert!(!result.failed, "{}", result.text);
+    assert!(seen.is_none());
+    let ev_tools::codemode::Data::Value(deferred) = deferred else {
+        panic!("missing deferred CSV data")
+    };
+    assert_eq!(deferred, direct);
+    let plain = tools.execute(&call("read_file", json!({"path":"cells.csv"})), &cancel);
+    assert!(!plain.failed);
+    assert!(plain.text.starts_with("1: name,note"));
+}
+
+fn check_bom_header(source: &str, key: &str) {
+    let directory = tempfile::tempdir().unwrap();
+    let tools = tools(directory.path());
+    std::fs::write(
+        directory.path().join("cells.csv"),
+        format!("{source},\"\u{feff}two\r\nlines\"\r\n\u{feff}01,\"a\r\nb\"\r\n"),
+    )
+    .unwrap();
+    let named = call(
+        "read_file",
+        json!({"path":"cells.csv","format":"csv_header"}),
+    );
+    let result = tools.execute(&named, &AtomicBool::new(false));
+    assert!(!result.failed, "{}", result.text);
+    let data: Value = serde_json::from_str(&result.text).unwrap();
+    assert_eq!(data["total_lines"], 4);
+    assert_eq!(
+        data["rows"],
+        json!([{"start_line":3,"end_line":4,"value":{(key):"\u{feff}01","\u{feff}two\r\nlines":"a\r\nb"}}])
+    );
+}
+
+#[test]
+fn named_csv_strips_one_initial_bom_before_unquoted_header() {
+    check_bom_header("\u{feff}id", "id");
+    check_bom_header("\u{feff}\u{feff}id", "\u{feff}id");
+}
+
+#[test]
+fn named_csv_accepts_initial_bom_before_quoted_header() {
+    check_bom_header("\u{feff}\"id\"", "id");
+}
+
+#[test]
+fn named_csv_rejects_bad_headers_and_records_without_partial_rows() {
+    let directory = tempfile::tempdir().unwrap();
+    let tools = tools(directory.path());
+    let cancel = AtomicBool::new(false);
+    let path = directory.path().join("cells.csv");
+    let named = call(
+        "read_file",
+        json!({"path":"cells.csv","format":"csv_header"}),
+    );
+    for (source, diagnostic) in [
+        ("", "missing header"),
+        ("one,one\n1,2\n", "duplicate header"),
+        ("\u{feff}one,one\n1,2\n", "duplicate header"),
+        ("\u{feff},two\n1,2\n", "blank header"),
+        ("one, \n1,2\n", "blank header"),
+        ("one,two\n1,2\n3\n", "physical line 3"),
+        ("one\n\"incomplete\n", "unterminated quoted field"),
+    ] {
+        std::fs::write(&path, source).unwrap();
+        let (result, data) = tools.execute_structured(&named, &cancel);
+        assert!(
+            result.failed && result.text.contains(diagnostic),
+            "{}",
+            result.text
+        );
+        assert!(matches!(data, ev_tools::codemode::Data::FromText));
+    }
+}
+
+#[test]
+fn named_csv_rejects_line_windows_in_deferred_preflight() {
+    let directory = tempfile::tempdir().unwrap();
+    let tools = tools(directory.path());
+    let cancel = AtomicBool::new(false);
+    for args in [
+        json!({"path":"missing.csv","format":"csv_header","start_line":2}),
+        json!({"path":"missing.csv","format":"csv_header","start_line":0}),
+        json!({"path":"missing.csv","format":"csv_header","line_count":1}),
+        json!({"path":"missing.csv","format":"csv_header","line_count":0}),
+    ] {
+        let read = call("read_file", args);
+        let Err(error) = tools.prepare_read(&read) else {
+            panic!("preflight accepted invalid window: {}", read.arguments);
+        };
+        assert!(error.to_string().contains("requires the whole file"));
+        for result in [
+            tools.execute(&read, &cancel),
+            tools.execute_structured(&read, &cancel).0,
+        ] {
+            assert!(
+                result.failed && result.text.contains("requires the whole file"),
+                "{}",
+                result.text
+            );
+        }
+    }
+}
+
+#[test]
+fn named_csv_bounds_input_columns_and_encoded_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let tools = tools(directory.path());
+    let cancel = AtomicBool::new(false);
+    let path = directory.path().join("cells.csv");
+    let named = call(
+        "read_file",
+        json!({"path":"cells.csv","format":"csv_header"}),
+    );
+    let header = (0..4097)
+        .map(|i| format!("c{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    std::fs::write(&path, header).unwrap();
+    let result = tools.execute(&named, &cancel);
+    assert!(
+        result.failed && result.text.contains("exceeds 4096 columns"),
+        "{}",
+        result.text
+    );
+
+    let long_header = "abc".repeat(1000);
+    std::fs::write(&path, format!("{long_header}\n{}", "x\n".repeat(1600))).unwrap();
+    let direct = tools.execute(&named, &cancel);
+    assert!(
+        direct.failed && direct.text.contains("encoded bytes"),
+        "{}",
+        direct.text
+    );
+    let (nested, data) = tools.execute_structured(&named, &cancel);
+    assert!(
+        nested.failed && nested.text.contains("encoded bytes"),
+        "{}",
+        nested.text
+    );
+    assert!(matches!(data, ev_tools::codemode::Data::FromText));
+
+    std::fs::write(&path, "x".repeat(ev_tools::MAX_OUTPUT + 1)).unwrap();
+    let direct = tools.execute(&named, &cancel);
+    assert!(
+        direct.failed && direct.text.contains("at most 65536 bytes"),
+        "{}",
+        direct.text
+    );
+}
+
+#[test]
 fn missing_path_hints_sample_names_without_contents_and_bound_ancestors() {
     let directory = tempfile::tempdir().unwrap();
     let tools = tools(directory.path());

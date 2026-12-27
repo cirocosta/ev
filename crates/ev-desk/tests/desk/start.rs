@@ -25,6 +25,7 @@ use ev_live::{
 /// What the source was asked, and how it answers.
 #[derive(Default)]
 struct Ledger {
+    machines: Option<[&'static str; 2]>,
     created: Mutex<Vec<(String, Create)>>,
     volumes: Mutex<Vec<(String, VolumeSessionCreate)>>,
     sent: Mutex<Vec<(SessionKey, Command)>>,
@@ -41,6 +42,8 @@ struct Ledger {
     live: AtomicBool,
     /// The events the server records from now on, by session id.
     streams: Arc<Mutex<std::collections::HashMap<String, Vec<ev_protocol::Event>>>>,
+    /// Recorded replay for the failed-source fixture, before its live marker.
+    failed_journal: Vec<ev_protocol::Event>,
     /// The sessions alpha lists.
     listed: Mutex<Vec<ev_live::Summary>>,
 }
@@ -65,9 +68,20 @@ impl Source for Starter {
                     () = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
                 }
             }
-            let _ = out
-                .send(common::started_session(&id, "fixture-incarnation"))
-                .await;
+            let mut batch = common::started_session(&id, "fixture-incarnation");
+            if id == "failed" {
+                let live = batch.signals.pop().unwrap();
+                batch.signals.pop(); // replace the session record with the fixture journal
+                batch.signals.extend(
+                    ledger
+                        .failed_journal
+                        .iter()
+                        .cloned()
+                        .map(|e| ev_live::Signal::Event(Box::new(e))),
+                );
+                batch.signals.push(live);
+            }
+            let _ = out.send(batch).await;
             loop {
                 tokio::select! {
                     () = cancel.cancelled() => return,
@@ -96,7 +110,8 @@ impl Source for Starter {
         out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
     ) -> ev_live::BoxFuture<'static, ()> {
         let listed = self.0.listed.lock().expect("listed").clone();
-        common::listed::watch_listings([("alpha", listed), ("beta", Vec::new())], cancel, out)
+        let [first, second] = self.0.machines.unwrap_or(["alpha", "beta"]);
+        common::listed::watch_listings([(first, listed), (second, Vec::new())], cancel, out)
     }
 
     common::record_bound_commands!();
@@ -242,12 +257,13 @@ impl Source for Starter {
     fn create_session(
         &self,
         machine: Arc<str>,
+        route: Option<ev_live::DirectoryRoute>,
         create: Create,
     ) -> ev_live::BoxFuture<'static, Result<ev_live::CreatedSession, RequestError>> {
         let ledger = Arc::clone(&self.0);
         Box::pin(async move {
-            while ledger.hold.load(Ordering::SeqCst) {
-                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            if route.as_ref().is_some_and(|route| !route.is_current()) {
+                return Err(RequestError::new("Original route retired"));
             }
             let id = create.id.clone();
             ledger
@@ -255,6 +271,9 @@ impl Source for Starter {
                 .lock()
                 .expect("created")
                 .push((machine.to_string(), create));
+            while ledger.hold.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
             match ledger.failures.lock().expect("failures").pop_front() {
                 Some(error) => Err(error),
                 None => Ok(ev_live::CreatedSession {
@@ -351,6 +370,461 @@ fn home_creates_nothing_until_a_message_is_sent_then_the_session_opens_with_it()
     assert!(
         matches!(&sent[0], (k, Command::PlanQueue { expected_planning: false, text, .. }) if *k == key && text == "fix the build"),
         "{sent:?}"
+    );
+}
+
+fn held_plain_home() -> (Rig, Arc<Ledger>, String) {
+    let (mut rig, ledger) = rig();
+    ledger.hold.store(true, Ordering::SeqCst);
+    ledger.live.store(true, Ordering::SeqCst);
+    rig.type_text("original draft");
+    rig.enter(false);
+    rig.settle("plain create admitted", |_| created(&ledger).len() == 1);
+    let id = created(&ledger)[0].1.id.clone();
+    (rig, ledger, id)
+}
+
+#[test]
+fn held_plain_home_directory_does_not_replace_the_request() {
+    let (mut rig, ledger, id) = held_plain_home();
+    cmd_shift(&mut rig, 'n', code::N);
+    assert_eq!(page(&mut rig), Some("starting"));
+    ledger.hold.store(false, Ordering::SeqCst);
+    rig.until_shown("Session created. Continue to finish setup.");
+    assert_eq!(rig.desk().start_message(), Some("original draft"));
+    assert_eq!(sent(&ledger), []);
+    rig.click_label("Continue setup");
+    rig.settle("original message sent", |_| !sent(&ledger).is_empty());
+    assert!(
+        matches!(&ledger.sent.lock().unwrap()[..], [(key, Command::PlanQueue { text, .. })] if key.id.as_ref() == id && text == "original draft")
+    );
+    assert_eq!(created(&ledger).len(), 1);
+}
+
+fn quit_host(mut rig: Rig) {
+    rig.script.command(ev_host::Command::QuitRequested);
+    rig.settle("quit accepted", |desk| desk.quit_requested());
+    assert!(rig.script.host().quit_called);
+}
+
+#[test]
+fn durable_source_only_restores_typed_input_and_does_not_resurrect_after_start() {
+    let scratch = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(scratch.path());
+    let (mut rig, ledger) = rig_with_records(Some(records.clone()));
+    let hash = "0123456789abcdef0123456789abcdef01234567";
+    rig.desk().stage_home(
+        vec![Mention::Machine("beta".into())],
+        &format!("@code=git:https://github.com/acme/app.git#topic#{hash} "),
+    );
+    rig.nudge();
+    let words = rig.desk().start_message().unwrap().to_owned();
+    rig.click_label(LABELS);
+    rig.type_text("release");
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records.clone()));
+    rig.desk().open_home();
+    rig.nudge();
+    assert_eq!(rig.desk().start_message(), Some(words.as_str()));
+    assert!(ledger.volumes.lock().unwrap().is_empty());
+    rig.click_label("Start");
+    rig.settle("explicit volume handoff", |desk| {
+        desk.active_key().is_some()
+    });
+    {
+        let volumes = ledger.volumes.lock().unwrap();
+        let [(machine, request)] = volumes.as_slice() else {
+            panic!("expected one create")
+        };
+        assert_eq!(machine, "beta");
+        assert_eq!(label_names(request.labels.as_ref()), ["release"]);
+        let input = &request.inputs[0];
+        assert_eq!(
+            (
+                &*input.name,
+                &*input.branch,
+                &*input.commit,
+                &*input.repository
+            ),
+            ("code", "topic", hash, "https://github.com/acme/app.git")
+        );
+    }
+    quit_host(rig);
+    let (mut rig, _) = rig_over(ledger, Some(records));
+    rig.desk().open_home();
+    assert_eq!(rig.desk().start_message(), Some(""));
+}
+
+#[test]
+fn durable_editor_extended_literal_survives_quit() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(dir.path());
+    let (mut rig, ledger) = rig_with_records(Some(records.clone()));
+    rig.type_text("@types/node");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.type_text("s");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert_eq!(rig.desk().start_message(), Some("@types/nodes"));
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records));
+    assert_eq!(rig.desk().start_message(), Some("@types/nodes"));
+    rig.click_label("Start");
+    rig.settle("literal plain create", |_| !created(&ledger).is_empty());
+    assert!(ledger.volumes.lock().unwrap().is_empty());
+}
+
+#[test]
+fn durable_editor_escape_before_an_attached_pill_survives_quit() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(dir.path());
+    let (mut rig, ledger) = rig_with_records(Some(records.clone()));
+    rig.type_text("@code=git:git@gitlab.com:team/app.git#topic ");
+    assert_eq!(rig.desk().start_message(), Some("app "));
+    rig.key(Key::Home, Modifiers::NONE, code::HOME);
+    rig.type_text("@acme/");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    let words = Some("@acme/app ");
+    assert_eq!(rig.desk().start_message(), words);
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records));
+    assert_eq!(rig.desk().start_message(), words);
+    assert!(ledger.volumes.lock().unwrap().is_empty());
+    rig.click_label("Start");
+    rig.settle("explicit volume create", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    let volumes = ledger.volumes.lock().unwrap();
+    let [input] = volumes[0].1.inputs.as_slice() else {
+        panic!("one source")
+    };
+    assert_eq!(
+        (&*input.name, &*input.repository, &*input.branch),
+        ("code", "git@gitlab.com:team/app.git", "topic")
+    );
+}
+
+#[test]
+fn durable_editor_branch_with_hash_survives_quit() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(dir.path());
+    let (mut rig, ledger) = rig_with_records(Some(records.clone()));
+    rig.type_text("@git:git@gitlab.com:team/tool.git ");
+    rig.key(Key::Left, Modifiers::NONE, code::ARROW_LEFT);
+    rig.key(Key::Left, Modifiers::NONE, code::ARROW_LEFT);
+    rig.enter(false);
+    rig.click_label("default branch");
+    rig.type_text("fix/#42");
+    rig.enter(false);
+    assert_eq!(rig.desk().start_message(), Some("tool "));
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records));
+    assert_eq!(rig.desk().start_message(), Some("tool "));
+    rig.click_label("Start");
+    rig.settle("explicit volume create", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    let volumes = ledger.volumes.lock().unwrap();
+    let [input] = volumes[0].1.inputs.as_slice() else {
+        panic!("one source")
+    };
+    assert_eq!(
+        (
+            &*input.repository,
+            &*input.name,
+            &*input.branch,
+            &*input.commit
+        ),
+        ("git@gitlab.com:team/tool.git", "tool", "fix/#42", "")
+    );
+}
+
+#[test]
+fn durable_label_only_survives_relaunch() {
+    let scratch = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(scratch.path());
+    let (mut rig, ledger) = rig_with_records(Some(records.clone()));
+    rig.click_label(LABELS);
+    rig.type_text("release");
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records));
+    rig.desk().open_home();
+    rig.nudge();
+    assert_eq!(created(&ledger), [] as [(String, Create); 0]);
+    rig.type_text("now start");
+    rig.click_label("Start");
+    rig.settle("user started", |_| !created(&ledger).is_empty());
+    assert_eq!(
+        label_names(created(&ledger)[0].1.labels.as_ref()),
+        ["release"]
+    );
+}
+
+#[test]
+fn durable_home_keeps_the_effective_machine_until_explicit_reselection() {
+    let scratch = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(scratch.path());
+    let (mut rig, _) = rig_with_records(Some(records.clone()));
+    rig.type_text("only for alpha");
+    assert_eq!(rig.desk().start_line().unwrap()[0], "Runs on alpha");
+    assert_eq!(rig.desk().start_mentions(), [] as [String; 0]);
+    quit_host(rig);
+
+    let ledger = Arc::new(Ledger {
+        machines: Some(["beta", "gamma"]),
+        ..Ledger::default()
+    });
+    let (mut rig, ledger) = rig_over(ledger, Some(records));
+    rig.desk().open_home();
+    rig.nudge();
+    assert_eq!(rig.desk().start_message(), Some("only for alpha"));
+    rig.enter(false);
+    rig.settle("Start refused or delivered", |desk| {
+        desk.notice()
+            .is_some_and(|n| n.contains("alpha is unavailable"))
+            || !created(&ledger).is_empty()
+    });
+    assert_eq!(created(&ledger), [] as [(String, Create); 0]);
+    assert_eq!(rig.desk().start_line().unwrap()[0], "Runs on alpha");
+    rig.type_text(" @beta");
+    rig.enter(false);
+    assert_eq!(rig.desk().start_line().unwrap()[0], "Runs on beta");
+    rig.enter(false);
+    rig.settle("explicit beta start", |_| !created(&ledger).is_empty());
+    assert_eq!(created(&ledger)[0].0, "beta");
+}
+
+#[test]
+fn durable_mode_and_unavailable_machine_never_retarget() {
+    let scratch = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(scratch.path());
+    let (mut rig, ledger) = rig_with_records(Some(records.clone()));
+    rig.desk()
+        .stage_home(vec![Mention::Machine("retired".into())], "");
+    rig.nudge();
+    rig.type_text("/plan ");
+    rig.type_text("work here");
+    assert_eq!(rig.desk().start_aim(), Some(Aim::Plan));
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records));
+    rig.desk().open_home();
+    rig.nudge();
+    assert_eq!(rig.desk().start_aim(), Some(Aim::Plan));
+    assert_eq!(rig.desk().start_line().unwrap()[0], "Runs on retired");
+    rig.enter(false);
+    assert_eq!(created(&ledger), [] as [(String, Create); 0]);
+    assert_eq!(sent(&ledger), []);
+}
+
+#[test]
+fn durable_image_only_needs_explicit_removal() {
+    let scratch = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(scratch.path());
+    let (mut rig, ledger) = rig_with_records(Some(records.clone()));
+    rig.script.host_mut().clipboard_image = Some(common::png(50, 50));
+    rig.cmd('v', code::V);
+    rig.settle("local selection", |d| !d.home_chips().is_empty());
+    let name = rig.desk().home_chips()[0].name.clone();
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records.clone()));
+    rig.desk().open_home();
+    rig.nudge();
+    assert_eq!(rig.desk().home_chips()[0].name, name);
+    assert!(matches!(
+        rig.desk().home_chips()[0].state,
+        ev_desk::chrome::attach::State::Failed(_)
+    ));
+    rig.enter(false);
+    rig.click_label("Start");
+    assert_eq!(created(&ledger), [] as [(String, Create); 0]);
+    assert_eq!(sent(&ledger), []);
+    rig.click_label("Remove");
+    assert!(rig.desk().home_chips().is_empty());
+    quit_host(rig);
+    let (mut rig, _) = rig_over(ledger, Some(records));
+    assert!(rig.desk().home_chips().is_empty());
+}
+
+#[test]
+fn durable_unavailable_ref_survives_unrelated_commit_until_discard() {
+    for reference in [
+        serde_json::json!({"version":7,"opaque":true}),
+        serde_json::json!({"version":1,"digest":"0".repeat(64)}),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let records = ev_desk::record::Records::new(scratch.path());
+        let path = records.workbench();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = ev_desk::record::workbench::WorkbenchFile::default();
+        file.content
+            .extra
+            .insert("home_draft".into(), reference.clone());
+        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        let (mut rig, ledger) = rig_with_records(Some(records.clone()));
+        rig.desk().set_sidebar_width(333.0);
+        quit_host(rig);
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(file["content"]["home_draft"], reference);
+        let (mut rig, ledger) = rig_over(ledger, Some(records.clone()));
+        rig.desk().open_home();
+        rig.nudge();
+        rig.click_label("Discard unavailable Home draft");
+        quit_host(rig);
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(file["content"].get("home_draft").is_none());
+        let (mut rig, _) = rig_over(ledger, Some(records));
+        assert_eq!(rig.desk().start_message(), Some(""));
+    }
+}
+
+#[test]
+fn durable_failed_payload_keeps_previous_reference_and_retries_latest() {
+    let scratch = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(scratch.path());
+    let (mut rig, ledger) = rig_with_records(Some(records.clone()));
+    rig.type_text("old");
+    quit_host(rig);
+    let manifest = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(records.workbench()).unwrap()).unwrap()
+    };
+    let old = manifest()["content"]["home_draft"].clone();
+    let (mut rig, ledger) = rig_over(ledger, Some(records.clone()));
+    let payloads = records.workbench_directory().join("draft-payloads");
+    let moved = scratch.path().join("prior");
+    std::fs::rename(&payloads, &moved).unwrap();
+    std::fs::write(&payloads, "blocked").unwrap();
+    rig.desk().stage_home(Vec::new(), "new");
+    rig.nudge();
+    rig.script.command(ev_host::Command::QuitRequested);
+    rig.settle("failed Quit", |d| {
+        d.notice()
+            .is_some_and(|n| n.contains("Could not save workspace state"))
+    });
+    assert!(!rig.script.host().quit_called);
+    assert_eq!(rig.desk().start_message(), Some("new"));
+    assert_eq!(manifest()["content"]["home_draft"], old);
+    std::fs::remove_file(&payloads).unwrap();
+    std::fs::rename(moved, payloads).unwrap();
+    rig.type_text("est");
+    quit_host(rig);
+    let (mut rig, _) = rig_over(ledger, Some(records));
+    assert_eq!(rig.desk().start_message(), Some("newest"));
+}
+
+fn quit_relaunch_home(park: bool) {
+    let scratch = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(scratch.path());
+    let words = "café 🦀 @acme/app";
+    let (mut rig, ledger) = rig_with_records(Some(records.clone()));
+    rig.desk().open_home();
+    rig.nudge();
+    rig.type_text(words);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert_eq!(rig.desk().start_message(), Some(words));
+    if park {
+        rig.desk().open_directory_page();
+        rig.nudge();
+        assert_eq!(page(&mut rig), Some("directory"));
+    }
+    rig.script.command(ev_host::Command::QuitRequested);
+    rig.settle("quit accepted", |desk| desk.quit_requested());
+    assert!(rig.script.host().quit_called);
+    drop(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records));
+    rig.desk().open_home();
+    rig.nudge();
+    assert_eq!(rig.desk().start_message(), Some(words));
+    assert_eq!(created(&ledger), [] as [(String, Create); 0]);
+    assert!(ledger.volumes.lock().unwrap().is_empty());
+    assert_eq!(sent(&ledger), []);
+    rig.click_label("Start");
+    rig.settle("explicit plain create, not a source", |_| {
+        !created(&ledger).is_empty()
+    });
+    assert!(ledger.volumes.lock().unwrap().is_empty());
+}
+
+#[test]
+fn visible_home_quit_relaunch() {
+    quit_relaunch_home(false);
+}
+
+#[test]
+fn parked_home_quit_relaunch() {
+    quit_relaunch_home(true);
+}
+
+#[test]
+fn held_plain_home_blocks_true_quit_until_explicit_discard() {
+    let (mut rig, ledger, _) = held_plain_home();
+    rig.desk()
+        .open_session(&SessionKey::new("alpha", "neighbor"));
+    rig.nudge();
+    assert!(!rig.desk().home_shown());
+    rig.script.command(ev_host::Command::QuitRequested);
+    rig.pump();
+    assert!(!rig.script.host().quit_called);
+    assert!(!rig.desk().quit_requested());
+    ledger.hold.store(false, Ordering::SeqCst);
+    rig.until_shown("Session created. Continue to finish setup.");
+    // Tab through the presented controls, without assuming a sidebar tab order.
+    let nodes = rig.script.handler().geometry().iter().count();
+    assert!(
+        (0..nodes).any(|_| {
+            rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+            let handler = rig.script.handler();
+            handler
+                .focused_node_id()
+                .and_then(|id| handler.geometry().get(id))
+                .is_some_and(|node| node.label() == "Discard setup")
+        }),
+        "Tab reaches Discard setup"
+    );
+    rig.enter(false);
+    assert_eq!(rig.desk().start_message(), Some("original draft"));
+    assert_eq!(page(&mut rig), Some("home"));
+    rig.script.command(ev_host::Command::QuitRequested);
+    rig.settle("ordinary Home can quit", |desk| desk.quit_requested());
+    assert!(rig.script.host().quit_called);
+    assert_eq!(created(&ledger).len(), 1);
+    assert_eq!(sent(&ledger), []);
+}
+
+#[test]
+fn held_plain_home_checks_original_route_at_finish_and_retry() {
+    let (mut rig, ledger) = rig();
+    let (original, retire) = ev_live::DirectoryRoute::staged();
+    *ledger.route.lock().unwrap() = Some(original);
+    ledger.hold.store(true, Ordering::SeqCst);
+    rig.type_text("only on the original connection");
+    rig.enter(false);
+    rig.settle("original plain create admitted", |_| {
+        created(&ledger).len() == 1
+    });
+    rig.cmd('w', code::W);
+    ledger.hold.store(false, Ordering::SeqCst);
+    rig.until_shown("Session created. Continue to finish setup.");
+    retire();
+    *ledger.route.lock().unwrap() = Some(ev_live::DirectoryRoute::staged().0);
+    rig.click_label("Continue setup");
+    assert!(
+        rig.desk()
+            .start_failure()
+            .unwrap()
+            .contains("original machine connection")
+    );
+    rig.click_label("Retry");
+    rig.settle("exact retry refuses a retired route", |desk| {
+        desk.start_failure()
+            .is_some_and(|s| s.contains("Original route retired"))
+    });
+    assert_eq!(created(&ledger).len(), 1);
+    assert!(rig.desk().active_key().is_none());
+    assert_eq!(sent(&ledger), []);
+    assert_eq!(
+        rig.desk().start_message(),
+        Some("only on the original connection")
     );
 }
 
@@ -2700,6 +3174,330 @@ fn a_reader_element_of_a_started_draft_cannot_start_the_next() {
         "the old draft's Start acts on nothing"
     );
     assert_eq!(rig.desk().start_message(), Some("second task"));
+}
+
+fn edit_recorded_sources(inputs: &[ev_protocol::VolumeInput], message: &str) -> (Rig, Arc<Ledger>) {
+    edit_recorded_with_records(inputs, message, None)
+}
+
+fn edit_recorded_with_records(
+    inputs: &[ev_protocol::VolumeInput],
+    message: &str,
+    records: Option<ev_desk::record::Records>,
+) -> (Rig, Arc<Ledger>) {
+    use serde_json::json;
+    let mut journal = common::events::Journal::new(
+        json!({"id":"failed", "volume":{"handle":"h", "requested":inputs}}),
+    );
+    if !message.is_empty() {
+        journal.push(
+            1,
+            "input",
+            json!({"id":"first", "mode":"queue", "text":message}),
+        );
+    }
+    journal.push(
+        2,
+        "workspace_error",
+        json!({"phase":"fetch", "message":"Configure github.json to fetch this source"}),
+    );
+    let ledger = Arc::new(Ledger {
+        live: AtomicBool::new(true),
+        failed_journal: journal
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect(),
+        ..Ledger::default()
+    });
+    let (mut rig, ledger) = rig_over(ledger, records);
+    rig.desk().open_session(&SessionKey::new("alpha", "failed"));
+    rig.until_shown("Edit sources");
+    rig.click_label("Edit sources");
+    nothing_created(&ledger);
+    assert_eq!(sent(&ledger), [] as [Command; 0]);
+    (rig, ledger)
+}
+
+#[test]
+fn cleared_recovery_ends_only_when_home_is_put_away() {
+    let inputs = [ev_protocol::VolumeInput::parse(GIT).unwrap()];
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, "");
+    rig.click_label("code");
+    rig.click_label("Remove");
+    rig.until_gone("code");
+    assert!(rig.rect_of("Add context").is_none());
+    rig.cmd('w', code::W);
+    assert_ne!(page(&mut rig), Some("home"));
+    rig.cmd('n', code::N);
+    rig.until_shown("New session message");
+    rig.type_text("@acme/new ");
+    assert_eq!(rig.desk().start_message(), Some("new "));
+    rig.until_shown("Add context");
+    nothing_created(&ledger);
+}
+
+#[test]
+fn putting_away_a_literal_prompt_without_sources_keeps_it_literal() {
+    let inputs = [ev_protocol::VolumeInput::parse(GIT).unwrap()];
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, "");
+    rig.click_label("code");
+    rig.click_label("Remove");
+    rig.until_gone("code");
+    rig.click_label("New session message");
+    rig.type_text("@acme/literal ");
+    assert_eq!(rig.desk().start_message(), Some("@acme/literal "));
+    rig.cmd('w', code::W);
+    assert_ne!(page(&mut rig), Some("home"));
+    rig.cmd('n', code::N);
+    rig.until_shown("New session message");
+    assert_eq!(rig.desk().start_message(), Some("@acme/literal "));
+    assert!(rig.rect_of("Add context").is_none());
+    nothing_created(&ledger);
+}
+
+#[test]
+fn recovered_items_publish_their_clipped_buttons_even_when_only_context_scrolls() {
+    use ev_desk::home_semantics::pill_key;
+    let inputs = [GIT, PR, JIRA].map(|s| ev_protocol::VolumeInput::parse(s).unwrap());
+    let (mut rig, _) = edit_recorded_sources(&inputs, "ok");
+    let check = |rig: &Rig| {
+        let semantics = rig.script.window(rig.window).unwrap().semantics().unwrap();
+        for (id, label) in ["code", "review", "ticket"].into_iter().enumerate() {
+            let button = rig
+                .script
+                .handler()
+                .geometry()
+                .iter()
+                .find(|n| n.label() == label && n.focusable())
+                .unwrap();
+            let visible = button.rect().intersect(button.clip());
+            let item = semantics
+                .nodes
+                .iter()
+                .find(|n| ev_desk::home_semantics::base(n.key) == pill_key(id as u64))
+                .unwrap();
+            let want = if visible.is_empty() {
+                (0., 0., 0., 0.)
+            } else {
+                (visible.x, visible.y, visible.w, visible.h)
+            };
+            assert_eq!(
+                (item.rect.x, item.rect.y, item.rect.width, item.rect.height),
+                want,
+                "{label}"
+            );
+        }
+    };
+    check(&rig);
+    rig.resize(640., 420.);
+    check(&rig);
+    let button = rig
+        .script
+        .handler()
+        .geometry()
+        .iter()
+        .find(|n| n.label() == "code")
+        .unwrap();
+    let before = button.rect();
+    let clip = button.clip();
+    assert!(before.intersect(clip).h < before.h);
+    rig.send(Event::Scroll(
+        Scroll::new((0., -32.), ScrollUnit::Pixels)
+            .with_position((clip.x + clip.w / 2., clip.y + clip.h / 2.)),
+    ));
+    rig.pump();
+    check(&rig);
+    assert_ne!(rig.rect_of("code").unwrap().1, before.y);
+
+    let snapshot = rig
+        .script
+        .window(rig.window)
+        .unwrap()
+        .semantics()
+        .unwrap()
+        .clone();
+    assert!(rig.nudge() > 0);
+    assert!(Arc::ptr_eq(
+        &snapshot,
+        rig.script.window(rig.window).unwrap().semantics().unwrap()
+    ));
+}
+
+#[test]
+fn edit_recorded_pr_resubmits_its_source_and_queued_message() {
+    let inputs = [ev_protocol::VolumeInput::parse(
+        "pr-2373=github-pr:https://github.com/cirocosta/ev/pull/2373",
+    )
+    .unwrap()];
+    let message = "ev#2373 review ev#2373 and keep @acme/literal";
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, message);
+    assert_eq!(rig.desk().start_message(), Some(message));
+    rig.click_label("Start");
+    rig.settle("the new session receives the queued message", |_| {
+        !sent(&ledger).is_empty()
+    });
+    assert_eq!(ledger.volumes.lock().unwrap()[0].1.inputs, inputs);
+    assert_eq!(created(&ledger), [] as [(String, Create); 0]);
+    assert!(matches!(&sent(&ledger)[..], [Command::PlanQueue {text, ..}] if text == message));
+}
+
+#[test]
+fn edit_recorded_pins_and_jira_without_parsing_the_prompt() {
+    let inputs = ["code=git:https://github.com/acme/app.git#release/v2#0123456789012345678901234567890123456789", JIRA].map(|s| ev_protocol::VolumeInput::parse(s).unwrap());
+    let message = "  literal app, APP-42 and @git: not another source\n\n@acme/app ";
+    let dir = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(dir.path());
+    let (rig, ledger) = edit_recorded_with_records(&inputs, message, Some(records.clone()));
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records));
+    rig.desk().open_home();
+    rig.nudge();
+    assert_eq!(rig.desk().start_message(), Some(message));
+    nothing_created(&ledger);
+    rig.click_label("Start");
+    rig.settle("the new session receives the literal message", |_| {
+        !sent(&ledger).is_empty()
+    });
+    assert_eq!(ledger.volumes.lock().unwrap()[0].1.inputs, inputs);
+    assert!(
+        matches!(&sent(&ledger)[..], [Command::PlanQueue {text, ..}] if text == message),
+        "{:?}",
+        sent(&ledger)
+    );
+}
+
+#[test]
+fn edit_recorded_named_replacement_and_text_history_leave_the_source_alone() {
+    let inputs = [ev_protocol::VolumeInput::parse(GIT).unwrap()];
+    let original = "app @acme/literal";
+    let edited = "apple @acme/literal";
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, original);
+    rig.key(Key::Right, Modifiers::META, code::ARROW_RIGHT);
+    rig.send(Event::Text(
+        ev_host::TextEvent::CommitReplacing {
+            text: "apple".into(),
+            range: (0, 3),
+        },
+        ev_host::Time::default(),
+    ));
+    rig.pump();
+    assert_eq!(rig.desk().start_message(), Some(edited));
+    rig.cmd('z', code::Z);
+    assert_eq!(rig.desk().start_message(), Some(original));
+    cmd_shift(&mut rig, 'z', code::Z);
+    assert_eq!(rig.desk().start_message(), Some(edited));
+    rig.cmd('a', code::A);
+    rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
+    assert_eq!(rig.desk().start_message(), Some(""));
+    rig.cmd('z', code::Z);
+    assert_eq!(rig.desk().start_message(), Some(edited));
+    nothing_created(&ledger);
+    rig.click_label("Start");
+    rig.settle("the edited prompt is queued", |_| !sent(&ledger).is_empty());
+    assert_eq!(ledger.volumes.lock().unwrap()[0].1.inputs, inputs);
+    assert!(matches!(&sent(&ledger)[..], [Command::PlanQueue {text, ..}] if text == edited));
+}
+
+#[test]
+fn edit_recorded_remove_stays_removed_across_text_undo_and_relaunch() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(dir.path());
+    let inputs = [ev_protocol::VolumeInput::parse(GIT).unwrap()];
+    let message = "code app @acme/literal";
+    let (rig, ledger) = edit_recorded_with_records(&inputs, message, Some(records.clone()));
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records.clone()));
+    rig.desk().open_home();
+    rig.nudge();
+    assert_eq!(rig.desk().start_message(), Some(message));
+    rig.click_label("code");
+    rig.click_label("Remove");
+    rig.until_gone("code");
+    assert_eq!(rig.desk().start_message(), Some(message));
+    rig.click_label("New session message");
+    rig.key(Key::Right, Modifiers::META, code::ARROW_RIGHT);
+    rig.type_text("!");
+    assert_eq!(rig.desk().start_message(), Some("code app @acme/literal!"));
+    rig.cmd('z', code::Z);
+    assert_eq!(rig.desk().start_message(), Some(message));
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records));
+    rig.desk().open_home();
+    rig.nudge();
+    nothing_created(&ledger);
+    rig.click_label("Start");
+    rig.settle("the plain prompt is queued", |_| !sent(&ledger).is_empty());
+    assert!(ledger.volumes.lock().unwrap().is_empty());
+    assert_eq!(created(&ledger).len(), 1);
+    assert!(matches!(&sent(&ledger)[..], [Command::PlanQueue {text, ..}] if text == message));
+}
+
+#[test]
+fn edit_recorded_source_only_edits_the_checkout_and_retries_only_on_request() {
+    let mut inputs = [ev_protocol::VolumeInput::parse(&format!(
+        "{GIT}#0123456789abcdef0123456789abcdef01234567"
+    ))
+    .unwrap()];
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, "");
+    rig.click_label("code");
+    rig.cmd('a', code::A);
+    rig.type_text("src");
+    rig.click_label("default branch");
+    rig.cmd('a', code::A);
+    rig.type_text("next");
+    rig.click_label("Done");
+    assert_eq!(rig.desk().start_message(), Some(""));
+    nothing_created(&ledger);
+    ledger
+        .failures
+        .lock()
+        .unwrap()
+        .push_back(RequestError::new("not available"));
+    rig.click_label("Start");
+    rig.until_shown("Retry");
+    inputs[0].name = "src".into();
+    inputs[0].branch = "next".into();
+    inputs[0].commit.clear();
+    {
+        let volumes = ledger.volumes.lock().unwrap();
+        assert_eq!(volumes.len(), 1);
+        assert_eq!(volumes[0].1.inputs, inputs);
+    }
+    rig.click_label("Retry");
+    rig.settle("retried session is live", |desk| {
+        desk.active_key().is_some_and(|key| &*key.id != "failed")
+    });
+    let volumes = ledger.volumes.lock().unwrap();
+    assert_eq!(volumes.len(), 2);
+    assert_eq!(volumes[0], volumes[1]);
+    assert_eq!(sent(&ledger), [] as [Command; 0]);
+}
+
+#[test]
+fn edit_recorded_shell_prompt_requires_a_fresh_enter_in_the_created_session() {
+    let inputs = [ev_protocol::VolumeInput::parse(GIT).unwrap()];
+    let draft = "!pwd  ";
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, draft);
+    assert_eq!(rig.desk().start_message(), Some(draft));
+    rig.click_label("Start");
+    rig.settle("the session presents the shell draft", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.field.text() == draft)
+    });
+    assert_eq!(ledger.volumes.lock().unwrap()[0].1.inputs, inputs);
+    assert_eq!(sent(&ledger), [] as [Command; 0]);
+    assert!(!rig.desk().feed().unwrap().composer.sending());
+}
+
+#[test]
+fn edit_recorded_unsupported_source_leaves_the_failed_session_open() {
+    let inputs = [GIT, "bug=github-issue:https://github.com/acme/app/issues/1"]
+        .map(|s| ev_protocol::VolumeInput::parse(s).unwrap());
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, "keep bug");
+    rig.until_shown("Home cannot edit the recorded source 'bug'.");
+    assert!(rig.desk().start_message().is_none());
+    nothing_created(&ledger);
 }
 
 /// Fails the setup of a Start after `later` was entered behind it, then

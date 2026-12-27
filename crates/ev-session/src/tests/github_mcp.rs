@@ -134,6 +134,62 @@ fn github_mcp_job_log_requires_the_approved_instance_and_window() {
 }
 
 #[test]
+fn github_mcp_job_log_follows_the_session_permissions() {
+    let read = || {
+        vec![
+            call(
+                "enable",
+                "mcp_select_tool",
+                json!({"server":"ev_github","tool":"get_job_log"}),
+            ),
+            call(
+                "log",
+                "mcp__ev_github__get_job_log",
+                json!({"repository":"o/r","job_id":501}),
+            ),
+        ]
+    };
+    let asked = |session: &Session| {
+        session
+            .events()
+            .iter()
+            .any(|event| text(event, "type") == "approval")
+    };
+    for permissions in ["full-access", "read-only", "ask"] {
+        let fixture = Fixture::start(github);
+        let home = home();
+        let (manager, session) = posting(&fixture, home.path(), permissions, read());
+        if permissions == "ask" {
+            wait(|| asked(&session));
+            assert_eq!(fixture.count("GET", "/repos/o/r/actions/jobs/501"), 0);
+            let events = session.events();
+            let approval = events
+                .iter()
+                .find(|event| text(event, "type") == "approval")
+                .unwrap()["approval"]
+                .clone();
+            // the account and the window are what the person approves.
+            assert!(text(&approval, "effect").contains("as \"owner\""));
+            assert!(text(&approval, "effect").contains("501"));
+            let decision = Decision {
+                approval: text(&approval, "id").into(),
+                approved: true,
+                reason: String::new(),
+            };
+            session.decide("client", decision).unwrap();
+        }
+        done(&session);
+        assert_eq!(asked(&session), permissions == "ask", "{permissions}");
+        assert_eq!(
+            fixture.count("GET", "/repos/o/r/actions/jobs/501") > 0,
+            permissions != "read-only",
+            "{permissions}"
+        );
+        manager.shutdown().unwrap();
+    }
+}
+
+#[test]
 fn github_mcp_rejects_an_account_change_after_preview() {
     use ev_mcp::Builtin as _;
     let fixture = Fixture::start(github);

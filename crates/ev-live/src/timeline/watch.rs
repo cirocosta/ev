@@ -599,6 +599,11 @@ impl Children for Kids<'_> {
 }
 
 impl Task {
+    // only the probe gates suspend; keep one path for demand checks and publication.
+    #[cfg_attr(
+        not(feature = "probe"),
+        allow(clippy::unused_async, clippy::unused_async_trait_impl)
+    )]
     async fn advance(
         &mut self,
         slots: &Slots,

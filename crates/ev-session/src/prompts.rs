@@ -323,7 +323,8 @@ mod tests {
                 "use `[ev:gpt-6.1-sol]`",
                 "`[ev]` when only the harness is known",
                 "`[ev:gpt-6.1-sol#high]`\n\nThe cancellation",
-                "Assisted-by: [ev:gpt-6.1-sol#high]",
+                "Start every PR description",
+                "Assisted-by: ev:gpt-6.1-sol#high",
                 "Confirm with the user before any `git push`, unless the request already\nauthorizes that push",
                 "Use simple Mermaid diagrams",
                 "In the ev GUI, also proactively use static SVG",
@@ -333,6 +334,7 @@ mod tests {
                 assert!(policy.contains(required), "{runtime}: missing {required}");
             }
             assert!(!policy.contains("#unknown"), "{runtime}");
+            assert!(!policy.contains("Assisted-by: ["), "{runtime}");
             assert!(
                 !policy.contains("Use the literal value `unknown`"),
                 "{runtime}"

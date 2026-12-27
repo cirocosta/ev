@@ -8,9 +8,10 @@
 
 use std::sync::Arc;
 
-use ev_draw::geom::Point;
+use ev_draw::geom::{Point, Rect};
 use ev_host::{Button, Event, PointerKind};
 use ev_live::row::model::LinkTarget;
+use ev_live::row::model::Role;
 use ev_live::{Command as Cmd, DirectoryRoute, Hub, RowBody, SessionKey, SessionSnap};
 use ev_ui::{Anchor, Click, Id, Sizing, Ui};
 
@@ -24,11 +25,102 @@ use crate::ops::find;
 pub(crate) struct LinkMenu {
     pub serial: u64,
     pub at: Point,
-    pub action: FeedMenuAction,
+    actions: Vec<FeedMenuAction>,
+    /// The live source that journal actions need; copy reads only the
+    /// presented rows, so it survives a retired or replaced route.
+    owner: Option<MenuOwner>,
+    epoch: u64,
+    index: usize,
+    row: ev_live::Row,
+    head: Option<(usize, ev_live::Row)>,
+    keyboard: bool,
+    pub back: Id,
+    focus_first: bool,
+    dismiss: bool,
+}
+
+impl LinkMenu {
+    fn valid(&self, snap: &SessionSnap) -> bool {
+        let same = |index, old: &ev_live::Row| {
+            let Some(row) = snap.rows.get(index) else {
+                return false;
+            };
+            if row.id != old.id {
+                return false;
+            }
+            if row.rev == old.rev && Arc::ptr_eq(&row.body, &old.body) {
+                return true;
+            }
+            // Copy can follow a growing answer, and a captured address does
+            // not change with it. Recorded actions need the exact revision.
+            self.actions.iter().all(|a| {
+                matches!(
+                    a,
+                    FeedMenuAction::CopyMessage(Role::Answer) | FeedMenuAction::CopyAddress(_)
+                )
+            }) && matches!((&*old.body, &*row.body), (RowBody::Text(a), RowBody::Text(b))
+                    if a.live && a.role == Role::Answer && b.role == a.role && b.opens == a.opens
+                    && a.journal_seq.is_none() && b.journal_seq.is_none())
+        };
+        snap.rows_epoch == self.epoch
+            && snap.reset_epoch == self.epoch
+            && same(self.index, &self.row)
+            && self.head.as_ref().is_none_or(|(i, head)| same(*i, head))
+    }
+
+    /// Whether the menu still names the latest and the presented rows. A
+    /// retired or replaced route takes only its journal actions.
+    fn current(&mut self, latest: &SessionSnap, shown: &SessionSnap) -> bool {
+        let routed = |o: &MenuOwner| o.matches(latest) && o.matches(shown);
+        if !self.owner.as_ref().is_some_and(routed)
+            && self.actions.iter().any(FeedMenuAction::routed)
+        {
+            self.actions.retain(|a| !a.routed());
+            self.owner = None;
+            self.focus_first |= self.keyboard;
+        }
+        !self.actions.is_empty() && self.valid(latest) && self.valid(shown)
+    }
+
+    fn may_run(&self, action: &FeedMenuAction, latest: &SessionSnap) -> bool {
+        self.valid(latest)
+            && (!action.routed() || self.owner.as_ref().is_some_and(|o| o.matches(latest)))
+    }
+
+    fn show(&mut self, ui: &mut Ui, styles: &crate::theme::Styles) -> Option<(usize, usize)> {
+        use crate::chrome::popup::{self, Item, Popup};
+
+        let width = ui.input().size.w.clamp(1.0, 210.0);
+        let look = Popup::MENU.panel().size(Sizing::Fixed(width), Sizing::FIT);
+        let mut picked = None;
+        ui.floating(LINK_MENU, Anchor::Point(self.at), &look, |ui| {
+            for (i, action) in self.actions.iter().enumerate() {
+                let item = Id::new(action.label())
+                    .with(self.serial)
+                    .with(self.row.id.0)
+                    .with(self.epoch);
+                if i == 0 && self.focus_first {
+                    ui.focus(item);
+                }
+                if popup::item(ui, styles, &Popup::MENU, item, Item::new(action.label()))
+                    && let Some(order) = ui.last_click_order(ui.scoped(item))
+                {
+                    picked = Some((i, order));
+                }
+            }
+        });
+        self.focus_first = false;
+        picked
+    }
 }
 
 pub(crate) enum FeedMenuAction {
     CopyAddress(Arc<str>),
+    CopyMessage(Role),
+    Transcript(u64),
+    Context(u32),
+    Collapse(usize, ev_live::RowId),
+    Fork(Role, ev_live::RowId),
     OpenFile {
         file: ev_live::row::model::FileTarget,
         fence: Box<FileMenuFence>,
@@ -40,8 +132,21 @@ pub(crate) enum FeedMenuAction {
 }
 
 impl FeedMenuAction {
+    /// Whether the action needs the live source that supplied the rows,
+    /// rather than only the presented rows (as copy does).
+    fn routed(&self) -> bool {
+        !matches!(self, Self::CopyAddress(_) | Self::CopyMessage(_))
+    }
+
     fn label(&self) -> &'static str {
         match self {
+            Self::CopyMessage(Role::Answer) => "Copy Answer",
+            Self::CopyMessage(_) => "Copy Message",
+            Self::Transcript(_) => "Show in Transcript",
+            Self::Context(_) => "Show Turn Context",
+            Self::Collapse(..) => "Collapse Turn",
+            Self::Fork(Role::Answer, _) => "Fork from This Answer",
+            Self::Fork(..) => "Fork from This Turn",
             Self::CopyAddress(_) => "Copy Link Address",
             Self::OpenFile { .. } => "Open in Editor",
             Self::OpenSession { .. } => "Open Session",
@@ -163,7 +268,8 @@ pub(crate) fn action_at_secondary(
     feed: Id,
     data: &mut FeedTab,
     hub: &Hub,
-) -> Option<(Point, FeedMenuAction)> {
+    serial: u64,
+) -> Option<LinkMenu> {
     let mut pressed = None;
     let mut released = None;
     for event in ui.events() {
@@ -182,33 +288,63 @@ pub(crate) fn action_at_secondary(
             }
         }
     }
-    let at = released?;
+    pointer_menu(data, hub, serial, released?, ui.focused().unwrap_or(feed))
+}
+
+fn pointer_menu(
+    data: &mut FeedTab,
+    hub: &Hub,
+    serial: u64,
+    at: Point,
+    back: Id,
+) -> Option<LinkMenu> {
     let surface = data.view().surface();
     let hit = surface.hit(at)?;
     if !surface.hit_is_current(&hit) {
         return None;
     }
     let row = data.row(hit.index).filter(|row| row.id.0 == hit.id)?;
-    let action = match &*row.body {
-        RowBody::Text(block) => {
-            let Hit::Link(span) = Hit::decode(hit.hit?)? else {
+    let mut actions = Vec::new();
+    let chunk = data
+        .view()
+        .surface()
+        .shown_rows()
+        .find(|r| r.id == hit.id)?
+        .chunk?;
+    match &*row.body {
+        RowBody::Text(_) | RowBody::Attachments(_) => {
+            // Use the chunk that supplied this hit. A surface row extends
+            // into both gutters and is not itself a message hit region.
+            if hit.hit.is_none()
+                && !chunk.images().iter().any(|im| im.rect.contains(hit.local))
+                && !chunk.texts().iter().any(|t| {
+                    t.lines.lines.iter().any(|line| {
+                        Rect::new(
+                            t.origin.x + line.left,
+                            t.origin.y + line.top,
+                            line.width,
+                            line.height,
+                        )
+                        .contains(hit.local)
+                    })
+                })
+            {
                 return None;
-            };
-            FeedMenuAction::CopyAddress(block.spans.get(span as usize)?.link.clone()?)
+            }
+            if let RowBody::Text(block) = &*row.body
+                && let Some(Hit::Link(span)) = hit.hit.and_then(Hit::decode)
+                && let Some(href) = block.spans.get(span as usize).and_then(|s| s.link.clone())
+            {
+                actions.push(FeedMenuAction::CopyAddress(href));
+            }
         }
         RowBody::Tool(line) => {
-            let chunk = data
-                .view()
-                .surface()
-                .shown_rows()
-                .find(|row| row.index == hit.index)?
-                .chunk?;
             let contains = |id| {
                 chunk
                     .hit_rect(id)
                     .is_some_and(|rect| rect.contains(hit.local))
             };
-            if let Some(targets) = &line.agent_targets {
+            actions.push(if let Some(targets) = &line.agent_targets {
                 let index = if targets.schedule && contains(SESSION_MENU) {
                     0
                 } else {
@@ -226,11 +362,94 @@ pub(crate) fn action_at_secondary(
                 }
             } else {
                 return None;
-            }
+            });
         }
         _ => return None,
+    }
+    let mut menu = message_menu(data, serial, hit.index, at, back, actions)?;
+    // Keep selection and composer shortcuts with the pointer's original focus.
+    menu.focus_first = false;
+    menu.keyboard = false;
+    Some(menu)
+}
+
+pub(crate) fn message_menu(
+    data: &FeedTab,
+    serial: u64,
+    index: usize,
+    at: Point,
+    back: Id,
+    mut actions: Vec<FeedMenuAction>,
+) -> Option<LinkMenu> {
+    let snap = data.snapshot();
+    if snap.rows_epoch != snap.reset_epoch || !data.painted_source_matches() {
+        return None;
+    }
+    let owner = MenuOwner::of(snap);
+    if owner.is_none() {
+        actions.retain(|a| !a.routed());
+    }
+    let row = data.row(index)?;
+    let message = data.message(index);
+    let head_index = match &*row.body {
+        RowBody::Text(b) if b.role == Role::Note => data
+            .message_opening(index, &row, b)
+            .map_or(index, |(at, _)| at),
+        _ => message.as_ref().map_or(index, |(r, _)| r.start),
     };
-    Some((at, action))
+    let head = data.row(head_index)?;
+    let (seq, role) = match &*head.body {
+        RowBody::Text(b) => (b.journal_seq, Some(b.role)),
+        RowBody::Attachments(a) => (a.journal_seq, Some(Role::User)),
+        _ => (None, None),
+    };
+    if let Some((_, role)) = message {
+        // the link the reader pointed at comes first
+        let at = actions
+            .iter()
+            .take_while(|a| matches!(a, FeedMenuAction::CopyAddress(_)))
+            .count();
+        actions.insert(at, FeedMenuAction::CopyMessage(role));
+    }
+    if let Some(seq) = seq
+        && let Some(owner) = &owner
+    {
+        if owner.incarnation.is_some() {
+            actions.push(FeedMenuAction::Transcript(seq.get()));
+        }
+        if role == Some(Role::User)
+            && let Some((i, turn, number)) = (snap.history_len..index).rev().find_map(|i| {
+                let r = snap.rows.get(i)?;
+                if r.depth == 0
+                    && let RowBody::Turn(t) = &*r.body
+                {
+                    Some((i, r.id, t.number))
+                } else {
+                    None
+                }
+            })
+        {
+            actions.push(FeedMenuAction::Context(number));
+            actions.push(FeedMenuAction::Collapse(i, turn));
+        }
+        if let Some(role @ (Role::Answer | Role::User)) = role {
+            actions.push(FeedMenuAction::Fork(role, head.id));
+        }
+    }
+    (!actions.is_empty()).then_some(LinkMenu {
+        serial,
+        at,
+        actions,
+        owner,
+        epoch: snap.reset_epoch,
+        index,
+        row,
+        head: (head_index != index).then_some((head_index, head)),
+        keyboard: true,
+        back,
+        focus_first: true,
+        dismiss: false,
+    })
 }
 
 fn workspace_relative<'a>(path: &'a str, cwd: &str) -> &'a str {
@@ -243,9 +462,58 @@ fn workspace_relative<'a>(path: &'a str, cwd: &str) -> &'a str {
 const LINK_MENU: Id = Id::new("feed-link-menu");
 
 impl Desk {
+    /// `AppKit` can deliver Control-click as a modified primary press.
+    /// Claim it before the surface starts a selection or follows a link.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn control_feed_menu(
+        &mut self,
+        cx: &mut ev_ui::EventCx,
+        target: Option<Id>,
+        event: &Event,
+    ) -> bool {
+        let Event::Pointer(p) = event else {
+            return false;
+        };
+        if p.kind != PointerKind::Down
+            || p.button != Some(Button::Left)
+            || p.modifiers != ev_host::Modifiers::CTRL
+        {
+            return false;
+        }
+        let Some(crate::panes::Resource::Session(serial)) = self.resource_in(cx.geometry(), target)
+        else {
+            return false;
+        };
+        let Some(tab) = self
+            .tabs
+            .find_serial(serial)
+            .and_then(|i| self.tabs.get_mut(i))
+        else {
+            return false;
+        };
+        let Some(feed) = target.filter(|id| Some(*id) == tab.data.presented_node) else {
+            return false;
+        };
+        self.link_menu = pointer_menu(
+            &mut tab.data,
+            self.wiring.hub(),
+            serial,
+            Point::new(p.position.0, p.position.1),
+            self.focused.at.unwrap_or(feed),
+        );
+        cx.handled();
+        cx.request_frame();
+        true
+    }
+
     pub(crate) fn feed_menu_available(&self, action: &FeedMenuAction) -> bool {
         match action {
-            FeedMenuAction::CopyAddress(_) => true,
+            FeedMenuAction::CopyAddress(_)
+            | FeedMenuAction::CopyMessage(_)
+            | FeedMenuAction::Transcript(_)
+            | FeedMenuAction::Context(_)
+            | FeedMenuAction::Collapse(..)
+            | FeedMenuAction::Fork(..) => true,
             FeedMenuAction::OpenFile { file, fence } => fence.current(self.hub(), file),
             FeedMenuAction::OpenSession { parent, child } => {
                 let directory = self.wiring.directory().load();
@@ -259,42 +527,80 @@ impl Desk {
 
     pub(crate) fn dismiss_link_menu(&mut self, ui: &Ui) {
         // Only the previous menu owns the previous frame’s rectangle.
-        if self.link_menu.is_some() && ui.rect(LINK_MENU).is_some() && ui.pressed_outside(LINK_MENU)
-        {
-            self.link_menu = None;
+        if let Some(menu) = &mut self.link_menu {
+            // A delivered item click in the same batch still participates
+            // in clipboard order; discard only after reading its response.
+            menu.dismiss = ui.rect(LINK_MENU).is_some() && ui.pressed_outside(LINK_MENU);
         }
     }
 
     pub(crate) fn declare_link_menu(&mut self, ui: &mut Ui) -> Option<(usize, String)> {
-        use crate::chrome::popup::{self, Item, Popup};
         use crate::panes::Resource;
 
-        let menu = self.link_menu.take()?;
+        let mut menu = self.link_menu.take()?;
+        let index = self.tabs.find_serial(menu.serial)?;
+        let tab = self.tabs.get(index)?;
         if !self.resource_visible(Resource::Session(menu.serial))
-            || !self.feed_menu_available(&menu.action)
+            || !menu.current(&tab.data.slot().load(), tab.data.snapshot())
+            || !menu
+                .actions
+                .iter()
+                .all(|action| self.feed_menu_available(action))
         {
+            if menu.keyboard
+                && self.resource_visible(Resource::Session(menu.serial))
+                && let Some(feed) = tab.data.presented_node
+            {
+                ui.restore_painted_button(menu.back, feed);
+            }
             return None;
         }
-        let item = Id::new("copy-address");
-        let width = ui.input().size.w.clamp(1.0, 190.0);
-        let look = Popup::MENU.panel().size(Sizing::Fixed(width), Sizing::FIT);
-        let mut order = None;
-        ui.floating(LINK_MENU, Anchor::Point(menu.at), &look, |ui| {
-            if popup::item(
-                ui,
-                &self.styles,
-                &Popup::MENU,
-                item,
-                Item::new(menu.action.label()),
-            ) {
-                order = ui.last_click_order(ui.scoped(item));
+        let key = tab.key.clone();
+        if let Some((i, order)) = menu.show(ui, &self.styles) {
+            let action = &menu.actions[i];
+            if !menu.may_run(action, &tab.data.slot().load()) {
+                return None;
             }
-        });
-        if let Some(order) = order {
-            match &menu.action {
+            if matches!(
+                action,
+                FeedMenuAction::CopyMessage(_)
+                    | FeedMenuAction::CopyAddress(_)
+                    | FeedMenuAction::Collapse(..)
+            ) {
+                ui.focus_node(menu.back);
+            }
+            match action {
+                FeedMenuAction::CopyMessage(role) => {
+                    let (range, actual) = tab.data.message(menu.index)?;
+                    (actual == *role).then(|| (order, tab.data.message_source(range, actual)))
+                }
+                FeedMenuAction::Transcript(seq) => {
+                    self.open_message_transcript(
+                        &key,
+                        *seq,
+                        menu.owner.as_ref()?.incarnation.as_deref()?.to_owned(),
+                    );
+                    None
+                }
+                FeedMenuAction::Fork(_, id) => {
+                    self.fork_message(index, id.0);
+                    None
+                }
+                FeedMenuAction::Context(number) => {
+                    self.open_transcript(&key, Some(*number));
+                    None
+                }
+                FeedMenuAction::Collapse(i, id) => {
+                    if tab.data.row(*i).is_some_and(|r| r.id == *id)
+                        && tab.data.fold_open(*i) == Some(true)
+                    {
+                        self.toggle_fold_at(index, *i);
+                    }
+                    None
+                }
                 FeedMenuAction::CopyAddress(href) => Some((order, href.to_string())),
                 FeedMenuAction::OpenSession { child, .. } => {
-                    if self.feed_menu_available(&menu.action)
+                    if self.feed_menu_available(action)
                         && let Some(origin) = self.resource_origin(Resource::Session(menu.serial))
                     {
                         self.open_session_in(origin, child);
@@ -302,7 +608,7 @@ impl Desk {
                     None
                 }
                 FeedMenuAction::OpenFile { file, .. } => {
-                    if self.feed_menu_available(&menu.action)
+                    if self.feed_menu_available(action)
                         && let Some(origin) = self.resource_origin(Resource::Session(menu.serial))
                     {
                         let path = workspace_relative(&file.path, &file.cwd);
@@ -323,7 +629,9 @@ impl Desk {
                 }
             }
         } else {
-            self.link_menu = Some(menu);
+            if !menu.dismiss {
+                self.link_menu = Some(menu);
+            }
             None
         }
     }

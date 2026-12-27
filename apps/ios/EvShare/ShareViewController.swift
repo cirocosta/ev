@@ -43,61 +43,41 @@ final class ShareViewController: UIViewController {
         let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? [])
             .flatMap { $0.attachments ?? [] }
             .filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
-        guard let inbox = ShareInbox(), let staging = try? inbox.stage() else {
-            return show("ev could not save these pictures.")
-        }
+        guard let inbox = ShareInbox() else { return show(.inboxUnavailable) }
+        guard let staging = try? inbox.stage() else { return show(.stagingFailed) }
         let share = SharedStaging(staging)
-        var omitted = 0
+        var omissions: [ShareInbox.Staging.Omission] = []
         for provider in providers {
-            let added = await Self.stage(provider, into: share)
-            omitted += added ? 0 : 1
+            if let omission = await Self.stage(provider, into: share) {
+                omissions.append(omission)
+            }
         }
-        let saved = share.lock.withLock { $0.count }
-        do {
-            try share.lock.withLock { try $0.publish() }
-        } catch {
-            share.lock.withLock { $0.discard() }
-            return show("ev could not save these pictures.")
-        }
-        show(Self.summary(saved: saved, omitted: omitted))
+        show(share.lock.withLock { $0.finish(omissions: omissions) })
     }
 
     /// One picture, copied while the provider's file is still there.
-    private static func stage(_ provider: NSItemProvider, into share: SharedStaging) async -> Bool {
+    private static func stage(
+        _ provider: NSItemProvider, into share: SharedStaging
+    ) async -> ShareInbox.Staging.Omission? {
         await withCheckedContinuation { finished in
             _ = provider.loadFileRepresentation(for: .image, openInPlace: false) { url, _, _ in
                 // the file goes when this returns, so it is copied here,
                 // on the provider's queue rather than the main actor.
-                guard let url else { return finished.resume(returning: false) }
-                let added = share.lock.withLock { staging in
+                let omission: ShareInbox.Staging.Omission? = share.lock.withLock { staging in
                     do throws(ShareInbox.Staging.Omission) {
                         try staging.add(fileAt: url)
-                        return true
+                        return nil
                     } catch {
-                        return false
+                        return error
                     }
                 }
-                finished.resume(returning: added)
+                finished.resume(returning: omission)
             }
         }
     }
 
-    /// What the person is told, including any picture left out.
-    static func summary(saved: Int, omitted: Int) -> String {
-        guard saved > 0 else {
-            return omitted == 1 ? "ev could not save this picture." : "ev could not save these pictures."
-        }
-        let pictures = saved == 1 ? "the picture" : "\(saved) pictures"
-        var text = "Saved \(pictures) to ev. Open ev to review and start a session."
-        if omitted > 0 {
-            let left = omitted == 1 ? "1 picture was" : "\(omitted) pictures were"
-            text += "\n\n\(left) left out: too large or unreadable."
-        }
-        return text
-    }
-
-    private func show(_ message: String) {
-        status.text = message
+    private func show(_ feedback: ShareFeedback) {
+        status.text = feedback.message
         done.isHidden = false
     }
 }

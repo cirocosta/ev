@@ -8,13 +8,13 @@ const FILES_PER_PAGE: usize = 20;
 const MAX_PATCH_BYTES: usize = 32 << 10;
 
 #[derive(Deserialize)]
-struct File {
-    filename: String,
+pub(super) struct File {
+    pub(super) filename: String,
     previous_filename: Option<String>,
     status: String,
     additions: u64,
     deletions: u64,
-    patch: Option<String>,
+    pub(super) patch: Option<String>,
 }
 
 impl File {
@@ -52,7 +52,13 @@ impl Service {
             .await?;
         let (head, base) = pull_pins(&pull.body)?;
         let (next, items) = self
-            .read_files(&access, &format!("{pull_path}/files"), page)
+            .read_files(
+                &access,
+                &format!("{pull_path}/files"),
+                page,
+                FILES_PER_PAGE,
+                File::row,
+            )
             .await?;
         self.check_pull_pins(
             &access,
@@ -75,14 +81,17 @@ impl Service {
         }))
     }
 
-    async fn read_files(
+    /// One page of changed files, each as `project` keeps it.
+    pub(super) async fn read_files<T: Send + 'static>(
         &self,
         access: &Access,
         path: &str,
         page: u32,
-    ) -> Result<(Option<u32>, Vec<Value>)> {
+        per_page: usize,
+        project: fn(&File) -> T,
+    ) -> Result<(Option<u32>, Vec<T>)> {
         let query = [
-            ("per_page", FILES_PER_PAGE.to_string()),
+            ("per_page", per_page.to_string()),
             ("page", page.to_string()),
         ];
         // acquire before receiving the body so waiters do not buffer large
@@ -117,12 +126,12 @@ impl Service {
             let files: Vec<File> = serde_json::from_slice(&bytes).map_err(|_| {
                 SessionError::unavailable("GitHub returned unreadable changed files")
             })?;
-            if files.len() > FILES_PER_PAGE {
+            if files.len() > per_page {
                 return Err(SessionError::unavailable(
                     "GitHub returned too many changed files in one page",
                 ));
             }
-            Ok((next, files.iter().map(File::row).collect()))
+            Ok((next, files.iter().map(project).collect()))
         })
         .await
         .map_err(|_| SessionError::unavailable("GitHub's changed files could not be decoded"))?

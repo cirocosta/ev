@@ -43,9 +43,9 @@ public struct PreviewPNG: Sendable {
     public let width: Int
     public let height: Int
 
-    init(_ data: Data, mime: String?, maxSide: Int) throws {
+    init(_ data: Data, mime: String?, maxSide: Int, maxBytes: Int = 5 << 20) throws {
         let invalid = EvError(status: 0, code: "invalid_preview", message: "invalid visual preview PNG")
-        guard mime == "image/png", (33 ... (5 << 20)).contains(data.count) else { throw invalid }
+        guard mime == "image/png", (33 ... maxBytes).contains(data.count) else { throw invalid }
         let header = Array(data.prefix(24))
         let signature: [UInt8] = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]
         guard header.starts(with: signature) else { throw invalid }

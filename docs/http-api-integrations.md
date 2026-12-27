@@ -4,11 +4,11 @@ See the [main route reference](http-api-routes.md) for the access legend,
 server and session routes.
 
 ## GitHub
-These routes act with the server's GitHub credential on the repositories that `$EV_HOME/github.json` lists. Without that file they answer `503`; for an unlisted repository, `403`.
+These routes act with the server's GitHub credential: the token in `$EV_HOME/github.json`, or else the machine's GitHub CLI login. Without either they answer `503`. If the file lists `repositories`, any other repository answers `403`.
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |
-| `GET /v1/github` | client | The account and the configured repositories. |
+| `GET /v1/github` | client | The account and the repositories `github.json` lists; empty if it lists none. |
 | `GET /v1/github/repos/{owner}/{name}` | client | The account's permission in the repository and separate `open_issues` and `open_pulls` totals when GitHub provides them. A draft pull request counts as open. An unknown total is null. Use `view=viewer` for account and branch metadata or `view=counts` for totals alone. |
 | `GET /v1/github/repos/{owner}/{name}/labels` | client | Read a page of the label catalog. |
 | `GET /v1/github/repos/{owner}/{name}/issues` | client | A page of issues. Query: `state` (`open`, `closed`, `all`), `page`. |
@@ -21,7 +21,7 @@ These routes act with the server's GitHub credential on the repositories that `$
 | `GET /v1/github/repos/{owner}/{name}/jobs/{job}` | client | An Actions job: attempt, steps, annotations. |
 | `GET /v1/github/repos/{owner}/{name}/jobs/{job}/log` | client | A job log segment. Query: `offset` (forward) or `before` (backward), optional `limit`. |
 | `GET /v1/github/repos/{owner}/{name}/runs/{run}/jobs` | client | The jobs of one attempt. Query: `attempt`. |
-| `POST /v1/github/repos/{owner}/{name}/operations` | client | Submits a write or resumes the same `id`, which may dispatch queued work; at most 256 KiB. Includes review thread resolution and `pull.merge`, which needs the head (`commit_id`), the `base` branch and a `merge_method`. |
+| `POST /v1/github/repos/{owner}/{name}/operations` | client | Submits a write or resumes the same `id`, which may dispatch queued work; at most 6400 KiB. Includes review thread resolution and `pull.merge`, which needs the head (`commit_id`), the `base` branch and a `merge_method`. |
 | `POST /v1/github/repos/{owner}/{name}/images` | client | Uploads a PNG, JPEG or GIF as raw bytes and returns its GitHub asset URL. Requires GitHub.com and repository write access. At most 10 MiB. |
 | `POST /v1/github/repos/{owner}/{name}/image-previews` | client | Fetch a repository-scoped GitHub image preview; body at most 1 KiB. |
 | `GET /v1/github/operations/{id}` | client | A write's status; queued work may be resumed and unknown outcomes reconciled. |

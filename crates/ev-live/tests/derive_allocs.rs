@@ -1,5 +1,5 @@
 //! What deriving rows costs in allocations: a batch of 256 events of the
-//! rich firehose, folded and published into a session that already holds
+//! default firehose, folded and published into a session that already holds
 //! thousands of events. The row model builds rows from many small parts
 //! (strings, lists, one `Arc` per row), so the count is a measure of
 //! waste: a list made for each item where one serves the turn, a string
@@ -16,7 +16,7 @@ use std::time::Duration;
 use ev_gauge::alloc::{Counting, installed};
 use ev_gauge::measure;
 use ev_live::directory::{Directory, Filter, SessionStatus, Summary};
-use ev_live::{Firehose, Folder, Params, RowBody, SessionKey, Signal, Source};
+use ev_live::{Firehose, Folder, Params, RowBody, SessionKey, SessionSnap, Signal, Source};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -91,11 +91,56 @@ fn a_batch_of_events_allocates_a_few_times_per_event() {
     assert!(events >= 2_000, "{events} events measured");
     #[allow(clippy::cast_precision_loss)] // counts here are far below 2^52
     let per_event = allocs as f64 / events as f64;
-    // 6.75 before the waste was taken out, 4.93 after.
+    // Skipping both JSON decoders for plain shell output took the
+    // average from 4.99 to 4.43 allocations per event.
     assert!(
-        per_event < 5.5,
+        per_event < 4.8,
         "{per_event:.2} allocations per event over {events} events"
     );
+}
+
+fn events() -> impl FnMut(&str, Value) -> Signal {
+    let mut seq = 0;
+    move |kind, payload| {
+        seq += 1;
+        let mut value = json!({"seq":seq,"time":"2026-11-01T12:00:00Z","type":kind});
+        value[kind.replace('.', "_")] = payload;
+        Signal::Event(Box::new(serde_json::from_value(value).unwrap()))
+    }
+}
+
+#[test]
+fn publishing_a_batch_of_calls_shares_the_group_heading() {
+    assert!(installed());
+    let mut folder = Folder::new("s".into());
+    let mut event = events();
+    folder.apply([
+        event("session", json!({"id":"s","cwd":"/work"})),
+        event("turn.start", json!({"id":"t"})),
+    ]);
+    let mut call = |i: usize| {
+        event(
+            "message",
+            json!({"role":"assistant","tool_calls":[
+                {"id":format!("c{i}"),"name":"shell","arguments":{"command":"true"}}
+            ]}),
+        )
+    };
+    folder.apply([call(0), call(1)]);
+    let before = folder.snapshot(Duration::ZERO);
+    folder.apply((2..BATCH + 2).map(call));
+    let (after, sample) = measure(|| folder.snapshot(Duration::ZERO));
+    let calls = |snap: &SessionSnap| {
+        snap.rows.iter().find_map(|row| match &*row.body {
+            RowBody::Group(head) => Some(head.calls),
+            _ => None,
+        })
+    };
+    assert_eq!(calls(&before), Some(2));
+    assert_eq!(calls(&after), Some(u32::try_from(BATCH + 2).unwrap()));
+    // Refreshing the heading after each call took 2,130 allocations.
+    // One refresh for the batch takes 1,365.
+    assert!(sample.allocs < 1600, "{} allocations", sample.allocs);
 }
 
 #[test]
@@ -146,13 +191,7 @@ fn a_quiet_poll_does_not_allocate_with_the_process_history() {
     assert!(installed());
     let mut medians = Vec::new();
     for history in [64, 512, 4096] {
-        let mut seq = 0u64;
-        let mut event = |kind: &str, payload: Value| {
-            seq += 1;
-            let mut value = json!({"seq":seq,"time":"2026-11-01T12:00:00Z","type":kind});
-            value[kind.replace('.', "_")] = payload;
-            Signal::Event(Box::new(serde_json::from_value(value).unwrap()))
-        };
+        let mut event = events();
         let mut folder = Folder::new("s".into());
         let call = |id: &str, arguments: Value| json!({"role":"assistant","tool_calls":[{"id":id,"name":"shell","arguments":arguments}]});
         let output = |id: &str| {

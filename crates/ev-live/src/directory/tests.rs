@@ -19,6 +19,32 @@ fn summary(id: &str, parent: Option<&str>, status: SessionStatus, updated_ms: i6
 }
 
 #[test]
+fn child_name_identity_tracks_bindings_across_skipped_snapshots() {
+    let mut directory = Directory::new();
+    let empty = directory.snapshot();
+    let mut child = summary("child", Some("parent"), Idle, 1);
+    let mut update = |row: &Summary| {
+        directory.apply(&[SummaryChange::Upsert(row.clone())]);
+        directory.snapshot()
+    };
+    let first = update(&child);
+    assert!(!first.same_child_names(&empty));
+    child.activity = "busy".into();
+    assert!(first.same_child_names(&update(&child)));
+    child.title = "new name".into();
+    let renamed = update(&child);
+    child.activity = "done".into();
+    assert!(!first.same_child_names(&update(&child)));
+    child.parent = Some(SessionKey::new("m", "other"));
+    let moved = update(&child);
+    assert!(!renamed.same_child_names(&moved));
+    directory.apply(&[SummaryChange::Remove(child.key)]);
+    let removed = directory.snapshot();
+    assert!(!moved.same_child_names(&removed));
+    assert!(!removed.same_child_names(&Directory::new().snapshot()));
+}
+
+#[test]
 fn unfiltered_visit_matches_the_sidebar_without_replacing_its_filter() {
     let mut directory = Directory::new();
     directory.relist(
@@ -109,6 +135,30 @@ fn pending_filter_hiding_matches_published_hiding() {
 }
 
 #[test]
+fn pending_search_checks_the_right_tree_after_depth_saturates() {
+    let mut listing = vec![summary("s0", None, Idle, 0)];
+    for n in 1..=256 {
+        let parent = format!("s{}", n - 1);
+        listing.push(summary(&format!("s{n}"), Some(&parent), Idle, 2));
+    }
+    listing.push(summary("neighbor", None, Idle, 1));
+    let mut directory = Directory::new();
+    directory.relist(&m(), &listing);
+    let snap = directory.snapshot();
+    let key = SessionKey::new("m", "s256");
+    // Following 255 parents stops one short of the root, at a child
+    // whose timestamp sorts before it.
+    assert_eq!(snap.top(snap.session(&key).unwrap()).depth, 1);
+    for (query, hidden) in [("s256", false), ("neighbor", true)] {
+        let filter = Filter {
+            query: query.into(),
+            ..Filter::default()
+        };
+        assert_eq!(snap.hiding_for(&key, &filter).unwrap().query, hidden);
+    }
+}
+
+#[test]
 fn label_choices_follow_unfiltered_sessions() {
     use ev_protocol::session_labels::Label;
 
@@ -178,6 +228,9 @@ fn a_label_choice_takes_a_name_over_a_project_id() {
     directory.relist(&m(), &[listed("a", &project), listed("b", "Research")]);
     let named = directory.snapshot();
     assert_eq!(&*named.label_choices[0].name, "Research");
+    // A name that sorts before the project ID also wins.
+    directory.relist(&m(), &[listed("a", &project), listed("b", "0")]);
+    assert_eq!(&*directory.snapshot().label_choices[0].name, "0");
     directory.apply(&[SummaryChange::Remove(SessionKey::new("m", "b"))]);
     assert_eq!(&*directory.snapshot().label_choices[0].name, &project);
     directory.relist(
@@ -213,6 +266,16 @@ fn label_choices_share_across_activity_and_unlabeled_membership_changes() {
     directory.relist(&m(), &[labeled.clone(), plain.clone()]);
     let kept = directory.snapshot().label_choices.clone();
     assert_eq!(&*kept, std::slice::from_ref(&label));
+
+    // A second machine can list the same labels and later drop them.
+    let machine: Arc<str> = "other".into();
+    let mut other = summary("a", None, Idle, 1);
+    other.key.machine = Arc::clone(&machine);
+    other.extra = Some(extra());
+    directory.relist(&machine, &[other]);
+    assert!(Arc::ptr_eq(&kept, &directory.snapshot().label_choices));
+    directory.relist(&machine, &[]);
+    assert!(Arc::ptr_eq(&kept, &directory.snapshot().label_choices));
 
     // The source may allocate an equal new set along with other facts.
     labeled.extra = Some(extra());
@@ -339,11 +402,20 @@ fn apply_matches_a_fresh_build_under_random_changes() {
                 i64::try_from(next(40)).expect("small"),
             );
             if step % 3 != 0 {
+                use ev_protocol::session_labels::Label;
+
+                let mut labels = vec![Label {
+                    id: format!("{:032x}", step % 11),
+                    name: format!("Label {}", step % 7),
+                }];
+                if step % 2 == 0 {
+                    labels.push(Label {
+                        id: "project:p".into(),
+                        name: if step % 4 == 0 { "p" } else { "Team" }.into(),
+                    });
+                }
                 s.extra = Some(Arc::new(Extra {
-                    organization_labels: Some(Arc::from([ev_protocol::session_labels::Label {
-                        id: format!("{:032x}", step % 11),
-                        name: format!("Label {}", step % 7),
-                    }])),
+                    organization_labels: Some(labels.into()),
                     ..Extra::default()
                 }));
             }
@@ -359,11 +431,21 @@ fn apply_matches_a_fresh_build_under_random_changes() {
             assert_eq!(directory.running, fresh.running);
             assert_eq!(directory.waiting, fresh.waiting);
             assert_eq!(directory.len(), model.len());
-            assert_eq!(
-                directory.snapshot().label_choices,
-                fresh.snapshot().label_choices,
-                "step {step}"
-            );
+            // Check both the incremental and bulk paths against the sessions
+            // themselves, independently of the directory's label index.
+            let mut expected: Vec<_> = listing
+                .iter()
+                .filter_map(Summary::labels)
+                .flatten()
+                .cloned()
+                .collect();
+            expected.sort_unstable_by_key(|l| {
+                (l.id.clone(), l.unnamed_project().is_some(), l.name.clone())
+            });
+            expected.dedup_by(|a, b| a.id == b.id);
+            for snap in [directory.snapshot(), fresh.snapshot()] {
+                assert_eq!(&*snap.label_choices, expected, "step {step}");
+            }
         }
     }
 }
@@ -438,6 +520,34 @@ fn a_relist_of_50k_with_500_changes_shares_arcs_and_diffs_small() {
     let mut fresh = Directory::new();
     fresh.relist(&m(), &listing);
     assert_eq!(order(&directory), order(&fresh));
+}
+
+#[test]
+fn an_only_child_stays_nested_but_an_orphan_moves_among_roots() {
+    let mut directory = Directory::new();
+    directory.relist(
+        &m(),
+        &[
+            summary("parent", None, Idle, 4),
+            summary("child", Some("parent"), Idle, 3),
+            summary("leaf", Some("child"), Idle, 2),
+            summary("orphan", Some("missing"), Idle, 1),
+        ],
+    );
+    directory.apply(&[
+        SummaryChange::Upsert(summary("child", Some("parent"), Approval, 6)),
+        SummaryChange::Upsert(summary("orphan", Some("missing"), Running, 5)),
+    ]);
+    assert_eq!(
+        order(&directory),
+        [
+            ("orphan".into(), 0),
+            ("parent".into(), 0),
+            ("child".into(), 1),
+            ("leaf".into(), 2),
+        ]
+    );
+    assert_eq!(directory.rows.get(2).unwrap().status, Approval);
 }
 
 #[test]
@@ -536,6 +646,17 @@ fn the_interner_shares_equal_strings() {
     assert!(Arc::ptr_eq(&a, &b));
 }
 
+#[test]
+fn session_keys_sort_by_machine_then_id_with_or_without_interning() {
+    let a = SessionKey::new("alpha", "z");
+    let mut b = SessionKey::new("alpha", "a");
+    assert!(b < a);
+    b.machine = Arc::clone(&a.machine);
+    assert!(b < a);
+    assert_eq!(b.cmp(&SessionKey::new("alpha", "a")), Ordering::Equal);
+    assert!(a < SessionKey::new("beta", "a"));
+}
+
 /// Applies random batches (upserts and removals, with cycles, orphans,
 /// and parents that arrive late) and compares with a directory built
 /// from scratch after every batch.
@@ -584,9 +705,13 @@ fn random_batches_match_a_fresh_build_after_every_batch() {
                 (directory.running, directory.waiting, directory.len()),
                 (fresh.running, fresh.waiting, fresh.len())
             );
-            // the rows hold the very summaries the map holds.
+            // A batch can shift key positions before updating the sessions
+            // at those positions. Both trees must hold the map's summaries.
+            let snap = directory.snapshot();
+            assert_eq!(snap.index.len(), directory.len());
             for row in &directory.rows {
                 assert!(Arc::ptr_eq(row, &directory.by_key[&row.key].summary));
+                assert!(Arc::ptr_eq(row, snap.session(&row.key).unwrap()));
             }
         }
     }

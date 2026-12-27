@@ -32,6 +32,7 @@ def documents(root: Path) -> Iterator[Path]:
         "crates/*/README.md",
         "crates/*/tests/examples/README.md",
         ".claude/skills/*/SKILL.md",
+        "crates/ev-server/skills/*/SKILL.md",
     ):
         yield from sorted(root.glob(pattern))
 

@@ -7,8 +7,10 @@ mod formal_review;
 mod labels;
 mod merge;
 mod ready;
+mod review_batch;
 mod review_comment;
 mod warm;
+mod watch;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Condvar;
@@ -820,6 +822,63 @@ fn an_unlisted_repository_is_refused_before_github_is_asked() {
     assert_eq!(fixture.world.lock().unwrap().seen.len(), 0);
 }
 
+/// The GitHub CLI's login is enough: a list only narrows what it reaches.
+#[test]
+fn a_repository_needs_no_list_and_a_list_still_restricts() {
+    let home = home();
+    let service = Service::new(home.path().join(SETTINGS_FILE), home.path().join("state"));
+    let named = |remote: &str| {
+        service
+            .worktree_repository(remote)
+            .map(|repo| format!("{}/{}/{}", repo.web_url, repo.owner, repo.name))
+            .map_err(|error| error.code)
+    };
+    // no file.
+    assert_eq!(
+        named("git@github.com:any/repo.git").unwrap(),
+        "https://github.com/any/repo"
+    );
+    for refused in [
+        "git@gitlab.com:any/repo.git",
+        "https://github.com/any",
+        "https://github.com/a/b/c",
+    ] {
+        assert_eq!(
+            named(refused).unwrap_err(),
+            ErrorCode::Forbidden,
+            "{refused}"
+        );
+    }
+    for (repositories, allowed) in [(json!(["o/r"]), false), (json!([]), false)] {
+        write_settings(home.path(), &json!({"repositories": repositories}));
+        assert_eq!(named("git@github.com:any/repo.git").is_ok(), allowed);
+    }
+
+    let fixture = Fixture::start(|world, request, url| {
+        if request.path == "/repos/any/repo/issues" {
+            return Reply::Paged(json!([]), None);
+        }
+        github(world, request, url)
+    });
+    write_settings(home.path(), &json!({"token": "t1", "api_url": fixture.url}));
+    run(service.list("any", "repo", Kind::Issue, "open", 1)).expect("any repository");
+    assert_eq!(
+        run(service.connection()).unwrap()["repositories"],
+        json!([]),
+        "there is no list to show"
+    );
+    let warm = run(service.warm_settings("any/repo")).err().unwrap();
+    assert_eq!(warm.reason, Some("github_warm_pulls_disabled"));
+}
+
+#[test]
+fn nothing_is_warmed_or_asked_of_the_cli_without_a_list() {
+    let home = home();
+    let service = Arc::new(cli_service(home.path(), fake_gh(home.path(), "gho_cli", 0)));
+    run(service.warm_pull_pass());
+    assert_eq!(gh_runs(home.path()), 0);
+}
+
 #[test]
 fn browser_issue_detail_keeps_viewer_and_actions() {
     let fixture = Fixture::start(github);
@@ -1243,7 +1302,9 @@ fn the_settings_file_names_the_repositories_and_never_the_token() {
     assert_eq!(connection["login"], "owner");
     assert_eq!(connection["repositories"][0]["full_name"], "o/r");
     assert!(!connection.to_string().contains("secret-token"));
-    let missing = Service::new(home.path().join("none.json"), home.path().join("s"));
+    // with no file, the CLI is asked; this one has no login.
+    let mut missing = Service::new(home.path().join("none.json"), home.path().join("s"));
+    missing.gh_programs = vec![fake_gh(home.path(), "", 0)];
     assert_eq!(
         run(missing.connection()).unwrap_err().code,
         ErrorCode::Unavailable

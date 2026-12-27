@@ -30,6 +30,9 @@ pub(super) mod merge;
 /// The longest title and body the server sends.
 const MAX_TITLE: usize = 256;
 const MAX_BODY: usize = 60_000;
+/// Well above the largest request a client or a tool call can send, so every
+/// record that was written can be read back.
+const MAX_RECORD: u64 = 25 << 20;
 /// Pages read when looking for an operation's marker.
 const RECONCILE_PAGES: u32 = 10;
 /// A queued write older than this at startup is rejected, not sent.
@@ -91,6 +94,10 @@ pub struct OperationRequest {
     pub line: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_id: Option<String>,
+    /// The base an inline review's diff was read against. A moved or changed
+    /// base can put other text at the same lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_sha: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub labels: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -100,6 +107,9 @@ pub struct OperationRequest {
     /// `squash`, `merge` or `rebase`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_method: Option<String>,
+    /// A review's inline comments, posted with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments: Option<Vec<super::ReviewComment>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -457,19 +467,7 @@ impl Service {
 
     async fn authorized(&self, record: &Record) -> Result<()> {
         let settings = self.settings()?;
-        let listed = settings
-            .repositories
-            .iter()
-            .any(|repository| repository.eq_ignore_ascii_case(&record.repository));
-        if !listed {
-            return Err(SessionError::new(
-                ErrorCode::Forbidden,
-                format!(
-                    "{} is not a repository this server is configured for",
-                    record.repository
-                ),
-            ));
-        }
+        settings.check_allowed(&record.repository)?;
         let settings = self.credentialed(settings).await?;
         if super::credential(&settings) != record.credential {
             return Err(SessionError::new(
@@ -1214,26 +1212,8 @@ impl Service {
             .ok_or_else(|| {
                 SessionError::unavailable("could not verify the GitHub account; nothing was sent")
             })?;
-        let number = record.request.number.unwrap_or_default();
-        let path = format!("/pulls/{number}");
-        let pull = self.get(access, &path, &[], "pull request").await?;
-        if positive_number(&pull.body) != Some(number)
-            || !text(&pull.body["base"]["repo"], "full_name")
-                .eq_ignore_ascii_case(&record.repository)
-        {
-            return Err(SessionError::unavailable(
-                "could not verify the GitHub pull request; nothing was sent",
-            ));
-        }
-        let head = text(&pull.body["head"], "sha");
-        if text(&pull.body, "state") != "open" || Some(head) != record.request.commit_id.as_deref()
-        {
-            record.current = json!({"head_sha": head});
-            return Err(SessionError::conflict(
-                "pull request is closed or its reviewed head changed; nothing was sent",
-            ));
-        }
-        Ok(())
+        self.check_review(access, &record.request, &mut record.current)
+            .await
     }
 
     /// The one request of a write. It is never repeated here: a reply that
@@ -1411,9 +1391,14 @@ impl Service {
         self.state.join("operations")
     }
 
+    /// Whether a write was submitted under `id`.
+    pub(super) fn recorded(&self, id: &str) -> Result<bool> {
+        Ok(self.load(id)?.is_some())
+    }
+
     fn load(&self, id: &str) -> Result<Option<Record>> {
         let path = self.operations().join(format!("{id}.json"));
-        match ev_store::fs::read(&path, 1 << 20) {
+        match ev_store::fs::read(&path, MAX_RECORD) {
             Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
             Err(ev_store::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
                 Ok(None)
@@ -1428,6 +1413,11 @@ impl Service {
         let directory = self.operations();
         let path = directory.join(format!("{}.json", record.request.id));
         let bytes = serde_json::to_vec(record)?;
+        if bytes.len() as u64 > MAX_RECORD {
+            return Err(SessionError::unavailable(
+                "the GitHub operation record exceeds its readable size",
+            ));
+        }
         tokio::task::spawn_blocking(move || {
             ev_store::fs::private_dir(&directory)?;
             ev_store::fs::replace(&path, &bytes)
@@ -1443,7 +1433,7 @@ impl Service {
 }
 
 /// A refusal that will not change on a retry: the write is rejected.
-fn definitive_error(error: &SessionError) -> bool {
+pub(super) fn definitive_error(error: &SessionError) -> bool {
     matches!(
         error.code,
         ErrorCode::Forbidden | ErrorCode::NotFound | ErrorCode::Invalid
@@ -1480,7 +1470,7 @@ fn label_membership_confirmed(step: &LabelStep, body: &Value) -> bool {
     })
 }
 
-fn positive_number(body: &Value) -> Option<u64> {
+pub(super) fn positive_number(body: &Value) -> Option<u64> {
     body["number"].as_u64().filter(|number| *number > 0)
 }
 
@@ -1621,6 +1611,15 @@ fn upstream(request: &OperationRequest) -> (Method, String, Value) {
             );
             put("commit_id", request.commit_id.clone().map(Value::from));
             put("event", request.event.clone().map(Value::from));
+            put(
+                "comments",
+                request.comments.as_ref().map(|comments| {
+                    comments
+                        .iter()
+                        .map(super::ReviewComment::upstream)
+                        .collect()
+                }),
+            );
             (Method::POST, format!("/pulls/{number}/reviews"))
         }
         "comment.create" => {
@@ -1777,10 +1776,12 @@ pub(super) fn write_fields(kind: &str) -> Result<(FieldNames, FieldNames)> {
             &[
                 "number",
                 "commit_id",
+                "base_sha",
                 "event",
                 "body",
                 "review_login",
                 "expected_login",
+                "comments",
             ],
             &["number", "commit_id", "event", "review_login"],
         ),
@@ -1835,6 +1836,15 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
         return Err(SessionError::invalid("expected_login must be nonempty"));
     }
     check_review_summary(r)?;
+    let full_sha = |sha: &Option<String>| {
+        sha.as_deref()
+            .is_some_and(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    if (r.comments.is_some() || r.base_sha.is_some()) && !full_sha(&r.base_sha) {
+        return Err(SessionError::invalid(
+            "inline comments need base_sha, the full base SHA list_pull_files gave with the diff",
+        ));
+    }
     let filled = |text: &Option<String>| text.as_deref().is_some_and(|t| !t.trim().is_empty());
     let fields = [
         (
@@ -1907,12 +1917,11 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
                 .is_some_and(|method| merge::METHODS.contains(&method)),
         ),
         ("expect", r.expect.is_some(), r.expect.is_some()),
+        ("comments", r.comments.is_some(), r.comments.is_some()),
         (
             "path",
             r.path.is_some(),
-            r.path
-                .as_deref()
-                .is_some_and(|path| !path.is_empty() && path.len() <= 4096 && !path.contains('\0')),
+            r.path.as_deref().is_some_and(valid_path),
         ),
         (
             "side",
@@ -1920,13 +1929,8 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
             matches!(r.side.as_deref(), Some("LEFT" | "RIGHT")),
         ),
         ("line", r.line.is_some(), r.line.is_some_and(|n| n > 0)),
-        (
-            "commit_id",
-            r.commit_id.is_some(),
-            r.commit_id
-                .as_deref()
-                .is_some_and(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())),
-        ),
+        ("commit_id", r.commit_id.is_some(), full_sha(&r.commit_id)),
+        ("base_sha", r.base_sha.is_some(), full_sha(&r.base_sha)),
     ];
     if let Some((field, ..)) = fields
         .iter()
@@ -1943,7 +1947,13 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
     {
         return Err(SessionError::invalid(format!("{} needs {field}", r.kind)));
     }
-    Ok(())
+    r.comments.as_deref().map_or(Ok(()), |comments| {
+        super::review::validate_comments(comments, MAX_BODY)
+    })
+}
+
+pub(super) fn valid_path(path: &str) -> bool {
+    !path.is_empty() && path.len() <= 4096 && !path.contains('\0')
 }
 
 /// The digest of what a write asks for, to tell a retry from a reuse.

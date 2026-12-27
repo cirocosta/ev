@@ -350,18 +350,6 @@ fn tail(observations: &[ShellObservation]) -> (String, bool) {
     (text, omitted)
 }
 
-/// Where the preview of `text` ends: after 12 lines or 1,600 bytes,
-/// whichever comes first, on a character boundary.
-pub fn preview_end(text: &str) -> usize {
-    let lines = text
-        .match_indices('\n')
-        .nth(PREVIEW_LINES - 1)
-        .map_or(text.len(), |(at, _)| {
-            if at + 1 == text.len() { text.len() } else { at }
-        });
-    text.floor_char_boundary(lines.min(PREVIEW_BYTES))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

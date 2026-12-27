@@ -809,9 +809,50 @@ fn deferred_recipe_reuse_runs_once_across_stages_and_unused_recipes_stay_inert()
 }
 
 #[test]
+fn named_csv_reduces_rows_without_exposing_cells_in_events() {
+    let source = r#"(let reply (call "read_file" {"path":"ledger.csv","format":"csv_header"})
+        rows (get reply "data" "rows")
+        delayed (resolve (defer "read_file" {"path":"ledger.csv","format":"csv_header"}))
+        {"total":(sum row rows (num (get row "value" "amount")))
+         "first_row_end":(get delayed "data" "rows" 0 "end_line")})"#;
+    let script = Script::new(vec![program("outer", source)]);
+    let (root, manager, session) = fixture(&script);
+    fs::write(
+        root.join("ledger.csv"),
+        "amount,memo\r\n0007,\"PRIVATE_CSV_CELL\r\nnote\"\r\n-2,second\r\n",
+    )
+    .unwrap();
+    session
+        .submit("client", input("total the amount column"))
+        .unwrap();
+    done(&session);
+
+    let result = outer(&session, "outer");
+    assert_eq!(result["failed"], false, "{result}");
+    let data: Value = serde_json::from_str(text(&result, "text")).unwrap();
+    assert_eq!(data, json!({"total": 5, "first_row_end": 3}));
+    let events = session.events();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| text(event, "type") == "codemode.result")
+            .count(),
+        2
+    );
+    assert!(
+        !serde_json::to_string(&events)
+            .unwrap()
+            .contains("PRIVATE_CSV_CELL")
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn invalid_deferred_batches_admit_no_valid_prefix() {
     for invalid in [
         r#"(defer "read_file" {"path":"file","unexpected":true})"#,
+        r#"(defer "read_file" {"path":"file","format":"csv_header","line_count":0})"#,
         r#"(defer "read_file" {"path":false})"#,
         r#"(defer "grep_files" {"query":"["})"#,
         r#"(defer "glob_files" {"pattern":"*","limit":1001})"#,

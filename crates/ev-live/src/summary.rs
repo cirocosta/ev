@@ -167,7 +167,7 @@ pub struct CallAt {
 #[derive(Debug, Clone, Default)]
 pub struct ToolCalls {
     finished: Arc<Tree<Call>>,
-    open: Arc<Vec<Call>>,
+    open: Arc<[Call]>,
 }
 
 impl ToolCalls {
@@ -638,7 +638,7 @@ impl Summarizer {
         let children = published_children(memo, &open);
         let tools = ranked(&memo.acc.tools, &open.tools);
         let calls = if self.watching {
-            published_calls(&tools, &memo.acc, &open)
+            published_calls(&tools, &memo.acc, &mut open)
         } else {
             Arc::clone(&NO_CALLS)
         };
@@ -666,7 +666,7 @@ impl Summarizer {
 }
 
 fn share<T: PartialEq>(new: &mut Arc<[T]>, old: &Arc<[T]>) {
-    if **new == **old {
+    if !Arc::ptr_eq(new, old) && **new == **old {
         *new = Arc::clone(old);
     }
 }
@@ -862,18 +862,32 @@ fn add(
 
 /// The files of the memo and of the turns still running.
 fn published_files(memo: &mut Finished, open: &Acc) -> Files {
-    if open.files.is_empty() {
+    // Each path occurs once in open.files. Appended paths therefore
+    // never need a second lookup, and the finished index stays valid.
+    let mut changed = None;
+    for (path, kind) in &open.files {
+        let at = memo.acc.file_at.get(path).copied();
+        if at.is_some_and(|i| memo.acc.files[i].1 >= *kind) {
+            continue;
+        }
+        let files = changed.get_or_insert_with(|| {
+            let mut files = Vec::with_capacity(memo.acc.files.len() + open.files.len());
+            files.extend_from_slice(&memo.acc.files);
+            files
+        });
+        if let Some(i) = at {
+            files[i].1 = *kind;
+        } else {
+            files.push((Arc::clone(path), *kind));
+        }
+    }
+    if let Some(files) = changed {
+        files.into()
+    } else {
         Arc::clone(
             memo.files
                 .get_or_insert_with(|| memo.acc.files.as_slice().into()),
         )
-    } else {
-        let mut files = memo.acc.files.clone();
-        let mut at = memo.acc.file_at.clone();
-        for (path, kind) in &open.files {
-            touch_file(&mut files, &mut at, path, *kind);
-        }
-        files.into()
     }
 }
 
@@ -899,7 +913,7 @@ fn published_children(memo: &mut Finished, open: &Acc) -> Arc<[ChildLink]> {
 fn published_calls(
     tools: &[(Arc<str>, u32)],
     memo: &Acc,
-    open: &Acc,
+    open: &mut Acc,
 ) -> Arc<[(Arc<str>, ToolCalls)]> {
     tools
         .iter()
@@ -910,12 +924,12 @@ fn published_calls(
                     .and_then(|at| memo.calls.get(at))
                     .cloned()
                     .unwrap_or_default(),
-                open: Arc::new(
-                    place(open)
-                        .and_then(|at| open.tail.get(at))
-                        .cloned()
-                        .unwrap_or_default(),
-                ),
+                // Each ranked tool appears once. Move its calls into
+                // the snapshot without keeping the buffer's spare capacity.
+                open: place(open)
+                    .and_then(|at| open.tail.get_mut(at))
+                    .map(|calls| std::mem::take(calls).into())
+                    .unwrap_or_default(),
             };
             (Arc::clone(name), calls)
         })
@@ -1056,21 +1070,12 @@ fn touch(acc: &mut Acc, call: &ev_protocol::ToolCall) {
     else {
         return;
     };
-    touch_file(&mut acc.files, &mut acc.file_at, path, kind);
-}
-
-fn touch_file(
-    files: &mut Vec<(Arc<str>, Touch)>,
-    at: &mut FxHashMap<Arc<str>, usize>,
-    path: &str,
-    kind: Touch,
-) {
-    if let Some(&i) = at.get(path) {
-        files[i].1 = files[i].1.max(kind);
+    if let Some(&i) = acc.file_at.get(path) {
+        acc.files[i].1 = acc.files[i].1.max(kind);
     } else {
         let path: Arc<str> = path.into();
-        at.insert(Arc::clone(&path), files.len());
-        files.push((path, kind));
+        acc.file_at.insert(Arc::clone(&path), acc.files.len());
+        acc.files.push((path, kind));
     }
 }
 
@@ -1812,6 +1817,32 @@ mod tests {
         touch(&mut acc, &call("read_file", "b.go"));
         let files: Vec<_> = acc.files.iter().map(|(p, t)| (&**p, *t)).collect();
         assert_eq!(files, [("a.go", Touch::Edited), ("b.go", Touch::Read)]);
+
+        let mut memo = Finished {
+            acc,
+            ..Finished::default()
+        };
+        let mut open = Acc::default();
+        let before = published_files(&mut memo, &open);
+        touch(&mut open, &call("read_file", "a.go"));
+        touch(&mut open, &call("read_file", "b.go"));
+        assert!(Arc::ptr_eq(&before, &published_files(&mut memo, &open)));
+
+        touch(&mut open, &call("read_file", "c.go"));
+        touch(&mut open, &call("write_file", "b.go"));
+        touch(&mut open, &call("edit_file", "c.go"));
+        let after = published_files(&mut memo, &open);
+        let files: Vec<_> = after.iter().map(|(p, t)| (&**p, *t)).collect();
+        assert_eq!(
+            files,
+            [
+                ("a.go", Touch::Edited),
+                ("b.go", Touch::Written),
+                ("c.go", Touch::Edited)
+            ]
+        );
+        assert_eq!(before.as_ref(), memo.acc.files);
+        assert_eq!(before[1].1, Touch::Read);
     }
 
     fn timeline(stretches: &[(Activity, i64)]) -> Timeline {

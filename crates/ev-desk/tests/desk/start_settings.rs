@@ -138,6 +138,7 @@ impl Source for Server {
     fn create_session(
         &self,
         machine: Arc<str>,
+        _route: Option<ev_live::DirectoryRoute>,
         create: Create,
     ) -> ev_live::BoxFuture<'static, Result<ev_live::CreatedSession, RequestError>> {
         let ledger = Arc::clone(&self.0);

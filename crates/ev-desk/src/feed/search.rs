@@ -667,11 +667,12 @@ mod tests {
                     blank_lines_before: 0,
                     spans: Arc::from(Vec::new()),
                     text: (*text).into(),
-                    answer_seq: None,
+                    journal_seq: None,
                     live: false,
                     interrupted: false,
                     from_voice: false,
                     opens: false,
+                    message_offset: 0,
                 })),
             })
             .collect()
@@ -769,11 +770,12 @@ mod tests {
                 blank_lines_before: 0,
                 spans: Arc::from(Vec::new()),
                 text: "something else".into(),
-                answer_seq: None,
+                journal_seq: None,
                 live: false,
                 interrupted: false,
                 from_voice: false,
                 opens: false,
+                message_offset: 0,
             })),
         });
         search.start(after, "foo");

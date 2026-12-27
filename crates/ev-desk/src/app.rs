@@ -188,7 +188,7 @@ pub struct Desk {
     /// The notification inbox: the bell's count and its panel.
     pub(crate) notices: crate::inbox::Notices,
     pub(crate) tabs: Tabs<FeedTab>,
-    pub(crate) agent_authority: Option<Arc<crate::feed::view::AgentAuthority>>,
+    pub(crate) agent_authority: Option<crate::feed::view::AgentAuthority>,
     pub(crate) panes: crate::panes::Arrangement,
     pub(crate) restoring: bool,
     pub(crate) native_browsers: crate::browser::native::NativeBrowsers,
@@ -268,8 +268,7 @@ pub struct Desk {
     /// The icons of the chrome, and what this frame draws of them.
     pub(crate) icons: Icons,
     pub(crate) marks: Vec<Mark>,
-    /// Composer dots that can animate in the current presentation.
-    pub(crate) work_pulses: Vec<Id>,
+    pub(crate) work_frames: crate::chrome::statusbar::WorkFrames,
     /// The icons of controls that float (the jump button, the find bar):
     /// they draw in their float's layer (`App::paint_float`).
     pub(crate) float_marks: crate::icons::FloatMarks,
@@ -798,7 +797,7 @@ impl Desk {
             unknown_views: Vec::new(),
             icons: Icons::new(cx.atlas.clone()),
             marks: Vec::with_capacity(32),
-            work_pulses: Vec::new(),
+            work_frames: crate::chrome::statusbar::WorkFrames::default(),
             float_marks: crate::icons::FloatMarks::with_capacity(8),
             toolbar_acts: Vec::with_capacity(4),
             history: History::default(),
@@ -912,6 +911,7 @@ impl Desk {
             used: Vec::new(),
             focused: crate::palette_ops::Focused::default(),
         };
+        desk.restore_home_draft();
         desk.load_forks();
         desk.load_questions();
         desk.apply_seen();
@@ -1275,6 +1275,12 @@ impl Desk {
         if !open.is_empty() {
             self.activate_tab(0);
         }
+        // Home left open would cover the new world. The create it may wait
+        // for went to the old hub, so it owns nothing any more.
+        if let Some(start) = &mut self.start {
+            start.prep = None;
+        }
+        self.close_start();
         self.tabs_changed();
     }
 
@@ -2038,6 +2044,11 @@ impl Desk {
             if std::time::Instant::now() >= deadline || self.quit_blocked() {
                 return self.cancel_quit(host);
             }
+            if let Err(error) = self.capture_home_for_quit() {
+                self.refuse_quit(host);
+                self.notify(format!("Home draft not saved: {error}"));
+                return true;
+            }
             if !self.remember_for_quit() {
                 let wake = host.quit_waker();
                 std::thread::spawn(move || {
@@ -2144,6 +2155,12 @@ impl App for Desk {
 
     fn after_build(&mut self, cx: &mut EventCx) {
         self.reach_host(cx);
+        #[cfg(target_os = "macos")]
+        if self.panel.is_none()
+            && let Some(window) = cx.native_window()
+        {
+            window.set_frame_lead(Some(self.transcript_frame_lead()));
+        }
         #[cfg(all(target_os = "macos", feature = "perf"))]
         if let Some(script) = &mut self.script {
             script.after_build(cx);
@@ -2196,7 +2213,10 @@ impl App for Desk {
         self.finish_shell_copy(ui);
         self.finish_transcript_reads();
         #[cfg(target_os = "macos")]
-        self.sync_voice_menu();
+        {
+            self.expire_transcript_scroll(*ui.frame_time());
+            self.sync_voice_menu();
+        }
         if std::mem::take(&mut self.again) {
             ui.request_frame();
         }
@@ -2374,6 +2394,8 @@ impl App for Desk {
     }
 
     fn pre_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
+        #[cfg(target_os = "macos")]
+        self.interrupt_transcript_scroll(cx, event);
         // drafts have already been flushed when quit is waiting for voice.
         if self.quit_requested {
             cx.handled();
@@ -2388,6 +2410,10 @@ impl App for Desk {
             return;
         }
         if self.expansion_modal_input(cx, target, event) || self.canvas_input(cx, target, event) {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if self.control_feed_menu(cx, target, event) {
             return;
         }
         if self.preview_click_input(cx, event)
@@ -2503,7 +2529,10 @@ impl App for Desk {
                     && (self.row_menu.is_some() || self.link_menu.is_some())
                 {
                     self.row_menu = None;
-                    self.link_menu = None;
+                    if let Some(menu) = self.link_menu.take() {
+                        self.restore_to = Some(menu.back);
+                        self.restore_focus = true;
+                    }
                     cx.request_frame();
                 } else if key.state == ev_host::KeyState::Down
                     && key.key == ev_host::Key::Escape

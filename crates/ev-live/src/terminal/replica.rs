@@ -77,7 +77,7 @@ impl Replica {
 
     /// Takes in `state`. False means it did not fit and nothing changed.
     #[allow(clippy::too_many_lines)] // check, then change: one pass each
-    pub(crate) fn apply(&mut self, state: wire::State) -> bool {
+    pub(crate) fn apply(&mut self, mut state: wire::State) -> bool {
         let reset = state.base == 0;
         if (!reset && (self.revision != state.base || self.epoch != state.epoch))
             || (reset && state.colors.is_empty())
@@ -93,9 +93,11 @@ impl Replica {
         if drop > self.len || self.len - drop + state.history_add.len() > self.limit {
             return false;
         }
-        let mut changed: FxHashMap<u64, wire::Row> =
+        // Index the decoded rows in place. Only their runs need to move,
+        // and only after the whole state has passed validation.
+        let mut changed =
             FxHashMap::with_capacity_and_hasher(state.rows.len(), rustc_hash::FxBuildHasher);
-        for row in state.rows {
+        for row in &mut state.rows {
             if row.id == 0 || changed.insert(row.id, row).is_some() {
                 return false;
             }
@@ -209,19 +211,31 @@ impl Replica {
         false
     }
 
-    fn build(&mut self, row: wire::Row) -> Arc<Line> {
+    fn build(&mut self, row: &mut wire::Row) -> Arc<Line> {
         self.built += 1;
         let revision = self.next_revision;
         self.next_revision += 1;
-        let total: usize = row.runs.iter().map(|r| r.text.len()).sum();
-        let mut text = String::with_capacity(total);
-        let mut runs = Vec::with_capacity(row.runs.len());
-        for run in row.runs {
-            text.push_str(&run.text);
-            runs.push(Run {
+        let decoded = std::mem::take(&mut row.runs);
+        let count = decoded.len();
+        let mut text = if count == 1 {
+            String::new()
+        } else {
+            String::with_capacity(decoded.iter().map(|r| r.text.len()).sum())
+        };
+        // Collecting can reuse the decoded buffer. Cap the extra space
+        // retained in scrollback at one spare run per line.
+        let slots = decoded.capacity() * size_of::<wire::Run>() / size_of::<Run>();
+        let styles = decoded.into_iter().map(|run| {
+            let len = u32::try_from(run.text.len()).unwrap_or(u32::MAX);
+            if count == 1 {
+                text = run.text;
+            } else {
+                text.push_str(&run.text);
+            }
+            Run {
                 col: run.x,
                 cells: run.width,
-                len: u32::try_from(run.text.len()).unwrap_or(u32::MAX),
+                len,
                 fg: run.fg,
                 bg: run.bg,
                 flags: run.flags,
@@ -233,8 +247,15 @@ impl Replica {
                         width: g.width,
                     })
                     .collect(),
-            });
-        }
+            }
+        });
+        let runs = if slots <= count + 1 {
+            styles.collect()
+        } else {
+            let mut exact = Vec::with_capacity(count);
+            exact.extend(styles);
+            exact
+        };
         Arc::new(Line {
             id: row.id,
             revision,
@@ -320,6 +341,62 @@ impl Replica {
         snap.epoch = self.epoch;
         if self.revision != 0 {
             snap.size = self.size;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_single_run_keeps_its_text_and_styled_runs_join_in_order() {
+        let mut replica = Replica::new(Size::new(80, 24), 100);
+        let wide = wire::Run {
+            width: 2,
+            text: "文".into(),
+            glyphs: vec![wire::Glyph { end: 3, width: 2 }],
+            ..Default::default()
+        };
+        let row = |runs| wire::Row {
+            id: 1,
+            width: 80,
+            runs,
+            ..Default::default()
+        };
+        let single = wide.clone();
+        let ptr = single.text.as_ptr();
+        let line = replica.build(&mut row(vec![single]));
+        assert_eq!(line.text.as_ptr(), ptr);
+        assert_eq!(line.text, "文");
+        assert_eq!(line.runs[0].len, 3);
+        assert_eq!(line.runs[0].glyphs, [Glyph { end: 3, width: 2 }]);
+
+        let suffix = wire::Run {
+            x: 2,
+            width: 1,
+            text: "!".into(),
+            flags: wire::BOLD,
+            ..Default::default()
+        };
+        let line = replica.build(&mut row(vec![wide, suffix]));
+        assert_eq!(line.text, "文!");
+        assert_eq!((line.runs[0].len, line.runs[1].len), (3, 1));
+        assert_eq!(line.runs[1].flags, wire::BOLD);
+    }
+
+    #[test]
+    fn scrollback_keeps_at_most_one_spare_run_per_line() {
+        let mut replica = Replica::new(Size::new(80, 24), 100);
+        for (count, capacity) in [(0, 0), (3, 3), (5, 5), (6, 6), (16, 16), (3, 80)] {
+            let mut runs = Vec::with_capacity(capacity);
+            runs.resize(count, wire::Run::default());
+            let line = replica.build(&mut wire::Row {
+                runs,
+                ..Default::default()
+            });
+            assert_eq!(line.runs.len(), count);
+            assert!(line.runs.capacity() <= count + 1);
         }
     }
 }

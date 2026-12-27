@@ -253,6 +253,29 @@ fn a_streamed_chunk_shows_in_the_frame_after_it_is_taken_and_the_answer_replaces
 }
 
 #[test]
+fn a_live_answer_menu_keeps_keyboard_focus_across_a_delta() {
+    use ev_host::{Key, Modifiers, code};
+    let (mut rig, bus) = Rig::with_bus(&running());
+    bus.append(&text_frame(0, "Hello"));
+    let trigger = super::message_chip::focus_trigger(&mut rig, "Answer actions");
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    assert!(rig.center_of("Copy Answer").is_some());
+    assert!(rig.center_of("Show in Transcript").is_none());
+    let focused = rig.script.handler().focused_node_id();
+    bus.append(&text_frame(5, ", world"));
+    rig.settle("the answer grew", |d| {
+        d.feed()
+            .is_some_and(|f| live_text(f.snapshot()) == "Hello, world")
+    });
+    rig.nudge();
+    assert!(rig.center_of("Copy Answer").is_some());
+    assert_eq!(rig.script.handler().focused_node_id(), focused);
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("Hello, world"));
+    assert_eq!(rig.script.handler().focused_node_id(), Some(trigger));
+}
+
+#[test]
 fn a_long_live_paragraph_streams_in_bounded_rows() {
     let (mut rig, bus) = Rig::with_bus(&running());
     let mut sent = 0;
@@ -423,4 +446,49 @@ fn a_narrower_window_does_not_cut_an_answer_that_was_shown_whole() {
     assert!(shown(&mut rig));
     rig.resize(640.0, 700.0);
     assert!(shown(&mut rig), "{}", screen::dump(&mut rig));
+}
+
+#[test]
+fn a_live_answer_link_menu_lists_the_link_first_and_keeps_it_across_a_delta() {
+    let (mut rig, bus) = Rig::with_bus(&running());
+    bus.append(&text_frame(0, "see [here](https://example.com) "));
+    rig.settle("the linked answer", |d| {
+        d.feed()
+            .is_some_and(|f| live_text(f.snapshot()).contains("here"))
+    });
+    rig.nudge();
+    let feed = rig.desk().feed().unwrap();
+    let id = feed
+        .snapshot()
+        .rows
+        .iter()
+        .find(|r| {
+            matches!(&*r.body, ev_live::RowBody::Text(b)
+                if b.spans.iter().any(|s| s.link.is_some()))
+        })
+        .expect("the linked row")
+        .id
+        .0;
+    let row = feed
+        .view()
+        .surface()
+        .shown_rows()
+        .find(|r| r.id == id)
+        .unwrap();
+    let pt = crate::common::text_point(&row, 6);
+    rig.right_click(pt.x, pt.y);
+    let link = rig.center_of("Copy Link Address").expect("the link action");
+    let answer = rig.center_of("Copy Answer").expect("the answer action");
+    assert!(link.y < answer.y, "the pointed-at link comes first");
+    bus.append(&text_frame(32, "and more"));
+    rig.settle("the answer grew", |d| {
+        d.feed()
+            .is_some_and(|f| live_text(f.snapshot()).ends_with("and more"))
+    });
+    rig.nudge();
+    rig.click_label("Copy Link Address");
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some("https://example.com")
+    );
 }

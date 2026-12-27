@@ -56,11 +56,11 @@ impl Ui<'_> {
             return self
                 .print("ev: finish the pending request before editing the queue; draft kept");
         }
-        if let Some((_, text)) = self
+        if let Some((_, input)) = self
             .withdrawn_edit
             .take_if(|(id, _)| requested == Some(id.as_str()))
         {
-            self.recover_draft(&super::commands::message_spelling(&text));
+            self.restore_input(input);
             return Ok(());
         }
         if let Some(edit) = &self.queue_edit {

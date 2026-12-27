@@ -50,7 +50,7 @@ impl Kind {
 }
 
 /// A taken mention.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Mention {
     /// The machine whose server runs the session, by name.
     Machine(String),

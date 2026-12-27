@@ -35,7 +35,12 @@ pub(crate) struct Query {
 /// arbitrarily many terms, so keep only a fixed number of searchers.
 pub(super) struct Matcher<'q> {
     query: &'q Query,
-    finders: Option<[OnceCell<Finder<'q>>; 4]>,
+    prepared: Option<[Term<'q>; 4]>,
+}
+
+struct Term<'q> {
+    word: &'q str,
+    finder: OnceCell<Finder<'q>>,
 }
 
 impl Query {
@@ -64,17 +69,27 @@ impl Query {
     pub(super) fn matcher(&self, prepare: bool) -> Matcher<'_> {
         Matcher {
             query: self,
-            finders: prepare.then(Default::default),
+            prepared: prepare.then(|| {
+                let mut words = self.words();
+                std::array::from_fn(|_| Term {
+                    word: words.next().unwrap_or_default(),
+                    finder: OnceCell::new(),
+                })
+            }),
         }
     }
 }
 
 impl<'q> Matcher<'q> {
     fn parts(&self) -> impl Iterator<Item = (&'q str, Option<&OnceCell<Finder<'q>>>)> {
-        self.query
-            .words()
-            .enumerate()
-            .map(|(i, word)| (word, self.finders.as_ref().and_then(|slots| slots.get(i))))
+        // The query owns the complete list, including duplicates. Slice
+        // words outside the prepared prefix only if ranking reaches them.
+        self.query.tokens.iter().enumerate().map(|(i, span)| {
+            match self.prepared.as_ref().and_then(|terms| terms.get(i)) {
+                Some(term) => (term.word, Some(&term.finder)),
+                None => (&self.query.text[span.clone()], None),
+            }
+        })
     }
 }
 
@@ -177,6 +192,15 @@ fn boundary(key: &str, at: usize) -> bool {
             .is_some_and(|c| !c.is_alphanumeric())
 }
 
+/// `key` starts with `query`. A rank asks this of every candidate, and a
+/// typed term is a few bytes: those are compared here, without a call.
+fn starts_with(key: &[u8], query: &[u8]) -> bool {
+    if query.len() > 8 {
+        return key.starts_with(query);
+    }
+    key.len() >= query.len() && key.iter().zip(query).all(|(a, b)| a == b)
+}
+
 fn score<'q>(key: &str, query: &'q str, finder: Option<&OnceCell<Finder<'q>>>) -> Option<Match> {
     // both strings are folded. even a subsequence needs all the bytes
     // of the query, so skip needle setup for an oversized paste.
@@ -190,11 +214,8 @@ fn score<'q>(key: &str, query: &'q str, finder: Option<&OnceCell<Finder<'q>>>) -
         start,
         end: start + query.len(),
     };
-    if key == query {
-        return Some(contiguous(0, 0));
-    }
-    if key.starts_with(query) {
-        return Some(contiguous(1, 0));
+    if starts_with(key.as_bytes(), query.as_bytes()) {
+        return Some(contiguous(u8::from(key.len() != query.len()), 0));
     }
     // a single ASCII byte cannot overlap itself or span gaps. only
     // inspect word boundaries where the byte actually occurs.
@@ -406,8 +427,33 @@ mod tests {
         let paste = Query::new(&"x".repeat(65_536));
         let matcher = paste.matcher(true);
         assert!(fields.rank(&matcher).is_none());
-        assert!(matcher.finders.unwrap()[0].get().is_none());
+        assert!(matcher.prepared.unwrap()[0].finder.get().is_none());
         assert_eq!(highlights("xxx", &paste), Vec::<Range<usize>>::new());
+    }
+
+    #[test]
+    fn matching_keeps_duplicate_terms_without_allocating() {
+        use ev_gauge::alloc::{installed, thread_counts};
+        assert!(installed());
+        let fields = Fields::new("alpha", "beta");
+        // "et" needs a substring finder. "b" takes the single-byte path.
+        for (term, count) in [
+            ("et ", 0),
+            ("et ", 1),
+            ("et ", 4),
+            ("et ", 5),
+            ("b ", 65_536),
+        ] {
+            let query = Query::new(&term.repeat(count));
+            let before = thread_counts();
+            let rank = fields.rank(&query.matcher(false)).unwrap();
+            assert_eq!(thread_counts(), before);
+            assert_eq!(rank.metadata, count);
+            let before = thread_counts();
+            let prepared = fields.rank(&query.matcher(true)).unwrap();
+            assert_eq!(thread_counts(), before, "{count} terms");
+            assert_eq!(prepared, rank);
+        }
     }
 
     #[test]
@@ -438,9 +484,31 @@ mod tests {
         let matcher = query.matcher(true);
         assert!(fields.rank(&matcher).is_some());
         assert_eq!(
-            matcher.finders.unwrap()[0].get().unwrap().needle(),
+            matcher.prepared.unwrap()[0].finder.get().unwrap().needle(),
             long.as_bytes()
         );
+    }
+
+    #[test]
+    fn a_start_is_the_standard_prefix_and_exact_means_the_whole_key() {
+        // lengths on both sides of the eight bytes compared in place, and
+        // characters that share leading bytes
+        let mut texts = vec![String::new()];
+        for piece in ["a", "ab", "é", "è", "λ", "\u{307}", "abcdefgh", "abcdefgi"] {
+            for n in [1, 2, 4, 9] {
+                texts.push(piece.repeat(n));
+                texts.push(format!("{}b", piece.repeat(n)));
+            }
+        }
+        for key in &texts {
+            for word in &texts {
+                let prefix = key.starts_with(word.as_str());
+                assert_eq!(starts_with(key.as_bytes(), word.as_bytes()), prefix);
+                let class = score(key, word).map(|found| found.class);
+                assert_eq!(class == Some(0), key == word, "{key:?} {word:?}");
+                assert_eq!(class == Some(1), prefix && key != word, "{key:?} {word:?}");
+            }
+        }
     }
 
     fn ranked(query: &str, rows: &[(&str, &str)]) -> Vec<usize> {

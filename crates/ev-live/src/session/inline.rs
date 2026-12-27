@@ -118,20 +118,22 @@ impl Inline {
                         // child's workspace. Keep only the alt text here.
                         let mut alt = block.clone();
                         alt.kind = BlockKind::Paragraph;
-                        alt.answer_seq = None;
+                        alt.journal_seq = None;
                         if alt.text.is_empty() {
                             alt.text = Arc::from("Image");
                         }
                         Arc::new(RowBody::Text(alt))
                     }
-                    RowBody::Text(block) if block.answer_seq.is_some() => {
+                    RowBody::Text(block) if block.journal_seq.is_some() => {
                         Arc::new(RowBody::Text(crate::row::model::TextBlock {
-                            answer_seq: None,
+                            journal_seq: None,
                             ..block.clone()
                         }))
                     }
                     RowBody::Attachments(attachments) if attachments.source.is_none() => {
                         Arc::new(RowBody::Attachments(AttachmentsRow {
+                            opens: false,
+                            journal_seq: None,
                             source: Some(self.key.clone()),
                             items: Arc::clone(&attachments.items),
                         }))
@@ -147,6 +149,10 @@ impl Inline {
 #[derive(Default)]
 pub(super) struct Inlines {
     list: Vec<Inline>,
+    // first slot in current anchor order, including closed running children.
+    first: FxHashMap<SessionKey, usize>,
+    // comparisons since the last change of membership or order.
+    work: usize,
     /// The combined tree, kept while a child is open.
     pub(super) view: Option<Tree<Row>>,
     /// What the follow task must do.
@@ -169,7 +175,41 @@ impl Inlines {
             .sum::<usize>()
     }
 
+    fn invalidate(&mut self) {
+        self.work = 0;
+        self.first.clear();
+    }
+
+    fn first_slot(&mut self, key: &SessionKey) -> Option<usize> {
+        let n = self.list.len();
+        if n < 32 {
+            return self.list.iter().position(|inline| inline.key == *key);
+        }
+        if self.first.is_empty() {
+            // wait for eight scans worth of work. a single delivery after a
+            // close/reopen must not pay for indexing the whole list.
+            if self.work < n.saturating_mul(8) {
+                let at = self.list.iter().position(|inline| inline.key == *key);
+                self.work = self.work.saturating_add(at.map_or(n, |i| i + 1));
+                return at;
+            }
+            self.first.reserve(n);
+            for (at, inline) in self.list.iter().enumerate() {
+                self.first.entry(inline.key.clone()).or_insert(at);
+            }
+        }
+        self.first.get(key).copied()
+    }
+
     fn sort(&mut self) {
+        // parent appends can move anchors without changing slot order.
+        if self
+            .list
+            .is_sorted_by_key(|inline| inline.anchor.unwrap_or(usize::MAX))
+        {
+            return;
+        }
+        self.invalidate();
         self.list
             .sort_by_key(|inline| inline.anchor.unwrap_or(usize::MAX));
     }
@@ -207,6 +247,7 @@ impl Folder {
             };
             let salt = mix(hash_key(&key), call.0);
             self.inlines.actions.push(ChildAction::Follow(key.clone()));
+            self.inlines.invalidate();
             self.inlines.list.push(Inline {
                 call,
                 key,
@@ -280,13 +321,14 @@ impl Folder {
         if !running {
             let key = self.inlines.list[at].key.clone();
             self.inlines.list.remove(at);
+            self.inlines.invalidate();
             self.inlines.actions.push(ChildAction::Release(key));
         }
     }
 
     /// The child `key` published a snapshot.
     pub fn child_snapshot(&mut self, key: &SessionKey, snap: &Arc<SessionSnap>) {
-        let Some(at) = self.inlines.list.iter().position(|i| i.key == *key) else {
+        let Some(at) = self.inlines.first_slot(key) else {
             return;
         };
         let inline = &mut self.inlines.list[at];
@@ -306,12 +348,15 @@ impl Folder {
             // closed and done: nothing needs it.
             let key = inline.key.clone();
             self.inlines.list.remove(at);
+            self.inlines.invalidate();
             self.inlines.actions.push(ChildAction::Release(key));
         }
     }
 
     /// Closes every inlined child: the parent's tab went away.
     pub fn release_children(&mut self) {
+        self.inlines.first = FxHashMap::default();
+        self.inlines.work = 0;
         for inline in self.inlines.list.drain(..) {
             self.inlines.actions.push(ChildAction::Release(inline.key));
         }
@@ -429,7 +474,9 @@ impl Folder {
                 }
             }
         }
-        self.inlines.sort();
+        if !regions.is_empty() {
+            self.inlines.sort();
+        }
     }
 
     /// Splices what the open children changed.
@@ -440,13 +487,11 @@ impl Folder {
                 inline.anchor,
                 inline.open,
                 inline.dirty,
-                inline.snap.clone(),
+                inline.snap.as_ref(),
             ) else {
                 continue;
             };
-            let first = self.inlines.view_pos(anchor) + 1;
             let mut regions = Vec::new();
-            let inline = &mut self.inlines.list[at];
             match &inline.applied {
                 Some(applied) => {
                     snap.changes_since(applied.generation, &applied.rows, &mut regions);
@@ -457,18 +502,22 @@ impl Folder {
                 }),
             }
             let mut len = inline.len;
-            if let Some(view) = &mut self.inlines.view {
+            // a status-only publish advances the child's generation without a splice.
+            let first = (!regions.is_empty()).then(|| self.inlines.view_pos(anchor) + 1);
+            if let (Some(first), Some(view)) = (first, &mut self.inlines.view) {
                 for region in regions.iter().rev() {
                     let rows = inline.rows(&snap.rows, region.new.clone());
                     len = len - region.old.len() + rows.len();
                     view.splice(first + region.old.start..first + region.old.end, rows);
                 }
             }
-            inline.len = len;
-            inline.applied = Some(Applied {
+            let applied = Applied {
                 generation: snap.generation,
                 rows: snap.rows.clone(),
-            });
+            };
+            let inline = &mut self.inlines.list[at];
+            inline.len = len;
+            inline.applied = Some(applied);
             inline.dirty = false;
         }
     }

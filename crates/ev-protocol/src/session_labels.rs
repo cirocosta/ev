@@ -5,7 +5,7 @@ pub const CAPABILITY: &str = "session-labels-v1";
 pub const EVENT: &str = "labels.set";
 pub const PAYLOAD: &str = "labels_set";
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Label {
     pub id: String,

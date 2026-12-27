@@ -2,10 +2,10 @@
 //! unscored arrival so the observer does not change the timed loop.
 
 use super::{context, file, patch, patch_rows};
-use crate::review::{Received, Review, StackPatches, body::PreparedCommit};
+use crate::review::{Received, Review, StackPatches};
 use ev_gauge::{Case, Run};
 use ev_host::Time;
-use ev_protocol::git_review::{Commit, File};
+use ev_protocol::git_review::File;
 use ev_ui::Context;
 use std::{hint::black_box, sync::Arc};
 
@@ -71,19 +71,7 @@ impl Fixture {
     }
 
     fn review(&self, cx: &Context, patches: StackPatches) -> Review {
-        let mut review = Review::new(cx, "local".into(), "/fixture".into(), Some("head".into()));
-        review.pinned = Some(PreparedCommit::new(Commit {
-            id: "head".into(),
-            parents: Vec::new(),
-            author: String::new(),
-            date: String::new(),
-            subject: String::new(),
-            message: String::new(),
-        }));
-        review.sync_patch();
-        review.patch.files = Some(Arc::clone(&self.files));
-        review.patch.patches = patches;
-        review
+        Review::staged(cx, Arc::clone(&self.files), patches)
     }
 }
 

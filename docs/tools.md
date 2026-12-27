@@ -104,6 +104,25 @@ stay within the skill directory. A skill cannot grant tool permissions.
 See the [discovery code](../crates/ev-tools/src/skills.rs) for supported
 directories and bounds.
 
+### Default skills
+
+The server installs these in `$EV_HOME/skills` when it starts:
+
+- `ev-git-commit` turns working-tree changes into logical local commits.
+- `ev-gh-submit-pr` opens or updates the branch's pull request.
+- `ev-gh-review-pr` reviews a pull request, and posts the review if asked.
+- `ev-gh-fix-pr` does one round of fixes for findings, comments, failed checks,
+  or conflicts.
+- `ev-gh-babysit-pr` repeats review and fixes until the pull request is ready.
+  A new subagent reviews each round, and it stops after three rounds of fixes.
+
+The pull request skills need the [GitHub tools](#built-in-github-mcp),
+which Claude Code sessions do not have.
+A new server version updates a skill you have not changed. A skill you edit,
+replace, or delete stays as you left it. To get ev's version back, delete the
+skill's directory and its entry in `$EV_HOME/skills/.ev-defaults.json`, then
+restart the server.
+
 ## Code mode
 
 `codemode` evaluates a bounded Lisp-like expression and returns its
@@ -115,6 +134,25 @@ the model, not to bypass approval.
      rows (json (get reply "data" "content"))
      {"count":(len rows)})
 ```
+
+For a small UTF-8 CSV file with a header, set `format` to `csv_header`
+when you want to select columns by name. For example, given `ledger.csv`
+with an `amount` column containing numeric strings:
+
+```text
+(let reply (call "read_file" {"path":"ledger.csv","format":"csv_header"})
+     rows (get reply "data" "rows")
+     {"total":(sum row rows (num (get row "value" "amount")))})
+```
+
+Each row has `start_line` and `end_line` (inclusive physical line numbers)
+plus a `value` object keyed by the exact header names. A single UTF-8 BOM
+at the start of the file is skipped before parsing the header. Cells remain strings,
+including empty cells and numbers with leading zeroes. This format reads the
+whole file: omit `line_count` and leave `start_line` unset or set to `1`.
+The input and encoded result are each capped at 2 MiB inside code mode,
+or 64 KiB for a direct `read_file` call. Malformed or oversized CSV fails
+without returning partial rows. Omit `format` to read the raw text instead.
 
 A failed call stops the program; earlier effects are not rolled back.
 A timed-out shell can still be running. Programs cannot recurse into
@@ -236,18 +274,19 @@ rather than subscribing to HTTP change notifications.
 
 ## GitHub
 
-Save a private `$EV_HOME/github.json` on the server. A signed-in GitHub
-CLI is enough for GitHub.com:
+Run `gh auth login` on the server's machine. There is nothing else to set
+up: EV uses the active account and can do what that login permits. Any
+client admitted by EV acts through it.
+
+An optional private `$EV_HOME/github.json` changes that. `repositories`
+limits EV to the ones it lists, which are also those the iOS library and
+the warmed pull request list show. `token` replaces the CLI's login, and a
+GitHub Enterprise server needs one with its `web_url` and `api_url`. Use
+HTTPS except for a local fixture.
 
 ```json
 {"repositories":["owner/repository"]}
 ```
-
-The repository list is a server allowlist. Add a scoped `token` only
-when needed; a non-GitHub.com origin needs its own token. Use HTTPS
-except for a local fixture. The server's GitHub credential decides
-what readers and writers can do. Any client admitted by EV can act
-through that credential against allowed repositories.
 
 Read and comment from the native clients, or put a repository, issue,
 or pull request into a [session workspace](sessions.md). A pull request
@@ -274,7 +313,7 @@ to `ev_github` to search it without waiting on other servers), then enable
 individual tools with `mcp_select_tool` (for example,
 `{"server":"ev_github","tool":"get_issue"}`). There is no MCP process,
 external endpoint, or separate login. Calls use the same server GitHub
-service and repository allowlist as the native clients.
+service as the native clients.
 
 For issue-to-PR work:
 
@@ -286,12 +325,15 @@ For issue-to-PR work:
    authorization. Call `create_pull_request` with the pushed `head`,
    `base`, `title`, `body`, and `draft` as appropriate. The tool does not
    push, merge, or request reviewers.
-3. Use `watch_pull_request` for one bounded observation, optionally
-   waiting up to 30 seconds before the read. It returns conversation
+3. Use `watch_pull_request` to observe the pull request. To wait for news,
+   pass the `version` it gave as `seen`, with `wait_seconds` (up to 3600). The
+   call returns when there is a push, comment, review, conflict, failed check, or
+   when all checks pass; `changed: false` means time ran out. A message that
+   steers the session ends the wait at once, with `interrupted: true` and no fresh read. A full read returns conversation
    comments, reviews, inline activity and check coverage for the observed
    head, with head/base pins. It reads the first and, when GitHub supplies
    a last-page link, the last upstream page of each discussion source.
-   Compare SHAs and IDs with the previous result and check coverage. The
+   Check coverage. The
    watch does not fetch live thread resolution; use `get_pull_request`
    for that. The watch is not an atomic GitHub feed, nor does it establish
    which checks branch protection requires. Discussion `complete` describes REST
@@ -301,7 +343,8 @@ For issue-to-PR work:
    snapshot is incomplete, and `get_body` returns longer text by byte
    window; a next window needs the `body_version` of the one before, and
    is refused if the body was edited. Use `get_checks` to identify Actions jobs
-   and `list_pull_files` to inspect changed files and a selected patch.
+   and `list_pull_files` to inspect changed files, with one patch by `path`
+   or, with `patches`, all of a page's patches that fit the reply.
    `get_job_log` reads a window of at most 8 KiB in the original log. Only
    `state: readable` includes a `segment`. For later text, pass `segment.end` as `offset` until it
    reaches `segment.total`. For earlier text, pass `segment.offset` as `before`
@@ -309,16 +352,26 @@ For issue-to-PR work:
    is worth retrying. See the [log-window reference](http-api-routes.md#github).
 4. When a fix is needed, patch, test, and push as a separate action. Verify
    the new head before posting a `reply_to_review_thread`. A reply does not
-   resolve a thread; `set_thread_resolution` is a separate write. Start
-   another bounded watch until the requested deadline, handoff, or a
+   resolve a thread; `set_thread_resolution` is a separate write. Watch again
+   until the requested deadline, handoff, or a
    blocker. To resume in the same session, use the last observed head and
    comment/review IDs from its history. Nothing polls after the turn ends.
+
+`submit_review` takes inline `comments` and posts them with the
+summary as one review. They need `base_sha`, from the `list_pull_files` reply
+they were written against. Before asking for approval, ev refuses a review whose
+pull request closed, whose head moved, or whose inline comments were written
+against another base. It also refuses more than 3200 KiB of arguments, an
+approval or change request on the account's own pull request, and any comment
+outside the diff. It names every misplaced comment and the lines that can take
+one, and checks again before sending.
 
 Writes (including issue edits, comments, reviews, labels, and marking a
 PR ready) require a human decision even in full-access sessions. The write
 preview shows the effective GitHub account and destination; if either changes
-before dispatch, ev refuses the write. `get_job_log` also requires approval
-because the excerpt enters model context and the session journal. Supply a
+before dispatch, ev refuses the write. `get_job_log` puts an excerpt in model
+context and the session journal: full-access sessions read it without asking,
+`ask` sessions ask first, and read-only sessions refuse it. Supply a
 unique 32-character lowercase hex `operation_id` for each intended write.
 If delivery is uncertain, use `get_operation` with the same repository and
 ID. This is an observation, not a dispatcher. An unknown result or a

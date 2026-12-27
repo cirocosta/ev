@@ -241,9 +241,15 @@ async fn scenario() {
     let wav_a = scratch.path("a.wav");
     let wav_b = scratch.path("b.wav");
 
-    rig.desk().fixture_voice_action(&key_a, "start", &wav_a);
-    rig.desk().fixture_voice_action(&key_a, "confirm", &wav_a);
+    rig.desk().fixture_voice_output(&wav_a);
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("/voice");
+    rig.enter(false);
     let disabled = preflight(&a).await;
+    rig.until_shown("Cancel Live Voice");
+    assert!(rig.rect_of("Continue").is_none());
+    rig.enter(false); // a repeated submission keeps the same pending check
+    no_request(&a).await;
     assert!(!ev_voice::audio::room_owns_microphone());
     reply(disabled, "200 OK", "\"disabled\"").await;
     wait(&mut rig, "initial disabled result", |r| {
@@ -284,7 +290,6 @@ async fn scenario() {
     })
     .await;
     rig.desk().fixture_voice_action(&key_b, "start", &wav_b);
-    rig.desk().fixture_voice_action(&key_b, "confirm", &wav_b);
     let blocked = preflight(&b).await;
     pcm(&mut media, 1, 0x42).await;
     assert_eq!(rig.desk().fixture_voice_state().phase, VoicePhase::Speaking);
@@ -303,13 +308,39 @@ async fn scenario() {
     no_request(&b).await;
     assert!(!wav_b.exists());
 
-    rig.desk().fixture_voice_action(&key_b, "start", &wav_b);
-    rig.desk().fixture_voice_action(&key_b, "confirm", &wav_b);
+    // A held move check is discoverable and cancellable from the picker, and
+    // a late ready reply cannot join while A continues.
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("/voice");
+    rig.enter(false);
     let stale = preflight(&b).await;
-    rig.desk().fixture_voice_action(&key_b, "cancel", &wav_b);
+    rig.until_shown("Cancel Live Voice");
+    rig.type_text(" ");
+    let offered = |r: &mut Rig| -> Vec<String> {
+        r.desk()
+            .feed()
+            .unwrap()
+            .composer
+            .slash_items()
+            .map(|items| items.iter().map(|s| s.label.clone()).collect())
+            .unwrap_or_default()
+    };
+    wait(&mut rig, "the held check offers only /voice off", |r| {
+        offered(r) == ["/voice off"]
+    })
+    .await;
+    rig.enter(false);
+    wait(&mut rig, "the cancelled draft", |r| {
+        r.desk().feed().unwrap().composer.field.text().is_empty()
+    })
+    .await;
     let _ = reply_if_open(stale, "\"ready\"").await;
     no_request(&a).await;
     no_request(&b).await;
+    assert!(!wav_b.exists());
+    let room = rig.desk().fixture_voice_state();
+    assert_eq!(room.key.as_ref(), Some(&key_a));
+    assert_eq!(room.phase, VoicePhase::Speaking);
 
     // Journal-only reset, with the old conditional room read still outstanding.
     signals(&journal_a, vec![Signal::Reset]).await;
@@ -378,7 +409,6 @@ async fn scenario() {
 
     // The explicit successful check still waits for exactly the pinned A release.
     rig.desk().fixture_voice_action(&key_b, "start", &wav_b);
-    rig.desk().fixture_voice_action(&key_b, "confirm", &wav_b);
     let ready = preflight(&b).await;
     let checked_b = ready.attempt.clone();
     reply(ready, "200 OK", "\"ready\"").await;

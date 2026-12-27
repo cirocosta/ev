@@ -14,6 +14,8 @@
 //! mentions and, for a machine no mention names, the sidebar's filter
 //! ([`Desk::context`]); see `crate::mention` for the picker and its rules.
 
+pub(crate) mod durable;
+
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -74,10 +76,20 @@ pub(crate) struct Prep {
     /// Where it is being made: "Starting a General session on alpha…".
     pub status: String,
     create: StartRequest,
+    /// The connection a plain create and all of its retries belong to.
+    route: Option<ev_live::DirectoryRoute>,
+    review: SetupReview,
     /// Why the server did not start it, or that its answer was lost.
     pub failed: Option<String>,
     /// An earlier send may have started this session. Only resend this request.
     uncertain: bool,
+}
+
+/// A destructive navigation pauses handoff, not the server request.
+enum SetupReview {
+    None,
+    Waiting,
+    Answered(Result<ev_live::CreatedSession, RequestError>),
 }
 
 /// An unknown earlier creation may have been replaced before a retry.
@@ -197,6 +209,7 @@ pub(crate) struct Start {
     /// The sources typed into the box with @, as pills in its text.
     pub(crate) refs: crate::chrome::refs::Refs,
     pull: Option<(ev_live::github_pulls::Scope, String)>,
+    reselect_pull: Option<String>,
     pub path: TextFieldState,
     /// The machine chosen on the directory page, by name.
     pub machine: Option<String>,
@@ -306,6 +319,7 @@ pub(crate) struct HomeDraft {
     mentions: Vec<Mention>,
     pinned: Option<String>,
     pull: Option<(ev_live::github_pulls::Scope, String)>,
+    reselect_pull: Option<String>,
     aim: Option<Aim>,
 }
 
@@ -344,6 +358,7 @@ fn draft_is_blank(
     text.trim().is_empty()
         && labels.trim().is_empty()
         && refs.pills.is_empty()
+        && !refs.has_attachments()
         && aim.is_none()
         && mentions.iter().all(|m| m.kind() == MentionKind::Machine)
 }
@@ -377,7 +392,9 @@ impl Start {
     /// What Start sends as the session's first message.
     fn first_message(&self) -> String {
         let draft = self.message.text();
-        if self.refs.only_pills(&self.message) {
+        if self.refs.literal_prompt() {
+            draft.to_owned()
+        } else if self.refs.only_pills(&self.message) {
             String::new()
         } else if draft.trim_start().starts_with('!') {
             // Preserve indentation; only a literal first character triggers shell mode.
@@ -431,6 +448,7 @@ impl Start {
             mentions: self.mentions,
             pinned: self.pinned,
             pull: self.pull,
+            reselect_pull: self.reselect_pull,
             aim: self.aim,
         }
     }
@@ -445,6 +463,7 @@ impl Start {
         self.mentions = draft.mentions;
         self.pinned = draft.pinned;
         self.pull = draft.pull;
+        self.reselect_pull = draft.reselect_pull;
         self.aim = draft.aim;
     }
 
@@ -484,6 +503,7 @@ impl Start {
             labels: TextFieldState::new(),
             refs: crate::chrome::refs::Refs::default(),
             pull: None,
+            reselect_pull: None,
             path: TextFieldState::new(),
             machine: None,
             error: None,
@@ -545,7 +565,15 @@ impl Start {
     /// The mentions cannot change: a session is being made of them, or
     /// the page waits for one the directory page asked for.
     fn locked(&self) -> bool {
-        self.busy() || (self.kind == Kind::Directory && self.prep.is_some())
+        self.reviewing_setup()
+            || self.busy()
+            || (self.kind == Kind::Directory && self.prep.is_some())
+    }
+
+    fn reviewing_setup(&self) -> bool {
+        self.prep
+            .as_ref()
+            .is_some_and(|p| !matches!(p.review, SetupReview::None))
     }
 
     fn changed_mentions(&mut self) {
@@ -857,9 +885,23 @@ impl Desk {
             self.notify("This pull request is no longer available on the selected machine.".into());
             return;
         }
-        self.drop_start();
+        if !self.drop_start() {
+            return;
+        }
         self.open_home();
         if let Some(start) = &mut self.start {
+            if start.refs.literal_prompt() {
+                self.notify(
+                    "Send or clear the recovered draft before starting a pull request.".into(),
+                );
+                return;
+            }
+            if start.reselect_pull.as_ref().is_some_and(|old| {
+                old != &url && start.refs.pills.iter().any(|p| &p.source.url == old)
+            }) {
+                self.notify("Confirm or remove the restored pull request first.".into());
+                return;
+            }
             start.mentions.clear();
             start.rev += 1;
             start.pinned = None;
@@ -870,6 +912,9 @@ impl Desk {
                 if let Some(region) = start.refs.follow_edits(&start.message) {
                     start.refs.lift(&mut start.message, region);
                 }
+            }
+            if start.reselect_pull.as_ref() == Some(&url) {
+                start.reselect_pull = None;
             }
             start.pull = Some((scope, url));
         }
@@ -1026,6 +1071,8 @@ impl Desk {
                 status: format!("Starting a General session on {machine}\u{2026}"),
                 machine,
                 create: StartRequest::Plain(Create::default()),
+                route: None,
+                review: SetupReview::None,
                 failed: failed.map(str::to_owned),
                 uncertain: false,
             });
@@ -1103,7 +1150,9 @@ impl Desk {
         self.close_machine_page();
         // the page one is on keeps its words: a second press changes nothing
         if self.start.as_ref().is_none_or(|s| s.kind != kind) {
-            self.drop_start();
+            if !self.drop_start() {
+                return;
+            }
             let mut page = Start::new(kind);
             // what was typed and not sent when a page was put away
             match kind {
@@ -1128,25 +1177,45 @@ impl Desk {
 
     /// Puts the page away: the conversation shows again.
     pub(crate) fn close_start(&mut self) {
-        if self.start.is_some() {
-            self.drop_start();
+        if self.start.is_some() && self.drop_start() {
             self.leave_page();
         }
     }
 
-    /// Takes the page away, keeping the words typed on it until they are
-    /// sent or cleared: the page that opens next has them. A page that is
-    /// waiting on the server was sent, so it keeps nothing.
-    pub(crate) fn drop_start(&mut self) {
+    /// Reveal the original Home before an action could orphan its request.
+    pub(crate) fn review_home_setup(&mut self) -> bool {
+        let Some(start) = &mut self.start else {
+            return false;
+        };
+        let Some(prep) = start
+            .prep
+            .as_mut()
+            .filter(|p| start.kind == Kind::Home && (p.failed.is_none() || p.uncertain))
+        else {
+            return false;
+        };
+        if matches!(prep.review, SetupReview::None) {
+            prep.review = SetupReview::Waiting;
+            self.home_semantics.retire();
+        }
+        self.open_home();
+        true
+    }
+
+    /// Put away the page and keep its draft, unless it still owns a create.
+    fn drop_start(&mut self) -> bool {
+        if self.review_home_setup() {
+            return false;
+        }
         if let Some(serial) = self.pages.close(crate::pages::Page::Home) {
             self.panes.remove(crate::panes::Resource::Page(serial));
             self.derive_selection();
             self.tabs_changed();
         }
-        let Some(start) = self.start.take() else {
-            return;
-        };
-        self.keep_start_text(start);
+        if let Some(start) = self.start.take() {
+            self.keep_start_text(start);
+        }
+        true
     }
 
     /// Puts a blank Home away as another tab is shown, and the directory
@@ -1167,11 +1236,17 @@ impl Desk {
         self.start.as_ref().is_some_and(Start::blank) && self.home_images.is_empty()
     }
 
-    pub(crate) fn keep_start_text(&mut self, start: Start) {
+    pub(crate) fn keep_start_text(&mut self, mut start: Start) {
+        // even after its last source is removed, the current edit stays literal.
+        // only a genuinely empty form has no recovered draft to come back to.
+        if start.refs.literal_prompt()
+            && start.message.text().is_empty()
+            && start.blank()
+            && self.home_images.is_empty()
+        {
+            start.refs.leave_recovery();
+        }
         match start.kind {
-            // Home's words are kept even while a session is made of them:
-            // its answer is dropped once the page is gone, so they were not
-            // sent
             Kind::Home => self.home_kept = start.into_draft(),
             Kind::Directory if start.prep.is_some() => {
                 self.home_kept.append(start.message.text());
@@ -1221,14 +1296,45 @@ impl Desk {
         context
     }
 
+    fn refuse_unavailable_home(&mut self) -> bool {
+        let Some(start) = &self.start else {
+            return false;
+        };
+        if self
+            .restored
+            .home_draft
+            .as_ref()
+            .is_some_and(Result::is_err)
+        {
+            self.notify("Recover or discard the unavailable Home draft first.".into());
+            return true;
+        }
+        if start
+            .reselect_pull
+            .as_ref()
+            .is_some_and(|url| start.refs.pills.iter().any(|p| &p.source.url == url))
+        {
+            self.notify("Reopen this pull request in Changes to confirm its current route.".into());
+            return true;
+        }
+        if self.home_images.has_lost_selection() {
+            self.notify(
+                "Remove unavailable Home images and attach them again before starting.".into(),
+            );
+            return true;
+        }
+        false
+    }
+
     /// Asks for a session from Home where its context says, with its
     /// settings; the box's words go out when it opens. After a failure,
     /// asking for the same session again keeps its id: a lost answer
     /// cannot start a second one.
     fn begin_home(&mut self) {
-        let Some(start) = &self.start else {
+        if self.refuse_unavailable_home() {
             return;
-        };
+        }
+        let Some(start) = &self.start else { return };
         if start.aim == Some(Aim::Goal) && !self.home_images.is_empty() {
             self.home_image_notice = Some(crate::chrome::composer::GOAL_ATTACHMENTS.into());
             self.again = true;
@@ -1261,6 +1367,12 @@ impl Desk {
             self.notify(NO_SERVER.to_owned());
             return;
         };
+        if !self.side_machines.iter().any(|(name, _)| name == &machine) {
+            self.notify(format!(
+                "Machine {machine} is unavailable. Choose a machine on Home."
+            ));
+            return;
+        }
         let status = match &context.directory {
             Some(path) => format!(
                 "Starting a session in {} on {machine}\u{2026}",
@@ -1381,7 +1493,11 @@ impl Desk {
             .composition()
             .is_none()
             .then(|| mention::query(start.message.text(), selection))
-            .flatten();
+            .flatten()
+            .filter(|(range, _)| {
+                !start.refs.literal_prompt()
+                    || start.replacing.is_some_and(|(at, _)| at == range.start)
+            });
         let Some((range, typed)) = reading else {
             start.picker = None;
             start.browser.cancel();
@@ -1846,6 +1962,9 @@ impl Desk {
         let Some(start) = &mut self.start else {
             return;
         };
+        if start.kind != Kind::Directory {
+            return;
+        }
         let machine = start.machine.clone();
         let path = start.path.text().to_owned();
         let Some(machine) = machine.or_else(|| self.default_machine()) else {
@@ -1891,7 +2010,14 @@ impl Desk {
 
     fn begin(&mut self, machine: String, mut create: StartRequest, status: String) {
         let id = create.id_mut().clone();
+        let kind = self.start.as_ref().map_or(Kind::Home, |s| s.kind);
         let prep = Prep {
+            review: SetupReview::None,
+            route: if kind == Kind::Home && matches!(create, StartRequest::Plain(_)) {
+                self.wiring.hub().start_route(&machine)
+            } else {
+                None
+            },
             id,
             machine,
             status,
@@ -1899,7 +2025,6 @@ impl Desk {
             failed: None,
             uncertain: false,
         };
-        let kind = self.start.as_ref().map_or(Kind::Home, |s| s.kind);
         // sent: the path is not kept for the next page
         if kind == Kind::Directory {
             self.path_kept.clear();
@@ -1932,8 +2057,15 @@ impl Desk {
     fn open_pending_start(&mut self) {
         use crate::{pages::Page, panes::Resource};
         let draft = self.start.take().expect("volume start has a draft");
+        // Pending owns this Home now. A different Home can be opened while
+        // the request runs, so the later reply must not clear that draft.
+        if draft.kind == Kind::Home
+            && let Some(persist) = &self.persist
+        {
+            persist.home_draft(None);
+        }
         let prep = draft.prep.as_ref().expect("create request");
-        let route = self.wiring.hub().volume_start_route(&prep.machine);
+        let route = self.wiring.hub().start_route(&prep.machine);
         // A rendering key only. The pending view never follows it or fetches pictures.
         let prepare = Arc::new(FeedPrepare {
             document: false,
@@ -2267,7 +2399,7 @@ impl Desk {
             planning_pending: None,
             open_turn: None,
             goes_on: false,
-            voice: false,
+            voice: None,
         };
         // kept in the page, so that a steady frame copies into room it has
         pending.box_was.clear();
@@ -2365,36 +2497,21 @@ impl Desk {
         let Some(tab) = self.tabs.get(tab_index) else {
             return;
         };
-        let rows = &tab.data.snapshot().rows;
-        let sources = rows.iter().take(64).find_map(|row| match &*row.body {
-            ev_live::RowBody::Setup(line) if line.sources.is_some() => {
-                Some(line.repository.clone())
-            }
-            _ => None,
-        });
-        let message = tab
-            .data
-            .message(0)
-            .map_or_else(String::new, |(range, role)| {
-                tab.data.message_source(range, role)
-            });
-        let Some(sources) = sources else {
+        let Some(failed) = &tab.data.snapshot().facts.failed_sources else {
             return;
         };
-        // the pills are written as the reader would type them; the message
-        // may name them already, as Start leaves their words in it
-        let missing: Vec<_> = sources
-            .split(", ")
-            .map(|source| format!("@{source}"))
-            .filter(|source| !message.contains(source.as_str()))
-            .collect();
-        let text = format!("{} {message}", missing.join(" "));
+        let refs = match crate::chrome::refs::Refs::recorded(&failed.inputs) {
+            Ok(draft) => draft,
+            Err(why) => {
+                self.notify(why);
+                return;
+            }
+        };
+        let failed = Arc::clone(failed);
         self.open_home();
         if let Some(start) = &mut self.start {
-            start.message.set_text(text.trim());
-            start.refs.reset(&start.message);
-            let all = 0..start.message.text().len();
-            start.refs.lift(&mut start.message, all);
+            start.message.set_text(&failed.message);
+            start.refs = refs;
             start.focus = true;
         }
         self.again = true;
@@ -2403,7 +2520,13 @@ impl Desk {
     /// Whether a put-away draft keeps Home from the sources of a session,
     /// which would take its place; says so.
     fn home_draft_waits(&mut self) -> bool {
-        let waits = !self.home_kept.is_empty() || !self.home_images.is_empty();
+        let waits = !self.home_kept.is_empty()
+            || !self.home_images.is_empty()
+            || self
+                .restored
+                .home_draft
+                .as_ref()
+                .is_some_and(Result::is_err);
         if waits {
             self.notify("Send or clear the New session draft before editing these sources.".into());
         }
@@ -2461,7 +2584,9 @@ impl Desk {
         let done = move |answer| inbox.push(Mail::Created(id, answer), &waker);
         let hub = self.wiring.hub();
         match create {
-            StartRequest::Plain(create) => hub.create_session(&machine, create, done),
+            StartRequest::Plain(create) => {
+                hub.create_session(&machine, prep.route.clone(), create, done);
+            }
             StartRequest::Volume(_) => unreachable!("volume starts own a pending tab"),
         }
         self.again = true;
@@ -2504,25 +2629,40 @@ impl Desk {
         })
     }
 
-    /// The server's answer to a direct start. One for a page the reader
-    /// left is dropped: the session it made shows in the sidebar.
+    /// Deliver a direct create reply only to the setup that owns it.
     pub(crate) fn created(
         &mut self,
         id: &str,
         answer: Result<ev_live::CreatedSession, RequestError>,
     ) {
-        let Some(start) = &self.start else {
+        let Some(start) = &mut self.start else {
             return;
         };
-        let Some(prep) = start.prep.as_ref().filter(|p| p.id == id) else {
+        let Some(prep) = start.prep.as_mut().filter(|p| p.id == id) else {
             return;
         };
+        if !matches!(prep.review, SetupReview::None) {
+            prep.review = SetupReview::Answered(answer);
+            self.again = true;
+            return;
+        }
+        let route = prep.route.clone();
+        let answer = answer.and_then(|created| {
+            if route.as_ref().is_some_and(|r| !r.is_current()) {
+                Err(RequestError::Uncertain(
+                    "The original machine connection is no longer available.".into(),
+                ))
+            } else {
+                Ok(created)
+            }
+        });
         match answer {
             Ok(created) => {
                 let key = created.key;
                 let home = start.kind == Kind::Home;
+                let incarnation = confirmed_incarnation(created.incarnation, Some(prep));
                 let has_draft = start.has_local_work(home && !self.home_images.is_empty());
-                if let Some(error) = self.handoff_error(&key, has_draft, None) {
+                if let Some(error) = self.handoff_error(&key, has_draft, route.as_ref()) {
                     let start = self.start.as_mut().expect("matching start");
                     let prep = start.prep.as_mut().expect("matching request");
                     prep.uncertain = true;
@@ -2531,8 +2671,13 @@ impl Desk {
                     self.again = true;
                     return;
                 }
-                let incarnation = confirmed_incarnation(created.incarnation, Some(prep));
+                if let Some(route) = route {
+                    self.restored.pin_start_route(&key, route);
+                }
                 let started = self.start.take().expect("matching start");
+                if home && let Some(persist) = &self.persist {
+                    persist.home_draft(None);
+                }
                 let page = self
                     .pages
                     .close(crate::pages::Page::Home)
@@ -2733,15 +2878,17 @@ impl Desk {
                     .mentions
                     .iter()
                     .any(|mention| mention.kind() == MentionKind::Repository);
-                (!locked && !has_repository && (!already_taken || replacing)).then_some(
-                    empty::Directories {
+                (!locked
+                    && (!start.refs.literal_prompt() || replacing)
+                    && !has_repository
+                    && (!already_taken || replacing))
+                    .then_some(empty::Directories {
                         browser: &start.browser,
                         machine,
                         target: start.target_rev,
                         shown: &start.shown,
                         dismissed: start.dismissed,
-                    },
-                )
+                    })
             }),
             notice: if start.kind == Kind::Home {
                 start.notice.or(self.home_image_notice.as_deref())
@@ -2755,6 +2902,7 @@ impl Desk {
             can_start: !busy
                 && !broken
                 && (prep.is_some_and(|p| p.retry)
+                    || start.refs.has_attachments()
                     || !start.message.text().trim().is_empty()
                     || !images.is_empty()),
             aim: start.aim,
@@ -2861,6 +3009,7 @@ impl Desk {
                     can_start,
                     field: out.field_rect,
                     start: out.start_rect,
+                    attachment_scope: out.attachment_scope,
                 });
         }
         // Escape in the box with a menu still up closes the menu alone
@@ -2875,6 +3024,25 @@ impl Desk {
         } else if !out.after.is_empty() {
             start.message.insert(&out.after);
             self.again = true;
+        }
+        // Clear a previously published Home when the reader removes its last
+        // item. An idle frame neither snapshots the box nor touches Persist.
+        if home
+            && (out.changed
+                || out.labels_changed
+                || out.leave_aim
+                || out.images.remove.is_some()
+                || out.remove.is_some()
+                || edits != (start.rev, start.message.revision(), start.refs.revision()))
+            && start.message.text().is_empty()
+            && !start.refs.has_attachments()
+            && start.labels.text().is_empty()
+            && start.aim.is_none()
+            && start.mentions.is_empty()
+            && self.home_images.is_empty()
+            && let Some(persist) = &self.persist
+        {
+            persist.home_draft(None);
         }
         did
     }
@@ -2912,6 +3080,7 @@ impl Desk {
                 Some(prep) if prep.failed.is_none() => HomeDid::Nothing,
                 Some(_) if retry => HomeDid::Retry,
                 _ if start.message.text().trim().is_empty()
+                    && !start.refs.has_attachments()
                     && (start.kind != Kind::Home || self.home_images.is_empty()) =>
                 {
                     HomeDid::Nothing
@@ -2971,8 +3140,7 @@ impl Desk {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         let home = self.restored.home.get_or_insert_with(HomePicks::default);
-        for pill in &start.refs.pills {
-            let source = &pill.source;
+        for (_, source, _) in start.refs.sources() {
             if source.url.is_empty() {
                 continue;
             }
@@ -3109,12 +3277,85 @@ impl Desk {
         changed
     }
 
+    fn declare_setup_review(&mut self, ui: &mut Ui, mut draft: Start) {
+        let prep = draft.prep.as_mut().expect("reviewing a Home request");
+        let status = match &prep.review {
+            SetupReview::Answered(Ok(_)) => "Session created. Continue to finish setup.",
+            SetupReview::Answered(Err(_)) => {
+                "The request returned an error. Continue to see the result."
+            }
+            _ => prep.failed.as_deref().unwrap_or(&prep.status),
+        };
+        let mut finish = false;
+        let mut discard = false;
+        ui.container(Id::new("review-home-setup"), &conversation_frame(crate::theme::size::INSET), |ui| {
+            ui.container(Id::new("column"), &conversation_column().gap(6.0), |ui| {
+                ui.label(Id::new("status"), status, &self.styles.small, false);
+                ui.label(Id::new("question"), "Discarding setup keeps your Home draft. The session may still exist on the server.", &self.styles.small, false);
+                finish = start::button(ui, &self.styles, Id::new("continue"), "Continue setup", true);
+                discard = start::button(ui, &self.styles, Id::new("discard"), "Discard setup", false);
+            });
+        });
+        let answer = if finish
+            && let SetupReview::Answered(answer) =
+                std::mem::replace(&mut prep.review, SetupReview::None)
+        {
+            Some((prep.id.clone(), answer))
+        } else {
+            None
+        };
+        if discard {
+            draft.prep = None;
+            draft.sent = None;
+            draft.retry = false;
+        }
+        self.start = Some(draft);
+        if let Some((id, answer)) = answer {
+            self.created(&id, answer);
+        }
+        self.again |= finish || discard;
+    }
+
+    fn show_unavailable_home(&mut self, ui: &mut Ui) -> bool {
+        if let Some(Err(error)) = &self.restored.home_draft {
+            ui.label(
+                Id::new("unavailable-home"),
+                error,
+                &self.styles.small,
+                false,
+            );
+            if start::button(
+                ui,
+                &self.styles,
+                Id::new("discard-unavailable-home"),
+                "Discard unavailable Home draft",
+                false,
+            ) {
+                self.restored.home_draft = None;
+                if let Some(persist) = &self.persist {
+                    persist.home_draft(None);
+                }
+                self.again = true;
+            }
+            return true;
+        }
+        false
+    }
+
     /// Declares the page that starts a session, and applies what the
     /// reader did on it.
     pub(crate) fn declare_start(&mut self, ui: &mut Ui) {
         let Some(mut start) = self.start.take() else {
             return;
         };
+        if start.kind == Kind::Home && self.show_unavailable_home(ui) {
+            self.start = Some(start);
+            return;
+        }
+        if start.reviewing_setup() {
+            self.declare_setup_review(ui, start);
+            return;
+        }
         let mut keep = true;
         if start.shows_composer() {
             match self.declare_home(ui, &mut start) {
@@ -3183,8 +3424,12 @@ impl Desk {
             self.start = Some(start);
         } else {
             // Escape in the page's own field: it goes, its words stay
-            self.keep_start_text(start);
-            self.leave_page();
+            self.start = Some(start);
+            if !self.review_home_setup() {
+                let start = self.start.take().expect("page being put away");
+                self.keep_start_text(start);
+                self.leave_page();
+            }
         }
     }
 }

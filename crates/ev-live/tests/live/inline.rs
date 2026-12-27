@@ -162,11 +162,11 @@ fn a_child_opens_under_its_row_updates_and_closes() {
         assert_eq!(shown.depth, own.depth + depth + 1);
         assert_eq!(shown.rev, own.rev, "revisions are the child's");
         if let RowBody::Text(own) = &*own.body
-            && own.answer_seq.is_some()
+            && own.journal_seq.is_some()
         {
             // a place in the child's journal means nothing in the parent's.
             let mut expected = own.clone();
-            expected.answer_seq = None;
+            expected.journal_seq = None;
             assert_eq!(*shown.body, RowBody::Text(expected));
         } else {
             assert!(Arc::ptr_eq(&shown.body, &own.body), "bodies are shared");
@@ -180,6 +180,20 @@ fn a_child_opens_under_its_row_updates_and_closes() {
     assert_eq!(without, before);
     assert_eq!(texts(&open.rows).iter().filter(|t| *t == "one").count(), 1);
 
+    // successive publications without row edits must leave the displayed
+    // tree intact and the next real edit relative to the latest publication.
+    let mut last = open;
+    for generation in first.generation + 1..=first.generation + 2 {
+        let unchanged = snap(&mut child);
+        assert_eq!(unchanged.generation, generation);
+        assert!(!unchanged.full && unchanged.changes.is_empty());
+        parent.child_snapshot(&key, &unchanged);
+        let shown = snap(&mut parent);
+        assert!(!shown.full && shown.changes.is_empty());
+        assert_eq!(shape(&shown.rows), shape(&last.rows));
+        last = shown;
+    }
+
     // one event of the child changes the rows by that event, and the
     // published regions cover exactly it.
     child.apply(signals(&number_after(&first, &["two"])));
@@ -192,16 +206,16 @@ fn a_child_opens_under_its_row_updates_and_closes() {
         1
     );
     let mut regions = Vec::new();
-    updated.changes_since(open.generation, &open.rows, &mut regions);
+    updated.changes_since(last.generation, &last.rows, &mut regions);
     let changed: usize = regions.iter().map(|c| c.old.len() + c.new.len()).sum();
-    assert!(changed <= 4, "{regions:?}");
+    assert!((1..=4).contains(&changed), "{regions:?}");
     for region in &regions {
         assert!(region.new.start > at, "inside the child, after its row");
     }
     // the same regions come from a diff, and the parent's rows before the
     // child are the same allocations.
     let mut diffed = Vec::new();
-    updated.rows.diff(&open.rows, Row::same, |c| diffed.push(c));
+    updated.rows.diff(&last.rows, Row::same, |c| diffed.push(c));
     assert_eq!(regions, diffed);
 
     // closing takes the rows out; the child still runs, so it is followed
@@ -554,4 +568,107 @@ fn releasing_the_parent_releases_every_child() {
     // a call that names no Child row changes nothing.
     parent.inline_child(RowId(7), true);
     assert_eq!(parent.take_actions(), []);
+}
+
+#[test]
+fn child_snapshots_follow_the_first_slot_in_current_row_order() {
+    let prefix = parent_events("p", &[]);
+    let key = SessionKey::new("m", "shared");
+    // distinct call rows may follow the same session. put both near the
+    // tail so repeated deliveries exercise the indexed path as well.
+    let calls = |reverse| {
+        let mut calls: Vec<_> = (0..64).map(|i| json!({"id":format!("pad{i}"),"name":"subagent","arguments":{"session":format!("other{i}")}})).collect();
+        let pair = if reverse { ["b", "a"] } else { ["a", "b"] };
+        for (i, id) in pair.into_iter().enumerate() {
+            calls.insert(
+                if reverse { 32 + i } else { 64 + i },
+                json!({"id":id,"name":"subagent","arguments":{"session":"shared"}}),
+            );
+        }
+        raw(3, "message", json!({"role":"assistant","tool_calls":calls}))
+    };
+    let mut parent = folder("p", &prefix);
+    parent.apply(signals(&[calls(false)]));
+    let closed = snap(&mut parent);
+    let rows: Vec<_> = closed
+        .rows
+        .iter()
+        .filter(|r| matches!(&*r.body, RowBody::Child(_)))
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(rows.len(), 66);
+    let (a, b) = (rows[64], rows[65]);
+    assert_ne!(a, b);
+    for &call in rows.iter().rev() {
+        parent.inline_child(call, true);
+    }
+    assert_eq!(parent.take_actions().len(), rows.len());
+    let mut child = folder("shared", &child_events("shared", "p", "a", &[]));
+    let latest = snap(&mut child);
+    let deliver = |p: &mut Folder, s: &Arc<SessionSnap>| {
+        for _ in 0..32 {
+            p.child_snapshot(&key, s);
+        }
+    };
+    let owner = |p: &mut Folder, marker: &str| {
+        let shown = snap(p);
+        let mut call = None;
+        let mut hits = Vec::new();
+        for row in &shown.rows {
+            match &*row.body {
+                RowBody::Child(_) => call = Some(row.id),
+                RowBody::Text(t) if &*t.text == marker => hits.push(call.unwrap()),
+                _ => {}
+            }
+        }
+        assert_eq!(hits.len(), 1, "{marker}");
+        hits[0]
+    };
+    deliver(&mut parent, &latest);
+    assert_eq!(owner(&mut parent, "the child's task"), a);
+    parent.inline_child(a, false);
+    assert_eq!(parent.take_actions(), []);
+    drop(snap(&mut parent));
+    child.apply(signals(&number_after(&latest, &["while closed"])));
+    let updated = snap(&mut child);
+    deliver(&mut parent, &updated);
+    assert!(!parent.has_pending());
+    parent.inline_child(a, true);
+    assert_eq!(owner(&mut parent, "while closed"), a);
+
+    parent.apply([Signal::Reset]);
+    assert_eq!(owner(&mut parent, "while closed"), a);
+    parent.apply(signals(&prefix));
+    assert!(
+        !snap(&mut parent)
+            .rows
+            .iter()
+            .any(|r| r.id == a || r.id == b)
+    );
+    parent.apply(signals(&[calls(true)]));
+    let replayed = snap(&mut parent);
+    assert_eq!((child_row(&replayed, 32), child_row(&replayed, 33)), (b, a));
+    child.apply(signals(&number_after(&updated, &["after reorder"])));
+    let moved = snap(&mut child);
+    deliver(&mut parent, &moved);
+    assert_eq!(owner(&mut parent, "after reorder"), b);
+
+    // a closed running first slot consumes the final delivery, then
+    // the next delivery belongs to the duplicate which shifted into it.
+    parent.inline_child(b, false);
+    let mut done = snap(&mut child);
+    Arc::get_mut(&mut done).unwrap().running = false;
+    parent.child_snapshot(&key, &done);
+    assert_eq!(parent.take_actions(), [ChildAction::Release(key.clone())]);
+    deliver(&mut parent, &done);
+    assert_eq!(owner(&mut parent, "after reorder"), a);
+    parent.inline_child(a, false);
+    assert_eq!(parent.take_actions(), [ChildAction::Release(key.clone())]);
+    parent.inline_child(b, true);
+    deliver(&mut parent, &done);
+    assert_eq!(owner(&mut parent, "after reorder"), b);
+    parent.release_children();
+    drop(snap(&mut parent));
+    parent.child_snapshot(&key, &done);
+    assert!(!parent.has_pending());
 }

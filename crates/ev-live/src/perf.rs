@@ -80,6 +80,7 @@ pub const CASES: &[Case] = &[
         directory_child_update,
     ),
     Case::new("live.directory.find_50k", 5000, directory_find),
+    Case::new("live.directory.reveal_50k", 50, directory_reveal).report_only(),
     Case::new("live.summary.cold_100k", 3_000, summary::cold_100k),
     Case::new("live.summary.publish_100k", 300, summary::publish_100k),
     Case::new(
@@ -92,7 +93,9 @@ pub const CASES: &[Case] = &[
         300,
         summary::publish_watched_100k,
     ),
+    Case::new("live.child.route_256", 100, child::route).report_only(),
     Case::new("live.child.update", 60, child::child_update),
+    Case::new("live.child.copublish_1024", 100, child::copublish).report_only(),
     // report-only until their numbers are known; see `perf::timeline`
     Case::new("live.timeline.watch_100k", 20_000, timeline::watch_100k).report_only(),
     Case::new(
@@ -167,6 +170,18 @@ pub const CASES: &[Case] = &[
     .report_only(),
     Case::new("live.stream.growth.list_128k", 1, |run| {
         streaming::growth(run, streaming::Growth::List, 128 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.growth.formatted_list_8k", 1, |run| {
+        streaming::growth(run, streaming::Growth::FormattedList, 8 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.growth.formatted_list_32k", 1, |run| {
+        streaming::growth(run, streaming::Growth::FormattedList, 32 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.growth.formatted_list_128k", 1, |run| {
+        streaming::growth(run, streaming::Growth::FormattedList, 128 << 10);
     })
     .report_only(),
     Case::new("live.stream.growth.nested_list_8k", 1, |run| {
@@ -818,6 +833,29 @@ fn directory_find(run: &mut Run) {
         "listed of 64",
         f64::from(u32::try_from(listed).unwrap_or(0)),
     );
+}
+
+/// The sidebar opens a session while a search is waiting to publish.
+/// Each lookup must check whether a descendant keeps the parent visible.
+fn directory_reveal(run: &mut Run) {
+    let mut directory = Directory::new();
+    directory.relist(&machine(), &directory_listing(50_000));
+    let published = directory.snapshot();
+    let pending = Filter {
+        query: "unmatched-search".into(),
+        hide_closed: true,
+        ..Filter::default()
+    };
+    let roots: Vec<_> = published
+        .rows
+        .iter()
+        .filter(|s| s.depth == 0 && s.status != SessionStatus::Closed && !s.is_assistant())
+        .collect();
+    for n in 0..300 {
+        let key = &roots[n * 7919 % roots.len()].key;
+        let hidden = run.sample(|| published.hiding_for(key, &pending));
+        assert!(hidden.expect("listed session").query);
+    }
 }
 
 /// 100 updates spread over 50,000 sessions while a parent cycle is

@@ -158,6 +158,8 @@ pub enum Before {
     Detail,
     /// A checklist between activity rows.
     Plan,
+    /// A more deeply nested activity, before returning to a peer in the run.
+    ActivityReturn,
     /// A card: an approval, a question, a note, a turn's header
     /// or end, the workspace line.
     Card,
@@ -288,6 +290,7 @@ impl FeedRow {
     }
 
     /// The same row after a row of another kind, for painters' tests.
+    #[cfg(any(test, feature = "probe"))]
     #[must_use]
     pub fn with_before(mut self, before: Before) -> Self {
         self.before = before;
@@ -311,6 +314,7 @@ impl FeedRow {
     }
 
     /// The same row with the pointer on its turn, for painters' tests.
+    #[cfg(any(test, feature = "probe"))]
     #[must_use]
     pub fn with_pointer(mut self) -> Self {
         self.pointed = true;
@@ -323,6 +327,7 @@ impl FeedRow {
     }
 
     /// A row with a note under its buttons, for painters' tests.
+    #[cfg(any(test, feature = "probe"))]
     #[must_use]
     pub fn with_note(mut self, note: &str) -> Self {
         self.note = Some(note.into());
@@ -401,6 +406,7 @@ impl FeedRow {
 
     /// A row that shows its source instead of its drawing, for painters'
     /// tests.
+    #[cfg(any(test, feature = "probe"))]
     #[must_use]
     pub fn showing_source(mut self) -> Self {
         self.source = true;
@@ -431,6 +437,7 @@ impl FeedRow {
     }
 
     /// A row with search matches, for painters' tests.
+    #[cfg(any(test, feature = "probe"))]
     #[must_use]
     pub fn found_in(mut self, look: &Look) -> Self {
         self.found = Found::of(look, self.row.id.0);
@@ -994,16 +1001,43 @@ impl FeedList {
     /// The row `row`, which is at `index`, with what the row shown at
     /// index `above` is to it.
     fn with_above(&self, mut row: FeedRow, above: Option<usize>) -> FeedRow {
-        if let Some(shown) = above {
-            row.before = self.before_of(shown);
-        }
+        let Some(above) = above.and_then(|i| self.read(i)) else {
+            return row;
+        };
+        let before = Before::of(above);
+        let narrative = match row.body() {
+            RowBody::Thinking(_) => true,
+            RowBody::Group(group) => group.compact_off == group.compact_on,
+            RowBody::Text(block) => block.role == Role::Note && block.opens,
+            _ => false,
+        };
+        let depth = row.row.depth;
+        let after_children = above.depth > depth
+            && (matches!(
+                before,
+                Before::Plan
+                    | Before::Call
+                    | Before::Detail
+                    | Before::Commentary
+                    | Before::CommentaryHead
+            ) || matches!(
+                &*above.body,
+                RowBody::Attachments(_) | RowBody::Originals(_)
+            ));
+        let after_heading = above.depth == depth
+            && match &*above.body {
+                RowBody::Group(group) => group.compact_off == group.compact_on,
+                RowBody::Tool(_) => above.fold != Fold::None,
+                _ => false,
+            };
+        // Start the next thought or commentary with the same pause whether
+        // the preceding activity shows its heading or a nested result.
+        row.before = if narrative && depth > 1 && (after_children || after_heading) {
+            Before::ActivityReturn
+        } else {
+            before
+        };
         row
-    }
-
-    /// What the row at `shown`, shown above another row, is to it: two
-    /// reads, whatever lies between the two rows in the list.
-    fn before_of(&self, shown: usize) -> Before {
-        self.read(shown).map_or(Before::Other, Before::of)
     }
 
     /// The rows a click on the row at `index` changes: the row, and for

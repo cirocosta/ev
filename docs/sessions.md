@@ -265,11 +265,17 @@ its next chapter. See the [limits and status](http-api-routes.md#schedule-status
 | Queue a separate turn | Tab. While busy the message waits, rather than modifying the current turn. Enter and Tab both start work when idle. |
 | Inspect or withdraw waiting input | `/queue` or `/queue --all`; `/queue edit [ID]` withdraws an input to an empty draft. Resending gives it a new queue position. |
 | Interrupt | Esc targets the turn you saw, or denies the pending approval. If the target changed, read the new prompt before pressing it again. |
-| Insert a newline | Ctrl-J, Alt-Enter or Shift-Enter. |
+| Write across lines | Ctrl-J, Alt-Enter or Shift-Enter inserts a line. The draft grows to six visible lines when the pane has room. Ctrl-P/N moves between lines. |
+| Edit the draft locally | Ctrl-G opens `$VISUAL`, `$EDITOR`, or `vi`. Saving returns to the draft; it does not send. |
+| Paste a screenshot | Ctrl-V reads an image from the local macOS or X11 clipboard; Alt-V removes the last image or pending paste. Enter and Tab send or queue only after the attachment is ready. Bracketed text paste still inserts text. |
 | Find an earlier draft or workspace file | Ctrl-R searches input history; Ctrl-T searches the attached server's paths. |
 | Inspect the running session | `/status` lists settings and usage; `/files TEXT` searches paths; `/edits [--all]` lists edits; `/output [shID]` reads recorded shell output. |
 | Run a command yourself | `/shell COMMAND` requires an idle controlled session and is unavailable in Plan mode and read-only sessions. |
 | Detach without stopping work | Ctrl-D at an empty prompt or `/quit`. |
+
+Pasting a screenshot may upload it to the session server before you send
+the draft. It is not sent to the model until you submit the message.
+Removing it from the draft does not delete an uploaded copy.
 
 At `loading>` you can edit your draft but cannot send it until the live
 prompt appears. `/help COMMAND` shows exact syntax. A leading slash

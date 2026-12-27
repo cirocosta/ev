@@ -163,7 +163,7 @@ fn commentary_rig(title: &str) -> Rig {
     use common::events::Journal;
     use serde_json::json;
 
-    let mut j = Journal::new(json!({}));
+    let mut j = Journal::new(json!({"incarnation":"commentary-fixture"}));
     j.push(0, "input", json!({"id":"i","text":"go","mode":"queue"}));
     j.push(0, "turn.start", json!({"id":"t"}));
     j.push(0, "message", json!({"role":"user","text":"go","input":"i"}));
@@ -287,6 +287,37 @@ fn an_expanded_plain_note_wraps_once_and_folds_to_a_preview() {
         screen::click_on(&mut rig, group, Hit::Fold);
     }
     assert_hover_copy(&mut rig, group, title);
+}
+
+#[test]
+fn expanded_commentary_opens_its_own_recorded_message() {
+    let mut rig = commentary_rig("Check the **checkout**.");
+    let (_, id) = rows_where(
+        &mut rig,
+        |b| matches!(b, RowBody::Text(t) if t.role == ev_live::row::model::Role::Note),
+    )[0];
+    rig.message_menu(id);
+    rig.click_label("Show in Transcript");
+    rig.settle("journal loaded", |d| d.transcript_loaded());
+    assert_eq!(rig.desk().views().transcript().unwrap().picked(), Some(5));
+}
+
+#[test]
+fn continuation_of_recorded_commentary_selects_its_exact_journal_event() {
+    let mut rig = commentary_rig("Check the **checkout**.\n\nThen compare the remote.");
+    let (_, id) = rows_where(
+        &mut rig,
+        |b| matches!(b, RowBody::Text(t) if &*t.text == "Then compare the remote."),
+    )[0];
+    rig.message_menu(id);
+    assert!(
+        rig.center_of("Show in Transcript").is_some(),
+        "commentary continuation has no transcript action"
+    );
+    assert!(rig.center_of("Copy Answer").is_none());
+    rig.click_label("Show in Transcript");
+    rig.settle("journal loaded", |d| d.transcript_loaded());
+    assert_eq!(rig.desk().views().transcript().unwrap().picked(), Some(5));
 }
 
 #[test]

@@ -203,7 +203,7 @@ fn name_dependencies_follow_row_edits_and_replay_not_positions() {
         "unrelated",
         "Different unrelated name",
     );
-    assert_eq!(work_since(before), [1, 0, 0]);
+    assert_eq!(work_since(before), [0, 0, 0]);
     assert_eq!(revisions(&mut rig, &ids), first_revs);
     assert_eq!(rig.desk().feed().unwrap().agent_names_identity(), identity);
 
@@ -385,4 +385,134 @@ fn hidden_child_reset_and_reopen_do_not_reuse_its_old_name_authority() {
     retire();
     rig.nudge();
     assert!(painted(&mut rig, id).has("Listed worker"));
+}
+
+#[test]
+#[ignore = "synthetic release route scaling experiment"]
+fn route_scale() {
+    use ev_live::{Directory, SummaryChange};
+    for (unique, refs) in [(1, 1), (100, 100), (1000, 1000), (10000, 10000), (1, 10000)] {
+        let mut log = String::new();
+        let mut seq = 0;
+        let mut emit = |ty: &str, payload: serde_json::Value| {
+            seq += 1;
+            writeln!(log,"{}",json!({"seq":seq,"time":"2026-11-01T12:00:00Z","type":ty,ty.replace('.',"_"):payload})).unwrap();
+        };
+        emit(
+            "session",
+            json!({"id":FIXTURE,"cwd":"/w","incarnation":FIXTURE}),
+        );
+        let mut rows = vec![summary(FIXTURE, None, 2), summary("other", None, 1)];
+        for i in 0..refs {
+            let call = format!("c{i}");
+            let turn = format!("t{i}");
+            let child = ev_protocol::child_id(FIXTURE, &format!("c{}", i % unique));
+            emit("turn.start", json!({"id":turn}));
+            let args = if i < unique {
+                json!({"task":"work"})
+            } else {
+                json!({"sessions":[child]})
+            };
+            emit(
+                "message",
+                json!({"role":"assistant","tool_calls":[{"id":call,"name":"subagent","arguments":args}]}),
+            );
+            if i < unique {
+                emit(
+                    "delegation",
+                    json!({"action":"start","child":child,"call":call,"task":"work","machine":"alpha","permissions":"ask","status":"starting"}),
+                );
+                rows.push(summary(&child, Some(FIXTURE), 3));
+            }
+            emit(
+                "message",
+                json!({"role":"tool","tool_call_id":call,"text":"handle"}),
+            );
+            emit("turn.end", json!({"id":turn,"status":"done"}));
+        }
+        let src = Arc::new(Listed::new(rows.clone(), &log));
+        let mut rig = open(&src, FIXTURE);
+        rig.settle("whole tool history", |desk| {
+            done(desk) && desk.feed().unwrap().snapshot().seq == seq
+        });
+        assert_eq!(agent_rows(&mut rig).len(), refs);
+        let dir = rig.desk().hub().directory();
+        let mut publisher = Directory::new();
+        publisher.relist(&"alpha".into(), &rows);
+        dir.publish(publisher.snapshot());
+        rig.nudge();
+        for i in 0..110 {
+            rows[1].activity = format!("busy {i}").into();
+            publisher.apply(&[SummaryChange::Upsert(rows[1].clone())]);
+            dir.publish(publisher.snapshot());
+            let before = agent_name_work_here();
+            let (frames, s) = ev_gauge::measure(|| rig.nudge());
+            let w = work_since(before);
+            eprintln!(
+                "ROUTE {unique} {refs} {i} {frames} {} {} {} {} {} {} {}",
+                s.nanos, s.instructions, s.allocs, s.alloc_bytes, w[0], w[1], w[2]
+            );
+            assert_eq!((w[1], w[2]), (0, 0));
+        }
+        for mode in ["title", "parent", "restore", "remove"] {
+            let change = match mode {
+                "parent" => {
+                    rows[2].parent = None;
+                    SummaryChange::Upsert(rows[2].clone())
+                }
+                "restore" => {
+                    rows[2].parent = Some(SessionKey::new("alpha", FIXTURE));
+                    SummaryChange::Upsert(rows[2].clone())
+                }
+                "remove" => SummaryChange::Remove(rows[2].key.clone()),
+                _ => {
+                    rows[2].title = "renamed".into();
+                    SummaryChange::Upsert(rows[2].clone())
+                }
+            };
+            publisher.apply(&[change]);
+            dir.publish(publisher.snapshot());
+            let before = agent_name_work_here();
+            let (_, s) = ev_gauge::measure(|| rig.nudge());
+            let w = work_since(before);
+            eprintln!(
+                "AUTH {unique} {refs} {mode} {} {} {w:?}",
+                s.nanos, s.instructions
+            );
+            assert_eq!(w[1], (refs / unique) as u64);
+            assert_eq!(w[2], 1);
+        }
+    }
+}
+
+#[test]
+fn activity_change_preserves_resolved_names_without_rechecking_routes() {
+    let (journal, child) = two_agent_rows_journal();
+    let listing = changed_child(&child, "fixture", "First worker", 3);
+    let mut updated = listing[1].clone();
+    let source = Arc::new(Listed::new(listing, &journal));
+    let mut rig = open(&source, "fixture");
+    let id = agent_rows(&mut rig)[0];
+    assert!(painted(&mut rig, id).has("First worker"));
+    let identity = rig.desk().feed().unwrap().agent_names_identity();
+    let before = agent_name_work_here();
+    updated.activity = "busy".into();
+    let key = updated.key.clone();
+    source
+        .later
+        .lock()
+        .unwrap()
+        .push(DirectoryUpdate::Changes(vec![
+            ev_live::SummaryChange::Upsert(updated),
+        ]));
+    let directory = rig.desk().hub().directory();
+    rig.settle("activity changed", |_| {
+        directory
+            .load()
+            .session(&key)
+            .is_some_and(|s| s.activity.as_ref() == "busy")
+    });
+    rig.nudge();
+    assert_eq!(work_since(before), [0, 0, 0]);
+    assert_eq!(rig.desk().feed().unwrap().agent_names_identity(), identity);
 }

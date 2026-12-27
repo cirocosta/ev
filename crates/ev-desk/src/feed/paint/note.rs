@@ -24,6 +24,9 @@ pub const ESTIMATE_SETUP: f32 = LABEL;
 pub const HEAD: f32 = LABEL;
 
 pub fn estimate_note(row: &FeedRow, n: &NoteRow, width: f32) -> f32 {
+    if n.kind == NoteKind::Compact {
+        return LABEL;
+    }
     if matches!(n.kind, NoteKind::Automatic(_)) {
         return HEAD;
     }
@@ -47,13 +50,13 @@ pub fn note(c: &mut Canvas, n: &NoteRow) -> f32 {
     let st = c.st;
     let (x, w) = (c.left, c.w);
     let (glyph, text_style) = match n.kind {
-        NoteKind::Close | NoteKind::Mode => return rule_note(c, &n.text, None),
+        NoteKind::Close | NoteKind::Mode | NoteKind::Compact => return rule_note(c, &n.text, None),
         NoteKind::Voice => return rule_note(c, &n.text, Some(Icon::Waveform)),
         NoteKind::Automatic(from) => return automatic(c, n, from),
         NoteKind::Error => ("\u{26A0}", st.error),
         NoteKind::Mail => return mail(c, n),
         NoteKind::Fork => ("\u{2442}", st.small),
-        NoteKind::Compact | NoteKind::CompactRequested => ("\u{2193}", st.small),
+        NoteKind::CompactRequested => ("\u{2193}", st.small),
         NoteKind::Discard => ("\u{2715}", st.small),
         NoteKind::Diagram | NoteKind::FileEdit => ("\u{2022}", st.small),
     };
@@ -334,7 +337,7 @@ pub fn setup(c: &mut Canvas, s: &SetupLine) -> f32 {
     ESTIMATE_SETUP
 }
 
-/// A thinking segment's head and, while folded, its recorded summary preview.
+/// A thinking segment's head and its recorded summary preview.
 pub fn thinking(c: &mut Canvas, t: &ThinkingHead) -> f32 {
     let st = c.st;
     let (x, w) = (c.left, c.w);
@@ -362,25 +365,21 @@ pub fn thinking(c: &mut Canvas, t: &ThinkingHead) -> f32 {
         } else {
             0.0
         };
-    let preview = t
-        .preview
-        .as_deref()
-        .filter(|_| foldable && !c.row.open())
-        .and_then(|text| {
-            let room = c.right() - preview_at;
-            // Measure the complete run first: quote advances can depend on
-            // their neighbors. The fitted result must also fit as one run.
-            let full = format!("\u{201c}{text}\u{201d}");
-            if c.width(&full, muted) <= room {
-                return Some(full);
-            }
-            let snippet = c.fit(text, muted, room - c.width("\u{201c}\u{201d}", muted));
-            if snippet.is_empty() || snippet == "\u{2026}" {
-                return None;
-            }
-            let quoted = format!("\u{201c}{snippet}\u{201d}");
-            (c.width(&quoted, muted) <= room).then_some(quoted)
-        });
+    let preview = t.preview.as_deref().filter(|_| foldable).and_then(|text| {
+        let room = c.right() - preview_at;
+        // Measure the complete run first: quote advances can depend on
+        // their neighbors. The fitted result must also fit as one run.
+        let full = format!("\u{201c}{text}\u{201d}");
+        if c.width(&full, muted) <= room {
+            return Some(full);
+        }
+        let snippet = c.fit(text, muted, room - c.width("\u{201c}\u{201d}", muted));
+        if snippet.is_empty() || snippet == "\u{2026}" {
+            return None;
+        }
+        let quoted = format!("\u{201c}{snippet}\u{201d}");
+        (c.width(&quoted, muted) <= room).then_some(quoted)
+    });
     let style = if t.state == ThinkingState::Live || preview.is_some() {
         tint(muted, slot::TEXT)
     } else {

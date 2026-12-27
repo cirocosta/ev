@@ -12,6 +12,7 @@ struct MarkdownText: View {
     var stream: Int?
     var selectable = false
     var gitHub: GitHubMarkdown?
+    var workspace: WorkspaceRow?
     var comment: ((String) -> Void)?
     /// The parse of a streaming text, kept across tokens so that each one
     /// parses only what is not yet settled.
@@ -55,9 +56,12 @@ struct MarkdownText: View {
     /// long the answer.
     static func row(
         _ block: MarkdownBlock, selectable: Bool = false, gitHub: GitHubMarkdown? = nil,
-        comment: ((String) -> Void)? = nil
+        workspace: WorkspaceRow? = nil, comment: ((String) -> Void)? = nil
     ) -> some View {
-        MarkdownText(source: "", selectable: selectable, gitHub: gitHub, comment: comment).view(block, settled: true)
+        MarkdownText(source: "", selectable: selectable, gitHub: gitHub, workspace: workspace, comment: comment).view(
+            block,
+            settled: true
+        )
     }
 
     @ViewBuilder
@@ -159,7 +163,9 @@ struct MarkdownText: View {
                 }
         } else {
             let attributed = Self.styled(text, gitHub: gitHub)
-            if gitHub == nil {
+            if let workspace, text.utf8.contains(33) {
+                workspace.prose(attributed)
+            } else if gitHub == nil {
                 Text(attributed)
             } else {
                 GitHubPhotoProse(text: attributed).lineSpacing(Space.hair)

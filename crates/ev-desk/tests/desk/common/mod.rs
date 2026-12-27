@@ -337,6 +337,26 @@ impl Rig {
         self.pump();
     }
 
+    pub fn message_menu(&mut self, id: u64) {
+        let surface = self.desk().feed().unwrap().view().surface();
+        let row = surface
+            .shown_rows()
+            .find(|r| r.id == id)
+            .expect("visible message");
+        let text = row
+            .chunk
+            .expect("prepared message")
+            .texts()
+            .iter()
+            .find(|t| !t.lines.lines.is_empty() && t.selection_start.is_some())
+            .expect("painted text");
+        let line = &text.lines.lines[0];
+        let x = row.rect.x + text.origin.x + line.left + 0.1;
+        let y = row.rect.y + text.origin.y + line.top + line.height / 2.0;
+        assert_eq!(surface.hit(Point::new(x, y)).map(|hit| hit.id), Some(id));
+        self.right_click(x, y);
+    }
+
     pub fn right_click(&mut self, x: f32, y: f32) {
         let at = |kind| {
             Event::Pointer(Pointer {
@@ -1678,7 +1698,10 @@ impl Rig {
 
     /// Like `with_bus`, over a clock that stands at `now_ms`.
     pub fn with_bus_at(journal: &str, now_ms: i64) -> (Rig, Bus) {
-        let clock: ev_desk::app::Clock = Arc::new(move || now_ms);
+        Self::with_bus_clock(journal, Arc::new(move || now_ms))
+    }
+
+    pub fn with_bus_clock(journal: &str, clock: ev_desk::app::Clock) -> (Rig, Bus) {
         Self::build(
             journal,
             "",

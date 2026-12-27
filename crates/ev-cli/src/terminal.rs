@@ -1,12 +1,15 @@
 //! The terminal owns input and display. Blocking requests report back through a queue.
+mod background;
 mod commands;
 mod compact;
 mod composer;
 mod editor;
+mod external;
 mod feed;
 mod file_picker;
 mod files;
 mod history;
+mod images;
 mod markdown;
 mod output;
 mod queue;
@@ -64,6 +67,11 @@ fn definitive_refusal(error: &Error) -> bool {
 
 /// A queued command must not inherit a new connection's capabilities.
 struct SetupFence(Arc<AtomicU64>, u64);
+
+struct RecoveredInput {
+    text: String,
+    images: Vec<ev_protocol::Attachment>,
+}
 impl SetupFence {
     fn check(&self) -> Result<()> {
         if self.0.load(Ordering::Acquire) != self.1 {
@@ -143,6 +151,7 @@ enum Update {
     Voice(Box<ev_client::VoiceSignal>),
     WatchVoice(Client),
     VoiceEnded,
+    ImagePasted(std::sync::Weak<()>, Result<ev_protocol::Attachment>),
 }
 struct SettingsNotice {
     seq: u64,
@@ -311,6 +320,9 @@ struct Ui<'a> {
     shell: Option<shell::Attempt>,
     recorded_output: output::Output,
     recent_output: output::Recent,
+    background_shells: background::Shells,
+    editor_requested: bool,
+    images: images::Images,
     shell_control: bool,
     /// Lines sent this run, by input id, until the session records them;
     /// a detach names any left, as they may not have arrived.
@@ -318,8 +330,8 @@ struct Ui<'a> {
     /// Input sent by this terminal in the current journal, until settled.
     queued_here: HashSet<String>,
     queue_edit: Option<queue::Edit>,
-    withdrawn_edit: Option<(String, String)>,
-    recover_after_replay: Option<String>,
+    withdrawn_edit: Option<(String, RecoveredInput)>,
+    recover_after_replay: Option<RecoveredInput>,
     implementation_pending: bool,
     implementation_forget_confirm: bool,
     transition: bool,
@@ -414,10 +426,10 @@ pub fn run(
     if !args.flag("observe") {
         claim(&client, &session.id, session_incarnation(&session)?)?;
     }
-    let raw = Raw::enter()?;
+    let mut raw = Some(Raw::enter()?);
     let (sender, receiver) = mpsc::sync_channel(64);
     let mut ui = Ui::new(app, client, session, args, prompt, sender.clone());
-    let reader = Reader::start(sender, ui.painted_prompt.token.clone());
+    let mut reader = Some(Reader::start(sender, ui.painted_prompt.token.clone()));
     ui.banner()?;
     ui.follow();
     if app.local_client(&ui.client) {
@@ -443,6 +455,10 @@ pub fn run(
                 Some(first) => ui.batch(first, &receiver)?,
                 None => Paint::Unchanged,
             };
+            if std::mem::take(&mut ui.editor_requested) {
+                ui.edit_in_terminal(&mut reader, &mut raw)?;
+                continue;
+            }
             // a print erased the composer, which returns with the text.
             if ui.composer.borrow().is_none() {
                 paint = Paint::Now;
@@ -486,6 +502,7 @@ fn terminal_colors(tty: bool) -> bool {
 }
 
 impl<'a> Ui<'a> {
+    #[allow(clippy::too_many_lines)] // most lines initialize session-scoped fields
     fn new(
         app: &'a App,
         client: Client,
@@ -562,6 +579,9 @@ impl<'a> Ui<'a> {
             shell: None,
             recorded_output: output::Output::default(),
             recent_output: output::Recent::default(),
+            background_shells: background::Shells::default(),
+            editor_requested: false,
+            images: images::Images::default(),
             shell_control: !passive,
             unconfirmed: Vec::new(),
             queued_here: HashSet::new(),
@@ -958,8 +978,9 @@ impl<'a> Ui<'a> {
         } else {
             commands::message_spelling(&input.text)
         };
-        if self.draft.is_empty() {
+        if self.draft.is_empty() && !self.has_images() {
             self.recover_draft(&spelling);
+            self.draft.attachments.clone_from(&input.attachments);
             self.draft.recovery = Some(Recovery::Input(input.id.clone()));
         } else if *self.draft != *spelling {
             // a full queue leaves the text in the draft and out of history.
@@ -987,7 +1008,7 @@ impl<'a> Ui<'a> {
     fn batch(&mut self, first: Envelope, queue: &mpsc::Receiver<Envelope>) -> Result<Paint> {
         let mut paint = self.receive(first)?;
         for _ in 1..BATCH {
-            if self.done {
+            if self.done || self.editor_requested {
                 break;
             }
             let Ok(envelope) = queue.try_recv() else {
@@ -1065,6 +1086,7 @@ impl<'a> Ui<'a> {
             }
             Update::WatchVoice(client) => self.watch_voice(client),
             Update::VoiceEnded => self.voice_following = false,
+            Update::ImagePasted(ticket, result) => self.image_pasted(&ticket, result)?,
             Update::Voice(signal) => self.voice_signal(*signal)?,
             Update::Finished(completion) => self.finish_request(completion)?,
             Update::PlanningAccepted(receipt, enabled) => {
@@ -1144,6 +1166,7 @@ impl<'a> Ui<'a> {
                 self.disconnect();
                 self.invalidate_settings_notices()?;
                 self.display_history.reset(self.live);
+                self.clear_session_images()?;
                 self.forget_history();
                 self.print("ev: history cursor reset; replaying")?;
             }
@@ -1207,6 +1230,7 @@ impl<'a> Ui<'a> {
         self.tools.clear();
         self.recorded_output.unreadable();
         self.recent_output = output::Recent::default();
+        self.background_shells = background::Shells::default();
         self.invalidate_settings_notices()
     }
 
@@ -1217,6 +1241,8 @@ impl<'a> Ui<'a> {
         self.reset_shell_proof();
         self.recorded_output = output::Output::default();
         self.recent_output = output::Recent::default();
+        self.images = images::Images::default();
+        self.background_shells = background::Shells::default();
         self.queued_here.clear();
         self.queue_edit = None;
         self.withdrawn_edit = None;
@@ -1248,6 +1274,7 @@ impl<'a> Ui<'a> {
             .fork_attempt
             .take_if(|attempt| attempt.target == session.id);
         self.transition = false;
+        self.clear_session_images()?;
         self.planning_waiting = false;
         self.planning_unconfirmed = false;
         self.planning_receipt = None;
@@ -1377,6 +1404,11 @@ impl<'a> Ui<'a> {
             {
                 self.recover_draft("");
             }
+        } else if self.images.blocked()
+            && matches!(&self.draft.recovery, Some(Recovery::Input(id)) if id == &input.id)
+        {
+            // only a successful attachment changes the recovered payload.
+            self.images.deferred_ack = Some(input.id.clone());
         } else {
             self.settle_recovery(
                 |source| matches!(source, Recovery::Input(id) if id == &input.id),
@@ -1424,7 +1456,15 @@ impl<'a> Ui<'a> {
                             || discard.reason != ev_protocol::HUMAN_SHELL_CONSUMED
                     })
             })
-            .map(|input| (input.text.clone(), input.compact));
+            .map(|input| {
+                (
+                    RecoveredInput {
+                        text: input.text.clone(),
+                        images: input.attachments.clone(),
+                    },
+                    input.compact,
+                )
+            });
         if event.persisted() {
             self.fold_record(event)?;
             self.shell_event(event);
@@ -1562,11 +1602,11 @@ impl<'a> Ui<'a> {
             }
             self.print_question()?;
         }
-        if let Some(text) = self.recover_after_replay.take()
+        if let Some(input) = self.recover_after_replay.take()
             && self.controls()
             && self.can_restore_input()
         {
-            self.recover_draft(&commands::message_spelling(&text));
+            self.restore_input(input);
         }
         if let Some(prompt) = self.initial.take() {
             let lineage = self.lineage.clone();
@@ -1632,6 +1672,7 @@ impl<'a> Ui<'a> {
                 }
             }
             TYPE_TURN_END => self.turn_ended(event.turn_end.map(|end| *end))?,
+            ev_protocol::TYPE_SHELL_LIFECYCLE => self.background_lifecycle(&event)?,
             TYPE_MESSAGE if event.persisted() => self.message(event.seq, event.message)?,
             ev_protocol::TYPE_CODEMODE_CALL | ev_protocol::TYPE_CODEMODE_RESULT
                 if event.persisted() =>
@@ -1739,6 +1780,7 @@ impl<'a> Ui<'a> {
             && self.approval.is_none()
             && self.question.is_none()
             && *self.draft == text
+            && !self.has_images()
         {
             self.submit(
                 &text,
@@ -1776,18 +1818,24 @@ impl<'a> Ui<'a> {
     fn can_restore_input(&self) -> bool {
         !self.transition
             && self.draft.is_empty()
+            && !self.has_images()
             && self.approval.is_none()
             && self.question.is_none()
     }
 
+    fn restore_input(&mut self, input: RecoveredInput) {
+        self.recover_draft(&commands::message_spelling(&input.text));
+        self.draft.attachments = input.images;
+    }
+
     fn input_discarded(
         &mut self,
-        text: String,
+        input: RecoveredInput,
         discard: &ev_protocol::Discard,
         sent_here: bool,
         edited: bool,
     ) -> Result<()> {
-        let preview = replay::clip(&text, 16 << 10);
+        let preview = replay::clip(&input.text, 16 << 10);
         self.emit(feed::block(
             " ",
             &format!("ev: discarded {preview:?}: {}", discard.reason),
@@ -1796,7 +1844,7 @@ impl<'a> Ui<'a> {
             return Ok(());
         }
         if edited && (!self.can_restore_input() || self.reconnect != Reconnect::None) {
-            self.withdrawn_edit = Some((discard.input.clone(), text));
+            self.withdrawn_edit = Some((discard.input.clone(), input));
             return self.print(&format!(
                 "ev: draft kept; /queue edit {} restores the withdrawn message in this session",
                 discard.input
@@ -1804,9 +1852,9 @@ impl<'a> Ui<'a> {
         }
         if self.reconnect != Reconnect::None && !self.transition && self.draft.is_empty() {
             // the live frame identifies who controls the session after a gap.
-            self.recover_after_replay.get_or_insert(text);
+            self.recover_after_replay.get_or_insert(input);
         } else if self.controls() && self.can_restore_input() {
-            self.recover_draft(&commands::message_spelling(&text));
+            self.restore_input(input);
         }
         Ok(())
     }
@@ -1949,10 +1997,7 @@ impl<'a> Ui<'a> {
                 run: result.run.as_ref(),
                 ..Default::default()
             };
-            outcome.lookup =
-                self.recent_output
-                    .record(&self.tools, &result.parent, &outcome, &self.state);
-            let mut text = self.tools.finish(&result.parent, &outcome, width);
+            let mut text = self.render_tool_result(&result.parent, &mut outcome, width, false);
             feed::attachments(&mut text, "", result.attachments.len());
             text
         } else {
@@ -1979,13 +2024,9 @@ impl<'a> Ui<'a> {
                 if seq != 0 && message.human_shell {
                     self.recorded_output.result(&result);
                 }
-                result.lookup = self
-                    .recent_output
-                    .record(&self.tools, "", &result, &self.state);
                 (
                     feed::Kind::Detail,
-                    self.tools
-                        .finish_from("", &result, width, message.human_shell),
+                    self.render_tool_result("", &mut result, width, message.human_shell),
                 )
             } else if message.role == "assistant" {
                 feed::assistant(

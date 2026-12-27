@@ -1,4 +1,5 @@
 pub mod coordination;
+mod csv_header;
 
 use crate::{MAX_OUTPUT, Result, Returns, ToolError, ToolResult, cut, resolve};
 use ev_protocol::{DiffFacts, EditFacts, Facts, Hunk, ReadFacts};
@@ -27,11 +28,41 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReadArgs {
     path: String,
+    #[serde(default, deserialize_with = "present_line")]
+    start_line: Option<u64>,
+    #[serde(default, deserialize_with = "present_line")]
+    line_count: Option<u64>,
     #[serde(default)]
-    start_line: u64,
-    #[serde(default)]
-    line_count: u64,
+    format: Option<ReadFormat>,
 }
+
+// distinguish omitted windows from explicit zero without accepting null.
+fn present_line<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<u64>, D::Error> {
+    u64::deserialize(deserializer).map(Some)
+}
+
+impl ReadArgs {
+    pub(crate) fn validate(&self) -> Result<()> {
+        if matches!(self.format, Some(ReadFormat::CsvHeader))
+            && (self.start_line.is_some_and(|start| start != 1) || self.line_count.is_some())
+        {
+            return Err(ToolError(format!(
+                "{}: csv_header requires the whole file: start at line 1 and omit line_count",
+                self.path
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReadFormat {
+    CsvHeader,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WriteArgs {
@@ -142,10 +173,16 @@ pub(crate) fn read_unrecorded(
     Option<serde_json::Value>,
     Option<coordination::Seen>,
 )> {
+    a.validate()?;
     let path = resolve(directory, &a.path);
     let given = a.path.clone();
     let target = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
     let read = coordination::coordinate(&target, |key| {
+        if matches!(a.format, Some(ReadFormat::CsvHeader)) {
+            let (result, data) = csv_header::read(&path, key, returns)?;
+            // parsed values do not establish a text read for a later edit.
+            return Ok((result, data, None));
+        }
         let (result, data, whole) = read_window_inner(directory, key, a, returns)?;
         let seen = result
             .facts
@@ -189,10 +226,10 @@ fn read_window_inner(
         }
         original
     })?;
-    let start = a.start_line.max(1);
+    let start = a.start_line.unwrap_or_default().max(1);
     // a program's data never reaches the model: it reads to the end by
     // default and past the page size, bounded by the data limit.
-    let count = match (a.line_count, returns) {
+    let count = match (a.line_count.unwrap_or_default(), returns) {
         (0, Returns::Data) => u64::MAX,
         (n, Returns::Data) => n,
         (0, Returns::Text) => 200,

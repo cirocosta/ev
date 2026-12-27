@@ -5,6 +5,7 @@ mod announce;
 mod api;
 mod assistants;
 mod auth;
+mod default_skills;
 mod error;
 mod files;
 mod git_review;
@@ -246,6 +247,8 @@ where
     }
     let (shutdown, _) = watch::channel(false);
     let (tailnet_enabled, announce_enabled, mdns_enabled) = network_settings(&config);
+    // before the first session, which captures its skills when it is created.
+    default_skills::install(&config.config_dir);
     let app = make_app(config, token, shutdown.clone(), owner_domain)?;
     app.background.start()?;
     // writes that a restart interrupted: queued ones are sent, and ones
@@ -1134,6 +1137,7 @@ mod tests {
             root.path().into(),
         );
         let socket = config.state_dir.join("ev.sock");
+        let skill = config.config_dir.join("skills/ev-gh-review-pr/SKILL.md");
         let task = tokio::spawn(run_until(config, std::future::pending()));
         for _ in 0..100 {
             if socket.exists() {
@@ -1154,6 +1158,7 @@ mod tests {
         stream.read_to_string(&mut response).await.unwrap();
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
         assert!(response.contains("\"api\":11"));
+        assert!(skill.is_file(), "an answering server has its skills");
         let mut stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
         stream.write_all(b"POST /v1/shutdown HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
         let mut response = String::new();

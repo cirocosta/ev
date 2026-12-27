@@ -1436,8 +1436,8 @@ impl Transcript {
                 return;
             };
             let item = turn.items.len().wrapping_sub(1);
-            // Legacy summaries carry no segment ID. Require exact text and
-            // the neighboring end record; never search back for a match.
+            // Legacy summaries carry no segment ID. Match the neighboring
+            // end, ignoring only whitespace at the text's edges.
             if let Some(Item::Thinking {
                 text: captured,
                 verified_summary,
@@ -1445,7 +1445,7 @@ impl Transcript {
                 ..
             }) = turn.items.last_mut()
                 && !*verified_summary
-                && captured == text
+                && captured.trim() == text.trim()
             {
                 *verified_summary = true;
                 self.changes.mark(entry, Some(item));

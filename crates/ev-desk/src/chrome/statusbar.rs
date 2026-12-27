@@ -1,12 +1,14 @@
 //! Window diagnostics float outside pane layout. Action feedback belongs
 //! above the input of its originating resource while that input is visible.
 
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use ev_draw::color::{Paint, PaletteIndex};
 use ev_draw::frame::Slot;
 use ev_draw::geom::Point;
 use ev_draw::instance::Instance;
+use ev_host::Time;
 use ev_live::{MachineSnap, MachineStatus, SessionSnap, Status};
 use ev_ui::{Align, Anchor, Edges, Id, PaintCx, Sizing, Style, Ui};
 
@@ -112,11 +114,20 @@ impl<'a> Work<'a> {
         }))
     }
 
-    fn words(&self) -> &str {
-        match self {
+    fn words(self, scratch: &'a mut String) -> &'a str {
+        let detail = match self {
             Self::Active(detail) => detail,
-            Self::Approval => "Waiting for approval",
-            Self::Answer => "Waiting for an answer",
+            Self::Approval => return "Waiting for approval",
+            Self::Answer => return "Waiting for an answer",
+        };
+        // Match iOS: change the first letter, not the spelling of a tool or model.
+        if let Some(first) = detail.chars().next().filter(|c| c.is_lowercase()) {
+            scratch.clear();
+            scratch.extend(first.to_uppercase());
+            scratch.push_str(&detail[first.len_utf8()..]);
+            scratch
+        } else {
+            detail
         }
     }
 
@@ -136,6 +147,27 @@ fn pulse(at: Duration) -> u8 {
     (205.0 + 50.0 * (cycle * std::f64::consts::TAU).cos()).round() as u8
 }
 
+/// Whether this pane's work rail says the same thing as the feed placeholder.
+pub(crate) fn shows_thinking(snap: &SessionSnap) -> bool {
+    matches!(Work::of(snap), Some(Work::Active("Thinking")))
+}
+
+/// Marks from this declaration that can ask the presenter for a later frame.
+#[derive(Default)]
+pub(crate) struct WorkFrames {
+    pulses: Vec<Id>,
+    elapsed: Vec<(Id, Time)>,
+    // UI labels copy their text, so both labels and all panes can share this.
+    scratch: String,
+}
+
+impl WorkFrames {
+    pub(crate) fn clear(&mut self) {
+        self.pulses.clear();
+        self.elapsed.clear();
+    }
+}
+
 /// A quiet turn cue above the input, in the same reading column as the feed.
 /// Only the dot pulses, and a human wait never pulses. Returns whether
 /// this rail supplied the composer's top inset.
@@ -144,21 +176,28 @@ pub(crate) fn composer_work(
     snap: &SessionSnap,
     inset: f32,
     active_window: bool,
-    pulses: &mut Vec<Id>,
+    now_ms: i64,
+    styles: &Styles,
+    frames: &mut WorkFrames,
 ) -> bool {
     let Some(work) = Work::of(snap) else {
         return false;
     };
-    let moving = work.moves(
-        active_window,
-        ui.presentation_visible(),
-        crate::voice_ops::reduce_motion,
-    );
+    let visible = ui.presentation_visible();
+    let moving = work.moves(active_window, visible, crate::voice_ops::reduce_motion);
     let ink = match work {
         Work::Active(_) => slots::RUNNING,
         Work::Approval => role::ACCENT,
         Work::Answer => role::QUESTION,
     };
+    let elapsed = snap
+        .open_turn_start_ms
+        .filter(|_| matches!(work, Work::Active(_)))
+        .map(|start| {
+            u64::try_from(now_ms.saturating_sub(start))
+                .unwrap_or_default()
+                .saturating_add(500)
+        });
     // match the input's top inset on the feed side of the status.
     let outer = composer::conversation_frame(inset).padding(Edges {
         left: inset - bleed::READING,
@@ -173,24 +212,45 @@ pub(crate) fn composer_work(
                 let id = Id::new("dot");
                 let mut dot = Style::row().size(Sizing::Fixed(DOT), Sizing::Fixed(DOT));
                 if moving {
-                    pulses.push(ui.scoped(id));
+                    frames.pulses.push(ui.scoped(id));
                 } else {
                     dot = dot.radius(DOT / 2.0).fill(Paint::indexed(ink));
                 }
                 ui.container(id, &dot, |_| {});
                 let caption = ui.theme().caption;
-                ui.label_truncated(Id::new("activity"), work.words(), &caption);
+                ui.label_truncated(
+                    Id::new("activity"),
+                    work.words(&mut frames.scratch),
+                    &caption,
+                );
+                if let Some(ms) = elapsed {
+                    let id = Id::new("elapsed");
+                    let quiet = ev_draw::text::TextStyle {
+                        font: styles.mono_small.font,
+                        ..caption.with_paint(Paint::indexed(slots::FAINT))
+                    };
+                    let label = crate::feed::paint::fmt::seconds(ms / 1_000);
+                    frames.scratch.clear();
+                    let _ = write!(frames.scratch, "{label}");
+                    ui.label(id, &frames.scratch, &quiet, false);
+                    // sample on the next rounded second; the dot and its
+                    // motion preference do not control the elapsed label.
+                    if visible {
+                        let tick = ui.now() + Duration::from_millis(1_000 - ms % 1_000);
+                        frames.elapsed.push((ui.scoped(id), tick));
+                    }
+                }
             });
         });
     });
     true
 }
 
-/// Draw only the visible dot, then let the host pace the next frame. The
-/// sampled opacity is not part of the layout or label's cache key.
-pub(crate) fn paint_work_pulses(cx: &mut PaintCx, pulses: &[Id]) {
+/// Draw only visible pulsing dots and rearm only visible elapsed labels.
+/// The sampled opacity is not part of the layout or label's cache key.
+pub(crate) fn paint_work_rails(cx: &mut PaintCx, frames: &WorkFrames) {
     let mut ink = None;
-    for &id in pulses {
+    for &id in &frames.pulses {
         let Some((bounds, clip)) = cx.rect(id).zip(cx.visible_rect(id)) else {
             continue;
         };
@@ -207,6 +267,14 @@ pub(crate) fn paint_work_pulses(cx: &mut PaintCx, pulses: &[Id]) {
         // Other draws still sample the current clock; on their own, the
         // dots share one future deadline through the driver.
         cx.request_frame_at(cx.now() + Duration::from_millis(33));
+    }
+    if let Some(tick) = frames
+        .elapsed
+        .iter()
+        .filter_map(|&(id, tick)| cx.visible_rect(id).filter(|r| !r.is_empty()).map(|_| tick))
+        .min()
+    {
+        cx.request_frame_at(tick);
     }
 }
 
