@@ -423,8 +423,7 @@ impl Service {
         if let Some(etag) = etag {
             request = request.header(reqwest::header::IF_NONE_MATCH, etag);
         }
-        let response = request
-            .send()
+        let response = super::send_read(request)
             .await
             .map_err(|_| SessionError::unavailable("the connection to GitHub failed"))?;
         let status = response.status();

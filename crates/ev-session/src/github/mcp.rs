@@ -5,10 +5,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, atomic::AtomicBool};
 use std::time::{Duration, Instant};
 
 const SERVER: &str = "ev_github";
@@ -299,7 +296,7 @@ impl GithubMcp {
 
     async fn yielded(&self) {
         while !(self.yields)() {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(crate::RECHECK).await;
         }
     }
 
@@ -1035,19 +1032,6 @@ fn read_args(tool: &str, args: &Value) -> Result<ReadArgs> {
     Ok(serde_json::from_value(args.clone())?)
 }
 
-fn action(tool: &str, args: &Value) -> Option<Result<(String, &'static str)>> {
-    if let Some(&(_, kind, description)) = WRITES.iter().find(|entry| entry.0 == tool) {
-        return Some(write_args(args, kind).map(|(repo, _)| (repo, description)));
-    }
-    (tool == "get_job_log").then(|| {
-        let read = read_args(tool, args)?;
-        Ok((
-            read.repository,
-            "Read an Actions job log window into the model context and session journal",
-        ))
-    })
-}
-
 impl Builtin for GithubMcp {
     fn name(&self) -> &'static str {
         SERVER
@@ -1072,16 +1056,28 @@ impl Builtin for GithubMcp {
     }
 
     fn effect(&self, tool: &str, args: &Value) -> Result<Option<String>> {
-        if let Some(needed) = action(tool, args) {
-            return needed.map(|(repo, description)| Some(format!("{description} in {repo}")));
+        if let Some(&(_, kind, description)) = WRITES.iter().find(|entry| entry.0 == tool) {
+            return write_args(args, kind)
+                .map(|(repo, _)| Some(format!("{description} in {repo}")));
         }
         read_args(tool, args).map(|_| None)
     }
 
     fn call(&self, tool: &str, args: &Value, cancel: &AtomicBool) -> Result<ToolResult> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
+        // Drive each call on its own caller; the shared worker keeps pooled
+        // transports alive between calls.
+        static RUNTIME: std::sync::OnceLock<std::io::Result<tokio::runtime::Runtime>> =
+            std::sync::OnceLock::new();
+        let runtime = RUNTIME
+            .get_or_init(|| {
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .thread_name("ev-github")
+                    .enable_all()
+                    .build()
+            })
+            .as_ref()
+            .map_err(|error| Error(error.to_string()))?;
         let value = if let Some(&(_, kind, _)) = WRITES.iter().find(|entry| entry.0 == tool) {
             let (repo, request) = write_args(args, kind)?;
             let (owner, name) = repository(&repo).map_err(|e| Error(e.to_string()))?;
@@ -1101,12 +1097,13 @@ impl Builtin for GithubMcp {
                 ))
                 .map_err(|e| {
                     let message = match e.reason {
-                        Some("github_write_delivery_uncertain") => format!("{e}\nWrite delivery is uncertain. {inspect}"),
-                        Some("github_write_create_applied_labels_unsent") => format!("{e}\n{inspect}"),
-                        Some("github_write_replay") => e.to_string(),
-                        Some("github_write_applied") => format!("{e}\nGitHub applied the write; do not resend it. Read the target in repository={repo:?} to verify the change."),
-                        Some("github_write_refused") => format!("{e}\nGitHub did not apply the write. Resolve the refusal before calling {tool} for repository={repo:?}."),
-                        _ => format!("{e}\nNo write was sent by this call. Resolve the reported problem before calling {tool} for repository={repo:?}."),
+                        Some(super::write_reason::DELIVERY_UNCERTAIN) => format!("{e}\nWrite delivery is uncertain. {inspect}"),
+                        Some(super::write_reason::CREATE_APPLIED_LABELS_UNSENT) => format!("{e}\n{inspect}"),
+                        Some(super::write_reason::REPLAY) => e.to_string(),
+                        Some(super::write_reason::APPLIED) => format!("{e}\nGitHub applied the write; do not resend it. Read the target in repository={repo:?} to verify the change."),
+                        Some(super::write_reason::REFUSED) => format!("{e}\nGitHub did not apply the write. Resolve the refusal before calling {tool} for repository={repo:?}."),
+                        None | Some(super::write_reason::NOT_SENT) => format!("{e}\nNo write was sent by this call. Resolve the reported problem before calling {tool} for repository={repo:?}."),
+                        Some(_) => format!("{e}\nWrite outcome was not classified. {inspect}"),
                     };
                     Error(format!("{message}\noperation_id={id}"))
                 })?;
@@ -1132,8 +1129,9 @@ impl Builtin for GithubMcp {
                     value.map_err(|e| Error(e.to_string()))
                 };
                 tokio::select! {
+                    biased;
+                    () = ev_provider::cancelled(cancel) => Err(Error("GitHub read cancelled".into())),
                     value = bounded => value,
-                    () = cancelled(cancel) => Err(Error("GitHub read cancelled".into())),
                 }
             })?
         };
@@ -1178,12 +1176,6 @@ fn write_result(status: &Value, id: &str, number: Option<u64>) -> Value {
 }
 
 const READ_DEADLINE: &str = "GitHub read exceeded its deadline; no snapshot was returned";
-
-pub(super) async fn cancelled(cancel: &AtomicBool) {
-    while !cancel.load(Ordering::Acquire) {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
 
 fn discussion(result: &mut Value, args: &ReadArgs) {
     discussion_window(result, args, 10, true);
@@ -1329,6 +1321,7 @@ fn reply(value: Value) -> Result<ToolResult> {
 mod tests {
     use super::*;
     use crate::github::tests::{Fixture, Reply, github, home, merge, run, service};
+    use std::sync::atomic::Ordering;
 
     const PULL: &str = "/repos/o/r/pulls/3";
     const MERGE: &str = "/repos/o/r/pulls/3/merge";
@@ -1813,8 +1806,19 @@ mod tests {
                 return github(world, req, url);
             }
             let page = &req.query["page"];
-            let rows = json!([{"filename":format!("file-{page}"),"status":"modified",
-                "additions":1,"deletions":0,"patch":"+hello"}]);
+            assert_eq!(req.query["per_page"], "100");
+            let rows = if page == "1" {
+                json!(
+                    (0..100)
+                        .map(|index| json!({"filename":format!("first-{index}"),
+                    "status":"modified","additions":1,"deletions":0}))
+                        .collect::<Vec<_>>()
+                )
+            } else {
+                assert_eq!(page, "2");
+                json!([{"filename":"file-2","status":"modified",
+                    "additions":1,"deletions":0,"patch":"+hello"}])
+            };
             if page == "1" {
                 Reply::Headers(
                     200,
@@ -1835,6 +1839,7 @@ mod tests {
                 .data
                 .unwrap();
             assert!(data["next"].is_null(), "{data}");
+            assert_eq!(data["page"], 6, "{data}");
             if path == "missing" {
                 assert_eq!(data["items"], json!([]));
                 assert!(data["note"].as_str().unwrap().contains("missing"));

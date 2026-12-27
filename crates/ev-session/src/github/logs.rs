@@ -152,7 +152,7 @@ impl Service {
             if let Some(log) = crate::lock(&self.kept_logs).get(&key) {
                 return Ok(log);
             }
-            let Ok(response) = self.downloads.get(location).send().await else {
+            let Ok(response) = super::send_read(self.downloads.get(location)).await else {
                 return Err("error");
             };
             match response.status().as_u16() {

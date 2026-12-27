@@ -31,6 +31,7 @@ pub(crate) mod mcp;
 mod review;
 mod search;
 mod warm;
+mod write_reason;
 mod writes;
 pub use attachments::{MAX_IMAGE_BYTES, PreviewRequest};
 
@@ -232,14 +233,16 @@ impl Service {
                 // a redirect is followed by hand, without the credential.
                 .redirect(reqwest::redirect::Policy::none())
                 .user_agent(concat!("ev/", env!("CARGO_PKG_VERSION")));
-            builder = builder.pool_max_idle_per_host(0);
-            if no_retry {
-                return builder
+            builder = if no_retry {
+                builder
+                    .pool_max_idle_per_host(0)
                     .retry(reqwest::retry::never())
-                    .build()
-                    .expect("build non-retrying GitHub mutation client");
-            }
-            builder.build().expect("build no-redirect GitHub client")
+            } else {
+                builder
+                    .pool_idle_timeout(Duration::from_secs(45))
+                    .retry(reqwest::retry::never())
+            };
+            builder.build().expect("build GitHub client")
         };
         Self {
             settings_path,
@@ -512,7 +515,7 @@ impl Service {
         Ok(login)
     }
 
-    /// One request, sent once.
+    /// REST reads can retry a dropped connection; writes are sent once.
     async fn request(
         &self,
         settings: &Settings,
@@ -539,7 +542,21 @@ impl Service {
         query: &[(&str, String)],
         body: Option<&Value>,
     ) -> std::result::Result<(StatusCode, HeaderMap, Vec<u8>), Transport> {
-        Self::send_github(self.github_request(settings, method, path, query), body).await
+        let read = method == Method::GET;
+        Self::send_github(
+            self.github_request(settings, method, path, query),
+            body,
+            read,
+        )
+        .await
+    }
+
+    async fn graphql_read(
+        &self,
+        settings: &Settings,
+        body: &Value,
+    ) -> std::result::Result<Answer, Transport> {
+        self.graphql(true, settings, body).await
     }
 
     async fn graphql_mutation(
@@ -547,14 +564,19 @@ impl Service {
         settings: &Settings,
         body: &Value,
     ) -> std::result::Result<Answer, Transport> {
-        let request = Self::build_github_request(
-            &self.mutations,
-            settings,
-            Method::POST,
-            graphql_path(settings),
-            &[],
-        );
-        let (status, headers, bytes) = Self::send_github(request, Some(body)).await?;
+        self.graphql(false, settings, body).await
+    }
+
+    async fn graphql(
+        &self,
+        read: bool,
+        settings: &Settings,
+        body: &Value,
+    ) -> std::result::Result<Answer, Transport> {
+        let client = if read { &self.client } else { &self.mutations };
+        let request =
+            Self::build_github_request(client, settings, Method::POST, graphql_path(settings), &[]);
+        let (status, headers, bytes) = Self::send_github(request, Some(body), read).await?;
         Ok(Answer {
             status,
             headers,
@@ -565,13 +587,19 @@ impl Service {
     async fn send_github(
         mut request: reqwest::RequestBuilder,
         body: Option<&Value>,
+        read: bool,
     ) -> std::result::Result<(StatusCode, HeaderMap, Vec<u8>), Transport> {
         if let Some(body) = body {
             request = request
                 .header("content-type", "application/json")
                 .body(serde_json::to_vec(body).unwrap_or_default());
         }
-        let response = request.send().await.map_err(|error| {
+        let response = if read {
+            send_read(request).await
+        } else {
+            request.send().await
+        };
+        let response = response.map_err(|error| {
             if error.is_connect() {
                 Transport::NotSent
             } else {
@@ -593,7 +621,12 @@ impl Service {
         path: &str,
         query: &[(&str, String)],
     ) -> reqwest::RequestBuilder {
-        Self::build_github_request(&self.client, settings, method, path, query)
+        let client = if method == Method::GET {
+            &self.client
+        } else {
+            &self.mutations
+        };
+        Self::build_github_request(client, settings, method, path, query)
     }
 
     fn build_github_request(
@@ -723,16 +756,7 @@ impl Service {
         let query = "query OpenCounts($owner:String!,$name:String!){repository(owner:$owner,name:$name){issues(first:1,states:OPEN){totalCount} pullRequests(first:1,states:OPEN){totalCount}}}";
         let body =
             json!({"query": query, "variables": {"owner": access.owner, "name": access.name}});
-        let Ok(answer) = self
-            .request(
-                &access.settings,
-                Method::POST,
-                graphql_path(&access.settings),
-                &[],
-                Some(&body),
-            )
-            .await
-        else {
+        let Ok(answer) = self.graphql_read(&access.settings, &body).await else {
             return (None, None);
         };
         if !answer.status.is_success() {
@@ -1409,6 +1433,20 @@ impl BoundedReadError {
             Self::Transport(error) => error.without_url().to_string(),
             Self::TooLarge => "GitHub's answer exceeds its size limit".into(),
         }
+    }
+}
+
+// A peer can close a pooled connection before the response headers. Only
+// replay a read, not an HTTP refusal, a failed connect, or a timeout.
+async fn send_read(request: reqwest::RequestBuilder) -> reqwest::Result<reqwest::Response> {
+    let Some(attempt) = request.try_clone() else {
+        return request.send().await;
+    };
+    match attempt.send().await {
+        Err(error) if error.is_request() && !error.is_connect() && !error.is_timeout() => {
+            request.send().await
+        }
+        result => result,
     }
 }
 

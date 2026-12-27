@@ -14,7 +14,7 @@ mod watch;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Condvar;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 
 const OWNER: &str = "o";
@@ -75,10 +75,19 @@ pub(crate) struct Fixture {
     gate: Arc<(Mutex<bool>, Condvar)>,
     stop: Arc<AtomicBool>,
     accept: Option<thread::JoinHandle<()>>,
+    accepted: Arc<AtomicUsize>,
 }
 
 impl Fixture {
     pub fn start(route: fn(&mut World, &Request, &str) -> Reply) -> Self {
+        Self::listen(route, false, Duration::ZERO)
+    }
+
+    fn listen(
+        route: fn(&mut World, &Request, &str) -> Reply,
+        keep_alive: bool,
+        round_trip: Duration,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -91,7 +100,9 @@ impl Fixture {
         }));
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
         let stop = Arc::new(AtomicBool::new(false));
+        let accepted = Arc::new(AtomicUsize::new(0));
         let accept = thread::spawn({
+            let accepted = accepted.clone();
             let (world, gate, stop, url) = (world.clone(), gate.clone(), stop.clone(), url.clone());
             move || {
                 while !stop.load(Ordering::Acquire) {
@@ -99,8 +110,26 @@ impl Fixture {
                         thread::sleep(Duration::from_millis(2));
                         continue;
                     };
+                    accepted.fetch_add(1, Ordering::Relaxed);
                     let (world, gate, url) = (world.clone(), gate.clone(), url.clone());
-                    thread::spawn(move || serve(stream, &world, &gate, route, &url));
+                    thread::spawn(move || {
+                        if !round_trip.is_zero() {
+                            // Model one extra round trip for a new connection.
+                            thread::sleep(round_trip);
+                        }
+                        stream.set_nonblocking(false).unwrap();
+                        stream.set_nodelay(true).unwrap();
+                        let mut reader = BufReader::new(stream);
+                        while serve(
+                            &mut reader,
+                            &world,
+                            &gate,
+                            route,
+                            &url,
+                            keep_alive,
+                            round_trip,
+                        ) {}
+                    });
                 }
             }
         });
@@ -110,6 +139,7 @@ impl Fixture {
             gate,
             stop,
             accept: Some(accept),
+            accepted,
         }
     }
 
@@ -147,17 +177,17 @@ fn wait_for_gate(gate: &(Mutex<bool>, Condvar)) {
 }
 
 fn serve(
-    stream: TcpStream,
+    reader: &mut BufReader<TcpStream>,
     world: &Mutex<World>,
     gate: &(Mutex<bool>, Condvar),
     route: fn(&mut World, &Request, &str) -> Reply,
     url: &str,
-) {
-    stream.set_nonblocking(false).unwrap();
-    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    keep_alive: bool,
+    round_trip: Duration,
+) -> bool {
     let mut line = String::new();
-    if reader.read_line(&mut line).is_err() {
-        return;
+    if !matches!(reader.read_line(&mut line), Ok(n) if n > 0) {
+        return false;
     }
     let mut parts = line.split_whitespace();
     let method = parts.next().unwrap_or_default().to_owned();
@@ -206,11 +236,14 @@ fn serve(
         ));
         route(&mut world, &request, url)
     };
-    let mut stream = stream;
+    if !round_trip.is_zero() {
+        thread::sleep(round_trip);
+    }
+    let stream = reader.get_mut();
     let (status, headers, body) = match reply {
         Reply::Raw(raw) => {
             let _ = stream.write_all(raw.as_bytes());
-            return;
+            return false;
         }
         Reply::HeldBody(body) => {
             let _ = write!(
@@ -220,12 +253,12 @@ fn serve(
             );
             wait_for_gate(gate);
             let _ = stream.write_all(body.as_bytes());
-            return;
+            return false;
         }
-        Reply::Drop => return,
+        Reply::Drop => return false,
         Reply::Hold => {
             wait_for_gate(gate);
-            return;
+            return false;
         }
         Reply::Json(status, value) => (status, String::new(), value.to_string()),
         Reply::Paged(value, next) => {
@@ -245,10 +278,115 @@ fn serve(
         }
         Reply::Headers(status, headers, value) => (status, headers, value.to_string()),
     };
-    let _ = write!(
-        stream,
-        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
+    let connection = if keep_alive { "keep-alive" } else { "close" };
+    let response = format!(
+        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: {connection}\r\n{headers}\r\n{body}",
         body.len()
+    );
+    stream.write_all(response.as_bytes()).is_ok() && keep_alive
+}
+
+#[test]
+fn pooled_reads_reuse_connections_and_writes_do_not() {
+    let fixture = Fixture::listen(
+        |world, request, url| match request.path.as_str() {
+            "/search/issues" => {
+                if world.extra == true {
+                    world.extra = Value::Null;
+                    return Reply::Drop;
+                }
+                Reply::Json(
+                    200,
+                    json!({"total_count": 0, "incomplete_results": false, "items": []}),
+                )
+            }
+            "/close-idle" => Reply::Raw(
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n{}".into(),
+            ),
+            "/probe" => Reply::Json(200, json!({})),
+            _ => github(world, request, url),
+        },
+        true,
+        Duration::ZERO,
+    );
+    let home = home();
+    let service = Arc::new(service(&fixture, home.path(), "t1"));
+    let mcp = mcp::GithubMcp::new(service.clone(), "s".into());
+    let args = json!({"repository":"o/r", "query":"test"});
+    let cancel = AtomicBool::new(false);
+    let read = || ev_mcp::Builtin::call(&mcp, "search_issues", &args, &cancel).unwrap();
+    let accepted = || fixture.accepted.load(Ordering::Relaxed);
+    read();
+    read();
+    assert_eq!(accepted(), 1);
+
+    // Close the connection as the next request arrives, before answering.
+    fixture.world.lock().unwrap().extra = json!(true);
+    read();
+    assert_eq!(accepted(), 2);
+    assert_eq!(fixture.count("GET", "/search/issues"), 4);
+
+    let settings = service.settings().unwrap();
+    run(async {
+        for _ in 0..2 {
+            let answer = service
+                .request(&settings, Method::POST, "/probe", &[], None)
+                .await
+                .unwrap();
+            assert!(answer.status.is_success());
+        }
+    });
+    assert_eq!(accepted(), 4);
+    assert_eq!(fixture.count("POST", "/probe"), 2);
+
+    // The server advertises keep-alive, then closes after the full response.
+    run(async {
+        service
+            .request(&settings, Method::GET, "/close-idle", &[], None)
+            .await
+            .unwrap();
+    });
+    let before = accepted();
+    read();
+    assert_eq!(accepted(), before + 1);
+}
+
+#[test]
+#[ignore = "loopback latency measurement with artificial round trips"]
+fn measure_mcp_connection_reuse() {
+    let fixture = Fixture::listen(
+        |world, request, url| match request.path.as_str() {
+            "/search/issues" => Reply::Json(
+                200,
+                json!({"total_count": 0, "incomplete_results": false, "items": []}),
+            ),
+            _ => github(world, request, url),
+        },
+        true,
+        Duration::from_millis(20),
+    );
+    let home = home();
+    let mcp = mcp::GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
+    let args = json!({"repository":"o/r", "query":"test"});
+    let cancel = AtomicBool::new(false);
+    let read = || ev_mcp::Builtin::call(&mcp, "search_issues", &args, &cancel).unwrap();
+    read();
+    let before = fixture.accepted.load(Ordering::Relaxed);
+    let mut latencies: Vec<_> = (0..50)
+        .map(|_| {
+            let start = Instant::now();
+            read();
+            start.elapsed().as_secs_f64() * 1_000.0
+        })
+        .collect();
+    latencies.sort_by(f64::total_cmp);
+    let accepted = fixture.accepted.load(Ordering::Relaxed) - before;
+    println!(
+        "n=50, accepted={accepted}, min={:.2}, median={:.2}, p95={:.2}, max={:.2} ms",
+        latencies[0],
+        f64::midpoint(latencies[24], latencies[25]),
+        latencies[47],
+        latencies[49]
     );
 }
 
