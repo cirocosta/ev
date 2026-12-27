@@ -668,7 +668,7 @@ fn title(session: &Value) -> String {
 }
 fn settled(previous: Option<&Notification>) -> Option<Notification> {
     let mut previous = previous?.clone();
-    if previous.kind == "question" {
+    if matches!(previous.kind.as_str(), "question" | "approval") {
         return None;
     }
     previous.actions.clear();
