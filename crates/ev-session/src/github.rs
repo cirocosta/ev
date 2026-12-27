@@ -10,7 +10,7 @@
 //! Every request names a repository. A file that lists repositories limits
 //! requests to those, including reads of the optional in-memory open pull
 //! request page; otherwise the credential decides.
-use crate::{ErrorCode, Result, SessionError};
+use crate::{ErrorCode, Result, SessionError, hex};
 use ev_protocol::valid_github_segment as valid_segment;
 use reqwest::{Method, StatusCode, header::HeaderMap};
 use serde::Deserialize;
@@ -1486,14 +1486,6 @@ fn credential(settings: &Settings) -> String {
     digest.update([0]);
     digest.update(settings.token.trim().as_bytes());
     hex(&digest.finalize()[..8])
-}
-
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::new(), |mut out, b| {
-        let _ = write!(out, "{b:02x}");
-        out
-    })
 }
 
 fn secure_url(url: &str) -> bool {

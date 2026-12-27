@@ -280,7 +280,7 @@ impl Session {
             ));
         }
         let mut description = describe(data)?;
-        let reference = sha256(data);
+        let reference = sha256_hex(data);
         description["ref"] = json!(reference);
         let directory = self.blob_directory();
         fs::create_dir_all(&directory)?;
@@ -371,7 +371,7 @@ fn read_blob_after_open(
     Read::by_ref(&mut file)
         .take((MAX_BLOB + 1) as u64)
         .read_to_end(&mut data)?;
-    if data.len() > MAX_BLOB || sha256(&data) != reference {
+    if data.len() > MAX_BLOB || sha256_hex(&data) != reference {
         return Err(SessionError::invalid(
             "attachment content does not match its reference",
         ));
@@ -400,8 +400,8 @@ impl Session {
     }
 }
 /// The hash that names an attachment, as [`crate::file_version`] computes one.
-pub(crate) fn sha256(data: &[u8]) -> String {
-    crate::github::hex(ring::digest::digest(&ring::digest::SHA256, data).as_ref())
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
+    crate::hex(ring::digest::digest(&ring::digest::SHA256, data).as_ref())
 }
 
 fn valid_reference(reference: &str) -> bool {

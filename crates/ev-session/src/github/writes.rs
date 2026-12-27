@@ -2296,7 +2296,7 @@ pub(super) fn valid_path(path: &str) -> bool {
 /// The digest of what a write asks for, to tell a retry from a reuse.
 fn fingerprint(repository: &str, request: &OperationRequest) -> Result<String> {
     let bytes = serde_json::to_vec(&(repository.to_ascii_lowercase(), request))?;
-    Ok(super::hex(&Sha256::digest(&bytes)))
+    Ok(crate::hex(&Sha256::digest(&bytes)))
 }
 
 #[cfg(test)]

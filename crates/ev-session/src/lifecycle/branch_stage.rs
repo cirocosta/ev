@@ -126,7 +126,7 @@ impl Manager {
             let mut data = Vec::new();
             file.take((crate::MAX_BLOB + 1) as u64)
                 .read_to_end(&mut data)?;
-            if data.len() > crate::MAX_BLOB || crate::blobs::sha256(&data) != reference {
+            if data.len() > crate::MAX_BLOB || crate::blobs::sha256_hex(&data) != reference {
                 return Err(SessionError::invalid("attachment hash mismatch"));
             }
             total += data.len();

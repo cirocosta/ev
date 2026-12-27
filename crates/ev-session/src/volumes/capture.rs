@@ -216,7 +216,7 @@ fn capture_digest<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> S
         hash.update(format!("{}:{name}:{}:", name.len(), bytes.len()));
         hash.update(bytes);
     }
-    github::hex(&hash.finalize())
+    crate::hex(&hash.finalize())
 }
 
 pub(super) fn verified_issue_bytes(
