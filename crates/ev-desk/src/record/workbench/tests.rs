@@ -38,7 +38,8 @@ fn parse(value: &Value) -> WorkbenchFile {
 
 #[test]
 fn current_workbench_reads_tabs_and_drafts() {
-    let file = parse(&saved_file());
+    let saved = saved_file();
+    let file = parse(&saved);
     let columns = &file.content.state.workbench.columns;
     assert_eq!(columns.len(), 2);
     assert_eq!(columns[0].tabs[0], Tab::Session(key("a")));
@@ -53,7 +54,11 @@ fn current_workbench_reads_tabs_and_drafts() {
     assert_eq!(columns[1].active, Some(Tab::Session(key("b"))));
     assert_eq!(columns[1].width, 420.5);
     assert_eq!(file.content.state.workbench.next_id, 3);
-    assert_eq!(file.content.state.workbench.groups[0].dock, Some(key("b")));
+    let groups = |value: &Value| value["content"]["state"]["workbench"]["groups"].clone();
+    assert_eq!(
+        groups(&serde_json::to_value(&file).unwrap()),
+        groups(&saved)
+    );
     assert_eq!(
         file.content.drafts["mac/a"],
         Draft::Inline("half a thought".into())
