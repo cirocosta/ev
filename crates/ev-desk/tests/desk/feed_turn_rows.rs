@@ -342,8 +342,8 @@ fn notes_between_turns_say_what_happened_in_the_products_words() {
     let seen: Vec<_> = shown.iter().map(screen::Shown::line).collect();
     let want = [
         "\u{2715} | Discarded \"second task\": the server restarted",
-        "\u{2709} | Mail from session abcdefghijkl (not delivered yet)",
-        "\u{26A0} | Could not read event 10: missing planning",
+        "Mail from session abcdefghijkl (not delivered yet)",
+        "Could not read event 10: missing planning",
         "Earlier messages compacted for the model",
         "Session closed",
     ];

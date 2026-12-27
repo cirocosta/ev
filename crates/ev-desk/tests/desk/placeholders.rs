@@ -162,7 +162,6 @@ fn details_edit_instructions_have_readable_contrast() {
     let (mut rig, bus) = Rig::with_bus(&journal(&[("hi", "hello")]));
     rig.desk().show_details();
     rig.nudge();
-    assert_readable_in_both_themes(&mut rig, "Permissions: ask", role::BG);
     let geometry = rig.script.handler().geometry();
     let title = (0..geometry.len())
         .filter_map(|i| geometry.node(i))

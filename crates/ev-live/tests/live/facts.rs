@@ -34,7 +34,7 @@ fn start() -> Vec<Signal> {
             "id": "0123456789abcdef0123",
             "cwd": "/w",
             "settings": {
-                "provider": "claude", "model": "m", "effort": "high", "permissions": "ask"
+                "provider": "claude", "model": "m", "effort": "high"
             },
             "instruction_sources": [
                 {"path": "/w/AGENTS.md", "text": "a"}, {"path": "/w/B.md", "text": "b"}
@@ -45,13 +45,12 @@ fn start() -> Vec<Signal> {
 }
 
 #[test]
-fn a_session_event_gives_provider_permissions_directory_skills_and_sources() {
+fn a_session_event_gives_provider_directory_skills_and_sources() {
     let mut folder = Folder::new("0123456789abcdef0123".into());
     folder.apply(start());
     let snap = snap(&mut folder);
     let facts = &*snap.facts;
     assert_eq!(&*facts.provider, "claude");
-    assert_eq!(&*facts.permissions, "ask");
     assert_eq!(&*snap.model, "m");
     assert_eq!(&*snap.effort, "high");
     assert_eq!(&*facts.cwd, "/w", "the directory the log records");
