@@ -107,7 +107,7 @@ The assistant has no **Archive** action. After restart the tab keeps your draft,
 
 ### The panel in the menu bar
 
-On macOS, click ev's menu-bar waves. The number counts sessions waiting for approval or an answer.
+On macOS, click ev's menu-bar waves. The number counts sessions waiting for an answer.
 **Needs You** lists the newest of these, and **Working** lists running sessions, not their helpers.
 Choose an assistant by name and machine: the local Default opens in quick chat; others open in Desk.
 The panel grows with the latest exchange. Scroll for older messages, or paste or drop images.
@@ -139,12 +139,11 @@ input ID; an earlier request may already have been accepted.
 Only one client controls a session at a time. If another viewer, terminal client, or parent session has
 control, Enter first asks you to confirm; Enter again takes control and sends. `/stop`, setting a goal,
 implementing a plan, and starting voice may likewise ask first. Typing `/plan` takes control
-immediately; Esc to stop, approvals, and question answers can also take control on the first action.
+immediately; Esc to stop and question answers can also take control on the first action.
 
 Type `/` to see suggestions. Use Up/Down and Enter or Tab to choose one. Use `/model` and `/effort` to
 set the next message's model or reasoning effort, `/stop` to interrupt, `/rename` to change the title,
-and `/help` to show suggestions. Desk does not change permissions in the composer; the Details tab
-reports the current mode.
+and `/help` to show suggestions.
 
 A running model turn shows **Thinking...** until its first reply, thought, or tool call.
 
@@ -153,8 +152,7 @@ A running model turn shows **Thinking...** until its first reply, thought, or to
 In an established session, type `!` as the first character, for example `!pwd`, to switch to **Shell
 mode**. Enter runs directly on the owning server in the session workspace, without asking a model.
 Leading space keeps it an ordinary message. While it runs, you may queue a normal message but cannot
-steer the shell. Shell mode itself doesn't queue or accept images and is unavailable in Plan mode
-and read-only sessions. If delivery was uncertain, check the feed; retrying the
+steer the shell. Shell mode itself doesn't queue or accept images and is unavailable in Plan mode. If delivery was uncertain, check the feed; retrying the
 unchanged retained draft keeps the request ID. For an interactive shell, [open a
 terminal](#open-a-terminal).
 
@@ -186,11 +184,11 @@ provider support and can't include photos. When the composer is empty, its promp
 **Pause**, **Resume**, **Edit**, or **Clear**. A stop, failure, or restart pauses the goal.
 Resuming preserves usage. Set an optional token cap with [goal commands](http-api-routes.md#goals).
 
-### Answer, approve, or attach an image
+### Answer or attach an image
 
 The turn waits for a blocking answer. **Decline to answer** tells the model you declined the entire question without taking control.
 On servers without guarded answers, Desk asks you to upgrade instead of sending the decline. The model keeps working during `ask_async`; your later reply steers or starts a turn.
-Choose Approve or Deny on approval cards. The bell returns to awaiting sessions; **Mark all read** updates their servers.
+The bell returns to awaiting sessions; **Mark all read** updates their servers.
 
 Paste a copied image with Cmd-V or drop image files onto a session. The chip reports preparation,
 upload, and failure; wait for completion or retry/remove a failed chip before sending. Desk scales the
@@ -360,7 +358,7 @@ Claude Code builds its own requests: **Context** is empty, **Journal** is comple
 
 ## Inspect a session and its timeline
 
-**Cmd-R** opens Details: model and permissions, goal and checklist, and working directory. A session with
+**Cmd-R** opens Details: model, goal and checklist, and working directory. A session with
 timers or tickers lists them under **Schedules**, each with its next run and latest results; pause,
 resume, or cancel them there. The [session guide](sessions.md) explains how to create them. Use the title
 editor to rename a session. Click the session ID there to copy it. Its context menu also has **Open
@@ -409,9 +407,9 @@ The sidebar starts with **New session** and the [Assistants](#the-assistant) sec
 **Settings** are at the bottom. Under **Sessions**, **Filter sessions** uses the top session's machine
 and labels. Each search word must match the title or machine name of the same session. A child match
 shows its top session. Use **Archive** to find archived work. Each row shows the title, then its state
-(**Approval**, **Question**, **Working**, **Failed**, **New result**, **Offline**) or age, and the
+(**Question**, **Working**, **Failed**, **New result**, **Offline**) or age, and the
 machine name for remote work when there is room. Open child sessions from their parent conversation;
-their approvals and questions show on the listed session. Open a session from the list or **Cmd-K**;
+their questions show on the listed session. Open a session from the list or **Cmd-K**;
 **Cmd-J** goes to a session needing you, even if the sidebar filters hide it. It clears only the filters that hide that session. **Cmd-B** toggles the sidebar. Click a tab to focus it, drag to
 a pane's center to move it, or to an edge to split that pane. Drag the divider to resize the neighbors.
 Esc cancels a drag. Cmd-W closes the focused surface first; closing a conversation tab does not archive

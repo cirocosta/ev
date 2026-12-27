@@ -8,9 +8,6 @@
 #   journal  where the session comes from:
 #              "gen:NAME"      scripts/parity-journals.py NAME
 #              "fixture:PATH"  a journal of the repository
-#              "live:approval" a session on the scripted local provider
-#                              (scripts/parity-mock-chat.py) that waits for
-#                              an approval of a long command
 #              "live:question" the same, waiting for a question
 #              ""              no session
 #   open     "session" (default when there is a journal): launch with
@@ -72,11 +69,6 @@ steps_new = ["hover 717 205"]
 id = "recorded-multiturn"
 title = "A recorded session: three turns, shell and edit calls, steering"
 journal = "fixture:crates/ev-protocol/tests/fixtures/multiturn.jsonl"
-
-[[scenario]]
-id = "decision-approval"
-title = "Decision: a pending approval of a long shell command"
-journal = "live:approval"
 
 [[scenario]]
 id = "decision-question"
