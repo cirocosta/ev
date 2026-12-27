@@ -111,12 +111,29 @@ fn automatic_github_maps_handle_empty_arrays_and_keep_call_limit() {
     assert!(eval_with(&map(&"0 ".repeat(32)), &limits, &mut host).is_ok());
     assert_eq!(host.calls.len(), 32);
     let error = eval_with(&map(&"0 ".repeat(33)), &limits, &mut host).unwrap_err();
-    assert!(error.message.contains("32 recipes"), "{error}");
+    assert_eq!(error.message, calls_exceeded(32, "tool calls"));
     let mixed = format!(r#"(do (call "read_file" {{}}) {})"#, map(&"0 ".repeat(32)));
     let error = eval_with(&mixed, &limits, &mut host).unwrap_err();
     assert!(error.message.contains("32 tool calls"), "{error}");
     assert_eq!(host.calls.len(), 32);
     assert_eq!(host.eager, 1);
+}
+
+#[test]
+fn automatic_github_maps_share_the_call_argument_budget() {
+    let source = format!(
+        r#"(let s (reduce s "x" i (slice (split ",,,,,,,,,,,,,,,,,,,,,," ",") 0 22) (concat s s))
+          (do (map x [1] (call "{GITHUB_READ}" {{}}))
+              (call "write_file" {{"a":(concat s (slice s 0 4194295))}})))"#
+    );
+    let mut host = DeferredFake::default();
+    let error = eval_with(&source, &Limits::default(), &mut host).unwrap_err();
+    assert_eq!(
+        error.message,
+        format!("program exceeds {MAX_CALL_ARGUMENTS} call argument bytes")
+    );
+    assert_eq!(host.calls.len(), 1);
+    assert_eq!(host.eager, 0);
 }
 
 #[test]

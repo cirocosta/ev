@@ -315,7 +315,7 @@ impl codemode::Host for Host<'_> {
             if deferred.recipe >= 32 || !identities.insert(deferred.recipe) {
                 return Err("invalid or duplicate deferred recipe identity".into());
             }
-            if deferred.arguments.len() > 64 << 10 {
+            if !deferred.from_call && deferred.arguments.len() > codemode::MAX_RECIPE_ARGUMENTS {
                 return Err("deferred arguments exceed 65536 bytes".into());
             }
             self.admit(&deferred.name)?;
@@ -324,7 +324,12 @@ impl codemode::Host for Host<'_> {
                 name: deferred.name.clone(),
                 arguments: serde_json::from_str(&deferred.arguments).map_err(|e| e.to_string())?,
             };
-            let prepared = self.tools.prepare_read(&call).map_err(|e| e.to_string())?;
+            let prepared = if deferred.from_call {
+                self.tools.prepare_read_for_call(&call)
+            } else {
+                self.tools.prepare_read(&call)
+            }
+            .map_err(|e| e.to_string())?;
             requests.push(coordinator::Request {
                 recipe: deferred.recipe,
                 call,

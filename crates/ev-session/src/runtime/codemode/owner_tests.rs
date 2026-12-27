@@ -548,7 +548,13 @@ impl ev_mcp::Builtin for GithubGate {
         ev_protocol::independent_github_read(name)
     }
 
-    fn effect(&self, name: &str, _: &Value) -> ev_mcp::Result<Option<String>> {
+    fn effect(&self, name: &str, args: &Value) -> ev_mcp::Result<Option<String>> {
+        if args.get("invalid").is_some() {
+            return Err(ev_mcp::Error::Message(format!(
+                "unknown field invalid: {}",
+                "x".repeat(2100)
+            )));
+        }
         Ok((name == "add_comment").then(|| "fixture write".into()))
     }
 
@@ -728,6 +734,45 @@ const DEFER_PAIR: &str = r#"(map reply (resolve [(defer "mcp__ev_github__get_iss
 
 const AUTO_PAIR: &str = r#"(map x ["a" "b"]
   (get (call "mcp__ev_github__get_issue" {"id":x}) "data" "id"))"#;
+
+#[test]
+fn github_automatic_map_preserves_call_errors() {
+    let fixture = Fixture::new();
+    let (tools, _open) = github_tools(&fixture.root);
+    let mut mismatches = Vec::new();
+    for (args, offered, selected, expected) in [
+        ("{}", false, true, "not offered"),
+        ("{}", true, false, "unknown tool"),
+        ("[]", true, true, "call needs an argument object"),
+        (
+            r#"{"invalid":(reduce s "x" i (split ",,,,,,,,,,,,,,,," ",") (concat s s))}"#,
+            true,
+            true,
+            "unknown field invalid",
+        ),
+    ] {
+        let offered = if offered { tools.specs() } else { Vec::new() };
+        let unselected = ToolSet::new(fixture.root.clone(), BTreeMap::new());
+        let tools = if selected { &*tools } else { &unselected };
+        let run = |tool: &str| {
+            let source = format!(r#"(let t "{READ}" (map x [1] (call {tool} {args})))"#);
+            let mut host = Host::new(&fixture.session, tools, "outer", &offered, &fixture.cancel);
+            Program::compile(&source, &Limits::default())
+                .unwrap()
+                .run(&mut host, &fixture.cancel)
+                .unwrap_err()
+                .message
+        };
+        let serial = run("t");
+        assert!(serial.contains(expected), "{serial}");
+        let rewritten = run(&format!("\"{READ}\""));
+        if rewritten != serial {
+            mismatches.push((expected, serial, rewritten));
+        }
+    }
+    fixture.finish();
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+}
 
 #[test]
 fn github_automatic_map_overlaps_and_matches_serial_results() {

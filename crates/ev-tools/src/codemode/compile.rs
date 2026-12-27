@@ -53,6 +53,7 @@ pub enum Op {
     Not,
     Json,
     Call,
+    DeferCall,
     TryCall,
     Defer,
     Resolve,
@@ -549,6 +550,7 @@ impl Spanned {
 // Parentheses cannot occur in a source name.
 const PAIR: &str = "(map pair)";
 const REPLY: &str = "(map reply)";
+const DEFER_CALL: &str = "(map defer call)";
 
 /// Finds the eager call while recording the body bindings visible to it.
 fn eager_call<'a>(e: &'a mut Spanned, locals: &mut Vec<&'a Spanned>) -> Option<&'a mut Spanned> {
@@ -680,7 +682,7 @@ impl Compiler {
             span(Node::List(tail), at)
         };
         let call_at = call.at;
-        let recipe = form("defer", vec![tool.clone(), args.clone()], call_at);
+        let recipe = form(DEFER_CALL, vec![tool.clone(), args.clone()], call_at);
         *call = name(REPLY, call_at);
         let pair = form("list", vec![item.clone(), recipe], at);
         let pairs = form("map", vec![item.clone(), array.clone(), pair], at);
@@ -981,6 +983,7 @@ impl Compiler {
             "json" => (Op::Json, Some((1, "string"))),
             "call" => (Op::Call, Some((2, "\"tool_name\" argument_object"))),
             "try-call" => (Op::TryCall, Some((2, "\"tool_name\" argument_object"))),
+            DEFER_CALL => (Op::DeferCall, None),
             "defer" => (Op::Defer, Some((2, "\"tool_name\" argument_object"))),
             "resolve" => (Op::Resolve, Some((1, "value"))),
             "split" => (Op::Split, Some((2, "string separator"))),

@@ -296,7 +296,13 @@ impl Vm<'_> {
         // these scan or build data; charge their operands, not what lies beneath.
         let operands = match op {
             Op::Keys | Op::Json | Op::Reverse | Op::Flatten | Op::Has => 1,
-            Op::Split | Op::Join | Op::Contains | Op::Call | Op::TryCall | Op::Defer => 2,
+            Op::Split
+            | Op::Join
+            | Op::Contains
+            | Op::Call
+            | Op::DeferCall
+            | Op::TryCall
+            | Op::Defer => 2,
             Op::Assoc => 3,
             Op::Concat(n) | Op::Num(n) => n as usize,
             _ => 0,
@@ -625,10 +631,14 @@ impl Vm<'_> {
                 )?;
                 stack.push(resolved);
             }
-            Op::Call | Op::TryCall => {
+            Op::Call | Op::DeferCall | Op::TryCall => {
                 let arguments = pop(stack);
                 let name = pop(stack);
-                let form = if op == Op::Call { "call" } else { "try-call" };
+                let form = if op == Op::TryCall {
+                    "try-call"
+                } else {
+                    "call"
+                };
                 let Value::Str(name) = name else {
                     return Err(format!("{form} needs a tool name string"));
                 };
@@ -657,10 +667,12 @@ impl Vm<'_> {
                 )?;
                 self.arguments += encoded.len();
                 budget.bytes(encoded.len())?;
-                stack.push(if op == Op::Call {
-                    envelope(self.host.call(&name, &encoded)?, budget)?
-                } else {
+                stack.push(if op == Op::TryCall {
                     tried(self.host.try_call(&name, &encoded)?, budget)?
+                } else if op == Op::DeferCall && self.host.can_defer(&name) {
+                    self.recipes.register(&name, encoded, true, budget)?
+                } else {
+                    envelope(self.host.call(&name, &encoded)?, budget)?
                 });
             }
             Op::Start(kind) => {

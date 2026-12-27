@@ -36,6 +36,15 @@ impl ToolSet {
     }
 
     pub fn prepare_read(&self, call: &ToolCall) -> Result<PreparedRead> {
+        self.prepare_read_inner(call, false)
+    }
+
+    /// Prepare a compiler-generated read with ordinary call diagnostics.
+    pub fn prepare_read_for_call(&self, call: &ToolCall) -> Result<PreparedRead> {
+        self.prepare_read_inner(call, true)
+    }
+
+    fn prepare_read_inner(&self, call: &ToolCall, from_call: bool) -> Result<PreparedRead> {
         if !call.arguments.is_object() {
             return Err(ToolError(
                 "deferred read arguments must be an object".into(),
@@ -60,7 +69,13 @@ impl ToolSet {
             name if let Some(extension) = self.deferred_mcp(name) => match extension.effect(call) {
                 Some(Ok(None)) => Read::Mcp(extension.clone(), call.clone()),
                 Some(Err(error)) => {
-                    return Err(ToolError(format!("{name} failed: error: {error}")));
+                    let text = format!("error: {error}");
+                    let text = if from_call {
+                        crate::cap_at(&text, 2048)
+                    } else {
+                        text
+                    };
+                    return Err(ToolError(format!("{name} failed: {text}")));
                 }
                 _ => return Err(ToolError(format!("deferred reads cannot call {name:?}"))),
             },

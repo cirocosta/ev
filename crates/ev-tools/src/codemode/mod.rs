@@ -209,6 +209,8 @@ pub struct DeferredCall {
     pub recipe: u32,
     pub name: String,
     pub arguments: String,
+    /// The compiler generated this recipe from a call, not an explicit defer.
+    pub from_call: bool,
 }
 
 /// A durably completed reply, associated by identity rather than completion order.

@@ -35,8 +35,7 @@ impl Recipes {
             return Err("defer needs an argument object".into());
         }
         arguments.concrete()?;
-        let recipe = u32::try_from(self.entries.len()).expect("bounded recipe count");
-        if recipe >= CODEMODE_MAX_RECIPES {
+        if self.entries.len() >= CODEMODE_MAX_RECIPES as usize {
             return Err(super::calls_exceeded(CODEMODE_MAX_RECIPES, "recipes"));
         }
         let limit = budget.room().min(MAX_RECIPE_ARGUMENTS);
@@ -49,12 +48,24 @@ impl Recipes {
             }
         })?;
         budget.bytes(encoded.len())?;
+        self.register(name, encoded, false, budget)
+    }
+
+    pub(super) fn register(
+        &mut self,
+        name: &str,
+        arguments: String,
+        from_call: bool,
+        budget: &mut Budget,
+    ) -> Result<Value, String> {
+        let recipe = u32::try_from(self.entries.len()).expect("bounded recipe count");
         budget.values(1)?;
         self.entries.push(Recipe {
             call: DeferredCall {
                 recipe,
                 name: name.to_string(),
-                arguments: encoded,
+                arguments,
+                from_call,
             },
             reply: None,
         });
@@ -79,7 +90,9 @@ impl Recipes {
             .filter(|(entry, demanded)| *demanded && entry.reply.is_none())
             .map(|(entry, _)| entry.call.clone())
             .collect();
-        let count = u32::try_from(requests.len()).expect("bounded recipe count");
+        // generated recipes spent their call budget when compiled call ops ran.
+        let count = u32::try_from(requests.iter().filter(|call| !call.from_call).count())
+            .expect("bounded recipe count");
         if count > call_limit.saturating_sub(*calls) {
             return Err(super::calls_exceeded(call_limit, "tool calls"));
         }
