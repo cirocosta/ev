@@ -104,6 +104,21 @@ stay within the skill directory. A skill cannot grant tool permissions.
 See the [discovery code](../crates/ev-tools/src/skills.rs) for supported
 directories and bounds.
 
+### Default skills
+
+The server installs these in `$EV_HOME/skills` when it starts:
+
+- `ev-git-commit` turns working-tree changes into logical local commits.
+- `ev-gh-submit-pr` opens or updates the branch's pull request.
+- `ev-gh-review-pr` reviews a pull request, and posts the review if asked.
+
+The two pull request skills need the [GitHub tools](#built-in-github-mcp),
+which Claude Code sessions do not have.
+A new server version updates a skill you have not changed. A skill you edit,
+replace, or delete stays as you left it. To get ev's version back, delete the
+skill's directory and its entry in `$EV_HOME/skills/.ev-defaults.json`, then
+restart the server.
+
 ## Code mode
 
 `codemode` evaluates a bounded Lisp-like expression and returns its
@@ -255,18 +270,19 @@ rather than subscribing to HTTP change notifications.
 
 ## GitHub
 
-Save a private `$EV_HOME/github.json` on the server. A signed-in GitHub
-CLI is enough for GitHub.com:
+Run `gh auth login` on the server's machine. There is nothing else to set
+up: EV uses the active account and can do what that login permits. Any
+client admitted by EV acts through it.
+
+An optional private `$EV_HOME/github.json` changes that. `repositories`
+limits EV to the ones it lists, which are also those the iOS library and
+the warmed pull request list show. `token` replaces the CLI's login, and a
+GitHub Enterprise server needs one with its `web_url` and `api_url`. Use
+HTTPS except for a local fixture.
 
 ```json
 {"repositories":["owner/repository"]}
 ```
-
-The repository list is a server allowlist. Add a scoped `token` only
-when needed; a non-GitHub.com origin needs its own token. Use HTTPS
-except for a local fixture. The server's GitHub credential decides
-what readers and writers can do. Any client admitted by EV can act
-through that credential against allowed repositories.
 
 Read and comment from the native clients, or put a repository, issue,
 or pull request into a [session workspace](sessions.md). A pull request
@@ -293,7 +309,7 @@ to `ev_github` to search it without waiting on other servers), then enable
 individual tools with `mcp_select_tool` (for example,
 `{"server":"ev_github","tool":"get_issue"}`). There is no MCP process,
 external endpoint, or separate login. Calls use the same server GitHub
-service and repository allowlist as the native clients.
+service as the native clients.
 
 For issue-to-PR work:
 
@@ -320,7 +336,8 @@ For issue-to-PR work:
    snapshot is incomplete, and `get_body` returns longer text by byte
    window; a next window needs the `body_version` of the one before, and
    is refused if the body was edited. Use `get_checks` to identify Actions jobs
-   and `list_pull_files` to inspect changed files and a selected patch.
+   and `list_pull_files` to inspect changed files, with one patch by `path`
+   or, with `patches`, all of a page's patches that fit the reply.
    `get_job_log` reads a window of at most 8 KiB in the original log. Only
    `state: readable` includes a `segment`. For later text, pass `segment.end` as `offset` until it
    reaches `segment.total`. For earlier text, pass `segment.offset` as `before`
@@ -332,6 +349,13 @@ For issue-to-PR work:
    another bounded watch until the requested deadline, handoff, or a
    blocker. To resume in the same session, use the last observed head and
    comment/review IDs from its history. Nothing polls after the turn ends.
+
+`submit_review` takes up to 50 inline `comments` and posts them with the
+summary as one review. Before asking for approval, ev refuses a review whose
+pull request closed or whose head moved, an approval or change request on the
+account's own pull request, and any comment outside the diff. It names every
+misplaced comment and the lines that can take one, and checks again before
+sending.
 
 Writes (including issue edits, comments, reviews, labels, and marking a
 PR ready) require a human decision even in full-access sessions. The write
