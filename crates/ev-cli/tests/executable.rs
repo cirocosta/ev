@@ -3267,10 +3267,10 @@ fn ask_and_wait_report_provider_retry_on_stderr() {
         .unwrap()
         .read_to_end(&mut stdout)
         .unwrap();
-    let waited = checked(waiter.wait_with_output().unwrap());
-    assert_eq!(json_result(&stdout), json_result(&waited.stdout));
+    let output = checked(waiter.wait_with_output().unwrap());
+    assert_eq!(json_result(&stdout), json_result(&output.stdout));
     assert_eq!(json_result(&stdout)["answer"], "the answer");
-    for stderr in [stderr, String::from_utf8(waited.stderr).unwrap()] {
+    for stderr in [stderr, String::from_utf8(output.stderr).unwrap()] {
         let lines: Vec<_> = stderr
             .lines()
             .filter(|line| line.contains("provider retry"))

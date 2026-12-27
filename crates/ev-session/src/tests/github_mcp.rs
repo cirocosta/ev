@@ -14,7 +14,7 @@ fn call(id: &str, name: &str, arguments: Value) -> Message {
 }
 
 #[test]
-fn github_mcp_watch_jumps_to_recent_discussion_and_rechecks_pins() {
+fn github_mcp_watch_jumps_to_recent_discussion_with_one_pull_read() {
     use crate::github::tests::{Reply, Request, World};
     use ev_mcp::Builtin as _;
     fn upstream(world: &mut World, request: &Request, url: &str) -> Reply {
@@ -41,21 +41,7 @@ fn github_mcp_watch_jumps_to_recent_discussion_and_rechecks_pins() {
                 )
             };
         }
-        let mut reply = github(world, request, url);
-        if request.path == "/repos/o/r/pulls/3" && world.listed.is_some() {
-            world.next_id += 1;
-            if world.next_id.is_multiple_of(2)
-                && let Reply::Json(_, body) = &mut reply
-            {
-                let side = if world.listed == Some(1) {
-                    "head"
-                } else {
-                    "base"
-                };
-                body[side]["sha"] = json!("3".repeat(40));
-            }
-        }
-        reply
+        github(world, request, url)
     }
     let fixture = Fixture::start(upstream);
     let home = home();
@@ -70,7 +56,7 @@ fn github_mcp_watch_jumps_to_recent_discussion_and_rechecks_pins() {
             &AtomicBool::new(false),
         )
     };
-    for calls in [2, 4] {
+    for polls in 1..=2 {
         let data = watch().unwrap().data.unwrap();
         assert_eq!(data["comments"][0]["id"], 1001);
         assert_eq!(data["comments"].as_array().unwrap().len(), 11);
@@ -78,16 +64,11 @@ fn github_mcp_watch_jumps_to_recent_discussion_and_rechecks_pins() {
         assert_eq!(data["threads"][0]["comments"].as_array().unwrap().len(), 6);
         assert_eq!(data["discussion_upstream"]["comments"]["page"], 51);
         assert_eq!(data["complete"], false);
-        assert_eq!(fixture.count("GET", "/repos/o/r/issues/3/comments"), calls);
-    }
-    for side in [1, 2] {
-        fixture.world.lock().unwrap().listed = Some(side);
-        assert!(
-            watch()
-                .expect_err("pins moved")
-                .to_string()
-                .contains("changed during the watch")
+        assert_eq!(
+            fixture.count("GET", "/repos/o/r/issues/3/comments"),
+            2 * polls
         );
+        assert_eq!(fixture.count("GET", "/repos/o/r/pulls/3"), polls);
     }
 }
 
