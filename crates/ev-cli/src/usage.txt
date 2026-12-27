@@ -4,6 +4,7 @@ Usage:
   ev [flags] [PROMPT]  Without a terminal, quote a multi-word prompt, use ev ask, or put -- before its first word.
   ev ask [--json] [--stdin] [--plan] [flags] [PROMPT]  --json: one JSON object on stdout, with session, turn, status, answer, usage. --plan: Plan mode before the prompt
   ev ask --id ID|PREFIX|last [flags] [PROMPT]  Continues that idle session, taking control of it
+  ev steer [--json] [--stdin] ID|PREFIX|last [PROMPT]  Takes control and sends a message to the running turn, without waiting for its answer. --stdin appends piped text; --json prints session and turn.
   ev decide [flags] QUESTION  Jev's answer as JSON; exits 0 yes, 1 no or uncertain, 3 failed
   ev assistant [--remote NAME] [flags] [PROMPT]  This machine's assistant, or NAME's: one conversation that never ends. With no terminal, prints the answer to PROMPT and takes --json, --stdin and --plan. The word assistant also works wherever a session ID does.
   ev resume [--observe] [flags] [ID|PREFIX|last]  Follow a session. --observe leaves its controller in place.

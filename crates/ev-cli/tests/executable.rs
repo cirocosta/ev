@@ -3112,6 +3112,128 @@ fn ask_json_with_an_id_reports_the_turn_it_ran() {
     );
 }
 
+#[test]
+fn steer_takes_control_without_ending_the_waiting_ask() {
+    for json in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        local_home(root);
+        let (release, held) = mpsc::channel();
+        let (started, running) = mpsc::channel();
+        let mut first = true;
+        let provider =
+            fixture_chat(root, 2, move |body| {
+                if std::mem::take(&mut first) {
+                    started.send(()).unwrap();
+                    held.recv_timeout(Duration::from_secs(35)).unwrap();
+                    return tool_call("shell", &json!({"command":"pwd"}));
+                }
+                let expected = if json {
+                    "second instruction\n\ncontext"
+                } else {
+                    "second instruction"
+                };
+                assert!(
+                    body["messages"].as_array().unwrap().iter().any(|message| {
+                        message["role"] == "user" && message["content"] == expected
+                    }),
+                    "{body}"
+                );
+                json!({"role":"assistant","content":"final answer"})
+            });
+        let mut flags = vec!["--permissions", "full-access", "first instruction"];
+        if json {
+            flags.insert(0, "--json");
+        }
+        let mut ask = RunningAsk::spawn(root, &flags);
+        running.recv_timeout(Duration::from_secs(15)).unwrap();
+        let before = listed(&ask.server.0, &ask.session);
+        assert_ne!(before.turn, "");
+        let steered = if json {
+            let (reader, mut writer) = std::io::pipe().unwrap();
+            writer.write_all(b"context\n").unwrap();
+            drop(writer);
+            let mut ev = command(root);
+            ev.stdin(reader)
+                .args(["steer", "--stdin", "--json", "last", "second instruction"]);
+            checked(bounded(ev))
+        } else {
+            checked(run(
+                root,
+                &["steer", &ask.session[..8], "second instruction"],
+            ))
+        };
+        if json {
+            assert_eq!(
+                json_result(&steered.stdout),
+                json!({"session":ask.session,"turn":before.turn})
+            );
+        } else {
+            assert_eq!(
+                String::from_utf8_lossy(&steered.stdout),
+                format!("ev: steered {}\n", ask.session)
+            );
+        }
+        let after = listed(&ask.server.0, &ask.session);
+        assert_ne!(before.controller, after.controller);
+        assert_eq!(before.turn, after.turn);
+        assert!(ask.child.try_wait().unwrap().is_none());
+        release.send(()).unwrap();
+        let (status, stderr) = ask.finish();
+        assert!(status.success(), "{stderr}");
+        provider.join().unwrap();
+        let mut stdout = Vec::new();
+        ask.child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_end(&mut stdout)
+            .unwrap();
+        let ends = turn_ends(root, &ask.session);
+        assert_eq!(ends.len(), 1);
+        if json {
+            assert_eq!(
+                json_result(&stdout),
+                json!({
+                    "session":ask.session,"turn":before.turn,"status":"done",
+                    "answer":"final answer","usage":usage_of(&ends),
+                })
+            );
+        } else {
+            assert_eq!(stdout, b"final answer\n");
+        }
+    }
+}
+
+#[test]
+fn steer_on_an_idle_session_suggests_ask() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let id = "0123456789abcdef0123456789abcdef";
+    local_home(root);
+    let (listener, info, sessions) = fixture_server(root, id);
+    let row = serde_json::from_str::<Vec<Value>>(&sessions)
+        .unwrap()
+        .remove(0);
+    let server = close_fixture(
+        listener,
+        info,
+        vec![(format!("GET /v1/sessions/{id}"), "200 OK", row)],
+        None,
+    );
+    let output = run(root, &["steer", id, "second instruction"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, b"");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("idle")
+            && stderr.contains(&format!("ev ask --id {id} \"second instruction\"")),
+        "{stderr}"
+    );
+    drop(std::os::unix::net::UnixStream::connect(root.join("state/ev.sock")).unwrap());
+    assert_eq!(server.join().unwrap(), 0);
+}
+
 /// The session exists, so the refusal is an object a script can act on.
 #[test]
 fn ask_json_names_a_session_that_is_not_idle() {

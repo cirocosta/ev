@@ -38,6 +38,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "serve",
     "sessions",
     "show",
+    "steer",
     "stop",
     "top",
     "version",
@@ -128,6 +129,7 @@ pub fn run(input: &[String]) -> Result<()> {
         )?),
         "dictate" => crate::dictate::run(rest),
         "ask" => App::ask(rest),
+        "steer" => App::steer(rest),
         // its exit status 1 means no, so failures take another, and only
         // a yes exits 0, help included.
         "decide" => App::judge(rest).map_err(|error| match error {
@@ -672,6 +674,75 @@ impl App {
             std::thread::sleep(2 * STOP_WAIT);
         }
         result.and(reported)
+    }
+
+    fn steer(input: &[String]) -> Result<()> {
+        let mut args = Args::prompt(input, &["json", "stdin"])?;
+        if args.words.is_empty() {
+            return Err(Error::Usage(
+                "steer requires a session ID, prefix, or last".into(),
+            ));
+        }
+        let reference = args.words.remove(0);
+        let prompt = session_prompt(&args)?;
+        if prompt.is_empty() {
+            return Err(Error::Usage("steer requires a prompt".into()));
+        }
+        let app = Self::find()?;
+        let (client, session, machine) = app.locate_to_read(&args, &reference)?;
+        match session.status.as_str() {
+            "closed" => return Err(Error::Message("the session is closed".into())),
+            "idle" => {
+                args.set_remote(machine);
+                let ask = session_command("ask --id", &args, &session.id);
+                let quoted = if prompt.contains(['"', '\\', '$', '`', '!']) {
+                    ev_remote::ssh::shell_quote(&prompt)
+                } else {
+                    format!("\"{prompt}\"")
+                };
+                let separator = if prompt.starts_with('-') { "-- " } else { "" };
+                return Err(Error::Message(format!(
+                    "the session is idle; {ask} {separator}{quoted} continues it"
+                )));
+            }
+            _ if session.turn.is_empty() => {
+                return Err(Error::Message(format!(
+                    "the session's status is {}; there is no running turn to steer",
+                    session.status
+                )));
+            }
+            _ => {}
+        }
+        require_session_inputs(&client)?;
+        let input = Input {
+            id: ev_client::new_input_id(),
+            text: prompt,
+            mode: ev_protocol::STEER.into(),
+            turn: Some(session.turn.as_str().into()),
+            ..Input::default()
+        };
+        client
+            .submit(
+                &session.id,
+                &input,
+                ev_client::SubmitOptions {
+                    expected_incarnation: Some(session_incarnation(&session)?),
+                    take_control: true,
+                    ..Default::default()
+                },
+            )
+            .map_err(|failure| failure.error)?;
+        let mut out = std::io::stdout().lock();
+        if args.flag("json") {
+            writeln!(
+                out,
+                "{}",
+                serde_json::json!({"session": session.id, "turn": session.turn})
+            )?;
+        } else {
+            writeln!(out, "ev: steered {}", session.id)?;
+        }
+        Ok(())
     }
 
     /// Runs `prompt` in the session `ev ask` made or found.
@@ -2008,6 +2079,13 @@ fn follow_turn(
         else {
             return Ok(false);
         };
+        // applying a user message removes its input from the queue. A steer
+        // delivered into the active turn does not replace the ask's input.
+        let steering = event.kind == TYPE_MESSAGE
+            && state.turn.is_some()
+            && state.queue().iter().any(|queued| {
+                queued.mode == ev_protocol::STEER && queued.id == delivered_input(&event)
+            });
         if event.persisted() {
             state.apply(&event).map_err(|error| {
                 Error::Turn(
@@ -2037,7 +2115,9 @@ fn follow_turn(
             return Ok(false);
         }
         let owned = delivered;
-        mark_delivered(&event, &input.id, &mut delivered, resume)?;
+        if !steering {
+            mark_delivered(&event, &input.id, &mut delivered, resume)?;
+        }
         match event.kind.as_str() {
             ev_protocol::TYPE_CHILD_ACTIVITY => {
                 if let Some(activity) = &event.child_activity {
@@ -2045,7 +2125,14 @@ fn follow_turn(
                 }
             }
             TYPE_MESSAGE | TYPE_CODEMODE_CALL | TYPE_STATUS if owned => observe(&event)?,
-            TYPE_APPROVAL | TYPE_QUESTION if owned => unattended_response(client, session, &event)?,
+            TYPE_APPROVAL | TYPE_QUESTION if owned => {
+                if let Err(error) = unattended_response(client, session, &event) {
+                    if error.write_refusal_code() != Some("not_controller") {
+                        return Err(error.into());
+                    }
+                    say!("ev: another client controls this session; {resume} to respond");
+                }
+            }
             TYPE_DISCARD
                 if event
                     .discard
