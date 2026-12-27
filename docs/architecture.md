@@ -20,6 +20,7 @@ the workspace [manifest](../Cargo.toml) identifies the revision.
 | HTTP and daemon | [ev-server](../crates/ev-server/src/lib.rs); routes, authentication, transport and lifecycle |
 | Session authority | [ev-session](../crates/ev-session/src/lib.rs); journals, turns, recovery and subscriptions |
 | Execution | [ev-tools](../crates/ev-tools/src/lib.rs) and browser, desktop and MCP extensions; provider calls and credentials in [ev-provider](../crates/ev-provider/src/lib.rs) |
+| Code-mode language | [ev-lisp](../crates/ev-lisp/src/lib.rs); compiler, virtual machine, recordings and [debugger](lisp.md), with no ev dependency. `ev-tools` adapts it into the `codemode` tool |
 | Host state and remote servers | [ev-store](../crates/ev-store/src/lib.rs) owns projects, volumes, schedules and notifications, not session history; [ev-remote](../crates/ev-remote/src/lib.rs) handles SSH transports and worker bundles |
 | Desktop | `ev-desk` owns presentation and policy; `ev-live` is its drawing-independent data plane; `ev-edit` is the document editor and preview |
 | Native phone | [EvKit](../apps/ios/EvKit/Package.swift) owns wire and following; `EvMobile` owns UI, drafts, selection and audio |
