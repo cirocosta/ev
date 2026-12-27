@@ -132,6 +132,10 @@ and the viewer's tool verb together. For provider or prompt changes,
 keep the workspace's fixtures in the checks; `EV_PROMPT_LAB` can
 override selected prompt files on a scratch server without a rebuild.
 
+Keep long instructions out of Rust source: put them in descriptively
+named Markdown files in the owning crate's `prompts/` directory and
+load them with `include_str!`. Keep short tool descriptions beside their schemas.
+
 Use descriptive names and small direct functions. Keep blocking work
 outside session locks and UI code. Trace the last caller and stored
 data before removing a legacy path. In the commit message, name the
