@@ -1,6 +1,6 @@
 //! completed questions disclose full answers; read-only pending rows offer no action.
 
-use crate::common::{approval_waits::Harness, rest::assert_rests, screen};
+use crate::common::{question_journal::Harness, rest::assert_rests, screen};
 use ev_desk::feed::hit::Hit;
 use ev_desk::theme::role;
 use ev_live::RowBody;

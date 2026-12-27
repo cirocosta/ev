@@ -360,7 +360,6 @@ const CONTROLS: &[Specimen] = &[
         "Message actions · keyboard focus",
         "Open message actions",
     ),
-    Specimen(NoMark, "Approval", "Requested approval · shell"),
     Specimen(
         NoMark,
         "Folded turn · done (no status dot)",

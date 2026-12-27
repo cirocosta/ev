@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    AppendClass, Arc, Config, Decision, Input, Manager, Mutex, Parent, RemoteChildren,
-    RemoteHandle, Settings, Value, fs, json, new_id,
+    AppendClass, Arc, Config, Input, Manager, Mutex, Parent, RemoteChildren, RemoteHandle,
+    Settings, Value, fs, json, new_id,
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -74,9 +74,6 @@ impl RemoteChildren for Machines {
     fn observe(&self, _: &RemoteHandle, _: &AtomicBool) -> Result<Value> {
         unreachable!()
     }
-    fn decide(&self, _: &RemoteHandle, _: Decision, _: &AtomicBool) -> Result<()> {
-        unreachable!()
-    }
     fn stop(&self, _: &RemoteHandle, _: &AtomicBool) -> Result<()> {
         unreachable!()
     }
@@ -94,7 +91,6 @@ struct Fixture {
 fn settings() -> Settings {
     Settings {
         provider: "test".into(),
-        permissions: "full-access".into(),
         ..Default::default()
     }
 }

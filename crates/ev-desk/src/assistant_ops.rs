@@ -109,7 +109,6 @@ pub(crate) const LOCAL: &str = "local";
 /// What a row says of its session, in the words of the sessions' rows.
 fn state(status: SessionStatus) -> Option<(&'static str, u8)> {
     match status {
-        SessionStatus::Approval => Some(("Approval", role::ACCENT)),
         SessionStatus::Question => Some(("Question", role::QUESTION)),
         SessionStatus::Running => Some(("Working", role::TEXT_2)),
         SessionStatus::Idle | SessionStatus::Closed => None,

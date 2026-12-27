@@ -430,19 +430,6 @@ fn archive_retries_failed_unread_steer_withdrawal() {
 }
 
 #[test]
-fn archive_retries_failed_turn_decision() {
-    retry_close_finalization(
-        "stranded",
-        "decision",
-        (
-            "approval",
-            "approval",
-            json!({"id":"a","call_id":"tool","tool":"fixture"}),
-        ),
-    );
-}
-
-#[test]
 fn archive_retries_failed_turn_answer() {
     retry_close_finalization(
         "stranded",
@@ -908,7 +895,6 @@ fn the_changed_callback_runs_once_per_record_after_the_group_is_published() {
             Settings {
                 provider: "test".into(),
                 model: "test-model".into(),
-                permissions: "full-access".into(),
                 ..Settings::default()
             },
             None,

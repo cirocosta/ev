@@ -91,18 +91,6 @@ fn canonical_references_do_not_parse_as_legacy_files_and_keep_unknown_fields() {
 }
 
 #[test]
-fn old_index_keyed_state_is_ignored_but_kept() {
-    let file = parse(&saved_file());
-    // nothing of the old shape became this viewer's state.
-    assert!(file.content.state.sessions.is_empty());
-    let written = serde_json::to_value(&file).unwrap();
-    assert_eq!(
-        written["content"]["state"]["surfaces"],
-        saved_file()["content"]["state"]["surfaces"]
-    );
-}
-
-#[test]
 fn pull_request_tabs_keep_their_number_and_repository_identity() {
     let pull = |number: u64, repository: Option<(&str, &str)>| {
         let pull = match repository {
@@ -220,8 +208,7 @@ fn folds_and_anchors_are_keyed_by_row_id_under_v2() {
             "folds": {"expanded": [7, 70], "collapsed": [9]}
         }}})
     );
-    // the old viewer's required fields are there even for a new file.
-    assert_eq!(written["content"]["state"]["surfaces"], json!([]));
+    assert!(written["content"]["state"].get("surfaces").is_none());
     assert_eq!(written["content"]["state"]["workbench"]["next_id"], 0);
     let again = parse(&written);
     assert_eq!(again, file);

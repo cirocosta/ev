@@ -9,7 +9,6 @@
 //!     "workbench":{"columns":[{"id":1,"tabs":[["mac","0123"]],
 //!                              "active":["mac","0123"],"width":640.0}],
 //!                  "focused":["mac","0123"],"next_id":2,"groups":[]},
-//!     "surfaces":[],
 //!     "sessions":{"v":2,"items":{"mac/0123":{
 //!        "anchor":{"row":123456789,"offset":12.5},"tail":false,
 //!        "folds":{"expanded":[7],"collapsed":[9]}}}}},
@@ -25,10 +24,6 @@
 //!   views use `{"view":{kind,...}}`. These have no top-level `owner`, so
 //!   older ev-desk versions preserve them as opaque tabs. A shape this version
 //!   does not know is kept as [`Tab::Other`].
-//! - `surfaces` is the old viewer's per-session state, which keys folds
-//!   and the scroll position by index into its own rows. Indices mean
-//!   nothing to this viewer, so it never reads them; it preserves the
-//!   stored value on rewrite and writes `[]` when there is none.
 //! - `sessions` is this viewer's: folds and the scroll anchor keyed by row
 //!   id (`u64`, stable across replays), under `"v":2`. A missing `sessions`
 //!   or another `v` reads as empty and is preserved until the first change.
@@ -663,14 +658,11 @@ fn open_views<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<OpenView>, D::E
 }
 
 /// What the viewer keeps of its window.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     /// Tabs and columns.
     #[serde(default)]
     pub workbench: Workbench,
-    /// The old viewer's per-session state: kept, never read.
-    #[serde(default = "empty_array")]
-    pub surfaces: Value,
     /// Folds and scroll anchors by row id.
     #[serde(default)]
     pub sessions: Sessions,
@@ -699,26 +691,7 @@ pub struct State {
     pub extra: BTreeMap<String, Value>,
 }
 
-fn empty_array() -> Value {
-    Value::Array(Vec::new())
-}
-
-impl Default for State {
-    fn default() -> Self {
-        Self {
-            workbench: Workbench::default(),
-            surfaces: empty_array(),
-            sessions: Sessions::default(),
-            activity_groups: None,
-            home: None,
-            files: Vec::new(),
-            views: Vec::new(),
-            extra: BTreeMap::new(),
-        }
-    }
-}
-
-/// The model, effort and permission mode Home last picked, and the
+/// The model and effort Home last picked, and the
 /// machine they were picked on: picks are a machine's, so another
 /// machine starts from its own defaults. An empty part is not picked.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -730,8 +703,6 @@ pub struct HomePicks {
     pub model: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub effort: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub permission: String,
     /// Sources attached on Home lately, most recent first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent: Vec<RecentSource>,

@@ -6,10 +6,7 @@
 //! Times are named in the zone of `now`, so the caller picks the zone
 //! (the local one) and a test picks any.
 
-use ev_client::{
-    LABEL_BLOCKED, SESSION_APPROVAL, SESSION_CLOSED, SESSION_IDLE, SESSION_QUESTION,
-    SESSION_RUNNING,
-};
+use ev_client::{LABEL_BLOCKED, SESSION_CLOSED, SESSION_IDLE, SESSION_QUESTION, SESSION_RUNNING};
 use ev_protocol::{TURN_INTERRUPTED, Time};
 
 use crate::row::hints::tool_label;
@@ -20,8 +17,6 @@ use crate::session::{SessionSnap, Status as Connection};
 pub enum Tone {
     /// A turn runs: a muted dot.
     Running,
-    /// An approval waits: amber.
-    Waiting,
     /// A question waits: blue.
     Question,
     /// Nothing runs: no dot.
@@ -46,14 +41,14 @@ pub struct Status {
 /// What [`status`] reads.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Facts<'a> {
-    /// `running`, `approval`, `question`, `closed`, or `idle`.
+    /// `running`, `question`, `closed`, or `idle`.
     pub status: &'a str,
     /// What the running turn does, such as `responding`.
     pub activity: &'a str,
     pub started: Option<Time>,
     /// How the last turn ended: its time, status, and error.
     pub ended: Option<(Time, &'a str, &'a str)>,
-    /// The waiting approval's call, or the waiting question.
+    /// The waiting question.
     pub waiting: &'a str,
     /// What the label says is left, when it says the session is blocked.
     pub blocked: Option<&'a str>,
@@ -76,9 +71,6 @@ pub fn status(f: &Facts, now: Time) -> Status {
     let first = |text: &str| text.lines().next().unwrap_or_default().trim().to_string();
     let line = |tone, word, detail| Status { tone, word, detail };
     match f.status {
-        SESSION_APPROVAL => {
-            return line(Tone::Waiting, "Waiting for your approval", first(f.waiting));
-        }
         SESSION_QUESTION => {
             return line(Tone::Question, "Waiting for your answer", first(f.waiting));
         }
@@ -160,8 +152,6 @@ impl SessionSnap {
         let facts = &*self.facts;
         let listing = if self.closed {
             SESSION_CLOSED
-        } else if self.approval.is_some() {
-            SESSION_APPROVAL
         } else if self.question.is_some() {
             SESSION_QUESTION
         } else if facts.can_stop {
@@ -256,19 +246,6 @@ mod tests {
                 Tone::Blocked,
                 "Idle",
                 "blocked: Provide the details.".into()
-            )
-        );
-        let asking = Facts {
-            status: "approval",
-            waiting: "make test\nsecond line",
-            ..Facts::default()
-        };
-        assert_eq!(
-            line(&asking),
-            (
-                Tone::Waiting,
-                "Waiting for your approval",
-                "make test".into()
             )
         );
         let questioning = Facts {

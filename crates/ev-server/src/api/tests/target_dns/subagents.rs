@@ -137,7 +137,6 @@ async fn remote_subagent_reports_discovery_busy_after_replay() {
             ev_protocol::Settings {
                 provider: "fixture".into(),
                 model: "subagent-fixture".into(),
-                permissions: "full-access".into(),
                 ..Default::default()
             },
             None,

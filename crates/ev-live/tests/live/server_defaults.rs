@@ -60,13 +60,8 @@ fn a_machines_defaults_are_published_and_wake_a_watching_ui() {
     let defaults = slot.load();
     let local = defaults.of("local").expect("local answered");
     assert_eq!(
-        (
-            &*local.provider,
-            &*local.model,
-            &*local.effort,
-            &*local.permissions
-        ),
-        ("claude", "opus", "high", "read-only")
+        (&*local.provider, &*local.model, &*local.effort),
+        ("claude", "opus", "high")
     );
     assert!(
         woken.load(Ordering::SeqCst) > before,

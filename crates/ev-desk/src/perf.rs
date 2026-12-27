@@ -153,7 +153,6 @@ impl Spec {
             summary_changes_per_sec: self.summary,
             replay_events: self.replay,
             events_per_sec: self.events,
-            approval_every: 0,
             question_every: 0,
             client: "firehose".into(),
             rich: true,

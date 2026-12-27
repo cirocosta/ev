@@ -64,7 +64,7 @@ type Later = Arc<Mutex<Vec<DirectoryUpdate>>>;
 /// `c2`; `c1` started `g`), `q`, and the machine's assistant.
 fn rig() -> (Rig, Later) {
     let later = Arc::new(Mutex::new(Vec::new()));
-    let mut helper = summary("helper", None, SessionStatus::Approval);
+    let mut helper = summary("helper", None, SessionStatus::Question);
     helper.extra = Some(Arc::new(ev_live::Extra {
         assistant: true,
         ..ev_live::Extra::default()
@@ -74,7 +74,7 @@ fn rig() -> (Rig, Later) {
             machine: "alpha".into(),
             sessions: vec![
                 changed("p", None, SessionStatus::Idle, 2),
-                summary("c1", Some("p"), SessionStatus::Approval),
+                summary("c1", Some("p"), SessionStatus::Question),
                 summary("c2", Some("p"), SessionStatus::Idle),
                 summary("g", Some("c1"), SessionStatus::Idle),
                 changed("q", None, SessionStatus::Idle, 1),
@@ -129,7 +129,7 @@ fn a_parent_shows_its_childs_approval_and_follows_it() {
     let (mut rig, later) = rig();
     let row = first(&mut rig);
     assert_eq!(row.own_mark(), Mark::Quiet);
-    assert_eq!(row.mark(), Mark::Approval, "what the child asks");
+    assert_eq!(row.mark(), Mark::Question, "what the child asks");
     // the approval is answered and the other child asks a question
     let say = |updates| later.lock().expect("later").push(updates);
     say(DirectoryUpdate::Changes(vec![

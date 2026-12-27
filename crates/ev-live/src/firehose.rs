@@ -15,10 +15,8 @@
 //! Commands: `request` answers a followed session's commands with the
 //! events the server would write. A submit starts the next turn with the
 //! client's input id and text; an interrupt ends the open turn; a claim
-//! makes a `control` frame naming `Params::client`. `approval_every` and
-//! `question_every` make the journal ask: after that many tool rounds it
-//! writes an `approval` (or a `question`) and, once live, waits there
-//! until a decide (or an answer) comes; the replay decides at once.
+//! makes a `control` frame naming `Params::client`. With `question_every`,
+//! a live journal waits for answers and replay answers immediately.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -63,9 +61,6 @@ pub struct Params {
     pub replay_events: usize,
     /// Persisted events a second a followed session gets once live.
     pub events_per_sec: f64,
-    /// Every this many tool rounds a session asks for an approval; zero
-    /// is never.
-    pub approval_every: u32,
     /// Every this many tool rounds a session asks a question; zero is
     /// never.
     pub question_every: u32,
@@ -84,7 +79,6 @@ impl Default for Params {
             summary_changes_per_sec: 0.0,
             replay_events: 1000,
             events_per_sec: 100.0,
-            approval_every: 0,
             question_every: 0,
             client: "firehose".into(),
             rich: false,
@@ -250,7 +244,6 @@ fn status(rng: &mut Rng) -> SessionStatus {
     match rng.below(100) {
         0..=49 => SessionStatus::Idle,
         50..=84 => SessionStatus::Running,
-        85..=91 => SessionStatus::Approval,
         92..=96 => SessionStatus::Question,
         _ => SessionStatus::Closed,
     }
@@ -446,7 +439,6 @@ async fn stream(
     let mut journal = Journal::new(mix, &session.id, "/work/firehose")
         .rich(params.rich)
         .with_waits(Waits {
-            approval_every: params.approval_every,
             question_every: params.question_every,
         });
     let (calls, mut commands) = mpsc::unbounded_channel();

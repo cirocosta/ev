@@ -68,8 +68,6 @@ pub struct PeerSummary {
     pub updated: String,
     pub last_seq: u64,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub approval: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub question: bool,
     /// The newest delegation edges, present only on a single-session page.
     #[serde(skip_serializing_if = "Vec::is_empty")]

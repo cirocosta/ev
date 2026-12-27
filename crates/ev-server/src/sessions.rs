@@ -2,9 +2,7 @@
 //! workspace and skill files.
 use std::sync::Arc;
 
-use ev_protocol::command::{
-    Accepted, Command, Configure, Decide, GoalGuard, InputCommand, InputReceipt,
-};
+use ev_protocol::command::{Accepted, Command, Configure, GoalGuard, InputCommand, InputReceipt};
 use ev_protocol::{ArchiveRequest, Change, CreateSession, ForkSession, MetaChange};
 use ev_session::{Session, SessionError, SkillRoot};
 use serde_json::{Value, json};
@@ -283,7 +281,6 @@ pub(crate) fn command(call: &Call) -> Reply {
         Command::Shell(shell) => session.submit_shell(client, shell)?,
         Command::Discard(discard) => session.discard(client, &discard.input)?,
         Command::Interrupt(interrupt) => session.interrupt_command(client, &interrupt)?,
-        Command::Decide(decision) => decide(&session, client, decision)?,
         Command::Answer(mut answer) => {
             if let Some(guard) = answer.guard.take() {
                 if answer.take_control {
@@ -355,11 +352,6 @@ pub(crate) fn command(call: &Call) -> Reply {
         seq: session.last_seq(),
         ..Accepted::default()
     }))
-}
-
-fn decide(session: &Session, client: &str, decision: Decide) -> Result<(), SessionError> {
-    let take_control = decision.take_control;
-    session.decide_with_control(client, decision.into(), take_control)
 }
 
 fn submit(

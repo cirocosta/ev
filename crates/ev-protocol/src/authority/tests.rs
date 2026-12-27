@@ -1655,7 +1655,6 @@ mod admission_tests {
         let mut unrelated = event(5, "future.extension", "approval", json!({"id":"spoofed"}));
         unrelated["question"] = json!({"id":"spoofed"});
         state.apply(&unrelated).unwrap();
-        assert_eq!(state.approval.as_ref().unwrap()["id"], "approved");
         assert_eq!(state.question.as_ref().unwrap()["id"], "question");
     }
     fn codemode_turn() -> AuthoritativeState {

@@ -27,7 +27,6 @@ fn create(manager: &Manager, root: &Path, n: u64) -> Arc<Session> {
     let settings = Settings {
         provider: "codex".into(),
         model: "gpt-5.5".into(),
-        permissions: "full-access".into(),
         ..Settings::default()
     };
     let cwd = root.to_str().unwrap();
@@ -740,7 +739,6 @@ fn bench_server_request_build() {
     let settings = Settings {
         provider: "codex".into(),
         model: "gpt-5.5".into(),
-        permissions: "full-access".into(),
         ..Settings::default()
     };
     let codex = ev_provider::codex::Codex::new(codex_config(&root, &settings)).unwrap();
@@ -1125,7 +1123,6 @@ fn skill_requests(root: &Path, id: &str, case: &str, count: usize, size: usize, 
     let settings = Settings {
         provider: "codex".into(),
         model: "gpt-5.5".into(),
-        permissions: "full-access".into(),
         ..Settings::default()
     };
     let bytes = (count * size) as u64;
@@ -1461,7 +1458,6 @@ fn bench_server_shell_run() {
     let settings = Settings {
         provider: "codex".into(),
         model: "gpt-5.5".into(),
-        permissions: "full-access".into(),
         ..Settings::default()
     };
     // a client sends its environment; with no PATH, std forks to find bash.

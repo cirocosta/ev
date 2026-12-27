@@ -141,7 +141,7 @@ fn follow_random_changes(filter: &Filter) {
         seed ^= seed << 17;
         seed % n
     };
-    let statuses = [Idle, Running, Approval, Question, SessionStatus::Closed];
+    let statuses = [Idle, Running, Question, SessionStatus::Closed];
     let mut directory = Directory::new();
     directory.set_filter(filter.clone());
     let mut model: FxHashMap<String, Summary> = FxHashMap::default();
@@ -163,7 +163,7 @@ fn follow_random_changes(filter: &Filter) {
                 let mut s = summary(
                     &id,
                     parent.as_deref(),
-                    statuses[usize::try_from(next(5)).expect("small")],
+                    statuses[usize::try_from(next(statuses.len() as u64)).expect("small")],
                     i64::try_from(next(40)).expect("small"),
                 );
                 if next(30) == 0 {
@@ -285,12 +285,12 @@ fn children_never_have_rows_and_their_parent_says_what_they_hold() {
         (Attention::Running, 50)
     );
     // a grandchild that asks for approval changes its parent's row alone
-    directory.apply(&[SummaryChange::Upsert(summary("g", Some("a"), Approval, 90))]);
+    directory.apply(&[SummaryChange::Upsert(summary("g", Some("a"), Question, 90))]);
     let after = directory.snapshot();
     let row = after.shown.get(0).expect("p");
     assert_eq!(
         (row.descendants.strongest, row.descendants.newest_ms),
-        (Attention::Approval, 90)
+        (Attention::Question, 90)
     );
     assert_eq!(row.summary.status, Idle);
     let mut changes = Vec::new();
@@ -324,7 +324,7 @@ fn a_failure_below_is_counted_and_is_not_attention() {
 #[test]
 fn the_assistant_has_no_row_and_stays_in_the_full_list() {
     let mut directory = Directory::new();
-    let mut helper = summary("helper", None, Approval, 100);
+    let mut helper = summary("helper", None, Question, 100);
     helper.extra = Some(assistant());
     directory.relist(
         &m(),
@@ -559,7 +559,7 @@ fn closed_sessions_count_for_nothing_while_they_are_hidden() {
             summary("open", None, Idle, 100),
             summary("kid", Some("open"), Idle, 90),
             summary("closed kid", Some("open"), SessionStatus::Closed, 80),
-            summary("under closed", Some("closed kid"), Approval, 75),
+            summary("under closed", Some("closed kid"), Question, 75),
             summary("shut", None, SessionStatus::Closed, 70),
             summary("orphan", Some("shut"), Idle, 60),
             summary("last", None, Idle, 10),

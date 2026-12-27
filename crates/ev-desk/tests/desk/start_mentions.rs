@@ -584,9 +584,11 @@ fn a_footer_menu_puts_the_mention_picker_away() {
     let (mut rig, _) = rig();
     rig.type_text("fix @");
     assert!(rig.desk().start_picker().is_some());
-    rig.click_label("Default permissions");
+    let model = rig
+        .center_of("Server default model")
+        .expect("model trigger");
+    rig.click(model.x, model.y);
     rig.pump();
-    assert!(rig.center_of("Read-only").is_some(), "the menu is open");
     assert!(rows(&mut rig).is_empty(), "one menu at a time");
     assert_eq!(rig.desk().start_message(), Some("fix @"), "the text stays");
 }

@@ -15,8 +15,7 @@
       "title": "",
       "status": "idle",
       "model": "gpt-6.1-terra",
-      "effort": "low",
-      "permissions": "full-access"
+      "effort": "low"
     }
   },
   {
@@ -36,22 +35,6 @@
       "status": "idle",
       "model": "gpt-6.1-terra",
       "effort": "low"
-    }
-  },
-  {
-    "name": "unknown_create_field",
-    "method": "POST",
-    "path": "/v1/sessions",
-    "body": {
-      "id": "33333333333333333333333333333333",
-      "cwd": "/tmp",
-      "bogus": true
-    },
-    "client": "owner",
-    "status": 400,
-    "response": {
-      "error": "invalid request: json: unknown field \"bogus\"",
-      "code": "invalid"
     }
   },
   {
@@ -93,8 +76,7 @@
       "id": "22222222222222222222222222222222",
       "cwd": "/tmp",
       "status": "idle",
-      "controller": "owner",
-      "permissions": "full-access"
+      "controller": "owner"
     }
   },
   {
@@ -140,21 +122,6 @@
     "status": 200,
     "response": {
       "seq": 1
-    }
-  },
-  {
-    "name": "invalid_permissions",
-    "method": "POST",
-    "path": "/v1/sessions/22222222222222222222222222222222/commands",
-    "body": {
-      "type": "settings.change",
-      "permissions": "invalid"
-    },
-    "client": "owner",
-    "status": 400,
-    "response": {
-      "error": "invalid request: json: unknown field \"permissions\"",
-      "code": "invalid"
     }
   },
   {

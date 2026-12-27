@@ -146,7 +146,6 @@ fn local_voice_replays_after_subscriber_overflow_without_skipping_durable_events
             root.path().to_str().unwrap(),
             Vec::new(),
             ev_protocol::Settings {
-                permissions: "ask".into(),
                 ..ev_protocol::Settings::default()
             },
             None,
@@ -273,7 +272,6 @@ async fn legacy_shutdown_joins_after_dropped_replacement() {
             Vec::new(),
             ev_protocol::Settings {
                 provider: "codex".into(),
-                permissions: "read-only".into(),
                 ..Default::default()
             },
             None,

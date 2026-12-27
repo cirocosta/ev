@@ -90,7 +90,7 @@ pub(crate) struct EntryIndex {
 
 impl EntryIndex {
     /// exact root wait targets, validated against the final protocol state.
-    pub(crate) fn wait_rows(&self, state: &ev_protocol::State) -> (Option<RowId>, Option<RowId>) {
+    pub(crate) fn wait_rows(&self, state: &ev_protocol::State) -> Option<RowId> {
         self.waits.targets(state)
     }
 

@@ -101,7 +101,6 @@ pub struct ListRequest {
 pub enum ListStatus {
     Closed,
     Provisioning,
-    Approval,
     Question,
     Running,
     Idle,
@@ -112,7 +111,6 @@ impl ListStatus {
         match self {
             Self::Closed => "closed",
             Self::Provisioning => "provisioning",
-            Self::Approval => "approval",
             Self::Question => "question",
             Self::Running => "running",
             Self::Idle => "idle",
@@ -499,7 +497,7 @@ pub fn definitions() -> Vec<ToolSpec> {
         spec(
             LIST,
             "Passively list sessions without loading or waking them. scope=tree (default) lists your verified task tree on every machine. scope=machine lists all sessions of one machine. Filters apply to the candidate page (age is since last journal update). Continue from next_after when has_more is true, even if no rows match.",
-            json!({"scope":{"type":"string","enum":["tree","machine"]},"machine":target,"after":after,"limit":limit,"status":{"type":"string","enum":["closed","provisioning","approval","question","running","idle"]},"older_than_seconds":{"type":"integer","minimum":0,"maximum":u32::MAX}}),
+            json!({"scope":{"type":"string","enum":["tree","machine"]},"machine":target,"after":after,"limit":limit,"status":{"type":"string","enum":["closed","provisioning","question","running","idle"]},"older_than_seconds":{"type":"integer","minimum":0,"maximum":u32::MAX}}),
             &[],
         ),
         spec(

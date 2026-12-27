@@ -461,7 +461,7 @@ fn touch(listing: &mut [Summary], round: usize, count: usize) -> Vec<Summary> {
             let summary = &mut listing[(n * stride + round * 7) % listing.len()];
             summary.updated_ms += 1_000_000 + i64::try_from(round).unwrap_or(0);
             summary.status = if (n + round).is_multiple_of(5) {
-                SessionStatus::Approval
+                SessionStatus::Question
             } else {
                 SessionStatus::Running
             };
@@ -791,7 +791,7 @@ fn directory_child_update(run: &mut Run) {
         let child = &mut listing[under[round * 7 % under.len()]];
         child.updated_ms += 1_000_000;
         child.status = if round % 3 == 0 {
-            SessionStatus::Approval
+            SessionStatus::Question
         } else {
             SessionStatus::Running
         };

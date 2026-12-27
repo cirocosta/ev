@@ -1229,16 +1229,6 @@ fn home_sources() -> Rig {
     rig
 }
 
-/// Home with its lists in and the permission picker open.
-fn home_permission_picker() -> Rig {
-    let mut rig = home();
-    rig.settle("Home has its machine's lists", |desk| desk.start_lists_in());
-    rig.pump();
-    rig.click_label("Permissions: ask");
-    assert!(rig.center_of("Full access").is_some(), "the menu is open");
-    rig
-}
-
 /// Home after the server refused a start: the words stay, one line says
 /// what failed, Retry beside it (the firehose starts no sessions).
 fn home_refused() -> Rig {
@@ -1645,15 +1635,11 @@ states! {
     refused_credential_settings_notice_allocates_nothing => common::settings_recovery::refused();
     a_details_connection_loss_reason_allocates_nothing => common::connection_display::lost_details();
     a_details_missing_reason_allocates_nothing => common::missing_reason::details();
-    a_long_pending_mcp_approval_allocates_nothing => common::feed_mcp::steady(false);
-    a_long_decided_mcp_approval_allocates_nothing => common::feed_mcp::steady(true);
     a_closed_answered_question_allocates_nothing => common::feed_wait_states::question(false, false);
     an_expanded_answered_question_allocates_nothing => common::feed_wait_states::question(false, true);
     a_closed_withdrawn_question_allocates_nothing => common::feed_wait_states::question(true, false);
     an_expanded_withdrawn_question_allocates_nothing => common::feed_wait_states::question(true, true);
     a_readonly_pending_question_allocates_nothing => common::feed_wait_states::readonly_question();
-    an_accepted_approval_awaiting_journal_allocates_nothing => common::approval_waits::journal_wait(false);
-    an_uncertain_approval_awaiting_journal_allocates_nothing => common::approval_waits::journal_wait(true);
     missing_key_prompt_with_footer_allocates_nothing => narrow_credentials(false);
     missing_key_compaction_with_footer_allocates_nothing => narrow_credentials(true);
     a_narrow_running_composer_allocates_nothing => narrow_composer(true);
@@ -1680,7 +1666,6 @@ states! {
     home_with_a_chip_and_the_picker_open_allocates_nothing => home_picker();
     home_with_the_caret_in_a_ready_reference_allocates_nothing => home_ready_token();
     home_with_sources_for_a_screen_reader_allocates_nothing => home_sources();
-    home_with_the_permission_picker_open_allocates_nothing => home_permission_picker();
     home_after_a_refused_start_allocates_nothing => home_refused();
     a_composer_with_an_active_goal_allocates_nothing => goal_mode();
     a_ready_plan_line_allocates_nothing => plan_line("v1");

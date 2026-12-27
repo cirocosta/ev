@@ -571,14 +571,14 @@ fn replay(busy: bool) -> String {
 }
 
 #[test]
-fn a_reconnect_during_replay_must_confirm_input_support_before_sending() {
+fn a_reconnect_during_replay_must_confirm_api_before_sending() {
     let history = replay(false);
     let (header, live) = history.split_once('\n').unwrap();
     let (client, requests, server) = recorded(vec![
         reply("200 OK", "{}"),
         reply("200 OK", &format!("{header}\n")),
         reply("200 OK", live),
-        reply("200 OK", r#"{"api":11}"#),
+        reply("200 OK", &format!(r#"{{"api":{}}}"#, ev_protocol::API - 1)),
     ]);
     let error = follow_plan(&client, true, SCRIPT_TIMEOUT)
         .unwrap_err()
@@ -593,7 +593,7 @@ fn a_reconnect_during_replay_must_confirm_input_support_before_sending() {
             "GET /v1/info",
         ]
     );
-    assert!(error.contains("update the ev server"), "{error}");
+    assert!(error.contains("incompatible with API"), "{error}");
     assert!(error.contains("not sent"), "{error}");
 }
 

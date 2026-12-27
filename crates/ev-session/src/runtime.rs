@@ -909,7 +909,7 @@ impl Session {
                 });
                 return (usage, Some(error.to_string()));
             }
-            // approvals and tools that follow do not wait for the model.
+            // tools that follow do not wait for the model.
             self.activity("");
             if let Err(error) = &response {
                 usage.add(error.usage());
@@ -1910,14 +1910,6 @@ impl Session {
             let partial = std::mem::take(&mut owner.partial);
             self.append(owner,"message","message",json!({"role":"assistant","text":ev_tools::cap_at(&partial,64<<10),"interrupted":true}),AppendClass::Finalization)?;
         }
-        if let Some(approval) = owner
-            .state
-            .approval
-            .clone()
-            .filter(|approval| text(approval, "delegation").is_empty())
-        {
-            self.append(owner,"decision","decision",json!({"approval":approval["id"],"approved":false,"reason":"the turn ended before a decision"}),AppendClass::ArchiveReplayableFinalization)?;
-        }
         if let Some(question) = owner.state.question.clone() {
             self.append(
                 owner,
@@ -2782,7 +2774,6 @@ mod compaction_tests {
                 root.to_str().unwrap(),
                 vec![],
                 Settings {
-                    permissions: "full-access".into(),
                     ..Default::default()
                 },
                 None,
@@ -2868,7 +2859,6 @@ mod compaction_tests {
                 root.to_str().unwrap(),
                 vec![],
                 Settings {
-                    permissions: "full-access".into(),
                     ..Default::default()
                 },
                 None,

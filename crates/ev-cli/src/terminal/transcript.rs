@@ -95,7 +95,12 @@ impl TerminalTranscript {
                 }
                 Item::Approval {
                     approval, decision, ..
-                } if approval.call_id.is_empty() => {
+                } if ev_protocol::approval_call(
+                    &turn.items[..turn.items.len() - items.len() - 1],
+                    approval,
+                )
+                .is_none() =>
+                {
                     let text = match decision {
                         Some(decision) if decision.approved => "Tool approval: allowed",
                         Some(decision) if decision.reason.is_empty() => "Tool approval: declined",
@@ -123,13 +128,17 @@ impl TerminalTranscript {
                     } else {
                         self.columns
                     };
-                    let row = compact::recorded_row(
+                    let mut row = compact::recorded_row(
                         tool,
                         &mut items,
                         transcript,
                         turn.end.is_some(),
                         width,
                     );
+                    if let Some(outcome) = tool.recorded_approval.as_deref() {
+                        row.push_str("\n  ");
+                        row.push_str(outcome);
+                    }
                     let row = if nested { feed::nested(&row) } else { row };
                     self.write(out, Kind::Detail, row)?;
                 }

@@ -29,7 +29,7 @@
 //! keep-alive changes nothing and starts no clock.
 //!
 //! A snapshot holds what a frame needs, so the UI never reads a
-//! transcript: the pending approval and question, the plan, totals, the
+//! transcript: the pending question, the plan, totals, the
 //! controller, the stream gap, the live activity line, the model and
 //! effort, the parent session, and `reset_epoch`. Each is an `Arc` or a
 //! small `Copy` value that consecutive snapshots share while it does not
@@ -47,7 +47,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use ev_protocol::{Approval, Entry, Event, Item, Plan, Question, Streamed, Touched, Transcript};
+use ev_protocol::{Entry, Event, Item, Plan, Question, Streamed, Touched, Transcript};
 use rustc_hash::FxHashMap;
 use tokio::sync::mpsc::{Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
@@ -253,16 +253,9 @@ pub struct SessionSnap {
     /// Of `lag`, the time spent deriving the rows and building this
     /// snapshot.
     pub derive: Duration,
-    /// The tool call that waits for a decision.
-    pub approval: Option<Arc<Approval>>,
-    /// the exact root row of this pending approval. none when closed,
-    /// when retained rows await a reset replay, or no derived row matches.
-    /// inlined child rows never become this target.
-    pub approval_row: Option<RowId>,
     /// The questions that wait for an answer, with their options.
     pub question: Option<Arc<Question>>,
-    /// the exact root row of this pending question, with the same
-    /// validity rules as `approval_row`.
+    /// The exact root row of the pending question, if open and derived.
     pub question_row: Option<RowId>,
     /// Nonblocking question cards that wait for the reader: open, or with
     /// a delivery to resume. Their rows say which.
@@ -435,8 +428,6 @@ impl SessionSnap {
             events: 0,
             lag: Duration::ZERO,
             derive: Duration::ZERO,
-            approval: None,
-            approval_row: None,
             question: None,
             question_row: None,
             questions_waiting: 0,
@@ -1201,7 +1192,6 @@ impl Folder {
                 .unwrap_or_else(|| SessionSnap::connecting(Arc::clone(&self.id)));
             snap.status = self.status.clone();
             snap.fork_seq = self.fork_seq;
-            snap.approval_row = None;
             snap.question_row = None;
             snap.open_turn_entry = None;
             snap.open_turn_start_ms = None;
@@ -1280,8 +1270,8 @@ impl Folder {
         let state = &self.transcript.state;
         let settings = &state.session.settings;
         let usage = state.usage;
-        let (approval_row, question_row) = if self.closed {
-            (None, None)
+        let question_row = if self.closed {
+            None
         } else {
             self.index.wait_rows(state)
         };
@@ -1311,15 +1301,10 @@ impl Folder {
             events: self.events,
             lag,
             derive: Duration::ZERO,
-            approval: shared(
-                state.approval.as_ref(),
-                prev.and_then(|p| p.approval.as_ref()),
-            ),
             question: shared(
                 state.question.as_ref(),
                 prev.and_then(|p| p.question.as_ref()),
             ),
-            approval_row,
             question_row,
             questions_waiting: if self.closed {
                 0

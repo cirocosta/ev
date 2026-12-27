@@ -85,7 +85,6 @@ pub fn window_notice(ui: &mut Ui, notice: &str, area: f32, styles: &Styles) {
 #[derive(Debug, PartialEq, Eq)]
 enum Work<'a> {
     Active(&'a str),
-    Approval,
     Answer,
 }
 
@@ -93,9 +92,6 @@ impl<'a> Work<'a> {
     fn of(snap: &'a SessionSnap) -> Option<Self> {
         if snap.status != Status::Live || snap.closed {
             return None;
-        }
-        if snap.approval.is_some() {
-            return Some(Self::Approval);
         }
         if snap.question.is_some() {
             return Some(Self::Answer);
@@ -117,7 +113,6 @@ impl<'a> Work<'a> {
     fn words(self, scratch: &'a mut String) -> &'a str {
         let detail = match self {
             Self::Active(detail) => detail,
-            Self::Approval => return "Waiting for approval",
             Self::Answer => return "Waiting for an answer",
         };
         // Match iOS: change the first letter, not the spelling of a tool or model.
@@ -187,7 +182,6 @@ pub(crate) fn composer_work(
     let moving = work.moves(active_window, visible, crate::voice_ops::reduce_motion);
     let ink = match work {
         Work::Active(_) => slots::RUNNING,
-        Work::Approval => role::ACCENT,
         Work::Answer => role::QUESTION,
     };
     let elapsed = snap
@@ -327,7 +321,6 @@ mod tests {
         assert!(!work.moves(false, true, || panic!("inactive")));
         assert!(!work.moves(true, false, || panic!("hidden")));
         assert!(!work.moves(true, true, || true));
-        assert!(!Work::Approval.moves(true, true, || panic!("static wait")));
         assert!(!Work::Answer.moves(true, true, || panic!("static wait")));
         assert_eq!(pulse(Duration::ZERO), 255);
         assert_eq!(pulse(Duration::from_millis(1_400)), 155);

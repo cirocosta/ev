@@ -44,7 +44,6 @@ impl Fixture {
                 root.to_str().unwrap(),
                 Vec::new(),
                 Settings {
-                    permissions: "ask".into(),
                     ..Settings::default()
                 },
                 None,

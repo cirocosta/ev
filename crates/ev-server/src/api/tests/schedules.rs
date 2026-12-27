@@ -510,7 +510,6 @@ async fn an_ordinary_session_lists_and_runs_its_own_timers_and_tickers() {
                 Settings {
                     provider: "test".into(),
                     model: "schedule-fixture".into(),
-                    permissions: "ask".into(),
                     ..Settings::default()
                 },
                 None,

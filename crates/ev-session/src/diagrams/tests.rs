@@ -75,7 +75,6 @@ impl Fixture {
         let settings = Settings {
             provider: "fixture".into(),
             model: "fixture".into(),
-            permissions: "full-access".into(),
             ..Default::default()
         };
         let session = manager

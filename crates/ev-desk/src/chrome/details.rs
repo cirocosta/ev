@@ -527,7 +527,6 @@ struct Texts {
     workspace: String,
     cwd: String,
     settings: String,
-    permissions: String,
     session_labels: String,
     started: String,
     id: String,
@@ -576,7 +575,6 @@ fn key_of(snap: &SessionSnap, listed: &Arc<str>, names: u64, now: Time) -> Key {
         cost: snap.totals.cost_usd.map_or(0, f64::to_bits),
         flags: u8::from(running)
             | u8::from(snap.closed) << 1
-            | u8::from(snap.approval.is_some()) << 2
             | u8::from(snap.question.is_some()) << 3,
         status: match snap.status {
             ev_live::Status::Connecting => 0,
@@ -591,7 +589,6 @@ fn key_of(snap: &SessionSnap, listed: &Arc<str>, names: u64, now: Time) -> Key {
         // waits for an approval or an answer, is closed, or has no live
         // connection prints none (see `SessionSnap::state_line`).
         tick: if snap.closed
-            || snap.approval.is_some()
             || snap.question.is_some()
             || !matches!(snap.status, ev_live::Status::Live)
         {
@@ -682,8 +679,8 @@ fn directory(snap: &SessionSnap, listed: &str) -> String {
 impl Texts {
     /// Builds the text again when what it reads changed, and of that
     /// text only the parts whose own source changed: a session that
-    /// streams replaces its facts every turn, but its permissions, its
-    /// directory and its start do not change with them.
+    /// streams replaces its facts every turn, but its directory and its
+    /// start do not change with them.
     fn update(
         &mut self,
         snap: &SessionSnap,
@@ -746,9 +743,6 @@ impl Texts {
                     .any(|label| label.unnamed_project().is_some()))
         {
             self.session_labels = known.line(&facts.session_labels);
-        }
-        if changed(|o, n| o.permissions != n.permissions) {
-            self.permissions = format!("Permissions: {}", facts.permissions);
         }
         if first || changed(|o, n| o.created != n.created) {
             self.started = match facts.created {
@@ -891,7 +885,6 @@ impl Look {
 fn tone_slots(tone: Tone) -> (Option<u8>, u8) {
     match tone {
         Tone::Running => (Some(slot::TEXT_DIM), slot::TEXT),
-        Tone::Waiting => (Some(slots::WAITING), slots::WAITING),
         Tone::Question => (Some(slots::QUESTION), slots::QUESTION),
         Tone::Idle | Tone::Closed => (None, slot::TEXT_DIM),
         Tone::Blocked => (Some(slots::FAILED), slot::TEXT_DIM),
@@ -1496,7 +1489,7 @@ fn workspace(
     });
 }
 
-/// The settings, permissions, start, usage and the label routine's use:
+/// The settings, start, usage and the label routine's use:
 /// secondary labels; the start time remains supplementary metadata.
 fn notes(ui: &mut Ui, look: &Look, texts: &Texts, session_id: &str, out: &mut Out) {
     let note = |ui: &mut Ui, id: Id, text: &str| {
@@ -1510,7 +1503,6 @@ fn notes(ui: &mut Ui, look: &Look, texts: &Texts, session_id: &str, out: &mut Ou
     if !texts.settings.is_empty() {
         note(ui, Id::new("settings"), &texts.settings);
     }
-    note(ui, Id::new("permissions"), &texts.permissions);
     let pad = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges::xy(8.0, 0.0));
@@ -1660,7 +1652,6 @@ mod tests {
         snap.totals.input_tokens = 36_900;
         snap.totals.output_tokens = 1800;
         snap.facts = Arc::new(ev_live::SessionFacts {
-            permissions: "full-access".into(),
             created: Some(at("2026-10-18T10:00:00Z")),
             ..ev_live::SessionFacts::default()
         });
@@ -1676,7 +1667,6 @@ mod tests {
         assert_eq!(texts.word, "Idle");
         assert_eq!(texts.detail, "no turns yet");
         assert_eq!(texts.usage, "2 turns \u{b7} 36.9k in \u{b7} 1.8k out");
-        assert_eq!(texts.permissions, "Permissions: full-access");
         assert_eq!(texts.id, "0123456789ab");
         assert_eq!(texts.cwd, "/tmp/work");
         // the same facts a minute later keep the same text: nothing is
@@ -1752,22 +1742,7 @@ mod tests {
             );
         }
         snap.question = None;
-        snap.approval = Some(Arc::new(ev_protocol::Approval::default()));
-        texts.update(
-            &snap,
-            &snap.id,
-            &listed,
-            &Known::default(),
-            at("2026-10-18T10:30:00Z"),
-        );
-        assert_eq!(texts.word, "Waiting for your approval");
-        assert_eq!(
-            tone_slots(texts.tone.expect("approval tone")),
-            (Some(slots::WAITING), slots::WAITING),
-            "approval dot and label"
-        );
         // while the turn runs, the line counts seconds and is built again
-        snap.approval = None;
         texts.update(
             &snap,
             &snap.id,

@@ -196,21 +196,9 @@ fn an_open_menu_panel_or_picker_rests() {
     assert!(rig.desk().start_picker().is_some(), "Home's picker is open");
     assert_rests(&mut rig, "Home's picker open");
     escape(&mut rig);
-    // this source says nothing of its defaults: the modes need no list
-    let modes = rig
-        .rect_of("Default permissions")
-        .expect("the permission picker");
-    rig.click(modes.0 + 4.0, modes.1 + modes.3 / 2.0);
-    pointer_away(&mut rig);
-    assert!(
-        rig.center_of("Full access").is_some(),
-        "Home's modes are open"
-    );
-    assert_rests(&mut rig, "Home's permission picker open");
-    escape(&mut rig);
-    escape(&mut rig);
 
     rig.cmd('l', code::L);
+    rig.click_label("Message");
     rig.type_text("/effort ");
     rig.settle("the lists arrived", |desk| {
         desk.feed().is_some_and(|f| f.composer.models.is_some())

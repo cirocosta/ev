@@ -1,6 +1,5 @@
 //! Bounded outbound operations for a server supervising child sessions.
 use crate::{Client, Error, http, refusal};
-use ev_protocol::Decision;
 use serde_json::Value;
 use std::{
     io::{BufRead, Read},
@@ -16,14 +15,6 @@ impl Client {
     }
     pub fn create_child(&self, description: &Value, timeout: Duration) -> Result<Value, Error> {
         self.request_json_with_timeout("POST", "/v1/sessions", Some(description), timeout)
-    }
-    pub fn child_decide(
-        &self,
-        session: &str,
-        decision: &Decision,
-        timeout: Duration,
-    ) -> Result<(), Error> {
-        self.command_within(session, &crate::decide(decision), timeout)
     }
     pub fn child_interrupt(
         &self,

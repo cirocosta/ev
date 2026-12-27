@@ -665,7 +665,6 @@ impl Desk {
                 let snap = tab.data.snapshot();
                 let now_read = on
                     && !snap.running
-                    && snap.approval.is_none()
                     && snap.question.is_none()
                     && snap.status == ev_live::Status::Live;
                 if m.connected
@@ -733,9 +732,7 @@ impl Desk {
                     {
                         Some(("Opening", role::TEXT_2))
                     } else if let Some(snap) = snapshot {
-                        if snap.approval.is_some() {
-                            Some(("Approval", role::ACCENT))
-                        } else if snap.question.is_some() {
+                        if snap.question.is_some() {
                             Some(("Question", role::QUESTION))
                         } else if snap.running {
                             Some(("Working", role::TEXT_2))
@@ -744,7 +741,6 @@ impl Desk {
                         }
                     } else {
                         match e.current.as_ref().map(|info| info.status.as_str()) {
-                            Some("approval") => Some(("Approval", role::ACCENT)),
                             Some("question") => Some(("Question", role::QUESTION)),
                             Some("running") => Some(("Working", role::TEXT_2)),
                             _ => None,

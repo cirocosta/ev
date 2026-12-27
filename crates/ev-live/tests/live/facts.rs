@@ -138,7 +138,7 @@ fn snapshots_share_the_facts_until_a_persisted_event_arrives() {
 }
 
 #[test]
-fn a_running_turn_and_a_waiting_approval_feed_the_state_line() {
+fn a_running_turn_and_a_waiting_question_feed_the_state_line() {
     let mut folder = Folder::new("s".into());
     folder.apply(start());
     folder.apply([
@@ -163,25 +163,25 @@ fn a_running_turn_and_a_waiting_approval_feed_the_state_line() {
         ),
         event(
             6,
-            "approval",
-            &json!({"id": "a1", "call_id": "c1", "tool": "shell"}),
+            "question",
+            &json!({"id": "q1", "call_id": "c1", "questions": [{"question":"Which command?"}]}),
         ),
         Signal::Connected,
         frame("live", &json!({"status": {}, "controller": ""})),
     ]);
     let snap = snap(&mut folder);
     assert!(snap.facts.can_stop);
-    assert_eq!(&*snap.facts.waiting, "make test");
+    assert_eq!(&*snap.facts.waiting, "Which command?");
     let now = chrono::DateTime::parse_from_rfc3339("2026-10-18T22:10:00+02:00").unwrap();
     let line = snap.state_line(now);
     assert_eq!(
         (line.tone, line.word, line.detail.as_str()),
-        (Tone::Waiting, "Waiting for your approval", "make test")
+        (Tone::Question, "Waiting for your answer", "Which command?")
     );
     folder.apply([event(
         7,
-        "decision",
-        &json!({"approval": "a1", "approved": true}),
+        "answer",
+        &json!({"question": "q1", "answers": []}),
     )]);
     let line = folder.snapshot(Duration::ZERO).state_line(now);
     assert_eq!((line.tone, line.word), (Tone::Running, "Running"));

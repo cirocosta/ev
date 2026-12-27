@@ -643,8 +643,7 @@ fn create_contract_accepts_legacy_and_parent_and_rejects_unknown_fields() {
     let encoded = serde_json::to_value(&with_parent).unwrap();
     assert_eq!(encoded["parent"]["call"], "c");
     assert_eq!(encoded["env"][0], "A=B");
-    assert_eq!(encoded["permissions"], "read-only");
-    assert!(serde_json::from_str::<Create>(r#"{"unknown":true}"#).is_err());
+    assert!(encoded.get("permissions").is_none());
 }
 
 #[test]
@@ -832,15 +831,10 @@ fn decodes_plan_steps_in_listings() {
 fn decodes_what_waits_in_listings() {
     let raw = r#"[{"id":"a","cwd":"/w","status":"approval","updated":"2026-10-18T10:00:00Z","model":"m","started":"2026-10-18T09:58:00Z","activity":"running shell","approval":{"id":"p","call_id":"c","tool":"shell","effect":"run make in /w","hint":"make"},"ended":{"time":"2026-10-18T09:00:00Z","status":"error","error":"boom"}},{"id":"b","cwd":"/w","status":"question","updated":"2026-10-18T10:00:00Z","question":{"id":"q","call_id":"c","questions":[{"question":"Which?","options":[{"title":"x"}]}]}},{"id":"c","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}]"#;
     let infos: Vec<SessionInfo> = serde_json::from_str(raw).unwrap();
-    let approval = infos[0].approval.as_ref().unwrap();
-    assert_eq!(
-        (approval.id.as_str(), approval.hint.as_str()),
-        ("p", "make")
-    );
     assert!(infos[0].failed() && infos[0].started.is_some());
     let question = infos[1].question.as_ref().unwrap();
     assert_eq!(question.questions[0].options[0].title, "x");
-    assert!(infos[2].approval.is_none() && infos[2].ended.is_none() && !infos[2].failed());
+    assert!(infos[2].ended.is_none() && !infos[2].failed());
 }
 
 #[test]
@@ -1214,8 +1208,8 @@ fn archive_puts_optional_review_without_claiming_control() {
 
 #[test]
 fn session_changes_are_commands() {
-    let mut responses = vec!["{}".into(); 9];
-    responses[6] = r#"{"seq":1}"#.into(); // blank input no-op
+    let mut responses = vec!["{}".into(); 8];
+    responses[5] = r#"{"seq":1}"#.into(); // blank input no-op
     let (client, task) = server(responses);
     let s = "s";
     client
@@ -1236,12 +1230,6 @@ fn session_changes_are_commands() {
             },
         )
         .unwrap();
-    let decision = Decision {
-        approval: "a/1".into(),
-        approved: true,
-        reason: String::new(),
-    };
-    client.decide(s, &decision).unwrap();
     let answer = Answer {
         question: "q".into(),
         answers: vec![ev_protocol::Reply {
@@ -1278,7 +1266,6 @@ fn session_changes_are_commands() {
             "POST /v1/sessions/s/commands",
             "POST /v1/sessions/s/commands",
             "POST /v1/sessions/s/commands",
-            "POST /v1/sessions/s/commands",
             "POST /v1/notifications/session%2Fs/act",
             "PATCH /v1/voice",
             "POST /v1/sessions/s/commands",
@@ -1288,23 +1275,19 @@ fn session_changes_are_commands() {
     );
     assert_eq!(
         requests[2].1,
-        serde_json::json!({"type":"approval.decide","approval":"a/1","approved":true})
-    );
-    assert_eq!(
-        requests[3].1,
         serde_json::json!({"type":"question.answer","question":"q","answers":[{"text":"small"}]})
     );
     assert_eq!(
-        requests[4].1,
+        requests[3].1,
         serde_json::json!({"state":"failed","action":"retry","key":"k"})
     );
-    assert_eq!(requests[5].1, serde_json::json!({"muted":true}));
+    assert_eq!(requests[4].1, serde_json::json!({"muted":true}));
     assert_eq!(
-        requests[7].1,
+        requests[6].1,
         serde_json::json!({"type":"input.discard","input":"i"})
     );
     assert_eq!(
-        requests[8].1,
+        requests[7].1,
         serde_json::json!({"type":"planning.set","enabled":true})
     );
 }

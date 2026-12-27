@@ -38,8 +38,6 @@ pub enum Command {
     /// Requests cancellation of the running turn.
     #[serde(rename = "turn.interrupt")]
     Interrupt(Interrupt),
-    #[serde(rename = "approval.decide")]
-    Decide(Decide),
     #[serde(rename = "question.answer")]
     Answer(AnswerCommand),
     /// Switches provider, model or effort for later turns.
@@ -341,35 +339,6 @@ pub struct ExpectTurn {
         skip_serializing_if = "Option::is_none"
     )]
     pub last_input: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Decide {
-    pub approval: String,
-    pub approved: bool,
-    /// Take control only when recording a fresh local decision.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub take_control: bool,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub reason: String,
-    /// The full effect text the controller's client showed for exact review.
-    /// Admission only: the decision record does not repeat the effect.
-    #[serde(
-        default,
-        deserialize_with = "crate::present_string",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub reviewed_effect: Option<String>,
-}
-impl From<Decide> for crate::Decision {
-    fn from(value: Decide) -> Self {
-        Self {
-            approval: value.approval,
-            approved: value.approved,
-            reason: value.reason,
-        }
-    }
 }
 
 pub const DECLINE_REASON: &str = "The user declined to answer.";

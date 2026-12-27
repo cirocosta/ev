@@ -82,7 +82,7 @@ pub struct Counts {
     #[serde(default)]
     pub running: u32,
     #[serde(default)]
-    pub approval: u32,
+    pub question: u32,
     #[serde(default)]
     pub idle: u32,
 }
@@ -90,7 +90,6 @@ pub struct Counts {
 // session statuses, as the server reports them.
 pub const SESSION_IDLE: &str = "idle";
 pub const SESSION_RUNNING: &str = "running";
-pub const SESSION_APPROVAL: &str = "approval";
 pub const SESSION_QUESTION: &str = "question";
 pub const SESSION_CLOSED: &str = "closed";
 
@@ -255,10 +254,6 @@ pub struct SessionInfo {
     pub model: String,
     #[serde(default)]
     pub effort: String,
-    /// The permission mode, fixed when the session started; empty from
-    /// older servers.
-    #[serde(default)]
-    pub permissions: String,
     /// The running turn, which an interrupt names.
     #[serde(default)]
     pub turn: String,
@@ -271,9 +266,6 @@ pub struct SessionInfo {
     /// How the last finished turn ended.
     #[serde(default)]
     pub ended: Option<Ended>,
-    /// The approval that waits for the reader.
-    #[serde(default)]
-    pub approval: Option<PendingApproval>,
     /// The question that waits for the reader.
     #[serde(default)]
     pub question: Option<Question>,
@@ -331,19 +323,6 @@ pub struct Ended {
     pub status: String,
     #[serde(default)]
     pub error: String,
-}
-
-/// A waiting approval as a listing shows it: the tool, what it would
-/// change, and its call's arguments in one line.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct PendingApproval {
-    pub id: String,
-    pub tool: String,
-    pub effect: String,
-    pub hint: String,
-    /// A person must decide even in full-access; older servers omit it.
-    pub required: bool,
 }
 
 /// A session's latest plan: its title and ordered steps.

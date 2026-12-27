@@ -30,7 +30,6 @@ fn fixture() -> (tempfile::TempDir, App, std::sync::Arc<ev_session::Session>) {
     let settings = Settings {
         provider: "codex".into(),
         model: "gpt-5.5".into(),
-        permissions: "full-access".into(),
         ..Settings::default()
     };
     let session = app

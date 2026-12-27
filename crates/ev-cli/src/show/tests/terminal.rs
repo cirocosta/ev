@@ -358,7 +358,11 @@ fn saved_approval_metadata_does_not_split_a_process() {
     events.push(end("t", "done", ""));
     let text = history(&events).terminal(72, 1);
     assert!(text.contains("gh pr create [sh1]"), "{text}");
-    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains("Approved: hidden approval"), "{text}");
+    assert_eq!(
+        text.lines().filter(|line| line.contains("[sh1]")).count(),
+        1
+    );
 }
 
 #[test]

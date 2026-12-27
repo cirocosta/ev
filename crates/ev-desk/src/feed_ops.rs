@@ -661,7 +661,7 @@ impl Desk {
         };
         if matches!(
             hit,
-            Hit::Decide(_) | Hit::Composer | Hit::OpenSettings | Hit::Edited(_) | Hit::ReviewEdits
+            Hit::Composer | Hit::OpenSettings | Hit::Edited(_) | Hit::ReviewEdits
         ) && !tab.data.view().surface().hit_is_current(&click.hit)
         {
             return;
@@ -770,14 +770,6 @@ impl Desk {
                 .fit_diagram(index, self.md_retirement.tiles(self.wiring.hub())),
             Hit::Source => tab.data.toggle_source(index),
             Hit::OpenSettings => self.recover_credential_at(tab_index, click, &row),
-            Hit::Decide(approved) => {
-                if click.hit.present
-                    && tab.data.snapshot().approval_row == Some(row.id)
-                    && matches!(&*row.body, RowBody::Approval(a) if a.decision == ev_live::row::Decision::Pending)
-                {
-                    self.decide_at(tab_index, approved);
-                }
-            }
             Hit::Context => {
                 // "Context" ends a turn's last line, which names its turn
                 if let RowBody::TurnEnd(end) = &*row.body {
@@ -865,7 +857,7 @@ impl Desk {
         };
         if !click.hit.present
             || !matches!(&*row.body, RowBody::Question(q) if q.state == ev_live::row::QuestionState::Pending)
-            || !crate::chrome::composer::decision::question_current(
+            || !crate::chrome::composer::question_current(
                 tab.data.snapshot(),
                 &tab.data.slot().load(),
                 row.id,
@@ -1125,8 +1117,6 @@ impl Desk {
                     .is_some_and(|plan| plan.enabled)
                 {
                     Some("Turn off Plan mode before running a shell command.")
-                } else if snap.facts.permissions.as_ref() == "read-only" {
-                    Some("This session has read-only permissions.")
                 } else if snap.running || !snap.pending.is_empty() {
                     Some("Wait for this session to be idle before running a shell command.")
                 } else {
@@ -1726,7 +1716,6 @@ impl Desk {
             tab.data.composer.set_box(match which {
                 crate::chrome::picker::Which::Model => "/model ",
                 crate::chrome::picker::Which::Effort => "/effort ",
-                crate::chrome::picker::Which::Permission => return,
             });
             tab.data.composer.focus();
             self.again = true;

@@ -47,7 +47,6 @@ fn settings() -> Result<Settings> {
     Ok(Settings {
         provider: "codex".into(),
         model: "test-model".into(),
-        permissions: "ask".into(),
         ..Settings::default()
     })
 }

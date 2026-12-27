@@ -1,6 +1,6 @@
 //! A blocking client of an ev server: the local socket, or a tailnet
 //! machine over TCP. It reads sessions, and, only when asked, takes
-//! control of one to send input, interrupt a turn, decide an approval, or
+//! control of one to send input, interrupt a turn, or
 //! answer a question.
 //!
 //! Calls block, so the viewer runs them on threads of their own.
@@ -28,9 +28,7 @@ pub use schedules::{
 mod volumes;
 pub use ev_protocol::CreateSession as Create;
 pub use ev_protocol::machine::Disk;
-pub use ev_protocol::{
-    SESSION_INPUTS_CAPABILITY, SESSION_PAGE_CAPABILITY, VolumeInfo, VolumeInput,
-};
+pub use ev_protocol::{SESSION_INPUTS_CAPABILITY, VolumeInfo, VolumeInput};
 pub use volumes::VolumeSessionCreate;
 pub mod pairing;
 pub mod provider_metrics;
@@ -49,9 +47,9 @@ mod shared;
 pub use batch_follow::{FollowCursor, decode_chunk};
 pub use bodies::{
     Activity, Archive, ArchiveReview, Checkout, Close, Counts, Ended, Git, Host, Info,
-    LABEL_BLOCKED, Label, Machine, MachineReport, Models, PendingApproval, PlanProgress, Project,
-    Provider, SESSION_APPROVAL, SESSION_CLOSED, SESSION_IDLE, SESSION_QUESTION, SESSION_RUNNING,
-    SessionActivity, SessionInfo, SessionShells, Shell, Span,
+    LABEL_BLOCKED, Label, Machine, MachineReport, Models, PlanProgress, Project, Provider,
+    SESSION_CLOSED, SESSION_IDLE, SESSION_QUESTION, SESSION_RUNNING, SessionActivity, SessionInfo,
+    SessionShells, Shell, Span,
 };
 pub use ev_protocol::command::SubmitOptions;
 pub use inputs::SubmitError;
@@ -76,7 +74,7 @@ use std::ops::ControlFlow;
 use std::time::Duration;
 
 use ev_protocol::command::{self, Command};
-use ev_protocol::{Answer, Change, Decision, Input};
+use ev_protocol::{Answer, Change, Input};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -638,11 +636,6 @@ impl Client {
         self.accepted(session, &request)
     }
 
-    /// Answers an approval, if it still waits.
-    pub fn decide(&self, session: &str, decision: &Decision) -> Result<(), Error> {
-        self.accepted(session, &decide(decision))
-    }
-
     /// Changes planning mode without sending input or creating the document.
     pub fn set_planning(&self, session: &str, enabled: bool) -> Result<(), Error> {
         let planning = command::Planning {
@@ -922,15 +915,6 @@ fn check_question_id(id: &str) -> Result<(), Error> {
 
 fn commands(session: &str) -> String {
     format!("/v1/sessions/{}/commands", escape(session))
-}
-fn decide(decision: &Decision) -> Command {
-    Command::Decide(command::Decide {
-        approval: decision.approval.clone(),
-        approved: decision.approved,
-        reason: decision.reason.clone(),
-        take_control: false,
-        reviewed_effect: None,
-    })
 }
 fn interrupt(turn: &str) -> Command {
     // no turn to name interrupts whichever runs.

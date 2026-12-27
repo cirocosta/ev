@@ -61,9 +61,6 @@ fn rows(snap: &DirectorySnap) -> Vec<String> {
 
 #[test]
 fn a_row_holds_the_facts_the_sidebars_marks_need() {
-    let mut waiting = fake_server::session("w", "needs you", "approval", "2026-10-18T10:00:05Z");
-    waiting["approval"] = json!({"id": "a1", "tool": "shell", "effect": "runs make",
-        "hint": "make test", "required": true});
     let mut asking = fake_server::session("q", "asks", "question", "2026-10-18T10:00:04Z");
     asking["question"] = json!({"id": "q1", "call_id": "c", "questions": [
         {"question": "Which way?"}, {"question": "And then?"}]});
@@ -74,7 +71,7 @@ fn a_row_holds_the_facts_the_sidebars_marks_need() {
         {"text": "a", "status": "done"}, {"text": "b", "status": "pending"}]});
     let mut running = fake_server::session("r", "busy", "running", "2026-10-18T10:00:06Z");
     running["started"] = json!("2026-10-18T10:00:01Z");
-    let (_server, hub, directory) = rig(&[waiting, asking, failed, running]);
+    let (_server, hub, directory) = rig(&[asking, failed, running]);
     let snap = directory.load();
     let by_id = |id: &str| {
         snap.rows
@@ -84,11 +81,6 @@ fn a_row_holds_the_facts_the_sidebars_marks_need() {
             .clone()
     };
 
-    let w = by_id("w");
-    let approval = &w.extra.as_ref().expect("facts").approval.as_ref().unwrap();
-    assert_eq!(&*approval.tool, "shell");
-    assert_eq!(&*approval.hint, "make test");
-    assert!(approval.required);
     let q = by_id("q");
     assert_eq!(
         q.extra.as_ref().unwrap().question.as_deref(),
@@ -110,7 +102,6 @@ fn a_row_holds_the_facts_the_sidebars_marks_need() {
         Some(millis("2026-10-18T10:00:01Z"))
     );
     // a session with nothing of this has no extra and no last turn.
-    assert!(w.last_turn.is_none() && by_id("r").last_turn.is_none());
     hub.shutdown();
 }
 

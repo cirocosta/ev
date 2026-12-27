@@ -79,7 +79,6 @@ fn create(manager: &Manager, root: &std::path::Path) -> Arc<Session> {
             Settings {
                 provider: "fixture".into(),
                 model: "fixture".into(),
-                permissions: "full-access".into(),
                 ..Settings::default()
             },
             None,

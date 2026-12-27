@@ -36,7 +36,6 @@ fn fixture_with(script: &str) -> (tempfile::TempDir, crate::App) {
             &root.path().to_string_lossy(),
             Vec::new(),
             ev_protocol::Settings {
-                permissions: "ask".into(),
                 ..Default::default()
             },
             None,
@@ -444,7 +443,6 @@ fn terminal_drain_is_bound_to_the_archived_incarnation() {
             &root.path().to_string_lossy(),
             Vec::new(),
             ev_protocol::Settings {
-                permissions: "ask".into(),
                 ..Default::default()
             },
             None,
