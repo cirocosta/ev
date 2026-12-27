@@ -102,10 +102,8 @@ pub(super) struct Routed {
 /// Keep only the capabilities used by the data plane. The full server
 /// report can also contain a large model catalogue.
 #[derive(Debug)]
-#[allow(clippy::struct_excessive_bools)] // one flag for each capability
 pub(super) struct Capabilities {
     pub(super) session_inputs: Result<(), ev_client::Error>,
-    pub(super) assistant: bool,
 }
 
 impl Routed {
@@ -113,12 +111,8 @@ impl Routed {
         self.capabilities
             .get_or_try_init(|| async {
                 let info = self.transport.info().await?;
-                let has = |name: &str| {
-                    info.api == ev_protocol::API && info.capabilities.iter().any(|cap| cap == name)
-                };
                 Ok(Capabilities {
                     session_inputs: info.require_session_inputs(),
-                    assistant: has(ev_protocol::ASSISTANT_CAPABILITY),
                 })
             })
             .await

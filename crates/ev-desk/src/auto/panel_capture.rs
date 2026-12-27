@@ -149,11 +149,6 @@ impl Source for Fixture {
         })
     }
 
-    fn has_assistant(&self, _: Arc<str>) -> BoxFuture<'static, Result<bool, RequestError>> {
-        let has = self.0 != Talk::Without;
-        Box::pin(async move { Ok(has) })
-    }
-
     fn assistant(
         &self,
         machine: Arc<str>,
