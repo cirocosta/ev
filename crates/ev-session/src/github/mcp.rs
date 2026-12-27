@@ -9,8 +9,10 @@ use std::sync::{Arc, atomic::AtomicBool};
 use std::time::{Duration, Instant};
 
 const SERVER: &str = "ev_github";
-/// How often a watch looks again. Each look is about ten requests, of the
-/// 5000 an hour GitHub allows an account.
+/// How often a watch looks again. A single-page poll reads the pull twice,
+/// three discussion lists, check runs and commit status: seven repository
+/// requests, plus an account lookup if the login cache is cold. Pagination
+/// can add requests.
 const WATCH_POLL: Duration = if cfg!(test) {
     Duration::from_millis(50)
 } else {

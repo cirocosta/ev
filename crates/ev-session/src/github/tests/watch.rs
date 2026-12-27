@@ -41,6 +41,38 @@ fn tools(fixture: &Fixture, home: &Home) -> GithubMcp {
 }
 
 #[test]
+fn one_poll_reads_each_upstream_resource() {
+    let fixture = Fixture::start(route);
+    let home = home();
+    let mcp = tools(&fixture, &home);
+    watch(&mcp, &json!({})).unwrap(); // warm the account lookup
+    fixture.world.lock().unwrap().seen.clear();
+    watch(&mcp, &json!({})).unwrap();
+    let expected = [
+        PULL.to_owned(),
+        PULL.to_owned(),
+        format!("{PULL}/reviews"),
+        format!("{PULL}/comments"),
+        "/repos/o/r/issues/3/comments".into(),
+        format!("/repos/o/r/commits/{HEAD}/check-runs"),
+        format!("/repos/o/r/commits/{HEAD}/status"),
+    ];
+    let world = fixture.world.lock().unwrap();
+    let mut actual: Vec<_> = world
+        .seen
+        .iter()
+        .map(|(method, path, _)| {
+            assert_eq!(method, "GET");
+            path.as_str()
+        })
+        .collect();
+    actual.sort_unstable();
+    let mut expected = expected.each_ref().map(String::as_str);
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn a_watch_returns_when_something_changes() {
     let fixture = Fixture::start(route);
     let home = home();
