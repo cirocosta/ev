@@ -81,3 +81,62 @@ fn bench_workload_request_write() {
         );
     }
 }
+
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_workload_pooled_machine_list() {
+    use crate::Client;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    const CLIENTS: usize = 4;
+    const ROUNDS: usize = 4096;
+    let mut samples = thread::scope(|scope| {
+        let mut callers = Vec::new();
+        for _ in 0..CLIENTS {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            scope.spawn(move || {
+                let mut conn = BufReader::new(listener.accept().unwrap().0);
+                conn.get_ref()
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut line = String::new();
+                for _ in 0..=ROUNDS {
+                    loop {
+                        line.clear();
+                        assert_ne!(conn.read_line(&mut line).unwrap(), 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                    }
+                    conn.get_mut()
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]")
+                        .unwrap();
+                }
+            });
+            callers.push(scope.spawn(move || {
+                let client = Client::from_url(&url, "fixture").unwrap();
+                let mut times = Vec::with_capacity(ROUNDS);
+                assert_eq!(client.list().unwrap().len(), 0);
+                for _ in 0..ROUNDS {
+                    let start = Instant::now();
+                    assert_eq!(client.list().unwrap().len(), 0);
+                    times.push(start.elapsed().as_nanos());
+                }
+                times
+            }));
+        }
+        callers
+            .into_iter()
+            .flat_map(|t| t.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    samples.sort_unstable();
+    let q = |p: usize| samples[(samples.len() * p).div_ceil(100) - 1];
+    println!(
+        "EV_BENCH {}",
+        serde_json::json!({"workload":"client.http.pooled_machine_list","clients":CLIENTS,"ops":samples.len(),"p50_ns":q(50usize),"p95_ns":q(95),"p99_ns":q(99),"max_ns":q(100)})
+    );
+}
