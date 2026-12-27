@@ -14,8 +14,8 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use ev_live::Status;
 use ev_live::row::model::Role;
+use ev_live::{Row, Status, Tree};
 use ev_ui::surface::Change;
 
 use super::FeedTab;
@@ -25,6 +25,25 @@ use crate::feed::paint::message::{self, SCAN};
 
 /// The most answers laid out in one frame that are judged.
 const JUDGE_PER_FRAME: usize = 12;
+
+/// The last answer row within the scan budget, including folded rows.
+fn last_answer_row(rows: &Tree<Row>) -> Option<usize> {
+    let mut end = rows.len();
+    let limit = end.saturating_sub(SCAN);
+    while end > limit {
+        let leaf = rows.leaf_prefix(end - 1)?;
+        let start = end - leaf.len();
+        let skip = limit.saturating_sub(start);
+        if let Some(at) = leaf[skip..]
+            .iter()
+            .rposition(|r| message::role_of(&r.body) == Some(Role::Answer))
+        {
+            return Some(start + skip + at);
+        }
+        end = start;
+    }
+    None
+}
 
 /// The merged ranges of the indices in `changed`, which come in order.
 fn ranges(changed: &[usize]) -> Vec<Change> {
@@ -199,13 +218,7 @@ impl FeedTab {
     /// Notes which answer is the latest.
     pub(super) fn track_latest(&mut self) {
         let rows = self.list.rows();
-        let latest = (0..rows.len())
-            .rev()
-            .take(SCAN)
-            .find(|&at| {
-                rows.get(at)
-                    .is_some_and(|r| message::role_of(&r.body) == Some(Role::Answer))
-            })
+        let latest = last_answer_row(rows)
             .and_then(|at| message::message_at(rows, at))
             .and_then(|(message, _)| rows.get(message.start).map(|r| r.id.0));
         if latest == self.latest {
@@ -233,5 +246,42 @@ impl FeedTab {
             .surface_mut()
             .set_rows(self.list.clone(), &changes);
         self.mirror(&changes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ev_live::{Fold, RowBody, RowId};
+
+    #[test]
+    fn latest_answer_counts_folded_rows_and_stops_at_the_cap() {
+        let row = |id, depth, fold, role| Row {
+            id: RowId(id),
+            rev: 0,
+            depth,
+            fold,
+            body: Arc::new(RowBody::Text(
+                ev_live::row::internals::parse("text", role)
+                    .blocks
+                    .remove(0),
+            )),
+        };
+        let mut rows = Tree::new();
+        assert_eq!(last_answer_row(&rows), None);
+        rows.push(row(0, 0, Fold::Closed, Role::User));
+        rows.push(row(1, 1, Fold::None, Role::Answer));
+        let mut note = row(2, 1, Fold::None, Role::Note);
+        for at in 2..=SCAN {
+            note.id = RowId(at as u64);
+            rows.push(note.clone());
+        }
+        assert_eq!(last_answer_row(&rows), Some(1));
+        note.id = RowId((SCAN + 1) as u64);
+        rows.push(note);
+        assert_eq!(last_answer_row(&rows), None);
+        rows.set(3, row(3, 1, Fold::None, Role::Answer));
+        rows.push(row((SCAN + 2) as u64, 0, Fold::None, Role::Answer));
+        assert_eq!(last_answer_row(&rows), Some(SCAN + 2));
     }
 }
