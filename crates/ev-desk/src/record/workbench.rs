@@ -306,19 +306,6 @@ pub struct Column {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// A session's context dock: a preview it references without a tab.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Group {
-    /// The session.
-    pub owner: SessionKey,
-    /// The previewed file, if any.
-    #[serde(default)]
-    pub dock: Option<SessionKey>,
-    /// Fields this version does not know.
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
-}
-
 /// The arrangement of tabs.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Workbench {
@@ -328,10 +315,7 @@ pub struct Workbench {
     pub focused: Option<Tab>,
     /// The id the next column takes.
     pub next_id: u64,
-    /// The context docks.
-    #[serde(default)]
-    pub groups: Vec<Group>,
-    /// Fields this version does not know.
+    /// Opaque fields, including previously saved `groups`.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
