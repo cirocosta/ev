@@ -171,6 +171,40 @@ fn screenshot_fixture() -> ev_protocol::Attachment {
 }
 
 #[test]
+fn image_state_stays_visible_beside_two_background_shells() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.tty = true;
+    replay_header(&mut ui, "fixture");
+    record(&mut ui, "turn.start", "turn_start", &json!({"id":"busy"}));
+    background_yield(&mut ui, 1);
+    background_yield(&mut ui, 2);
+    ui.live = true;
+    ui.controller = ui.client.id().into();
+    ui.activity = "waiting for fixture-model".into();
+    let check = |ui: &Ui<'_>, state: &str| {
+        for columns in [44, 80] {
+            let status = ui.status(columns);
+            assert!(status.contains(state), "{columns}: {status}");
+            assert!(status.contains("2 shells"), "{columns}: {status}");
+            assert!(status.contains("Esc interrupt"), "{columns}: {status}");
+            assert!(
+                super::super::feed::cells(&status) <= columns - 3,
+                "{status}"
+            );
+        }
+    };
+    let pending = ui.fixture_pending_paste();
+    check(&ui, "pasting…");
+    ui.image_pasted(&pending, Ok(screenshot_fixture())).unwrap();
+    check(&ui, "1 image");
+    let pending = ui.fixture_pending_paste();
+    ui.image_pasted(&pending, Err(Error::Message("fixture paste failed".into())))
+        .unwrap();
+    check(&ui, "paste failed");
+}
+
+#[test]
 fn review_image_only_draft_survives_unconfirmed_input_capabilities() {
     let app = test_app();
     let dir = tempfile::tempdir().unwrap();
