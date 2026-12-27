@@ -2037,7 +2037,8 @@ fn a_skipped_call_does_not_look_completed_at_narrow_widths() {
                     .iter()
                     .find(|label| label.starts_with("skipped") || label.as_str() == "Skipped");
                 assert!(status.is_some(), "{width}: {texts:?}");
-                if width == 900.0 && reason == Some("skipped for new input") {
+                if width.to_bits() == 900.0_f32.to_bits() && reason == Some("skipped for new input")
+                {
                     assert_eq!(status.map(String::as_str), reason);
                 }
                 let mut spans: Vec<_> = painted

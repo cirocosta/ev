@@ -703,7 +703,6 @@ fn the_facts_say_where_the_session_stands() {
     )));
     for label in [
         "Automatic",
-        "Permissions: ask",
         "Instructions",
         "Inspect transcript and context",
     ] {

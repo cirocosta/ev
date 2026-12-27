@@ -1450,10 +1450,19 @@ fn split_transcripts() -> Rig {
     rig.resize(1600., 800.);
     rig.desk().open_session_beside(pane, &b);
     rig.nudge();
+    let lines = history.lines().count();
     for key in [&a, &b] {
         rig.desk().open_transcript(key, None);
         rig.nudge();
-        read(&mut rig);
+        // `read` checks the first Transcript, even when another pane is loading.
+        rig.settle("this pane has the full fixture journal", |desk| {
+            desk.views().iter().any(|view| {
+                view.owner == *key
+                    && matches!(&view.body, ev_desk::views::Body::Transcript(transcript)
+                        if transcript.journal().lines().len() == lines)
+            })
+        });
+        rig.nudge();
     }
     rig.script
         .set_refresh_interval(Duration::from_nanos(16_666_667));
@@ -1530,6 +1539,7 @@ fn two_list_batch(after: Option<usize>) {
     ));
     rig.nudge();
     let before = first(&rig);
+    assert_eq!(before, [1, 1], "both lists start at the top");
     assert_eq!(lead(&rig), 3);
     let g = rig.script.handler().geometry();
     let ids = centers
