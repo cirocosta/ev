@@ -20,6 +20,16 @@ fn event(seq: u64, kind: &str, payload: &Value) -> Signal {
     Signal::Event(Box::new(event))
 }
 
+fn delegate(parent: &mut Folder, id: &str, call: &str, seq: u64) -> SessionKey {
+    let child = ev_protocol::child_id(id, call);
+    parent.apply([
+        event(seq + 1, "message", &json!({"role": "assistant", "tool_calls": [{"id": call, "name": "subagent", "arguments": {"task": "work"}}]})),
+        event(seq + 2, "delegation", &json!({"action": "start", "child": child, "call": call, "task": "work", "permissions": "ask", "status": "running"})),
+        event(seq + 3, "message", &json!({"role": "tool", "tool_call_id": call, "text": "handle"})),
+    ]);
+    SessionKey::new("m", &child)
+}
+
 /// One event of a child session, into a parent of 100,000 rows that
 /// shows the child under its call, and the snapshot that publishes the
 /// splice. The cost must follow the child's event, not the parent's rows.
@@ -38,28 +48,7 @@ pub(super) fn child_update(run: &mut Run) {
     }
     parent.apply(batch);
     // the turn delegates to a child.
-    let child_id = ev_protocol::child_id(id, "spawn");
-    let mut seq = journal.seq();
-    let mut next = |kind: &str, payload: Value| {
-        seq += 1;
-        event(seq, kind, &payload)
-    };
-    parent.apply(vec![
-        next(
-            "message",
-            json!({"role": "assistant", "tool_calls": [{"id": "spawn", "name": "subagent",
-                "arguments": {"task": "work"}}]}),
-        ),
-        next(
-            "delegation",
-            json!({"action": "start", "child": child_id, "call": "spawn", "task": "work",
-                "permissions": "ask", "status": "running"}),
-        ),
-        next(
-            "message",
-            json!({"role": "tool", "tool_call_id": "spawn", "text": "handle"}),
-        ),
-    ]);
+    let key = delegate(&mut parent, id, "spawn", journal.seq());
     let before = parent.snapshot(Duration::ZERO);
     assert!(before.rows.len() >= 100_000, "{} rows", before.rows.len());
     let call = before
@@ -69,14 +58,13 @@ pub(super) fn child_update(run: &mut Run) {
         .map(|row| row.id)
         .expect("the Child row");
 
-    let key = SessionKey::new("m", &child_id);
     let mut child = Folder::for_session(&key, "".into());
     child.apply(vec![
         Signal::Connected,
         event(
             1,
             "session",
-            &json!({"id": child_id, "cwd": "/work", "parent": {"session": id, "call": "spawn"}}),
+            &json!({"id": key.id, "cwd": "/work", "parent": {"session": id, "call": "spawn"}}),
         ),
         event(2, "turn.start", &json!({"id": "ct"})),
         event(
@@ -111,5 +99,51 @@ pub(super) fn child_update(run: &mut Run) {
         });
         assert!(!published.full, "a child event is not a rebuild");
         drop(published);
+    }
+}
+
+/// Only time the parent's publication: each open child has already routed a
+/// fresh generation, and none of those generations changed the rows.
+pub(super) fn copublish(run: &mut Run) {
+    const COUNT: usize = 1024;
+    let mut journal = Journal::new(17, "parent", "/work");
+    let mut parent = Folder::for_session(&SessionKey::new("m", "parent"), "".into());
+    let mut batch = Vec::new();
+    while journal.seq() < 4 {
+        journal.step(&mut batch, false);
+    }
+    parent.apply(batch);
+    let mut children = Vec::with_capacity(COUNT);
+    let mut seq = journal.seq();
+    for i in 0..COUNT {
+        let call = format!("spawn{i}");
+        let key = delegate(&mut parent, "parent", &call, seq);
+        seq += 3;
+        let mut child = Folder::for_session(&key, "".into());
+        child.apply([event(
+            1,
+            "session",
+            &json!({"id": key.id, "cwd": "/work", "parent": {"session": "parent", "call": call}}),
+        )]);
+        children.push((key, child));
+    }
+    let closed = parent.snapshot(Duration::ZERO);
+    for row in &closed.rows {
+        if matches!(&*row.body, RowBody::Child(_)) {
+            parent.inline_child(row.id, true);
+        }
+    }
+    assert_eq!(parent.take_actions().len(), COUNT);
+    for (key, child) in &mut children {
+        parent.child_snapshot(key, &Arc::new(child.snapshot(Duration::ZERO)));
+    }
+    let open = parent.snapshot(Duration::ZERO);
+    for _ in 0..100 {
+        for (key, child) in children.iter_mut().rev() {
+            parent.child_snapshot(key, &Arc::new(child.snapshot(Duration::ZERO)));
+        }
+        let shown = run.sample(|| parent.snapshot(Duration::ZERO));
+        assert!(!shown.full && shown.changes.is_empty());
+        assert_eq!(shown.rows.len(), open.rows.len());
     }
 }
