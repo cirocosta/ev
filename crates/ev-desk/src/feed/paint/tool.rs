@@ -61,6 +61,7 @@ fn state_word(state: ToolState) -> &'static str {
         ToolState::Running => "Running",
         ToolState::Failed => "Failed",
         ToolState::Interrupted => "Interrupted",
+        ToolState::Skipped => "Skipped",
         _ => "",
     }
 }
@@ -72,9 +73,7 @@ fn call_status(line: &ToolLine) -> &str {
         .filter(|reason| !reason.trim().is_empty());
     match line.state {
         ToolState::Running => "Running",
-        ToolState::Failed => reason.unwrap_or("Failed"),
-        ToolState::Interrupted => reason.unwrap_or("Interrupted"),
-        _ => reason.unwrap_or(""),
+        state => reason.unwrap_or(state_word(state)),
     }
 }
 
@@ -186,13 +185,32 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
             .min(available);
         // Some one-line diagnostics appear only here. Shorten their words
         // to fit rather than replacing them with the call's generic state.
-        match full {
+        let fitted = match full {
             Cow::Borrowed(words) => bounded_fit(c, words, st.small, room),
             Cow::Owned(words) => {
                 Cow::Owned(bounded_fit(c, &words, st.small, available).into_owned())
             }
+        };
+        if line.state == ToolState::Skipped && !fitted.starts_with("skipped") {
+            bounded_fit(c, short, st.small, room)
+        } else {
+            fitted
         }
     };
+    let tone = if matches!(line.state, ToolState::Failed | ToolState::Interrupted) {
+        slots::FAILED
+    } else {
+        slot::TEXT_DIM
+    };
+    let needs_fit = essential || suffix.is_some();
+    let status_label = if !shell && needs_fit {
+        c.label_shape(&status, tint(st.small, tone))
+    } else {
+        None
+    };
+    let status_width = status_label
+        .as_ref()
+        .map_or(0.0, |label| label.width() + GAP);
     let mut edge = right;
     let verb = if shell {
         let verb_w = c.width(&line.verb, verb_style);
@@ -201,51 +219,52 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
         });
         edge = shell_status(c, line, &timing, at, (verb_w, preview_w), text);
         bounded_fit(c, &line.verb, verb_style, edge - at)
-    } else if essential && !status.is_empty() {
-        bounded_fit(
-            c,
-            &line.verb,
-            verb_style,
-            right - at - c.width(&status, st.small) - GAP,
-        )
+    } else if essential && status_width > 0.0 {
+        bounded_fit(c, &line.verb, verb_style, right - at - status_width)
     } else {
         Cow::Borrowed(&*line.verb)
     };
     let hint_at = at + c.label(&verb, verb_style, at, text) + space;
-    // the preview's count has priority when metadata would leave less
-    // room than the count alone needs.
-    if !shell {
-        let tone = if matches!(line.state, ToolState::Failed | ToolState::Interrupted) {
-            slots::FAILED
-        } else {
-            slot::TEXT_DIM
-        };
-        let mut meta_width = 0.0;
-        if !status.is_empty() {
-            meta_width += c.width(&status, st.small) + GAP;
-        }
-        if !timing.is_empty() {
-            meta_width += c.width(&timing, st.faint) + 8.0;
-        }
-        if line.added > 0 {
-            meta_width += c.width(&format!("+{}", line.added), st.faint) + GAP;
-        }
-        if line.removed > 0 {
-            meta_width += c.width(&format!("-{}", line.removed), st.faint) + 4.0;
-        }
-        let preview_width = suffix.map_or(0.0, |at| GAP + c.width(&named[at..], hint_style));
-        let keep_meta = meta_width + preview_width <= right - hint_at;
+    if !shell && !needs_fit {
+        // completed edits do not compete with a preview count; paint directly.
         edge = right_side(
             c,
-            (if essential || keep_meta { &status } else { "" }, tone),
-            if keep_meta { &timing } else { "" },
-            if keep_meta {
-                (line.added, line.removed)
-            } else {
-                (0, 0)
-            },
+            (&status, tone),
+            &timing,
+            (line.added, line.removed),
             (right, text),
         );
+    } else if !shell {
+        // the state and preview count get room before optional metadata.
+        let preview_width = suffix.map_or(0.0, |at| GAP + c.width(&named[at..], hint_style));
+        let room = right - hint_at - status_width - preview_width;
+        let optional = if room > 0.0 {
+            let (plus, minus) = fmt::counts(line.added, line.removed);
+            [
+                (c.label_shape(&timing, st.faint), 8.0),
+                (c.label_shape(&minus, tint(st.faint, slots::FAILED)), 4.0),
+                (c.label_shape(&plus, tint(st.faint, slots::RUNNING)), GAP),
+            ]
+        } else {
+            [(None, 8.0), (None, 4.0), (None, GAP)]
+        };
+        let keep_meta = optional
+            .iter()
+            .filter_map(|(label, gap)| label.as_ref().map(|label| label.width() + gap))
+            .sum::<f32>()
+            <= room;
+        if (essential || keep_meta)
+            && let Some(label) = status_label
+        {
+            edge -= c.shaped_right(label, edge, text) + GAP;
+        }
+        if keep_meta {
+            for (label, gap) in optional {
+                if let Some(label) = label {
+                    edge -= c.shaped_right(label, edge, text) + gap;
+                }
+            }
+        }
     }
     let room = (edge - hint_at - GAP).max(0.0);
     // keep the count whole, shortening the body first; if the count
@@ -469,18 +488,19 @@ fn shell_status(
         (ToolState::Interrupted, _) => Cow::Borrowed("Interrupted"),
         (_, Some(p @ ProcessStatus::Failed(_))) => p.label(),
         (ToolState::Failed, _) => Cow::Borrowed(call_status(line)),
-        (ToolState::Skipped, _) => Cow::Borrowed(line.reason.as_deref().unwrap_or("Skipped")),
+        (ToolState::Skipped, _) => Cow::Borrowed(call_status(line)),
         (ToolState::Running, Some(ProcessStatus::Completed) | None) => Cow::Borrowed("Running"),
         (_, Some(ProcessStatus::Completed)) if !line.process_has_reports => Cow::Borrowed(""),
         (_, Some(p)) => p.label(),
         (_, None) => Cow::Borrowed(""),
     };
     let mut edge = c.right();
-    let active_w = if line.state == ToolState::Running && !status.is_empty() {
-        c.width(&status, st.small) + GAP
-    } else {
-        0.0
-    };
+    let active_w =
+        if matches!(line.state, ToolState::Running | ToolState::Skipped) && !status.is_empty() {
+            c.width(&status, st.small) + GAP
+        } else {
+            0.0
+        };
     let keep_preview = !critical && preview_w > 0.0 && verb_w + preview_w + active_w <= edge - at;
     let reserve = if keep_preview {
         verb_w + preview_w

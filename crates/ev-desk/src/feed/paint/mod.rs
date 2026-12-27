@@ -504,10 +504,18 @@ impl<'a, 'b> Canvas<'a, 'b> {
 
     /// A one-line label that ends at `right`; returns its width.
     pub fn label_right(&mut self, text: &str, style: TextStyle, right: f32, y: f32) -> f32 {
-        let style = lined(style, LABEL);
-        let width = self.width(text, style);
+        self.label_shape(text, style)
+            .map_or(0.0, |label| self.shaped_right(label, right, y))
+    }
+
+    fn label_shape(&self, text: &str, style: TextStyle) -> Option<Arc<Shaped>> {
+        (!text.is_empty()).then(|| self.shape(text, &[run(text, lined(style, LABEL))]))
+    }
+
+    fn shaped_right(&mut self, label: Arc<Shaped>, right: f32, y: f32) -> f32 {
+        let width = label.width();
         if width > 0.0 {
-            self.put(text, style, Point::new(right - width, y), None);
+            self.put_shaped(label, Point::new(right - width, y), None, None);
         }
         width
     }
