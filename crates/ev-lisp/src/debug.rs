@@ -757,8 +757,8 @@ impl<'a> Debugger<'a> {
     }
 
     fn add_break(&mut self, place: &str) -> String {
-        let marks = &self.program.marks;
         const SHAPE: &str = "break takes LINE, LINE:COLUMN, or a function's name";
+        let marks = &self.program.marks;
         let (line, column) = match place.split_once(':') {
             // a column that is not a number is not a line alone.
             Some((line, column)) => match (line.parse::<u32>(), column.parse::<u32>()) {
