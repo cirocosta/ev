@@ -103,11 +103,13 @@ impl Const {
     }
 }
 
+#[derive(Clone)]
 enum Node {
     Const(Const),
     Name(String),
     List(Vec<Spanned>),
 }
+#[derive(Clone)]
 struct Spanned {
     node: Node,
     at: u32,
@@ -160,6 +162,7 @@ pub fn compile(source: &str, limits: &Limits) -> Result<Program, Error> {
         scope: Vec::new(),
         slots: 0,
         max_ops: limits.instructions,
+        parallel_maps: !root.any_form(&mut |name| matches!(name, "defer" | "resolve")),
     };
     let misread = overfull(&root).filter(|_| reader.closed);
     if let Some((m, at)) = misread.or_else(|| ambiguous(&root)) {
@@ -531,6 +534,64 @@ fn brief(node: &Spanned) -> String {
     }
 }
 
+impl Spanned {
+    fn any_form(&self, test: &mut impl FnMut(&str) -> bool) -> bool {
+        match &self.node {
+            Node::List(items) => {
+                form_name(items).is_some_and(&mut *test)
+                    || items.iter().any(|item| item.any_form(test))
+            }
+            _ => false,
+        }
+    }
+}
+
+// Parentheses cannot occur in a source name.
+const PAIR: &str = "(map pair)";
+const REPLY: &str = "(map reply)";
+
+/// Finds the eager call while recording the body bindings visible to it.
+fn eager_call<'a>(e: &'a mut Spanned, locals: &mut Vec<&'a Spanned>) -> Option<&'a mut Spanned> {
+    let Node::List(items) = &e.node else {
+        return None;
+    };
+    let head = form_name(items)?;
+    if head == "call" {
+        return Some(e);
+    }
+    let count = match head {
+        "if" | "and" | "or" => 1,
+        "map" | "filter" | "reduce" | "sort-by" | "group-by" | "sum" => 0,
+        _ => items.len() - 1,
+    };
+    let is_let = head == "let" && count >= 3 && count % 2 == 1;
+    let Node::List(items) = &mut e.node else {
+        unreachable!()
+    };
+    let saved = locals.len();
+    if is_let {
+        let (body, bindings) = items[1..].split_last_mut()?;
+        for pair in bindings.chunks_exact_mut(2) {
+            let [name, value] = pair else { unreachable!() };
+            if let Some(call) = eager_call(value, locals) {
+                return Some(call);
+            }
+            locals.push(name);
+        }
+        if let Some(call) = eager_call(body, locals) {
+            return Some(call);
+        }
+    } else {
+        for arg in items.iter_mut().skip(1).take(count) {
+            if let Some(call) = eager_call(arg, locals) {
+                return Some(call);
+            }
+        }
+    }
+    locals.truncate(saved);
+    None
+}
+
 struct Compiler {
     ops: Vec<Op>,
     at: Vec<u32>,
@@ -538,9 +599,98 @@ struct Compiler {
     scope: Vec<(String, u32)>,
     slots: u32,
     max_ops: usize,
+    parallel_maps: bool,
 }
 
 impl Compiler {
+    fn parallel_map(&self, [item, array, body]: &[Spanned; 3], at: u32) -> Option<Spanned> {
+        let mut calls = 0;
+        if body.any_form(&mut |head| match head {
+            "call" => {
+                calls += 1;
+                calls > 1
+            }
+            "try-call" | "defer" | "resolve" => true,
+            _ => false,
+        }) || calls != 1
+        {
+            return None;
+        }
+        let mut body = body.clone();
+        let mut locals = Vec::new();
+        let call = eager_call(&mut body, &mut locals)?;
+        let Node::List(parts) = &call.node else {
+            return None;
+        };
+        let [_, tool, args] = parts.as_slice() else {
+            return None;
+        };
+        let Node::Const(Const::Str(tool_name)) = &tool.node else {
+            return None;
+        };
+        if !tool_name
+            .strip_prefix("mcp__ev_github__")
+            .is_some_and(ev_protocol::independent_github_read)
+        {
+            return None;
+        }
+
+        // Compile just the arguments in their original scope. Loads of a
+        // body-local slot mean hoisting would change a binding or lose it.
+        let mut probe = Self {
+            ops: Vec::new(),
+            at: Vec::new(),
+            consts: Vec::new(),
+            scope: self.scope.clone(),
+            slots: self.slots,
+            max_ops: self.max_ops,
+            parallel_maps: false,
+        };
+        let first_local = probe.bind(item).ok()? + 1;
+        for local in locals {
+            probe.bind(local).ok()?;
+        }
+        let after_locals = to_u32(probe.scope.len());
+        probe.expr(args).ok()?;
+        if probe
+            .ops
+            .iter()
+            .any(|op| matches!(op, Op::Load(slot) if (first_local..after_locals).contains(slot)))
+        {
+            return None;
+        }
+
+        let span = |node, at| Spanned {
+            node,
+            at,
+            implied: false,
+        };
+        let name = |text: &str, at| span(Node::Name(text.into()), at);
+        let form = |head, mut tail: Vec<Spanned>, at| {
+            tail.insert(0, name(head, at));
+            span(Node::List(tail), at)
+        };
+        let call_at = call.at;
+        let recipe = form("defer", vec![tool.clone(), args.clone()], call_at);
+        *call = name(REPLY, call_at);
+        let pair = form("list", vec![item.clone(), recipe], at);
+        let pairs = form("map", vec![item.clone(), array.clone(), pair], at);
+        let resolved = form("resolve", vec![pairs], call_at);
+        let get = |i, at| {
+            let index = span(Node::Const(Const::Num(i)), at);
+            form("get", vec![name(PAIR, at), index], at)
+        };
+        let restored = vec![
+            item.clone(),
+            get(0.0, at),
+            name(REPLY, call_at),
+            get(1.0, call_at),
+            body,
+        ];
+        let finish = form("let", restored, at);
+        Some(form("map", vec![name(PAIR, at), resolved, finish], at))
+    }
+
     fn emit(&mut self, op: Op, at: u32) -> Result<usize, Fail> {
         if self.ops.len() >= self.max_ops {
             return Err((format!("program exceeds {} instructions", self.max_ops), at));
@@ -715,6 +865,13 @@ impl Compiler {
             }
             "map" | "filter" | "sort-by" | "group-by" | "sum" => {
                 arity(n == 3, "item array expression")?;
+                if name == "map"
+                    && self.parallel_maps
+                    && let Ok(map) = args.try_into()
+                    && let Some(rewritten) = self.parallel_map(map, at)
+                {
+                    return self.expr(&rewritten);
+                }
                 if matches!(name, "sort-by" | "group-by")
                     && let (Node::Name(array), Node::Name(item)) = (&args[0].node, &args[1].node)
                     && self.scope.iter().any(|(n, _)| n == array)
