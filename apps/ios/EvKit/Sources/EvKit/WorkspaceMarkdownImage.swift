@@ -18,11 +18,19 @@ public enum WorkspaceMarkdownImage {
     }
 }
 
-extension EvClient {
-    public func workspacePNG(session id: String, root: String, destination: URL) async throws -> PreviewPNG {
+public extension EvClient {
+    func workspacePNG(session id: String, root: String, destination: URL) async throws -> PreviewPNG {
         guard let path = WorkspaceMarkdownImage.path(for: destination, root: root), !id.isEmpty,
-              id != ".", id != "..", id.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 }) else { throw URLError(.badURL) }
-        var r = request("/v1/sessions/\(id)/document/image", query: [.init(name: "path", value: path), .init(name: "expected_root", value: root)])
+              id != ".", id != "..",
+              id.utf8
+                  .allSatisfy({
+                      (48 ... 57).contains($0) || (65 ... 90).contains($0) || (97 ... 122)
+                          .contains($0) || $0 == 45 || $0 == 95
+                  }) else { throw URLError(.badURL) }
+        var r = request(
+            "/v1/sessions/\(id)/document/image",
+            query: [.init(name: "path", value: path), .init(name: "expected_root", value: root)]
+        )
         r.cachePolicy = .reloadIgnoringLocalCacheData
         let (data, response) = try await session.data(for: r)
         try Self.check(response, data)
