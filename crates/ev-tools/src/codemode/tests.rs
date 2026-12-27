@@ -1288,10 +1288,13 @@ fn sort_and_group_diagnose_swapped_item_and_array() {
         ));
         assert!(
             error.contains(&format!(
-                "the item name comes first; use ({form} row rows key)"
+                "unknown variable row; if the item and array are swapped, try ({form} row rows key)"
             )),
             "{error}"
         );
+        let typo = err(&format!(r#"(let rows ["a"] ({form} row rowz row))"#));
+        assert!(typo.contains("unknown variable rowz"), "{typo}");
+        assert!(!typo.contains("swapped"), "{typo}");
     }
 }
 

@@ -726,9 +726,9 @@ impl Compiler {
                     };
                     return Err((
                         format!(
-                            "{name}: the item name comes first; use ({name} {item} {array} {key})"
+                            "unknown variable {item}; if the item and array are swapped, try ({name} {item} {array} {key})"
                         ),
-                        args[0].at,
+                        args[1].at,
                     ));
                 }
                 self.expr(&args[1])?;
