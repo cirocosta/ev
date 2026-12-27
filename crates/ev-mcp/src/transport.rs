@@ -21,9 +21,13 @@ use std::{
 /// How far a failed call got, which decides what its error may claim.
 pub(crate) enum Failure {
     NotSent(Error),
-    /// The server answered this request with an error, so it is still in
-    /// step; a JSON-RPC error may still follow partial effects.
+    /// The server rejected the request without running the call.
     Refused(Error),
+    /// A JSON-RPC reply may follow partial effects. Retire if access failed.
+    Reported {
+        reason: Error,
+        retire: bool,
+    },
     /// OAuth 401; discovery uses the safe error, calls may quote the reply.
     Unauthorized(Error, Option<Value>),
     Unknown(Error),
@@ -43,7 +47,8 @@ impl From<Failure> for Error {
             | Failure::Refused(error)
             | Failure::Unauthorized(error, _)
             | Failure::Unknown(error)
-            | Failure::Expired(error) => error,
+            | Failure::Expired(error)
+            | Failure::Reported { reason: error, .. } => error,
         }
     }
 }
@@ -258,11 +263,19 @@ impl Connection {
                 }
             }
         }
-        if let Some(reason) = rpc_refusal(&reply) {
-            return Err(if unauthorized {
-                Failure::Unauthorized(err(reason), None)
+        if let Some((code, reason)) = rpc_error(&reply) {
+            let reason = err(reason);
+            return Err(if matches!(code, -32700 | -32602..=-32600) {
+                if unauthorized {
+                    Failure::Unauthorized(reason, None)
+                } else {
+                    Failure::Refused(reason)
+                }
             } else {
-                Failure::Refused(err(reason))
+                Failure::Reported {
+                    reason,
+                    retire: unauthorized,
+                }
             });
         }
         let mut result = rpc_result(reply)?;
@@ -474,7 +487,7 @@ fn bounded(text: &str, bytes: usize) -> String {
     }
     format!("{}… [truncated]", &text[..text.floor_char_boundary(bytes)])
 }
-fn rpc_refusal(value: &Value) -> Option<String> {
+fn rpc_error(value: &Value) -> Option<(i64, String)> {
     if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return None;
     }
@@ -489,7 +502,7 @@ fn rpc_refusal(value: &Value) -> Option<String> {
         use std::fmt::Write as _;
         let _ = write!(text, "; data: {}", bounded(&data.to_string(), 4096));
     }
-    Some(text)
+    Some((code, text))
 }
 /// The outcome of a request answered with a failure status. A 4xx body that
 /// is a JSON-RPC error for the request is its reply, so a call quotes the
@@ -548,7 +561,7 @@ async fn rpc_error_body(response: &mut reqwest::Response, id: u64) -> Option<Val
         }
     }
     let value: Value = serde_json::from_slice(&bytes).ok()?;
-    (value.get("id").and_then(Value::as_u64) == Some(id) && rpc_refusal(&value).is_some())
+    (value.get("id").and_then(Value::as_u64) == Some(id) && rpc_error(&value).is_some())
         .then_some(value)
 }
 fn rpc_result(mut value: Value) -> Result<Value> {
@@ -1090,18 +1103,18 @@ mod stream_tests {
         );
     }
     #[test]
-    fn a_refusal_bounds_message_and_data_at_utf8_boundaries() {
+    fn an_rpc_error_bounds_message_and_data_at_utf8_boundaries() {
         let reply = |error: Value| json!({"jsonrpc":"2.0","id":1,"error":error});
         let long = reply(json!({"code":-32603,"message":"é".repeat(2000),"data":"é".repeat(3000)}));
         assert_eq!(
-            rpc_refusal(&long).unwrap(),
+            rpc_error(&long).unwrap().1,
             format!(
                 "JSON-RPC error -32603: {}… [truncated]; data: \"{}… [truncated]",
                 "é".repeat(512),
                 "é".repeat(2047)
             )
         );
-        assert_eq!(rpc_refusal(&reply(Value::Null)), None);
+        assert_eq!(rpc_error(&reply(Value::Null)), None);
     }
     /// A stdio reader of `script`'s output on a thread of its own, with
     /// room for `queue` messages, and the thread's `/proc` status file.

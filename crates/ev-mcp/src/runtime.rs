@@ -502,6 +502,7 @@ impl Manager {
             Ok(result) => return project_result(&result),
             Err(failure) => failure,
         };
+        let warning = "the call may have taken effect; check its outcome before repeating it";
         let message = match failure {
             Failure::Refused(reason) => {
                 return Err(err(format!(
@@ -511,12 +512,19 @@ impl Manager {
             Failure::Unauthorized(reason, _) => {
                 format!("MCP server {server} refused the call: {reason}")
             }
+            Failure::Reported { reason, retire } => {
+                let message = format!("MCP server {server} returned an error: {reason}; {warning}");
+                if !retire {
+                    return Err(err(message));
+                }
+                message
+            }
             Failure::NotSent(reason) | Failure::Expired(reason) => {
                 format!("MCP server {server}: {reason}; the call was not sent")
             }
-            Failure::Unknown(reason) => format!(
-                "MCP server {server}: call failed: {reason}; the call may have taken effect; check its outcome before repeating it"
-            ),
+            Failure::Unknown(reason) => {
+                format!("MCP server {server}: call failed: {reason}; {warning}")
+            }
         };
         if let Some(closed) = peer.connection.take() {
             self.pool.retire(self.id, closed);
@@ -2344,7 +2352,7 @@ done
         }
     }
     #[test]
-    fn a_404_that_carries_a_json_rpc_reply_is_a_refusal() {
+    fn a_404_with_a_json_rpc_error_can_have_effects() {
         let (_dir, config) = fixture();
         let address = scripted_http(|value| {
             match value["method"].as_str() {
@@ -2354,7 +2362,7 @@ done
             }
             Some("tools/call") => Some(http_reply(
                 "404 Not Found",
-                &json!({"jsonrpc":"2.0","id":value["id"],"error":{"code":-32601,"message":"no such tool"}}).to_string(),
+                &json!({"jsonrpc":"2.0","id":value["id"],"error":{"code":-32000,"message":"tool failed"}}).to_string(),
             )),
             _ => None,
         }
@@ -2364,9 +2372,9 @@ done
             .call(&name, &json!({}), &AtomicBool::new(false))
             .unwrap_err()
             .to_string();
-        assert!(
-            error.contains("JSON-RPC error -32601: no such tool (HTTP 404)"),
-            "{error}"
+        assert_eq!(
+            error,
+            "MCP server local returned an error: JSON-RPC error -32000: tool failed (HTTP 404); the call may have taken effect; check its outcome before repeating it"
         );
         assert_eq!(manager.health()[0].status, "connected");
     }
