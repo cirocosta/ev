@@ -1281,6 +1281,21 @@ fn successful_recipe_reuse_does_not_spend_another_call() {
 }
 
 #[test]
+fn sort_and_group_diagnose_swapped_item_and_array() {
+    for form in ["sort-by", "group-by"] {
+        let error = err(&format!(
+            r#"(let rows ["a"] key "a" ({form} rows row key))"#
+        ));
+        assert!(
+            error.contains(&format!(
+                "the item name comes first; use ({form} row rows key)"
+            )),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn deferred_forms_reject_effect_tools_and_keep_refs_unsupported() {
     for source in [
         r#"(defer "shell" {})"#,
