@@ -2143,3 +2143,139 @@ fn deep_iteration_frames_start_empty() {
     let source = "(defn nest (xs n) (if (= n 0) 0 (len (map x xs (if (= x 1) (nest xs (- n 1)) 0))))) (nest [1 2 3] 40)";
     assert_eq!(ok(source), "3");
 }
+
+/// Answers calls, tolerated tries and deferred reads with every kind of data.
+#[derive(Default)]
+struct Varied {
+    asked: usize,
+}
+impl Host for Varied {
+    fn can_defer(&mut self, name: &str) -> Result<bool, String> {
+        Ok(reads(name))
+    }
+    fn call(&mut self, name: &str, _: &str) -> Result<Reply, String> {
+        self.asked += 1;
+        match name {
+            "json" => Ok(Reply {
+                text: "cut".into(),
+                // an integer past 2^53 keeps its exact token.
+                data: Data::Json(r#"{"big":9007199254740993123,"n":1.5}"#.into()),
+            }),
+            "value" => Ok(Reply {
+                text: String::new(),
+                data: Data::Value(serde_json::from_str(r#"{"big":18446744073709551617}"#).unwrap()),
+            }),
+            "text" => Ok(Reply {
+                text: "short".into(),
+                data: Data::Text("the whole text".into()),
+            }),
+            "from_text" => Ok(Reply {
+                text: "[1,2]".into(),
+                data: Data::FromText,
+            }),
+            other => Err(format!("{other} failed: no such tool")),
+        }
+    }
+    fn try_call(&mut self, name: &str, arguments: &str) -> Result<Result<Reply, String>, String> {
+        Ok(self.call(name, arguments))
+    }
+    fn resolve(&mut self, calls: &[DeferredCall], _: usize) -> Result<Vec<ResolvedReply>, String> {
+        self.asked += 1;
+        Ok(calls
+            .iter()
+            .map(|call| ResolvedReply {
+                recipe: call.recipe,
+                reply: Reply {
+                    text: String::new(),
+                    data: Data::Value(json!({"path": call.arguments})),
+                },
+            })
+            .collect())
+    }
+}
+
+const VARIED: &str = r#"(let a (get (call "json" {}) "data")
+     b (call "value" {})
+     c (call "text" {})
+     d (call "from_text" {})
+     e (try-call "missing" {"x": 1})
+     f (resolve [(defer "read_file" {"path": "p"}) (defer "read_file" {"path": "q"})])
+     [a (get b "data" "big") (get c "text") (get d "data") (get e "ok") (get e "text") (len f)])"#;
+
+fn record(source: &str, host: &mut dyn Host) -> (Result<String, Error>, String) {
+    let program = Program::compile(source, &defaults()).unwrap();
+    let mut log = Vec::new();
+    let mut recorder = record::Recorder::new(host, &mut log).unwrap();
+    let outcome = program.run(&mut recorder, &AtomicBool::new(false));
+    (outcome, String::from_utf8(log).unwrap())
+}
+
+#[test]
+fn a_replayed_run_repeats_the_recorded_one_without_its_host() {
+    let mut host = Varied::default();
+    let (first, log) = record(VARIED, &mut host);
+    assert_eq!(
+        first.as_deref().unwrap(),
+        r#"[{"big":9007199254740993123,"n":1.5},18446744073709551617,"the whole text",[1,2],false,"missing failed: no such tool",2]"#
+    );
+    assert_eq!(host.asked, 6);
+    assert_eq!(log.lines().count(), 7, "{log}");
+    assert_eq!(log.lines().next(), Some(r#"{"recording":1}"#));
+    let mut replay = record::Replay::parse(&log).unwrap();
+    let again = eval_with(VARIED, &defaults(), &mut replay);
+    assert_eq!(again, first);
+    assert_eq!(replay.unused(), 0);
+    // a failure replays as the same failure.
+    let failing = r#"(do (call "json" {}) (call "missing" {}))"#;
+    let (first, log) = record(failing, &mut Varied::default());
+    let mut replay = record::Replay::parse(&log).unwrap();
+    assert_eq!(eval_with(failing, &defaults(), &mut replay), first);
+    assert!(first.unwrap_err().message.contains("no such tool"));
+}
+
+#[test]
+fn a_recording_answers_only_the_run_that_made_it() {
+    let (_, log) = record(r#"(call "json" {"a": 1})"#, &mut Varied::default());
+    let replay = record::Replay::parse(&log).unwrap();
+    for (source, message) in [
+        (
+            r#"(call "json" {"a": 2})"#,
+            r#"the recording diverges at event 1: the program made call json {"a":2}, but the recording has call json {"a":1}; record it again"#,
+        ),
+        (
+            r#"(do (call "json" {"a": 1}) (call "json" {"a": 1}))"#,
+            r#"the recording ends after 1 events, but the program made call json {"a":1}; record it again"#,
+        ),
+        // a try may continue past its tool's failure, never past a divergence.
+        (
+            r#"(get (try-call "json" {"a": 1}) "ok")"#,
+            r#"the recording diverges at event 1: the program made try-call json {"a":1}, but the recording has call json {"a":1}; record it again"#,
+        ),
+    ] {
+        let error = eval_with(source, &defaults(), &mut replay.rewound()).unwrap_err();
+        assert_eq!(error.message, message);
+    }
+    // a run that asks for less leaves events unused.
+    let mut short = replay.rewound();
+    assert_eq!(eval_with("1", &defaults(), &mut short).unwrap(), "1");
+    assert_eq!(short.unused(), 1);
+    for (text, message) in [
+        ("", "not a recording"),
+        (
+            r#"{"call":{"name":"a","arguments":"{}"},"error":"x"}"#,
+            "not a recording",
+        ),
+        ("{\"recording\":2}", "not a recording"),
+        (
+            "{\"recording\":1}\n{\"error\":\"x\"}",
+            "recording line 2: expected one request and one outcome",
+        ),
+        (
+            "{\"recording\":1}\n{\"surprise\":1}",
+            "recording line 2: unknown field",
+        ),
+    ] {
+        let error = record::Replay::parse(text).unwrap_err();
+        assert!(error.contains(message), "{text}: {error}");
+    }
+}
