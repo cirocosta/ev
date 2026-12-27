@@ -92,6 +92,48 @@ fn github_mcp_watch_jumps_to_recent_discussion_and_rechecks_pins() {
 }
 
 #[test]
+fn github_mcp_job_log_requires_the_approved_instance_and_window() {
+    use ev_mcp::Builtin as _;
+    let old = Fixture::start(github);
+    let new = Fixture::start(github);
+    let home = home();
+    let tools =
+        crate::github::mcp::GithubMcp::new(Arc::new(service(&old, home.path(), "token")), new_id());
+    let args = json!({"repository":"o/r","job_id":501,"offset":8});
+    let cancel = AtomicBool::new(false);
+    let preview = tools
+        .approval_preview("get_job_log", &args, &cancel)
+        .unwrap()
+        .unwrap();
+    assert!(preview.contains("as \"owner\""));
+    assert!(preview.contains("\"offset\": 8"));
+    assert!(
+        tools
+            .call(
+                "get_job_log",
+                &json!({"repository":"o/r","job_id":502}),
+                &cancel
+            )
+            .expect_err("different job")
+            .to_string()
+            .contains("preview")
+    );
+    tools
+        .approval_preview("get_job_log", &args, &cancel)
+        .unwrap()
+        .unwrap();
+    service(&new, home.path(), "token");
+    assert!(
+        tools
+            .call("get_job_log", &args, &cancel)
+            .expect_err("different instance")
+            .to_string()
+            .contains("changed since approval")
+    );
+    assert_eq!(new.count("GET", "/repos/o/r/actions/jobs/501"), 0);
+}
+
+#[test]
 fn github_mcp_job_log_follows_the_session_permissions() {
     let read = || {
         vec![
@@ -119,13 +161,28 @@ fn github_mcp_job_log_follows_the_session_permissions() {
         let (manager, session) = posting(&fixture, home.path(), permissions, read());
         if permissions == "ask" {
             wait(|| asked(&session));
-            session.interrupt("client", "").unwrap();
+            assert_eq!(fixture.count("GET", "/repos/o/r/actions/jobs/501"), 0);
+            let events = session.events();
+            let approval = events
+                .iter()
+                .find(|event| text(event, "type") == "approval")
+                .unwrap()["approval"]
+                .clone();
+            // the account and the window are what the person approves.
+            assert!(text(&approval, "effect").contains("as \"owner\""));
+            assert!(text(&approval, "effect").contains("501"));
+            let decision = Decision {
+                approval: text(&approval, "id").into(),
+                approved: true,
+                reason: String::new(),
+            };
+            session.decide("client", decision).unwrap();
         }
         done(&session);
         assert_eq!(asked(&session), permissions == "ask", "{permissions}");
         assert_eq!(
             fixture.count("GET", "/repos/o/r/actions/jobs/501") > 0,
-            permissions == "full-access",
+            permissions != "read-only",
             "{permissions}"
         );
         manager.shutdown().unwrap();
