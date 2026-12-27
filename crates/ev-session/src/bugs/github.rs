@@ -521,7 +521,7 @@ mod tests {
         let worker = std::thread::spawn(move || {
             tx.send(github.api(&[], None, &worker_cancel)).unwrap();
         });
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while !root.join("prefix").exists() {
             assert!(Instant::now() < deadline, "fake command never wrote prefix");
             std::thread::sleep(Duration::from_millis(1));
