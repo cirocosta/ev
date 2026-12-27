@@ -7,10 +7,10 @@ use std::io::BufWriter;
 use std::path::Path;
 use std::time::Duration;
 
-use ev_host::{FrameTime, Time, WindowOptions};
+use ev_host::{Event, FrameTime, PointerKind, WindowOptions};
 use ev_ui::Capture;
 
-use crate::app::Setup;
+use crate::app::{Desk, Setup};
 use crate::meter::{Script, Sink};
 
 /// The window's size at start, in logical pixels.
@@ -18,38 +18,42 @@ pub const SIZE: (f32, f32) = (1400.0, 900.0);
 
 const DEFAULT_LEAD: Duration = Duration::from_millis(3);
 
-/// On a 60 Hz Mac, shaping new rows and waiting for a drawable can use up
-/// the normal lead and cost a refresh. Keep it steady across short gaps in
-/// wheel input: each change resets the host's presentation feedback.
-pub(crate) fn frame_lead(frame: FrameTime, last_scroll: Option<Time>) -> Duration {
-    if frame.interval >= 15_000_000
-        && last_scroll.is_some_and(|at| frame.now.since(at) < Duration::from_millis(100))
-    {
-        Duration::from_millis(10)
-    } else {
-        DEFAULT_LEAD
-    }
-}
+const SCROLL_GRACE: Duration = Duration::from_millis(100);
 
-#[test]
-fn transcript_lead_spans_short_scroll_gaps_and_expires_without_a_timer() {
-    let at = Time::from_nanos(1_000_000_000);
-    let frame = |ms, interval| {
-        let now = at + Duration::from_millis(ms);
-        FrameTime::new(now, now + Duration::from_nanos(interval), interval)
-    };
-    for interval in [16_666_666, 16_666_667, 20_000_000] {
-        assert_eq!(frame_lead(frame(0, interval), None), DEFAULT_LEAD);
-        for ms in [0, 17, 50, 99] {
-            assert_eq!(
-                frame_lead(frame(ms, interval), Some(at)),
-                Duration::from_millis(10)
-            );
+impl Desk {
+    // leave enough time for the drawable at 60 Hz. keep the lead steady
+    // across short scroll gaps: changing it resets presentation feedback.
+    pub(crate) fn transcript_frame_lead(&self) -> Duration {
+        if self.workbench.last_transcript_scroll.is_some() {
+            Duration::from_millis(6)
+        } else {
+            DEFAULT_LEAD
         }
-        assert_eq!(frame_lead(frame(100, interval), Some(at)), DEFAULT_LEAD);
     }
-    for interval in [0, 8_333_333, 8_333_334, 13_333_333] {
-        assert_eq!(frame_lead(frame(0, interval), Some(at)), DEFAULT_LEAD);
+
+    pub(crate) fn expire_transcript_scroll(&mut self, frame: FrameTime) {
+        if let Some((serial, at)) = self.workbench.last_transcript_scroll
+            && (frame.interval < 15_000_000
+                || frame.now.since(at) >= SCROLL_GRACE
+                || !self.resource_visible(crate::panes::Resource::View(serial)))
+        {
+            self.workbench.last_transcript_scroll = None;
+        }
+    }
+
+    // reset before input requests a frame. a latch already armed by the
+    // display clock still belongs to the preceding scroll.
+    pub(crate) fn interrupt_transcript_scroll(&mut self, cx: &mut ev_ui::EventCx, event: &Event) {
+        if let Some((_, at)) = self.workbench.last_transcript_scroll
+            && (matches!(event, Event::Key(_) | Event::Text(..) | Event::Focus(false))
+                || matches!(event, Event::Pointer(p) if p.kind == PointerKind::Down)
+                || cx.now().since(at) >= SCROLL_GRACE)
+        {
+            self.workbench.last_transcript_scroll = None;
+            if let Some(window) = cx.native_window() {
+                window.set_frame_lead(Some(DEFAULT_LEAD));
+            }
+        }
     }
 }
 

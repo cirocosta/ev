@@ -1127,6 +1127,101 @@ fn scrolling_one_journal_row_reuses_the_other_rows() {
     assert_eq!(page(&mut rig).picked(), picked);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn transcript_lead_stops_on_input_after_idle_and_on_tab_switch() {
+    use ev_host::{Event, Scroll, ScrollUnit, TextEvent};
+    use std::time::Duration;
+
+    let mut rig = transcript(&common::journal(&[("question", "answer"); 24]), None);
+    rig.script
+        .set_refresh_interval(Duration::from_nanos(16_666_667));
+    let lead = |rig: &Rig| rig.script.window(rig.window).unwrap().frame_lead();
+    let normal = Some(Duration::from_millis(3));
+    let scroll = |rig: &mut Rig| {
+        let center = rig.center_of("Lines").unwrap();
+        rig.send(Event::Scroll(
+            Scroll::new((0.0, 36.0), ScrollUnit::Pixels).with_position((center.x, center.y)),
+        ));
+        assert!(rig.frame_once());
+        assert_eq!(lead(rig), Some(Duration::from_millis(6)));
+    };
+
+    scroll(&mut rig);
+    let frames = rig.frames();
+    rig.script.advance(Duration::from_millis(200));
+    assert_eq!(rig.frames(), frames);
+    rig.send(Event::Text(
+        TextEvent::Commit("x".into()),
+        ev_host::Time::default(),
+    ));
+    // the host samples the lead before dispatching the next frame
+    assert_eq!(lead(&rig), normal);
+    assert!(rig.frame_once());
+    assert_eq!(lead(&rig), normal);
+
+    scroll(&mut rig);
+    let point = rig.center_of("Lines").unwrap();
+    for kind in [ev_host::PointerKind::Down, ev_host::PointerKind::Up] {
+        rig.send(Event::Pointer(
+            ev_host::Pointer::new(kind, (point.x, point.y)).with_button(ev_host::Button::Left),
+        ));
+        assert_eq!(lead(&rig), normal);
+    }
+    assert!(rig.frame_once());
+
+    scroll(&mut rig);
+    rig.desk().activate_tab(0);
+    rig.send(Event::Visibility(true));
+    assert!(rig.frame_once());
+    assert!(rig.desk().views().shown.is_none());
+    assert_eq!(lead(&rig), normal);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn transcript_lead_expires_on_the_next_frame_and_respects_refresh_changes() {
+    use ev_host::{Event, Scroll, ScrollUnit};
+    use std::time::Duration;
+
+    let mut rig = transcript(&common::journal(&[("question", "answer"); 24]), None);
+    let center = rig.center_of("Lines").unwrap();
+    let wheel = || {
+        Event::Scroll(
+            Scroll::new((0.0, 36.0), ScrollUnit::Pixels).with_position((center.x, center.y)),
+        )
+    };
+    let lead = |rig: &Rig| rig.script.window(rig.window).unwrap().frame_lead();
+    let normal = Some(Duration::from_millis(3));
+    let early = Some(Duration::from_millis(6));
+
+    rig.script
+        .set_refresh_interval(Duration::from_nanos(16_666_666));
+    rig.send(wheel());
+    assert!(rig.frame_once());
+    assert_eq!(lead(&rig), early);
+    rig.script.advance(Duration::from_millis(50));
+    rig.send(Event::Visibility(true));
+    assert!(rig.frame_once());
+    assert_eq!(lead(&rig), early);
+
+    // a non-input wake can still latch the previous lead once
+    rig.script.advance(Duration::from_millis(100));
+    rig.send(Event::Visibility(true));
+    assert_eq!(lead(&rig), early);
+    assert!(rig.frame_once());
+    assert_eq!(lead(&rig), normal);
+
+    rig.send(wheel());
+    assert!(rig.frame_once());
+    assert_eq!(lead(&rig), early);
+    rig.script
+        .set_refresh_interval(Duration::from_nanos(8_333_333));
+    rig.send(wheel());
+    assert!(rig.frame_once());
+    assert_eq!(lead(&rig), normal);
+}
+
 #[test]
 fn dragging_the_splitter_does_not_scroll_back_to_the_pick() {
     use ev_host::{Event, Key, Modifiers, Scroll, ScrollUnit, code};

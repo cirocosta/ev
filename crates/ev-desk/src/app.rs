@@ -2155,6 +2155,12 @@ impl App for Desk {
 
     fn after_build(&mut self, cx: &mut EventCx) {
         self.reach_host(cx);
+        #[cfg(target_os = "macos")]
+        if self.panel.is_none()
+            && let Some(window) = cx.native_window()
+        {
+            window.set_frame_lead(Some(self.transcript_frame_lead()));
+        }
         #[cfg(all(target_os = "macos", feature = "perf"))]
         if let Some(script) = &mut self.script {
             script.after_build(cx);
@@ -2207,7 +2213,10 @@ impl App for Desk {
         self.finish_shell_copy(ui);
         self.finish_transcript_reads();
         #[cfg(target_os = "macos")]
-        self.sync_voice_menu();
+        {
+            self.expire_transcript_scroll(*ui.frame_time());
+            self.sync_voice_menu();
+        }
         if std::mem::take(&mut self.again) {
             ui.request_frame();
         }
@@ -2385,6 +2394,8 @@ impl App for Desk {
     }
 
     fn pre_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
+        #[cfg(target_os = "macos")]
+        self.interrupt_transcript_scroll(cx, event);
         // drafts have already been flushed when quit is waiting for voice.
         if self.quit_requested {
             cx.handled();
