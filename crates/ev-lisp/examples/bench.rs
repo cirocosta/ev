@@ -83,6 +83,11 @@ fn workloads() -> Vec<(&'static str, String, usize)> {
                 .into(),
             0,
         ),
+        (
+            "calls",
+            "(defn fib (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))) (fib 20)".into(),
+            0,
+        ),
     ]
 }
 

@@ -168,6 +168,22 @@ pub fn encode_within(value: &Value, out: &mut String, limit: usize) -> Result<()
     if out.len() > limit { Err(()) } else { Ok(()) }
 }
 
+/// A value as compact JSON for a person, cut after about `limit` bytes.
+pub fn show(value: &Value, limit: usize) -> String {
+    if value.unresolved() {
+        return match value {
+            Value::Recipe(id) => format!("<unresolved recipe {id}>"),
+            _ => "<holds unresolved recipes>".into(),
+        };
+    }
+    let mut out = String::new();
+    if encode_within(value, &mut out, limit).is_err() {
+        out.truncate(out.floor_char_boundary(limit));
+        out.push_str(" ...");
+    }
+    out
+}
+
 pub fn number(n: f64, out: &mut String) {
     if n.fract() == 0.0 && n.abs() <= MAX_SAFE {
         #[expect(clippy::cast_possible_truncation, reason = "integral and in range")]

@@ -121,7 +121,7 @@ pub fn spec_with_tools(lab: Option<&Path>, offers: impl Fn(&str) -> bool) -> Too
             "required":["source"],
             "additionalProperties":false,
             "properties":{
-                "source":{"type":"string","description":"One Lisp expression."},
+                "source":{"type":"string","description":"One Lisp expression, after any defn forms."},
                 "attachments":{"type":"string","enum":["all","last","none"],"description":"Forward attachments from successful nested results: all (default, max32/8MiB), last (latest only, no older substitute if over bounds), or none. Nested evidence remains stored; failed calls do not replace earlier successful attachments."}
             },
         }),

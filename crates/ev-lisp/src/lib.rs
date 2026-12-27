@@ -31,6 +31,8 @@ pub struct Limits {
     pub values: u64,
     pub bytes: u64,
     pub calls: u32,
+    /// How deep function calls nest.
+    pub frames: u32,
     pub output: usize,
     /// The most recipes `defer` makes in one run.
     pub recipes: u32,
@@ -45,6 +47,7 @@ impl Default for Limits {
             values: 1_000_000,
             bytes: 64 << 20,
             calls: 32,
+            frames: 1000,
             output: 1 << 20,
             recipes: 32,
         }
@@ -114,6 +117,10 @@ impl Budget {
             "cumulative data bytes",
             "the data before splitting or concatenating",
         )
+    }
+    /// The values and bytes charged so far.
+    pub(crate) fn spent(&self) -> (u64, u64) {
+        (self.values, self.bytes)
     }
     fn exhausted(&self) -> bool {
         self.values > self.max_values || self.bytes > self.max_bytes
@@ -204,7 +211,7 @@ pub trait Host {
 }
 
 /// An inert run-local read request; identity is independent of its arguments.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct DeferredCall {
     pub recipe: u32,
     pub name: String,
@@ -212,7 +219,7 @@ pub struct DeferredCall {
 }
 
 /// A durably completed reply, associated by identity rather than completion order.
-#[derive(Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ResolvedReply {
     pub recipe: u32,
     pub reply: Reply,
@@ -231,7 +238,7 @@ pub const MAX_RESOLVED_BYTES: usize = 8 << 20;
 pub const MAX_DATA: usize = 2 << 20;
 
 /// What a program reads as a nested result's `data`.
-#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Data {
     /// The presentation text, when it is JSON; otherwise null.
@@ -245,9 +252,10 @@ pub enum Data {
 }
 
 /// A successful nested result.
-#[derive(Debug, Default, serde::Serialize)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Reply {
     pub text: String,
+    #[serde(default)]
     pub data: Data,
 }
 
@@ -285,9 +293,17 @@ impl Reply {
 #[derive(Debug)]
 pub struct Program {
     ops: Vec<Op>,
-    /// Source offset of each op, for diagnostics.
-    at: Vec<u32>,
+    /// Where each op came from, for diagnostics and the debugger.
+    marks: Vec<compile::Mark>,
+    /// Each name and where it is bound; only a debugger reads them.
+    bindings: Vec<compile::Binding>,
     consts: Vec<Const>,
+    functions: Vec<compile::Function>,
+    /// Where the main expression starts, after the functions.
+    entry: u32,
+    /// The source offset of the main expression.
+    main_at: u32,
+    /// The locals the main expression needs.
     slots: usize,
     lines: Vec<u32>,
     limits: Limits,
@@ -303,7 +319,7 @@ impl Program {
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<String, Error> {
         vm::run(self, host, cancel).map_err(|(message, op)| match op {
-            Some(op) => Error::at(message, &self.lines, self.at[op]),
+            Some(op) => Error::at(message, &self.lines, self.marks[op].at),
             None => Error::new(message),
         })
     }
