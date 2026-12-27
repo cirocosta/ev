@@ -12,6 +12,7 @@ mod args;
 mod dictate;
 mod help;
 mod judge;
+mod lisp;
 mod login_path;
 mod mcp;
 mod pair;

@@ -1210,6 +1210,7 @@ dependencies = [
  "crossterm",
  "ev-client",
  "ev-computer",
+ "ev-lisp",
  "ev-mcp",
  "ev-protocol",
  "ev-provider",

@@ -16,7 +16,7 @@ Commands:
   Clients    open  view  dictate  pair
   Machines   machines  top  volumes
   Server     serve  restart  stop  remote  mcp  schedules
-  General    help  version
+  General    help  lisp  version
 
   ev help COMMAND    Usage for one command
   ev help flags      Session flags and workspace inputs

@@ -28,6 +28,9 @@ Usage:
   ev mcp list [--connect] | show|remove|enable|disable|auth|logout NAME | add NAME FILE | trust approve|reject NAME FINGERPRINT
   ev volumes [show H | remove H | export H | pull MACHINE H] [--remote NAME]
   ev machines
+  ev lisp run (-f FILE | -e SOURCE) [--record FILE | --replay FILE] [--cwd DIR]  Runs a code-mode program without a session and prints its result. Its calls reach this machine's file, search and shell tools in the directory, with their real effects. --record saves what the tools answered; --replay answers from that file and calls no tool. -f - reads the program from standard input.
+  ev lisp check (-f FILE | -e SOURCE)  Compiles a program and reports its first error.
+  ev lisp debug (-f FILE | -e SOURCE) [--replay FILE | --record FILE] [--cwd DIR] [-ex COMMAND]...  Steps through a program forward and backward with gdb's commands; help lists them. Without --replay the program first runs once against the tools, so going backward never repeats an effect. Commands come from each -ex, then from standard input.
   ev top [--remote NAME] [--interval SECONDS] [--once]  Busy sessions' time by regime and worst sync, and the server's sync and request tails
   ev view [open ID | review [DIRECTORY] | DIR [--resume ID]]
   ev open [--] [PATH]  Open a local file or directory in Desk
