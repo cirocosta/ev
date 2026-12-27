@@ -2189,6 +2189,7 @@ fn follow_turn(
                     say!("{}", crate::terminal::child_activity(activity));
                 }
             }
+            TYPE_LIVE if owned => crate::turn::report_retry(&event),
             TYPE_MESSAGE | TYPE_CODEMODE_CALL | TYPE_STATUS if owned => observe(&event)?,
             TYPE_QUESTION if owned => {
                 unattended_question(client, session, event.question.as_deref(), resume)?;

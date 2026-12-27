@@ -606,6 +606,8 @@ impl Provider for RetriedReply {
             attempt: 2,
             delay: Duration::from_millis(1),
             error: "stream ended".into(),
+            limit: Some(5),
+            reason: ev_protocol::RetryReason::Transport,
         });
         self.pause(1);
         progress(Progress::Text("the answer".into()));

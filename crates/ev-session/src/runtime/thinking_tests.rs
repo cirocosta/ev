@@ -277,6 +277,8 @@ fn every_exit_journals_the_tail_first() {
             attempt: 2,
             delay: Duration::from_secs(1),
             error: "overloaded".into(),
+            limit: Some(5),
+            reason: ev_protocol::RetryReason::Overloaded,
         });
     };
     let cancel: Exit = |f| {
