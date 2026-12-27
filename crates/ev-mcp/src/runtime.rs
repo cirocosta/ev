@@ -509,7 +509,7 @@ impl Manager {
                     "MCP server {server} refused the call: {reason}"
                 )));
             }
-            Failure::Unauthorized(reason, _) => {
+            Failure::Unauthorized(reason) => {
                 format!("MCP server {server} refused the call: {reason}")
             }
             Failure::Reported { reason, retire } => {
@@ -522,7 +522,7 @@ impl Manager {
             Failure::NotSent(reason) | Failure::Expired(reason) => {
                 format!("MCP server {server}: {reason}; the call was not sent")
             }
-            Failure::Unknown(reason) => {
+            Failure::Unknown(reason) | Failure::HttpErrorReply { reason, .. } => {
                 format!("MCP server {server}: call failed: {reason}; {warning}")
             }
         };
@@ -2349,6 +2349,38 @@ done
                 .to_string();
             assert!(error.contains(expected), "{error}");
             assert_eq!(manager.health()[0].status, "connected");
+        }
+    }
+    #[test]
+    fn http_5xx_keeps_matching_rpc_error_details_and_warns() {
+        for matching in [false, true] {
+            let (_dir, config) = fixture();
+            let address = scripted_http(move |value| {
+                (value["method"] == "tools/call").then(|| {
+                    let id = if matching { value["id"].clone() } else { json!(999) };
+                    http_reply(
+                        "500 Server Error",
+                        &json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"text is required","data":{"field":"text"}}}).to_string(),
+                    )
+                })
+            });
+            let (mut manager, name) = selected_http(address, config);
+            let error = manager
+                .call(&name, &json!({}), &AtomicBool::new(false))
+                .unwrap_err()
+                .to_string();
+            let expected = if matching {
+                r#"MCP server local returned an error: JSON-RPC error -32602: text is required (HTTP 500); data: {"field":"text"}"#
+            } else {
+                "MCP server local: call failed: MCP HTTP status 500"
+            };
+            assert_eq!(
+                error,
+                format!(
+                    "{expected}; the call may have taken effect; check its outcome before repeating it"
+                )
+            );
+            assert_eq!(manager.health()[0].status, "connection failed");
         }
     }
     #[test]
