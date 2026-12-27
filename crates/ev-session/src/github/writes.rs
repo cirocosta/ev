@@ -575,6 +575,15 @@ impl Service {
             self.started - created > STALE_QUEUE
                 || (record.request.kind == "pull.merge" && merge::late(created, self.started))
         });
+        // only the turn that asked passes a cancel: a restart or a status
+        // lookup must not start its write for it, prepared labels included.
+        if record.turn_bound
+            && cancel.is_none()
+            && record.phase == Phase::Queued
+            && record.claimed.is_empty()
+        {
+            return self.reject_turn_gone(record).await;
+        }
         loop {
             if record.pending_label_step().is_some() {
                 return self.drive_labels(record, stale, cancel).await;
@@ -599,11 +608,6 @@ impl Service {
                         }
                     }
                     return Ok(record);
-                }
-                // only the turn that asked passes a cancel: a restart or a
-                // status lookup must not start its write for it.
-                Phase::Queued if record.turn_bound && cancel.is_none() => {
-                    return self.reject_turn_gone(record).await;
                 }
                 Phase::Queued => match self.drive_queued(record, stale, cancel).await? {
                     ControlFlow::Break(done) => return Ok(done),
@@ -2201,6 +2205,45 @@ mod tests {
             ] {
                 assert!(message.contains(words), "{message}");
             }
+        }
+    }
+
+    #[test]
+    fn restart_rejects_prepared_model_labels_that_were_never_claimed() {
+        for lookup in [false, true] {
+            let fixture = Fixture::start(|world, request, url| {
+                if request.method == "POST" && request.path == LABELS {
+                    return Reply::Json(200, json!([{"name":"new"}]));
+                }
+                github(world, request, url)
+            });
+            let home = home();
+            let id = "ab".repeat(16);
+            let args = json!({"repository":"o/r", "operation_id":id, "number":7,
+                "add":["new"], "remove":[]});
+            SAVE_HOOK.set(Some(Box::new(|phase| {
+                if phase == Phase::Claimed {
+                    return Err(SessionError::unavailable("simulated stop before save"));
+                }
+                Ok(())
+            })));
+            let first = service(&fixture, home.path(), "t1");
+            mcp_write(first, "update_issue_labels", &args, &AtomicBool::new(false)).unwrap_err();
+            SAVE_HOOK.set(None);
+            let restarted = service(&fixture, home.path(), "t1");
+            let queued = restarted.load(&id).unwrap().unwrap();
+            assert!(
+                queued.pending_label_step().is_some(),
+                "the steps were prepared"
+            );
+            assert_eq!((queued.phase, queued.claimed.as_str()), (Phase::Queued, ""));
+            if !lookup {
+                assert_eq!(run(restarted.recover()), 1);
+            }
+            let status = run(restarted.operation(&id)).unwrap();
+            assert_eq!(fixture.count("POST", LABELS), 0);
+            assert_eq!(status["phase"], "rejected", "{status}");
+            assert!(text(&status["error"], "message").contains("nothing was sent"));
         }
     }
 
