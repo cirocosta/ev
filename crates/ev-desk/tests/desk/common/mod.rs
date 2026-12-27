@@ -1214,19 +1214,17 @@ impl ev_live::Source for Fixture {
 pub fn models() -> ev_live::Models {
     let list = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
     ev_live::Models {
-        models: list(&["gpt-a", "gpt-b"]),
-        efforts: list(&["minimal", "low", "medium", "high"]),
         providers: vec![
             ev_live::Provider {
                 name: "codex".into(),
                 models: list(&["gpt-a", "gpt-b"]),
-                efforts: None,
+                efforts: list(&["minimal", "low", "medium", "high"]),
                 ..Default::default()
             },
             ev_live::Provider {
                 name: "claude".into(),
                 models: list(&["opus"]),
-                efforts: Some(list(&["low", "medium", "high"])),
+                efforts: list(&["low", "medium", "high"]),
                 ..Default::default()
             },
         ],

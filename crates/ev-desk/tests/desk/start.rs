@@ -191,10 +191,9 @@ impl Source for Starter {
                 providers: vec![ev_live::Provider {
                     name: "codex".into(),
                     models: vec!["test-model".into()],
+                    efforts: vec!["low".into(), "medium".into(), "high".into()],
                     ..Default::default()
                 }],
-                efforts: vec!["low".into(), "medium".into(), "high".into()],
-                ..Default::default()
             })
         })
     }

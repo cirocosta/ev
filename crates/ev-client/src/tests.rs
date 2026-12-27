@@ -299,32 +299,6 @@ fn label_refresh_keeps_the_unknown_session_code() {
 }
 
 #[test]
-fn effort_choices_follow_connection_with_legacy_fallback() {
-    let models: Models = serde_json::from_value(serde_json::json!({
-        "efforts": ["minimal", "low", "medium", "high"],
-        "providers": [
-            {"name":"codex"},
-            {"name":"my-claude", "efforts":["low", "medium", "high"]},
-            {"name":"no-effort", "efforts":[]}
-        ]
-    }))
-    .unwrap();
-    assert_eq!(
-        models.efforts_for("my-claude", "unknown"),
-        ["low", "medium", "high"]
-    );
-    assert_eq!(
-        models.efforts_for("", "unknown"),
-        ["minimal", "low", "medium", "high"]
-    );
-    assert_eq!(models.efforts_for("unknown", "unknown"), models.efforts);
-    assert_eq!(
-        models.efforts_for("no-effort", "unknown"),
-        [] as [String; 0]
-    );
-}
-
-#[test]
 fn models_follow_the_sessions_provider() {
     let provider = |name: &str, models: &[&str]| Provider {
         name: name.into(),
@@ -332,11 +306,8 @@ fn models_follow_the_sessions_provider() {
         ..Default::default()
     };
     let mut models = Models {
-        models: vec!["a".into()],
-        ..Models::default()
+        providers: vec![provider("codex", &["a"]), provider("claude", &["default"])],
     };
-    assert_eq!(models.of("claude"), ["a"], "a server without providers");
-    models.providers = vec![provider("codex", &["a"]), provider("claude", &["default"])];
     assert_eq!(models.of(""), ["a"]);
     assert_eq!(models.of("claude"), ["default"]);
     assert_eq!(models.of("other"), [] as [String; 0]);
@@ -351,10 +322,9 @@ fn models_follow_the_sessions_provider() {
 #[test]
 fn model_efforts_keep_the_provider_fallback() {
     let models: Models = serde_json::from_value(serde_json::json!({
-        "efforts":["minimal","low"],
         "providers":[
             {"name":"codex","models":["known","custom"],"efforts":["minimal","low"],"model_efforts":{"known":["low","max"]}},
-            {"name":"claude","efforts":["low","medium","high"]}
+            {"name":"claude","models":["opus"],"efforts":["low","medium","high"],"model_efforts":{}}
         ]
     }))
     .unwrap();

@@ -3761,7 +3761,6 @@ mod tests {
                     models: (0..1000).map(|n| format!("model-{n}")).collect(),
                     ..Default::default()
                 }],
-                ..Default::default()
             })),
             ..Composer::default()
         };
@@ -3795,7 +3794,6 @@ mod tests {
                     models: names.iter().map(|&name| name.into()).collect(),
                     ..Default::default()
                 }],
-                ..Default::default()
             }))
         };
         let mut c = Composer {
