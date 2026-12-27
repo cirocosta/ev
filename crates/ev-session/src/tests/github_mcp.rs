@@ -395,18 +395,18 @@ fn github_mcp_merges_only_the_pinned_head_with_legacy_permissions() {
         }
         {
             let status = result("merge");
-            assert_eq!(status["kind"], "pull.merge");
-            assert_eq!(status["id"], id);
-            assert_eq!(result("observe"), status);
+            assert_eq!(status["operation_id"], id);
+            assert_eq!(result("observe")["phase"], status["phase"]);
             if moved {
                 assert_eq!(status["phase"], "rejected");
                 assert!(text(&status["error"], "message").contains("has new commits"));
             } else {
                 assert_eq!(status["phase"], "applied");
-                assert_eq!(
-                    status["receipt"],
-                    json!({"number":3,"merged":true,"sha":"9".repeat(40),"merge_method":"rebase","base":"main"})
-                );
+                assert_eq!(status["number"], 3);
+                assert_eq!(status["merged"], true);
+                assert_eq!(status["merge_commit_sha"], "9".repeat(40));
+                assert_eq!(status["head_sha"], head);
+                assert_eq!(status["base"], "main");
                 assert_eq!(
                     fixture.world.lock().unwrap().extra["sent"],
                     json!({"sha":head,"merge_method":"rebase"})
@@ -504,7 +504,11 @@ fn github_mcp_session_discovers_reads_writes_and_observes_without_reposting() {
     assert_eq!(watch["checks"]["coverage"]["check_runs"], "complete");
     assert!(watch["threads"].is_array());
     assert_eq!(result("publish")["phase"], "applied");
-    assert_eq!(result("observe")["receipt"], result("publish")["receipt"]);
+    assert_eq!(result("publish")["operation_id"], id);
+    assert_eq!(
+        result("observe")["receipt"]["html_url"],
+        result("publish")["url"]
+    );
     assert_eq!(fixture.count("POST", "/repos/o/r/issues/7/comments"), 1);
     manager.shutdown().unwrap();
 }

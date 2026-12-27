@@ -7,11 +7,9 @@ description: >
 
 # Review a pull request
 
-Use the `ev_github` MCP tools for everything on GitHub, not `gh`. Git runs in
-the shell. You can select the known tools together with `mcp_select_tool` and
-its `tools` list: `get_pull_request`, `list_pull_files`, `get_checks`,
-`submit_review`, and `get_operation`. If they are missing or refuse the
-repository, report the exact error and stop.
+Use `ev_github` for supported operations and `gh` for what it lacks. Select
+`get_pull_request`, `list_pull_files`, `get_checks`, `submit_review`, and
+`get_operation` together with `mcp_select_tool` and its `tools` list.
 
 1. In one response, call `get_pull_request` and the first page of
    `list_pull_files` with `patches: true`. Record the head and base SHAs; every
@@ -37,10 +35,10 @@ repository, report the exact error and stop.
    wrong, say that.
 
 Post only if the user asked for it. Make one `submit_review` call with a short
-summary, the head SHA as `commit_id`, the base SHA you reviewed against as
+summary, the head SHA as `head_sha`, the base SHA you reviewed against as
 `base_sha`, and the findings as inline `comments`.
 Put a finding outside the diff in the summary. Use `REQUEST_CHANGES` for a
 defect that should block the merge, `APPROVE` only if asked and checks pass, and
 `COMMENT` otherwise. On your own pull request use `COMMENT`. If the head or
 base changed, review the new diff before posting. If the outcome is unclear, call
-`get_operation` with the same id; do not send it again.
+`get_operation` with the returned `operation_id`; do not send it again.

@@ -51,7 +51,11 @@ impl GithubMcp {
         let service = &self.service;
         match tool {
             "list_issues" => service.list(owner, repo, Kind::Issue, state, page).await,
-            "list_pull_requests" => service.list(owner, repo, Kind::Pull, state, page).await,
+            "list_pull_requests" => {
+                service
+                    .list_filtered(owner, repo, Kind::Pull, state, page, a.head.as_deref())
+                    .await
+            }
             "search_issues" => {
                 service
                     .search_issues(
@@ -73,11 +77,18 @@ impl GithubMcp {
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
                 let (access, mut result) = tokio::time::timeout_at(deadline, async {
                     let access = service.access(owner, repo).await?;
-                    let result = service.pull_detail(&access, number).await?;
+                    let result = if a.section.as_deref() == Some("status") {
+                        service.pull_status(&access, number).await?
+                    } else {
+                        service.pull_detail(&access, number).await?
+                    };
                     Ok::<_, crate::SessionError>((access, result))
                 })
                 .await
                 .map_err(|_| crate::SessionError::unavailable(READ_DEADLINE))??;
+                if a.section.as_deref() == Some("status") {
+                    return Ok(result);
+                }
                 let compare = format!(
                     "/compare/{}...{}",
                     result["base_sha"].as_str().unwrap_or_default(),
@@ -229,7 +240,6 @@ impl GithubMcp {
                 let access = service.access(owner, repo).await?;
                 self.log_window(&access, a).await
             }
-            "get_pull_ready_context" => service.pull_ready(owner, repo, number).await,
             "get_operation" => {
                 service
                     .observe_operation(owner, repo, a.operation_id.as_deref().unwrap_or_default())
@@ -472,6 +482,7 @@ struct ReadArgs {
     number: Option<u64>,
     page: Option<u32>,
     state: Option<String>,
+    head: Option<String>,
     path: Option<String>,
     patches: Option<bool>,
     job_id: Option<u64>,
@@ -512,8 +523,8 @@ const READS: &[Read] = &[
     ),
     (
         "list_pull_requests",
-        "List one page of repository pull requests.",
-        &["state", "page"],
+        "List PRs, optionally filtered by head (owner:branch).",
+        &["state", "page", "head"],
         &[],
     ),
     (
@@ -536,7 +547,7 @@ const READS: &[Read] = &[
     ),
     (
         "get_pull_request",
-        "Get a PR with head_sha, merge_base_sha, and base_sha (GitHub’s recorded base SHA, not necessarily the live branch tip or merge base), the target branch at item.base.ref, repository merge_methods, mergeability (null while unknown), and recent discussion. Select a section (comments, reviews, or threads) and page through earlier activity.",
+        "Get a PR with head_sha, merge_base_sha, and base_sha (GitHub’s recorded base SHA, not necessarily the live branch tip or merge base), the target branch at item.base.ref, repository merge_methods, mergeability (null while unknown), and recent discussion. Page through comments, reviews, or threads, or use section=status for review, merge and check status without discussion.",
         &["number", "section", "page"],
         &["number"],
     ),
@@ -557,12 +568,6 @@ const READS: &[Read] = &[
         "Read an Actions job log window; omit offsets to start near the failure. Use before or offset to navigate. Its text enters the model context and session journal.",
         &["job_id", "offset", "before"],
         &["job_id"],
-    ),
-    (
-        "get_pull_ready_context",
-        "Get the PR and viewer node IDs required to mark a PR ready.",
-        &["number"],
-        &["number"],
     ),
     (
         "get_operation",
@@ -598,7 +603,7 @@ const WRITES: &[(&str, &str, &str)] = &[
     (
         "merge_pull_request",
         "pull.merge",
-        "Merge a PR only when the user asked for a merge. Set commit_id to the head SHA you checked and base to the target branch from get_pull_request. Omit checks or set it to any to merge without reading checks. Use passed when the user asked to merge once checks pass. GitHub guarantees the head, not the base. ev checks the base just before sending and again after a successful merge, and reports a different or unverified base. GitHub refuses a method the repository does not allow",
+        "Merge a PR only when the user asked for a merge. Marks a draft ready first. Set head_sha to the head SHA you checked and base to the target branch from get_pull_request. Omit checks or set it to any to merge without reading checks. Use passed when the user asked to merge once checks pass. GitHub guarantees the head, not the base. ev checks the base just before sending and again after a successful merge, and reports a different or unverified base. GitHub refuses a method the repository does not allow",
     ),
     (
         "post_comment",
@@ -613,7 +618,7 @@ const WRITES: &[(&str, &str, &str)] = &[
     (
         "submit_review",
         "review.create",
-        "Submit a formal PR review at the named commit as review_login, with its inline comments in one write. Inline comments also need base_sha. Refused if the head or that base changed, or if a comment is outside the diff",
+        "Submit a formal PR review at head_sha, with its inline comments in one write. Inline comments also need base_sha. Refused if the head or that base changed, or if a comment is outside the diff",
     ),
     (
         "post_inline_comment",
@@ -628,14 +633,13 @@ const WRITES: &[(&str, &str, &str)] = &[
     (
         "set_thread_resolution",
         "review_thread.set_resolution",
-        "Resolve or reopen a PR review thread",
+        "Resolve or reopen a PR review thread by its root comment_id",
     ),
     (
         "update_issue_labels",
         "issue.labels.update",
-        "Add or remove issue labels",
+        "Add or remove labels on an issue or PR",
     ),
-    ("add_pull_labels", "pull.labels.add", "Add PR labels"),
     (
         "mark_pull_ready",
         "pull.mark_ready",
@@ -660,9 +664,6 @@ fn property(name: &str) -> Value {
         }
         "repository" => {
             json!({"type":"string","description":"An allowed repository as owner/name."})
-        }
-        "expected_login" => {
-            json!({"type":"string","description":"If supplied, the GitHub viewer must still match this login at write admission."})
         }
         "expect" => {
             json!({"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"additionalProperties":false})
@@ -705,12 +706,38 @@ fn definition(
     if fields.contains(&"section") {
         properties.get_mut("section").expect("section property")["enum"] = section_choices(tool);
     }
-    let required: Vec<_> = common.iter().chain(required).copied().collect();
+    let required: Vec<_> = std::iter::once("repository")
+        .chain(required.iter().copied())
+        .collect();
     ToolDefinition {
         name: tool_name(SERVER, tool),
         description,
         parameters: json!({"type":"object","additionalProperties":false,"required":required,"properties":properties}),
     }
+}
+
+/// Fields a write still accepts but does not offer: the server fills them in.
+const UNADVERTISED: &[&str] = &[
+    "review_login",
+    "expected_login",
+    "pull_node_id",
+    "viewer_node_id",
+    "thread_id",
+];
+
+fn write_schema(kind: &str) -> (Vec<&str>, Vec<&str>) {
+    let (fields, required) = writes::write_fields(kind).expect("write kind");
+    let visible = |keys: &[&'static str]| {
+        keys.iter()
+            .filter_map(|&key| match key {
+                "commit_id" => Some("head_sha"),
+                key if UNADVERTISED.contains(&key) => None,
+                "number" if kind == "review_thread.set_resolution" => None,
+                _ => Some(key),
+            })
+            .collect::<Vec<_>>()
+    };
+    (visible(fields), visible(required))
 }
 
 fn write_args(args: &Value, kind: &str) -> Result<(String, OperationRequest)> {
@@ -729,7 +756,14 @@ fn write_args(args: &Value, kind: &str) -> Result<(String, OperationRequest)> {
                 "use operation_id; the tool selects the write kind".into(),
             ));
         }
-        let id = args.remove("operation_id").unwrap_or_default();
+        if let Some(head) = args.remove("head_sha")
+            && args.insert("commit_id".into(), head).is_some()
+        {
+            return Err(Error("supply only head_sha".into()));
+        }
+        let id = args
+            .remove("operation_id")
+            .unwrap_or_else(|| json!(crate::new_id()));
         args.insert("id".into(), id);
         args.insert("kind".into(), json!(kind));
         let request = serde_json::from_value(Value::Object(args))
@@ -739,10 +773,15 @@ fn write_args(args: &Value, kind: &str) -> Result<(String, OperationRequest)> {
     })();
     result.map_err(|error| {
         // Diagnose invalid requests without making the schema a second admission gate.
-        let (fields, required) = writes::write_fields(kind).expect("GitHub write kind");
-        let mut errors = field_errors(tool, keys, fields, required, true);
+        let (fields, required) = write_schema(kind);
+        let mut keys = keys.clone();
+        keys.retain(|key, _| !UNADVERTISED.contains(&key.as_str()));
+        if let Some(sha) = keys.remove("commit_id") {
+            keys.entry("head_sha").or_insert(sha);
+        }
+        let mut errors = field_errors(tool, &keys, &fields, &required, true);
         if errors.is_empty() {
-            errors.push(error.to_string());
+            errors.push(error.to_string().replace("commit_id", "head_sha"));
         }
         argument_error(tool, &errors)
     })
@@ -751,6 +790,7 @@ fn write_args(args: &Value, kind: &str) -> Result<(String, OperationRequest)> {
 fn section_choices(tool: &str) -> Value {
     match tool {
         "get_issue" => json!(["comments"]),
+        "get_pull_request" => json!(["comments", "reviews", "threads", "status"]),
         "get_body" => json!(["issue", "pull", "comments", "reviews", "threads"]),
         _ => json!(["comments", "reviews", "threads"]),
     }
@@ -810,7 +850,7 @@ fn field_errors(
         &["repository"][..]
     };
     let allowed = || common.iter().chain(fields).copied();
-    let required = || common.iter().chain(needs).copied();
+    let required = || std::iter::once("repository").chain(needs.iter().copied());
     let mut errors = Vec::new();
     for (key, value) in keys {
         if !allowed().any(|name| name == key) {
@@ -853,16 +893,14 @@ fn field_errors(
                     )
                 })
             }
-            "commit_id" | "base_sha"
+            "head_sha" | "base_sha"
                 if !value
                     .as_str()
                     .is_some_and(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())) =>
             {
                 Some("a full 40-character hexadecimal commit SHA".into())
             }
-            "base" | "head" | "title" | "expected_login" | "review_login"
-                if value.as_str().is_none_or(|s| s.trim().is_empty()) =>
-            {
+            "base" | "head" | "title" if value.as_str().is_none_or(|s| s.trim().is_empty()) => {
                 Some("nonempty text".into())
             }
             "operation_id"
@@ -920,7 +958,7 @@ fn field_errors(
                 "repository" => "owner/name".into(),
                 "operation_id" => "32 lowercase hex characters".into(),
                 "section" => section_choices(tool).to_string(),
-                "commit_id" => "a full 40-character head SHA".into(),
+                "head_sha" => "a full 40-character head SHA".into(),
                 "base" => "the target branch from get_pull_request".into(),
                 _ if schema["enum"].is_array() => schema["enum"].to_string(),
                 _ => schema["type"].as_str().unwrap_or("a valid value").into(),
@@ -1024,8 +1062,11 @@ impl Builtin for GithubMcp {
             );
         }
         for &(tool, kind, description) in WRITES {
-            let (fields, required) = writes::write_fields(kind).expect("GitHub write kind");
-            tools.insert(tool.into(), definition(tool, format!("{description}. Set operation_id before submitting; check get_operation if delivery is uncertain. Use ev attribution on generated GitHub content."), fields, required, true));
+            let (fields, required) = write_schema(kind);
+            tools.insert(
+                tool.into(),
+                definition(tool, description.into(), &fields, &required, true),
+            );
         }
         tools
     }
@@ -1045,6 +1086,7 @@ impl Builtin for GithubMcp {
             let (repo, request) = write_args(args, kind)?;
             let (owner, name) = repository(&repo).map_err(|e| Error(e.to_string()))?;
             let id = request.id.clone();
+            let number = request.number;
             // Once claimed, let the durable write service settle the request.
             let inspect = format!(
                 "Call get_operation with repository={repo:?}, operation_id={id:?}; do not resend this write."
@@ -1058,19 +1100,20 @@ impl Builtin for GithubMcp {
                     Some(cancel),
                 ))
                 .map_err(|e| {
-                    Error(match e.reason {
+                    let message = match e.reason {
                         Some("github_write_delivery_uncertain") => format!("{e}\nWrite delivery is uncertain. {inspect}"),
                         Some("github_write_create_applied_labels_unsent") => format!("{e}\n{inspect}"),
                         Some("github_write_replay") => e.to_string(),
                         Some("github_write_applied") => format!("{e}\nGitHub applied the write; do not resend it. Read the target in repository={repo:?} to verify the change."),
                         Some("github_write_refused") => format!("{e}\nGitHub did not apply the write. Resolve the refusal before calling {tool} for repository={repo:?}."),
                         _ => format!("{e}\nNo write was sent by this call. Resolve the reported problem before calling {tool} for repository={repo:?}."),
-                    })
+                    };
+                    Error(format!("{message}\noperation_id={id}"))
                 })?;
             if result["phase"] == "unknown" {
                 result["next_step"] = json!(format!("Write delivery is uncertain. {inspect}"));
             }
-            result
+            write_result(&result, &id, number)
         } else {
             let args = read_args(tool, args)?;
             let limit = Duration::from_secs(60 + args.wait_seconds.unwrap_or_default());
@@ -1096,6 +1139,42 @@ impl Builtin for GithubMcp {
         };
         reply(value)
     }
+}
+
+fn write_result(status: &Value, id: &str, number: Option<u64>) -> Value {
+    let mut out = json!({"phase": status["phase"], "operation_id": id});
+    if let Some(number) = number {
+        out["number"] = json!(number);
+    }
+    for (from, to) in [
+        ("number", "number"),
+        ("html_url", "url"),
+        ("state", "state"),
+        ("head_sha", "head_sha"),
+        ("head", "head"),
+        ("base", "base"),
+        ("base_sha", "base_sha"),
+        ("draft", "draft"),
+        ("resolved", "resolved"),
+        ("merged", "merged"),
+        ("sha", "merge_commit_sha"),
+        ("label_steps", "label_steps"),
+        ("warning", "warning"),
+    ] {
+        if !status["receipt"][from].is_null() {
+            out[to] = status["receipt"][from].clone();
+        }
+    }
+    if status["receipt"]["ready_outcome"].is_string() {
+        out["draft"] = json!(false);
+        out["state"] = json!("open");
+    }
+    for key in ["error", "next_step"] {
+        if !status[key].is_null() {
+            out[key] = status[key].clone();
+        }
+    }
+    out
 }
 
 const READ_DEADLINE: &str = "GitHub read exceeded its deadline; no snapshot was returned";
@@ -1254,6 +1333,294 @@ mod tests {
     const PULL: &str = "/repos/o/r/pulls/3";
     const MERGE: &str = "/repos/o/r/pulls/3/merge";
     const COMMENT: &str = "/repos/o/r/issues/7/comments";
+
+    #[test]
+    fn slim_tool_schema() {
+        let fixture = Fixture::start(github);
+        let home = home();
+        let mcp = GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
+        let tools = mcp.tools();
+        assert_eq!(tools.len(), 26);
+        assert_eq!(
+            tools["mark_pull_ready"].parameters["required"],
+            json!(["repository", "number"])
+        );
+        assert_eq!(
+            tools["set_thread_resolution"].parameters["required"],
+            json!(["repository", "comment_id", "resolved"])
+        );
+        for tool in tools.values() {
+            for key in [
+                "commit_id",
+                "review_login",
+                "expected_login",
+                "pull_node_id",
+                "viewer_node_id",
+                "thread_id",
+            ] {
+                assert!(
+                    tool.parameters["properties"].get(key).is_none(),
+                    "{}: {key}",
+                    tool.name
+                );
+            }
+            assert!(
+                !tool
+                    .description
+                    .contains("Set operation_id before submitting")
+            );
+        }
+        assert!(
+            tools["merge_pull_request"].parameters["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("head_sha"))
+        );
+        assert!(tools["create_issue"].parameters["properties"]["labels"].is_object());
+    }
+
+    #[test]
+    fn slim_writes_generate_distinct_ids_and_return_no_body() {
+        let fixture = Fixture::start(github);
+        let home = home();
+        let mcp = GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
+        let args = json!({"repository":"o/r","number":7,"body":"hello"});
+        let post = || {
+            mcp.call("post_comment", &args, &AtomicBool::new(false))
+                .unwrap()
+                .data
+                .unwrap()
+        };
+        let one = post();
+        let two = post();
+        assert_eq!(one["phase"], "applied");
+        assert_eq!(one["number"], 7);
+        assert_eq!(one["operation_id"].as_str().unwrap().len(), 32);
+        assert_ne!(one["operation_id"], two["operation_id"]);
+        assert!(one.get("body").is_none() && one.get("receipt").is_none());
+        assert_eq!(fixture.count("POST", COMMENT), 2);
+    }
+
+    #[test]
+    fn slim_status_and_head_filter_skip_discussion() {
+        let fixture = Fixture::start(|world, req, url| match req.path.as_str() {
+            "/repos/o/r/pulls" => {
+                assert_eq!(req.query["head"], "o:topic");
+                Reply::Json(200, json!([]))
+            }
+            "/graphql" => Reply::Json(
+                200,
+                json!({"data":{"repository":{"pullRequest":{
+                    "number":3,"url":"https://github.com/o/r/pull/3","state":"MERGED","isDraft":false,
+                    "merged":true,"mergeCommit":{"oid":"merge"},"headRefOid":"head","baseRefOid":"base",
+                    "headRefName":"topic","baseRefName":"main","reviewDecision":"APPROVED","mergeStateStatus":"CLEAN",
+                    "commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]}
+                }}}}),
+            ),
+            _ => github(world, req, url),
+        });
+        let home = home();
+        let mcp = GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
+        let call = |tool, args| {
+            mcp.call(tool, &args, &AtomicBool::new(false))
+                .unwrap()
+                .data
+                .unwrap()
+        };
+        call(
+            "list_pull_requests",
+            json!({"repository":"o/r","head":"o:topic"}),
+        );
+        let status = call(
+            "get_pull_request",
+            json!({"repository":"o/r","number":3,"section":"status"}),
+        );
+        for (key, value) in [
+            ("review_decision", json!("APPROVED")),
+            ("merge_state", json!("CLEAN")),
+            ("checks_rollup", json!("SUCCESS")),
+            ("merged", json!(true)),
+            ("merge_commit_sha", json!("merge")),
+            ("head_sha", json!("head")),
+            ("base", json!("main")),
+        ] {
+            assert_eq!(status[key], value, "{status}");
+        }
+        assert_eq!(fixture.count("GET", "/repos/o/r/issues/3/comments"), 0);
+    }
+
+    #[test]
+    fn slim_ready_and_merge_do_not_resend_a_lost_ready() {
+        for (tool, lost) in [
+            ("mark_pull_ready", false),
+            ("merge_pull_request", false),
+            ("merge_pull_request", true),
+        ] {
+            let fixture = Fixture::start(|world, req, url| {
+                if req.path == "/graphql" {
+                    if req.body["query"].as_str().unwrap().starts_with("query") {
+                        return Reply::Json(
+                            200,
+                            json!({"data":{"viewer":{"id":"viewer"},"repository":{"pullRequest":{"id":"pull","state":"OPEN","isDraft":world.next_id == 100,"viewerCanUpdate":true}}}}),
+                        );
+                    }
+                    assert_eq!(req.body["variables"]["input"]["pullRequestId"], "pull");
+                    assert_eq!(world.next_id, 100);
+                    world.next_id += 1;
+                    world.extra["pull"]["draft"] = json!(false);
+                    return if world.extra["lost_ready"] == true {
+                        Reply::Drop
+                    } else {
+                        Reply::Json(
+                            200,
+                            json!({"data":{"markPullRequestReadyForReview":{"pullRequest":{"id":"pull","isDraft":false,"state":"OPEN"}}}}),
+                        )
+                    };
+                }
+                merge::route(world, req, url)
+            });
+            fixture.world.lock().unwrap().extra = json!({"pull":{"draft":true},"lost_ready":lost});
+            let home = home();
+            let mcp = GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
+            let mut args = json!({"repository":"o/r","number":3});
+            if tool == "merge_pull_request" {
+                args["head_sha"] = json!("1".repeat(40));
+                args["base"] = json!("main");
+                args["merge_method"] = json!("squash");
+            }
+            let call = |args: &Value| {
+                mcp.call(tool, args, &AtomicBool::new(false))
+                    .unwrap()
+                    .data
+                    .unwrap()
+            };
+            let result = call(&args);
+            assert_eq!(
+                result["phase"],
+                if lost { "unknown" } else { "applied" },
+                "{result}"
+            );
+            args["operation_id"] = result["operation_id"].clone();
+            assert_eq!(call(&args)["phase"], result["phase"]);
+            assert_eq!(fixture.world.lock().unwrap().next_id, 101);
+            assert_eq!(
+                fixture.count("PUT", MERGE),
+                usize::from(tool == "merge_pull_request" && !lost)
+            );
+        }
+    }
+
+    #[test]
+    fn slim_thread_and_labels_writes() {
+        let fixture = Fixture::start(|world, req, url| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/repos/o/r/pulls/comments/43") => Reply::Json(
+                    200,
+                    json!({"id":43,"pull_request_url":format!("{url}/repos/o/r/pulls/3")}),
+                ),
+                ("POST", "/graphql")
+                    if req.body["query"]
+                        .as_str()
+                        .unwrap()
+                        .contains("reviewThreads") =>
+                {
+                    Reply::Json(
+                        200,
+                        json!({"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"thread","viewerCanResolve":true,"viewerCanUnresolve":false,"isResolved":false,"comments":{"nodes":[{"fullDatabaseId":"43"}]}}]}}}}}),
+                    )
+                }
+                ("POST", "/graphql")
+                    if req.body["query"].as_str().unwrap().contains("node(id:") =>
+                {
+                    Reply::Json(
+                        200,
+                        json!({"data":{"node":{"__typename":"PullRequestReviewThread","id":"thread","isResolved":false,"viewerCanResolve":true,"repository":{"nameWithOwner":"o/r"},"pullRequest":{"number":3},"comments":{"nodes":[{"fullDatabaseId":"43"}]}}}}),
+                    )
+                }
+                ("POST", "/graphql") => {
+                    assert_eq!(req.body["variables"]["input"]["threadId"], "thread");
+                    Reply::Json(
+                        200,
+                        json!({"data":{"resolveReviewThread":{"thread":{"id":"thread","isResolved":true}}}}),
+                    )
+                }
+                ("POST", "/repos/o/r/issues") => Reply::Json(
+                    201,
+                    json!({"number":7,"state":"open","body":req.body["body"]}),
+                ),
+                ("POST", "/repos/o/r/issues/7/labels" | "/repos/o/r/issues/3/labels") => {
+                    Reply::Json(200, json!([{"name":"bug"}]))
+                }
+                _ => github(world, req, url),
+            }
+        });
+        let home = home();
+        let mcp = GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
+        let call = |tool, args| {
+            mcp.call(tool, &args, &AtomicBool::new(false))
+                .unwrap()
+                .data
+                .unwrap()
+        };
+        let thread = call(
+            "set_thread_resolution",
+            json!({"repository":"o/r","comment_id":43,"resolved":true}),
+        );
+        assert_eq!(thread["resolved"], true, "{thread}");
+        let created = call(
+            "create_issue",
+            json!({"repository":"o/r","title":"Bug","labels":["bug"]}),
+        );
+        assert_eq!(created["phase"], "applied", "{created}");
+        assert_eq!(fixture.count("POST", "/repos/o/r/issues/7/labels"), 1);
+        let labeled = call(
+            "update_issue_labels",
+            json!({"repository":"o/r","number":3,"add":["bug"]}),
+        );
+        assert_eq!(labeled["phase"], "applied", "{labeled}");
+        assert_eq!(fixture.count("POST", "/repos/o/r/issues/3/labels"), 1);
+    }
+
+    #[test]
+    fn slim_duplicate_pr_names_existing_target() {
+        let fixture = Fixture::start(|world, req, url| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("POST", "/repos/o/r/pulls") => Reply::Json(
+                    422,
+                    json!({"message":"Validation Failed","errors":[{"resource":"PullRequest","code":"custom","message":"A pull request already exists for o:topic."}]}),
+                ),
+                ("GET", "/repos/o/r/pulls") => {
+                    assert_eq!(req.query["head"], "o:topic");
+                    assert_eq!(req.query["base"], "main");
+                    Reply::Json(
+                        200,
+                        json!([{"number":3,"html_url":"https://github.com/o/r/pull/3"}]),
+                    )
+                }
+                _ => github(world, req, url),
+            }
+        });
+        let home = home();
+        let mcp = GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
+        let result = mcp
+            .call(
+                "create_pull_request",
+                &json!({"repository":"o/r","title":"Test","head":"topic","base":"main"}),
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+            .data
+            .unwrap();
+        assert_eq!(result["phase"], "rejected");
+        assert!(
+            result["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("https://github.com/o/r/pull/3"),
+            "{result}"
+        );
+        assert_eq!(result["operation_id"].as_str().unwrap().len(), 32);
+    }
 
     #[test]
     fn search_issues_keeps_github_syntax_and_projects_one_page() {
@@ -1512,7 +1879,7 @@ mod tests {
                 if tool == "get_issue" {
                     json!(["comments"])
                 } else {
-                    json!(["comments", "reviews", "threads"])
+                    json!(["comments", "reviews", "threads", "status"])
                 }
             );
         }
@@ -1623,7 +1990,7 @@ mod tests {
         for phrase in [
             "Nothing was sent",
             "merge_pull_request",
-            "commit_id received \"short\"",
+            "head_sha received \"short\"",
             "40-character",
             "sqash",
             "nearest is \"squash\"",

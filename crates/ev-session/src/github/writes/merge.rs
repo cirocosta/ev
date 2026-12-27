@@ -73,11 +73,13 @@ impl Service {
             "is already merged".to_owned()
         } else if text(&pull, "state") != "open" {
             "is closed".to_owned()
-        } else if pull["draft"] == true {
+        } else if pull["draft"] == true
+            && (!record.turn_bound || record.request.pull_node_id.is_some())
+        {
             "is a draft".to_owned()
         } else if Some(head) != record.request.commit_id.as_deref() {
             format!(
-                "has new commits: commit_id was {}; current head is {head}",
+                "has new commits: head_sha was {}; current head is {head}",
                 record.request.commit_id.as_deref().unwrap_or_default()
             )
         } else if Some(base) != record.request.base.as_deref() {
@@ -86,6 +88,19 @@ impl Service {
         } else if pull["mergeable"] == false {
             "has conflicts with its base branch".to_owned()
         } else {
+            if pull["draft"] == true {
+                let target = self.ready_target(access, &mut record.request).await?;
+                if target["state"] != "OPEN"
+                    || (target["isDraft"] == true && target["viewerCanUpdate"] != true)
+                {
+                    return Err(SessionError::conflict(
+                        "cannot mark the pull request ready; nothing was sent",
+                    ));
+                }
+                if target["isDraft"] == false {
+                    record.request.pull_node_id = None;
+                }
+            }
             return Ok(());
         };
         record.current = json!({"head_sha": head, "base": base});
@@ -146,6 +161,25 @@ impl Service {
 
     pub(super) async fn dispatch_merge(&self, access: &Access, record: &Record) -> Outcome {
         let request = &record.request;
+        let made_ready = request.pull_node_id.is_some();
+        if made_ready {
+            match self.dispatch_ready(access, request).await {
+                Outcome::Applied(_) => self.fence_ready_pull_list(&record.repository),
+                other => return other,
+            }
+            match self.merge_pull(access, record).await {
+                Ok(pull)
+                    if pull["draft"] == false
+                        && pull["state"] == "open"
+                        && pull["head"]["sha"].as_str() == request.commit_id.as_deref()
+                        && pull["base"]["ref"].as_str() == request.base.as_deref() => {}
+                _ => {
+                    return Outcome::Rejected(SessionError::conflict(
+                        "The PR was marked ready, but its merge target could not be reverified; no merge was sent",
+                    ));
+                }
+            }
+        }
         let path = format!("/pulls/{}/merge", request.number.unwrap_or_default());
         let body = json!({"sha": request.commit_id, "merge_method": request.merge_method});
         let answer = self
@@ -158,12 +192,21 @@ impl Service {
             )
             .await;
         match answer {
+            Err(Transport::NotSent) if made_ready => Outcome::Rejected(SessionError::unavailable(
+                "The PR was marked ready, but no merge was sent",
+            )),
             Err(Transport::NotSent) => Outcome::not_sent(),
             Err(Transport::Lost(message)) => Outcome::Unknown(format!(
                 "the reply from GitHub was lost ({message}); the merge may have happened"
             )),
             Ok(answer) if answer.status.as_u16() == 200 && answer.body["merged"] == true => {
-                Outcome::Applied(receipt(record, &answer.body["sha"]))
+                let mut result = receipt(record, &answer.body["sha"]);
+                if record.turn_bound {
+                    result["state"] = json!("closed");
+                    result["draft"] = json!(false);
+                    result["head_sha"] = json!(request.commit_id);
+                }
+                Outcome::Applied(result)
             }
             Ok(answer)
                 if super::definitive(&answer)
@@ -173,8 +216,13 @@ impl Service {
                 Outcome::Rejected(SessionError::new(
                     error.code,
                     format!(
-                        "{} GitHub rejected the request; no merge was applied. Read get_pull_request with repository={:?}, number={}; check head_sha, item.base.ref, and merge_methods before making a new request",
+                        "{} {}GitHub rejected the request; no merge was applied. Read get_pull_request with repository={:?}, number={}; check head_sha, item.base.ref, and merge_methods before making a new request",
                         error.message,
+                        if made_ready {
+                            "The PR was marked ready. "
+                        } else {
+                            ""
+                        },
                         record.repository,
                         request.number.unwrap_or_default()
                     ),
