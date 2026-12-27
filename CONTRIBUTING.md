@@ -84,26 +84,8 @@ display pacing. Use a real remote-only repo when testing server-owned
 files or Git review; record which server and checkout were used.
 
 For a layout or latency investigation, use a reproducible showcase
-pose. `ev-view showcase --auto --screenshot DIR` runs scripted poses; set
-`EV_DESK_LAYOUT=DIR` to keep the layout dump.
-
-To measure pacing on the display, run the scripted phases alone in a
-native window. `--phases=PREFIX` picks those whose names start with
-PREFIX; an unknown prefix prints the names:
-
-```sh
-cargo run --locked --release -p ev-desk --features perf --bin ev-view -- \
-  showcase --auto --phases=sidebar
-```
-
-Each line counts the refreshes that began no frame (`missed`) and those
-that showed the old picture again (`held`). To explain them it gives, per
-frame, the CPU time of the phases, the present with its wait for a
-drawable, the window's callbacks between frames (`between`), how late the
-frame began (`late`), and how long after the refresh it was for it was
-shown (`lag`). Keep the window visible and the machine quiet.
-
-From the repository root,
+pose. `ev-view showcase --auto` runs scripted poses; set
+`EV_DESK_LAYOUT=DIR` to keep the layout dump. From the repository root,
 list the checkout's [Desk](crates/ev-desk/src/perf.rs) and
 [Live](crates/ev-live/src/perf.rs) performance cases:
 

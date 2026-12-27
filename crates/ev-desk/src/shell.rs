@@ -5,7 +5,7 @@
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ev_dictation::mouse_down;
 use ev_host::{
@@ -96,7 +96,7 @@ impl Shell {
                 size: (1.0, 1.0),
                 min_size: (1.0, 1.0),
                 transparent_titlebar: true,
-                frame_lead: Some(crate::window::LEAD),
+                frame_lead: Some(Duration::from_millis(3)),
                 ..WindowOptions::default()
             },
             fonts: fonts(),
@@ -265,19 +265,6 @@ fn frame(host: &mut dyn Host, window: WindowId) {
     }
 }
 
-/// Runs a callback of the main window, and tells its meter the time it took
-/// while frames are measured.
-fn timed(
-    main: &mut Driver<Desk, MetalPresenter>,
-    run: impl FnOnce(&mut Driver<Desk, MetalPresenter>),
-) {
-    let began = main.app().measuring.then(Instant::now);
-    run(main);
-    if let Some(began) = began {
-        main.app_mut().meter.callback(began.elapsed());
-    }
-}
-
 impl Handler for Shell {
     fn start(&mut self, host: &mut dyn Host) {
         let Some(((setup, script, sink), options)) = self.setup.take() else {
@@ -329,14 +316,14 @@ impl Handler for Shell {
             }
             pane.driver.event(host, window, event);
         } else if let Some((_, main)) = &mut self.main {
-            timed(main, |main| main.event(host, window, event));
+            main.event(host, window, event);
         }
         self.settle(host);
     }
 
     fn wake(&mut self, host: &mut dyn Host) {
         if let Some((_, main)) = &mut self.main {
-            timed(main, |main| main.wake(host));
+            main.wake(host);
         }
         if let Some(pane) = &mut self.pane {
             pane.driver.wake(host);
@@ -356,7 +343,7 @@ impl Handler for Shell {
         if let Some(pane) = pane {
             pane.driver.command(host, command);
         } else if let Some((_, main)) = &mut self.main {
-            timed(main, |main| main.command(host, command));
+            main.command(host, command);
         }
         self.settle(host);
     }

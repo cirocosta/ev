@@ -30,10 +30,6 @@ pub struct FrameSample {
     pub interval: u64,
     /// The present phase: encoding, and the wait for a drawable.
     pub present: u64,
-    /// Time the window's callbacks took on the UI thread outside those
-    /// phases, from the previous frame's start to this one's: wakes,
-    /// events, timers, and what a frame does around its phases.
-    pub between: u64,
 }
 
 /// Steers the window from frame callbacks.
@@ -62,8 +58,6 @@ pub struct Meter {
     next: usize,
     allocs_before: u64,
     last_allocs: u64,
-    /// Time in callbacks since the last sample.
-    callbacks: Duration,
     previous_start: Option<Time>,
     text: String,
     text_at: Option<Time>,
@@ -78,17 +72,11 @@ impl Meter {
             next: 0,
             allocs_before: 0,
             last_allocs: 0,
-            callbacks: Duration::ZERO,
             previous_start: None,
             text: String::with_capacity(200),
             text_at: None,
             shown,
         }
-    }
-
-    /// Adds the time one of the window's callbacks took.
-    pub fn callback(&mut self, spent: Duration) {
-        self.callbacks += spent;
     }
 
     /// What the frame before cost, from the stats and the allocator.
@@ -102,7 +90,6 @@ impl Meter {
             .previous_start
             .map_or(0, |p| start.since(p).as_nanos() as u64);
         self.previous_start = Some(start);
-        let callbacks = std::mem::take(&mut self.callbacks).as_nanos() as u64;
         let stats: &FrameStats = ui.stats();
         if stats.frames == 0 {
             return None;
@@ -119,7 +106,6 @@ impl Meter {
             allocs: delta,
             interval,
             present: p.render,
-            between: callbacks.saturating_sub(cpu + p.render),
         })
     }
 
