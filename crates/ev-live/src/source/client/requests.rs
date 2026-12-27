@@ -71,16 +71,13 @@ pub(super) async fn run_labels(
     result
 }
 
-/// Use a single capability probe per route and verify that discovery did
-/// not replace the endpoint while the probe was in flight. A refusal can
-/// be retried after an in-place server upgrade.
-async fn input_route(
+fn input_route(
     inner: &Inner,
     session: &SessionKey,
     binding: Option<&crate::SubmitBinding>,
 ) -> Result<super::registry::Routed, RequestError> {
     let machine = &session.machine;
-    let route = if let Some(binding) = binding {
+    if let Some(binding) = binding {
         let context = &binding.0;
         if context.session != *session {
             return Err(RequestError::new("The selected session changed."));
@@ -95,19 +92,7 @@ async fn input_route(
         // A persisted fork outbox can outlive its in-memory registration.
         inner.registry.routed(machine)
     }
-    .ok_or_else(|| RequestError::new(crate::source::START_ROUTE_LOST))?;
-    let support = route
-        .capabilities()
-        .await
-        .map_err(|error| RequestError::new(&client_error_text(&error)))?;
-    if let Err(error) = &support.session_inputs {
-        inner.registry.recheck_capabilities(machine, &route);
-        return Err(RequestError::new(&client_error_text(error)));
-    }
-    if !inner.registry.holds_capabilities(machine, &route) {
-        return Err(RequestError::new(crate::source::START_ROUTE_LOST));
-    }
-    Ok(route)
+    .ok_or_else(|| RequestError::new(crate::source::START_ROUTE_LOST))
 }
 
 /// Sends a guarded operation to the owner that supplied its snapshot.
@@ -143,9 +128,7 @@ pub(super) async fn run_submit(
             "This command does not support a session binding.",
         ));
     }
-    let transport = input_route(&inner, &session, Some(&binding))
-        .await?
-        .transport;
+    let transport = input_route(&inner, &session, Some(&binding))?.transport;
     let result = if let Command::Planning { enabled } = command {
         planning(&transport, &session.id, enabled, Some(expected))
             .await
@@ -935,7 +918,7 @@ async fn fork_work(
     if binding.is_some_and(|b| b.incarnation() != source_incarnation.as_deref()) {
         return Err(RequestError::new("The selected source session changed."));
     }
-    let route = input_route(inner, &source, binding).await?;
+    let route = input_route(inner, &source, binding)?;
     let client = inner
         .registry
         .client_on_route(&source.machine, &route)
@@ -1671,7 +1654,6 @@ pub(super) async fn upload(
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| failed("The session incarnation is unavailable."))?;
     let route = input_route(&inner, &session, Some(&binding))
-        .await
         .map_err(|error| failed(&error.to_string()))?;
     let mut attachment = route
         .transport
@@ -1693,7 +1675,7 @@ pub(super) async fn upload(
             },
             _ => failed(&client_error_text(&error)),
         })?;
-    if !inner.registry.holds_capabilities(&session.machine, &route) {
+    if !inner.registry.holds_route(&session.machine, &route) {
         return Err(failed(crate::source::START_ROUTE_LOST));
     }
     attachment.name = image.name;
