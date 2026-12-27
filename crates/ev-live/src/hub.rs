@@ -1212,8 +1212,7 @@ impl Hub {
         self.inner.handle.spawn(async move { done(asked.await) });
     }
 
-    /// Read the named catalog without opening a chapter. An empty supported
-    /// catalog is distinct from an old server that does not support it.
+    /// Read the named catalog without opening a chapter.
     pub fn assistant_catalog(
         &self,
         machine: &str,

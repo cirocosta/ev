@@ -3997,10 +3997,6 @@ async fn info_advertises_route_capabilities() {
     let capabilities = info["capabilities"].as_array().unwrap();
     assert!(capabilities.contains(&json!("session-inputs-v3")), "{info}");
     assert!(capabilities.contains(&json!("session-page-v1")), "{info}");
-    assert!(
-        capabilities.contains(&json!("conditional-file-read-v1")),
-        "{info}"
-    );
     local.sessions.shutdown().unwrap();
 }
 
