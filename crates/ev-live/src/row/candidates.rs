@@ -71,7 +71,7 @@ impl Offer<'_> {
     }
 }
 
-fn cell_text(row: &str, (start, end): (u32, u32)) -> &str {
+pub(super) fn cell_text(row: &str, (start, end): (u32, u32)) -> &str {
     row.get(start as usize..end as usize).unwrap_or_default()
 }
 
