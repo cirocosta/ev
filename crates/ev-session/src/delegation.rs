@@ -42,7 +42,8 @@ pub(crate) static RECOVERED_STOP_GATE: std::sync::LazyLock<
 > = std::sync::LazyLock::new(Default::default);
 /// How long a wait holds a turn before it reports that no child finished;
 /// the model may wait again.
-const WAIT_CAP: Duration = Duration::from_secs(60);
+const WAIT_CAP: Duration = Duration::from_secs(3600);
+
 /// How long a stop waits for the child's report before it interrupts. The
 /// request reaches the child at its next step, so the grace covers a model
 /// call in flight and the short one that writes the report; a child deep
@@ -309,14 +310,24 @@ impl Session {
             .map(|d| json!({"role":"user","delegation":d.child,"text":d.result_text()}))
             .collect()
     }
-    #[expect(
-        clippy::too_many_lines,
-        reason = "durable launch admission and owned-handle operations share one dispatcher"
-    )]
+    #[cfg(test)]
     pub(crate) fn subagent(
         self: &Arc<Self>,
         call: &ToolCall,
         cancel: &AtomicBool,
+    ) -> ev_tools::ToolResult {
+        self.subagent_with_settings(call, cancel, None)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "durable launch admission and owned-handle operations share one dispatcher"
+    )]
+    pub(crate) fn subagent_with_settings(
+        self: &Arc<Self>,
+        call: &ToolCall,
+        cancel: &AtomicBool,
+        turn_settings: Option<&crate::Settings>,
     ) -> ev_tools::ToolResult {
         let result = (|| -> Result<ev_tools::ToolResult> {
             let request = &call.arguments;
@@ -423,6 +434,17 @@ impl Session {
                 }
                 let child = ev_protocol::child_id(text(&owner.state.session, "id"), &call.id);
                 let mut intent = json!({"action":"start","machine":text(request,"machine"),"source_machine":source_machine,"child":child,"call":call.id,"task":task,"cwd":text(request,"cwd"),"provider":text(request,"provider"),"model":text(request,"model"),"effort":text(request,"effort"),"permissions":owner.state.session["settings"]["permissions"],"status":"starting","tree_budget":true,"max_active_subagents":limit});
+                if text(request, "model") == "inherit"
+                    && let Some(settings) = turn_settings
+                {
+                    intent["model"] = json!(settings.model);
+                    if text(request, "provider").is_empty() {
+                        intent["provider"] = json!(settings.provider);
+                    }
+                    if text(request, "effort").is_empty() {
+                        intent["effort"] = json!(settings.effort);
+                    }
+                }
                 // a start that owns nothing records what it always did.
                 if !owns.is_empty() {
                     intent["owns"] = json!(owns);
@@ -489,7 +511,7 @@ impl Session {
                 return self.stop_child(child, now, cancel, &Instant::now);
             }
             let awaited = awaited(lock(&self.inner).state.view.delegations(), child, sessions)?;
-            Ok(self.wait_for_children(&awaited, cancel))
+            Ok(self.wait_for_children(&awaited, cancel, WAIT_CAP))
         })();
         result.unwrap_or_else(ev_tools::ToolResult::failure)
     }
@@ -868,8 +890,13 @@ impl Session {
     /// delegations, has a result to deliver, or none of them still runs.
     /// A cancel, steering input, peer mail, and `WAIT_CAP` end the wait
     /// sooner. Each record wakes it, and it reads the state again.
-    fn wait_for_children(&self, awaited: &[usize], cancel: &AtomicBool) -> ev_tools::ToolResult {
-        let until = Instant::now() + WAIT_CAP;
+    pub(crate) fn wait_for_children(
+        &self,
+        awaited: &[usize],
+        cancel: &AtomicBool,
+        cap: Duration,
+    ) -> ev_tools::ToolResult {
+        let until = Instant::now() + cap;
         loop {
             let owner = lock(&self.inner);
             let delegations = owner.state.view.delegations();
@@ -881,7 +908,7 @@ impl Session {
                 || cancel.load(Ordering::Acquire)
                 || owner.state.queue().iter().any(|i| i.mode == "steer")
                 || owner.state.pending_mail().next().is_some()
-                || Instant::now() > until
+                || Instant::now() >= until
             {
                 return wait_result(children(), running);
             }
@@ -1211,7 +1238,7 @@ fn delegation_result(child: &str, status: &str, body: &str) -> ev_tools::ToolRes
     }
 }
 pub(crate) fn subagent_spec() -> ev_protocol::model::ToolSpec {
-    ev_protocol::model::ToolSpec {name:"subagent".into(),description:"Schedule a self-contained task in a child session and return its handle promptly. Children start with no context and may delegate. One shared tree budget defaults to 50 active subagents, not a ceiling. A positive integer max_active_subagents on a new task changes it for the whole tree; lowering cancels nothing. Results arrive automatically at safe turn boundaries; a report over 8 KiB arrives clipped, and session_read with report=true reads the rest. Omit task to wait: session names one owned child, sessions several, and neither means every owned child whose result is undelivered. A wait returns when any awaited child finishes, and names it. action=stop asks an owned child to end its turn with a report, waits up to 30 seconds for it, then interrupts the child; now=true interrupts at once. Its result says which happened. action=models lists provider choices. owns and excludes, with a new task, list up to 16 short items the child must answer and must leave alone; its report begins with a line per owned item, and the delivery names each owned item whose exact text the report lacks.".into(),parameters:json!({"type":"object","properties":{"action":{"type":"string","enum":["stop","models"]},"task":{"type":"string","maxLength":32768},"session":{"type":"string"},"now":{"type":"boolean","description":"With action=stop: interrupt the child at once, without asking it for a report."},"sessions":{"type":"array","items":{"type":"string"},"description":"Owned children to wait on; the wait returns when any of them finishes."},"machine":{"type":"string"},"cwd":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"effort":{"type":"string"},"owns":{"type":"array","maxItems":SCOPE_ITEMS,"items":{"type":"string","minLength":1,"maxLength":SCOPE_ITEM_BYTES},"description":"With a new task: the questions or deliverables this child must answer, each a short distinct phrase of at most 200 bytes."},"excludes":{"type":"array","maxItems":SCOPE_ITEMS,"items":{"type":"string","minLength":1,"maxLength":SCOPE_ITEM_BYTES},"description":"With a new task: what this child must leave alone."},"max_active_subagents":{"type":"integer","minimum":1,"maximum":u32::MAX,"description":"Change the shared tree limit for this new task; default 50, not a ceiling. Lowering cancels nothing."}}})}
+    ev_protocol::model::ToolSpec {name:"subagent".into(),description:"Schedule a self-contained task in a child session and return its handle promptly. Children start with no context and may delegate. One shared tree budget defaults to 50 active subagents, not a ceiling. A positive integer max_active_subagents on a new task changes it for the whole tree; lowering cancels nothing. Results arrive automatically at safe turn boundaries; a report over 8 KiB arrives clipped, and session_read with report=true reads the rest. Omit task to wait: session names one owned child, sessions several, and neither means every owned child whose result is undelivered. A wait returns when any awaited child finishes, and names it. Cancel, steering, or peer mail ends it early. If none finishes within one hour, the wait returns without stopping any child. On a new task, model=inherit copies this turn’s model and any provider or effort not supplied explicitly. action=stop asks an owned child to end its turn with a report, waits up to 30 seconds for it, then interrupts the child; now=true interrupts at once. Its result says which happened. action=models lists provider choices. owns and excludes, with a new task, list up to 16 short items the child must answer and must leave alone; its report begins with a line per owned item, and the delivery names each owned item whose exact text the report lacks.".into(),parameters:json!({"type":"object","properties":{"action":{"type":"string","enum":["stop","models"]},"task":{"type":"string","maxLength":32768},"session":{"type":"string"},"now":{"type":"boolean","description":"With action=stop: interrupt the child at once, without asking it for a report."},"sessions":{"type":"array","items":{"type":"string"},"description":"Owned children to wait on; the wait returns when any of them finishes."},"machine":{"type":"string"},"cwd":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"effort":{"type":"string"},"owns":{"type":"array","maxItems":SCOPE_ITEMS,"items":{"type":"string","minLength":1,"maxLength":SCOPE_ITEM_BYTES},"description":"With a new task: the questions or deliverables this child must answer, each a short distinct phrase of at most 200 bytes."},"excludes":{"type":"array","maxItems":SCOPE_ITEMS,"items":{"type":"string","minLength":1,"maxLength":SCOPE_ITEM_BYTES},"description":"With a new task: what this child must leave alone."},"max_active_subagents":{"type":"integer","minimum":1,"maximum":u32::MAX,"description":"Change the shared tree limit for this new task; default 50, not a ceiling. Lowering cancels nothing."}}})}
 }
 
 impl Manager {

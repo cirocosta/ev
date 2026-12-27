@@ -455,6 +455,25 @@ fn assert_named(parent: &Session, finished_child: &str, running: &str) {
 }
 
 #[test]
+fn a_wait_reports_running_children_at_its_deadline() {
+    let fixture = Fixture::new();
+    let (parent, _, _) = waiting_parent(&fixture, |_, _| json!({}));
+    let cap = std::time::Duration::from_millis(10);
+    let started = std::time::Instant::now();
+    let result = parent.wait_for_children(&[0, 1], &AtomicBool::new(false), cap);
+    assert!(started.elapsed() >= cap);
+    assert!(
+        !result.failed
+            && result
+                .text
+                .contains("no awaited subagent has finished; still running: 2"),
+        "{}",
+        result.text
+    );
+    settle(&fixture, &parent);
+}
+
+#[test]
 fn a_wait_on_two_children_returns_when_the_first_finishes_and_names_it() {
     let fixture = Fixture::new();
     let (parent, fast, slow) =
