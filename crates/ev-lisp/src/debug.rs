@@ -256,14 +256,8 @@ impl<'a> Debugger<'a> {
             "" => String::new(),
             "quit" | "q" | "exit" => return None,
             "help" | "h" => HELP.into(),
-            "run" | "r" => {
-                self.restart();
-                self.forward(Until::Point)
-            }
-            "start" => {
-                self.restart();
-                self.forward(Until::Form)
-            }
+            "run" | "r" => self.begin(Until::Point),
+            "start" => self.begin(Until::Form),
             "continue" | "c" => self.forward(Until::Point),
             "step" | "s" => self.forward(Until::Form),
             "next" | "n" => self.forward(Until::Depth(depth)),
@@ -311,8 +305,14 @@ impl<'a> Debugger<'a> {
         self.state = State::Paused;
     }
 
-    /// Runs on from the position until `until` or a point says to stop.
+    /// Runs on from the position until `until` or a point says to stop,
+    /// which the position itself does not: a resumed run leaves its stop.
     fn resume(&mut self, until: Until) -> Hit {
+        self.resume_from(until, self.tick + 1)
+    }
+
+    /// Runs on, stopping no earlier than the tick `floor`.
+    fn resume_from(&mut self, until: Until, floor: u64) -> Hit {
         if !matches!(self.state, State::Paused) {
             return Hit::Ended;
         }
@@ -322,7 +322,7 @@ impl<'a> Debugger<'a> {
             points: &self.points,
             frames: &mut self.frames,
             tick: self.tick,
-            floor: self.tick + 1,
+            floor,
             until,
             previous: None,
             search: None,
@@ -344,31 +344,40 @@ impl<'a> Debugger<'a> {
                     self.state = State::Done(result);
                     return Some(Hit::Ended);
                 }
-                Ok(_) => (
-                    format!(
-                        "the program finished, but the recording has {} more events: it was made by another program; record it again",
-                        self.host.unused()
-                    ),
-                    None,
-                ),
+                Ok(_) => (format!("the program finished, {}", self.left()), None),
                 Err(failure) => failure,
             },
             Err(failure) => failure,
         };
-        let (message, op) = failure;
+        let (mut message, op) = failure;
+        // a run that fails where its recording did has asked for all of it.
+        if op.is_some() && self.host.unused() > 0 && !self.host.diverged() {
+            let _ = write!(message, "; {}", self.left());
+        }
         let error = match op {
             Some(op) => {
-                // the op that failed did not run: the position is before it.
-                self.tick -= 1;
-                if matches!(self.program.ops[op], Op::Start(_) | Op::Invoke(_)) {
-                    self.frames.pop();
-                }
+                // the op that failed did not run, so the position is before
+                // it. it may have taken what it read or closed its loop on
+                // the way, so the state there comes from running to it again.
+                let tick = self.tick - 1;
+                self.restart();
+                let points = std::mem::take(&mut self.points);
+                self.resume(Until::Tick(tick));
+                self.points = points;
                 Error::at(message, &self.program.lines, self.program.marks[op].at)
             }
             None => Error::new(message),
         };
         self.state = State::Failed(error.to_string());
         Some(Hit::Ended)
+    }
+
+    /// What a run that ended early left of its recording.
+    fn left(&self) -> String {
+        format!(
+            "but the recording has {} more events: it was made by another program; record it again",
+            self.host.unused()
+        )
     }
 
     /// Whether `until` holds at the position, without running.
@@ -405,6 +414,19 @@ impl<'a> Debugger<'a> {
         if matches!(hit, Hit::Until) && !self.holds(until) {
             hit = self.resume(until);
         }
+        self.arrived(hit, out)
+    }
+
+    /// Starts again and runs until `until` or a point says to stop, which
+    /// the first op itself may.
+    fn begin(&mut self, until: Until) -> String {
+        self.restart();
+        let hit = self.resume_from(until, 0);
+        self.arrived(hit, String::new())
+    }
+
+    /// Why the run stopped, after `out`, and where.
+    fn arrived(&self, hit: Hit, mut out: String) -> String {
         match hit {
             Hit::Break(id) => {
                 let _ = writeln!(out, "breakpoint {id}");
@@ -737,17 +759,16 @@ impl<'a> Debugger<'a> {
             self.first_stop(function.entry as usize..function.end as usize)
                 .or(Some(function.entry))
         } else if let (Some(line), Some(column)) = (line, column) {
-            // the innermost form that covers the column.
+            // the innermost form that covers the column, when the line has it.
+            let lines = &self.program.lines;
+            let offset = (1..=lines.len())
+                .contains(&(line as usize))
+                .then(|| self.line_text(line).len())
+                .filter(|&width| (1..=width).contains(&(column as usize)))
+                .map(|_| lines[line as usize - 1] + column - 1);
             (0..marks.len())
                 .filter(|&pc| {
-                    let (at, _) = self.line_column(marks[pc].at);
-                    let offset = self
-                        .program
-                        .lines
-                        .get(line as usize - 1)
-                        .map(|start| start + column - 1);
                     marks[pc].stop
-                        && at <= line
                         && offset
                             .is_some_and(|offset| marks[pc].at <= offset && offset < marks[pc].end)
                 })
