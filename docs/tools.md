@@ -133,6 +133,11 @@ code mode or call session, question, or subagent tools. The
 [code-mode tool description](../crates/ev-tools/prompts/codemode-tool.md)
 lists the language and limits.
 
+A program can define named functions with `(defn name (a b) body)` before
+its final expression, and a function can call itself. To run a program
+outside a session, record what its tools answered, or step through it
+forward and backward, use `ev lisp`: see [Code-mode programs](lisp.md).
+
 ## Browser and desktop
 
 Use browser snapshots or reads to understand a page before acting.
