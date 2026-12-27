@@ -939,8 +939,8 @@ impl App {
         Ok(())
     }
 
-    /// Removes a closed session and its volume for good, which `ev close`
-    /// keeps. A destructive verb names its session: a full ID or a unique
+    /// Removes a closed session's history and any remaining volume.
+    /// A destructive verb names its session: a full ID or a unique
     /// prefix, never `last`, and says which machine it reached.
     fn delete_session(input: &[String]) -> Result<()> {
         let args = Args::plain(input, &["remote"], &["yes"])?;
@@ -1022,15 +1022,33 @@ impl App {
         let app = Self::find()?;
         let (client, session, _) = app.locate(&args, &args.words[0])?;
         let expected = session_incarnation(&session)?;
-        claim(&client, &session.id, expected)?;
-        client.close(
-            &session.id,
-            &ev_client::Close {
-                expected_incarnation: Some(expected.to_owned()),
-                discard_owned_volume: session.volume.is_some(),
-                ..Default::default()
-            },
-        )?;
+        if session.status == ev_client::SESSION_CLOSED
+            && session.volume.is_some()
+            && let Some(archive) = &session.archive
+            && !archive.complete
+            && !archive.keep_workspace
+            && matches!(
+                archive.volume_cleanup.as_deref(),
+                Some("pending" | "retired")
+            )
+        {
+            // A closed session cannot be claimed. Only finish the recorded discard.
+            client
+                .confirm_archive_cleanup_guarded(&session.id, expected)
+                .map_err(|error| {
+                    Error::at("could not confirm workspace cleanup", Error::Client(error))
+                })?;
+        } else {
+            claim(&client, &session.id, expected)?;
+            client.close(
+                &session.id,
+                &ev_client::Close {
+                    expected_incarnation: Some(expected.to_owned()),
+                    discard_owned_volume: session.volume.is_some(),
+                    ..Default::default()
+                },
+            )?;
+        }
         say!("ev: closed {}", session.id);
         if session.volume.is_some() {
             // replaying a completed archive preserves its original disposition.
