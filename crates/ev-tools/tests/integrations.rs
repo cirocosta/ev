@@ -170,6 +170,42 @@ done
         tools.execute(&call(name, json!({})), &cancelled).text,
         "observed"
     );
+    let batch = tools.execute(
+        &call(
+            "mcp_select_tool",
+            json!({"server":"local","tools":["echo","missing"]}),
+        ),
+        &cancelled,
+    );
+    assert!(!batch.failed, "{}", batch.text);
+    let batch: Value = serde_json::from_str(&batch.text).unwrap();
+    assert_eq!(batch["selected"]["echo"]["name"], name);
+    let error = batch["errors"]["missing"].as_str().unwrap();
+    for phrase in ["missing", "local", "was not selected", "mcp_search"] {
+        assert!(error.contains(phrase), "{error}");
+    }
+    let failed = tools.execute(
+        &call(
+            "mcp_select_tool",
+            json!({"server":"local","tools":["ech","missing"]}),
+        ),
+        &cancelled,
+    );
+    assert!(failed.failed, "{}", failed.text);
+    let failed: Value = serde_json::from_str(&failed.text).unwrap();
+    assert_eq!(failed["selected"], json!({}));
+    assert!(
+        failed["errors"]["ech"]
+            .as_str()
+            .unwrap()
+            .contains("nearest tool is \"echo\"")
+    );
+    for tool in ["ech", "missing"] {
+        let error = failed["errors"][tool].as_str().unwrap();
+        for phrase in [tool, "local", "was not selected", "mcp_search"] {
+            assert!(error.contains(phrase), "{error}");
+        }
+    }
     tools.close();
     assert!(tools.effect(&call(name, json!({}))).is_err());
 }
