@@ -201,6 +201,41 @@ fn assert_hover_copy(rig: &mut Rig, id: u64, expected: &str) {
 }
 
 #[test]
+fn thought_summary_supplies_the_focus_and_hover_copy_text() {
+    use common::events::Journal;
+    use serde_json::json;
+
+    let title = "Preparing the commit";
+    let mut j = Journal::new(json!({}));
+    j.push(0, "input", json!({"id":"i","text":"go","mode":"queue"}));
+    j.push(0, "turn.start", json!({"id":"t"}));
+    j.push(0, "message", json!({"role":"user","text":"go","input":"i"}));
+    j.push(
+        1,
+        "thinking",
+        json!({"op":"delta","turn":"t","segment":"s","delta":title}),
+    );
+    j.push(4, "thinking", json!({"op":"end","turn":"t","segment":"s","duration_ms":3200,"truncated":false,"interrupted":false}));
+    j.push(
+        4,
+        "reasoning",
+        json!({"turn":"t","duration_ms":3200,"text":title}),
+    );
+    let mut rig = Rig::with_journal(&j.text());
+    let id = rows_where(&mut rig, |b| matches!(b, RowBody::Thinking(_)))[0].1;
+    assert_eq!(screen::painted(&mut rig, id).line(), title);
+    rig.desk().focus_feed();
+    rig.nudge();
+    tab(&mut rig, false);
+    tab(&mut rig, false);
+    assert_eq!(
+        ring(&rig).as_deref(),
+        Some("Preparing the commit, collapsed")
+    );
+    assert_hover_copy(&mut rig, id, title);
+}
+
+#[test]
 fn copying_an_expanded_group_header_uses_its_commentary_title() {
     let title = "Check the checkout.";
     let mut rig = commentary_rig(title);

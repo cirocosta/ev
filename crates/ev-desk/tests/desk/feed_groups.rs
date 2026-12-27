@@ -441,7 +441,7 @@ fn a_thought_previews_only_its_recorded_summary_in_the_available_width() {
         .text
         .strip_suffix('\u{2026}')
         .expect("truncated summary");
-    assert!(!prefix.is_empty());
+    assert_ne!(prefix, "");
     assert!(
         title.starts_with(prefix) && prefix.len() < title.len(),
         "{}",
@@ -472,6 +472,46 @@ fn a_thought_previews_only_its_recorded_summary_in_the_available_width() {
     assert!(shown.iter().any(|row| row.has("A separate detail")));
     click_on(&mut rig, summarized, Hit::Fold);
     assert_eq!(painted(&mut rig, summarized).line(), wide.line());
+}
+
+#[test]
+fn a_long_summary_preserves_the_capture_limit_warning() {
+    const LIMIT: &str = "(capture limit reached)";
+    let mut j = Journal::new(json!({}));
+    open_turn(&mut j);
+    let summary = "Preparing the fixture and checking a long line of output. ".repeat(10);
+    let summary = summary.trim_end();
+    think(
+        &mut j,
+        "summary",
+        summary,
+        Some(json!({"duration_ms": 3200, "truncated": true})),
+    );
+    let (mut rig, bus) = Rig::with_bus(&j.text());
+    rig.resize(1000.0, 720.0);
+    let id = rows_where(&mut rig, |body| matches!(body, RowBody::Thinking(_)))[0].1;
+    assert!(painted(&mut rig, id).has(LIMIT));
+    j.push(
+        4,
+        "reasoning",
+        json!({"turn":"t1","duration_ms":3200,"text":summary}),
+    );
+    let journal = j.text();
+    bus.append(journal.lines().last().unwrap());
+    let events = journal.lines().count() as u64;
+    rig.settle("recorded truncated summary arrived", |desk| {
+        desk.feed()
+            .is_some_and(|feed| feed.snapshot().events >= events)
+    });
+    let row = painted(&mut rig, id);
+    let [title, warning] = row.texts.as_slice() else {
+        panic!("{}", row.line())
+    };
+    assert!(title.text.starts_with("Preparing"), "{}", row.line());
+    assert!(title.text.ends_with('…'), "{}", row.line());
+    assert_eq!(warning.text, LIMIT);
+    assert!(title.x + title.width <= warning.x);
+    assert!(warning.x + warning.width <= row.rect.x + row.rect.w);
 }
 
 #[test]

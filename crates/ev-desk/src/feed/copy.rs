@@ -256,7 +256,7 @@ pub fn row_text(body: &RowBody) -> String {
                 format!("{}\n{}", note.text, note.detail)
             }
         }
-        RowBody::Thinking(head) => head.label.to_string(),
+        RowBody::Thinking(head) => super::thinking_heading(head).to_owned(),
         RowBody::Child(child) => child.task.to_string(),
         RowBody::Approval(a) => format!("{}: {}", a.tool, a.effect),
         RowBody::AsyncQuestion(q) => q
