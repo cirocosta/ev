@@ -207,7 +207,7 @@ impl Session {
             |planning| {
                 let mut body = planning_context(&planning.path);
                 if native_planning {
-                    body.push_str(" Resolve material implementation choices; state explicit assumptions and defaults for the rest. Use adaptable Markdown sections: Objective (reason and intended outcome), Scope (observable behavior and non-goals), Approach (decisions and rationale), Verification (observable acceptance criteria and checks), and material risks or assumptions. Combine or omit irrelevant sections for small changes. An optional WHEN/THEN scenario can clarify behavior; put verification beside steps when sequencing matters. After saving a complete proposal, call present_plan, then briefly summarize it. Do not ask whether to proceed. The user must choose Implement until complete (or /plan implement) for the exact saved revision, or explicitly leave Plan mode. Implementation enters Goal mode and continues until the working model verifies every requirement and calls update_goal, or continuation stops, using the full accepted plan as the objective (at most 16 KiB) with no goal token budget by default. Do not set or change a token budget automatically. New discussion clears readiness: revise and present again. Remain in Plan mode even if prose asks you to implement. Never confuse presentation with approval or execution.");
+                    body.push_str(include_str!("../prompts/plan-implementation-choices.md"));
                 }
                 body
             },
@@ -356,9 +356,7 @@ fn name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'$')
 }
 fn planning_context(path: &str) -> String {
-    format!(
-        "Planning mode is on. Do not implement the proposed work. Research repository facts with ordinary tools, then ask small rounds of focused questions only where answers materially change scope or design. Give a recommendation and tradeoffs for each question. Draft a concise plan early at {path}. This is an ordinary authoritative Markdown file, relative to the session directory. Use normal tools to create it only if missing; never overwrite an existing draft. Reread the current file before revising it because the user may have edited it. Iterate with focused edits. Include the objective, verified facts, assumptions, open questions, implementation steps, and validation. Keep unresolved choices visible rather than inventing answers. The plan tool remains a progress checklist, not this document. Planning mode is not a sandbox; the user’s instructions still apply."
-    )
+    format!(include_str!("../prompts/plan-mode.md"), path = path)
 }
 
 #[cfg(test)]
