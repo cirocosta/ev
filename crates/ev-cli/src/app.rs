@@ -48,6 +48,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "wait",
 ];
 
+mod git_ignore;
 mod turn_control;
 
 /// The command, and the word that names the session wherever an ID can.
@@ -302,7 +303,12 @@ impl App {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?
-            .block_on(ev_server::run(config))
+            .block_on(async {
+                if let Err(error) = git_ignore::configure().await {
+                    say!("ev: could not ignore .ev.local/ globally: {error}");
+                }
+                ev_server::run(config).await
+            })
             .map_err(|error| Error::Message(error.to_string()))
     }
 

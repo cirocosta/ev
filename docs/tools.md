@@ -212,7 +212,9 @@ person is holding on the shared desktop.
 
 On macOS, `record` writes a 1–24-second region of the main display into
 `.ev.local/computer-recordings/` under the working directory. The video is not attached to the
-conversation and persists until deleted. Check Git ignore status before staging files.
+conversation and persists until deleted. At startup the server tries to add
+`.ev.local/` to its user's global Git excludes file. Check Git ignore status
+before staging files because a repository can override the global rule.
 `nominal_fps` is container metadata, not presented frame pacing;
 missing metadata is null with a `metadata_note`. Linux cannot record
 and does not ask for a recording it cannot perform.
