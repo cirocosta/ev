@@ -24,6 +24,8 @@ pub(crate) enum Failure {
     /// The server answered this request with an error, so it is still in
     /// step; a JSON-RPC error may still follow partial effects.
     Refused(Error),
+    /// OAuth 401; discovery uses the safe error, calls may quote the reply.
+    Unauthorized(Error, Option<Value>),
     Unknown(Error),
     /// An HTTP server no longer knows the session the request named, so it
     /// ran nothing; the connection can initialize again.
@@ -39,6 +41,7 @@ impl From<Failure> for Error {
         match failure {
             Failure::NotSent(error)
             | Failure::Refused(error)
+            | Failure::Unauthorized(error, _)
             | Failure::Unknown(error)
             | Failure::Expired(error) => error,
         }
@@ -216,12 +219,14 @@ impl Connection {
             Transport::Http(http) => http.session.clone(),
             Transport::Stdio(_) => None,
         };
-        let mut reply = self
-            .exchange("tools/call", params, timeout, cancel)
-            .map_err(|failure| match failure {
-                Failure::Expired(_) => Failure::NotSent(err("the MCP session expired")),
-                failure => failure,
-            })?;
+        let (mut reply, unauthorized) = match self.exchange("tools/call", params, timeout, cancel) {
+            Ok(reply) => (reply, false),
+            Err(Failure::Unauthorized(_, Some(reply))) => (reply, true),
+            Err(Failure::Expired(_)) => {
+                return Err(Failure::NotSent(err("the MCP session expired")));
+            }
+            Err(failure) => return Err(failure),
+        };
         let mut secrets = Vec::new();
         if let Transport::Http(http) = &self.transport {
             let header = |name: &str| {
@@ -254,7 +259,11 @@ impl Connection {
             }
         }
         if let Some(reason) = rpc_refusal(&reply) {
-            return Err(Failure::Refused(err(reason)));
+            return Err(if unauthorized {
+                Failure::Unauthorized(err(reason), None)
+            } else {
+                Failure::Refused(err(reason))
+            });
         }
         let mut result = rpc_result(reply)?;
         if result["isError"] == true {
@@ -497,17 +506,21 @@ async fn refused(
     let auth = oauth_server
         .filter(|_| status == reqwest::StatusCode::UNAUTHORIZED)
         .map_or_else(String::new, |name| format!("; run ev mcp auth {name}"));
+    let error = err(format!("MCP HTTP status {}{auth}", status.as_u16()));
     if status.is_client_error()
         && let Some(id) = id
         && let Some(mut reply) = rpc_error_body(response, id).await
     {
         // keep the status beside the reason: a 401 is about access.
+        if !auth.is_empty() {
+            let message = reply["error"]["message"]
+                .as_str()
+                .unwrap_or("no reason given");
+            reply["error"]["message"] = format!("HTTP {}{auth}: {message}", status.as_u16()).into();
+            return Err(Failure::Unauthorized(error, Some(reply)));
+        }
         if let Some(message) = reply["error"]["message"].as_str() {
-            reply["error"]["message"] = if auth.is_empty() {
-                format!("{message} (HTTP {})", status.as_u16()).into()
-            } else {
-                format!("HTTP {}{auth}: {message}", status.as_u16()).into()
-            };
+            reply["error"]["message"] = format!("{message} (HTTP {})", status.as_u16()).into();
         }
         return Ok(Some(reply));
     }
@@ -516,8 +529,9 @@ async fn refused(
     if named && status == reqwest::StatusCode::NOT_FOUND {
         return Err(Failure::Expired(err("MCP HTTP status 404 for the session")));
     }
-    let error = err(format!("MCP HTTP status {}{auth}", status.as_u16()));
-    Err(if status.is_client_error() {
+    Err(if !auth.is_empty() {
+        Failure::Unauthorized(error, None)
+    } else if status.is_client_error() {
         Failure::Refused(error)
     } else {
         Failure::Unknown(error)

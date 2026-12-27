@@ -508,6 +508,9 @@ impl Manager {
                     "MCP server {server} refused the call: {reason}"
                 )));
             }
+            Failure::Unauthorized(reason, _) => {
+                format!("MCP server {server} refused the call: {reason}")
+            }
             Failure::NotSent(reason) | Failure::Expired(reason) => {
                 format!("MCP server {server}: {reason}; the call was not sent")
             }

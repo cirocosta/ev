@@ -1012,6 +1012,8 @@ mod integration_tests {
         RefreshRefused,
         RefreshUnreachable,
         Reject,
+        RejectInitialize,
+        RejectList,
         NewLogin,
         Disable,
     }
@@ -1020,12 +1022,23 @@ mod integration_tests {
         for change in [
             Change::Logout,
             Change::Expire,
-            Change::Reject,
             Change::NewLogin,
             Change::Disable,
         ] {
             guard_dispatch(change);
         }
+    }
+    #[test]
+    fn oauth_call_rejection_recovers_after_signing_in() {
+        guard_dispatch(Change::Reject);
+    }
+    #[test]
+    fn oauth_initialize_rejection_suggests_signing_in() {
+        guard_dispatch(Change::RejectInitialize);
+    }
+    #[test]
+    fn oauth_list_rejection_suggests_signing_in() {
+        guard_dispatch(Change::RejectList);
     }
     #[test]
     fn refused_refresh_suggests_signing_in() {
@@ -1096,6 +1109,7 @@ mod integration_tests {
             },
         )
         .unwrap();
+        let credential_path = path.clone();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stopping = stop.clone();
         let effects = Arc::new(AtomicUsize::new(0));
@@ -1142,6 +1156,17 @@ mod integration_tests {
                     .unwrap();
                     continue;
                 }
+                if matches!(
+                    (change, method),
+                    (Change::RejectInitialize, "initialize") | (Change::RejectList, "tools/list")
+                ) || (matches!(change, Change::Reject)
+                    && method == "tools/call"
+                    && catalogs == 2)
+                {
+                    let body = json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32000,"message":"invalid token access-token","data":{"echo":"received Bearer access-token"}}}).to_string();
+                    write!(stream,"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                    continue;
+                }
                 let result = match method {
                     "initialize" => json!({"protocolVersion":"2025-03-26","capabilities":{}}),
                     "tools/list" => {
@@ -1163,15 +1188,10 @@ mod integration_tests {
                                     save_json(&path, &record).unwrap();
                                 }
                                 Change::Disable => changed_config.enable("local", false).unwrap(),
-                                Change::Reject => {}
+                                Change::Reject | Change::RejectInitialize | Change::RejectList => {}
                             }
                         }
                         json!({"tools":[{"name":"effect","description":"Effect","inputSchema":{"type":"object"}}]})
-                    }
-                    "tools/call" if matches!(change, Change::Reject) => {
-                        let body = json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32000,"message":"invalid token access-token","data":{"echo":"received Bearer access-token"}}}).to_string();
-                        write!(stream,"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-                        continue;
                     }
                     "tools/call" => {
                         observed.fetch_add(1, Ordering::SeqCst);
@@ -1185,7 +1205,20 @@ mod integration_tests {
         });
         let mut manager = Manager::new(config, BTreeMap::new());
         let off = AtomicBool::new(false);
-        let selected = manager.select("local", "effect", &off).unwrap();
+        let selected = manager.select("local", "effect", &off);
+        if matches!(change, Change::RejectInitialize | Change::RejectList) {
+            stop.store(true, Ordering::Release);
+            fixture.join().unwrap();
+            let error = selected.err().unwrap().to_string();
+            let expected = if matches!(change, Change::RejectInitialize) {
+                "MCP server local: MCP HTTP status 401; run ev mcp auth local; ev connects again next turn"
+            } else {
+                "MCP HTTP status 401; run ev mcp auth local"
+            };
+            assert_eq!(error, expected);
+            return;
+        }
+        let selected = selected.unwrap();
         manager.definitions();
         let outcome = manager.call(&selected.name, &json!({}), &off);
         assert_eq!(effects.load(Ordering::SeqCst), 0);
@@ -1216,10 +1249,15 @@ mod integration_tests {
                 error,
                 r#"MCP server local refused the call: JSON-RPC error -32000: HTTP 401; run ev mcp auth local: invalid token [redacted]; data: {"echo":"received [redacted]"}"#
             );
+            let mut record: Record =
+                crate::decode(&read_bounded(&credential_path, true).unwrap()).unwrap();
+            record.login_id = "another-login".into();
+            save_json(&credential_path, &record).unwrap();
         }
         if matches!(change, Change::NewLogin) {
-            // the error promises the next turn, so the next turn must recover.
             assert!(error.contains("next turn"), "{error}");
+        }
+        if matches!(change, Change::NewLogin | Change::Reject) {
             manager.renew();
             let selected = manager.select("local", "effect", &off).unwrap();
             manager.definitions();
