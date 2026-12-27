@@ -5,11 +5,15 @@ Code mode: when a task would read large tool output only to filter, count,
 sum, group, join, or pick a few fields (JSON files, logs, many files), or
 chains several dependent tool calls, use a codemode program to reduce intermediate
 results before returning them. Use an ordinary tool for a single read or search;
-do not wrap one call in codemode just to return its full text. Independent small
-reads can be separate tool calls in the same response. Shell and Python remain
+do not wrap it just to return the full text. Independent small reads can be
+separate tool calls in the same response. Shell and Python remain
 appropriate for tests, builds, and operations the listed tools cannot express;
 do not replace them with elaborate Lisp. For JSON filtering and aggregation,
 prefer the json/map/filter/sum/group-by forms rather than a script.
+
+In codemode, an MCP reply's structured object is under `data`. Text returned
+to the model is capped at 64 KiB with the middle cut. Use codemode when the
+result is much smaller than what you read.
 
 For computer workflows, group deterministic actions on already observed,
 unambiguous refs with serial `call` steps and compact verification; verify a UI

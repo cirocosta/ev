@@ -268,7 +268,9 @@ Use `ev mcp auth NAME` or `ev mcp logout NAME` for OAuth. Most management
 operations, including trust changes, must run on the executing machine.
 
 The model finds tools with `mcp_search` and uses `mcp_select_tool` to
-enable a selected one for the next model request. Remote transport is not extra permission to call a
+enable tools for the next model request. Pass `server` and either one `tool`
+name or `tools` (1–32 names). A batch reports selections and per-name errors;
+it fails if none was selected. Remote transport is not extra permission to call a
 tool. EV listens for tool-list changes over stdio and relists HTTP tools
 rather than subscribing to HTTP change notifications.
 
@@ -343,8 +345,11 @@ For issue-to-PR work:
    snapshot is incomplete, and `get_body` returns longer text by byte
    window; a next window needs the `body_version` of the one before, and
    is refused if the body was edited. Use `get_checks` to identify Actions jobs
-   and `list_pull_files` to inspect changed files, with one patch by `path`
-   or, with `patches`, all of a page's patches that fit the reply.
+   and `list_pull_files` to inspect changed files. Use `patches: true` to
+   include patches that fit the reply. For one file, use its exact `path` with
+   `patches: true`; the lookup scans pages for you. `get_pull_request` returns
+   `merge_base_sha` separately from GitHub's recorded `base_sha`. If the
+   compare fails, `merge_base_sha` is null and `merge_base_note` says why.
    `get_job_log` reads a window of at most 8 KiB in the original log. Only
    `state: readable` includes a `segment`. For later text, pass `segment.end` as `offset` until it
    reaches `segment.total`. For earlier text, pass `segment.offset` as `before`
@@ -368,13 +373,14 @@ one, and checks again before sending.
 
 Use `merge_pull_request` only when the user asks to merge. Read
 `get_pull_request` for `head_sha`, `item.base.ref`, `merge_methods`, and
-mergeability, then check the same head with `get_checks`. A matching head
-can still have failed or partial checks: when the merge depends on them, its
-`summary` must be `passed`. Pass that checked
-SHA as `commit_id`, the target branch as `base`, and the requested
-`merge_method`. GitHub refuses methods the repository does not allow and
-still enforces its branch rules. GitHub guarantees the checked head SHA,
-but does not pin the base branch. ev checks the base just before sending
+mergeability. Pass the head SHA as `commit_id`, the target branch as `base`,
+and the requested `merge_method`, or an allowed method if none was requested.
+Omit `checks` or pass `checks: "any"` to merge without reading checks. If the
+user made the merge depend on checks, wait for passing checks on that head
+with `watch_pull_request` and pass `checks: "passed"` to require them at
+dispatch. GitHub still enforces its branch rules and allowed merge methods.
+GitHub guarantees the named head SHA, but does not pin the base branch. ev
+checks the base just before sending
 and reads it again after a successful merge. The receipt reports the
 branch and warns if it differs from the requested branch, or if it could
 not be verified.
