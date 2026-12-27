@@ -1,5 +1,4 @@
-//! Composed Octocat marks for the tool gutter. The badge is an unringed
-//! action stroke in a transparent cutout; both parts share a palette slot.
+//! GitHub tool marks use the unmodified Octocat and a separate action stroke.
 
 use ev_live::row::GithubGlyph::{
     self, Body, Checks, Comment, CommentEdit, Diff, Discussion, Edit, InlineComment, Issue,
@@ -7,14 +6,16 @@ use ev_live::row::GithubGlyph::{
     Ready, Receipt, Reply, Review, Search, Thread, Watch,
 };
 
+pub(super) const OCTOCAT: &str = concat!(
+    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d=""#,
+    include_str!("../../assets/icons/github-octocat.path"),
+    r#""/></svg>"#,
+);
+
 macro_rules! badge {
     ($d:literal) => {
         concat!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20.5 20.5">"#,
-            r#"<defs><clipPath id="cut"><path clip-rule="evenodd" d="M0 0H20.5V20.5H0Z M14.9 8.9a6 6 0 1 0 0 12 6 6 0 1 0 0-12Z"/></clipPath></defs>"#,
-            r#"<path clip-path="url(#cut)" d=""#,
-            include_str!("../../assets/icons/github-octocat.path"),
-            r#""/><path transform="translate(9.85 9.85) scale(.63)" fill="none" stroke="black" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round" d=""#,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="none" stroke="black" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round" d=""#,
             $d,
             r#""/></svg>"#,
         )
@@ -46,7 +47,7 @@ pub(super) const SOURCES: &[(GithubGlyph, &str)] = &[
         Issue,
         badge!("M8 2.2a5.8 5.8 0 1 0 0 11.6 5.8 5.8 0 1 0 0-11.6z M8 8h.01"),
     ),
-    (Body, badge!("M3 4h10M3 8h10M3 12h6")),
+    (Body, badge!("M3 3h10M3 7h10M3 11h6")),
     (Diff, badge!("M2.5 10V2.5h7 M6.5 6.5H13V14H6.5z")),
     (Checks, badge!("M1.7 8h3l2-4.8 2.6 9.4 2-4.6h3")),
     (Log, badge!("m2.5 4 4 4-4 4 M9 12h4.5")),
