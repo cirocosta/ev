@@ -8,7 +8,7 @@
 //! interaction in order, written as each one finishes, so a run that dies
 //! still leaves what it read.
 
-use super::{Data, DeferredCall, Host, Reply, ResolvedReply};
+use super::{DeferredCall, Host, Reply, ResolvedReply};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::rc::Rc;
@@ -96,27 +96,30 @@ impl<'a, W: Write> Recorder<'a, W> {
     }
 
     /// A reply the recording lost or would read back changed must not reach
-    /// the program: a rerun would then differ from this run without saying so.
+    /// the program: a rerun would then differ from this run without saying
+    /// so. The line is read back before it is written, since the reader is
+    /// what decides: it turns an object that starts with a key `serde_json`
+    /// keeps for itself into another value, and nests less deep than a
+    /// program's values may.
     fn write(&mut self, line: &Line) -> Result<(), String> {
-        let replies = line
-            .replies
-            .iter()
-            .flatten()
-            .map(|resolved| &resolved.reply);
-        for reply in line.reply.iter().chain(replies) {
-            if let Data::Value(value) = &reply.data
-                && let Some(key) = reserved(value)
-            {
-                return Err(format!(
-                    "the reply cannot be recorded: an object in its data has the key {key}, which serde_json reads back as another value; run the program without a recording"
-                ));
-            }
-        }
-        serde_json::to_writer(&mut self.out, line)
+        let unwritten = |error| format!("the recording could not be written: {error}");
+        let mut text = serde_json::to_vec(line)
             .map_err(std::io::Error::from)
-            .and_then(|()| self.out.write_all(b"\n"))
+            .map_err(unwritten)?;
+        let read_back = serde_json::from_slice::<Line>(&text)
+            .ok()
+            .and_then(|line| serde_json::to_vec(&line).ok());
+        if read_back.as_deref() != Some(text.as_slice()) {
+            return Err(
+                "the reply cannot be recorded: it would not read back as it is, because its data nests deeper than a recording can or holds an object that starts with a key serde_json keeps for itself; run the program without a recording"
+                    .into(),
+            );
+        }
+        text.push(b'\n');
+        self.out
+            .write_all(&text)
             .and_then(|()| self.out.flush())
-            .map_err(|error| format!("the recording could not be written: {error}"))
+            .map_err(unwritten)
     }
 }
 
@@ -173,21 +176,46 @@ impl<W: Write> Host for Recorder<'_, W> {
     }
 }
 
-/// A key that `serde_json` keeps for itself. It reads an object that starts
-/// with one back from text as a number or as other JSON, not as the object.
-fn reserved(value: &serde_json::Value) -> Option<&'static str> {
+/// The key `serde_json` keeps for itself that opens an object in `row`, if
+/// one does. `serde_json` reads such an object as a number or as other JSON,
+/// not as the object, so a row that holds one does not say what it was
+/// recorded from. Only the first key of an object counts, and text inside a
+/// string is data.
+fn reserved(row: &str) -> Option<&'static str> {
     const KEYS: [&str; 2] = [
         "$serde_json::private::Number",
         "$serde_json::private::RawValue",
     ];
-    match value {
-        serde_json::Value::Array(items) => items.iter().find_map(reserved),
-        serde_json::Value::Object(fields) => KEYS
-            .into_iter()
-            .find(|key| fields.contains_key(*key))
-            .or_else(|| fields.values().find_map(reserved)),
-        _ => None,
+    let bytes = row.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        let opens = bytes[at] == b'{';
+        if opens {
+            at += 1;
+            while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+                at += 1;
+            }
+        }
+        if bytes.get(at) != Some(&b'"') {
+            at += usize::from(!opens);
+            continue;
+        }
+        // a string, quotes included: a key when it follows an object's start.
+        let start = at;
+        at += 1;
+        while at < bytes.len() && bytes[at] != b'"' {
+            at += 1 + usize::from(bytes[at] == b'\\');
+        }
+        at = (at + 1).min(bytes.len());
+        // decoded, since the reader matches a key after its escapes.
+        if opens
+            && let Ok(key) = serde_json::from_str::<String>(&row[start..at])
+            && let Some(found) = KEYS.into_iter().find(|reserved| *reserved == key)
+        {
+            return Some(found);
+        }
     }
+    None
 }
 
 fn named(name: &str, arguments: &str) -> Named {
@@ -236,6 +264,12 @@ impl Replay {
         }
         let mut lines = Vec::new();
         for (number, row) in rows {
+            if let Some(key) = reserved(row) {
+                return Err(format!(
+                    "recording line {}: an object starts with the key {key}, which serde_json reads back as another value; record the program again",
+                    number + 1
+                ));
+            }
             let line: Line = serde_json::from_str(row)
                 .map_err(|error| format!("recording line {}: {error}", number + 1))?;
             line.check()
