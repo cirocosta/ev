@@ -126,8 +126,7 @@ fn table_rows(snap: &SessionSnap) -> Vec<(u64, u32, Arc<TableShape>)> {
         .collect()
 }
 
-#[test]
-fn a_growing_table_bumps_its_rows_only_when_a_column_maximum_changes() {
+fn table_stream() -> impl FnMut(&str) -> SessionSnap {
     let mut folder = Folder::new("s".into());
     folder.apply(vec![
         event(1, "session", &json!({"id": "s", "cwd": "/w"})),
@@ -139,7 +138,7 @@ fn a_growing_table_bumps_its_rows_only_when_a_column_maximum_changes() {
         ),
     ]);
     let mut offset = 0;
-    let mut stream = |folder: &mut Folder, text: &str| {
+    move |text: &str| {
         folder.apply([event(
             0,
             "text",
@@ -147,15 +146,61 @@ fn a_growing_table_bumps_its_rows_only_when_a_column_maximum_changes() {
         )]);
         offset += text.len();
         folder.snapshot(Duration::ZERO)
-    };
+    }
+}
+
+#[test]
+fn published_rows_reuse_the_ending_until_the_shape_or_count_changes() {
+    fn last_text(snap: &SessionSnap) -> &str {
+        let row = snap.rows.get(snap.rows.len() - 1).unwrap();
+        let RowBody::Text(block) = &*row.body else {
+            panic!("a text row");
+        };
+        &block.text
+    }
+
+    let mut stream = table_stream();
+    let first = stream("a|b\n--|--\nlongest|1\nsecond|1\nthird|1\nlast|1\nx");
+    let initial = &table_rows(&first)[5].2;
+    assert!(initial.last);
+    let same = stream("y");
+    assert_eq!(last_text(&same), "xy");
+    assert!(Arc::ptr_eq(initial, &table_rows(&same)[5].2));
+
+    let pipe = stream("\n|");
+    assert_eq!(last_text(&pipe), "|");
+    assert!(Arc::ptr_eq(initial, &table_rows(&pipe)[5].2));
+
+    let next = stream("b|1");
+    let rows = table_rows(&next);
+    assert_eq!(last_text(&next), "b1");
+    assert!(!rows[5].2.last);
+    assert!(rows[6].2.last);
+    assert_eq!(rows[6].2.rows, 7);
+    assert_eq!(rows[6].2, *initial);
+
+    let wider = stream("234567");
+    let changed = &table_rows(&wider)[6].2;
+    assert_eq!(last_text(&wider), "b1234567");
+    assert!(!Arc::ptr_eq(&rows[6].2, changed));
+    assert_eq!(changed.columns[1].width, 7);
+    assert_eq!(changed.rows, 7);
+    assert_eq!(last_text(&first), "x");
+    assert_eq!(initial.rows, 6);
+    assert_eq!(initial.columns[1].width, 1);
+}
+
+#[test]
+fn a_growing_table_bumps_its_rows_only_when_a_column_maximum_changes() {
+    let mut stream = table_stream();
     let head = "| name | n |\n|--|--|\n";
     let rows = "| a | 1 |\n| bb | 11 |\n| ccc | 111 |\n| dddd | 1111 |\n| eeeee | 11111 |\n";
-    let first = table_rows(&stream(&mut folder, &format!("{head}{rows}")));
+    let first = table_rows(&stream(&format!("{head}{rows}")));
     assert_eq!(first.len(), 6);
     // a row that changes no maximum and is no candidate (four wider
     // cells hold the places) leaves the rows above it as they were,
     // except the one that was last.
-    let second = table_rows(&stream(&mut folder, "| b | 2 |\n"));
+    let second = table_rows(&stream("| b | 2 |\n"));
     assert_eq!(second.len(), 7);
     // (only the last row of a stream is live: it loses the mark when a row follows.)
     for (old, new) in first[..5].iter().zip(&second) {
@@ -164,7 +209,7 @@ fn a_growing_table_bumps_its_rows_only_when_a_column_maximum_changes() {
     assert!(first[5].2.last && !second[5].2.last && second[6].2.last);
     assert_eq!(second[6].2.rows, 7);
     // a wider cell changes the shape of every row.
-    let third = table_rows(&stream(&mut folder, "| much wider | 3 |\n"));
+    let third = table_rows(&stream("| much wider | 3 |\n"));
     assert_eq!(third.len(), 8);
     for (old, new) in second[..2].iter().zip(&third) {
         assert_eq!(old.0, new.0, "ids are stable");
