@@ -827,12 +827,17 @@ fn directory_50k(run: &mut Run) {
         while started.elapsed() < Duration::from_secs(30) {
             bench.nudge();
             bench.sample(run, &mut sums);
-            if bench.desk().sidebar().len() >= 50_000 {
+            // Child sessions count toward the listing but share a sidebar row.
+            if bench.desk().sidebar().snapshot().total == 50_000 {
                 shown = true;
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+        assert!(
+            shown,
+            "the directory did not list 50,000 sessions within 30 s"
+        );
         for _ in 0..20 {
             bench.nudge();
             bench.sample(run, &mut sums);

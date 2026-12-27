@@ -303,6 +303,7 @@ fn profile_walk(
     let range = range.unwrap_or((i64::MIN, i64::MAX));
     let mut earliest = i64::MAX;
     let mut latest = i64::MIN;
+    let mut coverage = Vec::new();
     for turn in &root.turns {
         walk.visit()?;
         let Some(head) = turn.nodes.first() else {
@@ -320,7 +321,7 @@ fn profile_walk(
                 identity: None,
             })
         });
-        let mut coverage = Vec::new();
+        coverage.clear();
         context.add(
             frame.as_mut().unwrap_or(&mut output),
             &turn.nodes[1..],
@@ -349,6 +350,8 @@ fn profile_walk(
                 target: head.span.target,
             });
             frame.aggregate_ms = frame.child_sum(walk)?;
+            // Turns stay separate even when their labels match. The
+            // session root never merges siblings in this grouping.
             output.children.push(frame);
         } else {
             let unobserved = duration(clip).saturating_sub(covered_ms);
@@ -488,17 +491,17 @@ impl Context<'_> {
                 }
             }
             leaf.aggregate_ms = leaf.aggregate_ms.max(leaf.child_sum(walk)?);
-            let group = if operation.is_some() {
+            if operation.is_some() {
                 let mut group = Builder::new(group_key);
                 group.aggregate_ms = leaf.aggregate_ms;
                 group.inclusive_ms = leaf.inclusive_ms;
                 group.target = leaf.target;
-                group.merge(leaf, walk)?;
-                group
+                // Add the operation to the shared group directly. A
+                // temporary group would allocate a child list per call.
+                parent.merge(group, walk)?.merge(leaf, walk)?;
             } else {
-                leaf
-            };
-            parent.merge(group, walk)?;
+                parent.merge(leaf, walk)?;
+            }
         }
         Ok(())
     }
@@ -529,7 +532,8 @@ fn phase_spans(
         phase.aggregate_ms = ms;
         phase.inclusive_ms = ms;
         phase.target = target;
-        leaf.merge(phase, walk)
+        leaf.merge(phase, walk)?;
+        Ok(())
     };
     match &node.graph {
         GraphMeta::FirstOutput(at) if start < *at && *at < end && !node.span.open => {
@@ -575,9 +579,20 @@ impl Builder {
         }
     }
 
-    fn merge(&mut self, other: Self, walk: &mut Walk<'_>) -> Result<()> {
+    /// Adds a child's totals and returns its place in the aggregate.
+    fn merge(&mut self, other: Self, walk: &mut Walk<'_>) -> Result<&mut Self> {
+        const LINEAR: usize = 4;
         walk.visit()?;
-        if let Some(&at) = self.index.get(&other.key) {
+        // Most operation groups have only a handful of children. Build
+        // their index once, when a fifth distinct key arrives.
+        let at = if self.index.is_empty() {
+            self.children
+                .iter()
+                .position(|child| child.key == other.key)
+        } else {
+            self.index.get(&other.key).copied()
+        };
+        if let Some(at) = at {
             let same = &mut self.children[at];
             same.aggregate_ms = same.aggregate_ms.saturating_add(other.aggregate_ms);
             same.inclusive_ms = same.inclusive_ms.saturating_add(other.inclusive_ms);
@@ -585,11 +600,24 @@ impl Builder {
             for child in other.children {
                 same.merge(child, walk)?;
             }
+            Ok(same)
         } else {
-            self.index.insert(other.key.clone(), self.children.len());
+            if self.children.len() == LINEAR {
+                self.index.reserve(LINEAR + 1);
+                self.index.extend(
+                    self.children
+                        .iter()
+                        .enumerate()
+                        .map(|(i, child)| (child.key.clone(), i)),
+                );
+            }
+            let at = self.children.len();
+            if !self.index.is_empty() {
+                self.index.insert(other.key.clone(), at);
+            }
             self.children.push(other);
+            Ok(&mut self.children[at])
         }
-        Ok(())
     }
 
     fn child_sum(&self, walk: &mut Walk<'_>) -> Result<i64> {

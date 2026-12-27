@@ -42,6 +42,8 @@ struct Ledger {
     live: AtomicBool,
     /// The events the server records from now on, by session id.
     streams: Arc<Mutex<std::collections::HashMap<String, Vec<ev_protocol::Event>>>>,
+    /// Recorded replay for the failed-source fixture, before its live marker.
+    failed_journal: Vec<ev_protocol::Event>,
     /// The sessions alpha lists.
     listed: Mutex<Vec<ev_live::Summary>>,
 }
@@ -66,9 +68,20 @@ impl Source for Starter {
                     () = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
                 }
             }
-            let _ = out
-                .send(common::started_session(&id, "fixture-incarnation"))
-                .await;
+            let mut batch = common::started_session(&id, "fixture-incarnation");
+            if id == "failed" {
+                let live = batch.signals.pop().unwrap();
+                batch.signals.pop(); // replace the session record with the fixture journal
+                batch.signals.extend(
+                    ledger
+                        .failed_journal
+                        .iter()
+                        .cloned()
+                        .map(|e| ev_live::Signal::Event(Box::new(e))),
+                );
+                batch.signals.push(live);
+            }
+            let _ = out.send(batch).await;
             loop {
                 tokio::select! {
                     () = cancel.cancelled() => return,
@@ -3161,6 +3174,330 @@ fn a_reader_element_of_a_started_draft_cannot_start_the_next() {
         "the old draft's Start acts on nothing"
     );
     assert_eq!(rig.desk().start_message(), Some("second task"));
+}
+
+fn edit_recorded_sources(inputs: &[ev_protocol::VolumeInput], message: &str) -> (Rig, Arc<Ledger>) {
+    edit_recorded_with_records(inputs, message, None)
+}
+
+fn edit_recorded_with_records(
+    inputs: &[ev_protocol::VolumeInput],
+    message: &str,
+    records: Option<ev_desk::record::Records>,
+) -> (Rig, Arc<Ledger>) {
+    use serde_json::json;
+    let mut journal = common::events::Journal::new(
+        json!({"id":"failed", "volume":{"handle":"h", "requested":inputs}}),
+    );
+    if !message.is_empty() {
+        journal.push(
+            1,
+            "input",
+            json!({"id":"first", "mode":"queue", "text":message}),
+        );
+    }
+    journal.push(
+        2,
+        "workspace_error",
+        json!({"phase":"fetch", "message":"Configure github.json to fetch this source"}),
+    );
+    let ledger = Arc::new(Ledger {
+        live: AtomicBool::new(true),
+        failed_journal: journal
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect(),
+        ..Ledger::default()
+    });
+    let (mut rig, ledger) = rig_over(ledger, records);
+    rig.desk().open_session(&SessionKey::new("alpha", "failed"));
+    rig.until_shown("Edit sources");
+    rig.click_label("Edit sources");
+    nothing_created(&ledger);
+    assert_eq!(sent(&ledger), [] as [Command; 0]);
+    (rig, ledger)
+}
+
+#[test]
+fn cleared_recovery_ends_only_when_home_is_put_away() {
+    let inputs = [ev_protocol::VolumeInput::parse(GIT).unwrap()];
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, "");
+    rig.click_label("code");
+    rig.click_label("Remove");
+    rig.until_gone("code");
+    assert!(rig.rect_of("Add context").is_none());
+    rig.cmd('w', code::W);
+    assert_ne!(page(&mut rig), Some("home"));
+    rig.cmd('n', code::N);
+    rig.until_shown("New session message");
+    rig.type_text("@acme/new ");
+    assert_eq!(rig.desk().start_message(), Some("new "));
+    rig.until_shown("Add context");
+    nothing_created(&ledger);
+}
+
+#[test]
+fn putting_away_a_literal_prompt_without_sources_keeps_it_literal() {
+    let inputs = [ev_protocol::VolumeInput::parse(GIT).unwrap()];
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, "");
+    rig.click_label("code");
+    rig.click_label("Remove");
+    rig.until_gone("code");
+    rig.click_label("New session message");
+    rig.type_text("@acme/literal ");
+    assert_eq!(rig.desk().start_message(), Some("@acme/literal "));
+    rig.cmd('w', code::W);
+    assert_ne!(page(&mut rig), Some("home"));
+    rig.cmd('n', code::N);
+    rig.until_shown("New session message");
+    assert_eq!(rig.desk().start_message(), Some("@acme/literal "));
+    assert!(rig.rect_of("Add context").is_none());
+    nothing_created(&ledger);
+}
+
+#[test]
+fn recovered_items_publish_their_clipped_buttons_even_when_only_context_scrolls() {
+    use ev_desk::home_semantics::pill_key;
+    let inputs = [GIT, PR, JIRA].map(|s| ev_protocol::VolumeInput::parse(s).unwrap());
+    let (mut rig, _) = edit_recorded_sources(&inputs, "ok");
+    let check = |rig: &Rig| {
+        let semantics = rig.script.window(rig.window).unwrap().semantics().unwrap();
+        for (id, label) in ["code", "review", "ticket"].into_iter().enumerate() {
+            let button = rig
+                .script
+                .handler()
+                .geometry()
+                .iter()
+                .find(|n| n.label() == label && n.focusable())
+                .unwrap();
+            let visible = button.rect().intersect(button.clip());
+            let item = semantics
+                .nodes
+                .iter()
+                .find(|n| ev_desk::home_semantics::base(n.key) == pill_key(id as u64))
+                .unwrap();
+            let want = if visible.is_empty() {
+                (0., 0., 0., 0.)
+            } else {
+                (visible.x, visible.y, visible.w, visible.h)
+            };
+            assert_eq!(
+                (item.rect.x, item.rect.y, item.rect.width, item.rect.height),
+                want,
+                "{label}"
+            );
+        }
+    };
+    check(&rig);
+    rig.resize(640., 420.);
+    check(&rig);
+    let button = rig
+        .script
+        .handler()
+        .geometry()
+        .iter()
+        .find(|n| n.label() == "code")
+        .unwrap();
+    let before = button.rect();
+    let clip = button.clip();
+    assert!(before.intersect(clip).h < before.h);
+    rig.send(Event::Scroll(
+        Scroll::new((0., -32.), ScrollUnit::Pixels)
+            .with_position((clip.x + clip.w / 2., clip.y + clip.h / 2.)),
+    ));
+    rig.pump();
+    check(&rig);
+    assert_ne!(rig.rect_of("code").unwrap().1, before.y);
+
+    let snapshot = rig
+        .script
+        .window(rig.window)
+        .unwrap()
+        .semantics()
+        .unwrap()
+        .clone();
+    assert!(rig.nudge() > 0);
+    assert!(Arc::ptr_eq(
+        &snapshot,
+        rig.script.window(rig.window).unwrap().semantics().unwrap()
+    ));
+}
+
+#[test]
+fn edit_recorded_pr_resubmits_its_source_and_queued_message() {
+    let inputs = [ev_protocol::VolumeInput::parse(
+        "pr-2373=github-pr:https://github.com/cirocosta/ev/pull/2373",
+    )
+    .unwrap()];
+    let message = "ev#2373 review ev#2373 and keep @acme/literal";
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, message);
+    assert_eq!(rig.desk().start_message(), Some(message));
+    rig.click_label("Start");
+    rig.settle("the new session receives the queued message", |_| {
+        !sent(&ledger).is_empty()
+    });
+    assert_eq!(ledger.volumes.lock().unwrap()[0].1.inputs, inputs);
+    assert_eq!(created(&ledger), [] as [(String, Create); 0]);
+    assert!(matches!(&sent(&ledger)[..], [Command::PlanQueue {text, ..}] if text == message));
+}
+
+#[test]
+fn edit_recorded_pins_and_jira_without_parsing_the_prompt() {
+    let inputs = ["code=git:https://github.com/acme/app.git#release/v2#0123456789012345678901234567890123456789", JIRA].map(|s| ev_protocol::VolumeInput::parse(s).unwrap());
+    let message = "  literal app, APP-42 and @git: not another source\n\n@acme/app ";
+    let dir = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(dir.path());
+    let (rig, ledger) = edit_recorded_with_records(&inputs, message, Some(records.clone()));
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records));
+    rig.desk().open_home();
+    rig.nudge();
+    assert_eq!(rig.desk().start_message(), Some(message));
+    nothing_created(&ledger);
+    rig.click_label("Start");
+    rig.settle("the new session receives the literal message", |_| {
+        !sent(&ledger).is_empty()
+    });
+    assert_eq!(ledger.volumes.lock().unwrap()[0].1.inputs, inputs);
+    assert!(
+        matches!(&sent(&ledger)[..], [Command::PlanQueue {text, ..}] if text == message),
+        "{:?}",
+        sent(&ledger)
+    );
+}
+
+#[test]
+fn edit_recorded_named_replacement_and_text_history_leave_the_source_alone() {
+    let inputs = [ev_protocol::VolumeInput::parse(GIT).unwrap()];
+    let original = "app @acme/literal";
+    let edited = "apple @acme/literal";
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, original);
+    rig.key(Key::Right, Modifiers::META, code::ARROW_RIGHT);
+    rig.send(Event::Text(
+        ev_host::TextEvent::CommitReplacing {
+            text: "apple".into(),
+            range: (0, 3),
+        },
+        ev_host::Time::default(),
+    ));
+    rig.pump();
+    assert_eq!(rig.desk().start_message(), Some(edited));
+    rig.cmd('z', code::Z);
+    assert_eq!(rig.desk().start_message(), Some(original));
+    cmd_shift(&mut rig, 'z', code::Z);
+    assert_eq!(rig.desk().start_message(), Some(edited));
+    rig.cmd('a', code::A);
+    rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
+    assert_eq!(rig.desk().start_message(), Some(""));
+    rig.cmd('z', code::Z);
+    assert_eq!(rig.desk().start_message(), Some(edited));
+    nothing_created(&ledger);
+    rig.click_label("Start");
+    rig.settle("the edited prompt is queued", |_| !sent(&ledger).is_empty());
+    assert_eq!(ledger.volumes.lock().unwrap()[0].1.inputs, inputs);
+    assert!(matches!(&sent(&ledger)[..], [Command::PlanQueue {text, ..}] if text == edited));
+}
+
+#[test]
+fn edit_recorded_remove_stays_removed_across_text_undo_and_relaunch() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(dir.path());
+    let inputs = [ev_protocol::VolumeInput::parse(GIT).unwrap()];
+    let message = "code app @acme/literal";
+    let (rig, ledger) = edit_recorded_with_records(&inputs, message, Some(records.clone()));
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records.clone()));
+    rig.desk().open_home();
+    rig.nudge();
+    assert_eq!(rig.desk().start_message(), Some(message));
+    rig.click_label("code");
+    rig.click_label("Remove");
+    rig.until_gone("code");
+    assert_eq!(rig.desk().start_message(), Some(message));
+    rig.click_label("New session message");
+    rig.key(Key::Right, Modifiers::META, code::ARROW_RIGHT);
+    rig.type_text("!");
+    assert_eq!(rig.desk().start_message(), Some("code app @acme/literal!"));
+    rig.cmd('z', code::Z);
+    assert_eq!(rig.desk().start_message(), Some(message));
+    quit_host(rig);
+    let (mut rig, ledger) = rig_over(ledger, Some(records));
+    rig.desk().open_home();
+    rig.nudge();
+    nothing_created(&ledger);
+    rig.click_label("Start");
+    rig.settle("the plain prompt is queued", |_| !sent(&ledger).is_empty());
+    assert!(ledger.volumes.lock().unwrap().is_empty());
+    assert_eq!(created(&ledger).len(), 1);
+    assert!(matches!(&sent(&ledger)[..], [Command::PlanQueue {text, ..}] if text == message));
+}
+
+#[test]
+fn edit_recorded_source_only_edits_the_checkout_and_retries_only_on_request() {
+    let mut inputs = [ev_protocol::VolumeInput::parse(&format!(
+        "{GIT}#0123456789abcdef0123456789abcdef01234567"
+    ))
+    .unwrap()];
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, "");
+    rig.click_label("code");
+    rig.cmd('a', code::A);
+    rig.type_text("src");
+    rig.click_label("default branch");
+    rig.cmd('a', code::A);
+    rig.type_text("next");
+    rig.click_label("Done");
+    assert_eq!(rig.desk().start_message(), Some(""));
+    nothing_created(&ledger);
+    ledger
+        .failures
+        .lock()
+        .unwrap()
+        .push_back(RequestError::new("not available"));
+    rig.click_label("Start");
+    rig.until_shown("Retry");
+    inputs[0].name = "src".into();
+    inputs[0].branch = "next".into();
+    inputs[0].commit.clear();
+    {
+        let volumes = ledger.volumes.lock().unwrap();
+        assert_eq!(volumes.len(), 1);
+        assert_eq!(volumes[0].1.inputs, inputs);
+    }
+    rig.click_label("Retry");
+    rig.settle("retried session is live", |desk| {
+        desk.active_key().is_some_and(|key| &*key.id != "failed")
+    });
+    let volumes = ledger.volumes.lock().unwrap();
+    assert_eq!(volumes.len(), 2);
+    assert_eq!(volumes[0], volumes[1]);
+    assert_eq!(sent(&ledger), [] as [Command; 0]);
+}
+
+#[test]
+fn edit_recorded_shell_prompt_requires_a_fresh_enter_in_the_created_session() {
+    let inputs = [ev_protocol::VolumeInput::parse(GIT).unwrap()];
+    let draft = "!pwd  ";
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, draft);
+    assert_eq!(rig.desk().start_message(), Some(draft));
+    rig.click_label("Start");
+    rig.settle("the session presents the shell draft", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.field.text() == draft)
+    });
+    assert_eq!(ledger.volumes.lock().unwrap()[0].1.inputs, inputs);
+    assert_eq!(sent(&ledger), [] as [Command; 0]);
+    assert!(!rig.desk().feed().unwrap().composer.sending());
+}
+
+#[test]
+fn edit_recorded_unsupported_source_leaves_the_failed_session_open() {
+    let inputs = [GIT, "bug=github-issue:https://github.com/acme/app/issues/1"]
+        .map(|s| ev_protocol::VolumeInput::parse(s).unwrap());
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, "keep bug");
+    rig.until_shown("Home cannot edit the recorded source 'bug'.");
+    assert!(rig.desk().start_message().is_none());
+    nothing_created(&ledger);
 }
 
 /// Fails the setup of a Start after `later` was entered behind it, then

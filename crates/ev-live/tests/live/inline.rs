@@ -180,6 +180,20 @@ fn a_child_opens_under_its_row_updates_and_closes() {
     assert_eq!(without, before);
     assert_eq!(texts(&open.rows).iter().filter(|t| *t == "one").count(), 1);
 
+    // successive publications without row edits must leave the displayed
+    // tree intact and the next real edit relative to the latest publication.
+    let mut last = open;
+    for generation in first.generation + 1..=first.generation + 2 {
+        let unchanged = snap(&mut child);
+        assert_eq!(unchanged.generation, generation);
+        assert!(!unchanged.full && unchanged.changes.is_empty());
+        parent.child_snapshot(&key, &unchanged);
+        let shown = snap(&mut parent);
+        assert!(!shown.full && shown.changes.is_empty());
+        assert_eq!(shape(&shown.rows), shape(&last.rows));
+        last = shown;
+    }
+
     // one event of the child changes the rows by that event, and the
     // published regions cover exactly it.
     child.apply(signals(&number_after(&first, &["two"])));
@@ -192,16 +206,16 @@ fn a_child_opens_under_its_row_updates_and_closes() {
         1
     );
     let mut regions = Vec::new();
-    updated.changes_since(open.generation, &open.rows, &mut regions);
+    updated.changes_since(last.generation, &last.rows, &mut regions);
     let changed: usize = regions.iter().map(|c| c.old.len() + c.new.len()).sum();
-    assert!(changed <= 4, "{regions:?}");
+    assert!((1..=4).contains(&changed), "{regions:?}");
     for region in &regions {
         assert!(region.new.start > at, "inside the child, after its row");
     }
     // the same regions come from a diff, and the parent's rows before the
     // child are the same allocations.
     let mut diffed = Vec::new();
-    updated.rows.diff(&open.rows, Row::same, |c| diffed.push(c));
+    updated.rows.diff(&last.rows, Row::same, |c| diffed.push(c));
     assert_eq!(regions, diffed);
 
     // closing takes the rows out; the child still runs, so it is followed

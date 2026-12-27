@@ -94,6 +94,7 @@ pub const CASES: &[Case] = &[
         summary::publish_watched_100k,
     ),
     Case::new("live.child.update", 60, child::child_update),
+    Case::new("live.child.copublish_1024", 100, child::copublish).report_only(),
     // report-only until their numbers are known; see `perf::timeline`
     Case::new("live.timeline.watch_100k", 20_000, timeline::watch_100k).report_only(),
     Case::new(

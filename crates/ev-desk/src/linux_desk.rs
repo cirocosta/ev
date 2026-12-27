@@ -3,6 +3,9 @@
 mod live;
 mod presenter;
 
+#[cfg(feature = "probe")]
+pub use live::key_input;
+
 /// Opens the experimental Linux window and runs until it closes.
 // keep window setup and graphics worker ownership together.
 #[allow(clippy::too_many_lines)]
@@ -16,7 +19,7 @@ pub fn preview(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use ev_draw::image::ImageStore;
     use ev_draw::linux_egl::{GraphicsConfig, GraphicsWorker, RetainedBlocks};
     use ev_draw::text::{LinuxShaper, ShapeCache, Shaper};
-    use ev_host::{Appearance, Event, Script, Waker, WindowOptions};
+    use ev_host::{Appearance, Event, Host, Script, Waker, WindowOptions};
     use ev_ui::{Context, Driver, surface::Pool};
 
     let socket = match args {
@@ -123,6 +126,8 @@ pub fn preview(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             theme,
         )
     });
+    let wake = script.host().waker();
+    script.handler_mut().enable_x11_paste(wake)?;
     let window = script.windows()[0];
     script.send(window, Event::Resized { size, scale: 1.0 });
     script.set_appearance(Appearance::Dark);

@@ -34,6 +34,55 @@ pub struct SkillCatalog {
     pub skills: Arc<[Skill]>,
 }
 
+/// the recorded inputs and prompt, not the feed's description of them.
+#[derive(Debug, PartialEq)]
+pub struct FailedSources {
+    pub inputs: Vec<ev_protocol::VolumeInput>,
+    pub message: String,
+}
+
+fn failed_sources(
+    transcript: &Transcript,
+    prev: Option<&Arc<FailedSources>>,
+) -> Option<Arc<FailedSources>> {
+    let ev_protocol::Entry::Setup(setup) = transcript.entries.first()? else {
+        return None;
+    };
+    if !setup.failed || setup.sources.is_empty() {
+        return None;
+    }
+    // resolution adds capture handles and checkout metadata, not new launch inputs
+    let inputs = transcript
+        .state
+        .session
+        .volume
+        .as_ref()
+        .map(|volume| &volume.requested)
+        .filter(|inputs| !inputs.is_empty())
+        .unwrap_or(&setup.sources);
+    let message = crate::row::setup::opening(transcript)
+        .map(|input| input.text.as_str())
+        .or_else(|| {
+            transcript
+                .turns()
+                .next()?
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    Item::User { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+        })
+        .unwrap_or_default();
+    Some(match prev {
+        Some(prev) if prev.inputs == *inputs && prev.message == message => Arc::clone(prev),
+        _ => Arc::new(FailedSources {
+            inputs: inputs.clone(),
+            message: message.into(),
+        }),
+    })
+}
+
 /// The slow facts of a session, immutable and shared.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[allow(clippy::struct_excessive_bools)] // independent facts a panel reads
@@ -74,6 +123,7 @@ pub struct SessionFacts {
     /// How many instruction files were loaded.
     pub instruction_sources: u32,
     pub skills: Arc<SkillCatalog>,
+    pub failed_sources: Option<Arc<FailedSources>>,
     pub planning: Option<Arc<PlanningState>>,
     /// Mode selected for after the open turn, if different from its mode.
     pub planning_pending: Option<bool>,
@@ -141,6 +191,10 @@ impl SessionFacts {
                 prev.and_then(|p| p.companion_usage.as_ref()),
             ),
             instruction_sources: u32::try_from(sources.len()).unwrap_or(u32::MAX),
+            failed_sources: failed_sources(
+                transcript,
+                prev.and_then(|p| p.failed_sources.as_ref()),
+            ),
             skills: shared_skills(root, skills, prev.map(|p| &p.skills)),
             planning: shared(
                 state.planning.as_ref(),

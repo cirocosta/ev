@@ -89,7 +89,11 @@ are recorded before fetching; local-only sessions are recorded when ready. Enter
 Unsubmitted text stays a draft; shell and slash commands wait. On refusal or uncertain create, unsent text returns.
 
 **Retry** prepares the same sources or resends the create with the same session ID. **Edit sources** starts fresh with the same
-sources and first message, leaving recorded sessions alone. First send or clear other Home drafts (even labels or context only).
+sources and first message, leaving recorded sessions alone. For a recorded failure, Home shows the requested Git, pull request,
+or Jira sources separately from the prompt. Select a source to change its folder, change a Git branch, or remove it. Changing
+a branch drops its commit pin. The prompt is literal: editing or undoing text does not change the sources, and `@` words
+are not attached on Start. If Home cannot represent a recorded input exactly, it leaves the failed session open.
+First send or clear other Home drafts (even labels or context only).
 Closing Desk doesn't cancel accepted setup; words waiting for an unrecorded session aren't restored.
 
 ## The assistant

@@ -167,7 +167,7 @@ pub struct FeedTab {
     /// Only routes used by the rows currently shown.
     agents: agents::AgentRows,
     agents_dirty: bool,
-    agent_authority: Option<std::sync::Weak<AgentAuthority>>,
+    agent_authority: Option<std::sync::Weak<()>>,
     /// The session was seen live and open: its history was opened, as
     /// the old viewer opens it at the live frame, which a session that
     /// is closed already never gets.
@@ -1182,7 +1182,7 @@ impl FeedTab {
         self.list.get(at).map(|row| row.rev())
     }
 
-    pub(crate) fn sync_agent_names(&mut self, authority: Option<&Arc<AgentAuthority>>) {
+    pub(crate) fn sync_agent_names(&mut self, authority: Option<&AgentAuthority>) {
         if self.agents.is_empty() {
             self.agents_dirty = false;
             self.agent_authority = None;
@@ -1200,12 +1200,12 @@ impl FeedTab {
             && self
                 .agent_authority
                 .as_ref()
-                .is_some_and(|old| std::ptr::eq(old.as_ptr(), Arc::as_ptr(authority)))
+                .is_some_and(|old| std::ptr::eq(old.as_ptr(), Arc::as_ptr(&authority.revision)))
         {
             return;
         }
         self.agents_dirty = false;
-        self.agent_authority = Some(Arc::downgrade(authority));
+        self.agent_authority = Some(Arc::downgrade(&authority.revision));
         let Some((names, ids)) = self
             .agents
             .refresh(self.list.agent_names.as_deref(), authority)

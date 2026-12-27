@@ -442,13 +442,11 @@ impl Folder {
                 inline.anchor,
                 inline.open,
                 inline.dirty,
-                inline.snap.clone(),
+                inline.snap.as_ref(),
             ) else {
                 continue;
             };
-            let first = self.inlines.view_pos(anchor) + 1;
             let mut regions = Vec::new();
-            let inline = &mut self.inlines.list[at];
             match &inline.applied {
                 Some(applied) => {
                     snap.changes_since(applied.generation, &applied.rows, &mut regions);
@@ -459,18 +457,22 @@ impl Folder {
                 }),
             }
             let mut len = inline.len;
-            if let Some(view) = &mut self.inlines.view {
+            // a status-only publish advances the child's generation without a splice.
+            let first = (!regions.is_empty()).then(|| self.inlines.view_pos(anchor) + 1);
+            if let (Some(first), Some(view)) = (first, &mut self.inlines.view) {
                 for region in regions.iter().rev() {
                     let rows = inline.rows(&snap.rows, region.new.clone());
                     len = len - region.old.len() + rows.len();
                     view.splice(first + region.old.start..first + region.old.end, rows);
                 }
             }
-            inline.len = len;
-            inline.applied = Some(Applied {
+            let applied = Applied {
                 generation: snap.generation,
                 rows: snap.rows.clone(),
-            });
+            };
+            let inline = &mut self.inlines.list[at];
+            inline.len = len;
+            inline.applied = Some(applied);
             inline.dirty = false;
         }
     }

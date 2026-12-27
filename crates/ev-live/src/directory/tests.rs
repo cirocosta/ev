@@ -19,6 +19,32 @@ fn summary(id: &str, parent: Option<&str>, status: SessionStatus, updated_ms: i6
 }
 
 #[test]
+fn child_name_identity_tracks_bindings_across_skipped_snapshots() {
+    let mut directory = Directory::new();
+    let empty = directory.snapshot();
+    let mut child = summary("child", Some("parent"), Idle, 1);
+    let mut update = |row: &Summary| {
+        directory.apply(&[SummaryChange::Upsert(row.clone())]);
+        directory.snapshot()
+    };
+    let first = update(&child);
+    assert!(!first.same_child_names(&empty));
+    child.activity = "busy".into();
+    assert!(first.same_child_names(&update(&child)));
+    child.title = "new name".into();
+    let renamed = update(&child);
+    child.activity = "done".into();
+    assert!(!first.same_child_names(&update(&child)));
+    child.parent = Some(SessionKey::new("m", "other"));
+    let moved = update(&child);
+    assert!(!renamed.same_child_names(&moved));
+    directory.apply(&[SummaryChange::Remove(child.key)]);
+    let removed = directory.snapshot();
+    assert!(!moved.same_child_names(&removed));
+    assert!(!removed.same_child_names(&Directory::new().snapshot()));
+}
+
+#[test]
 fn unfiltered_visit_matches_the_sidebar_without_replacing_its_filter() {
     let mut directory = Directory::new();
     directory.relist(
@@ -494,6 +520,34 @@ fn a_relist_of_50k_with_500_changes_shares_arcs_and_diffs_small() {
     let mut fresh = Directory::new();
     fresh.relist(&m(), &listing);
     assert_eq!(order(&directory), order(&fresh));
+}
+
+#[test]
+fn an_only_child_stays_nested_but_an_orphan_moves_among_roots() {
+    let mut directory = Directory::new();
+    directory.relist(
+        &m(),
+        &[
+            summary("parent", None, Idle, 4),
+            summary("child", Some("parent"), Idle, 3),
+            summary("leaf", Some("child"), Idle, 2),
+            summary("orphan", Some("missing"), Idle, 1),
+        ],
+    );
+    directory.apply(&[
+        SummaryChange::Upsert(summary("child", Some("parent"), Approval, 6)),
+        SummaryChange::Upsert(summary("orphan", Some("missing"), Running, 5)),
+    ]);
+    assert_eq!(
+        order(&directory),
+        [
+            ("orphan".into(), 0),
+            ("parent".into(), 0),
+            ("child".into(), 1),
+            ("leaf".into(), 2),
+        ]
+    );
+    assert_eq!(directory.rows.get(2).unwrap().status, Approval);
 }
 
 #[test]

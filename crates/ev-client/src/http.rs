@@ -104,6 +104,14 @@ impl Write for Conn {
         .map_err(expired)
     }
 
+    fn write_vectored(&mut self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        match self {
+            Self::Unix(s) => s.write_vectored(bufs),
+            Self::Tcp(s) => s.write_vectored(bufs),
+        }
+        .map_err(expired)
+    }
+
     fn flush(&mut self) -> io::Result<()> {
         match self {
             Self::Unix(s) => s.flush(),
@@ -563,10 +571,16 @@ impl<'a> Exchange<'a> {
         }) = &body
             && bytes.len() <= CHUNK
         {
-            first.extend_from_slice(bytes);
+            if bytes.len() <= first.capacity() - first.len() {
+                first.extend_from_slice(bytes);
+                conn.write_all(&first)?;
+            } else {
+                write_pair(conn, &first, bytes)?;
+            }
             sent = bytes.len();
+        } else {
+            conn.write_all(&first)?;
         }
-        conn.write_all(&first)?;
         if let Some(body) = body {
             let mut written = sent;
             if sent > 0 {
@@ -600,6 +614,25 @@ impl<'a> Exchange<'a> {
         }
         conn.flush()
     }
+}
+
+/// send the head and body together without growing the head to hold both.
+fn write_pair(conn: &mut impl Write, head: &[u8], body: &[u8]) -> io::Result<()> {
+    let mut slices = &mut [io::IoSlice::new(head), io::IoSlice::new(body)][..];
+    while !slices.is_empty() {
+        match conn.write_vectored(slices) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to write whole buffer",
+                ));
+            }
+            Ok(n) => io::IoSlice::advance_slices(&mut slices, n),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// How a pooled body is framed on its connection.
@@ -997,6 +1030,53 @@ pub(crate) fn echo_body_once(listener: std::net::TcpListener) -> std::thread::Jo
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_short_gather_write_resumes_at_the_first_unsent_byte() {
+        struct Script<'a> {
+            steps: &'a [Result<usize, io::ErrorKind>],
+            wire: Vec<u8>,
+        }
+        impl Write for Script<'_> {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                unreachable!()
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                unreachable!()
+            }
+            fn write_vectored(&mut self, slices: &[io::IoSlice<'_>]) -> io::Result<usize> {
+                let (step, rest) = self.steps.split_first().unwrap();
+                self.steps = rest;
+                let n = (*step)?;
+                let bytes = slices.iter().flat_map(|s| s.iter()).take(n);
+                self.wire.extend(bytes);
+                Ok(n)
+            }
+        }
+        for last in [Ok(2), Ok(0), Err(io::ErrorKind::BrokenPipe)] {
+            let steps = [Ok(2), Err(io::ErrorKind::Interrupted), Ok(3), last];
+            let mut writer = Script {
+                steps: &steps,
+                wire: Vec::new(),
+            };
+            let result = write_pair(&mut writer, b"head", b"123");
+            let expected = match last {
+                Ok(0) => Err(io::ErrorKind::WriteZero),
+                Ok(_) => Ok(()),
+                Err(e) => Err(e),
+            };
+            assert_eq!(result.map_err(|e| e.kind()), expected);
+            assert_eq!(
+                writer.wire,
+                if expected.is_ok() {
+                    &b"head123"[..]
+                } else {
+                    b"head1"
+                }
+            );
+            assert_eq!(writer.steps, []);
+        }
+    }
+
     fn chunked(raw: &str) -> io::Result<String> {
         let mut out = String::new();
         Chunked::new(raw.as_bytes()).read_to_string(&mut out)?;
@@ -1221,6 +1301,33 @@ mod pool_tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = Endpoint::Tcp(listener.local_addr().unwrap().to_string());
         (listener, endpoint)
+    }
+
+    #[test]
+    fn byte_upload_progress_matches_the_chunks_on_the_wire() {
+        for size in [0, 64, 4096, CHUNK, CHUNK + 1] {
+            let (listener, endpoint) = server();
+            let task = echo_body_once(listener);
+            let bytes: Vec<_> = (0..=255u8).cycle().take(size).collect();
+            let mut reports = Vec::new();
+            let body = Body {
+                content_type: "application/octet-stream",
+                source: Source::Bytes(&bytes),
+                progress: &mut |n| reports.push(n),
+            };
+            assert_eq!(
+                upload(&endpoint, "/fixture", "test", body, Duration::from_secs(3))
+                    .unwrap()
+                    .status,
+                200
+            );
+            assert_eq!(task.join().unwrap(), bytes);
+            let expected: Vec<_> = (0..size)
+                .step_by(CHUNK)
+                .map(|n| size.min(n + CHUNK))
+                .collect();
+            assert_eq!(reports, expected);
+        }
     }
 
     #[test]

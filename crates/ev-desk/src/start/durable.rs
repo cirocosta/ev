@@ -23,6 +23,8 @@ pub(crate) struct Payload<'a> {
     aim: Option<Aim>,
     pills: Cow<'a, [Pill]>,
     literal: Cow<'a, [Range<usize>]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovered: Option<Vec<ev_protocol::VolumeInput>>,
     reselect_pull: Option<Cow<'a, str>>,
     images: Vec<Cow<'a, str>>,
 }
@@ -34,6 +36,7 @@ impl Payload<'_> {
             && self.mentions.is_empty()
             && self.aim.is_none()
             && self.pills.is_empty()
+            && self.recovered.as_ref().is_none_or(Vec::is_empty)
             && self.images.is_empty()
     }
 
@@ -42,8 +45,15 @@ impl Payload<'_> {
             return Err("too many Home images".into());
         }
         let text = self.text.into_owned();
-        let refs = Refs::from_saved(&text, self.pills.into_owned(), self.literal.into_owned())
-            .ok_or("invalid Home reference spans or source")?;
+        let refs = if let Some(inputs) = self.recovered {
+            if !self.pills.is_empty() || !self.literal.is_empty() {
+                return Err("recovered Home prompt has inline references".into());
+            }
+            Refs::recorded(&inputs)?
+        } else {
+            Refs::from_saved(&text, self.pills.into_owned(), self.literal.into_owned())
+                .ok_or("invalid Home reference spans or source")?
+        };
         let images = self
             .images
             .into_iter()
@@ -157,6 +167,7 @@ impl Desk {
             aim,
             pills: refs.pills.as_slice().into(),
             literal: refs.literal.as_slice().into(),
+            recovered: refs.literal_prompt().then(|| refs.inputs()),
             reselect_pull: pull
                 .map(|(_, url)| url.as_str())
                 .or_else(|| {

@@ -358,6 +358,7 @@ fn draft_is_blank(
     text.trim().is_empty()
         && labels.trim().is_empty()
         && refs.pills.is_empty()
+        && !refs.has_attachments()
         && aim.is_none()
         && mentions.iter().all(|m| m.kind() == MentionKind::Machine)
 }
@@ -391,7 +392,9 @@ impl Start {
     /// What Start sends as the session's first message.
     fn first_message(&self) -> String {
         let draft = self.message.text();
-        if self.refs.only_pills(&self.message) {
+        if self.refs.literal_prompt() {
+            draft.to_owned()
+        } else if self.refs.only_pills(&self.message) {
             String::new()
         } else if draft.trim_start().starts_with('!') {
             // Preserve indentation; only a literal first character triggers shell mode.
@@ -887,6 +890,12 @@ impl Desk {
         }
         self.open_home();
         if let Some(start) = &mut self.start {
+            if start.refs.literal_prompt() {
+                self.notify(
+                    "Send or clear the recovered draft before starting a pull request.".into(),
+                );
+                return;
+            }
             if start.reselect_pull.as_ref().is_some_and(|old| {
                 old != &url && start.refs.pills.iter().any(|p| &p.source.url == old)
             }) {
@@ -1227,7 +1236,16 @@ impl Desk {
         self.start.as_ref().is_some_and(Start::blank) && self.home_images.is_empty()
     }
 
-    pub(crate) fn keep_start_text(&mut self, start: Start) {
+    pub(crate) fn keep_start_text(&mut self, mut start: Start) {
+        // even after its last source is removed, the current edit stays literal.
+        // only a genuinely empty form has no recovered draft to come back to.
+        if start.refs.literal_prompt()
+            && start.message.text().is_empty()
+            && start.blank()
+            && self.home_images.is_empty()
+        {
+            start.refs.leave_recovery();
+        }
         match start.kind {
             Kind::Home => self.home_kept = start.into_draft(),
             Kind::Directory if start.prep.is_some() => {
@@ -1475,7 +1493,11 @@ impl Desk {
             .composition()
             .is_none()
             .then(|| mention::query(start.message.text(), selection))
-            .flatten();
+            .flatten()
+            .filter(|(range, _)| {
+                !start.refs.literal_prompt()
+                    || start.replacing.is_some_and(|(at, _)| at == range.start)
+            });
         let Some((range, typed)) = reading else {
             start.picker = None;
             start.browser.cancel();
@@ -2475,36 +2497,21 @@ impl Desk {
         let Some(tab) = self.tabs.get(tab_index) else {
             return;
         };
-        let rows = &tab.data.snapshot().rows;
-        let sources = rows.iter().take(64).find_map(|row| match &*row.body {
-            ev_live::RowBody::Setup(line) if line.sources.is_some() => {
-                Some(line.repository.clone())
-            }
-            _ => None,
-        });
-        let message = tab
-            .data
-            .message(0)
-            .map_or_else(String::new, |(range, role)| {
-                tab.data.message_source(range, role)
-            });
-        let Some(sources) = sources else {
+        let Some(failed) = &tab.data.snapshot().facts.failed_sources else {
             return;
         };
-        // the pills are written as the reader would type them; the message
-        // may name them already, as Start leaves their words in it
-        let missing: Vec<_> = sources
-            .split(", ")
-            .map(|source| format!("@{source}"))
-            .filter(|source| !message.contains(source.as_str()))
-            .collect();
-        let text = format!("{} {message}", missing.join(" "));
+        let refs = match crate::chrome::refs::Refs::recorded(&failed.inputs) {
+            Ok(draft) => draft,
+            Err(why) => {
+                self.notify(why);
+                return;
+            }
+        };
+        let failed = Arc::clone(failed);
         self.open_home();
         if let Some(start) = &mut self.start {
-            start.message.set_text(text.trim());
-            start.refs.reset(&start.message);
-            let all = 0..start.message.text().len();
-            start.refs.lift(&mut start.message, all);
+            start.message.set_text(&failed.message);
+            start.refs = refs;
             start.focus = true;
         }
         self.again = true;
@@ -2871,15 +2878,17 @@ impl Desk {
                     .mentions
                     .iter()
                     .any(|mention| mention.kind() == MentionKind::Repository);
-                (!locked && !has_repository && (!already_taken || replacing)).then_some(
-                    empty::Directories {
+                (!locked
+                    && (!start.refs.literal_prompt() || replacing)
+                    && !has_repository
+                    && (!already_taken || replacing))
+                    .then_some(empty::Directories {
                         browser: &start.browser,
                         machine,
                         target: start.target_rev,
                         shown: &start.shown,
                         dismissed: start.dismissed,
-                    },
-                )
+                    })
             }),
             notice: if start.kind == Kind::Home {
                 start.notice.or(self.home_image_notice.as_deref())
@@ -2893,6 +2902,7 @@ impl Desk {
             can_start: !busy
                 && !broken
                 && (prep.is_some_and(|p| p.retry)
+                    || start.refs.has_attachments()
                     || !start.message.text().trim().is_empty()
                     || !images.is_empty()),
             aim: start.aim,
@@ -2999,6 +3009,7 @@ impl Desk {
                     can_start,
                     field: out.field_rect,
                     start: out.start_rect,
+                    attachment_scope: out.attachment_scope,
                 });
         }
         // Escape in the box with a menu still up closes the menu alone
@@ -3024,6 +3035,7 @@ impl Desk {
                 || out.remove.is_some()
                 || edits != (start.rev, start.message.revision(), start.refs.revision()))
             && start.message.text().is_empty()
+            && !start.refs.has_attachments()
             && start.labels.text().is_empty()
             && start.aim.is_none()
             && start.mentions.is_empty()
@@ -3068,6 +3080,7 @@ impl Desk {
                 Some(prep) if prep.failed.is_none() => HomeDid::Nothing,
                 Some(_) if retry => HomeDid::Retry,
                 _ if start.message.text().trim().is_empty()
+                    && !start.refs.has_attachments()
                     && (start.kind != Kind::Home || self.home_images.is_empty()) =>
                 {
                     HomeDid::Nothing
@@ -3127,8 +3140,7 @@ impl Desk {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         let home = self.restored.home.get_or_insert_with(HomePicks::default);
-        for pill in &start.refs.pills {
-            let source = &pill.source;
+        for (_, source, _) in start.refs.sources() {
             if source.url.is_empty() {
                 continue;
             }

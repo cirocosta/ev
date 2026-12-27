@@ -560,6 +560,7 @@ pub enum DirectoryUpdate {
 /// A published directory.
 #[derive(Clone, Debug)]
 pub struct DirectorySnap {
+    child_names: Arc<()>,
     /// Every session, in path order, whatever the filter: the full list.
     pub rows: Tree<Arc<Summary>>,
     /// The rows the sidebar shows: the top sessions the filter keeps.
@@ -600,6 +601,7 @@ impl DirectorySnap {
     /// The snapshot of nothing.
     pub fn empty() -> Self {
         Self {
+            child_names: Arc::default(),
             rows: Tree::new(),
             shown: Tree::new(),
             filter: Arc::default(),
@@ -615,6 +617,12 @@ impl DirectorySnap {
             index: Tree::new(),
             full: false,
         }
+    }
+
+    /// Whether the publisher has kept every child's key, parent and title.
+    /// Identity is publisher-specific and survives skipped snapshots.
+    pub fn same_child_names(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.child_names, &other.child_names)
     }
 
     /// Puts into `out` the regions that turn `old_rows`, the rows of the
@@ -657,6 +665,7 @@ struct MachineEntry {
 /// The directory's state, owned by one runtime task.
 #[derive(Default)]
 pub struct Directory {
+    child_names: Option<Arc<()>>,
     by_key: FxHashMap<SessionKey, Entry>,
     rows: Tree<Arc<Summary>>,
     /// The sessions that name a key as their parent, whether or not the
@@ -760,6 +769,7 @@ impl Directory {
                 .collect()
         }));
         Arc::new(DirectorySnap {
+            child_names: Arc::clone(self.child_names.get_or_insert_with(Arc::default)),
             rows: self.rows.clone(),
             shown: self.view.clone(),
             filter: Arc::clone(&self.filter),
@@ -966,6 +976,9 @@ impl Directory {
     /// Stores `incoming` in the map, with counters and parent links,
     /// without placing it in the rows. Returns the stored summary.
     fn put(&mut self, mut incoming: Summary, mark: u32) -> Arc<Summary> {
+        fn binding(s: &Summary) -> Option<(&SessionKey, &Arc<str>)> {
+            s.parent.as_ref().map(|p| (p, &s.title))
+        }
         incoming.depth = self.depth_under(&incoming);
         self.count(incoming.status, true);
         let summary = Arc::new(incoming);
@@ -983,6 +996,9 @@ impl Directory {
                 position: u32::MAX,
             });
         self.index.put(entry, self.stale_order);
+        if old.as_deref().and_then(binding) != binding(&summary) {
+            self.child_names = None;
+        }
         if summary.is_assistant() {
             self.assistants.insert(summary.key.clone());
             self.assistants_snap = None;
@@ -1016,6 +1032,9 @@ impl Directory {
         self.touch_children(key);
         let entry = self.by_key.remove(key)?;
         self.index_remove(key);
+        if entry.summary.parent.is_some() {
+            self.child_names = None;
+        }
         if self.assistants.remove(key) {
             self.assistants_snap = None;
         }
@@ -1084,7 +1103,15 @@ impl Directory {
     /// An update that keeps the session under its parent: it stays, or it
     /// moves among its siblings with its descendants.
     fn update_in_place(&mut self, old: &Arc<Summary>, incoming: Summary) {
-        let in_place = sibling_order(old, &incoming) == Ordering::Equal;
+        // An only child has no siblings to move past. A session whose
+        // parent is missing still competes with the other roots.
+        let in_place = sibling_order(old, &incoming) == Ordering::Equal
+            || (old.depth > 0
+                && old
+                    .parent
+                    .as_ref()
+                    .and_then(|key| self.children.get(key))
+                    .is_some_and(|kids| kids.len() == 1));
         // find the old row while the map still holds the old summary:
         // the descendants' rows are compared through their ancestors in
         // the map.
