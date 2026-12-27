@@ -15,13 +15,8 @@ pub const SESSION_INPUTS_CAPABILITY: &str = "session-inputs-v3";
 pub const DEFAULT_SESSION_PAGE_SIZE: usize = 50;
 pub const MAX_SESSION_PAGE_SIZE: usize = 100;
 
-/// The server supports conditional reads for saved-file watches.
-pub const CONDITIONAL_FILE_READ_CAPABILITY: &str = "conditional-file-read-v1";
-
 /// `PUT /v1/assistant` answers the server's one lasting conversation.
 pub const ASSISTANT_CAPABILITY: &str = "assistant-v1";
-/// Explicit discovery and manual configuration for separately named assistants.
-pub const NAMED_ASSISTANTS_CAPABILITY: &str = "named-assistants-v1";
 pub mod assistants;
 /// What the assistant is called until a person renames it.
 pub const ASSISTANT_TITLE: &str = "Assistant";

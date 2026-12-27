@@ -49,7 +49,6 @@ struct Machine {
     supported: bool,
     catalog: Option<u64>,
     next: Time,
-    unsupported: bool,
     catalog_invalidated: bool,
     entries: BTreeMap<NamedAssistantId, Entry>,
 }
@@ -284,7 +283,6 @@ impl Desk {
                         route,
                         connected,
                         supported: false,
-                        unsupported: false,
                         catalog: None,
                         catalog_invalidated: false,
                         next: now,
@@ -296,14 +294,14 @@ impl Desk {
         let due: Vec<_> = named
             .machines
             .iter()
-            .filter(|(_, m)| m.connected && !m.unsupported && m.catalog.is_none() && m.next <= now)
+            .filter(|(_, m)| m.connected && m.catalog.is_none() && m.next <= now)
             .map(|(name, _)| Arc::clone(name))
             .collect();
         for name in due {
             self.ask_named_catalog(name);
         }
         for machine in self.named_assistants.machines.values() {
-            if machine.connected && !machine.unsupported && machine.catalog.is_none() {
+            if machine.connected && machine.catalog.is_none() {
                 ui.request_frame_at(machine.next);
             }
         }
@@ -367,9 +365,7 @@ impl Desk {
         let Ok(rows) = answer else {
             return;
         };
-        m.supported = rows.is_some();
-        m.unsupported = rows.is_none();
-        let rows = rows.unwrap_or_default();
+        m.supported = true;
         m.entries
             .retain(|id, _| rows.iter().any(|row| row.config.id == *id));
         for row in rows {

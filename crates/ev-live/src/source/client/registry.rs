@@ -106,7 +106,6 @@ pub(super) struct Routed {
 pub(super) struct Capabilities {
     pub(super) session_inputs: Result<(), ev_client::Error>,
     pub(super) assistant: bool,
-    pub(super) named_assistants: bool,
 }
 
 impl Routed {
@@ -120,7 +119,6 @@ impl Routed {
                 Ok(Capabilities {
                     session_inputs: info.require_session_inputs(),
                     assistant: has(ev_protocol::ASSISTANT_CAPABILITY),
-                    named_assistants: has(ev_protocol::NAMED_ASSISTANTS_CAPABILITY),
                 })
             })
             .await

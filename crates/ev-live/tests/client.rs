@@ -2259,10 +2259,7 @@ fn file_watch_and_fresh_drafts_keep_their_route() {
     let history = idle_journal("original");
     remote.set_journal(&session, history.clone());
     replacement.set_journal(&session, history);
-    remote.set_capabilities(&[
-        ev_protocol::SESSION_INPUTS_CAPABILITY,
-        ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY,
-    ]);
+    remote.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     remote.set_file(&session, "notes.md", "body", "v1");
     replacement.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     replacement.set_api(ev_protocol::API + 1);
