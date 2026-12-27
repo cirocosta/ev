@@ -421,12 +421,6 @@ pub(crate) fn attach(mut call: Call) -> Pending {
         let mut response = Response::new(Body::empty());
         *response.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
         *response.headers_mut() = head.headers;
-        if deflate {
-            response.headers_mut().insert(
-                wire::DEFLATE_HEADER,
-                axum::http::HeaderValue::from_static("1"),
-            );
-        }
         Ok(response)
     })
 }

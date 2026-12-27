@@ -20,7 +20,7 @@ const QUEUED_BYTES: usize = 128 << 10;
 /// it a sleeping laptop or a dropped route shows a frozen screen until TCP
 /// gives up, which can take many minutes.
 const LIVENESS: std::time::Duration = std::time::Duration::from_secs(15);
-/// The inflate stream of an attachment whose server agreed to deflate.
+/// The inflate stream of an attachment that requested deflate.
 struct Inflate(Option<flate2::Decompress>);
 impl Inflate {
     fn new(enabled: bool) -> Self {
@@ -177,6 +177,7 @@ impl Client {
             return Err(Error::Invalid("invalid terminal id".into()));
         }
         let request = request(&self.endpoint, &self.id, id, appearance)?;
+        let deflate = request.headers().contains_key(wire::DEFLATE_HEADER);
         let (sender, incoming) = mpsc::channel(64);
         let (frames, receiver) = async_channel::bounded(2);
         let cancel = CancellationToken::new();
@@ -194,7 +195,7 @@ impl Client {
             tokio::select! {
                 ()=stopping.cancelled()=>{},
                 result=async {
-                    let (stream,deflate)=tokio::time::timeout(std::time::Duration::from_secs(10),connect(endpoint,request)).await.map_err(|_|"terminal connection timed out".to_owned())??;
+                    let stream=tokio::time::timeout(std::time::Duration::from_secs(10),connect(endpoint,request)).await.map_err(|_|"terminal connection timed out".to_owned())??;
                     exchange(stream,incoming,&frames,attachment,Inflate::new(deflate),LIVENESS).await
                 }=>{if let Err(error)=result{tokio::select!{()=stopping.cancelled()=>{},_=frames.send(Err(error))=>{}}}},
             }
@@ -231,23 +232,22 @@ fn request(
 async fn connect(
     endpoint: Endpoint,
     request: tokio_tungstenite::tungstenite::http::Request<()>,
-) -> Result<(Socket, bool), String> {
+) -> Result<Socket, String> {
     connect_with(endpoint, request, Some(tls_connector())).await
 }
 async fn connect_with(
     endpoint: Endpoint,
     request: tokio_tungstenite::tungstenite::http::Request<()>,
     connector: Option<tokio_tungstenite::Connector>,
-) -> Result<(Socket, bool), String> {
+) -> Result<Socket, String> {
     let config = WebSocketConfig::default()
         .max_message_size(Some(wire::MAX_FRAME))
         .max_frame_size(Some(wire::MAX_FRAME))
         .write_buffer_size(0)
         .max_write_buffer_size(wire::MAX_INPUT + 1024);
-    // only a server that agrees deflates: an older one answers without it.
     websocket::connect(endpoint, request, config, connector)
         .await
-        .map(|(ws, response)| (ws, response.headers().contains_key(wire::DEFLATE_HEADER)))
+        .map(|(ws, _)| ws)
         .map_err(|e| format!("terminal WebSocket: {e}"))
 }
 /// Writes queued input in order, the newest revision the viewer took, and
@@ -545,7 +545,7 @@ mod tests {
                 .unwrap()
                 .block_on(connect_with(endpoint, request, connector));
             if mode == 0 {
-                let (mut ws, _) = result.unwrap();
+                let mut ws = result.unwrap();
                 let message = crate::http::runtime()
                     .unwrap()
                     .block_on(ws.next())

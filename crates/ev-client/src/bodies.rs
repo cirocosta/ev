@@ -363,10 +363,7 @@ impl Models {
             } else {
                 model
             };
-            p.model_efforts
-                .get(model)
-                .map(Vec::as_slice)
-                .unwrap_or(&p.efforts)
+            p.model_efforts.get(model).map_or(&p.efforts, Vec::as_slice)
         })
     }
 
