@@ -35,7 +35,7 @@ pub(crate) struct Query {
 /// arbitrarily many terms, so keep only a fixed number of searchers.
 pub(super) struct Matcher<'q> {
     query: &'q Query,
-    /// The query's terms, sliced once for the pass.
+    /// Slice terms once for repeated ranking. The footer visits only one candidate.
     words: Vec<&'q str>,
     finders: Option<[OnceCell<Finder<'q>>; 4]>,
 }
@@ -66,7 +66,11 @@ impl Query {
     pub(super) fn matcher(&self, prepare: bool) -> Matcher<'_> {
         Matcher {
             query: self,
-            words: self.words().collect(),
+            words: if prepare {
+                self.words().collect()
+            } else {
+                Vec::new()
+            },
             finders: prepare.then(Default::default),
         }
     }
@@ -74,10 +78,13 @@ impl Query {
 
 impl<'q> Matcher<'q> {
     fn parts(&self) -> impl Iterator<Item = (&'q str, Option<&OnceCell<Finder<'q>>>)> {
+        let inline = self.finders.is_none().then_some(self.query);
         self.words
             .iter()
+            .copied()
+            .chain(inline.into_iter().flat_map(Query::words))
             .enumerate()
-            .map(|(i, &word)| (word, self.finders.as_ref().and_then(|slots| slots.get(i))))
+            .map(|(i, word)| (word, self.finders.as_ref().and_then(|slots| slots.get(i))))
     }
 }
 
@@ -417,6 +424,21 @@ mod tests {
         assert!(fields.rank(&matcher).is_none());
         assert!(matcher.finders.unwrap()[0].get().is_none());
         assert_eq!(highlights("xxx", &paste), Vec::<Range<usize>>::new());
+    }
+
+    #[test]
+    fn one_shot_matching_keeps_duplicate_terms_without_allocating() {
+        use ev_gauge::alloc::{installed, thread_counts};
+        assert!(installed());
+        let fields = Fields::new("alpha", "beta");
+        for count in [1, 4, 65_536] {
+            let query = Query::new(&"b ".repeat(count));
+            let before = thread_counts();
+            let rank = fields.rank(&query.matcher(false)).unwrap();
+            assert_eq!(thread_counts(), before);
+            assert_eq!(rank.metadata, count);
+            assert_eq!(fields.rank(&query.matcher(true)), Some(rank));
+        }
     }
 
     #[test]
