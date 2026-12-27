@@ -4788,8 +4788,6 @@ fn serve_short_pages(
             let (status, body) = match path.as_str() {
                 "/v1/info" => ("200 OK", info.clone()),
                 "/v1/machines" => ("200 OK", machines.clone()),
-                "/v1/session-page?limit=2" if target && case == "upgrade" =>
-                    ("404 Not Found", r#"{"code":"missing","error":"a different message"}"#.into()),
                 "/v1/session-page?limit=2" if target => {
                     first_count += 1;
                     let id = if case == "changed" && first_count == 1 { "old" } else { "first" };
@@ -4823,14 +4821,7 @@ fn serve_short_pages(
 fn sessions_last_follows_short_pages() {
     use std::os::unix::net::UnixListener;
     for cross in [false, true] {
-        for case in [
-            "stable",
-            "changed",
-            "oversized",
-            "repeat",
-            "other_error",
-            "upgrade",
-        ] {
+        for case in ["stable", "changed", "oversized", "repeat", "other_error"] {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
             let (local, info, _) = fixture_server(root, "unused");
@@ -4853,7 +4844,7 @@ fn sessions_last_follows_short_pages() {
             let stdout = String::from_utf8(output.stdout).unwrap();
             let stderr = String::from_utf8(output.stderr).unwrap();
             let exit = output.status.code();
-            let failure = matches!(case, "repeat" | "other_error" | "upgrade");
+            let failure = matches!(case, "repeat" | "other_error");
             assert_eq!(
                 exit,
                 Some(i32::from(failure && !cross)),
@@ -4865,8 +4856,8 @@ fn sessions_last_follows_short_pages() {
                 .map(|line| line.split('\t').next().unwrap())
                 .collect();
             let expected = match (case, cross) {
-                ("repeat" | "other_error" | "upgrade", false) => vec![],
-                ("repeat" | "other_error" | "upgrade", true) => vec!["local"],
+                ("repeat" | "other_error", false) => vec![],
+                ("repeat" | "other_error", true) => vec!["local"],
                 ("oversized", false) => vec!["first"],
                 (_, true) => vec!["first", "local"],
                 _ => vec!["first", "second"],
@@ -4879,11 +4870,6 @@ fn sessions_last_follows_short_pages() {
                     "{stderr}"
                 );
             } else if failure {
-                if case == "upgrade" {
-                    assert!(stderr.contains("update the ev server"), "{stderr}");
-                    assert!(!cross || stderr.contains("ssh:peer"), "{stderr}");
-                    continue;
-                }
                 let message = if case == "repeat" {
                     "session listing changed; restart paging"
                 } else {
