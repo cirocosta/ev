@@ -10,6 +10,7 @@ mod ready;
 mod review_batch;
 mod review_comment;
 mod warm;
+mod watch;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Condvar;

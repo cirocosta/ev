@@ -321,12 +321,15 @@ For issue-to-PR work:
    authorization. Call `create_pull_request` with the pushed `head`,
    `base`, `title`, `body`, and `draft` as appropriate. The tool does not
    push, merge, or request reviewers.
-3. Use `watch_pull_request` for one bounded observation, optionally
-   waiting up to 30 seconds before the read. It returns conversation
+3. Use `watch_pull_request` to observe the pull request. To wait for news,
+   pass the `version` it gave as `seen`, with `wait_seconds` (up to 3600). The
+   call returns when there is a push, comment, review, conflict, failed check, or
+   when all checks pass; `changed: false` means time ran out. A message that
+   steers the session also ends the wait. A full read returns conversation
    comments, reviews, inline activity and check coverage for the observed
    head, with head/base pins. It reads the first and, when GitHub supplies
    a last-page link, the last upstream page of each discussion source.
-   Compare SHAs and IDs with the previous result and check coverage. The
+   Check coverage. The
    watch does not fetch live thread resolution; use `get_pull_request`
    for that. The watch is not an atomic GitHub feed, nor does it establish
    which checks branch protection requires. Discussion `complete` describes REST
@@ -345,8 +348,8 @@ For issue-to-PR work:
    is worth retrying. See the [log-window reference](http-api-routes.md#github).
 4. When a fix is needed, patch, test, and push as a separate action. Verify
    the new head before posting a `reply_to_review_thread`. A reply does not
-   resolve a thread; `set_thread_resolution` is a separate write. Start
-   another bounded watch until the requested deadline, handoff, or a
+   resolve a thread; `set_thread_resolution` is a separate write. Watch again
+   until the requested deadline, handoff, or a
    blocker. To resume in the same session, use the last observed head and
    comment/review IDs from its history. Nothing polls after the turn ends.
 

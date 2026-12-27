@@ -358,14 +358,20 @@ fn actions_ids(details: &str, check_run: Option<u64>) -> Option<Value> {
     Some(json!({"run_id": run_id, "job_id": job_id, "attempt": null, "attempts": []}))
 }
 
+pub(super) fn failing(outcome: &str) -> bool {
+    matches!(
+        outcome,
+        "failed" | "timed_out" | "cancelled" | "action_required"
+    )
+}
+
 fn summarize(runs: &[Value], statuses: &[Value], complete: bool) -> &'static str {
     let outcomes: Vec<&str> = runs
         .iter()
         .chain(statuses)
         .map(|row| text(row, "outcome"))
         .collect();
-    let failing = ["failed", "timed_out", "cancelled", "action_required"];
-    if outcomes.iter().any(|o| failing.contains(o)) {
+    if outcomes.iter().any(|o| failing(o)) {
         // a failure read on any page is a failure, however much is unread.
         return "failed";
     }

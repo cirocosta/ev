@@ -9,14 +9,24 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SERVER: &str = "ev_github";
+/// How often a watch looks again. Each look is about ten requests, of the
+/// 5000 an hour GitHub allows an account.
+const WATCH_POLL: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(30)
+};
+const MAX_WAIT: u64 = 3600;
 
 pub(crate) struct GithubMcp {
     service: Arc<Service>,
     session: String,
     preview: Mutex<Option<(String, Value, Access)>>,
+    /// Whether a wait should end early, for input that is waiting for it.
+    yields: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl GithubMcp {
@@ -25,7 +35,13 @@ impl GithubMcp {
             service,
             session,
             preview: Mutex::new(None),
+            yields: Box::new(|| false),
         }
+    }
+
+    pub(crate) fn yielding_to(mut self, yields: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.yields = Box::new(yields);
+        self
     }
 
     fn remember_preview(
@@ -237,11 +253,35 @@ impl GithubMcp {
                 Ok(result)
             }
             "watch_pull_request" => {
-                tokio::time::sleep(Duration::from_secs(a.wait_seconds.unwrap_or(0))).await;
-                let access = service.access(owner, repo).await?;
-                self.watch(&access, number, a).await
+                let deadline =
+                    Instant::now() + Duration::from_secs(a.wait_seconds.unwrap_or_default());
+                if a.seen.is_none() {
+                    self.pause(deadline).await;
+                }
+                loop {
+                    let read = match service.access(owner, repo).await {
+                        Ok(access) => self.watch(&access, number, a).await,
+                        Err(error) => Err(error),
+                    };
+                    let last = a.seen.is_none() || Instant::now() >= deadline || (self.yields)();
+                    match read {
+                        Ok(now) if last || now["changed"] == true => return Ok(now),
+                        Err(error) if last || writes::definitive_error(&error) => {
+                            return Err(error);
+                        }
+                        // the same, or a failure that may pass: look again.
+                        _ => self.pause(deadline.min(Instant::now() + WATCH_POLL)).await,
+                    }
+                }
             }
             _ => Err(crate::SessionError::invalid("unknown GitHub read")),
+        }
+    }
+
+    async fn pause(&self, until: Instant) {
+        while Instant::now() < until && !(self.yields)() {
+            let left = until.saturating_duration_since(Instant::now());
+            tokio::time::sleep(left.min(Duration::from_millis(500))).await;
         }
     }
 
@@ -267,6 +307,21 @@ impl GithubMcp {
                 "the pull request changed during the watch; take a new snapshot",
             )
             .await?;
+        let version = watch_version(
+            &pull.body,
+            &comments.rows,
+            &reviews.rows,
+            &inline.rows,
+            &checks,
+        )?;
+        let changed = args.seen.as_ref().map(|seen| *seen != version);
+        if changed == Some(false) {
+            return Ok(json!({
+                "repository": access.repository(), "number": number, "changed": false,
+                "version": version, "head_sha": pins.0, "base_sha": pins.1,
+                "checks": checks["summary"], "observed_at": crate::now(),
+            }));
+        }
         let mut item = super::summary(&pull.body, Kind::Pull);
         item["body"] = json!(super::strip_marker(super::text(&pull.body, "body")));
         item["head"] = super::branch(&pull.body["head"]);
@@ -282,9 +337,49 @@ impl GithubMcp {
             "thread_resolution": "not_checked; use get_pull_request for resolution and full anchors",
             "complete": comments.complete() && reviews.complete() && inline.complete(),
         });
+        result["version"] = json!(version);
+        if let Some(changed) = changed {
+            result["changed"] = json!(changed);
+        }
         discussion_window(&mut result, args, 20, false);
         Ok(result)
     }
+}
+
+/// Names what someone waiting on a pull request would act on: its revision,
+/// state and conflicts, its discussion, and checks that failed or all passed.
+/// Checks that only start or progress leave it the same.
+fn watch_version(
+    pull: &Value,
+    comments: &[Value],
+    reviews: &[Value],
+    inline: &[Value],
+    checks: &Value,
+) -> crate::Result<String> {
+    let rows = |rows: &[Value]| -> Vec<Value> {
+        rows.iter()
+            .map(|row| json!([row["id"], row["updated_at"], row["state"]]))
+            .collect()
+    };
+    let failed: Vec<_> = ["check_runs", "statuses"]
+        .into_iter()
+        .filter_map(|key| checks[key].as_array())
+        .flatten()
+        .filter(|row| super::checks::failing(super::text(row, "outcome")))
+        .map(|row| json!([row["name"], row["id"]]))
+        .collect();
+    let seen = json!([
+        [pull["state"], pull["draft"], pull["merged_at"]],
+        [
+            pull["head"]["sha"],
+            pull["base"]["sha"],
+            pull["base"]["ref"]
+        ],
+        pull["mergeable_state"] == "dirty",
+        [rows(comments), rows(reviews), rows(inline)],
+        [json!(failed), json!(checks["summary"] == "passed")],
+    ]);
+    Ok(super::hex(&Sha256::digest(serde_json::to_vec(&seen)?))[..16].to_owned())
 }
 
 struct RecentPage {
@@ -362,6 +457,7 @@ struct ReadArgs {
     body_version: Option<String>,
     operation_id: Option<String>,
     wait_seconds: Option<u64>,
+    seen: Option<String>,
     section: Option<String>,
 }
 
@@ -446,8 +542,8 @@ const READS: &[Read] = &[
     ),
     (
         "watch_pull_request",
-        "Take one bounded PR watch snapshot: optionally wait up to 30 seconds, then read PR discussion and checks for its pinned head. Compare with the previous snapshot; do not infer branch protection or merge readiness. No background work.",
-        &["number", "wait_seconds"],
+        "Read PR discussion and checks for its pinned head, with a version of what they show. Pass that version back as seen, with wait_seconds, to wait in this one call until something changes: a push, a comment or review, a conflict, a failed check, or all checks passing. New input from the user ends the wait. changed: false means nothing did. Do not infer branch protection or merge readiness. No background work.",
+        &["number", "wait_seconds", "seen"],
         &["number"],
     ),
 ];
@@ -518,7 +614,10 @@ fn property(name: &str) -> Value {
             json!({"type":"integer","minimum":1})
         }
         "offset" | "before" => json!({"type":"integer","minimum":0}),
-        "wait_seconds" => json!({"type":"integer","minimum":0,"maximum":30}),
+        "wait_seconds" => json!({"type":"integer","minimum":0,"maximum":MAX_WAIT}),
+        "seen" => {
+            json!({"type":"string","description":"The version an earlier watch of this PR gave. The wait ends as soon as it differs."})
+        }
         "draft" | "resolved" | "patches" => json!({"type":"boolean"}),
         "labels" | "add" | "remove" => json!({"type":"array","items":{"type":"string"}}),
         "operation_id" => {
@@ -629,7 +728,7 @@ fn read_args(tool: &str, args: &Value) -> Result<ReadArgs> {
         || out.job_id == Some(0)
         || out.comment_id == Some(0)
         || !valid_section
-        || out.wait_seconds.is_some_and(|wait| wait > 30)
+        || out.wait_seconds.is_some_and(|wait| wait > MAX_WAIT)
         || (out.page.is_some_and(|page| page > 1)
             && matches!(tool, "get_issue" | "get_pull_request")
             && out.section.is_none())
@@ -640,7 +739,7 @@ fn read_args(tool: &str, args: &Value) -> Result<ReadArgs> {
             && out.body_version.is_none())
     {
         return Err(Error(
-            "invalid number, page, job, log window, body_version, or wait_seconds (0-30)".into(),
+            "invalid number, page, job, log window, body_version, or wait_seconds (0-3600)".into(),
         ));
     }
     Ok(out)
@@ -728,6 +827,7 @@ impl Builtin for GithubMcp {
                 None
             };
             let args = read_args(tool, args)?;
+            let limit = Duration::from_secs(60 + args.wait_seconds.unwrap_or_default());
             let read = async {
                 if let Some(approved) = approved {
                     let access = self
@@ -749,9 +849,9 @@ impl Builtin for GithubMcp {
             };
             runtime.block_on(async {
                 tokio::select! {
-                    value = tokio::time::timeout(Duration::from_secs(60), read) => match value {
+                    value = tokio::time::timeout(limit, read) => match value {
                         Ok(value) => value.map_err(|e| Error(e.to_string())),
-                        Err(_) => Err(Error("GitHub read exceeded its 60-second deadline; no snapshot was returned".into())),
+                        Err(_) => Err(Error("GitHub read exceeded its deadline; no snapshot was returned".into())),
                     },
                     () = cancelled(cancel) => Err(Error("GitHub read cancelled".into())),
                 }
@@ -899,7 +999,7 @@ fn reply(value: Value) -> Result<ToolResult> {
     if text.len() > 2 << 20 {
         return Err(Error("GitHub result exceeds 2 MiB; narrow the read".into()));
     }
-    let summary = json!({"omitted":true,"repository":value["repository"],"head_sha":value["head_sha"],"base_sha":value["base_sha"],"complete":false,"next":value["next"],"check_coverage":value["checks"]["coverage"],"phase":value["phase"],"id":value["id"],"note":"Result too large for direct text; use codemode to select fields from data. Do not repeat a mutation to retrieve its result; use get_operation."});
+    let summary = json!({"omitted":true,"repository":value["repository"],"head_sha":value["head_sha"],"base_sha":value["base_sha"],"complete":false,"next":value["next"],"version":value["version"],"changed":value["changed"],"check_coverage":value["checks"]["coverage"],"phase":value["phase"],"id":value["id"],"note":"Result too large for direct text; use codemode to select fields from data. Do not repeat a mutation to retrieve its result; use get_operation."});
     Ok(ToolResult {
         text: summary.to_string(),
         failed: false,

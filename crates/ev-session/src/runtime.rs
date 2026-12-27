@@ -430,10 +430,12 @@ impl Session {
                     self.config.provider.environment.clone(),
                 );
                 let mcp = if let Some(github) = &self.config.github {
-                    mcp.with_builtin(Arc::new(crate::github::mcp::GithubMcp::new(
-                        github.clone(),
-                        id,
-                    )))
+                    let session = Arc::downgrade(self);
+                    mcp.with_builtin(Arc::new(
+                        crate::github::mcp::GithubMcp::new(github.clone(), id).yielding_to(
+                            move || session.upgrade().is_none_or(|s| s.pending_steer()),
+                        ),
+                    ))
                 } else {
                     mcp
                 };
