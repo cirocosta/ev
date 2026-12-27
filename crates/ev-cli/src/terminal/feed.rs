@@ -205,7 +205,7 @@ fn banner(text: &str, columns: Option<usize>, color: bool) -> String {
     rows.join("\n")
 }
 
-// Keep approvals and questions literal, even when they include Markdown.
+// Keep questions literal, even when they include Markdown.
 // In /status the first column names a field or introduces a group of rows.
 fn report(text: &str, columns: Option<usize>, color: bool, kind: Kind) -> String {
     let accent = if kind == Kind::Attention {
@@ -766,18 +766,18 @@ mod tests {
     }
 
     #[test]
-    fn approval_wraps_before_a_path_and_never_interprets_markup() {
+    fn attention_wraps_before_a_path_and_never_interprets_markup() {
         let block = Block::new(
             Kind::Attention,
-            "edit requests approval: edit /home/ciro/**file**.txt\u{202e}".into(),
+            "Which path should I use: /home/ciro/**file**.txt\u{202e}".into(),
         );
         let plain = Grouping::default().append_at(&block, false, Some(35));
         assert_eq!(
             plain,
-            "  edit requests approval: edit\n  /home/ciro/**file**.txt\\u{202e}"
+            "  Which path should I use:\n  /home/ciro/**file**.txt\\u{202e}"
         );
         let styled = Grouping::default().append_at(&block, true, Some(35));
-        assert!(styled.starts_with("  \x1b[1;33medit requests approval: edit\x1b[0m\n"));
+        assert!(styled.starts_with("  \x1b[1;33mWhich path should I use:\x1b[0m\n"));
     }
 
     #[test]
@@ -790,12 +790,12 @@ mod tests {
         );
         assert_eq!(help, "  /model [ID]\n  Shows the\n  **current** model.");
         let status = report(
-            "Access   ask\nPlace    a\x1b[2J",
+            "Model    fixture\nPlace    a\x1b[2J",
             Some(40),
             true,
             Kind::Report,
         );
-        assert!(status.contains("\x1b[1;36mAccess\x1b[0m   ask"));
+        assert!(status.contains("\x1b[1;36mModel\x1b[0m    fixture"));
         assert!(status.contains(r"a\u{1b}[2J"));
     }
 

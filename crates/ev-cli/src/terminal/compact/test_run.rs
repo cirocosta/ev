@@ -80,7 +80,6 @@ pub(super) fn render(call: &Call, result: &Outcome<'_>, width: usize) -> Option<
     let runner = call.test_runner?;
     if !matches!(call.shell, Some(output::Source::Run))
         || !call.unique
-        || call.declined
         || result.failed
         || result.skipped
         || result.interrupted

@@ -577,10 +577,6 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
         // an unset "$HOST" must not run the turn on this machine.
         (&["ask", "--remote", "", "hi"], "--remote is empty"),
         (&["ask", "--remote=", "hi"], "--remote is empty"),
-        (
-            &["ask", "--permissions", "", "hi"],
-            "--permissions is empty",
-        ),
         (&["ask", "--cwd", "", "hi"], "--cwd is empty"),
         (&["sessions", "--remote", ""], "--remote is empty"),
         (&["mcp", "list", "--cwd", ""], "--cwd is empty"),
@@ -2341,8 +2337,6 @@ fn an_oversized_piped_prompt_cannot_create_or_take_control_of_a_session() {
     }
 }
 
-/// Queued behind a turn, it would take the control that turn's own approval
-/// needs, and both would wait for good.
 #[test]
 fn ask_with_an_id_refuses_a_running_session_before_claiming_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -2445,10 +2439,7 @@ fn ask_waiting_on_a_subagent(root: &Path, flags: &[&str]) -> RunningAsk {
             tool_call("subagent", &json!({"task":"CHILD task"}))
         }
     });
-    let ask = RunningAsk::spawn(
-        root,
-        &[flags, &["--permissions", "full-access", "delegate"]].concat(),
-    );
+    let ask = RunningAsk::spawn(root, &[flags, &["delegate"]].concat());
     wait_until("the parent turn to end with its child running", || {
         let sessions = ask.server.0.list().unwrap();
         sessions.len() == 2
@@ -2482,16 +2473,7 @@ fn a_signal_says_how_to_close_the_session_where_it_is() {
     fixture_chat(root, 1, |_| {
         tool_call("shell", &json!({"command":"sleep 20"}))
     });
-    let mut ask = RunningAsk::spawn(
-        root,
-        &[
-            "--permissions",
-            "full-access",
-            "--remote",
-            "local",
-            "test prompt",
-        ],
-    );
+    let mut ask = RunningAsk::spawn(root, &["--remote", "local", "test prompt"]);
     wait_until("the shell to run", || {
         listed(&ask.server.0, &ask.session).shells == 1
     });
@@ -2979,10 +2961,7 @@ fn ask_json_joins_the_final_messages_plain_ask_prints() {
             json!({"role":"assistant","content":content})
         });
         let flags: &[&str] = if json { &["--json"] } else { &[] };
-        let mut ask = RunningAsk::spawn(
-            root,
-            &[flags, &["--permissions", "full-access", "delegate"]].concat(),
-        );
+        let mut ask = RunningAsk::spawn(root, &[flags, &["delegate"]].concat());
         wait_until("the parent turn to end with its child running", || {
             let sessions = ask.server.0.list().unwrap();
             sessions.len() == 2
@@ -3246,7 +3225,7 @@ fn steer_takes_control_without_ending_the_waiting_ask() {
                 );
                 json!({"role":"assistant","content":"final answer"})
             });
-        let mut flags = vec!["--permissions", "full-access", "first instruction"];
+        let mut flags = vec!["first instruction"];
         if json {
             flags.insert(0, "--json");
         }
@@ -4953,14 +4932,14 @@ fn a_failed_peer_is_named_while_a_newer_catalog_is_still_held() {
         requested.send(()).unwrap();
         gate.recv_timeout(Duration::from_secs(20)).unwrap();
         json!([{"id":"newest","cwd":"/other","title":"work","status":"running",
-            "updated":"2026-11-14T00:00:00Z","permissions":"readonly"}])
+            "updated":"2026-11-14T00:00:00Z"}])
         .to_string()
     });
     let stdout = root.join("stdout");
     let stderr = root.join("stderr");
-    let header = "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE\tPERMISSIONS\n";
-    let local_row = "older\tlocal\t-\tidle\t11-13 00:00\t/\t\tfull-access\n";
-    let peer_row = "newest\tssh:held\t-\trunning\t11-14 00:00\t/other\twork\treadonly\n";
+    let header = "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE\n";
+    let local_row = "older\tlocal\t-\tidle\t11-13 00:00\t/\t\n";
+    let peer_row = "newest\tssh:held\t-\trunning\t11-14 00:00\t/other\twork\n";
     for (args, early, final_rows) in [
         (
             vec!["sessions"],
@@ -5041,7 +5020,6 @@ fn session_listing_applies_advisory_filters_and_unicode_search() {
     let (listener, info, sessions) = fixture_server(root, id);
     let mut rows: Vec<Value> = serde_json::from_str(&sessions).unwrap();
     rows[0]["title"] = json!("Résumé review ΟΣΤ Straße\nprivate second line");
-    rows[0]["permissions"] = json!("full-access");
     let mut checkout = rows[0].clone();
     checkout["id"] = json!("matching-directory");
     checkout["title"] = json!("maintenance");
@@ -5058,7 +5036,7 @@ fn session_listing_applies_advisory_filters_and_unicode_search() {
     rows.extend([checkout, unrelated, child, running]);
     let sessions = serde_json::to_string(&rows).unwrap();
     let requests = listing_fixture_responses(listener, info, sessions);
-    let header = "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE\tPERMISSIONS";
+    let header = "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE";
     for (search, last, sends_last, expected) in [
         (
             None,
@@ -5102,13 +5080,7 @@ fn session_listing_applies_advisory_filters_and_unicode_search() {
         let stdout = String::from_utf8(output.stdout).unwrap();
         let mut lines = stdout.lines();
         assert_eq!(lines.next(), Some(header));
-        let visible: Vec<_> = lines
-            .map(|line| {
-                let (id, _) = line.split_once('\t').unwrap();
-                assert_eq!(line.rsplit_once('\t').unwrap().1, "full-access");
-                id
-            })
-            .collect();
+        let visible: Vec<_> = lines.map(|line| line.split_once('\t').unwrap().0).collect();
         assert_eq!(visible, expected);
         assert_eq!(
             requests.try_recv().unwrap(),
@@ -5377,7 +5349,7 @@ fn show_transcript_lists_each_turn_with_its_tool_calls() {
     let provider = fixture_chat(root, 4, move |_| replies.next().unwrap());
     let server = guard(root);
     let first = "run it\nthen say so";
-    checked(run(root, &["ask", "--permissions", "full-access", first]));
+    checked(run(root, &["ask", first]));
     let id = server.0.list().unwrap().remove(0).id;
     checked(run(root, &["ask", "--id", &id, "again"]));
     provider.join().unwrap();

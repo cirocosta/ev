@@ -621,15 +621,7 @@ impl Layout {
         // leave the last column untouched, including for the margin and prompt.
         let budget = columns.saturating_sub(1);
         let idle_message = prompt == "> " && rows > 1 && status.is_empty();
-        let short = if prompt.starts_with("approve") {
-            "y/N> "
-        } else if prompt.starts_with("retry yes") {
-            "retry y> "
-        } else if prompt.starts_with("retry no") {
-            "retry n> "
-        } else if prompt == "deciding> " {
-            "wait> "
-        } else if prompt.starts_with("answer") || prompt == "find> " {
+        let short = if prompt.starts_with("answer") || prompt == "find> " {
             "?> "
         } else {
             "> "
@@ -971,7 +963,7 @@ mod tests {
         let mut draft = Draft::default();
         draft.set("hello 界 world\nnext");
         for columns in [0, 1, 2, 10, 14, 80] {
-            for prompt in ["> ", "answer [blank skips]> ", "approve [y/N]> "] {
+            for prompt in ["> ", "answer [blank skips]> ", "find> "] {
                 let layout = Layout::new(&draft, prompt, "long status 界", columns, 24);
                 assert!(layout.status.width() <= columns.saturating_sub(1));
                 assert!(
@@ -992,18 +984,14 @@ mod tests {
     fn a_long_prompt_shortens_before_it_crowds_the_draft() {
         let mut draft = Draft::default();
         draft.set(&"x".repeat(100));
-        for (prompt, short) in [
-            ("answer [blank skips]> ", "?« "),
-            ("approve [y/N]> ", "y/N« "),
-        ] {
-            let narrow = Layout::new(&draft, prompt, "", 24, 24);
-            assert_eq!(narrow.prompt, short);
-            assert!(narrow.draft.width() >= 15, "{:?}", narrow.draft);
-            assert_eq!(
-                Layout::new(&draft, prompt, "", 80, 24).prompt,
-                prompt.replace('>', "«")
-            );
-        }
+        let prompt = "answer [blank skips]> ";
+        let narrow = Layout::new(&draft, prompt, "", 24, 24);
+        assert_eq!(narrow.prompt, "?« ");
+        assert!(narrow.draft.width() >= 15, "{:?}", narrow.draft);
+        assert_eq!(
+            Layout::new(&draft, prompt, "", 80, 24).prompt,
+            prompt.replace('>', "«")
+        );
     }
 
     #[test]

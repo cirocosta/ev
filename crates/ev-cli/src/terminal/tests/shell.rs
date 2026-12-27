@@ -455,9 +455,6 @@ fn shell_drafts_stay_identifiable_after_scrolling_past_the_command() {
     ui.planning = true;
     assert!(ui.status(60).contains("[shell · Plan mode]"));
     ui.planning = false;
-    ui.approval = Some(Approval::default());
-    assert!(!ui.status(60).contains("[shell"));
-    ui.approval = None;
     ui.controller = "other".into();
     assert!(!ui.status(60).contains("[shell"));
     ui.controller = ui.client.id().into();
@@ -778,14 +775,13 @@ fn resetting_to_the_same_session_record_cannot_execute_an_unconfirmed_command_tw
 fn a_plan_mode_change_requires_a_new_shell_key() {
     let app = test_app();
     {
-        let permissions = "ask";
         let dir = tempfile::tempdir().unwrap();
         let (mut ui, listener, updates) = attached(&app, dir.path());
         record(
             &mut ui,
             "session",
             "session",
-            &json!({"id":"abc","cwd":"/tmp","settings":{"permissions":permissions}}),
+            &json!({"id":"abc","cwd":"/tmp"}),
         );
         ui.draft.set("/shell pwd");
         {
@@ -1020,14 +1016,7 @@ fn an_attention_prompt_or_a_literal_message_never_schedules_a_shell_command() {
     let app = test_app();
     let dir = tempfile::tempdir().unwrap();
     let (mut ui, listener, updates) = attached(&app, dir.path());
-    ui.approval = Some(Approval {
-        id: "approval".into(),
-        ..Default::default()
-    });
     ui.draft.set("/shell pwd");
-    press(&mut ui, KeyCode::Enter);
-    assert_eq!(&*ui.draft, "/shell pwd");
-    ui.approval = None;
     ui.question = Some(Question {
         id: "question".into(),
         questions: vec![ev_protocol::Query::default(); 2],
@@ -1070,19 +1059,10 @@ fn an_output_lookup_entered_during_replay_needs_a_fresh_enter_once_live() {
 }
 
 #[test]
-fn output_never_retries_an_approval_or_claims_control_and_answers_stay_literal() {
+fn output_never_claims_control_and_answers_stay_literal() {
     let app = test_app();
     let dir = tempfile::tempdir().unwrap();
     let (mut ui, listener, updates) = attached(&app, dir.path());
-    ui.approval = Some(Approval {
-        id: "approval".into(),
-        ..Default::default()
-    });
-    ui.retry_decision = Some(ev_protocol::Decision {
-        approval: "approval".into(),
-        approved: true,
-        ..Default::default()
-    });
     for (text, kept) in [
         ("/output", ""),
         ("/output sh1", ""),
@@ -1095,15 +1075,8 @@ fn output_never_retries_an_approval_or_claims_control_and_answers_stay_literal()
         }
         press(&mut ui, KeyCode::Enter);
         assert_eq!(&*ui.draft, kept);
-        assert!(
-            ui.retry_decision
-                .as_ref()
-                .is_some_and(|decision| decision.approved)
-        );
         quiet(&ui, &updates, &listener);
     }
-    ui.approval = None;
-    ui.retry_decision = None;
     ui.question = Some(Question {
         id: "question".into(),
         questions: vec![ev_protocol::Query::default(); 2],

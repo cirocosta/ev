@@ -223,7 +223,7 @@ impl SessionRows {
             (&title, &directory, title_hit)
         };
         let style = match status.as_str() {
-            "approval" | "question" => "1;33",
+            "question" => "1;33",
             "running" | "provisioning" => "36",
             _ => "2",
         };
@@ -254,15 +254,9 @@ impl SessionRows {
         lines.push(first);
         let id = safe(&session.id);
         let machine = self.machine(safe(machine));
-        let access = safe(&session.permissions);
         let mut info = String::new();
         let gap = if self.width >= 54 { "  " } else { " " };
-        for field in [
-            id.as_str(),
-            if wide { "" } else { &updated },
-            &machine,
-            &access,
-        ] {
+        for field in [id.as_str(), if wide { "" } else { &updated }, &machine] {
             if field.is_empty() {
                 continue;
             }
@@ -458,14 +452,10 @@ mod tests {
         let id = "abcde012300000000000000000000001";
         let mut session = row(id, 1, &format!("Plan {}", "more ".repeat(60)));
         session.cwd = format!("/work/{}Straße/{}", "one/".repeat(40), "two/".repeat(20));
-        session.permissions = "full-access".into();
         for columns in [32, 40, 52, 80, 120] {
             let shown = terminal_listing(columns, "", &session);
             assert!(
-                shown.contains(id)
-                    && shown.contains("Plan")
-                    && shown.contains("local")
-                    && shown.contains("full-access"),
+                shown.contains(id) && shown.contains("Plan") && shown.contains("local"),
                 "{shown}"
             );
             assert!(
@@ -498,7 +488,6 @@ mod tests {
     fn narrow_terminal_rows_distinguish_equal_titles_and_preserve_the_id() {
         let id = "abcde012300000000000000000000001";
         let mut session = row(id, 1, "Run the tests");
-        session.permissions = "full-access".into();
         for columns in [32, 52] {
             for project in ["guide", "pricing"] {
                 session.cwd = format!("/work/{}projects/{project}", "sub/".repeat(20));

@@ -56,7 +56,7 @@ fn session_listings_fit_the_terminal_and_leave_tsv_alone() {
 #[test]
 fn terminal_keys_during_markdown_replay_reach_the_first_live_draft() {
     pty_script(
-        include_str!("approval_pty.py"),
+        include_str!("session_pty.py"),
         &[
             &ev_protocol::API.to_string(),
             "replay",
@@ -66,19 +66,9 @@ fn terminal_keys_during_markdown_replay_reach_the_first_live_draft() {
 }
 
 #[test]
-fn an_approval_retry_keeps_its_choice_and_the_newer_draft() {
-    for scenario in ["refused", "lost-settled", "lost-next"] {
-        pty_script(
-            include_str!("approval_pty.py"),
-            &[&ev_protocol::API.to_string(), scenario],
-        );
-    }
-}
-
-#[test]
 fn switching_sessions_keeps_a_server_upgraded_since_attachment() {
     pty_script(
-        include_str!("approval_pty.py"),
+        include_str!("session_pty.py"),
         &[&ev_protocol::API.to_string(), "navigation"],
     );
 }
@@ -86,15 +76,15 @@ fn switching_sessions_keeps_a_server_upgraded_since_attachment() {
 #[test]
 fn a_current_api_peer_without_guarded_inputs_receives_no_session_writes() {
     pty_script(
-        include_str!("approval_pty.py"),
+        include_str!("session_pty.py"),
         &[&ev_protocol::API.to_string(), "unsupported"],
     );
 }
 
 #[test]
-fn passive_resume_observes_an_approval_without_claiming_or_answering() {
+fn passive_resume_keeps_questions_read_only() {
     pty_script(
-        include_str!("approval_pty.py"),
+        include_str!("session_pty.py"),
         &[&ev_protocol::API.to_string(), "observe"],
     );
 }
@@ -135,7 +125,7 @@ os.close(slave)
 #[test]
 fn static_help_and_quit_work_before_the_first_live_frame() {
     pty_script(
-        include_str!("approval_pty.py"),
+        include_str!("session_pty.py"),
         &[&ev_protocol::API.to_string(), "loading-help"],
     );
 }
@@ -362,7 +352,7 @@ fn plan_preview_distinguishes_the_presented_revision_from_new_edits() {
 #[test]
 fn a_pending_plan_preview_allows_goal_commands_and_drops_results_from_the_old_session() {
     pty_script(
-        include_str!("approval_pty.py"),
+        include_str!("session_pty.py"),
         &[&ev_protocol::API.to_string(), "preview"],
     );
 }
@@ -370,7 +360,7 @@ fn a_pending_plan_preview_allows_goal_commands_and_drops_results_from_the_old_se
 #[test]
 fn refreshed_goal_state_is_not_required_to_protect_a_goal_draft() {
     pty_script(
-        include_str!("approval_pty.py"),
+        include_str!("session_pty.py"),
         &[&ev_protocol::API.to_string(), "goal-draft"],
     );
 }
@@ -378,7 +368,7 @@ fn refreshed_goal_state_is_not_required_to_protect_a_goal_draft() {
 #[test]
 fn an_observer_cannot_take_control_to_clear_an_unseen_goal() {
     pty_script(
-        include_str!("approval_pty.py"),
+        include_str!("session_pty.py"),
         &[&ev_protocol::API.to_string(), "goal-observer"],
     );
 }
@@ -386,7 +376,7 @@ fn an_observer_cannot_take_control_to_clear_an_unseen_goal() {
 #[test]
 fn an_unseen_goal_cannot_be_overwritten_by_a_stale_start() {
     pty_script(
-        include_str!("approval_pty.py"),
+        include_str!("session_pty.py"),
         &[&ev_protocol::API.to_string(), "goal-start"],
     );
 }
@@ -495,9 +485,6 @@ class Provider(http.server.BaseHTTPRequestHandler):
         if 'RUN-SHELL' in text and not any(m.get('role') == 'tool' for m in body['messages']):
             arguments = json.dumps({'command':'sleep 20'})
             self.stream({'tool_calls':[{'index':0,'id':'c1','type':'function','function':{'name':'shell','arguments':arguments}}]}, 'tool_calls')
-        elif 'PREVIEW-FILE' in text and not any(m.get('role') == 'tool' for m in body['messages']):
-            args = {'path':'sample.txt', 'content':'**literal preview**\n  \u202e\x1b[2J'}
-            self.stream({'tool_calls':[{'index':0,'id':'change','type':'function','function':{'name':'write_file','arguments':json.dumps(args)}}]}, 'tool_calls')
         elif 'ASK-TWO-PARTS' in text and not any(m.get('role') == 'tool' for m in body['messages']):
             ask_requested.set()
             assert show_question.wait(15)
@@ -646,7 +633,7 @@ def sessions():
     sid = json.loads(pipe('ask', '--json', title))['session'].encode()
     args = ('sessions', '--last', '1')
     plain = pipe(*args)
-    assert plain.startswith(b'ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE\tPERMISSIONS\n' + sid + b'\t'), plain
+    assert plain.startswith(b'ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE\n' + sid + b'\t'), plain
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
     rendered = tty_command(*args)
     assert b'\t' not in rendered and b'\x1b' not in rendered, rendered
@@ -692,43 +679,6 @@ def interrupt():
     assert session(session_id(start)).get('shells') == 1, 'an interrupt leaves shells running'
     press(b'/quit\r')
     ended(process, 'quit')
-
-def file_approval():
-    process = client('--permissions', 'ask', 'PREVIEW-FILE')
-    def proposal(mark):
-        wait(lambda: 'approve [y/N]> ' in text(mark), 'approval')
-        shown = text(mark)
-        assert shown.count('**literal preview**') == 1, shown
-        assert 'sample.txt' in shown and r'│   \u{202e}\u{1b}[2J' in shown, shown
-        assert b'\x1b[2J' not in raw[mark:]
-    proposal(0)
-    sid = session_id()
-    os.write(master, b'\x04')
-    ended(process, 'detach from approval')
-    assert 'Waiting for approval.' in text() and 'Resume and press Esc' not in text(), text()
-    mark = len(raw)
-    process = client('resume', '--observe', sid)
-    wait(lambda: 'requests approval' in text(mark) and 'observing' in text(mark), 'observed approval')
-    assert 'literal preview' not in text(mark), text(mark)
-    os.write(master, b'\x04')
-    ended(process, 'detach observer')
-    mark = len(raw)
-    process = client('resume', sid)
-    proposal(mark)
-    press(b'\x1b')
-    wait(lambda: 'fixture-answer' in text(mark), 'answer after denial')
-    assert 'sample.txt [declined]' in text(mark), text(mark)
-    assert 'do not retry' not in text(mark) and '[failed]' not in text(mark), text(mark)
-    assert not os.path.exists(os.path.join(root, 'sample.txt'))
-    os.write(master, b'\x04')
-    ended(process, 'detach after denial')
-    mark = len(raw)
-    process = client('resume', sid)
-    wait(lambda: 'fixture-answer' in text(mark), 'replay after denial')
-    assert 'sample.txt [declined]' in text(mark), text(mark)
-    assert 'literal preview' not in text(mark) and 'do not retry' not in text(mark), text(mark)
-    os.write(master, b'\x04')
-    ended(process, 'detach after replay')
 
 def lookup_output(command):
     # a shell result may reach stdout before the old draft has cleared.
@@ -1183,7 +1133,7 @@ def resume():
     process = client()
     wait(lambda: 'session:' in text(start) and session(session_id(start))['status'] == 'idle', 'new session')
     id = session_id(start)
-    assert 'ev  ·  full-access  ·  model: fixture-model\r\n' in text(start), text(start)
+    assert 'ev  ·  model: fixture-model\r\n' in text(start), text(start)
     enter(b'/effort', 'ev: effort:')
     press(b'/quit\r')
     ended(process, 'quit')

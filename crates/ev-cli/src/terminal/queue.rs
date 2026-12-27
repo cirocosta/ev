@@ -52,7 +52,7 @@ impl Ui<'_> {
         if !self.controls() {
             return self.print("ev: take control before editing the queue; draft kept");
         }
-        if self.approval.is_some() || self.question.is_some() {
+        if self.question.is_some() {
             return self
                 .print("ev: finish the pending request before editing the queue; draft kept");
         }

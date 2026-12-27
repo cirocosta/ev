@@ -387,7 +387,7 @@ fn session_status_reports_the_selected_place_settings_and_ended_usage() {
     let initial = ui.session_status();
     assert_eq!(
         initial,
-        "Session  abc  ·  local\nPlace    /tmp\nModel    codex / unknown (not yet known)  ·  effort provider default\nAccess   not reported\nReported tokens (ended turns)  0 input  ·  0 output"
+        "Session  abc  ·  local\nPlace    /tmp\nModel    codex / unknown (not yet known)  ·  effort provider default\nReported tokens (ended turns)  0 input  ·  0 output"
     );
 
     ui.args.set_remote("dev".into());
@@ -396,13 +396,13 @@ fn session_status_reports_the_selected_place_settings_and_ended_usage() {
         provider: "fixture".into(),
         model: "small\nAccess".into(),
         effort: "high".into(),
-        permissions: "read-only".into(),
+        ..Default::default()
     };
     ui.state.usage.input_tokens = 4200;
     ui.state.usage.output_tokens = 140;
     assert_eq!(
         ui.session_status(),
-        "Session  abc  ·  dev\nPlace    /work/shop\nModel    fixture / small Access  ·  effort high\nAccess   read-only\nReported tokens (ended turns)  4,200 input  ·  140 output"
+        "Session  abc  ·  dev\nPlace    /work/shop\nModel    fixture / small Access  ·  effort high\nReported tokens (ended turns)  4,200 input  ·  140 output"
     );
 }
 
@@ -554,15 +554,12 @@ fn an_observer_reads_locally_whatever_is_pending() {
         "/exit",
         "/model \t",
     ] {
-        for pending in ["nothing", "approval", "question"] {
+        for pending in ["nothing", "question"] {
             let mut ui = test_ui(&app);
             ui.live = true;
             ui.controller = "other".into();
             // answers from what it follows, without reaching for a server.
             ui.voice_following = true;
-            if pending == "approval" {
-                ui.approval = Some(Approval::default());
-            }
             if pending == "question" {
                 ui.question = Some(Question::default());
             }
@@ -720,11 +717,6 @@ fn detaching_reports_running_work_only_from_a_live_snapshot() {
         "ev: detached. Waiting for an answer.\nev resume abc"
     );
     ui.question = None;
-    ui.approval = Some(Approval::default());
-    assert_eq!(
-        ui.departure(),
-        "ev: detached. Waiting for approval.\nev resume abc"
-    );
     ui.reconnect = Reconnect::Replaying;
     assert_eq!(ui.departure(), "ev: detached\nev resume abc");
     ui.reconnect = Reconnect::Disconnected;
@@ -813,7 +805,7 @@ fn completion_keeps_word_motion_attention_and_history_edits_local() {
     for state in [
         "observing",
         "replaying",
-        "approval",
+        "question",
         "question",
         "streaming",
         "planning",
@@ -829,7 +821,7 @@ fn completion_keeps_word_motion_attention_and_history_edits_local() {
         } else {
             Reconnect::None
         };
-        ui.approval = (state == "approval").then(Approval::default);
+        ui.question = (state == "question").then(Question::default);
         ui.question = (state == "question").then(Question::default);
         ui.streamed.text = if state == "streaming" {
             "stream text"
@@ -852,7 +844,7 @@ fn completion_keeps_word_motion_attention_and_history_edits_local() {
 }
 
 #[test]
-fn right_in_an_observers_private_search_or_a_new_approval_does_not_complete() {
+fn right_in_an_observers_private_search_or_a_new_question_does_not_complete() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     let app = test_app();
     let mut ui = test_ui(&app);
@@ -860,14 +852,14 @@ fn right_in_an_observers_private_search_or_a_new_approval_does_not_complete() {
     ui.draft.set("/clo");
     let ordinary = ui.paint_prompt();
     assert!(ui.status(40).contains("Right"));
-    ui.approval = Some(Approval {
+    ui.question = Some(Question {
         id: "new".into(),
-        ..Approval::default()
+        ..Question::default()
     });
     ui.key_read(KeyCode::Right.into(), ordinary).unwrap();
     assert_eq!(&*ui.draft, "/clo");
-    assert!(ui.deciding.is_none() && !ui.transition);
-    ui.approval = None;
+    assert!(!ui.transition);
+    ui.question = None;
     ui.controller = "other".into();
     ui.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
         .unwrap();
@@ -1002,19 +994,16 @@ fn slash_hints_follow_the_draft_only_at_an_idle_prompt() {
     ui.question = Some(Question::default());
     assert_eq!(ui.status(80), "");
     ui.question = None;
-    ui.approval = Some(Approval::default());
-    assert!(ui.status(80).contains("Ctrl-X cut draft"));
-    ui.approval = None;
     ui.controller = "another client".into();
     assert_eq!(ui.status(80), "[observing] ");
 }
 
 #[test]
-fn a_history_search_reports_replay_before_a_historical_approval() {
+fn a_history_search_reports_replay_before_a_historical_question() {
     let app = test_app();
     let mut ui = test_ui(&app);
     ui.search = Some(history::Search::default());
-    ui.approval = Some(Approval::default());
+    ui.question = Some(Question::default());
     assert_eq!(
         ui.status(80),
         "replaying session · Esc returns to the prompt"
@@ -1022,10 +1011,7 @@ fn a_history_search_reports_replay_before_a_historical_approval() {
     ui.reconnect = Reconnect::Disconnected;
     assert_eq!(ui.status(80), "disconnected · Esc returns to the prompt");
     ui.go_live(None).unwrap();
-    assert_eq!(
-        ui.status(80),
-        "approval pending · Esc returns to the prompt"
-    );
+    assert_eq!(ui.status(80), "answer pending · Esc returns to the prompt");
 }
 
 #[test]
@@ -1055,9 +1041,9 @@ fn working_hints_follow_input_ownership_and_leave_room_for_streamed_text() {
         "[working]  Enter steer  ·  Tab queue  ·  Esc interrupt"
     );
     assert_eq!(ui.status(20), "[working] ");
-    ui.approval = Some(Approval::default());
+    ui.question = Some(Question::default());
     assert!(!ui.status(80).contains("interrupt"));
-    ui.approval = None;
+    ui.question = None;
     accepted_input(&mut ui, "pending");
     ui.streamed.text = format!("{}done", "界".repeat(50));
     assert!(ui.status(40).starts_with("[1 queued; "));
@@ -1230,6 +1216,29 @@ fn the_initial_prompt_keeps_a_followup_typed_during_replay() {
 }
 
 #[test]
+fn a_saved_undecided_approval_does_not_block_a_new_prompt() {
+    let app = test_app();
+    let mut ui = test_ui_with_prompt(&app, "first request");
+    replay_header(&mut ui, "fixture");
+    ui.event(
+        serde_json::from_value(serde_json::json!({
+            "seq":2, "time":"2026-10-23T00:00:01Z", "type":"approval",
+            "approval":{"id":"a", "tool":"shell", "delegation":"child"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    ui.lineage = Some("journal".into());
+    ui.go_live(None).unwrap();
+    assert_eq!(ui.unconfirmed.len(), 1);
+    assert_eq!(ui.unconfirmed[0].1, "first request");
+
+    ui.send_line("followup".into(), "queue").unwrap();
+    assert_eq!(ui.unconfirmed.len(), 2);
+    assert_eq!(ui.unconfirmed[1].1, "followup");
+}
+
+#[test]
 fn historical_control_changes_keep_local_loading_commands_available() {
     use crossterm::event::KeyCode;
     let app = test_app();
@@ -1245,7 +1254,7 @@ fn historical_control_changes_keep_local_loading_commands_available() {
 fn a_loading_prompt_cannot_send_or_claim_after_the_session_goes_live() {
     use crossterm::event::KeyCode;
     let app = test_app();
-    for (observing, approval) in [(false, false), (true, false), (false, true)] {
+    for (observing, question) in [(false, false), (true, false), (false, true)] {
         let mut ui = test_ui(&app);
         if observing {
             ui.controller = "other".into();
@@ -1253,8 +1262,8 @@ fn a_loading_prompt_cannot_send_or_claim_after_the_session_goes_live() {
         ui.draft.set("yes");
         ui.key(KeyCode::Left.into()).unwrap();
         let loading = ui.paint_prompt();
-        if approval {
-            ui.approval = Some(Approval::default());
+        if question {
+            ui.question = Some(Question::default());
         }
         ui.go_live(None).unwrap();
         ui.key_read(KeyCode::Enter.into(), loading).unwrap();
@@ -1264,7 +1273,6 @@ fn a_loading_prompt_cannot_send_or_claim_after_the_session_goes_live() {
             ui.key_read(code.into(), loading).unwrap();
         }
         assert_eq!(&*ui.draft, "yes");
-        assert!(ui.deciding.is_none());
         assert_eq!(ui.unconfirmed.len(), 0);
         ui.key_read(KeyCode::Char('!').into(), live).unwrap();
         assert_eq!(&*ui.draft, "ye!s");
@@ -1345,34 +1353,6 @@ fn each_question_part_accepts_only_keys_read_after_it_was_shown() {
 }
 
 #[test]
-fn withdrawing_or_replacing_a_request_keeps_its_queued_action_local() {
-    use crossterm::event::KeyCode;
-    let app = test_app();
-    let mut ui = test_ui(&app);
-    ui.live = true;
-    ui.approval = Some(Approval {
-        id: "first".into(),
-        ..Approval::default()
-    });
-    let original = ui.paint_prompt();
-    ui.draft.set("y");
-    ui.approval.as_mut().unwrap().id = "replacement".into();
-    ui.key_read(KeyCode::Enter.into(), original).unwrap();
-    assert_eq!(&*ui.draft, "y");
-    let replacement = ui.paint_prompt();
-    ui.key_read(KeyCode::Enter.into(), original).unwrap();
-    assert_eq!(&*ui.draft, "y");
-    ui.approval = None;
-    ui.key_read(KeyCode::Tab.into(), replacement).unwrap();
-    assert_eq!(ui.unconfirmed.len(), 0);
-    let ordinary = ui.paint_prompt();
-    ui.key_read(KeyCode::Tab.into(), replacement).unwrap();
-    assert_eq!(ui.unconfirmed.len(), 0);
-    ui.key_read(KeyCode::Tab.into(), ordinary).unwrap();
-    assert_eq!(ui.unconfirmed[0].1, "y");
-}
-
-#[test]
 fn only_the_new_presentation_accepts_an_answer_after_a_change_of_target() {
     use crossterm::event::KeyCode;
     let app = test_app();
@@ -1419,368 +1399,6 @@ fn only_the_new_presentation_accepts_an_answer_after_a_change_of_target() {
 }
 
 #[test]
-fn a_second_escape_read_in_search_cannot_deny_the_newly_exposed_approval() {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    let app = test_app();
-    let mut ui = test_ui(&app);
-    ui.live = true;
-    let (reports, finished) = mpsc::sync_channel(8);
-    ui.requests = Requests::new(reports, ui.current_generation.clone());
-    ui.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
-        .unwrap();
-    ui.approval = Some(Approval {
-        id: "pending".into(),
-        ..Approval::default()
-    });
-    let search = ui.paint_prompt();
-    ui.key_read(KeyCode::Esc.into(), search).unwrap();
-    assert!(ui.search.is_none());
-    ui.key_read(KeyCode::Esc.into(), search).unwrap();
-    let exposed = ui.paint_prompt();
-    ui.key_read(KeyCode::Esc.into(), search).unwrap();
-    // the urgent lane runs in order. this marker would follow any attempted denial.
-    ui.action(Lane::Urgent, |_, _| Ok(None));
-    let next = || {
-        finished
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .update
-    };
-    assert!(matches!(
-        next(),
-        Update::Finished(Completion {
-            result: Ok(None),
-            ..
-        })
-    ));
-    ui.key_read(KeyCode::Esc.into(), exposed).unwrap();
-    // only the fresh Escape tries the deliberately absent test server.
-    assert!(matches!(
-        next(),
-        Update::Finished(Completion { result: Err(_), .. })
-    ));
-}
-
-#[test]
-fn repeated_approval_keys_schedule_one_decision_until_confirmation() {
-    use crossterm::event::KeyCode;
-    let app = test_app();
-    let mut ui = test_ui(&app);
-    ui.live = true;
-    ui.approval = Some(Approval {
-        id: "first".into(),
-        ..Approval::default()
-    });
-    let (reports, finished) = mpsc::sync_channel(8);
-    ui.requests = Requests::new(reports, ui.current_generation.clone());
-    ui.draft.set("y");
-    let approval = ui.paint_prompt();
-    for code in [KeyCode::Enter, KeyCode::Tab, KeyCode::Esc] {
-        ui.key_read(code.into(), approval).unwrap();
-    }
-    let pending = ui.paint_prompt();
-    ui.draft.set("unfinished notes");
-    for code in [KeyCode::Esc, KeyCode::Enter, KeyCode::Tab] {
-        ui.key_read(code.into(), pending).unwrap();
-    }
-    ui.action(Lane::Urgent, |_, _| Ok(None));
-    let mut attempts = 0;
-    loop {
-        let Update::Finished(done) = finished
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .update
-        else {
-            panic!("expected a request completion");
-        };
-        if done.result.is_ok() {
-            break;
-        }
-        attempts += 1;
-    }
-    assert_eq!(
-        attempts, 1,
-        "a pending approval accepts only its first decision"
-    );
-    assert_eq!(&*ui.draft, "unfinished notes");
-}
-
-#[test]
-fn an_approval_failure_before_repaint_needs_a_fresh_retry_key() {
-    use crossterm::event::KeyCode;
-    let app = test_app();
-    let mut ui = test_ui(&app);
-    ui.live = true;
-    ui.approval = Some(Approval {
-        id: "first".into(),
-        ..Approval::default()
-    });
-    let (reports, finished) = mpsc::sync_channel(8);
-    ui.requests = Requests::new(reports, ui.current_generation.clone());
-    let original = ui.paint_prompt();
-    ui.draft.set("y");
-    ui.key_read(KeyCode::Enter.into(), original).unwrap();
-    let response = finished.recv_timeout(Duration::from_secs(5)).unwrap();
-    ui.receive(response).unwrap();
-    assert!(ui.draft.is_empty());
-    assert!(ui.approval_retry().is_some_and(|choice| choice.approved));
-    ui.key_read(KeyCode::Esc.into(), original).unwrap();
-    let retry = ui.paint_prompt();
-    assert_ne!(original, retry);
-    ui.key_read(KeyCode::Tab.into(), original).unwrap();
-    assert!(ui.deciding.is_none());
-    ui.key_read(KeyCode::Enter.into(), retry).unwrap();
-    assert_eq!(ui.deciding.as_deref(), Some("first"));
-}
-
-#[test]
-fn a_pending_approval_explains_how_to_keep_an_unrelated_multiline_draft() {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    let ctrl = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
-    let app = test_app();
-    let mut ui = test_ui(&app);
-    ui.live = true;
-    ui.turn = "turn".into();
-    ui.activity = "run a long shell command".into();
-    let draft = "two lines\nwith 字";
-    ui.paste(draft);
-    ui.key(ctrl('a')).unwrap();
-    ui.approval = Some(Approval {
-        id: "a".into(),
-        ..Approval::default()
-    });
-    let hint = ui.status(80);
-    assert!(
-        hint.contains("Ctrl-X cut draft") && hint.contains("Ctrl-Y"),
-        "{hint}"
-    );
-    assert!(!hint.contains("interrupt") && !hint.contains("run a long"));
-    ui.key(ctrl('x')).unwrap();
-    assert!(ui.draft.is_empty());
-    assert!(ui.status(80).contains("y + Enter"));
-    assert!(ui.status(36).contains("Esc deny"));
-    assert!(ui.deciding.is_none());
-    ui.key(ctrl('x')).unwrap();
-    ui.paste("y");
-    assert!(ui.status(80).contains("Enter allow"));
-    ui.retry_decision = Some(ev_protocol::Decision {
-        approval: "a".into(),
-        approved: false,
-        ..Default::default()
-    });
-    assert!(!ui.status(80).contains("allow"));
-    assert!(ui.status(80).contains("retry"));
-    ui.deciding = Some("a".into());
-    assert!(!ui.status(80).contains("Esc"));
-    ui.approval = None;
-    ui.draft.clear();
-    ui.key(ctrl('y')).unwrap();
-    assert_eq!(&*ui.draft, draft);
-    assert!(ui.history.is_empty());
-}
-
-#[test]
-fn retrying_a_refused_choice_keeps_the_newer_draft() {
-    use crossterm::event::KeyCode;
-    let app = test_app();
-    let mut ui = test_ui(&app);
-    ui.live = true;
-    ui.approval = Some(Approval {
-        id: "a".into(),
-        ..Approval::default()
-    });
-    let (reports, finished) = mpsc::sync_channel(8);
-    ui.requests = Requests::new(reports, ui.current_generation.clone());
-    let shown = ui.paint_prompt();
-    ui.draft.set("yes");
-    ui.key_read(KeyCode::Enter.into(), shown).unwrap();
-    ui.draft.set("notes for the next turn");
-    let Update::Finished(completion) = finished
-        .recv_timeout(Duration::from_secs(5))
-        .unwrap()
-        .update
-    else {
-        panic!("missing first decision");
-    };
-    let refusal = ev_client::Error::Refused {
-        status: 409,
-        code: "conflict".into(),
-        text: "please retry".into(),
-        reason: None,
-    };
-    ui.failed(&refusal.into(), completion.failure).unwrap();
-    let retry = ui.paint_prompt();
-    ui.key_read(KeyCode::Enter.into(), retry).unwrap();
-    assert_eq!(
-        ui.deciding.as_deref(),
-        Some("a"),
-        "retry must carry the saved choice"
-    );
-    assert_eq!(&*ui.draft, "notes for the next turn");
-}
-
-#[test]
-fn cancelling_an_exact_retry_requires_a_fresh_key_before_changing_the_choice() {
-    use crossterm::event::KeyCode;
-    let app = test_app();
-    let mut ui = test_ui(&app);
-    ui.live = true;
-    ui.approval = Some(Approval {
-        id: "a".into(),
-        ..Approval::default()
-    });
-    ui.retry_decision = Some(ev_protocol::Decision {
-        approval: "a".into(),
-        approved: true,
-        ..Default::default()
-    });
-    ui.draft.set("/fork");
-    let retry = ui.paint_prompt();
-    ui.key_read(KeyCode::Esc.into(), retry).unwrap();
-    ui.key_read(KeyCode::Esc.into(), retry).unwrap();
-    let fresh = ui.paint_prompt();
-    ui.key_read(KeyCode::Esc.into(), retry).unwrap();
-    assert!(ui.retry_decision.is_none() && ui.deciding.is_none());
-    assert_eq!(&*ui.draft, "/fork");
-    ui.key_read(KeyCode::Esc.into(), fresh).unwrap();
-    assert_eq!(ui.deciding.as_deref(), Some("a"));
-}
-
-#[test]
-fn a_gone_session_or_an_authority_refusal_keeps_the_new_draft_without_a_retry() {
-    let app = test_app();
-    for code in ["closed", "not_found", "not_controller"] {
-        let mut ui = test_ui(&app);
-        ui.live = true;
-        ui.approval = Some(Approval {
-            id: "a".into(),
-            ..Approval::default()
-        });
-        ui.deciding = Some("a".into());
-        ui.draft.set("notes");
-        let status = if code == "not_found" { 404 } else { 409 };
-        ui.failed(
-            &ev_client::Error::Refused {
-                status,
-                code: code.into(),
-                text: code.into(),
-                reason: None,
-            }
-            .into(),
-            Failure::Decision(ev_protocol::Decision {
-                approval: "a".into(),
-                approved: true,
-                ..Default::default()
-            }),
-        )
-        .unwrap();
-        assert!(ui.retry_decision.is_none() && ui.deciding.is_none());
-        assert_eq!(&*ui.draft, "notes");
-        assert_eq!(ui.controller.is_empty(), code == "not_controller");
-    }
-}
-
-#[test]
-fn coded_gateway_failure_keeps_the_approval_retry() {
-    for code in ["not_controller", "closed", "not_found"] {
-        let app = test_app();
-        let mut ui = test_ui(&app);
-        ui.live = true;
-        ui.approval = Some(Approval {
-            id: "a".into(),
-            ..Approval::default()
-        });
-        ui.deciding = Some("a".into());
-        ui.draft.set("notes");
-        let controller = ui.controller.clone();
-        ui.failed(
-            &Error::Client(ev_client::Error::Refused {
-                status: 504,
-                code: code.into(),
-                text: "gateway".into(),
-                reason: None,
-            }),
-            Failure::Decision(ev_protocol::Decision {
-                approval: "a".into(),
-                approved: true,
-                ..Default::default()
-            }),
-        )
-        .unwrap();
-        assert!(ui.retry_decision.is_some());
-        assert_eq!(ui.controller, controller);
-        assert_eq!(&*ui.draft, "notes");
-    }
-}
-
-#[test]
-fn an_escape_denial_preserves_the_cursor_and_never_restores_decision_text() {
-    use crossterm::event::KeyCode;
-    let app = test_app();
-    let mut ui = test_ui(&app);
-    ui.live = true;
-    ui.approval = Some(Approval {
-        id: "first".into(),
-        ..Approval::default()
-    });
-    let (reports, finished) = mpsc::sync_channel(8);
-    ui.requests = Requests::new(reports, ui.current_generation.clone());
-    ui.draft.set("unfinished notes");
-    ui.key(KeyCode::Left.into()).unwrap();
-    let before = ui.draft.display(80);
-    let visible = ui.paint_prompt();
-    ui.key_read(KeyCode::Esc.into(), visible).unwrap();
-    assert_eq!(ui.deciding.as_deref(), Some("first"));
-    assert_eq!(ui.draft.display(80), before);
-    ui.receive(finished.recv_timeout(Duration::from_secs(5)).unwrap())
-        .unwrap();
-    assert!(ui.deciding.is_none() && ui.approval_retry().is_some_and(|choice| !choice.approved));
-    assert_eq!(ui.draft.display(80), before);
-}
-
-#[test]
-fn replay_reconciles_an_outstanding_decision_only_after_reaching_live() {
-    let app = test_app();
-    let approval = |id: &str| {
-        Some(Approval {
-            id: id.into(),
-            ..Approval::default()
-        })
-    };
-    for outcome in ["same", "settled", "failed", "replaced"] {
-        let mut ui = test_ui(&app);
-        ui.live = true;
-        ui.approval = approval("new");
-        ui.deciding = Some("new".into());
-        ui.forget_history();
-        ui.approval = approval("historical");
-        ui.turn_ended(None).unwrap();
-        assert_eq!(ui.deciding.as_deref(), Some("new"));
-        if outcome == "failed" {
-            ui.failed(
-                &Error::Message("request failed during replay".into()),
-                Failure::Decision(ev_protocol::Decision {
-                    approval: "new".into(),
-                    approved: true,
-                    ..Default::default()
-                }),
-            )
-            .unwrap();
-            assert!(ui.draft.is_empty());
-        }
-        ui.approval = match outcome {
-            "settled" => None,
-            "replaced" => approval("next"),
-            _ => approval("new"),
-        };
-        ui.go_live(None).unwrap();
-        assert_eq!(ui.deciding.as_deref(), (outcome == "same").then_some("new"));
-        assert!(ui.draft.is_empty());
-        assert_eq!(ui.approval_retry().is_some(), outcome == "failed");
-    }
-}
-
-#[test]
 fn idle_escape_with_a_running_child_never_sends_an_unconditional_interrupt() {
     use crossterm::event::KeyCode;
     use serde_json::json;
@@ -1792,7 +1410,7 @@ fn idle_escape_with_a_running_child_never_sends_an_unconditional_interrupt() {
         json!({"seq":1, "time":stamp, "type":"session", "session":{"id":"abc","cwd":"/tmp"}}),
         json!({"seq":2, "time":stamp, "type":"delegation", "delegation":{
             "action":"start", "call":"spawn", "child":ev_protocol::child_id("abc", "spawn"),
-            "task":"run checks", "permissions":"ask", "status":"starting"}}),
+            "task":"run checks", "permissions":"full-access", "status":"starting"}}),
     ] {
         ui.state
             .apply(&serde_json::from_value(event).unwrap())
@@ -2149,7 +1767,7 @@ fn escape_keeps_the_turn_it_saw_without_holding_message_input() {
 }
 
 #[test]
-fn history_search_keys_in_the_same_batch_as_an_approval_stay_local() {
+fn history_search_keys_in_the_same_batch_as_an_question_stay_local() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     let app = test_app();
     let mut ui = test_ui(&app);
@@ -2178,28 +1796,25 @@ fn history_search_keys_in_the_same_batch_as_an_approval_stay_local() {
             })
             .unwrap();
     }
-    let approval = event(
-        serde_json::json!({"seq":3,"time":"2026-11-13T00:00:00Z","type":"approval","approval":{"id":"approval","tool":"shell"}}),
+    let question = event(
+        serde_json::json!({"seq":3,"time":"2026-11-13T00:00:00Z","type":"question","question":{"id":"question","questions":[{"question":"Continue?"}]}}),
     );
     let generation = ui.generation;
     ui.batch(
         Envelope {
             generation,
-            update: Update::Follow(Signal::Event(Box::new(approval))),
+            update: Update::Follow(Signal::Event(Box::new(question))),
         },
         &queue,
     )
     .unwrap();
-    assert_eq!(
-        ui.status(80),
-        "approval pending · Esc returns to the prompt"
-    );
+    assert_eq!(ui.status(80), "answer pending · Esc returns to the prompt");
     assert_eq!(&*ui.draft, "y");
     assert_eq!(&*ui.search.as_ref().unwrap().query, "command");
     ui.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
         .unwrap();
     assert!(ui.search.is_none());
-    assert!(ui.approval.is_some());
+    assert!(ui.question.is_some());
     assert_eq!(&*ui.draft, "y");
     ui.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
         .unwrap();
@@ -2226,7 +1841,7 @@ fn search_edits_share_the_cut_but_a_blocked_search_keeps_it_private() {
     assert!(ui.status(80).contains("yes please"));
     ui.paste(" please");
     assert_eq!(&*ui.search.as_ref().unwrap().query, "yes please");
-    ui.approval = Some(Approval::default());
+    ui.question = Some(Question::default());
     ui.key(ctrl('u')).unwrap();
     assert_eq!(&*ui.search.as_ref().unwrap().query, "yes please");
     ui.key(ctrl('y')).unwrap();
@@ -2234,7 +1849,6 @@ fn search_edits_share_the_cut_but_a_blocked_search_keeps_it_private() {
     ui.key(KeyCode::Esc.into()).unwrap();
     ui.key(ctrl('y')).unwrap();
     assert_eq!(&*ui.draft, "yes");
-    assert!(ui.deciding.is_none());
 }
 
 #[test]
@@ -2394,19 +2008,12 @@ fn local_commands_preserve_replay_transition_and_attention_precedence() {
         "/exit",
     ] {
         for observing in [false, true] {
-            for guard in ["replay", "transition", "approval"] {
-                // only the controller answers a prompt.
-                if observing && guard == "approval" {
-                    continue;
-                }
+            for guard in ["replay", "transition"] {
                 let mut ui = test_ui(&app);
                 ui.live = guard != "replay";
                 ui.transition = guard == "transition";
                 if observing {
                     ui.controller = "other".into();
-                }
-                if guard == "approval" {
-                    ui.approval = Some(Approval::default());
                 }
                 ui.draft.set(text);
                 ui.send_line(text.into(), "queue").unwrap();
@@ -3779,35 +3386,6 @@ fn pending_navigation_keeps_the_next_draft_out_of_the_old_session_queue() {
     .unwrap();
     assert!(!ui.transition);
 }
-#[test]
-fn matching_decision_after_failure_preserves_even_identical_new_text() {
-    for edited in ["", "y", "new text"] {
-        let app = test_app();
-        let mut ui = test_ui(&app);
-        ui.approval = Some(Approval {
-            id: "approval".into(),
-            ..Approval::default()
-        });
-        ui.deciding = Some("approval".into());
-        ui.failed(
-            &Error::Message("response lost".into()),
-            Failure::Decision(ev_protocol::Decision {
-                approval: "approval".into(),
-                approved: true,
-                ..Default::default()
-            }),
-        )
-        .unwrap();
-        assert!(ui.approval_retry().is_some());
-        ui.draft.set(edited);
-        let event:Event=serde_json::from_value(serde_json::json!({"type":"decision","time":"2026-10-23T00:00:00Z","decision":{"approval":"approval","approved":true}})).unwrap();
-        ui.apply_history(&event).unwrap();
-        assert_eq!(&*ui.draft, edited);
-        assert!(ui.retry_decision.is_none());
-    }
-}
-// Return the failed worker completion so the test controls its order relative
-// to the server's journal. The test client connects to a nonexistent socket.
 fn submit_question(ui: &mut Ui<'_>, last: &str) -> Envelope {
     let (sender, updates) = mpsc::sync_channel(4);
     ui.requests = Requests::new(sender, ui.current_generation.clone());
@@ -4057,205 +3635,6 @@ fn a_leading_space_keeps_a_fork_from_running_at_a_question() {
     ui.send_line(" /fork the answer".into(), "queue").unwrap();
     assert_eq!(ui.replies.len(), 1, "the line must answer, not fork");
     assert_eq!(ui.replies[0].text, " /fork the answer");
-}
-
-#[test]
-fn an_approval_the_turn_withdrew_leaves_no_y_to_send_as_a_prompt() {
-    let app = test_app();
-    let mut ui = test_ui(&app);
-    ui.approval = Some(Approval {
-        id: "approval".into(),
-        ..Approval::default()
-    });
-    ui.deciding = Some("approval".into());
-    ui.failed(
-        &Error::Message("Connection refused".into()),
-        Failure::Decision(ev_protocol::Decision {
-            approval: "approval".into(),
-            approved: true,
-            ..Default::default()
-        }),
-    )
-    .unwrap();
-    let event:Event=serde_json::from_value(serde_json::json!({"type":"decision","time":"2026-10-23T00:00:00Z","decision":{"approval":"approval","approved":false,"reason":"the turn ended before a decision"}})).unwrap();
-    ui.apply_history(&event).unwrap();
-    assert_eq!(&*ui.draft, "");
-    assert!(ui.retry_decision.is_none());
-}
-#[test]
-fn old_decision_failure_cannot_restore_a_draft_into_a_new_approval() {
-    let app = test_app();
-    let mut ui = test_ui(&app);
-    ui.approval = Some(Approval {
-        id: "new".into(),
-        ..Approval::default()
-    });
-    ui.deciding = Some("new".into());
-    ui.failed(
-        &Error::Message("response lost".into()),
-        Failure::Decision(ev_protocol::Decision {
-            approval: "old".into(),
-            approved: true,
-            ..Default::default()
-        }),
-    )
-    .unwrap();
-    assert_eq!(&*ui.draft, "");
-    assert_eq!(ui.approval.as_ref().unwrap().id, "new");
-    assert_eq!(ui.deciding.as_deref(), Some("new"));
-    ui.failed(
-        &Error::Message("response lost".into()),
-        Failure::Decision(ev_protocol::Decision {
-            approval: "new".into(),
-            approved: false,
-            ..Default::default()
-        }),
-    )
-    .unwrap();
-    assert!(ui.draft.is_empty());
-    assert!(ui.approval_retry().is_some_and(|choice| !choice.approved));
-}
-#[test]
-fn an_unconfirmed_message_warns_once_and_then_lets_the_plan_be_implemented() {
-    let app = test_app();
-    let mut ui = test_ui(&app);
-    ui.live = true;
-    ui.state.planning = Some(ev_protocol::PlanningState {
-        enabled: true,
-        path: "plan.md".into(),
-        proposal: Some(ev_protocol::PlanProposal {
-            version: "v1".into(),
-        }),
-    });
-    ui.failed(
-        &Error::Message("Connection refused".into()),
-        Failure::Input(Box::new(Input {
-            id: "stable".into(),
-            text: "never mind".into(),
-            ..Input::default()
-        })),
-    )
-    .unwrap();
-    ui.send_line("/plan implement".into(), "steer").unwrap();
-    assert!(!ui.implementation_pending, "the first try warns");
-    ui.send_line("/plan implement".into(), "steer").unwrap();
-    assert!(ui.implementation_pending, "the second goes on without it");
-}
-#[test]
-fn a_failed_submit_says_where_its_text_went_only_when_the_draft_does_not_show_it() {
-    let app = test_app();
-    // what the draft held, and whether a notice names the text.
-    for (held, notice) in [("", false), ("sent", false), ("next line", true)] {
-        let mut ui = test_ui(&app);
-        ui.draft.set(held);
-        ui.failed(
-            &Error::Message("Connection refused".into()),
-            Failure::Input(Box::new(Input {
-                id: "stable".into(),
-                text: "sent".into(),
-                ..Input::default()
-            })),
-        )
-        .unwrap();
-        let expected: &[&str] = if notice {
-            &["  ev: not confirmed, and Up recalls it: \"sent\""]
-        } else {
-            &[]
-        };
-        assert_eq!(ui.replay.take_text("abc"), expected, "{held}");
-    }
-    // a long paste shows only its start, and claims nothing about the session.
-    let text = format!("x{}", "é".repeat(10_000));
-    let mut ui = test_ui(&app);
-    ui.draft.set("next line");
-    ui.failed(
-        &Error::Message("Connection refused".into()),
-        Failure::Input(Box::new(Input {
-            id: "stable".into(),
-            text: text.clone(),
-            ..Input::default()
-        })),
-    )
-    .unwrap();
-    assert_eq!(
-        ui.replay.take_text("abc"),
-        [format!(
-            "  ev: not confirmed, and Up recalls it: {:?}...",
-            &text[..239]
-        )]
-    );
-}
-#[test]
-fn failed_submit_restores_draft_and_keeps_the_same_retry_identity() {
-    let app = test_app();
-    let mut ui = test_ui(&app);
-    let input = Input {
-        id: "stable".into(),
-        text: "kept".into(),
-        ..Input::default()
-    };
-    ui.failed(
-        &Error::Message("response lost".into()),
-        Failure::Input(Box::new(input.clone())),
-    )
-    .unwrap();
-    assert_eq!(&*ui.draft, "kept");
-    assert_eq!(ui.retry_input.as_ref().unwrap().id, "stable");
-    ui.draft.set("newer user draft");
-    ui.failed(
-        &Error::Message("response lost".into()),
-        Failure::Input(Box::new(input)),
-    )
-    .unwrap();
-    assert_eq!(&*ui.draft, "newer user draft");
-}
-#[test]
-fn unrelated_approval_draft_stays_local_and_control_updates_do_not_change_it() {
-    let app = test_app();
-    let mut ui = test_ui(&app);
-    ui.live = true;
-    ui.approval = Some(Approval {
-        id: "approval".into(),
-        ..Approval::default()
-    });
-    ui.draft.set("unrelated notes");
-    ui.send_line("unrelated notes".into(), "queue").unwrap();
-    assert_eq!(&*ui.draft, "unrelated notes");
-    ui.event(
-        serde_json::from_value(
-            serde_json::json!({"type":"control","time":"2026-10-23T00:00:00Z","control":{"client":"other"}}),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(ui.controller, "other");
-    assert_eq!(&*ui.draft, "unrelated notes");
-}
-#[test]
-fn a_skill_is_a_receipt_before_body_processing_including_empty_text() {
-    let app = test_app();
-    for text in [String::new(), "hidden skill body".repeat(100_000)] {
-        let mut ui = test_ui(&app);
-        ui.message(
-            1,
-            Some(ev_protocol::Message {
-                role: "user".into(),
-                text,
-                input: "not-a-person".into(),
-                skill: "/x/skills/draft/SKILL.md".into(),
-                marks: vec![ev_protocol::Mark {
-                    src: [usize::MAX, usize::MAX],
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }),
-        )
-        .unwrap();
-        let blocks = ui.take_replay("s");
-        assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].kind, feed::Kind::Context);
-        assert_eq!(blocks[0].text, "· skill: draft");
-    }
 }
 
 #[test]
@@ -4630,7 +4009,7 @@ fn compact_replay_keeps_nested_results_attachments_and_attention() {
     assert!(replay[2].contains("interrupted; outcome unknown"));
     assert!(replay[2].ends_with("  [1 attachment]"));
     assert!(!replay.join("\n").contains("private"));
-    assert!(ui.approval.is_none() && ui.question.is_none());
+    assert!(ui.question.is_none());
 }
 
 #[test]

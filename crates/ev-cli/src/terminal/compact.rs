@@ -1,10 +1,9 @@
 //! Compact tool rows are a bounded projection of recorded calls and results.
-mod proposal;
 mod recorded;
 mod test_run;
 use super::{feed, output};
 use ev_protocol::{Facts, Run, ToolCall};
-pub(super) use recorded::{recorded_row, refusals};
+pub(super) use recorded::recorded_row;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use unicode_segmentation::UnicodeSegmentation;
@@ -24,8 +23,6 @@ struct Call {
     calls: usize,
     failed: usize,
     unique: bool,
-    declined: bool,
-    proposal: Option<proposal::Proposal>,
 }
 
 impl Call {
@@ -131,8 +128,7 @@ impl Tools {
     }
 
     fn record(&mut self, parent: &str, call: &ToolCall) {
-        // approvals have a call id but no parent id. never guess between
-        // direct and nested calls, even after one of them has finished.
+        // do not attribute output when direct and nested calls share an ID.
         let mut unique = true;
         self.pending.retain_mut(|pending| {
             if pending.id != call.id {
@@ -140,7 +136,6 @@ impl Tools {
             }
             unique = false;
             pending.unique = false;
-            pending.proposal = None;
             pending.parent != parent
         });
         if self.pending.len() == PENDING {
@@ -157,10 +152,6 @@ impl Tools {
             calls: 0,
             failed: 0,
             unique,
-            declined: false,
-            proposal: unique
-                .then(|| proposal::Proposal::from_call(call))
-                .flatten(),
         });
         if let Some(program) = self.program(parent) {
             program.calls += 1;
@@ -242,18 +233,8 @@ impl Tools {
             .map_or_else(|| one_line(result.id), Call::detail);
         let action = call.as_ref().map_or("", |call| call.action.as_str());
         let mut summary = Summary::new(result, detail);
-        let declined = call.as_ref().is_some_and(|call| call.declined)
-            && result.failed
-            && !result.interrupted
-            && !result.skipped
-            && result.facts.is_none();
         let shell = name == "shell" || result.facts.is_some_and(|facts| facts.shell.is_some());
-        let output = if declined {
-            // the tool's refusal text gives the model guidance on alternatives.
-            summary.status = "declined".into();
-            summary.attention = false;
-            None
-        } else if shell {
+        let output = if shell {
             let preview_width =
                 ((human_shell && name == "shell" && matches!(action, "run" | "poll"))
                     || result.background_poll.is_some())
@@ -283,7 +264,6 @@ impl Tools {
             return String::new();
         }
         if result.failed
-            && !declined
             && output.is_none()
             && summary.reason.is_empty()
             && (!shell || result.failed_tests().is_none())

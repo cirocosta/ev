@@ -685,9 +685,9 @@ mod tests {
                 user(call, call),
                 calls(call, "subagent"),
                 json!({"type":"delegation","delegation":{"action":"start","call":call,
-                    "child":child,"task":"test","permissions":"ask","status":"starting"}}),
+                    "child":child,"task":"test","permissions":"full-access","status":"starting"}}),
                 result(call, ""),
-                json!({"type":"delegation","delegation":{"action":"update","child":child,"status":status}}),
+                json!({"type":"delegation","delegation":{"action":"update","child":child,"permissions":"full-access","status":status}}),
                 message(&json!({"role":"user","delegation":child,"text":report})),
                 says(call),
                 end(call, "done", ""),
@@ -717,7 +717,7 @@ mod tests {
             let child = ev_protocol::child_id("abc", call);
             json!({"type":"delegation","delegation":{
                 "action":action,"call":call,"child":child,"task":"test",
-                "permissions":"ask","status":status
+                "permissions":"full-access","status":status
             }})
         };
         let history = history(&[
