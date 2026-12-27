@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::directory::SessionKey;
 use crate::firehose::journal::Journal;
 use crate::row::RowBody;
-use crate::session::Folder;
+use crate::session::{Folder, SessionSnap};
 use crate::source::Signal;
 
 fn event(seq: u64, kind: &str, payload: &Value) -> Signal {
@@ -105,7 +105,38 @@ pub(super) fn child_update(run: &mut Run) {
 /// Only time the parent's publication: each open child has already routed a
 /// fresh generation, and none of those generations changed the rows.
 pub(super) fn copublish(run: &mut Run) {
-    const COUNT: usize = 1024;
+    let (mut parent, mut children, open) = open_children(1024);
+    for _ in 0..100 {
+        for (key, child) in children.iter_mut().rev() {
+            parent.child_snapshot(key, &Arc::new(child.snapshot(Duration::ZERO)));
+        }
+        let shown = run.sample(|| parent.snapshot(Duration::ZERO));
+        assert!(!shown.full && shown.changes.is_empty());
+        assert_eq!(shown.rows.len(), open.rows.len());
+    }
+}
+
+/// Route fresh snapshots in reverse slot order. Neither child folding nor
+/// the parent's publication belongs in the measured interval.
+pub(super) fn route(run: &mut Run) {
+    let (mut parent, mut children, _) = open_children(256);
+    for _ in 0..100 {
+        let inputs: Vec<_> = children
+            .iter_mut()
+            .rev()
+            .map(|(key, child)| (key.clone(), Arc::new(child.snapshot(Duration::ZERO))))
+            .collect();
+        run.sample(|| {
+            for (key, snap) in &inputs {
+                parent.child_snapshot(key, snap);
+            }
+        });
+        assert!(parent.has_pending());
+        drop(parent.snapshot(Duration::ZERO));
+    }
+}
+
+fn open_children(count: usize) -> (Folder, Vec<(SessionKey, Folder)>, SessionSnap) {
     let mut journal = Journal::new(17, "parent", "/work");
     let mut parent = Folder::for_session(&SessionKey::new("m", "parent"), "".into());
     let mut batch = Vec::new();
@@ -113,9 +144,9 @@ pub(super) fn copublish(run: &mut Run) {
         journal.step(&mut batch, false);
     }
     parent.apply(batch);
-    let mut children = Vec::with_capacity(COUNT);
+    let mut children = Vec::with_capacity(count);
     let mut seq = journal.seq();
-    for i in 0..COUNT {
+    for i in 0..count {
         let call = format!("spawn{i}");
         let key = delegate(&mut parent, "parent", &call, seq);
         seq += 3;
@@ -133,17 +164,10 @@ pub(super) fn copublish(run: &mut Run) {
             parent.inline_child(row.id, true);
         }
     }
-    assert_eq!(parent.take_actions().len(), COUNT);
+    assert_eq!(parent.take_actions().len(), count);
     for (key, child) in &mut children {
         parent.child_snapshot(key, &Arc::new(child.snapshot(Duration::ZERO)));
     }
     let open = parent.snapshot(Duration::ZERO);
-    for _ in 0..100 {
-        for (key, child) in children.iter_mut().rev() {
-            parent.child_snapshot(key, &Arc::new(child.snapshot(Duration::ZERO)));
-        }
-        let shown = run.sample(|| parent.snapshot(Duration::ZERO));
-        assert!(!shown.full && shown.changes.is_empty());
-        assert_eq!(shown.rows.len(), open.rows.len());
-    }
+    (parent, children, open)
 }
