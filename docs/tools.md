@@ -369,8 +369,9 @@ one, and checks again before sending.
 Writes (including issue edits, comments, reviews, labels, and marking a
 PR ready) require a human decision even in full-access sessions. The write
 preview shows the effective GitHub account and destination; if either changes
-before dispatch, ev refuses the write. `get_job_log` also requires approval
-because the excerpt enters model context and the session journal. Supply a
+before dispatch, ev refuses the write. `get_job_log` puts an excerpt in model
+context and the session journal: full-access sessions read it without asking,
+`ask` sessions ask first, and read-only sessions refuse it. Supply a
 unique 32-character lowercase hex `operation_id` for each intended write.
 If delivery is uncertain, use `get_operation` with the same repository and
 ID. This is an observation, not a dispatcher. An unknown result or a
