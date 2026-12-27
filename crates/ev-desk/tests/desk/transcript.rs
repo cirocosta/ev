@@ -1091,6 +1091,43 @@ fn holding_a_clamped_splitter_during_resize_preserves_the_preference() {
 }
 
 #[test]
+fn scrolling_one_journal_row_reuses_the_other_rows() {
+    use ev_desk::theme::height;
+    use ev_host::{Event, Scroll, ScrollUnit};
+
+    let text = "the same long summary fills the width of the transcript ".repeat(3);
+    let mut rig = transcript(
+        &common::journal(&[(text.as_str(), text.as_str()); 24]),
+        None,
+    );
+    let picked = page(&mut rig).picked();
+    let center = rig.center_of("Lines").unwrap();
+    let mut scroll = |dy| {
+        rig.send(Event::Scroll(
+            Scroll::new((0.0, dy), ScrollUnit::Pixels).with_position((center.x, center.y)),
+        ));
+        assert!(rig.frame_once());
+        let emitted = rig.script.handler().stats().instances_emitted;
+        rig.pump();
+        let geometry = rig.script.handler().geometry();
+        let first = (0..geometry.len())
+            .filter_map(|at| geometry.node(at))
+            .find(|node| node.label().starts_with("Line "))
+            .expect("a journal row");
+        (emitted, first.label().to_owned())
+    };
+    // Compare a whole new viewport with admitting just one row at its edge.
+    let (full, before) = scroll(40.0 * height::CONTROL);
+    let (step, after) = scroll(height::CONTROL);
+    assert_ne!(before, after);
+    assert!(
+        step < full / 2,
+        "one row emitted {step}, a full page {full}"
+    );
+    assert_eq!(page(&mut rig).picked(), picked);
+}
+
+#[test]
 fn dragging_the_splitter_does_not_scroll_back_to_the_pick() {
     use ev_host::{Event, Key, Modifiers, Scroll, ScrollUnit, code};
 
