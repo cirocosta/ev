@@ -32,7 +32,10 @@ pub fn succeeded(result: Option<&ToolResult>) -> Option<&ToolResult> {
 // infinitive, active, and completed wording.
 type Words = (&'static str, &'static str, &'static str);
 
-fn phrase(result: Option<&ToolResult>, (attempt, active, done): Words) -> Cow<'static, str> {
+pub(super) fn phrase(
+    result: Option<&ToolResult>,
+    (attempt, active, done): Words,
+) -> Cow<'static, str> {
     match result {
         None => Cow::Borrowed(active),
         Some(result) if result.skipped => Cow::Owned(format!("Skipped {}", active.to_lowercase())),
@@ -92,7 +95,7 @@ pub fn verb(call: &ToolCall, result: Option<&ToolResult>) -> Cow<'static, str> {
         return Cow::Borrowed("Created");
     }
     if let Some(action) = super::github_tool(&call.name) {
-        return phrase(result, action.words(call, result));
+        return action.verb(call, result);
     }
     let words = match call.name.as_str() {
         "read_file" | "mcp__atlassian__getJiraIssue" => ("read", "Reading", "Read"),
@@ -393,6 +396,12 @@ pub fn state(call: &ToolCall, result: Option<&ToolResult>) -> (ToolState, Option
     }
     if super::github_tool::watch_interrupted(call, Some(result)) {
         return (ToolState::Interrupted, None);
+    }
+    if let Some(reason) = super::github_tool(&call.name).and_then(|tool| tool.rejection(result)) {
+        return (
+            ToolState::Failed,
+            Some(first_line(&reason, "GitHub rejected the write")),
+        );
     }
     if call.name == ev_protocol::SUBAGENT_TOOL && ev_protocol::delegation_pending(&result.text) {
         return (ToolState::Background, None);

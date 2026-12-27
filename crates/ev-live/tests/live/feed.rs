@@ -1026,12 +1026,27 @@ fn github_writes_only_use_completion_language_with_an_applied_receipt() {
     let call = tool_call("mcp__ev_github__merge_pull_request", json!({"number":2430}));
     let mut result = tool_result(false, false, false);
     assert_eq!(verb(&call, None), "Merging PR");
-    for text in ["ok", r#"{"phase":"unknown"}"#, r#"{"phase":"rejected"}"#] {
+    for text in [
+        "ok",
+        r#"{"phase":"unknown"}"#,
+        r#"{"phase":"applied"}"#,
+        r#"{"phase":"applied","operation_id":"0123456789abcdef0123456789abcdef","merged":false}"#,
+    ] {
         result.text = text.into();
         assert_eq!(verb(&call, Some(&result)), "Requested PR merge");
     }
-    result.text = r#"{"phase":"applied","receipt":{"merged":true}}"#.into();
-    assert_eq!(verb(&call, Some(&result)), "Merged PR");
+    for text in [
+        r#"{"phase":"applied","receipt":{"merged":true}}"#,
+        r#"{"phase":"applied","operation_id":"0123456789abcdef0123456789abcdef","merged":true}"#,
+    ] {
+        result.text = text.into();
+        assert_eq!(verb(&call, Some(&result)), "Merged PR");
+    }
+    let comment = tool_call("mcp__ev_github__post_comment", json!({"number":7}));
+    result.text =
+        r#"{"phase":"applied","operation_id":"0123456789abcdef0123456789abcdef","number":7}"#
+            .into();
+    assert_eq!(verb(&comment, Some(&result)), "Posted comment");
     result.failed = true;
     assert_eq!(verb(&call, Some(&result)), "Attempted to merge PR");
 }
@@ -1067,16 +1082,51 @@ fn github_idempotent_write_receipts_do_not_claim_a_transition() {
     let ready = tool_call("mcp__ev_github__mark_pull_ready", json!({"number":2430}));
     receipt.text = r#"{"phase":"applied","receipt":{"ready_outcome":"already_ready"}}"#.into();
     assert_eq!(verb(&ready, Some(&receipt)), "PR was already ready");
-    receipt.text = r#"{"phase":"applied","receipt":{"ready_outcome":"ready_on_github"}}"#.into();
+    receipt.text = r#"{"phase":"applied","receipt":{"ready_outcome":"marked_ready"}}"#.into();
     assert_eq!(verb(&ready, Some(&receipt)), "Marked PR ready");
+    for text in [
+        r#"{"phase":"applied","receipt":{"ready_outcome":"ready_on_github"}}"#,
+        r#"{"phase":"applied","operation_id":"0123456789abcdef0123456789abcdef","draft":false,"state":"open"}"#,
+    ] {
+        receipt.text = text.into();
+        assert_eq!(verb(&ready, Some(&receipt)), "Confirmed PR ready");
+    }
     let thread = tool_call(
         "mcp__ev_github__set_thread_resolution",
         json!({"resolved":false}),
     );
     receipt.text = r#"{"phase":"applied","receipt":{"resolved":false}}"#.into();
     assert_eq!(verb(&thread, Some(&receipt)), "Confirmed thread open");
-    receipt.text = r#"{"phase":"applied","receipt":{"resolved":true}}"#.into();
+    receipt.text =
+        r#"{"phase":"applied","operation_id":"0123456789abcdef0123456789abcdef","resolved":true}"#
+            .into();
     assert_eq!(verb(&thread, Some(&receipt)), "Confirmed thread resolved");
+}
+
+#[test]
+fn github_rejections_are_failed_rows_even_with_a_transport_success() {
+    let mut feed = Feed::new();
+    feed.call(
+        "merge",
+        "mcp__ev_github__merge_pull_request",
+        json!({"number":7}),
+    );
+    feed.result("merge", r#"{"phase":"rejected","operation_id":"0123456789abcdef0123456789abcdef","error":{"message":"The PR was marked ready, but the merge was refused.\nRetry guidance."}}"#);
+    let snap = feed.snap();
+    let line = snap
+        .rows
+        .iter()
+        .find_map(|row| match &*row.body {
+            RowBody::Tool(line) => Some(line),
+            _ => None,
+        })
+        .expect("merge row");
+    assert_eq!(line.state, ToolState::Failed);
+    assert_eq!(&*line.verb, "Attempted to merge PR");
+    assert_eq!(
+        line.reason.as_deref(),
+        Some("The PR was marked ready, but the merge was refused.")
+    );
 }
 
 #[test]
