@@ -1236,7 +1236,16 @@ impl Desk {
         self.start.as_ref().is_some_and(Start::blank) && self.home_images.is_empty()
     }
 
-    pub(crate) fn keep_start_text(&mut self, start: Start) {
+    pub(crate) fn keep_start_text(&mut self, mut start: Start) {
+        // even after its last source is removed, the current edit stays literal.
+        // only a genuinely empty form has no recovered draft to come back to.
+        if start.refs.literal_prompt()
+            && start.message.text().is_empty()
+            && start.blank()
+            && self.home_images.is_empty()
+        {
+            start.refs.leave_recovery();
+        }
         match start.kind {
             Kind::Home => self.home_kept = start.into_draft(),
             Kind::Directory if start.prep.is_some() => {
@@ -3000,6 +3009,7 @@ impl Desk {
                     can_start,
                     field: out.field_rect,
                     start: out.start_rect,
+                    attachment_scope: out.attachment_scope,
                 });
         }
         // Escape in the box with a menu still up closes the menu alone

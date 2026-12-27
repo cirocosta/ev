@@ -3220,6 +3220,111 @@ fn edit_recorded_with_records(
 }
 
 #[test]
+fn cleared_recovery_ends_only_when_home_is_put_away() {
+    let inputs = [ev_protocol::VolumeInput::parse(GIT).unwrap()];
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, "");
+    rig.click_label("code");
+    rig.click_label("Remove");
+    rig.until_gone("code");
+    assert!(rig.rect_of("Add context").is_none());
+    rig.cmd('w', code::W);
+    assert_ne!(page(&mut rig), Some("home"));
+    rig.cmd('n', code::N);
+    rig.until_shown("New session message");
+    rig.type_text("@acme/new ");
+    assert_eq!(rig.desk().start_message(), Some("new "));
+    rig.until_shown("Add context");
+    nothing_created(&ledger);
+}
+
+#[test]
+fn putting_away_a_literal_prompt_without_sources_keeps_it_literal() {
+    let inputs = [ev_protocol::VolumeInput::parse(GIT).unwrap()];
+    let (mut rig, ledger) = edit_recorded_sources(&inputs, "");
+    rig.click_label("code");
+    rig.click_label("Remove");
+    rig.until_gone("code");
+    rig.click_label("New session message");
+    rig.type_text("@acme/literal ");
+    assert_eq!(rig.desk().start_message(), Some("@acme/literal "));
+    rig.cmd('w', code::W);
+    assert_ne!(page(&mut rig), Some("home"));
+    rig.cmd('n', code::N);
+    rig.until_shown("New session message");
+    assert_eq!(rig.desk().start_message(), Some("@acme/literal "));
+    assert!(rig.rect_of("Add context").is_none());
+    nothing_created(&ledger);
+}
+
+#[test]
+fn recovered_items_publish_their_clipped_buttons_even_when_only_context_scrolls() {
+    use ev_desk::home_semantics::pill_key;
+    let inputs = [GIT, PR, JIRA].map(|s| ev_protocol::VolumeInput::parse(s).unwrap());
+    let (mut rig, _) = edit_recorded_sources(&inputs, "ok");
+    let check = |rig: &Rig| {
+        let semantics = rig.script.window(rig.window).unwrap().semantics().unwrap();
+        for (id, label) in ["code", "review", "ticket"].into_iter().enumerate() {
+            let button = rig
+                .script
+                .handler()
+                .geometry()
+                .iter()
+                .find(|n| n.label() == label && n.focusable())
+                .unwrap();
+            let visible = button.rect().intersect(button.clip());
+            let item = semantics
+                .nodes
+                .iter()
+                .find(|n| ev_desk::home_semantics::base(n.key) == pill_key(id as u64))
+                .unwrap();
+            let want = if visible.is_empty() {
+                (0., 0., 0., 0.)
+            } else {
+                (visible.x, visible.y, visible.w, visible.h)
+            };
+            assert_eq!(
+                (item.rect.x, item.rect.y, item.rect.width, item.rect.height),
+                want,
+                "{label}"
+            );
+        }
+    };
+    check(&rig);
+    rig.resize(640., 420.);
+    check(&rig);
+    let button = rig
+        .script
+        .handler()
+        .geometry()
+        .iter()
+        .find(|n| n.label() == "code")
+        .unwrap();
+    let before = button.rect();
+    let clip = button.clip();
+    assert!(before.intersect(clip).h < before.h);
+    rig.send(Event::Scroll(
+        Scroll::new((0., -32.), ScrollUnit::Pixels)
+            .with_position((clip.x + clip.w / 2., clip.y + clip.h / 2.)),
+    ));
+    rig.pump();
+    check(&rig);
+    assert_ne!(rig.rect_of("code").unwrap().1, before.y);
+
+    let snapshot = rig
+        .script
+        .window(rig.window)
+        .unwrap()
+        .semantics()
+        .unwrap()
+        .clone();
+    assert!(rig.nudge() > 0);
+    assert!(Arc::ptr_eq(
+        &snapshot,
+        rig.script.window(rig.window).unwrap().semantics().unwrap()
+    ));
+}
+
+#[test]
 fn edit_recorded_pr_resubmits_its_source_and_queued_message() {
     let inputs = [ev_protocol::VolumeInput::parse(
         "pr-2373=github-pr:https://github.com/cirocosta/ev/pull/2373",
