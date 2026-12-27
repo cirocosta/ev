@@ -36,13 +36,13 @@ pub(crate) fn core() -> Vec<Tool> {
         ),
         spec(
             "glob_files",
-            "List relative file paths matching a glob; a path segment of ** crosses directories, as in **/x or src/**. Patterns without / match file names. Skips .git, node_modules, .ev.local, and files the repository ignores; give such a directory as path to search it.",
+            "List relative file paths matching a glob; a path segment of ** crosses directories, as in **/x or src/**. Patterns without / match file names. Skips .git, node_modules, .ev.local, .agi.local, and files the repository ignores; give such a directory as path to search it.",
             json!({"pattern":{"type":"string"},"path":{"type":"string"},"limit":{"type":"integer","minimum":1}}),
             &["pattern"],
         ),
         spec(
             "grep_files",
-            "Search UTF-8 files using regular expressions. include restricts file names with a glob. Skips .git, node_modules, .ev.local, and files the repository ignores; give such a directory as path to search it. Files over 4 MiB or not UTF-8 are skipped and counted. Results are path:line:text.",
+            "Search UTF-8 files using regular expressions. include restricts file names with a glob. Skips .git, node_modules, .ev.local, .agi.local, and files the repository ignores; give such a directory as path to search it. Files over 4 MiB or not UTF-8 are skipped and counted. Results are path:line:text.",
             json!({"query":{"type":"string"},"path":{"type":"string"},"include":{"type":"string"},"limit":{"type":"integer","minimum":1}}),
             &["query"],
         ),
