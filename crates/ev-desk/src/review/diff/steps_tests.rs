@@ -273,3 +273,79 @@ fn the_split_format_pairs_the_unified_rows_in_order() {
         assert_eq!(split, expected, "seed {seed}");
     }
 }
+
+#[test]
+fn only_length_neutral_replacements_share_the_file_offsets() {
+    let mut stack = diff();
+    let title = Arc::new(FileTitle::new(&file(&mut Rng(1), 0), 0));
+    let mut rows = |count| {
+        stack.file_rows(
+            Arc::clone(&title),
+            vec![Arc::from("note"); count],
+            None,
+            false,
+        )
+    };
+    let mut list = Rows::new(vec![rows(1), rows(2), rows(1)]);
+    let before = list.clone();
+    let changes = list.replace(vec![(0, rows(1)), (2, rows(1))]);
+    assert!(Arc::ptr_eq(&before.starts, &list.starts));
+    let ranges = |changes: Vec<Change>| {
+        changes
+            .into_iter()
+            .map(|c| (c.old, c.new))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ranges(changes), [(1..2, 1..2), (6..7, 6..7)]);
+    let changes = list.replace(vec![(0, rows(2)), (2, rows(0))]);
+    assert_eq!(ranges(changes), [(1..2, 1..3), (6..7, 7..7)]);
+    assert_eq!(&*list.starts, &[0, 3, 6, 7]);
+    assert_eq!(&*before.starts, &[0, 2, 5, 7]);
+}
+
+#[test]
+fn a_rowless_patch_needs_no_buffers_but_notices_still_show() {
+    use ev_gauge::alloc::{installed, thread_counts};
+    assert!(installed());
+    let mut patch = Patch::default();
+    let before = thread_counts();
+    let prepared = PreparedPatch::new(&patch);
+    assert_eq!(thread_counts(), before);
+    assert_eq!(prepared.len(false), 0);
+    patch.no_newline_after = true;
+    assert_eq!(PreparedPatch::new(&patch).len(false), 1);
+    patch.diff.more = 9;
+    assert_eq!(PreparedPatch::new(&patch).len(false), 2);
+    patch.no_newline_after = false;
+    assert_eq!(PreparedPatch::new(&patch).len(false), 1);
+}
+
+#[test]
+fn switching_small_pull_files_reuses_the_surface() {
+    use ev_gauge::alloc::{installed, thread_counts};
+    assert!(installed());
+    let mut stack = diff();
+    let mut rng = Rng(1);
+    let files = [0, 1].map(|i| {
+        let mut rows = PatchRows::new("a.rs");
+        rows.line(None, Some(1), b'+', "added", 0..0);
+        (
+            file(&mut rng, i),
+            PullPatch {
+                rows: Arc::new(PreparedPatch::of(rows)),
+                clipped: false,
+            },
+        )
+    });
+    for (file, patch) in files.iter().cycle().take(4) {
+        stack.show_pull_patch(file, Some(patch));
+    }
+    for (file, patch) in &files {
+        let before = thread_counts();
+        stack.show_pull_patch(file, Some(patch));
+        let bytes = thread_counts().1 - before.1;
+        assert_eq!(stack.rows.len(), 2);
+        // a fresh surface alone would reserve 16 KiB for retirement.
+        assert!(bytes < 4096, "{bytes} bytes");
+    }
+}
