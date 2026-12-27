@@ -74,14 +74,6 @@ impl Desk {
         }
     }
 
-    pub(crate) fn claim_resource(&self, resource: Resource) {
-        if let Some(persist) = &self.persist
-            && let Some(tab) = self.resource_record(resource)
-        {
-            persist.claim(tab);
-        }
-    }
-
     pub(crate) fn saved_arrangement(&self) -> Workbench {
         let mut columns = Vec::new();
         let mut focused = None;
@@ -238,7 +230,6 @@ impl Desk {
             };
             self.push_view(&owner, body);
         }
-        let records = || bench.columns.iter().flat_map(|column| &column.tabs);
         let focused = bench
             .focused
             .as_ref()
@@ -292,11 +283,6 @@ impl Desk {
                 Resource::Session(_) | Resource::Page(_) => {
                     self.panes.insert_after(owner_pane, resource, None);
                 }
-            }
-        }
-        if let Some(persist) = &self.persist {
-            for record in records().filter(|record| self.resolve_record(record).is_some()) {
-                persist.claim(record.clone());
             }
         }
         self.derive_selection();

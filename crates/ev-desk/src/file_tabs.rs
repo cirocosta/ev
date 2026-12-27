@@ -533,7 +533,6 @@ impl Desk {
         }
         let route = tab.pending_route.take().expect("pending route");
         self.detach_companion(serial, Some(&route.session));
-        self.claim_resource(Resource::View(serial));
         let tab = self.views.file_mut(serial).expect("admitted file");
         tab.host.adapter_mut().rebind(&route.session);
         tab.json_epoch += 1;

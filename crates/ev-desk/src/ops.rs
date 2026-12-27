@@ -177,9 +177,7 @@ impl Desk {
                 self.start_checks(key);
             }
         }
-        let resource = crate::panes::Resource::Session(serial);
-        self.claim_resource(resource);
-        resource
+        crate::panes::Resource::Session(serial)
     }
 
     fn admit_draft_reads(&mut self) {
