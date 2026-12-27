@@ -7,8 +7,10 @@ public enum WorkspaceMarkdownImage {
         var path = url.path(percentEncoded: false)
         if path.hasPrefix("/") {
             let prefix = root.hasSuffix("/") ? root : root + "/"
-            guard path.utf8.starts(with: prefix.utf8) else { return nil }
-            path = String(decoding: path.utf8.dropFirst(prefix.utf8.count), as: UTF8.self)
+            guard path.utf8.starts(with: prefix.utf8),
+                  let relative = String(bytes: path.utf8.dropFirst(prefix.utf8.count), encoding: .utf8)
+            else { return nil }
+            path = relative
         }
         guard path.lowercased().hasSuffix(".png"), !path.contains("\\"), !path.contains("\0"),
               path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({
