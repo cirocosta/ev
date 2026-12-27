@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 pub const VERSION: u8 = 1;
 pub const MAX_FRAME: usize = 8 << 20;
 pub const MAX_INPUT: usize = 64 << 10;
-/// The attachment header by which a viewer asks, and the server agrees, to
-/// send every frame through one raw deflate stream, flushed at each frame.
+/// The attachment request header that selects one raw deflate stream,
+/// flushed at each frame.
 /// A frame repeats most of the one before it, so the shared stream is what
 /// makes the frames of a slow link small.
 pub const DEFLATE_HEADER: &str = "x-ev-terminal-deflate";
