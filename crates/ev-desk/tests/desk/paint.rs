@@ -2007,6 +2007,56 @@ fn a_call_keeps_its_diagnostic_visible_without_overlapping_timing() {
 }
 
 #[test]
+fn a_skipped_call_does_not_look_completed_at_narrow_widths() {
+    let bench = Bench::new();
+    for hint in ["API_VERSION", "API_VERSION · +10 more"] {
+        for reason in [Some("skipped for new input"), Some("  "), None] {
+            let mut line = process_line(None);
+            line.name = "grep_files".into();
+            line.verb = "Search all source files and generated documentation".into();
+            line.hint = hint.into();
+            line.state = ToolState::Skipped;
+            line.reason = reason.map(Into::into);
+            line.duration_ms = Some(12_000);
+            let row = FeedRow::standalone(
+                ev_live::Row {
+                    id: ev_live::RowId(1),
+                    rev: 1,
+                    depth: 2,
+                    fold: Fold::None,
+                    body: Arc::new(RowBody::Tool(line)),
+                },
+                false,
+                false,
+                ev_desk::feed::model::Next::Other,
+            );
+            for width in [230.0, 270.0, 900.0] {
+                let painted = bench.paint(&row, width, 1.0);
+                let texts = painted.texts();
+                let status = texts
+                    .iter()
+                    .find(|label| label.starts_with("skipped") || label.as_str() == "Skipped");
+                assert!(status.is_some(), "{width}: {texts:?}");
+                if width == 900.0 && reason == Some("skipped for new input") {
+                    assert_eq!(status.map(String::as_str), reason);
+                }
+                let mut spans: Vec<_> = painted
+                    .chunk
+                    .texts()
+                    .iter()
+                    .map(|place| (place.origin.x, place.origin.x + place.lines.lines[0].width))
+                    .collect();
+                spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+                assert!(
+                    spans.windows(2).all(|pair| pair[0].1 <= pair[1].0 + 0.1),
+                    "{width}: {texts:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_process_surface_says_where_the_process_stands_unless_it_completed() {
     use ev_live::row::ProcessStatus;
     let bench = Bench::new();
