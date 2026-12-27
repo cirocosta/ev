@@ -91,9 +91,11 @@ impl PreparedRead {
             )
         };
         if cancel.load(Ordering::Acquire) {
-            return failed(ToolError(
-                "the resolve was interrupted before the read ran".into(),
-            ));
+            return (
+                ToolResult::cancelled("the resolve was interrupted before the read ran"),
+                codemode::Data::FromText,
+                None,
+            );
         }
         let unseen = |(result, data)| (result, data, None);
         let outcome = match self.read {
@@ -128,6 +130,11 @@ impl PreparedRead {
                     seen,
                 ),
             },
+            Err(error) if error.0 == search::INTERRUPTED => (
+                ToolResult::cancelled(search::INTERRUPTED),
+                codemode::Data::FromText,
+                None,
+            ),
             Err(error) => failed(error),
         }
     }

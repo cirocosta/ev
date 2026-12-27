@@ -2066,7 +2066,7 @@ pub(crate) fn tool_message(call: &ToolCall, result: ev_tools::ToolResult) -> Val
         failed,
         facts,
         attachments,
-        data: _,
+        ..
     } = result;
     json!({"role":"tool","tool_call_id":call.id,"text":Value::String(text),"failed":failed,"facts":facts,"attachments":attachments})
 }

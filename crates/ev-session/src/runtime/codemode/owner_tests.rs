@@ -514,7 +514,10 @@ const WRITE: &str = "mcp__ev_github__add_comment";
 const WATCH: &str = "mcp__ev_github__watch_pull_request";
 
 type OpenCall = (String, mpsc::Sender<bool>);
-struct GithubGate(mpsc::Sender<OpenCall>);
+struct GithubGate {
+    open: mpsc::Sender<OpenCall>,
+    finished: std::sync::Mutex<Vec<String>>,
+}
 
 impl ev_mcp::Builtin for GithubGate {
     fn name(&self) -> &'static str {
@@ -553,21 +556,34 @@ impl ev_mcp::Builtin for GithubGate {
     ) -> ev_mcp::Result<ev_mcp::ToolResult> {
         let id = args["id"].as_str().unwrap();
         let (release, gate) = mpsc::channel();
-        self.0.send((id.into(), release)).unwrap();
+        {
+            let finished = lock(&self.finished);
+            let done = |id| finished.iter().any(|name| name == id);
+            match id {
+                "write" => assert!(
+                    done("a") && done("b"),
+                    "write entered before both reads finished"
+                ),
+                "after" => assert!(done("write"), "read entered before the write finished"),
+                _ => (),
+            }
+        }
+        self.open.send((id.into(), release)).unwrap();
         let deadline = Instant::now() + WATCHDOG;
         loop {
             if cancel.load(Ordering::Acquire) {
-                return Err(ev_mcp::Error(format!("cancelled {id}")));
+                return Err(ev_mcp::Error::Cancelled("GitHub read cancelled"));
             }
             match gate.recv_timeout(Duration::from_millis(2)) {
                 Ok(false) => {
+                    lock(&self.finished).push(id.into());
                     return Ok(ev_mcp::ToolResult {
                         text: id.into(),
                         data: Some(json!({"id":id})),
                         failed: false,
                     });
                 }
-                Ok(true) => return Err(ev_mcp::Error(format!("fixture failure {id}"))),
+                Ok(true) => return Err(ev_mcp::Error::Message(format!("fixture failure {id}"))),
                 Err(mpsc::RecvTimeoutError::Disconnected) => panic!("gate dropped for {id}"),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     assert!(Instant::now() < deadline, "gate held for {id}");
@@ -586,7 +602,10 @@ fn github_tools(root: &std::path::Path) -> (Arc<ToolSet>, mpsc::Receiver<OpenCal
         },
         BTreeMap::new(),
     )
-    .with_builtin(Arc::new(GithubGate(send)));
+    .with_builtin(Arc::new(GithubGate {
+        open: send,
+        finished: std::sync::Mutex::default(),
+    }));
     let tools = ToolSet::new(root.into(), BTreeMap::new()).with_extension(Arc::new(mcp));
     let selected = tools.execute(&ToolCall {
         id: "select".into(), name: "mcp_select_tool".into(),
@@ -717,25 +736,27 @@ fn github_defer_overlaps_and_orders_structured_replies() {
 
 #[test]
 fn github_defer_failure_matches_serial() {
-    let fixture = Fixture::new();
-    let (tools, open) = github_tools(&fixture.root);
-    let serial = start_program(
-        &fixture,
-        tools.clone(),
-        r#"(call "mcp__ev_github__get_issue" {"id":"a"})"#,
-    );
-    let (id, release) = open.recv_timeout(WATCHDOG).unwrap();
-    assert_eq!(id, "a");
-    release.send(true).unwrap();
-    let serial = serial.join().unwrap().unwrap_err();
-    let parallel = start_program(&fixture, tools, DEFER_PAIR);
-    let [a, _b] = two_open(&open);
-    a.send(true).unwrap();
-    assert_eq!(
-        parallel.join().unwrap().unwrap_err().message,
-        serial.message
-    );
-    fixture.finish();
+    for (index, failed) in ["a", "b"].into_iter().enumerate() {
+        let fixture = Fixture::new();
+        let (tools, open) = github_tools(&fixture.root);
+        let serial = start_program(
+            &fixture,
+            tools.clone(),
+            &format!(r#"(call "mcp__ev_github__get_issue" {{"id":"{failed}"}})"#),
+        );
+        let (id, release) = open.recv_timeout(WATCHDOG).unwrap();
+        assert_eq!(id, failed);
+        release.send(true).unwrap();
+        let serial = serial.join().unwrap().unwrap_err();
+        let parallel = start_program(&fixture, tools, DEFER_PAIR);
+        let held = two_open(&open);
+        held[index].send(true).unwrap();
+        assert_eq!(
+            parallel.join().unwrap().unwrap_err().message,
+            serial.message
+        );
+        fixture.finish();
+    }
 }
 
 #[test]

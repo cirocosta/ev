@@ -17,30 +17,36 @@ pub(crate) const MAX_MESSAGE: usize = 50 << 20;
 pub(crate) const MAX_ARGUMENTS: usize = 3200 << 10;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Error(pub String);
+pub enum Error {
+    Message(String),
+    Cancelled(&'static str),
+}
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        match self {
+            Self::Message(text) => text.fmt(f),
+            Self::Cancelled(text) => text.fmt(f),
+        }
     }
 }
 impl std::error::Error for Error {}
 impl From<std::io::Error> for Error {
     fn from(value: std::io::Error) -> Self {
-        Self(value.to_string())
+        Self::Message(value.to_string())
     }
 }
 impl From<serde_json::Error> for Error {
     fn from(value: serde_json::Error) -> Self {
-        Self(value.to_string())
+        Self::Message(value.to_string())
     }
 }
 pub type Result<T> = std::result::Result<T, Error>;
 pub(crate) fn err(text: impl Into<String>) -> Error {
-    Error(text.into())
+    Error::Message(text.into())
 }
 pub(crate) fn check_cancel(cancel: &std::sync::atomic::AtomicBool) -> Result<()> {
     if cancel.load(std::sync::atomic::Ordering::Acquire) {
-        Err(err("MCP operation cancelled"))
+        Err(Error::Cancelled("MCP operation cancelled"))
     } else {
         Ok(())
     }
