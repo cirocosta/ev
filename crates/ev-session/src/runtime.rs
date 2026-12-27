@@ -1592,7 +1592,7 @@ impl Session {
                 },
             }
         } else if call.name == "subagent" {
-            self.subagent(call, cancel)
+            self.subagent_with_settings(call, cancel, Some(settings))
         } else if ev_tools::sessions::is_session_tool(&call.name) {
             // mail can steer a peer that holds more access than this session.
             match refuses(settings).filter(|_| call.name == ev_tools::sessions::SEND) {
