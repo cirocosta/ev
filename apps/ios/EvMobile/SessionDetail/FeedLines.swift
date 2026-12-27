@@ -369,10 +369,10 @@ struct FeedLineRow: View {
                         language: language, source: source
                     )
                 } else {
-                    prose(MarkdownText.row(block))
+                    prose(MarkdownText.row(block, workspace: WorkspaceRow(model: model, row: line.id)))
                 }
             case let .text(part):
-                prose(Text(part))
+                prose(WorkspaceRow(model: model, row: line.id).prose(part))
             case let .work(run, after, record):
                 ToolGroupRow(tools: run.tools, items: run.items, after: after, record: record, scope: model.phraseScope)
             }
