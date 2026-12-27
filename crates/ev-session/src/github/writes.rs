@@ -258,6 +258,14 @@ enum Outcome {
     Unknown(String),
 }
 
+impl Outcome {
+    fn not_sent() -> Self {
+        let mut error = SessionError::unavailable("GitHub was not reachable; nothing was sent");
+        error.reason = Some("github_write_not_sent");
+        Self::Rejected(error)
+    }
+}
+
 impl Service {
     /// Submit a write, or observe one submitted before under the same id.
     /// The answer is the operation's status; an id reused for another
@@ -282,11 +290,57 @@ impl Service {
         approved: Option<&Access>,
         cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<Value> {
+        validate_id(&request.id)?;
+        let claim = self.claim(&request.id);
+        let _held = claim.lock().await;
+        let loaded = self.load(&request.id)?;
+        // Use the record as loaded, not a claim this call may publish later.
+        let earlier_phase = loaded.as_ref().map(|record| record.phase);
+        let earlier = loaded.as_ref().and_then(|record| match record.phase {
+            Phase::Queued if record.claimed.is_empty() => None,
+            Phase::Applied if record.request.labeled_create() => Some(format!(
+                "The earlier pull request creation applied. Check its label steps with get_operation using the original repository and operation_id={:?}; do not resend the creation.",
+                request.id
+            )),
+            Phase::Applied => Some("The earlier write was applied; do not resend it. Read the original target to verify the change.".into()),
+            Phase::Rejected if record.label_steps.iter().any(|step| step.phase == LabelPhase::Applied) => Some(format!(
+                "The earlier write was partially applied before rejection. Check its label steps with get_operation using the original repository and operation_id={:?} before submitting a new operation.",
+                request.id
+            )),
+            Phase::Rejected => Some("The earlier write was not applied. Resolve the rejection before submitting a new operation.".into()),
+            Phase::Queued | Phase::Claimed | Phase::Unknown => Some(format!(
+                "The earlier write's delivery is uncertain. Call get_operation with the original repository and operation_id={:?}; do not resend this write.",
+                request.id
+            )),
+        });
+        Box::pin(self.submit_record((owner, name), client, request, approved, cancel, loaded))
+            .await
+            .map_err(|mut error| {
+                // A later label step can be uncertain without undoing a known earlier outcome.
+                if (error.reason.is_none()
+                    || (error.reason == Some("github_write_delivery_uncertain")
+                        && matches!(earlier_phase, Some(Phase::Applied | Phase::Rejected))))
+                    && let Some(earlier) = earlier
+                {
+                    error.message = format!("{}\n{earlier}", error.message);
+                    error.reason.get_or_insert("github_write_replay");
+                }
+                error
+            })
+    }
+
+    async fn submit_record(
+        &self,
+        (owner, name): (&str, &str),
+        client: &str,
+        request: OperationRequest,
+        approved: Option<&Access>,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+        loaded: Option<Record>,
+    ) -> Result<Value> {
         validate(&request)?;
         let repository = format!("{owner}/{name}");
         let fingerprint = fingerprint(&repository, &request)?;
-        let claim = self.claim(&request.id);
-        let _held = claim.lock().await;
         let (access, recheck_error) = if let Some(approved) = approved {
             match self.recheck_approval(owner, name, approved).await {
                 Ok(access) => (Some(access), None),
@@ -297,7 +351,7 @@ impl Service {
         } else {
             (None, None)
         };
-        let record = if let Some(record) = self.load(&request.id)? {
+        let record = if let Some(record) = loaded {
             if access.as_ref().is_some_and(|approved| {
                 approved.credential != record.credential || approved.login != record.login
             }) {
@@ -728,6 +782,7 @@ impl Service {
             return self.reject_cancelled(record).await.map(ControlFlow::Break);
         }
         *possibly_sent = true;
+        let mut not_sent = false;
         match self.dispatch(&access, &record).await {
             Outcome::Applied(receipt) => {
                 record.phase = Phase::Applied;
@@ -735,6 +790,7 @@ impl Service {
                 Self::prepare_created_labels(&mut record);
             }
             Outcome::Rejected(error) => {
+                not_sent = error.reason == Some("github_write_not_sent");
                 record.phase = Phase::Rejected;
                 record.error = failure(&error);
                 record.finished = now();
@@ -757,12 +813,14 @@ impl Service {
                     error.reason = Some("github_write_create_applied_labels_unsent");
                 }
             } else if record.phase == Phase::Rejected {
-                error.message = format!(
-                    "{}. GitHub refused the write: {}",
-                    error.message,
-                    super::text(&record.error, "message")
-                );
-                error.reason = Some("github_write_refused");
+                let message = super::text(&record.error, "message");
+                if not_sent {
+                    error.message = format!("{}. {message}", error.message);
+                    error.reason = Some("github_write_not_sent");
+                } else {
+                    error.message = format!("{}. GitHub refused the write: {message}", error.message);
+                    error.reason = Some("github_write_refused");
+                }
             }
             error
         })?;
@@ -1344,9 +1402,7 @@ impl Service {
         );
         let body = json!({"query":query,"variables":{"input":{"threadId":request.thread_id}}});
         match self.graphql_mutation(&access.settings, &body).await {
-            Err(Transport::NotSent) => Outcome::Rejected(SessionError::unavailable(
-                "GitHub was not reachable; nothing was sent",
-            )),
+            Err(Transport::NotSent) => Outcome::not_sent(),
             Ok(answer) if super::capture::undefined_field(&answer.body, "Mutation", field) => {
                 Outcome::Rejected(SessionError::unavailable(
                     "GitHub does not support this review-thread mutation",
@@ -1405,9 +1461,7 @@ impl Service {
                         Outcome::Unknown("GitHub returned an unusable ready receipt".into())
                     }
                 }
-                Err(Transport::NotSent) => Outcome::Rejected(SessionError::unavailable(
-                    "GitHub was not reachable; nothing was sent",
-                )),
+                Err(Transport::NotSent) => Outcome::not_sent(),
                 _ => Outcome::Unknown("GitHub did not confirm the ready mutation".into()),
             };
         }
@@ -1428,9 +1482,7 @@ impl Service {
             )
             .await;
         match answer {
-            Err(Transport::NotSent) => Outcome::Rejected(SessionError::unavailable(
-                "GitHub was not reachable; nothing was sent",
-            )),
+            Err(Transport::NotSent) => Outcome::not_sent(),
             Err(Transport::Lost(message)) => Outcome::Unknown(format!(
                 "the reply from GitHub was lost ({message}); the write may have been applied"
             )),
@@ -1850,12 +1902,17 @@ fn upstream(request: &OperationRequest) -> (Method, String, Value) {
     (method, path, Value::Object(fields))
 }
 
-pub(super) fn validate(request: &OperationRequest) -> Result<()> {
-    if !valid_id(&request.id) {
+fn validate_id(id: &str) -> Result<()> {
+    if !valid_id(id) {
         return Err(SessionError::invalid(
             "operation ids are 32 lowercase hex characters",
         ));
     }
+    Ok(())
+}
+
+pub(super) fn validate(request: &OperationRequest) -> Result<()> {
+    validate_id(&request.id)?;
     validate_fields(request)?;
     let r = request;
     let mut names = std::collections::HashSet::new();
@@ -2285,6 +2342,112 @@ mod tests {
             assert!(error.contains(phrase), "missing {phrase}: {error}");
         }
         assert_eq!(fixture.count("POST", COMMENT), 2);
+    }
+
+    #[test]
+    fn replay_errors_report_the_earlier_write() {
+        let fixture = Fixture::start(github);
+        let home = home();
+        let id = "ae".repeat(16);
+        let args = json!({"repository":"o/r", "operation_id":id, "number":7, "body":"hello"});
+        let cancel = AtomicBool::new(false);
+        mcp_write(
+            service(&fixture, home.path(), "t1"),
+            "post_comment",
+            &args,
+            &cancel,
+        )
+        .unwrap();
+        let original = service(&fixture, home.path(), "t1");
+        let mut record = original.load(&id).unwrap().unwrap();
+        let path = original.operations().join(format!("{id}.json"));
+        let mut changed = args.clone();
+        changed["body"] = json!("different");
+        for (phase, token, args, problem, outcome, next) in [
+            (
+                Phase::Applied,
+                "t1",
+                &changed,
+                "different write",
+                "earlier write was applied",
+                "do not resend",
+            ),
+            (
+                Phase::Rejected,
+                "t1",
+                &changed,
+                "different write",
+                "earlier write was not applied",
+                "Resolve",
+            ),
+            (
+                Phase::Claimed,
+                "t2",
+                &args,
+                "different GitHub account or credential",
+                "delivery is uncertain",
+                "get_operation",
+            ),
+            (
+                Phase::Unknown,
+                "t1",
+                &changed,
+                "different write",
+                "delivery is uncertain",
+                "get_operation",
+            ),
+        ] {
+            record.phase = phase;
+            std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+            let error = mcp_write(
+                service(&fixture, home.path(), token),
+                "post_comment",
+                args,
+                &cancel,
+            )
+            .unwrap_err()
+            .to_string();
+            for phrase in [problem, outcome, next] {
+                assert!(error.contains(phrase), "missing {phrase}: {error}");
+            }
+            assert!(!error.contains("No write was sent by this call"), "{error}");
+        }
+        assert_eq!(fixture.count("POST", COMMENT), 1);
+    }
+
+    #[test]
+    fn unsent_write_is_not_reported_as_refused_when_save_fails() {
+        let fixture = Fixture::start(github);
+        let home = home();
+        let service = service(&fixture, home.path(), "t1");
+        let world = fixture.world.clone();
+        let fixture = std::cell::RefCell::new(Some(fixture));
+        SAVE_HOOK.set(Some(Box::new(move |phase| {
+            if phase == Phase::Claimed {
+                // Stop accepting connections after preparation but before dispatch.
+                drop(fixture.borrow_mut().take());
+            }
+            if phase == Phase::Rejected {
+                return Err(SessionError::unavailable("simulated outcome save failure"));
+            }
+            Ok(())
+        })));
+        let args =
+            json!({"repository":"o/r", "operation_id":"ad".repeat(16), "number":7, "body":"hello"});
+        let result = mcp_write(service, "post_comment", &args, &AtomicBool::new(false));
+        SAVE_HOOK.set(None);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("simulated outcome save failure"), "{error}");
+        assert!(error.contains("No write was sent by this call"), "{error}");
+        assert!(!error.contains("refused"), "{error}");
+        assert!(
+            !world
+                .lock()
+                .unwrap()
+                .seen
+                .iter()
+                .any(|(method, _, _)| method == "POST")
+        );
     }
 
     #[test]
