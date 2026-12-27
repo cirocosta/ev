@@ -403,6 +403,8 @@ impl State {
                     | TYPE_TURN_END
                     | TYPE_QUESTION
                     | TYPE_ANSWER
+                    | crate::TYPE_APPROVAL
+                    | crate::TYPE_DECISION
                     | TYPE_DISCARD
             )
         {
