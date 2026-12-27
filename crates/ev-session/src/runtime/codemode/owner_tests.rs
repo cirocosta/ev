@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::{Config, Input, Manager, Settings};
+use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
@@ -18,6 +20,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_calls(&json!([{"id":"outer","name":"codemode","arguments":{"source":"1"}}]))
+    }
+
+    fn with_calls(calls: &Value) -> Self {
         let root = std::env::temp_dir().join(format!("ev-read-owner-{}", new_id()));
         std::fs::create_dir(&root).unwrap();
         for index in 0..3 {
@@ -63,7 +69,7 @@ impl Fixture {
                 (
                     "message",
                     "message",
-                    json!({"role":"assistant","tool_calls":[{"id":"outer","name":"codemode","arguments":{"source":"1"}}]}),
+                    json!({"role":"assistant","tool_calls":calls}),
                 ),
             ] {
                 session
@@ -501,4 +507,255 @@ fn ledger_lines_are_bounded_single_lines_keeping_the_path_tail() {
         ledger_line(&call, &ToolResult::default()),
         "completed mcp_tool"
     );
+}
+
+const READ: &str = "mcp__ev_github__get_issue";
+const WRITE: &str = "mcp__ev_github__add_comment";
+const WATCH: &str = "mcp__ev_github__watch_pull_request";
+
+type OpenCall = (String, mpsc::Sender<bool>);
+struct GithubGate(mpsc::Sender<OpenCall>);
+
+impl ev_mcp::Builtin for GithubGate {
+    fn name(&self) -> &'static str {
+        "ev_github"
+    }
+
+    fn tools(&self) -> std::collections::BTreeMap<String, ev_mcp::ToolDefinition> {
+        ["get_issue", "add_comment", "watch_pull_request"]
+            .into_iter()
+            .map(|name| {
+                (
+                    name.into(),
+                    ev_mcp::ToolDefinition {
+                        name: ev_mcp::tool_name(self.name(), name),
+                        description: "fixture".into(),
+                        parameters: json!({"type":"object"}),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn independent_read(&self, name: &str) -> bool {
+        ev_protocol::independent_github_read(name)
+    }
+
+    fn effect(&self, name: &str, _: &Value) -> ev_mcp::Result<Option<String>> {
+        Ok((name == "add_comment").then(|| "fixture write".into()))
+    }
+
+    fn call(
+        &self,
+        _: &str,
+        args: &Value,
+        cancel: &AtomicBool,
+    ) -> ev_mcp::Result<ev_mcp::ToolResult> {
+        let id = args["id"].as_str().unwrap();
+        let (release, gate) = mpsc::channel();
+        self.0.send((id.into(), release)).unwrap();
+        let deadline = Instant::now() + WATCHDOG;
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                return Err(ev_mcp::Error(format!("cancelled {id}")));
+            }
+            match gate.recv_timeout(Duration::from_millis(2)) {
+                Ok(false) => {
+                    return Ok(ev_mcp::ToolResult {
+                        text: id.into(),
+                        data: Some(json!({"id":id})),
+                        failed: false,
+                    });
+                }
+                Ok(true) => return Err(ev_mcp::Error(format!("fixture failure {id}"))),
+                Err(mpsc::RecvTimeoutError::Disconnected) => panic!("gate dropped for {id}"),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    assert!(Instant::now() < deadline, "gate held for {id}");
+                }
+            }
+        }
+    }
+}
+
+fn github_tools(root: &std::path::Path) -> (Arc<ToolSet>, mpsc::Receiver<OpenCall>) {
+    let (send, open) = mpsc::channel();
+    let mcp = ev_tools::integrations::McpTools::new(
+        ev_mcp::Config {
+            profile_dir: root.join("home"),
+            workspace: root.into(),
+        },
+        BTreeMap::new(),
+    )
+    .with_builtin(Arc::new(GithubGate(send)));
+    let tools = ToolSet::new(root.into(), BTreeMap::new()).with_extension(Arc::new(mcp));
+    let selected = tools.execute(&ToolCall {
+        id: "select".into(), name: "mcp_select_tool".into(),
+        arguments: json!({"server":"ev_github","tools":["get_issue","add_comment","watch_pull_request"]}),
+    }, &AtomicBool::new(false));
+    assert!(!selected.failed, "{}", selected.text);
+    assert!(tools.specs().iter().any(|spec| spec.name == READ));
+    (Arc::new(tools), open)
+}
+
+fn github_call(name: &str, id: &str) -> ToolCall {
+    ToolCall {
+        id: id.into(),
+        name: name.into(),
+        arguments: json!({"id":id}),
+    }
+}
+
+fn two_open(open: &mpsc::Receiver<OpenCall>) -> [mpsc::Sender<bool>; 2] {
+    let mut calls = [
+        open.recv_timeout(WATCHDOG).unwrap(),
+        open.recv_timeout(WATCHDOG).unwrap(),
+    ];
+    calls.sort_by(|a, b| a.0.cmp(&b.0));
+    let [(a, first), (b, second)] = calls;
+    assert_eq!((a.as_str(), b.as_str()), ("a", "b"));
+    [first, second]
+}
+
+fn start_top(
+    fixture: &Fixture,
+    tools: Arc<ToolSet>,
+    calls: Vec<ToolCall>,
+) -> thread::JoinHandle<()> {
+    let session = fixture.session.clone();
+    let cancel = fixture.cancel.clone();
+    thread::spawn(move || {
+        let settings = Settings {
+            permissions: "full".into(),
+            ..Settings::default()
+        };
+        session
+            .calls(&tools, &calls, (&tools.specs(), 0), &settings, &cancel)
+            .unwrap();
+    })
+}
+
+#[test]
+fn github_top_level_reads_overlap_in_order_without_overtaking_write() {
+    let calls = [
+        github_call(READ, "a"),
+        github_call(READ, "b"),
+        github_call(WRITE, "write"),
+        github_call(READ, "after"),
+    ]
+    .to_vec();
+    let fixture = Fixture::with_calls(&json!(calls));
+    let (tools, open) = github_tools(&fixture.root);
+    let handle = start_top(&fixture, tools, calls);
+    let [a, b] = two_open(&open);
+    b.send(false).unwrap();
+    a.send(false).unwrap();
+    for expected in ["write", "after"] {
+        let (id, release) = open.recv_timeout(WATCHDOG).unwrap();
+        assert_eq!(id, expected);
+        release.send(false).unwrap();
+    }
+    handle.join().unwrap();
+    let events = fixture.session.events();
+    let results: Vec<_> = events
+        .iter()
+        .filter(|e| e["message"]["role"] == "tool")
+        .map(|e| e["message"]["tool_call_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(results, ["a", "b", "write", "after"]);
+    fixture.finish();
+}
+
+#[test]
+fn github_watch_does_not_hold_the_manager_during_another_sessions_read() {
+    let watch = vec![github_call(WATCH, "watch")];
+    let read = vec![github_call(READ, "read")];
+    let watcher = Fixture::with_calls(&json!(watch));
+    let reader = Fixture::with_calls(&json!(read));
+    let (tools, open) = github_tools(&watcher.root);
+    let first = start_top(&watcher, tools.clone(), watch);
+    let (id, release_watch) = open.recv_timeout(WATCHDOG).unwrap();
+    assert_eq!(id, "watch");
+    let second = start_top(&reader, tools, read);
+    let (id, release_read) = open.recv_timeout(WATCHDOG).unwrap();
+    assert_eq!(id, "read");
+    release_read.send(false).unwrap();
+    second.join().unwrap();
+    release_watch.send(false).unwrap();
+    first.join().unwrap();
+    reader.finish();
+    watcher.finish();
+}
+
+fn start_program(
+    fixture: &Fixture,
+    tools: Arc<ToolSet>,
+    source: &str,
+) -> thread::JoinHandle<std::result::Result<String, codemode::Error>> {
+    let session = fixture.session.clone();
+    let cancel = fixture.cancel.clone();
+    let program = codemode::Program::compile(source, &codemode::Limits::default()).unwrap();
+    thread::spawn(move || {
+        let offered = tools.specs();
+        let mut host = Host::new(&session, &tools, "outer", &offered, &cancel);
+        program.run(&mut host, &cancel)
+    })
+}
+
+const DEFER_PAIR: &str = r#"(map reply (resolve [(defer "mcp__ev_github__get_issue" {"id":"a"}) (defer "mcp__ev_github__get_issue" {"id":"b"})]) (get reply "data" "id"))"#;
+
+#[test]
+fn github_defer_overlaps_and_orders_structured_replies() {
+    let fixture = Fixture::new();
+    let (tools, open) = github_tools(&fixture.root);
+    let handle = start_program(&fixture, tools, DEFER_PAIR);
+    let [a, b] = two_open(&open);
+    b.send(false).unwrap();
+    a.send(false).unwrap();
+    assert_eq!(handle.join().unwrap().unwrap(), r#"["a","b"]"#);
+    fixture.finish();
+}
+
+#[test]
+fn github_defer_failure_matches_serial() {
+    let fixture = Fixture::new();
+    let (tools, open) = github_tools(&fixture.root);
+    let serial = start_program(
+        &fixture,
+        tools.clone(),
+        r#"(call "mcp__ev_github__get_issue" {"id":"a"})"#,
+    );
+    let (id, release) = open.recv_timeout(WATCHDOG).unwrap();
+    assert_eq!(id, "a");
+    release.send(true).unwrap();
+    let serial = serial.join().unwrap().unwrap_err();
+    let parallel = start_program(&fixture, tools, DEFER_PAIR);
+    let [a, _b] = two_open(&open);
+    a.send(true).unwrap();
+    assert_eq!(
+        parallel.join().unwrap().unwrap_err().message,
+        serial.message
+    );
+    fixture.finish();
+}
+
+#[test]
+fn github_defer_cancellation_drains_both_open_calls() {
+    let fixture = Fixture::new();
+    let (tools, open) = github_tools(&fixture.root);
+    let handle = start_program(&fixture, tools, DEFER_PAIR);
+    let _held = two_open(&open);
+    fixture.cancel.store(true, Ordering::Release);
+    assert!(
+        handle
+            .join()
+            .unwrap()
+            .unwrap_err()
+            .message
+            .contains("cancelled")
+    );
+    let owner = lock(&fixture.session.inner);
+    let open = owner.state.open_nested_calls();
+    assert!(open.is_empty(), "cancelled reads left open: {open:?}");
+    drop(owner);
+    fixture.finish();
 }

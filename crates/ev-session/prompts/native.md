@@ -11,11 +11,12 @@ preserves the contract; otherwise report the missing capability.
   it skipped, so prefer them to `cat`, `sed -n` or `grep` in `shell`; keep
   `shell` for builds, tests and multi-step pipelines.{{end}}{{if edit_file}} For several changes to
   one file, pass `edit_file` an `edits` list instead of scripting replacements.{{end}}
-- Group independent file reads, searches, skill reads, machine queries, and shell
-  polls of different process ids in one response to run in parallel. Polls of the
-  same process stay in order. Calls that change state, shell launches and stops,
-  browser actions, and MCP calls run in order. Background activity can still
-  change shared files.{{if shell}}
+- Group independent file reads, searches, skill reads, machine queries, selected independent
+  `ev_github` reads, and shell polls of different process ids in one response to
+  run in parallel. Polls of the same process stay in order. Calls that change
+  state, shell launches and stops, browser actions, and other MCP calls
+  (including GitHub watches and operation lookups) run in order. Background
+  activity can still change shared files.{{if shell}}
 - Use `shell` for noninteractive commands, including long-running tests and local
   services. Pass cwd explicitly; `cd` and exported variables do not carry into
   later calls. Shell commands run as background processes. Retain process handles,

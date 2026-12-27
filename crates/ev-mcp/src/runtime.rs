@@ -51,6 +51,10 @@ pub struct ToolResult {
 pub trait Builtin: Send + Sync {
     fn name(&self) -> &'static str;
     fn tools(&self) -> BTreeMap<String, ToolDefinition>;
+    /// Whether this tool may run alongside other independent reads.
+    fn independent_read(&self, _tool: &str) -> bool {
+        false
+    }
     /// What the call would do, told without waiting on anything.
     fn effect(&self, tool: &str, args: &Value) -> Result<Option<String>>;
     fn call(&self, tool: &str, args: &Value, cancel: &AtomicBool) -> Result<ToolResult>;
@@ -444,6 +448,37 @@ impl Manager {
     pub fn builtin_effect(&self, name: &str, args: &Value) -> Option<Result<Option<String>>> {
         let (server, tool) = self.lookup(name)?;
         Some(self.builtin(server)?.effect(tool, args))
+    }
+
+    pub fn builtin_independent_read(&self, name: &str) -> bool {
+        self.lookup(name).is_some_and(|(server, tool)| {
+            self.builtin(server)
+                .is_some_and(|builtin| builtin.independent_read(tool))
+        })
+    }
+
+    /// Check admission under the manager lock, then let the caller release it.
+    pub fn builtin_call(
+        &self,
+        name: &str,
+        args: &Value,
+    ) -> Option<Result<impl FnOnce(&Value, &AtomicBool) -> Result<ToolResult> + use<>>> {
+        let (server, tool) = self.lookup(name)?;
+        let builtin = self
+            .builtin
+            .as_ref()
+            .filter(|builtin| builtin.name() == server)?;
+        Some((|| {
+            if !args.is_object() {
+                return Err(err("MCP arguments must be a JSON object"));
+            }
+            check_size(args)?;
+            let (builtin, tool) = (builtin.clone(), tool.to_owned());
+            Ok(move |args: &Value, cancel: &AtomicBool| {
+                check_cancel(cancel)?;
+                builtin.call(&tool, args, cancel)
+            })
+        })())
     }
 
     pub fn call(&mut self, name: &str, args: &Value, cancel: &AtomicBool) -> Result<ToolResult> {

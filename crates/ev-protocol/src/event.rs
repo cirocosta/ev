@@ -135,9 +135,34 @@ pub const ACTIVITY_COMPACTING: &str = "compacting";
 pub const CODEMODE_MAX_RECIPES: u32 = 32;
 pub const CODEMODE_MAX_OPEN_READS: usize = 32;
 /// The tools that only read. Three policies share this list, so a change moves
-/// them all: code mode defers only these, the tool set schedules them
+/// them all: code mode can defer these, the tool set schedules them
 /// independently, and a pod session's call to one leaves its workspace clean.
 pub const READ_ONLY_TOOLS: &[&str] = &["read_file", "glob_files", "grep_files"];
+/// Stable built-in GitHub read names, also used when validating journal replay.
+pub fn independent_github_read(tool: &str) -> bool {
+    matches!(
+        tool,
+        "get_discussion_page"
+            | "get_body"
+            | "list_issues"
+            | "list_pull_requests"
+            | "search_issues"
+            | "list_labels"
+            | "get_issue"
+            | "get_pull_request"
+            | "list_pull_files"
+            | "get_checks"
+            | "get_job_log"
+    )
+}
+
+pub fn deferred_read_name(name: &str) -> bool {
+    READ_ONLY_TOOLS.contains(&name)
+        || name
+            .strip_prefix("mcp__ev_github__")
+            .is_some_and(independent_github_read)
+}
+
 pub const REQUEST_GOAL_TOOL: &str = "request_goal";
 pub const REQUEST_PLAN_MODE_TOOL: &str = "request_plan_mode";
 
