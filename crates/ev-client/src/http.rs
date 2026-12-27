@@ -697,7 +697,7 @@ impl Drop for Framed {
 /// Idle TCP connections, by server. Over a tailnet a new connection
 /// costs a round trip to the other machine, as much as the request.
 mod pool {
-    use super::{Duration, Mutex, PoisonError, TcpStream, io};
+    use super::{Duration, Mutex, PoisonError, TcpStream};
     use std::time::SystemTime;
 
     /// How long a connection waits idle for its next request: less than
@@ -756,12 +756,57 @@ mod pool {
     /// Whether the server has neither closed the connection nor sent
     /// anything unasked.
     fn quiet(stream: &TcpStream) -> bool {
-        if stream.set_nonblocking(true).is_err() {
-            return false;
+        use rustix::net::{RecvFlags, recv};
+
+        // probe without changing the blocking mode of the socket.
+        matches!(
+            recv(stream, &mut [0_u8], RecvFlags::PEEK | RecvFlags::DONTWAIT),
+            Err(rustix::io::Errno::AGAIN)
+        )
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::io::Write;
+        use std::net::{Shutdown, TcpListener};
+
+        #[test]
+        fn probe_accepts_only_an_idle_connection() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (mut peer, _) = listener.accept().unwrap();
+            let timeout = Some(Duration::from_secs(2));
+            stream.set_read_timeout(timeout).unwrap();
+            stream.set_write_timeout(timeout).unwrap();
+            assert!(quiet(&stream));
+            assert_eq!(stream.read_timeout().unwrap(), timeout);
+            assert_eq!(stream.write_timeout().unwrap(), timeout);
+
+            peer.write_all(b"x").unwrap();
+            let mut byte = [0];
+            assert_eq!(stream.peek(&mut byte).unwrap(), 1);
+            assert!(!quiet(&stream));
+            std::io::Read::read_exact(&mut stream, &mut byte).unwrap();
+            assert_eq!(&byte, b"x");
+            peer.shutdown(Shutdown::Write).unwrap();
+            assert_eq!(stream.peek(&mut byte).unwrap(), 0);
+            assert!(!quiet(&stream));
         }
-        let pending = stream.peek(&mut [0]);
-        stream.set_nonblocking(false).is_ok()
-            && matches!(pending, Err(err) if err.kind() == io::ErrorKind::WouldBlock)
+
+        #[test]
+        fn checkout_evicts_an_expired_connection() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            let stream = TcpStream::connect(&addr).unwrap();
+            let (_peer, _) = listener.accept().unwrap();
+            IDLE.lock().unwrap().push(Idle {
+                addr: addr.clone(),
+                stream,
+                since: SystemTime::now() - IDLE_FOR,
+            });
+            assert!(take(&addr).is_none());
+        }
     }
 }
 

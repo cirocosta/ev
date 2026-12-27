@@ -14,8 +14,8 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 qrcodegen = "1.8"
-# the open-file limit, through a safe wrapper (the workspace denies unsafe).
-rustix = { version = "1", default-features = false, features = ["std", "process"] }
+# the open-file limit and per-call socket flags without unsafe code.
+rustix = { version = "1", default-features = false, features = ["std", "process", "net"] }
 bytes = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros", "fs", "sync"] }
 tokio-util = { version = "0.7", features = ["rt"] }
