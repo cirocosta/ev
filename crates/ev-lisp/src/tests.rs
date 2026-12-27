@@ -2228,7 +2228,8 @@ fn a_replayed_run_repeats_the_recorded_one_without_its_host() {
         r#"[{"big":9007199254740993123,"n":1.5},18446744073709551617,"the whole text",[1,2],false,"missing failed: no such tool",2]"#
     );
     assert_eq!(host.asked, 6);
-    assert_eq!(log.lines().count(), 7, "{log}");
+    // the header, five calls, two answers to defer and one resolve.
+    assert_eq!(log.lines().count(), 9, "{log}");
     assert_eq!(log.lines().next(), Some(r#"{"recording":1}"#));
     let mut replay = record::Replay::parse(&log).unwrap();
     let again = eval_with(VARIED, &defaults(), &mut replay);
@@ -2470,9 +2471,14 @@ fn a_defer_the_host_refused_is_refused_again_by_its_recording() {
     assert_eq!(eval_with(source, &defaults(), &mut replay), first);
     assert_eq!(replay.unused(), 0);
     assert!(!replay.diverged());
-    // a defer the host allowed leaves no line, and a replay allows it.
+    // a defer the host allowed is recorded too, each time it is asked.
     let (_, log) = record(VARIED, &mut Varied::default());
-    assert!(!log.contains(r#""defer""#), "{log}");
+    assert_eq!(
+        log.matches(r#"{"defer":"read_file","allowed":true}"#)
+            .count(),
+        2,
+        "{log}"
+    );
     // a program that no longer makes the refused defer left its line unread.
     let changed = r#"(let a (call "text" {}) 1)"#;
     let mut replay = record::Replay::parse(&log_of_refusal()).unwrap();
@@ -2511,4 +2517,43 @@ fn a_defer_the_host_refused_is_refused_again_by_its_recording() {
 fn log_of_refusal() -> String {
     let source = r#"(let a (call "text" {}) (resolve [(defer "shell" {"command": "x"})]))"#;
     record(source, &mut Varied::default()).1
+}
+
+/// Allows the first defer and fails the second, whatever they name.
+#[derive(Default)]
+struct Fickle(usize);
+impl Host for Fickle {
+    fn call(&mut self, _: &str, _: &str) -> Result<Reply, String> {
+        Ok(Reply::default())
+    }
+    fn can_defer(&mut self, _: &str) -> Result<bool, String> {
+        self.0 += 1;
+        if self.0 == 1 {
+            Ok(true)
+        } else {
+            Err("second only".into())
+        }
+    }
+}
+
+#[test]
+fn a_replay_answers_each_defer_as_its_own_was_answered() {
+    let source = r#"(do (defer "read_file" {}) (defer "read_file" {}) 1)"#;
+    let (first, log) = record(source, &mut Fickle::default());
+    let failure = first.clone().unwrap_err();
+    assert_eq!(failure.message, "second only");
+    assert_eq!(failure.at, Some((1, 28)));
+    let mut replay = record::Replay::parse(&log).unwrap();
+    assert_eq!(eval_with(source, &defaults(), &mut replay), first);
+    assert_eq!(replay.unused(), 0);
+    // a defer the recording does not hold next is a changed program's.
+    let mut replay = record::Replay::parse("{\"recording\":1}\n").unwrap();
+    let error = eval_with(r#"(do (defer "shell" {}) 1)"#, &defaults(), &mut replay)
+        .unwrap_err()
+        .message;
+    assert!(
+        error.contains("the recording ends after 0 events, but the program made defer of shell"),
+        "{error}"
+    );
+    assert!(replay.diverged());
 }

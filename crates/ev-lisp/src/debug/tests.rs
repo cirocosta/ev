@@ -397,8 +397,12 @@ fn a_failure_at_the_first_op_is_shown_like_any_other() {
 fn a_result_that_fails_with_recorded_calls_left_names_them() {
     // the changed program makes no call, and its result is not a value.
     let recording = recorded(r#"(call "a" {})"#, &mut Ledger);
-    let source = r#"(defer "read_file" {"path": "a"})"#;
-    let program = Program::compile(source, &limits()).unwrap();
+    let source = r#""too long""#;
+    let limits = Limits {
+        output: 1,
+        ..Limits::default()
+    };
+    let program = Program::compile(source, &limits).unwrap();
     let mut debugger = Debugger::new(source, &program, recording);
     let out = debugger.command("continue").unwrap();
     assert!(

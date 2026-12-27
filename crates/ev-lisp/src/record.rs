@@ -30,8 +30,8 @@ struct Line {
     try_call: Option<Named>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resolve: Option<Vec<DeferredCall>>,
-    /// The call a program asked to defer, when the host did not allow it:
-    /// an allowed defer leaves no line.
+    /// The call a program asked to defer. The host's answer is recorded
+    /// each time, since a host may answer the same name differently.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     defer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -183,8 +183,6 @@ impl<W: Write> Host for Recorder<'_, W> {
         outcome
     }
 
-    /// Only an answer that stops the program is written: a refusal or a
-    /// failure. A replay allows a defer its recording does not answer.
     fn can_defer(&mut self, name: &str) -> Result<bool, String> {
         let outcome = self.host.can_defer(name);
         let mut line = Line {
@@ -192,8 +190,7 @@ impl<W: Write> Host for Recorder<'_, W> {
             ..Line::default()
         };
         match &outcome {
-            Ok(true) => return outcome,
-            Ok(false) => line.allowed = Some(false),
+            Ok(allowed) => line.allowed = Some(*allowed),
             Err(error) => line.error = Some(error.clone()),
         }
         self.write(&line)?;
@@ -420,21 +417,13 @@ impl Host for Replay {
         }
     }
 
-    /// The recorded answer when the next event is one for `name`, which
-    /// only a defer that stopped the recorded run left. Any other was
-    /// allowed.
     fn can_defer(&mut self, name: &str) -> Result<bool, String> {
-        let Some(line) = self
-            .lines
-            .get(self.next)
-            .filter(|line| line.defer.as_deref() == Some(name))
-        else {
-            return Ok(true);
-        };
-        self.next += 1;
-        match (line.allowed, &line.error) {
+        let line = self.expect(&format!("defer of {name}"), |line| {
+            line.defer.as_deref() == Some(name)
+        })?;
+        match (line.allowed, line.error) {
             (Some(allowed), _) => Ok(allowed),
-            (_, Some(error)) => Err(error.clone()),
+            (_, Some(error)) => Err(error),
             _ => malformed(),
         }
     }
