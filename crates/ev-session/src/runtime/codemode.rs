@@ -12,7 +12,7 @@ mod owner_tests;
 use crate::journal::AppendClass;
 use crate::{Arc, AtomicBool, Ordering, Result, Session, SessionError, json, lock, new_id};
 use ev_protocol::model::{Attachment, ToolCall, ToolSpec};
-use ev_tools::codemode::{self, Data, DeferredCall, Limits, Program, Reply, ResolvedReply};
+use ev_tools::codemode::{self, Data, DeferredCall, Program, Reply, ResolvedReply};
 use ev_tools::{ToolResult, ToolSet};
 use std::fmt::Write as _;
 use std::time::Instant;
@@ -122,7 +122,7 @@ impl Session {
             .map_err(codemode::Error::from)
             .and_then(|arguments| {
                 host.attachments.policy = arguments.attachments;
-                Program::compile(arguments.source, &Limits::default())
+                Program::compile(arguments.source, &codemode::limits())
             })
             .and_then(|program| program.run(&mut host, cancel));
         if let Some(fatal) = host.fatal.take() {
@@ -292,8 +292,8 @@ impl Host<'_> {
 }
 
 impl codemode::Host for Host<'_> {
-    fn can_defer(&self, name: &str) -> bool {
-        self.offered.iter().any(|tool| tool.name == name) && self.tools.can_defer_read(name)
+    fn can_defer(&mut self, name: &str) -> std::result::Result<bool, String> {
+        Ok(self.offered.iter().any(|tool| tool.name == name) && self.tools.can_defer_read(name))
     }
 
     fn resolve(

@@ -22,3 +22,5 @@ check_crate ev-live live 'ev-live|ev-client|ev-protocol|ev-gauge'
 # real ev-server), so it has no rule.
 # ev-edit: the buffer, highlighting, and the editor and preview widgets, built on the toolkit.
 check_crate ev-edit edit 'ev-edit|ev-ui|ev-draw|ev-host|ev-gauge|ev-fonts'
+# the language never reaches ev: its hosts depend on it, not the reverse.
+check_crate ev-lisp lisp 'ev-lisp'

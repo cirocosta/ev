@@ -611,7 +611,13 @@ impl Vm<'_> {
             Op::Defer => {
                 let arguments = pop(stack);
                 let name = pop(stack);
-                stack.push(self.recipes.defer(&name, &arguments, self.host, budget)?);
+                stack.push(self.recipes.defer(
+                    &name,
+                    &arguments,
+                    self.host,
+                    budget,
+                    &self.program.limits,
+                )?);
             }
             Op::Resolve => {
                 let value = pop(stack);

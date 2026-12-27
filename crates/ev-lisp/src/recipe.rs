@@ -2,8 +2,7 @@
 
 use super::value::Value;
 use super::vm::{self, Meter};
-use super::{Budget, DeferredCall, Host, MAX_RECIPE_ARGUMENTS, MAX_RESOLVED_BYTES};
-use ev_protocol::CODEMODE_MAX_RECIPES;
+use super::{Budget, DeferredCall, Host, Limits, MAX_RECIPE_ARGUMENTS, MAX_RESOLVED_BYTES};
 
 #[derive(Default)]
 pub(super) struct Recipes {
@@ -20,13 +19,14 @@ impl Recipes {
         &mut self,
         name: &Value,
         arguments: &Value,
-        host: &dyn Host,
+        host: &mut dyn Host,
         budget: &mut Budget,
+        limits: &Limits,
     ) -> Result<Value, String> {
         let Value::Str(name) = name else {
             return Err("defer needs a tool name string".into());
         };
-        if !host.can_defer(name) {
+        if !host.can_defer(name)? {
             return Err(format!(
                 "defer supports only local builtin reads or selected independent ev_github reads, not {name:?}"
             ));
@@ -36,8 +36,8 @@ impl Recipes {
         }
         arguments.concrete()?;
         let recipe = u32::try_from(self.entries.len()).expect("bounded recipe count");
-        if recipe >= CODEMODE_MAX_RECIPES {
-            return Err(super::calls_exceeded(CODEMODE_MAX_RECIPES, "recipes"));
+        if recipe >= limits.recipes {
+            return Err(super::calls_exceeded(limits.recipes, "recipes"));
         }
         let limit = budget.room().min(MAX_RECIPE_ARGUMENTS);
         let mut encoded = String::new();
