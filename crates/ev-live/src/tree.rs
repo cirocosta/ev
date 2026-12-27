@@ -345,6 +345,26 @@ impl<T> Tree<T> {
         }
     }
 
+    /// The item and its successor. Adjacent items in one leaf share a descent.
+    pub fn get_with_next(&self, index: usize) -> Option<(&T, Option<&T>)> {
+        let mut offset = index;
+        let mut node = self.root.as_deref()?;
+        loop {
+            match node {
+                Node::Leaf(items) => {
+                    let row = items.get(offset)?;
+                    let next = items.get(offset + 1).or_else(|| self.get(index + 1));
+                    return Some((row, next));
+                }
+                Node::Branch(b) => {
+                    let (at, rest) = locate(&b.kids, offset)?;
+                    node = &b.kids[at].node;
+                    offset = rest;
+                }
+            }
+        }
+    }
+
     /// The containing leaf up to and including `index`, or `None` out of bounds.
     /// Use this to scan backward without a root descent per item.
     pub fn leaf_prefix(&self, mut index: usize) -> Option<&[T]> {

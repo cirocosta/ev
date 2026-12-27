@@ -720,3 +720,42 @@ fn leaf_prefix_ends_at_index_and_starts_at_actual_leaf_boundary() {
         assert_eq!(tree.leaf_prefix(usize::MAX), None);
     }
 }
+
+#[test]
+fn borrowed_neighbors_follow_the_sequence_across_sparse_leaves() {
+    fn check(tree: &Tree<u64>, model: &[u64]) {
+        assert_eq!(tree.len(), model.len());
+        for (i, value) in model.iter().enumerate() {
+            let (row, next) = tree.get_with_next(i).expect("in bounds");
+            assert_eq!(row, value);
+            assert_eq!(next, model.get(i + 1));
+            assert!(std::ptr::eq(row, tree.get(i).unwrap()));
+            assert_eq!(
+                next.map(std::ptr::from_ref),
+                tree.get(i + 1).map(std::ptr::from_ref)
+            );
+        }
+        for i in [model.len(), model.len() + 1, usize::MAX] {
+            assert!(tree.get_with_next(i).is_none());
+        }
+    }
+    let mut tree = Tree::new();
+    let mut model = Vec::new();
+    check(&tree, &model);
+    for i in 0..2049 {
+        model.push(i);
+        tree.push(i);
+        if [0, 31, 32, 2048].contains(&i) {
+            check(&tree, &model);
+        }
+    }
+    assert!(tree.depth() >= 3);
+    let snapshot = tree.clone();
+    // Leave just one item in a middle leaf, then splice across branches.
+    for (range, replacement) in [(33..64, vec![]), (993..1070, vec![8091, 7120, 6059])] {
+        tree.splice(range.clone(), replacement.iter().copied());
+        model.splice(range, replacement);
+        check(&tree, &model);
+    }
+    check(&snapshot, &(0..2049).collect::<Vec<_>>());
+}
