@@ -349,48 +349,24 @@ pub fn thinking(c: &mut Canvas, t: &ThinkingHead) -> f32 {
     };
     c.gutter_kind(Icon::Brain, ink, x, (0.0, HEAD));
     let at = x + LEVEL;
-    let muted = super::activity_text(&st, slot::TEXT_DIM);
-    let label = c.fit(&t.label, muted, c.right() - at);
-    let meta_at = at + c.width(&label, muted) + space::S8;
-    let limit = "(capture limit reached)";
-    let limit_width = if t.truncated {
-        c.width(limit, st.small)
-    } else {
-        0.0
-    };
-    let show_limit = t.truncated && limit_width <= c.right() - meta_at;
-    let preview_at = meta_at
-        + if show_limit {
-            limit_width + space::S8
+    let text = t
+        .preview
+        .as_deref()
+        .filter(|_| foldable)
+        .unwrap_or(&t.label);
+    let style = super::activity_text(
+        &st,
+        if t.state == ThinkingState::Live {
+            slot::TEXT
         } else {
-            0.0
-        };
-    let preview = t.preview.as_deref().filter(|_| foldable).and_then(|text| {
-        let room = c.right() - preview_at;
-        // Measure the complete run first: quote advances can depend on
-        // their neighbors. The fitted result must also fit as one run.
-        let full = format!("\u{201c}{text}\u{201d}");
-        if c.width(&full, muted) <= room {
-            return Some(full);
-        }
-        let snippet = c.fit(text, muted, room - c.width("\u{201c}\u{201d}", muted));
-        if snippet.is_empty() || snippet == "\u{2026}" {
-            return None;
-        }
-        let quoted = format!("\u{201c}{snippet}\u{201d}");
-        (c.width(&quoted, muted) <= room).then_some(quoted)
-    });
-    let style = if t.state == ThinkingState::Live || preview.is_some() {
-        tint(muted, slot::TEXT)
-    } else {
-        muted
-    };
-    c.label(&label, style, at, 0.0);
-    if show_limit {
+            slot::TEXT_DIM
+        },
+    );
+    let label = c.fit(text, style, c.right() - at);
+    let meta_at = at + c.label(&label, style, at, 0.0) + space::S8;
+    let limit = "(capture limit reached)";
+    if t.truncated && c.width(limit, st.small) <= c.right() - meta_at {
         c.label(limit, st.small, meta_at, 0.0);
-    }
-    if let Some(preview) = preview {
-        c.label(&preview, muted, preview_at, 0.0);
     }
     if foldable {
         c.hit(Rect::new(x - 4.0, -2.0, w + 8.0, HEAD + 4.0), Hit::Fold);
