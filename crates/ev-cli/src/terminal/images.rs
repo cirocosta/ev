@@ -23,18 +23,14 @@ impl Images {
     }
 
     pub fn label(&self, count: usize) -> Option<String> {
-        if count == 0 && !self.blocked() {
-            return None;
+        if self.pending.is_some() {
+            return Some("pasting…".into());
+        }
+        if self.failed {
+            return Some("paste failed".into());
         }
         let noun = if count == 1 { "image" } else { "images" };
-        let state = if self.pending.is_some() {
-            " · pasting…"
-        } else if self.failed {
-            " · paste failed"
-        } else {
-            ""
-        };
-        Some(format!("{count} {noun}{state}"))
+        (count != 0).then(|| format!("{count} {noun}"))
     }
 }
 

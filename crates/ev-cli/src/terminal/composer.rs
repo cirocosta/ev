@@ -294,9 +294,6 @@ impl Ui<'_> {
         }
         if preview.is_empty() || !self.background_shells.is_empty() || self.has_images() {
             let mut parts = Vec::new();
-            if let Some(images) = self.images.label(self.draft.attachments.len()) {
-                parts.push(images);
-            }
             if observing {
                 parts.push("observing".to_owned());
             }
@@ -352,10 +349,10 @@ impl Ui<'_> {
                 parts.push(running);
             }
             let interruptible = self.interrupt_target().is_some() && self.question.is_none();
-            if interruptible && parts.is_empty() {
+            if interruptible && parts.is_empty() && !self.has_images() {
                 parts.push("working".into());
             }
-            if !parts.is_empty() || !self.background_shells.is_empty() {
+            if !parts.is_empty() || !self.background_shells.is_empty() || self.has_images() {
                 preview = self.activity_line(&parts, interruptible, columns);
             } else if !self.transition
                 && self.turn.is_empty()
@@ -411,7 +408,10 @@ impl Ui<'_> {
 
     fn activity_line(&self, parts: &[String], interruptible: bool, columns: usize) -> String {
         let status = display_text(&parts.join("; "));
-        let mut preview = if self.background_shells.is_empty() {
+        let mut preview = if let Some(image) = self.images.label(self.draft.attachments.len()) {
+            let status = self.image_activity(image, &status, interruptible, columns);
+            format!("[{status}] ")
+        } else if self.background_shells.is_empty() {
             format!("[{status}] ")
         } else {
             let budget = columns.saturating_sub(5);
@@ -439,6 +439,39 @@ impl Ui<'_> {
             }
         }
         preview
+    }
+
+    fn image_activity(
+        &self,
+        mut image: String,
+        phase: &str,
+        interruptible: bool,
+        columns: usize,
+    ) -> String {
+        // Keep the attachment state and shell count before optional phase text and IDs.
+        let budget = columns.saturating_sub(5);
+        let shell_count = if self.background_shells.is_empty() {
+            0
+        } else {
+            3 + self.background_shells.label(0).width()
+        };
+        let essential = image.width() + shell_count;
+        let key = " Esc interrupt".len();
+        let room = if interruptible && essential + key < budget {
+            budget - key - 1
+        } else {
+            budget
+        };
+        if !phase.is_empty() && essential + 3 + phase.width() <= room {
+            image.push_str(" | ");
+            image.push_str(phase);
+        }
+        if shell_count != 0 && image.width() + shell_count <= room {
+            let shells = self.background_shells.label(room - image.width() - 3);
+            image.push_str(" | ");
+            image.push_str(&shells);
+        }
+        image
     }
 
     pub(super) fn attention_waiting(&self) -> bool {
