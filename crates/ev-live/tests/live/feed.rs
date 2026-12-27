@@ -143,7 +143,7 @@ fn feed_targets_keep_file_arguments_and_only_exact_owned_child_routes() {
         before[1].1.is_none(),
         "predicted route is not even a binding"
     );
-    feed.push("delegation", json!({"action":"start", "child":child, "call":"call", "task":"test", "machine":"worker", "permissions":"ask", "status":"starting"}));
+    feed.push("delegation", json!({"action":"start", "child":child, "call":"call", "task":"test", "machine":"worker", "status":"starting"}));
     feed.call(
         "wait",
         "subagent",

@@ -80,7 +80,7 @@ fn start(session: &Session, call: &str, machine: &str) -> (PeerAddress, Value) {
         machine: machine.into(),
     };
     let intent = json!({"action":"start","child":child.session,"call":call,"machine":machine,
-        "task":"original task","cwd":"/tmp","permissions":"full-access","status":"starting",
+        "task":"original task","cwd":"/tmp","status":"starting",
         "source_machine":"original-parent-route","provider":"test","model":"original-model","effort":"high"});
     record(session, "delegation", "delegation", intent.clone());
     (child, intent)
@@ -164,7 +164,7 @@ fn a_late_admission_cannot_change_the_budget_after_local_stop() {
         session,
         "delegation",
         "delegation",
-        json!({"action":"start","child":child,"call":"worker","machine":"far","task":"wait","permissions":"full-access","status":"starting","tree_budget":true,"max_active_subagents":1,"remote_launch":"pending"}),
+        json!({"action":"start","child":child,"call":"worker","machine":"far","task":"wait","status":"starting","tree_budget":true,"max_active_subagents":1,"remote_launch":"pending"}),
     );
     record(
         session,

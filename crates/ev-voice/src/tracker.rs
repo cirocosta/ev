@@ -383,7 +383,7 @@ mod tests {
                 "delegation",
                 json!({
                     "action":"start", "child":child, "call":call,
-                    "task":"work", "permissions":"ask", "status":"starting"
+                    "task":"work", "status":"starting"
                 }),
             );
             child

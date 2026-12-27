@@ -86,7 +86,7 @@ impl Fixture {
                     &mut owner,
                     "delegation",
                     "delegation",
-                    json!({"action":"start","child":child,"call":call,"task":"task","permissions":"full-access","status":"starting"}),
+                    json!({"action":"start","child":child,"call":call,"task":"task","status":"starting"}),
                     AppendClass::Normal,
                 )
                 .unwrap();
@@ -702,7 +702,7 @@ fn native_archive_rechecks_preview_and_closes_only_the_eligible_row() {
             "delegation",
             json!({
                 "action":"start","child":missing,"machine":"unavailable","call":"remote-start",
-                "task":"work remotely","permissions":"full-access","status":"starting"
+                "task":"work remotely","status":"starting"
             }),
             AppendClass::Normal,
         )
@@ -2054,7 +2054,7 @@ fn remote_child_verifies_its_parent_and_mails_a_sibling_across_machines() {
                 &mut owner,
                 "delegation",
                 "delegation",
-                json!({"action":"start","child":child,"call":call,"machine":machine,"task":"t","permissions":"full-access","status":"starting"}),
+                json!({"action":"start","child":child,"call":call,"machine":machine,"task":"t","status":"starting"}),
                 AppendClass::Normal,
             )
             .unwrap();
@@ -2841,7 +2841,7 @@ fn nested_peer_tree_is_passive_exact_and_does_not_cache_missing_members() {
         machine: String::new(),
     }));
     let missing_id = ev_protocol::child_id(&id_of(&child), "missing");
-    let missing_intent = json!({"action":"start","child":missing_id,"call":"missing","task":"task","permissions":"full-access","status":"starting","tree_budget":true});
+    let missing_intent = json!({"action":"start","child":missing_id,"call":"missing","task":"task","status":"starting","tree_budget":true});
     {
         let mut owner = lock(&child.inner);
         child
@@ -3104,7 +3104,7 @@ fn remote_follower_reserves_before_launch_and_lost_reply_retries_released_work_w
         let id = ev_protocol::child_id(&id_of(&root), call);
         {
             let mut owner = lock(&root.inner);
-            root.append(&mut owner,"delegation","delegation",json!({"action":"start","child":id,"call":call,"machine":"far","source_machine":"near","task":"task","permissions":"full-access","status":"starting","tree_budget":true}),AppendClass::Normal).unwrap();
+            root.append(&mut owner,"delegation","delegation",json!({"action":"start","child":id,"call":call,"machine":"far","source_machine":"near","task":"task","status":"starting","tree_budget":true}),AppendClass::Normal).unwrap();
         }
         if exists {
             far.create(
@@ -3160,7 +3160,7 @@ fn released_local_recovery_neither_recreates_missing_child_nor_submits_unaccepte
             fixture.child(&root, "child", call);
         } else {
             let mut owner = lock(&root.inner);
-            root.append(&mut owner,"delegation","delegation",json!({"action":"start","child":id,"call":call,"task":"task","permissions":"full-access","status":"starting","tree_budget":true}),AppendClass::Normal).unwrap();
+            root.append(&mut owner,"delegation","delegation",json!({"action":"start","child":id,"call":call,"task":"task","status":"starting","tree_budget":true}),AppendClass::Normal).unwrap();
         }
         let slot = root
             .reserve_subagent_intent(

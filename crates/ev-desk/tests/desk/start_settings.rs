@@ -78,7 +78,7 @@ impl Source for Server {
             "api": 4,
             "name": &*machine,
             "defaults": {"provider": "codex", "model": "gpt-a", "effort": "high",
-                "permissions": "read-only"},
+                },
         }))
         .map_err(|e| RequestError::new(&e.to_string()));
         Box::pin(async move { info })

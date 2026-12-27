@@ -10,7 +10,7 @@ fn initial(closed: bool) -> Folder {
     let mut folder = Folder::new("0123456789abcdef0123456789abcdef".into());
     let mut values = vec![
         json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session",
-        "session":{"id":"0123456789abcdef0123456789abcdef","cwd":"/w","settings":{"model":"m","permissions":"ask"}}}),
+        "session":{"id":"0123456789abcdef0123456789abcdef","cwd":"/w","settings":{"model":"m"}}}),
     ];
     if closed {
         values.push(json!({"seq":2,"time":"2026-10-18T10:00:01Z","type":"close"}));

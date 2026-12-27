@@ -61,6 +61,8 @@ pub(crate) fn affects(kind: &str) -> bool {
             | "diagram.repair"
             | "mail"
             | "mail.sent"
+            | ev_protocol::TYPE_APPROVAL
+            | ev_protocol::TYPE_DECISION
     )
 }
 pub(crate) fn start(app: App) -> tokio::task::JoinHandle<()> {
@@ -580,8 +582,6 @@ mod tests {
             "discard",
             "turn.start",
             "turn.end",
-            "approval",
-            "decision",
             "question",
             "answer",
             "goal",
@@ -595,7 +595,15 @@ mod tests {
         ] {
             assert!(affects(kind), "{kind}");
         }
-        for kind in ["message", "prompt", "codemode.call", "delegation", "mail"] {
+        for kind in [
+            "message",
+            "prompt",
+            "codemode.call",
+            "delegation",
+            "mail",
+            "approval",
+            "decision",
+        ] {
             assert!(!affects(kind), "{kind}");
         }
     }

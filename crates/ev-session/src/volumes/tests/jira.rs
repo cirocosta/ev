@@ -444,7 +444,7 @@ fn a_session_recorded_before_its_capture_retains_it() {
     configure(&fixture, &http);
     let id = new_id();
     let request = json!({"id":id,"inputs":inputs(&http),
-        "settings":{"provider":"codex","model":"test-model","permissions":"ask"}});
+        "settings":{"provider":"codex","model":"test-model"}});
     let session = fixture
         .manager
         .create_volumes_early(
@@ -481,7 +481,7 @@ fn a_session_whose_sources_failed_holds_no_other_capture() {
     sources.as_array_mut().unwrap().push(json!({
         "path":"app","git":{"repository":fixture.source,"base_branch":"missing"}}));
     let request = json!({"id":new_id(),"inputs":sources,
-        "settings":{"provider":"codex","model":"test-model","permissions":"ask"}});
+        "settings":{"provider":"codex","model":"test-model"}});
     let failed =
         fixture
             .manager

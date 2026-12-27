@@ -156,7 +156,7 @@ fn inline_children_cannot_replace_root_targets_even_with_identical_protocol_obje
     parent.push(
         "delegation",
         json!({"action": "start", "child": child, "call": "spawn",
-        "task": "work", "permissions": "ask", "status": "running"}),
+        "task": "work", "status": "running"}),
     );
     parent.push(
         "message",

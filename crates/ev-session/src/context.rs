@@ -378,7 +378,7 @@ mod tests {
             fs::create_dir(&root).unwrap();
             fs::write(root.join("SKILL.md"), "Preserve the user's existing draft.").unwrap();
             let manager = Manager::open(Config::new(root.join("sessions"))).unwrap();
-            let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"instructions":"test","skills":[{"name":"draft","description":"draft safely","path":root.join("SKILL.md")}],"settings":{"permissions":"ask","provider":"codex","model":"test-model"}}), Vec::new()).unwrap();
+            let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"instructions":"test","skills":[{"name":"draft","description":"draft safely","path":root.join("SKILL.md")}],"settings":{"provider":"codex","model":"test-model"}}), Vec::new()).unwrap();
             Self {
                 root,
                 manager,

@@ -28,7 +28,7 @@ fn two_requests() -> Vec<(&'static str, Value)> {
         (
             "session",
             json!({"id":"0123456789abcdef0123456789abcdef","cwd":"/w",
-                "settings":{"provider":"codex","model":"m","permissions":"full-access"},
+                "settings":{"provider":"codex","model":"m"},
                 "skills":[{"name":"release","path":"/s/release/SKILL.md"},{"name":"triage","path":"/s/triage/SKILL.md"}]}),
         ),
         (

@@ -54,7 +54,7 @@ impl Journal {
     /// A session in `/w`; `extra` is merged into its payload.
     pub fn new(extra: Value) -> Self {
         let mut session = json!({"id": "0123456789abcdef0123456789abcdef", "cwd": "/w",
-            "settings": {"model": "m", "permissions": "ask"}});
+            "settings": {"model": "m"}});
         if let (Some(into), Value::Object(from)) = (session.as_object_mut(), extra) {
             into.extend(from);
         }

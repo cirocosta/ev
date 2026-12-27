@@ -173,7 +173,7 @@ impl Source for Starter {
             }
             serde_json::from_value(serde_json::json!({
                 "api": 4, "name": &*machine,
-                "defaults": {"model": "base-model", "effort": "medium", "permissions": "ask"}
+                "defaults": {"model": "base-model", "effort": "medium"}
             }))
             .map_err(|e| RequestError::new(&e.to_string()))
         })

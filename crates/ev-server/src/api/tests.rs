@@ -1869,7 +1869,7 @@ fn seed_archive_directory(app: &App, id: &str) -> std::path::PathBuf {
         id,
         [json!({
             "type":"session", "session":{"id":id, "incarnation":"workspace-test",
-                "cwd":cwd, "settings":{"permissions":"full-access"}}
+                "cwd":cwd, "settings":{}}
         })],
     );
     cwd
@@ -1918,12 +1918,15 @@ async fn archive_review_cannot_replace_an_incomplete_legacy_receipt() {
 async fn archive_cleanup_checks_the_incarnation_and_waits_for_uncertain_users() {
     let (_root, app) = fixture(false);
     let id = "a".repeat(32);
-    let session = app.sessions.create_volumes(
-        json!({"id":id,"inputs":[],"settings":{"provider":"codex","model":"m","permissions":"ask"}}),
-        Vec::new(),
-        &tokio_util::sync::CancellationToken::new(),
-        &|_| {},
-    ).unwrap();
+    let session = app
+        .sessions
+        .create_volumes(
+            json!({"id":id,"inputs":[],"settings":{"provider":"codex","model":"m"}}),
+            Vec::new(),
+            &tokio_util::sync::CancellationToken::new(),
+            &|_| {},
+        )
+        .unwrap();
     let info = session.info();
     let incarnation = info["incarnation"].as_str().unwrap();
     let cwd = std::path::PathBuf::from(session.cwd());
@@ -2665,7 +2668,7 @@ async fn volume_http_preserves_inputs_and_retry() {
     ]);
     let commit = git(&["rev-parse", "HEAD"]);
     let id = "b".repeat(32);
-    let body = json!({"id":id,"inputs":[{"name":"notes","directory":source},{"name":"extras","repository":source,"branch":"main"}],"settings":{"provider":"codex","model":"m","permissions":"ask"}}).to_string();
+    let body = json!({"id":id,"inputs":[{"name":"notes","directory":source},{"name":"extras","repository":source,"branch":"main"}],"settings":{"provider":"codex","model":"m"}}).to_string();
     let mut original = None;
     let mut app = app;
     for _ in 0..2 {
@@ -2772,7 +2775,7 @@ async fn prepared_stream_serializes_session_error_code_as_text() {
 async fn archive_owned_volume_keeps_only_history_and_metadata() {
     let (_root, app) = fixture(true);
     let id = "0123456789abcdef0123456789abcdef";
-    let body = json!({"id":id,"inputs":[],"settings":{"provider":"codex","model":"m","permissions":"ask"}}).to_string();
+    let body = json!({"id":id,"inputs":[],"settings":{"provider":"codex","model":"m"}}).to_string();
     let response = request(app.clone(), "POST", "/v1/volume-sessions", &body).await;
     let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
     let result: Value =
@@ -2819,7 +2822,7 @@ async fn archive_owned_volume_keeps_only_history_and_metadata() {
 async fn volume_outputs_stream_out_and_back_in() {
     let (root, app) = fixture(true);
     let id = "0123456789abcdef0123456789abcdef";
-    let body = json!({"id":id,"inputs":[],"settings":{"provider":"codex","model":"m","permissions":"ask"}}).to_string();
+    let body = json!({"id":id,"inputs":[],"settings":{"provider":"codex","model":"m"}}).to_string();
     let response = request(app.clone(), "POST", "/v1/volume-sessions", &body).await;
     let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
     let result: Value =
@@ -3938,7 +3941,7 @@ async fn network_callers_may_not_copy_server_repositories() {
         json!({"name":"x","repository":"FILE:///Users/someone/private","branch":"main"}),
     ] {
         let body = json!({"id":"0123456789abcdef0123456789abcdef","inputs":[input],
-            "settings":{"provider":"codex","model":"m","permissions":"ask"}});
+            "settings":{"provider":"codex","model":"m"}});
         let request = Request::builder()
             .method("POST")
             .uri("/v1/volume-sessions")
@@ -4598,7 +4601,7 @@ async fn coordination_identity_route_keeps_unloaded_pending_journals_passive() {
     use std::io::Write as _;
     let (root, app) = fixture(true);
     let id = "e".repeat(32);
-    let body = json!({"id":id,"cwd":root.path(),"permissions":"ask"}).to_string();
+    let body = json!({"id":id,"cwd":root.path()}).to_string();
     assert_eq!(
         request(app.clone(), "POST", "/v1/sessions", &body)
             .await
@@ -4665,7 +4668,7 @@ async fn coordination_identity_route_keeps_unloaded_pending_journals_passive() {
 async fn coordination_routes_validate_requests_and_never_expose_raw_ledger_mutation() {
     let (root, app) = fixture(true);
     let id = "a".repeat(32);
-    let body = json!({"id":id,"cwd":root.path(),"permissions":"ask"}).to_string();
+    let body = json!({"id":id,"cwd":root.path()}).to_string();
     assert_eq!(
         request(app.clone(), "POST", "/v1/sessions", &body)
             .await
@@ -4738,7 +4741,7 @@ async fn peer_routes_read_and_mail_without_loading_the_session() {
         )
         .unwrap();
         app.trusted = true;
-        let body = json!({"id":id,"cwd":root.path(),"permissions":"ask"}).to_string();
+        let body = json!({"id":id,"cwd":root.path()}).to_string();
         let response = request(app.clone(), "POST", "/v1/sessions", &body).await;
         assert_eq!(response.status(), StatusCode::OK);
         app.sessions.shutdown().unwrap();
@@ -4936,7 +4939,7 @@ async fn setup_failure_and_retry_change_session_etags() {
     std::fs::create_dir(&source).unwrap();
     std::fs::write(source.join("file.txt"), "input").unwrap();
     let setup = json!({"id":id,"inputs":[{"name":"input","directory":source}],
-        "settings":{"provider":"codex","model":"m","permissions":"ask"}});
+        "settings":{"provider":"codex","model":"m"}});
     let (copying, pending) = tokio::sync::oneshot::channel();
     let (release, released) = mpsc::channel();
     let cancel = CancellationToken::new();
@@ -5528,7 +5531,7 @@ async fn retired_session_cannot_read_host_files_or_run_commands() {
         &id,
         [json!({
             "type":"session", "session":{"id":id, "cwd":cwd,
-                "pod":{"provider":"docker"}, "settings":{"permissions":"full-access"}}
+                "pod":{"provider":"docker"}, "settings":{}}
         })],
     );
     let path = app.config.state_dir.join(format!("sessions/{id}.jsonl"));
@@ -7008,7 +7011,13 @@ async fn reject_invalid_goal_incarnations(
 async fn goal_set_checks_incarnation_before_acceptance_or_retry() {
     let (root, app) = fixture(true);
     let id = "d".repeat(32);
-    let session = app.sessions.create_raw(json!({"id":id,"cwd":root.path(),"settings":{"provider":"unconfigured-goal-test","permissions":"read-only"}}), Vec::new()).unwrap();
+    let session = app
+        .sessions
+        .create_raw(
+            json!({"id":id,"cwd":root.path(),"settings":{"provider":"unconfigured-goal-test"}}),
+            Vec::new(),
+        )
+        .unwrap();
     let commands = format!("/v1/sessions/{id}/commands");
     let incarnation = session.info()["incarnation"].clone();
     let mut body = json!({"type":"goal.set","id":"a".repeat(32),"objective":"first","expect":{"kind":"absent"},"expected_incarnation":"wrong"});
@@ -7210,7 +7219,13 @@ async fn goal_actions_refuse_a_replaced_goal() {
 async fn goal_start_checks_absence_over_http_and_accepts_an_exact_retry() {
     let (root, app) = fixture(true);
     let id = "d".repeat(32);
-    let session = app.sessions.create_raw(json!({"id":id,"cwd":root.path(),"settings":{"provider":"unconfigured-goal-test","permissions":"read-only"}}), Vec::new()).unwrap();
+    let session = app
+        .sessions
+        .create_raw(
+            json!({"id":id,"cwd":root.path(),"settings":{"provider":"unconfigured-goal-test"}}),
+            Vec::new(),
+        )
+        .unwrap();
     let commands = format!("/v1/sessions/{id}/commands");
     let first = json!({"type":"goal.set","id":"a".repeat(32),"objective":"first","expect":{"kind":"absent"}});
     for _ in 0..2 {

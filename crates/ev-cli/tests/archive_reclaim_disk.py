@@ -109,7 +109,6 @@ def case(
                         "settings": {
                             "provider": "codex",
                             "model": "m",
-                            "permissions": "ask",
                         },
                     }
                 ),
@@ -173,7 +172,6 @@ def case(
                             "settings": {
                                 "provider": "codex",
                                 "model": "m",
-                                "permissions": "ask",
                             },
                         }
                     ),
@@ -341,7 +339,6 @@ def legacy_blob_controls(binary):
                         "settings": {
                             "provider": "codex",
                             "model": "m",
-                            "permissions": "ask",
                         },
                     }
                 ),

@@ -38,7 +38,7 @@ fn start(
     recorded: &dyn Fn(&Arc<Session>),
 ) -> Result<Arc<Session>> {
     fixture.manager.create_volumes_early(
-        json!({"id":id,"inputs":inputs,"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
+        json!({"id":id,"inputs":inputs,"settings":{"provider":"codex","model":"test-model"}}),
         Vec::new(),
         cancel,
         progress,

@@ -47,7 +47,7 @@ pub(super) fn parent(id: &str, machine: &str) -> (String, String) {
             5,
             "delegation",
             &json!({"action":"start","child":child,"call":"call","task":"work",
-                "machine":machine,"permissions":"ask","status":"starting"}),
+                "machine":machine,"status":"starting"}),
         ),
         line(
             6,

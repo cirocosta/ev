@@ -468,7 +468,7 @@ fn scheduling_and_waiting_open_only_the_exact_listed_child() {
     let mut journal = parent;
     for (n, (kind, payload)) in [
         ("message", json!({"role":"assistant", "tool_calls":[{"id":"second", "name":"subagent", "arguments":{"task":"another task"}}]})),
-        ("delegation", json!({"action":"start", "child":second, "call":"second", "machine":"alpha", "task":"another task", "permissions":"ask", "status":"starting"})),
+        ("delegation", json!({"action":"start", "child":second, "call":"second", "machine":"alpha", "task":"another task", "status":"starting"})),
         ("message", json!({"role":"tool", "tool_call_id":"second", "text":"scheduled"})),
         ("message", json!({"role":"assistant", "tool_calls":[{"id":"wait", "name":"subagent", "arguments":{"sessions":[first, &first[..8], second, "abcdef0123456789abcdef0123456789", first]}},{"id":"generic", "name":"subagent", "arguments":{}}]})),
     ].into_iter().enumerate() {

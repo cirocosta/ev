@@ -904,7 +904,12 @@ mod tests {
     ) {
         let root = std::env::temp_dir().join(format!("ev-goal-receipt-{}", new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.clone())).unwrap();
-        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"unconfigured-goal-test","permissions":"read-only"}}), Vec::new()).unwrap();
+        let session = manager
+            .create_raw(
+                json!({"id":new_id(),"cwd":root,"settings":{"provider":"unconfigured-goal-test"}}),
+                Vec::new(),
+            )
+            .unwrap();
         let target = {
             let mut owner = lock(&session.inner);
             let id = new_id();
@@ -928,7 +933,12 @@ mod tests {
     fn absent_goal_expectation_admits_only_an_absent_goal() {
         let root = std::env::temp_dir().join(format!("ev-goal-absent-{}", new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.clone())).unwrap();
-        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"unconfigured-goal-test","permissions":"read-only"}}), Vec::new()).unwrap();
+        let session = manager
+            .create_raw(
+                json!({"id":new_id(),"cwd":root,"settings":{"provider":"unconfigured-goal-test"}}),
+                Vec::new(),
+            )
+            .unwrap();
         {
             let mut owner = lock(&session.inner);
             session
@@ -1396,7 +1406,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ev-plan-goal-revision-{}", new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.clone())).unwrap();
         let session = manager
-            .create_raw(json!({"id":new_id(),"cwd":"/tmp","settings":{"provider":"codex","permissions":"ask"}}), Vec::new())
+            .create_raw(
+                json!({"id":new_id(),"cwd":"/tmp","settings":{"provider":"codex"}}),
+                Vec::new(),
+            )
             .unwrap();
         let mut owner = lock(&session.inner);
         session

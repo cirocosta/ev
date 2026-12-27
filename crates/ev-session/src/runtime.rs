@@ -2372,7 +2372,7 @@ mod compaction_tests {
         ] {
             let root = std::env::temp_dir().join(format!("ev-thinking-exact-{}", new_id()));
             let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
-            let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+            let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}), Vec::new()).unwrap();
             session
                 .append(
                     &mut lock(&session.inner),
@@ -2412,7 +2412,12 @@ mod compaction_tests {
     fn alternating_thinking_is_bounded_without_stopping_work() {
         let root = std::env::temp_dir().join(format!("ev-thinking-turn-{}", new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
-        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        let session = manager
+            .create_raw(
+                json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+                Vec::new(),
+            )
+            .unwrap();
         session
             .append(
                 &mut lock(&session.inner),
@@ -2453,7 +2458,12 @@ mod compaction_tests {
     fn retry_resets_partial_text_and_interrupts_reasoning() {
         let root = std::env::temp_dir().join(format!("ev-retry-{}", new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
-        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        let session = manager
+            .create_raw(
+                json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+                Vec::new(),
+            )
+            .unwrap();
         session
             .append(
                 &mut lock(&session.inner),
@@ -2518,7 +2528,12 @@ mod compaction_tests {
         let id = new_id();
         let config = crate::Config::new(root.join("sessions"));
         let manager = crate::Manager::open(config.clone()).unwrap();
-        let session = manager.create_raw(json!({"id":id,"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        let session = manager
+            .create_raw(
+                json!({"id":id,"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+                Vec::new(),
+            )
+            .unwrap();
         session
             .append(
                 &mut lock(&session.inner),
@@ -2559,7 +2574,12 @@ mod compaction_tests {
     fn thinking_end_uses_finalization_headroom_without_runtime_clock() {
         let root = std::env::temp_dir().join(format!("ev-thinking-headroom-{}", new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
-        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        let session = manager
+            .create_raw(
+                json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+                Vec::new(),
+            )
+            .unwrap();
         session
             .append(
                 &mut lock(&session.inner),
@@ -2588,7 +2608,12 @@ mod compaction_tests {
     fn failed_thinking_end_retains_identity_for_storage_repair() {
         let root = std::env::temp_dir().join(format!("ev-thinking-repair-{}", new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
-        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        let session = manager
+            .create_raw(
+                json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+                Vec::new(),
+            )
+            .unwrap();
         session
             .append(
                 &mut lock(&session.inner),
@@ -2628,7 +2653,12 @@ mod compaction_tests {
     fn thinking_lifecycle_is_durable_bounded_and_excluded_from_context() {
         let root = std::env::temp_dir().join(format!("ev-thinking-{}", new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
-        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        let session = manager
+            .create_raw(
+                json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+                Vec::new(),
+            )
+            .unwrap();
         {
             let mut owner = lock(&session.inner);
             session
@@ -2691,7 +2721,12 @@ mod compaction_tests {
         let root = std::env::temp_dir().join(format!("ev-thinking-reopen-{}", new_id()));
         let id = new_id();
         let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
-        let session = manager.create_raw(json!({"id":id,"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"ask"}}), Vec::new()).unwrap();
+        let session = manager
+            .create_raw(
+                json!({"id":id,"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+                Vec::new(),
+            )
+            .unwrap();
         {
             let mut owner = lock(&session.inner);
             session
@@ -2734,7 +2769,12 @@ mod compaction_tests {
     fn thinking_append_failure_latches_and_fences_recording() {
         let root = std::env::temp_dir().join(format!("ev-thinking-error-{}", new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
-        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        let session = manager
+            .create_raw(
+                json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+                Vec::new(),
+            )
+            .unwrap();
         let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut owner = lock(&session.inner);

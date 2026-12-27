@@ -3545,7 +3545,7 @@ fn fixture_server(
     let info = json!({"api": ev_protocol::API, "build": build, "capabilities":[ev_protocol::SESSION_INPUTS_CAPABILITY]}).to_string();
     let sessions = json!([{
         "id": session, "cwd": "/", "status": "idle", "updated": "2026-11-13T00:00:00Z",
-        "permissions": "full-access", "incarnation": "selected",
+        "incarnation": "selected",
     }])
     .to_string();
     (listener, info, sessions)
