@@ -3575,21 +3575,6 @@ fn a_refused_first_message_returns_every_message_to_the_box() {
 }
 
 #[test]
-fn escape_on_home_closes_an_open_menu_before_the_page() {
-    let (mut rig, _ledger) = rig();
-    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
-    rig.click_label("New session");
-    rig.click_label("Server default model");
-    rig.settle("Home has its model list", |desk| desk.start_lists_in());
-    // Cmd-N on Home puts the keyboard back in the box, the menu still up
-    rig.cmd('n', code::N);
-    assert!(rig.center_of("test-model").is_some(), "the menu is open");
-    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
-    assert!(rig.center_of("test-model").is_none(), "the menu closed");
-    assert_eq!(page(&mut rig), Some("home"), "and the page stays");
-}
-
-#[test]
 fn plan_mode_comes_back_with_the_words() {
     let (mut rig, _ledger) = rig();
     rig.type_text("/plan fix the build");

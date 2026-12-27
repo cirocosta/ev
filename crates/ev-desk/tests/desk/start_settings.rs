@@ -681,3 +681,15 @@ fn a_narrow_window_puts_start_on_a_row_of_its_own_before_cutting_anything() {
         "the line above the box, the controls under it: {line:?} {field:?} {effort:?}"
     );
 }
+
+#[test]
+fn escape_closes_the_model_menu_before_home() {
+    use ev_host::{Key, Modifiers, code};
+    let (mut rig, _) = rig();
+    rig.click_label("gpt-a");
+    rig.cmd('n', code::N);
+    assert!(rig.center_of("gpt-b").is_some());
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(rig.center_of("gpt-b").is_none());
+    assert!(rig.center_of("New session message").is_some());
+}
