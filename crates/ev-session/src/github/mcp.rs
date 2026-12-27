@@ -747,16 +747,16 @@ fn write_args(args: &Value, kind: &str) -> Result<(String, OperationRequest)> {
     let result = (|| -> Result<_> {
         let mut args = keys.clone();
         let repo: String = serde_json::from_value(args.remove("repository").unwrap_or_default())?;
-        repository(&repo).map_err(|e| Error(e.to_string()))?;
+        repository(&repo).map_err(|e| Error::Message(e.to_string()))?;
         if args.contains_key("id") || args.contains_key("kind") {
-            return Err(Error(
+            return Err(Error::Message(
                 "use operation_id; the tool selects the write kind".into(),
             ));
         }
         if let Some(head) = args.remove("head_sha")
             && args.insert("commit_id".into(), head).is_some()
         {
-            return Err(Error("supply only head_sha".into()));
+            return Err(Error::Message("supply only head_sha".into()));
         }
         let id = args
             .remove("operation_id")
@@ -764,8 +764,8 @@ fn write_args(args: &Value, kind: &str) -> Result<(String, OperationRequest)> {
         args.insert("id".into(), id);
         args.insert("kind".into(), json!(kind));
         let request = serde_json::from_value(Value::Object(args))
-            .map_err(|_| Error("an argument does not match the tool schema".into()))?;
-        writes::validate(&request).map_err(|e| Error(e.to_string()))?;
+            .map_err(|_| Error::Message("an argument does not match the tool schema".into()))?;
+        writes::validate(&request).map_err(|e| Error::Message(e.to_string()))?;
         Ok((repo, request))
     })();
     result.map_err(|error| {
@@ -794,7 +794,7 @@ fn section_choices(tool: &str) -> Value {
 }
 
 fn argument_error(tool: &str, errors: &[String]) -> Error {
-    Error(format!(
+    Error::Message(format!(
         "Nothing was sent; retry {} with corrected arguments:\n{}",
         tool_name(SERVER, tool),
         errors.join("; ")
@@ -949,7 +949,7 @@ fn field_errors(
 
 fn read_args(tool: &str, args: &Value) -> Result<ReadArgs> {
     let (_, _, fields, required) = READS.iter().find(|r| r.0 == tool).ok_or_else(|| {
-        Error(format!(
+        Error::Message(format!(
             "Unknown GitHub tool {tool:?}; nothing was sent. Use {}",
             nearest(
                 tool,
@@ -1063,10 +1063,10 @@ impl Builtin for GithubMcp {
                     .build()
             })
             .as_ref()
-            .map_err(|error| Error(error.to_string()))?;
+            .map_err(|error| Error::Message(error.to_string()))?;
         let value = if let Some(&(_, kind, _)) = WRITES.iter().find(|entry| entry.0 == tool) {
             let (repo, request) = write_args(args, kind)?;
-            let (owner, name) = repository(&repo).map_err(|e| Error(e.to_string()))?;
+            let (owner, name) = repository(&repo).map_err(|e| Error::Message(e.to_string()))?;
             let id = request.id.clone();
             let number = request.number;
             // Once claimed, let the durable write service settle the request.
@@ -1091,7 +1091,7 @@ impl Builtin for GithubMcp {
                         None | Some(super::write_reason::NOT_SENT) => format!("{e}\nNo write was sent by this call. Resolve the reported problem before calling {tool} for repository={repo:?}."),
                         Some(_) => format!("{e}\nWrite outcome was not classified. {inspect}"),
                     };
-                    Error(format!("{message}\noperation_id={id}"))
+                    Error::Message(format!("{message}\noperation_id={id}"))
                 })?;
             if result["phase"] == "unknown" {
                 result["next_step"] = json!(format!("Write delivery is uncertain. {inspect}"));
@@ -1110,13 +1110,13 @@ impl Builtin for GithubMcp {
                     } else {
                         tokio::time::timeout(limit, read)
                             .await
-                            .map_err(|_| Error(READ_DEADLINE.into()))?
+                            .map_err(|_| Error::Message(READ_DEADLINE.into()))?
                     };
-                    value.map_err(|e| Error(e.to_string()))
+                    value.map_err(|e| Error::Message(e.to_string()))
                 };
                 tokio::select! {
                     biased;
-                    () = ev_provider::cancelled(cancel) => Err(Error("GitHub read cancelled".into())),
+                    () = ev_provider::cancelled(cancel) => Err(Error::Cancelled("GitHub read cancelled")),
                     value = bounded => value,
                 }
             })?
@@ -1293,7 +1293,9 @@ fn reply(value: Value) -> Result<ToolResult> {
         });
     }
     if text.len() > 2 << 20 {
-        return Err(Error("GitHub result exceeds 2 MiB; narrow the read".into()));
+        return Err(Error::Message(
+            "GitHub result exceeds 2 MiB; narrow the read".into(),
+        ));
     }
     let summary = json!({"omitted":true,"repository":value["repository"],"head_sha":value["head_sha"],"base_sha":value["base_sha"],"complete":false,"next":value["next"],"version":value["version"],"changed":value["changed"],"check_coverage":value["checks"]["coverage"],"phase":value["phase"],"id":value["id"],"note":"Result too large for direct text; use codemode to select fields from data. Do not repeat a mutation to retrieve its result; use get_operation."});
     Ok(ToolResult {
