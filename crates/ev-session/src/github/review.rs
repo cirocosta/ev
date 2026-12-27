@@ -209,9 +209,9 @@ impl Service {
                 "GitHub takes only a COMMENT review of your own pull request; nothing was sent",
             ));
         }
-        let Some(comments) = &request.comments else {
+        if request.comments.is_none() && request.base_sha.is_none() {
             return Ok(());
-        };
+        }
         let pins = pull_pins(&pull.body)?;
         if Some(pins.1) != request.base_sha.as_deref() {
             *current = json!({"head_sha": head, "base_sha": pins.1});
@@ -219,14 +219,16 @@ impl Service {
                 "the pull request's base changed since its diff was reviewed; read list_pull_files again; nothing was sent",
             ));
         }
-        self.check_anchors(access, &path, comments).await?;
-        self.check_pull_pins(
-            access,
-            &path,
-            pins,
-            "the pull request changed while its diff was read; nothing was sent",
-        )
-        .await
+        if let Some(comments) = &request.comments {
+            self.check_anchors(access, &path, comments).await?;
+            let after = self.get(access, &path, &[], "the pull request").await?;
+            if text(&after.body, "state") != "open" || pull_pins(&after.body)? != pins {
+                return Err(SessionError::conflict(
+                    "the pull request changed while its diff was read; nothing was sent",
+                ));
+            }
+        }
+        Ok(())
     }
 
     async fn check_anchors(
