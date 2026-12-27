@@ -1250,8 +1250,10 @@ mod tests {
             "needle\nno\nneedle\n",
         )
         .unwrap();
-        fs::create_dir(directory.path().join(".agi.local")).unwrap();
-        fs::write(directory.path().join(".agi.local/secret.rs"), "needle").unwrap();
+        for scratch in [".agi.local", ".ev.local"] {
+            fs::create_dir(directory.path().join(scratch)).unwrap();
+            fs::write(directory.path().join(scratch).join("secret.rs"), "needle").unwrap();
+        }
         fs::write(directory.path().join("binary.rs"), b"needle\0").unwrap();
         symlink("src", directory.path().join("linked")).unwrap();
         let result = run(&tools, "glob_files", json!({"pattern":"**/a.rs"}));
@@ -1269,12 +1271,20 @@ mod tests {
         let facts = result.facts.unwrap().search.unwrap();
         assert_eq!((facts.matches, facts.files, facts.limited), (1, 1, true));
         // the descriptions promise that naming a skipped tree searches it.
-        let result = run(
-            &tools,
-            "glob_files",
-            json!({"pattern":"*.rs","path":".agi.local"}),
-        );
-        assert_eq!(result.text, "secret.rs");
+        for scratch in [".agi.local", ".ev.local"] {
+            let result = run(
+                &tools,
+                "glob_files",
+                json!({"pattern":"*.rs","path":scratch}),
+            );
+            assert_eq!(result.text, "secret.rs");
+            let result = run(
+                &tools,
+                "grep_files",
+                json!({"query":"needle","path":scratch}),
+            );
+            assert_eq!(result.text, "secret.rs:1: needle");
+        }
     }
     #[test]
     fn grep_limit_cuts_a_file_with_more_matches_in_line_order() {

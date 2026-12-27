@@ -59,8 +59,8 @@ else
     echo 'The certificate will be trusted for code signing only, in your user account.'
     echo 'macOS may ask you to authorize the Keychain and trust changes.'
     umask 077
-    mkdir -p "$root/.agi.local"
-    work=$(mktemp -d "$root/.agi.local/signing.XXXXXX")
+    mkdir -p "$root/.ev.local"
+    work=$(mktemp -d "$root/.ev.local/signing.XXXXXX")
     trap 'unset key password; rm -rf -- "$work"' EXIT
     key=$(/usr/bin/openssl genrsa 3072 2>/dev/null)
     printf '%s\n' "$key" | /usr/bin/openssl req -new -x509 -sha256 -days 3650 \

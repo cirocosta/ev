@@ -90,6 +90,47 @@ test_direct_installer() {
     echo 'PASS direct installer defaults to the native executable'
 }
 
+test_global_git_ignore() {
+    local repo="$work/ignore probe" expected="$work/expected ignore" custom="$work/dot files/custom ignore"
+    mkdir -p "$repo" "$XDG_CONFIG_HOME/git" "$(dirname -- "$custom")"
+    git -C "$repo" init --quiet
+    mkdir -p "$repo/nested/.ev.local" "$repo/.agi.local"
+    printf '%s' '.agi.local/' >"$XDG_CONFIG_HOME/git/ignore"
+    printf '%s\n' '.agi.local/' '.ev.local/' >"$expected"
+    run_make install || fail 'install with Git default excludes'
+    cmp -s "$expected" "$XDG_CONFIG_HOME/git/ignore" || fail 'default ignores were not preserved and extended'
+    git -C "$repo" check-ignore nested/.ev.local/probe .agi.local/probe >/dev/null || fail 'default global ignore not in effect'
+    run_make install || fail 'reinstall with Git default excludes'
+    cmp -s "$expected" "$XDG_CONFIG_HOME/git/ignore" || fail 'reinstall duplicated the ignore rule'
+
+    git config --global core.excludesFile "$custom"
+    printf '%s\r\n' '.DS_Store' >"$custom"
+    run_make install || fail 'install with a custom excludes path'
+    printf '%s\r\n%s\n' '.DS_Store' '.ev.local/' >"$expected"
+    cmp -s "$expected" "$custom" || fail 'custom ignores were not preserved and extended'
+    [ "$(git -C "$repo" check-ignore -v nested/.ev.local/probe | cut -f1)" = "$custom:2:.ev.local/" ] || fail 'Git does not use the custom rule'
+    printf '%s\n' '.ev.local/' '!.ev.local/' >"$custom"
+    cp "$custom" "$expected"
+    run_make install || fail 'install with an explicit ignore exception'
+    cmp -s "$expected" "$custom" || fail 'install changed an existing exception'
+    if git -C "$repo" check-ignore -q nested/.ev.local/probe; then fail 'exception was overridden'; fi
+    grep -Fq '.ev.local/ to the Git global ignore' "$work/stderr" || fail 'ineffective ignore rule went unreported'
+    git config --global --unset core.excludesFile
+    echo 'PASS install preserves global ignore entries and adds .ev.local/ once'
+}
+
+test_git_ignore_opt_out_and_unwritable_target() {
+    local excludes="$work/not a regular file"
+    mkdir -p "$excludes"
+    git config --global core.excludesFile "$excludes"
+    run_make install INSTALL_GIT_IGNORE=0 || fail 'install with Git ignore disabled'
+    [ ! -s "$work/stderr" ] || fail 'opted-out install attempted to configure ignore'
+    run_make install || fail 'unwritable excludes file blocked the install'
+    grep -Fq '.ev.local/ to the Git global ignore' "$work/stderr" || fail 'missing Git ignore failure diagnostic'
+    git config --global --unset core.excludesFile
+    echo 'PASS Git ignore setup can be skipped and a bad target does not fail the install'
+}
+
 test_prebuilt_workers() {
     local artifacts="$work/prebuilt workers" platform
     for platform in $PLATFORMS; do
@@ -191,7 +232,10 @@ EOF
 printf '%s\n' '-'
 EOF
     chmod +x "$work/commands/uname" "$work/commands/lipo" "$fixture/packaging/macos/signing.sh"
+    printf '%s\n' '.agi.local/' >"$XDG_CONFIG_HOME/git/ignore"
+    cp "$XDG_CONFIG_HOME/git/ignore" "$work/pre-package ignore"
     if run_make macos-app; then fail 'fixture binary check unexpectedly succeeded'; fi
+    cmp -s "$work/pre-package ignore" "$XDG_CONFIG_HOME/git/ignore" || fail 'packaging changed global ignores'
     grep -Fx 'build --profile dist -p ev-desk | bundle= | debug= incremental= release_incremental= dist_incremental=' "$work/cargo.log" >/dev/null || fail 'package viewer profile or environment'
     grep -Fx 'build --profile dist -p ev-cli | bundle= | debug= incremental= release_incremental= dist_incremental=' "$work/cargo.log" >/dev/null || fail 'package CLI profile or environment'
     grep -F 'must contain only the native arm64 slice' "$work/stderr" >/dev/null || fail 'package did not reach the fixture binary check'
@@ -221,13 +265,17 @@ main() {
     write_fixtures
     export INSTALL_TEST_ROOT="$work"
     export PATH="$work/commands:$PATH"
+    export HOME="$work/home" XDG_CONFIG_HOME="$work/xdg config" GIT_CONFIG_GLOBAL="$work/global gitconfig" GIT_CONFIG_NOSYSTEM=1
+    unset INSTALL_GIT_IGNORE
+    mkdir -p "$HOME"
     export BINDIR="$work/installed binaries"
     export CARGO_TARGET_DIR="$work/build target"
     unset INSTALL_WORKERS WORKER_ARTIFACTS INSTALL_TEST_DOCKER_READY EV_WORKER_BUNDLE_ID
     unset CARGO_INCREMENTAL CARGO_PROFILE_RELEASE_INCREMENTAL CARGO_PROFILE_DIST_INCREMENTAL CARGO_PROFILE_RELEASE_DEBUG CLI_PROFILE VIEW_PROFILE
     # test-local-app-install.sh covers the app that macOS adds by default.
     export INSTALL_VIEW=
-    for test in test_dev_install test_plain_install test_direct_installer test_prebuilt_workers \
+    for test in test_global_git_ignore test_git_ignore_opt_out_and_unwritable_target \
+        test_dev_install test_plain_install test_direct_installer test_prebuilt_workers \
         test_docker_preflight test_worker_job_validation test_worker_output_allocation_failure \
         test_conflicting_workers test_worker_production test_cli_profiles test_package_profiles; do
         reset

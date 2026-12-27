@@ -60,6 +60,47 @@ create_bundle() {
     worker_bundle "$bin" "$@"
 }
 
+# Probe outside the ev checkout, whose own ignore rules would hide an
+# exception in the user's global file.
+git_ignore_effective() (
+    local excludes="$1" probe
+    probe=$(mktemp -d "${TMPDIR:-/tmp}/ev-git-ignore.XXXXXX") || return 1
+    trap 'rm -rf "$probe"' EXIT
+    git -C "$probe" --git-dir="$probe/.git" --work-tree="$probe" init --quiet --template= &&
+        git -C "$probe" --git-dir="$probe/.git" --work-tree="$probe" -c "core.excludesFile=$excludes" \
+            check-ignore --quiet --no-index -- nested/.ev.local/probe
+)
+
+# Git expands ~ and %(prefix) in an explicit global path. Do not use a
+# checkout's local setting, or rewrite Git config just to add an ignore rule.
+configure_git_ignore() {
+    local excludes status=0
+    excludes=$(git config --global --includes --path --get core.excludesFile) || status=$?
+    case "$status" in
+    0) ;;
+    1) excludes=${XDG_CONFIG_HOME:-"$HOME/.config"}/git/ignore ;;
+    *) return 1 ;;
+    esac
+    case "$excludes" in
+    /*) ;;
+    *) return 1 ;; # a relative path can mean a different file in each repo
+    esac
+    if [ -e "$excludes" ] || [ -L "$excludes" ]; then
+        [ -f "$excludes" ] && [ -r "$excludes" ] || return 1
+        if grep -Fqx -e '.ev.local/' -e ".ev.local/$(printf '\r')" "$excludes"; then
+            git_ignore_effective "$excludes"
+            return
+        fi
+        if [ -s "$excludes" ] && [ -n "$(tail -c 1 "$excludes")" ]; then
+            printf '\n.ev.local/\n' >>"$excludes"
+            return
+        fi
+    else
+        mkdir -p "$(dirname -- "$excludes")" || return 1
+    fi
+    printf '%s\n' '.ev.local/' >>"$excludes"
+}
+
 main() {
     local root target profile bundle=
     root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -93,6 +134,9 @@ main() {
     mv -f "$stage" "$bin/ev"
     # only an installed ev may retire the bundles before its own.
     if [ -n "$bundle" ]; then worker_bundle --prune "$bin" "$bundle"; fi
+    if [ "${INSTALL_GIT_IGNORE:-1}" != 0 ] && ! configure_git_ignore; then
+        printf '%s\n' 'ev: could not add .ev.local/ to the Git global ignore; add it manually.' >&2
+    fi
     printf 'installed %s\n' "$bin/ev"
 }
 

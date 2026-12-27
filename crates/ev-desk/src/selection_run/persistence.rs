@@ -40,7 +40,7 @@ impl Trial {
             Ok("write") => true,
             _ => fail("EV_DESK_SELECTION_PERSIST expects hold or write"),
         };
-        let root = PathBuf::from(".agi.local/selection-persist");
+        let root = PathBuf::from(".ev.local/selection-persist");
         let directory = root.join(format!(
             "{}-{}",
             std::process::id(),
