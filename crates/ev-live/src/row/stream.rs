@@ -644,6 +644,24 @@ mod tests {
     }
 
     #[test]
+    fn quoted_tables_keep_their_own_headers() {
+        let prefix = "> | A | B |\n> |---|---|\n> | 1 | 2 |\n>\n> | C | D |\n> |---|---|\n> | 3 |";
+        let text = format!("{prefix} 4 |");
+        streams_as_whole(&text, [prefix.len(), text.len()]);
+        at_every_size(&text);
+    }
+
+    #[test]
+    fn a_reference_after_a_table_updates_earlier_cells_at_each_line_ending() {
+        let prefix = "a|b\n--|--\n[r]|1\ns|2";
+        for end in ["\r", "\r\n", "\n"] {
+            let text = format!("{prefix}{end}{end}[r]: /local");
+            streams_as_whole(&text, [prefix.len(), text.len()]);
+            at_every_size(&text);
+        }
+    }
+
+    #[test]
     fn a_table_read_from_its_last_row_is_the_whole_table() {
         let head = "| a | b |\n|:--|--:|\n| x | 1 |\n";
         for rest in [

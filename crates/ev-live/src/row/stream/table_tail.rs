@@ -61,12 +61,14 @@ impl TableTail {
         let BlockKind::TableRow { aligns, shape, .. } = &settled.first()?.kind else {
             return None;
         };
+        // a quote can contain several tables with no visible row
+        // between them. their delimiters break the line-to-row mapping.
+        if shape.rows as usize != count || has_lone_return(src) {
+            return None;
+        }
         // the delimiter line has no row.
         let at = line_start(src, count)?;
         let head = line_start(src, 2)?;
-        if has_lone_return(&src[..at]) {
-            return None;
-        }
         let mut columns = Columns::new(aligns);
         for row in settled {
             columns.add(row);
@@ -88,11 +90,15 @@ impl TableTail {
     /// rows of this table: the caller parses the table whole.
     pub fn advance(&mut self, text: &str) -> Option<Step> {
         let new = text.get(self.from..)?;
-        self.src.truncate(self.head);
+        if has_lone_return(new) {
+            return None;
+        }
         self.src.push_str(new);
         let Parsed {
             mut blocks, tops, ..
         } = markdown::parse_unmeasured(&self.src, Role::Answer);
+
+        self.src.truncate(self.head);
 
         // an unfinished line that holds only a pipe is a paragraph until
         // its first cell, and one of spaces is nothing yet.
@@ -144,7 +150,14 @@ impl TableTail {
             blocks,
             reshape,
         };
-        self.from += line_start(new, count - 1)?;
+        let consumed = line_start(new, count - 1)?;
+        // keep room for the active row, but release a large batch once
+        // its settled rows no longer have to be parsed.
+        let needed = self.head + (new.len() - consumed);
+        if self.src.capacity() > 64 * 1024 && self.src.capacity() / 4 > needed {
+            self.src.shrink_to(needed + 4096);
+        }
+        self.from += consumed;
         self.row += count - 1;
         Some(step)
     }
@@ -171,5 +184,22 @@ fn line_start(src: &str, line: usize) -> Option<usize> {
 /// Whether a carriage return ends a line by itself, so that the lines
 /// are not the ones between line feeds.
 fn has_lone_return(src: &str) -> bool {
-    src.contains('\r') && src.replace("\r\n", "").contains('\r')
+    src.split('\r').skip(1).any(|tail| !tail.starts_with('\n'))
+}
+
+#[test]
+fn a_burst_does_not_keep_its_parser_buffer() {
+    let row = format!("{}|1\n", "x".repeat(128));
+    let mut text = format!("a|b\n--|--\n{row}");
+    let parsed = markdown::parse(&text, Role::Answer);
+    let mut tail = TableTail::seed(&text, &parsed.blocks, 0, 0).unwrap();
+    text.push_str(&row.repeat(4096));
+    tail.advance(&text).unwrap();
+    let capacity = tail.src.capacity();
+    for _ in 0..8 {
+        text.push_str(&row);
+        tail.advance(&text).unwrap();
+        assert_eq!(tail.src.capacity(), capacity);
+        assert!(capacity < 64 * 1024, "{capacity}");
+    }
 }
