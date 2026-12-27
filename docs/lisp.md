@@ -93,11 +93,12 @@ line holds one request and its outcome, in the order the program made them:
 | `call`: a tool's `name` and its `arguments` text | `reply`, or the `error` that stopped the program |
 | `try_call`: the same fields | `reply`, a `failed` try the program continued past, or `error` |
 | `resolve`: the deferred reads of one batch | `replies`, or `error` |
-| `defer`: the name of a call the host did not let the program defer | `allowed`, which is `false`, or `error` |
+| `defer`: the name of a call the program asked to defer | `allowed`, which is `true` or `false`, or `error` |
 
-A `defer` the host allows leaves no line, since it reaches no tool until its
-`resolve`. One the host refuses stops the program, and its line lets a
-replay refuse it too.
+A `defer` reaches no tool until its `resolve`, but the host decides whether
+the call may be deferred, and that answer is recorded each time. A replay
+gives the same answers, so a `defer` the host refused stops the replayed
+program where it stopped the recorded one.
 
 This excerpt of a recording shows the first line and one call. The reply's
 `text` and `data` are cut short here.
