@@ -593,10 +593,7 @@ impl Drop for ToolSet {
     }
 }
 
-/// Data a program cannot hold fails its call: anything standing in for the
-/// data would only fail the program's next `get`, and hide the reason. A shell
-/// observation is exempt: the shell's buffer bounds its output, its command
-/// acted, and failing would lose the exit code and invite a rerun.
+/// Separate program data from the result before capping model-facing text.
 fn result_with_data(mut result: ToolResult) -> (ToolResult, codemode::Data) {
     let data = match result.data.take() {
         Some(data) => codemode::Data::Value(data),
@@ -608,6 +605,10 @@ fn result_with_data(mut result: ToolResult) -> (ToolResult, codemode::Data) {
     (result, data)
 }
 
+/// Data a program cannot hold fails its call: anything standing in for the
+/// data would only fail the program's next `get`, and hide the reason. A shell
+/// observation is exempt: the shell's buffer bounds its output, its command
+/// acted, and failing would lose the exit code and invite a rerun.
 fn bounded(
     name: &str,
     mut result: ToolResult,
