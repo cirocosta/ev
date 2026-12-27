@@ -571,8 +571,7 @@ fn eager_call<'a>(e: &'a mut Spanned, locals: &mut Vec<&'a Spanned>) -> Option<&
     let saved = locals.len();
     if is_let {
         let (body, bindings) = items[1..].split_last_mut()?;
-        for pair in bindings.chunks_exact_mut(2) {
-            let [name, value] = pair else { unreachable!() };
+        for [name, value] in bindings.as_chunks_mut::<2>().0 {
             if let Some(call) = eager_call(value, locals) {
                 return Some(call);
             }
