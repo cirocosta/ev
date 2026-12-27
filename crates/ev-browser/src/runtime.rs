@@ -24,47 +24,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-const INPUT_POINT_JS: &str = r"function() {
- if (!this.isConnected) throw new Error('element is detached; take a new snapshot');
- if (this.matches(':disabled') || this.getAttribute('aria-disabled') === 'true') throw new Error('element is disabled');
- this.scrollIntoView({block:'center',inline:'center'});
- const r=this.getBoundingClientRect();
- const x=(Math.max(0,r.left)+Math.min(innerWidth,r.right))/2;
- const y=(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2;
- if (r.width<=0 || r.height<=0 || x<0 || y<0 || x>=innerWidth || y>=innerHeight) throw new Error('element is not visible');
- const hit=document.elementFromPoint(x,y);
- if (!hit || !(hit===this || this.contains(hit))) throw new Error('element is covered; remove the overlay before clicking');
- return {x,y};
-}";
-const INPUT_FILL_JS: &str = r"function(value) {
- if (!this.isConnected) throw new Error('element is detached; take a new snapshot');
- if (this.matches(':disabled') || this.getAttribute('aria-disabled')==='true') throw new Error('element is disabled');
- if (this.readOnly) throw new Error('element is read-only');
- let proto;
- if (this instanceof HTMLTextAreaElement) proto=HTMLTextAreaElement.prototype;
- else if (this instanceof HTMLInputElement && !['button','checkbox','radio','file','submit','reset','image','hidden'].includes(this.type)) proto=HTMLInputElement.prototype;
- else throw new Error('fill requires a text input or textarea');
- this.focus();
- Object.getOwnPropertyDescriptor(proto,'value').set.call(this,value);
- if (this.value!==value) throw new Error('input rejected or sanitized the requested value; inspect the field before continuing');
- this.dispatchEvent(new Event('input',{bubbles:true}));
- this.dispatchEvent(new Event('change',{bubbles:true}));
- return true;
-}";
-const INPUT_SELECT_JS: &str = r"function(value) {
- if (!this.isConnected) throw new Error('element is detached; take a new snapshot');
- if (!(this instanceof HTMLSelectElement)) throw new Error('select requires a select element');
- if (this.matches(':disabled') || this.getAttribute('aria-disabled')==='true') throw new Error('element is disabled');
- const options=Array.from(this.options);
- const option=options.find(o=>o.value===value) || options.find(o=>o.text===value);
- if (!option) throw new Error('no option matches the supplied value or text');
- if (option.disabled || (option.parentElement instanceof HTMLOptGroupElement && option.parentElement.disabled)) throw new Error('option is disabled');
- this.focus();
- for (const o of options) o.selected=o===option;
- this.dispatchEvent(new Event('input',{bubbles:true}));
- this.dispatchEvent(new Event('change',{bubbles:true}));
- return true;
-}";
+const INPUT_POINT_JS: &str = include_str!("input-point.js");
+const INPUT_FILL_JS: &str = include_str!("input-fill.js");
+const INPUT_SELECT_JS: &str = include_str!("input-select.js");
 
 struct Tab {
     id: String,

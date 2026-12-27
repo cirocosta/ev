@@ -1,0 +1,23 @@
+ev: a coding agent whose sessions live on a server
+
+Usage:
+  ev [flags] [PROMPT]                Start an interactive session
+  Without a terminal, use ev ask, a quoted prompt, or ev -- ...
+  ev ask "Explain this repository"   Print one answer
+  ev ask --detach --json "Review this change"  Start work in the background
+  ev sessions --json last            Inspect the latest session
+  ev show --answer last              Read the latest answer
+  ev resume last                     Return to the latest session
+  ev assistant                       Talk to this machine's assistant
+
+Commands:
+  Turns      ask  steer  wait  interrupt  decide
+  Sessions   assistant  questions  resume  sessions  show  close
+  Clients    open  view  dictate  pair
+  Machines   machines  top  volumes
+  Server     serve  restart  stop  remote  mcp  schedules
+  General    help  version
+
+  ev help COMMAND    Usage for one command
+  ev help flags      Session flags and workspace inputs
+  ev help --all      Full command and flag reference
