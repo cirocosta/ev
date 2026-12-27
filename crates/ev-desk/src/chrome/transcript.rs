@@ -168,6 +168,7 @@ pub struct Page {
     query: String,
     /// The viewport used to declare the virtual list last frame.
     viewport: f32,
+    offset: f32,
     /// The reader's chosen height before any viewport clamp.
     detail_height: f32,
     /// The displayed height when a splitter drag began.
@@ -214,6 +215,8 @@ struct Bar {
 /// What the reader did in the page this frame.
 #[derive(Default)]
 pub struct Out {
+    /// The list moved since the previous frame.
+    pub scrolled: bool,
     /// Show this journal line in the conversation.
     pub show: Option<u64>,
     /// Put this on the clipboard, after the event that asked for it.
@@ -258,6 +261,7 @@ impl Page {
             find: None,
             query: String::new(),
             viewport: 0.0,
+            offset: 0.0,
             detail_height: DETAIL_INITIAL,
             detail_drag: None,
             raw: false,
@@ -1472,6 +1476,8 @@ fn list(ui: &mut Ui, styles: &Styles, page: &mut Page, out: &mut Out) {
                 ui.set_scroll_offset(node, y);
             }
         }
+        out.scrolled = y.to_bits() != page.offset.to_bits();
+        page.offset = y;
         let start = ((y / ROW) as usize).saturating_sub(4).min(page.rows.len());
         let end = (((y + viewport) / ROW).ceil() as usize + 4).min(page.rows.len());
         let skip = |ui: &mut Ui, rows: usize| {

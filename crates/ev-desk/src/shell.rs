@@ -316,7 +316,18 @@ impl Handler for Shell {
             }
             pane.driver.event(host, window, event);
         } else if let Some((_, main)) = &mut self.main {
+            let frame = match &event {
+                Event::Frame(time) => Some(*time),
+                _ => None,
+            };
             main.event(host, window, event);
+            // Use the panes just drawn, including a Transcript in a split.
+            if let Some(time) = frame
+                && let Some(window) = host.window(window)
+            {
+                let last = main.app().workbench.last_transcript_scroll;
+                window.set_frame_lead(Some(crate::window::frame_lead(time, last)));
+            }
         }
         self.settle(host);
     }
