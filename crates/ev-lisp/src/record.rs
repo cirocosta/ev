@@ -15,9 +15,10 @@ use std::rc::Rc;
 
 const VERSION: u32 = 1;
 
-/// One line of a recording. A request (`call`, `try_call` or `resolve`)
-/// comes with its outcome: `reply` or `replies`, a `failed` try the program
-/// may continue past, or the `error` that stopped it.
+/// One line of a recording. A request (`call`, `try_call`, `resolve` or
+/// `defer`) comes with its outcome: `reply` or `replies`, a `failed` try
+/// the program may continue past, whether a defer was `allowed`, or the
+/// `error` that stopped it.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Line {
@@ -29,6 +30,12 @@ struct Line {
     try_call: Option<Named>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resolve: Option<Vec<DeferredCall>>,
+    /// The call a program asked to defer, when the host did not allow it:
+    /// an allowed defer leaves no line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    defer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    allowed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reply: Option<Reply>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -44,12 +51,14 @@ impl Line {
         usize::from(self.call.is_some())
             + usize::from(self.try_call.is_some())
             + usize::from(self.resolve.is_some())
+            + usize::from(self.defer.is_some())
     }
 
     fn outcomes(&self) -> usize {
         usize::from(self.reply.is_some())
             + usize::from(self.replies.is_some())
             + usize::from(self.failed.is_some())
+            + usize::from(self.allowed.is_some())
             + usize::from(self.error.is_some())
     }
 
@@ -65,11 +74,14 @@ impl Line {
         if self.call.is_some() && !(stopped || self.reply.is_some()) {
             return Err("a call ends in reply or error");
         }
-        if self.try_call.is_some() && self.replies.is_some() {
+        if self.try_call.is_some() && !(stopped || self.reply.is_some() || self.failed.is_some()) {
             return Err("a try_call ends in reply, failed or error");
         }
         if self.resolve.is_some() && !(stopped || self.replies.is_some()) {
             return Err("a resolve ends in replies or error");
+        }
+        if self.defer.is_some() && !(stopped || self.allowed.is_some()) {
+            return Err("a defer ends in allowed or error");
         }
         Ok(())
     }
@@ -171,8 +183,21 @@ impl<W: Write> Host for Recorder<'_, W> {
         outcome
     }
 
+    /// Only an answer that stops the program is written: a refusal or a
+    /// failure. A replay allows a defer its recording does not answer.
     fn can_defer(&mut self, name: &str) -> Result<bool, String> {
-        self.host.can_defer(name)
+        let outcome = self.host.can_defer(name);
+        let mut line = Line {
+            defer: Some(name.into()),
+            ..Line::default()
+        };
+        match &outcome {
+            Ok(true) => return outcome,
+            Ok(false) => line.allowed = Some(false),
+            Err(error) => line.error = Some(error.clone()),
+        }
+        self.write(&line)?;
+        outcome
     }
 }
 
@@ -335,10 +360,11 @@ fn brief(kind: &str, name: &str, arguments: &str) -> String {
 }
 
 fn describe(line: &Line) -> String {
-    match (&line.call, &line.try_call, &line.resolve) {
-        (Some(call), _, _) => brief("call", &call.name, &call.arguments),
-        (_, Some(call), _) => brief("try-call", &call.name, &call.arguments),
-        (_, _, Some(calls)) => format!("resolve of {} recipes", calls.len()),
+    match (&line.call, &line.try_call, &line.resolve, &line.defer) {
+        (Some(call), ..) => brief("call", &call.name, &call.arguments),
+        (_, Some(call), ..) => brief("try-call", &call.name, &call.arguments),
+        (_, _, Some(calls), _) => format!("resolve of {} recipes", calls.len()),
+        (.., Some(name)) => format!("defer of {name}"),
         _ => "no request".into(),
     }
 }
@@ -394,8 +420,22 @@ impl Host for Replay {
         }
     }
 
-    /// A replay runs no read, so it has none to refuse.
-    fn can_defer(&mut self, _name: &str) -> Result<bool, String> {
-        Ok(true)
+    /// The recorded answer when the next event is one for `name`, which
+    /// only a defer that stopped the recorded run left. Any other was
+    /// allowed.
+    fn can_defer(&mut self, name: &str) -> Result<bool, String> {
+        let Some(line) = self
+            .lines
+            .get(self.next)
+            .filter(|line| line.defer.as_deref() == Some(name))
+        else {
+            return Ok(true);
+        };
+        self.next += 1;
+        match (line.allowed, &line.error) {
+            (Some(allowed), _) => Ok(allowed),
+            (_, Some(error)) => Err(error.clone()),
+            _ => malformed(),
+        }
     }
 }
