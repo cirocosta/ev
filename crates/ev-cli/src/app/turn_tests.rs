@@ -571,33 +571,6 @@ fn replay(busy: bool) -> String {
 }
 
 #[test]
-fn a_reconnect_during_replay_must_confirm_api_before_sending() {
-    let history = replay(false);
-    let (header, live) = history.split_once('\n').unwrap();
-    let (client, requests, server) = recorded(vec![
-        reply("200 OK", "{}"),
-        reply("200 OK", &format!("{header}\n")),
-        reply("200 OK", live),
-        reply("200 OK", &format!(r#"{{"api":{}}}"#, ev_protocol::API - 1)),
-    ]);
-    let error = follow_plan(&client, true, SCRIPT_TIMEOUT)
-        .unwrap_err()
-        .to_string();
-    server.join().unwrap();
-    assert_eq!(
-        requests.try_iter().collect::<Vec<_>>(),
-        [
-            "control.claim \"original\"",
-            "GET /v1/sessions/abc/events?after=0",
-            "GET /v1/sessions/abc/events?after=1",
-            "GET /v1/info",
-        ]
-    );
-    assert!(error.contains("incompatible with API"), "{error}");
-    assert!(error.contains("not sent"), "{error}");
-}
-
-#[test]
 fn a_replayed_answer_with_the_same_input_id_is_not_ours() {
     let empty = replay(false);
     let (header, live) = empty.split_once('\n').unwrap();

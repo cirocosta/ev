@@ -957,7 +957,7 @@ fn uncertain_start_can_only_retry_the_original_request_after_edits_and_filter_ch
     rig.cmd('l', code::L);
     rig.type_text(" @https://acme.atlassian.net/browse/APP-42 updated message");
     rig.click_label("Filter sessions");
-    rig.click_label("beta");
+    rig.click_control("beta");
     assert!(rig.center_of("Start").is_none());
     rig.click_label("Retry");
     rig.settle("the original session opens", |desk| {
@@ -2046,7 +2046,7 @@ fn the_directory_page_checks_the_path_picks_the_machine_and_starts_there() {
     let (mut rig, ledger) = rig();
     cmd_shift(&mut rig, 'n', code::N);
     assert_eq!(page(&mut rig), Some("directory"));
-    rig.click_label("beta");
+    rig.click_control("beta");
     rig.type_text("relative/path");
     rig.click_label("Start in directory");
     assert!(
@@ -2129,7 +2129,7 @@ fn a_directory_session_being_prepared_owns_its_composer_notice() {
 fn a_new_session_runs_on_the_machine_the_sidebar_filters_to() {
     let (mut rig, ledger) = rig();
     rig.click_label("Filter sessions");
-    rig.click_label("beta");
+    rig.click_control("beta");
     rig.cmd('n', code::N);
     rig.type_text("go");
     rig.enter(false);

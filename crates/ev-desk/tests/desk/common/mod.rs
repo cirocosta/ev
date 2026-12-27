@@ -437,6 +437,15 @@ impl Rig {
             })
     }
 
+    pub fn click_control(&mut self, label: &str) {
+        let (x, y, w, h) = self
+            .rects_of(label)
+            .into_iter()
+            .max_by(|a, b| a.3.total_cmp(&b.3))
+            .unwrap_or_else(|| panic!("no control labelled {label:?}"));
+        self.click(x + w / 2.0, y + h / 2.0);
+    }
+
     pub fn click_label(&mut self, label: &str) {
         let p = self
             .center_of(label)

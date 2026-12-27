@@ -91,7 +91,7 @@ fn working_reply_cannot_cross_a_registry_route_replacement() {
         "GET",
         file,
         200,
-        json!({"path":"a.txt","content":"A","version":"v1","git_head":"old inline HEAD"}),
+        json!({"path":"a.txt","content":"A","version":"v1","head_version":"old-token"}),
     );
     b.set_route(
         "GET",
@@ -127,8 +127,8 @@ fn working_reply_cannot_cross_a_registry_route_replacement() {
             } else {
                 let (working, head) = answer.unwrap();
                 assert_eq!(working.content, "A");
-                assert_eq!(working.git_head.as_deref(), Some("old inline HEAD"));
-                assert!(head.is_none());
+                assert!(working.git_head.is_none());
+                assert!(head.is_some());
             }
         }
         let (working, head) = source.open_file(key, "a.txt".into()).await.unwrap();

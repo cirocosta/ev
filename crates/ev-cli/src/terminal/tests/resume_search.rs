@@ -109,11 +109,6 @@ fn observer_search_lists_only_this_server_and_resume_claims_the_displayed_target
     answer(&listener, "GET /v1/sessions", &catalog);
     answer(
         &listener,
-        "GET /v1/info",
-        &json!({"api": ev_protocol::API, "build": crate::BUILD, "capabilities":[ev_protocol::SESSION_INPUTS_CAPABILITY]}),
-    );
-    answer(
-        &listener,
         &format!("POST /v1/sessions/{target}/commands"),
         &json!({}),
     );

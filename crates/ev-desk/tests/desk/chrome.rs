@@ -192,7 +192,12 @@ fn the_search_field_and_the_filter_menu_filter_the_list() {
     assert!(near(trigger.h, 28.0), "{trigger:?}");
     rig.click(trigger.x + 10.0, trigger.y + 10.0);
     // the menu lists "All machines" and each machine, a popup's row tall
-    let beta = node(&rig, "beta").expect("the menu lists the machines");
+    let (x, y, w, h) = rig
+        .rects_of("beta")
+        .into_iter()
+        .find(|(_, _, _, h)| near(*h, 32.0))
+        .expect("the menu lists the machines");
+    let beta = ev_draw::geom::Rect::new(x, y, w, h);
     assert!(
         near(beta.h, 32.0) && beta.y > trigger.y + trigger.h,
         "{beta:?}"
