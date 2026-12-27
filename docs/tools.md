@@ -317,12 +317,27 @@ individual tools with `mcp_select_tool` (for example,
 external endpoint, or separate login. Calls use the same server GitHub
 service as the native clients.
 
+Use `search_issues` with `repository` (`owner/name`) and `query` to find
+issues and pull requests without paging through `list_issues` or
+`list_pull_requests`. For example, use `"job log" is:open author:@me
+ in:title sort:updated-desc` as the query. GitHub interprets the query;
+`repository` fixes the scope. A matching `repo:` is accepted, but another
+`repo:`, `org:`, or `user:` is rejected. Use `author:` to filter by author.
+
+Omit `kind` for both types, or set it to `issue` or `pull`. GitHub App user
+access tokens require a type, so search each kind separately with those
+credentials. Follow `next` as `page`. The response includes GitHub's
+`total_count`, short body excerpts when available, and a note when GitHub
+reports incomplete results. GitHub's [search API](https://docs.github.com/en/rest/search/search#search-issues-and-pull-requests)
+limits authenticated search to 30 requests per minute and exposes only
+the first 1,000 results. Narrow the query to reach matches beyond that.
+
 For issue-to-PR work:
 
 1. Call `get_issue` with `repository` and `number` to get the report and
-   its comments. Use `list_issues` and `list_pull_requests` for related
-   work. Follow the returned `next` page and check `complete` on detail
-   reads.
+   its comments. Use `search_issues` for related work or to check for a
+   duplicate. Follow the returned `next` page and check `complete` on
+   detail reads.
 2. Patch and test in the workspace. Push the branch separately with
    authorization. Call `create_pull_request` with the pushed `head`,
    `base`, `title`, `body`, and `draft` as appropriate. The tool does not

@@ -9,7 +9,7 @@ description: >
 
 Use the `ev_github` MCP tools for everything on GitHub, not `gh`. Git runs in
 the shell. You can select known `ev_github` tools together with `mcp_select_tool`
-and its `tools` list: `list_pull_requests`, `create_pull_request`,
+and its `tools` list: `search_issues`, `create_pull_request`,
 `update_pull_request`, `get_pull_request`, `get_checks`, and `get_operation`.
 If they are missing or refuse the repository, report the exact error and stop.
 
@@ -17,8 +17,10 @@ If they are missing or refuse the repository, report the exact error and stop.
    commits, and full diff against the merge base. Stop if the branch is the
    base or has no commits. Report uncommitted changes; do not commit them
    unless asked.
-2. Look for an open pull request with this head branch. If there is one, update
-   it instead of creating another.
+2. Use `search_issues` with `kind: "pull"` and `query: "is:open head:<branch>"`
+   to look for an open pull request with this head branch. Confirm the head
+   repository and branch with `get_pull_request`; update the matching pull
+   request instead of creating another.
 3. Run the project's relevant checks, or use results from this session for the
    same commit. Never report a check that did not run.
 4. Write the title and body for the whole branch. Follow the repository's
