@@ -58,7 +58,10 @@ struct MarkdownText: View {
         _ block: MarkdownBlock, selectable: Bool = false, gitHub: GitHubMarkdown? = nil,
         workspace: WorkspaceRow? = nil, comment: ((String) -> Void)? = nil
     ) -> some View {
-        MarkdownText(source: "", selectable: selectable, gitHub: gitHub, workspace: workspace, comment: comment).view(block, settled: true)
+        MarkdownText(source: "", selectable: selectable, gitHub: gitHub, workspace: workspace, comment: comment).view(
+            block,
+            settled: true
+        )
     }
 
     @ViewBuilder
