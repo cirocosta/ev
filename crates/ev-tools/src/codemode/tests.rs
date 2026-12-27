@@ -47,6 +47,78 @@ fn err(source: &str) -> String {
     eval(source).expect_err(source).to_string()
 }
 
+const GITHUB_READ: &str = "mcp__ev_github__list_pull_files";
+
+#[test]
+fn automatic_github_maps_leave_ineligible_calls_serial() {
+    let read = format!(r#"(call "{GITHUB_READ}" {{"number":x}})"#);
+    let map = format!("(map x [1 2] {read})");
+    let cases = [
+        ("(map x [1 2] x)".into(), 0),
+        (format!("(map x [1 2] [{read} {read}])"), 2),
+        (
+            format!(r#"(map x [1 2] [(try-call "read_file" {{}}) {read}])"#),
+            1,
+        ),
+        (
+            format!(r#"(let tool "{GITHUB_READ}" (map x [1 2] (call tool {{}})))"#),
+            1,
+        ),
+        (r#"(map x [1 2] (call "read_file" {}))"#.into(), 1),
+        (
+            r#"(map x [1 2] (call "mcp__ev_github__add_comment" {}))"#.into(),
+            1,
+        ),
+        (format!("(map x [1 2] (if true {read} null))"), 1),
+        (format!("(map x [1 2] (if false null {read}))"), 1),
+        (format!("(map x [1 2] (and true {read}))"), 1),
+        (format!("(map x [1 2] (or false {read}))"), 1),
+        (format!("(map x [1 2] (map y [{read}] y))"), 1),
+        (format!("(map x [1 2] (filter y [1] {read}))"), 1),
+        (format!("(map x [1 2] (reduce a 0 y [1] {read}))"), 1),
+        (format!("(map x [1 2] (sort-by y [1] {read}))"), 1),
+        (format!("(map x [1 2] (group-by y [1] {read}))"), 1),
+        (format!("(map x [1 2] (sum y [1] {read}))"), 1),
+        (format!("(map x [1 2] (let x (+ x 1) {read}))"), 1),
+        (
+            format!(r#"(map x [1 2] (call "{GITHUB_READ}" (call "read_file" {{}})))"#),
+            2,
+        ),
+        (format!(r#"(if true {map} (defer "read_file" {{}}))"#), 1),
+        (format!("(if true {map} (resolve []))"), 1),
+        (format!("(map x [1 2] [(resolve []) {read}])"), 1),
+    ];
+    for (source, expected) in cases {
+        let program = Program::compile(&source, &Limits::default()).unwrap();
+        assert_eq!(
+            program
+                .ops
+                .iter()
+                .filter(|&&op| op == compile::Op::Call)
+                .count(),
+            expected,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn automatic_github_maps_handle_empty_arrays_and_keep_call_limit() {
+    let map = |items: &str| format!(r#"(map x [{items}] (call "{GITHUB_READ}" {{}}))"#);
+    assert_eq!(ok(&map("")), "[]");
+    let mut host = DeferredFake::default();
+    let limits = Limits::default();
+    assert!(eval_with(&map(&"0 ".repeat(32)), &limits, &mut host).is_ok());
+    assert_eq!(host.calls.len(), 32);
+    let error = eval_with(&map(&"0 ".repeat(33)), &limits, &mut host).unwrap_err();
+    assert!(error.message.contains("32 recipes"), "{error}");
+    let mixed = format!(r#"(do (call "read_file" {{}}) {})"#, map(&"0 ".repeat(32)));
+    let error = eval_with(&mixed, &limits, &mut host).unwrap_err();
+    assert!(error.message.contains("32 tool calls"), "{error}");
+    assert_eq!(host.calls.len(), 32);
+    assert_eq!(host.eager, 1);
+}
+
 #[test]
 fn literals_and_collections_encode_compact_sorted_json() {
     assert_eq!(ok("42"), "42");
@@ -1109,6 +1181,10 @@ struct DeferredFake {
     reply_text: String,
 }
 impl Host for DeferredFake {
+    fn can_defer(&self, name: &str) -> bool {
+        ev_protocol::deferred_read_name(name)
+    }
+
     fn call(&mut self, _: &str, _: &str) -> Result<Reply, String> {
         self.eager += 1;
         Ok(Reply::default())

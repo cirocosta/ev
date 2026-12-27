@@ -24,6 +24,10 @@ impl Fixture {
     }
 
     fn with_calls(calls: &Value) -> Self {
+        Self::with_budget(calls, crate::ReadBudget::new(2, 3))
+    }
+
+    fn with_budget(calls: &Value, budget: crate::ReadBudget) -> Self {
         let root = std::env::temp_dir().join(format!("ev-read-owner-{}", new_id()));
         std::fs::create_dir(&root).unwrap();
         for index in 0..3 {
@@ -42,7 +46,7 @@ impl Fixture {
             version: "test".into(),
             environment: std::collections::BTreeMap::default(),
         });
-        config.read_budget = Arc::new(crate::ReadBudget::new(2, 3));
+        config.read_budget = Arc::new(budget);
         let manager = Manager::open(config).unwrap();
         let session = manager
             .create(
@@ -722,6 +726,55 @@ fn start_program(
 
 const DEFER_PAIR: &str = r#"(map reply (resolve [(defer "mcp__ev_github__get_issue" {"id":"a"}) (defer "mcp__ev_github__get_issue" {"id":"b"})]) (get reply "data" "id"))"#;
 
+const AUTO_PAIR: &str = r#"(map x ["a" "b"]
+  (get (call "mcp__ev_github__get_issue" {"id":x}) "data" "id"))"#;
+
+#[test]
+fn github_automatic_map_overlaps_and_matches_serial_results() {
+    let fixture = Fixture::new();
+    let (tools, open) = github_tools(&fixture.root);
+    let source = r#"(let prefix "item-" rows [{"n":"1"} {"n":"2"} {"n":"3"} {"n":"4"} {"n":"5"} {"n":"6"}]
+      (map x rows (let local "unused" reply (call "mcp__ev_github__get_issue" {"id":(concat prefix (get x "n"))})
+        [x (get reply "data" "id")])))"#;
+    let serial_source = format!(
+        r#"(let tool "{READ}" {})"#,
+        source.replace(&format!("\"{READ}\""), "tool")
+    );
+    let serial = start_program(&fixture, tools, &serial_source);
+    for n in 1..=6 {
+        let (id, release) = open.recv_timeout(WATCHDOG).unwrap();
+        assert_eq!(id, format!("item-{n}"));
+        release.send(false).unwrap();
+    }
+    let expected = serial.join().unwrap().unwrap();
+    fixture.finish();
+
+    let fixture = Fixture::with_budget(
+        &json!([{"id":"outer","name":"codemode","arguments":{"source":source}}]),
+        crate::ReadBudget::new(4, 6),
+    );
+    let (tools, open) = github_tools(&fixture.root);
+    let parallel = start_program(&fixture, tools, source);
+    // None of the first four reads can complete until all four have entered.
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        match open.recv_timeout(WATCHDOG) {
+            Ok(call) => held.push(call),
+            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("{:?}", parallel.join()),
+            Err(error) => panic!("waiting for overlap: {error}"),
+        }
+    }
+    for (_, release) in held.into_iter().rev() {
+        release.send(false).unwrap();
+    }
+    for _ in 0..2 {
+        let (_, release) = open.recv_timeout(WATCHDOG).unwrap();
+        release.send(false).unwrap();
+    }
+    assert_eq!(parallel.join().unwrap().unwrap(), expected);
+    fixture.finish();
+}
+
 #[test]
 fn github_defer_overlaps_and_orders_structured_replies() {
     let fixture = Fixture::new();
@@ -736,7 +789,12 @@ fn github_defer_overlaps_and_orders_structured_replies() {
 
 #[test]
 fn github_defer_failure_matches_serial() {
-    for (index, failed) in ["a", "b"].into_iter().enumerate() {
+    for (source, index, failed, at) in [
+        (DEFER_PAIR, 0, "a", (1, 12)),
+        (DEFER_PAIR, 1, "b", (1, 12)),
+        (AUTO_PAIR, 0, "a", (2, 8)),
+        (AUTO_PAIR, 1, "b", (2, 8)),
+    ] {
         let fixture = Fixture::new();
         let (tools, open) = github_tools(&fixture.root);
         let serial = start_program(
@@ -748,22 +806,26 @@ fn github_defer_failure_matches_serial() {
         assert_eq!(id, failed);
         release.send(true).unwrap();
         let serial = serial.join().unwrap().unwrap_err();
-        let parallel = start_program(&fixture, tools, DEFER_PAIR);
+        let parallel = start_program(&fixture, tools, source);
         let held = two_open(&open);
         held[index].send(true).unwrap();
-        assert_eq!(
-            parallel.join().unwrap().unwrap_err().message,
-            serial.message
-        );
+        let error = parallel.join().unwrap().unwrap_err();
+        assert_eq!(error.message, serial.message);
+        assert_eq!(error.at, Some(at));
         fixture.finish();
     }
 }
 
 #[test]
 fn github_defer_cancellation_drains_both_open_calls() {
+    assert_github_cancellation(DEFER_PAIR);
+    assert_github_cancellation(AUTO_PAIR);
+}
+
+fn assert_github_cancellation(source: &str) {
     let fixture = Fixture::new();
     let (tools, open) = github_tools(&fixture.root);
-    let handle = start_program(&fixture, tools, DEFER_PAIR);
+    let handle = start_program(&fixture, tools, source);
     let _held = two_open(&open);
     fixture.cancel.store(true, Ordering::Release);
     assert!(
