@@ -466,9 +466,9 @@ fn status_reports_progress_and_warns_only_after_effects() {
     host.started = 0;
     host.completed = 0;
     host.effects = false;
-    let limits = Limits {
+    let limits = codemode::Limits {
         output: 1,
-        ..Limits::default()
+        ..codemode::limits()
     };
     let program = Program::compile(
         r#"(do (call "read_file" {"path":"read-0"}) "too large")"#,

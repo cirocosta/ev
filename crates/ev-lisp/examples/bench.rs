@@ -1,11 +1,11 @@
-//! Code-mode interpreter benchmarks over synthetic tool data.
+//! Interpreter benchmarks over synthetic host data.
 //!
-//! `cargo run --release -p ev-tools --example codemode_bench [workload] [runs]`
+//! `cargo run --release -p ev-lisp --example bench [workload] [runs]`
 //!
 //! Prints the median and minimum time per run of each workload. One named
 //! workload with a run count suits `perf stat`.
 
-use ev_tools::codemode::{Data, Host, Limits, Program, Reply};
+use ev_lisp::{Data, Host, Limits, Program, Reply};
 use std::fmt::Write as _;
 use std::hint::black_box;
 use std::sync::atomic::AtomicBool;

@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 ev-protocol.workspace = true
+ev-lisp = { path = "../ev-lisp" }
 ev-browser = { path = "../ev-browser" }
 ev-computer = { path = "../ev-computer" }
 ev-mcp = { path = "../ev-mcp" }

@@ -1423,6 +1423,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ev-lisp"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ev-live"
 version = "0.1.0"
 dependencies = [
@@ -1650,6 +1658,7 @@ dependencies = [
  "chrono",
  "ev-browser",
  "ev-computer",
+ "ev-lisp",
  "ev-mcp",
  "ev-protocol",
  "ev-tools",
