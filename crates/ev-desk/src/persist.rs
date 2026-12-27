@@ -2818,7 +2818,7 @@ mod tests {
     }
 
     #[test]
-    fn fields_and_tabs_the_window_does_not_own_survive_a_rewrite() {
+    fn a_placement_write_replaces_the_saved_tabs() {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
         std::fs::create_dir_all(records.workbench_directory()).expect("dir");
@@ -2826,11 +2826,15 @@ mod tests {
         std::fs::write(records.workbench(), text).expect("write");
         let (persist, restored) = Persist::open(records.clone()).expect("open");
         assert_eq!(restored.tabs, vec![key(1)]);
+        assert_eq!(restored.terminals, vec![(key(1), "t1".into())]);
         arrange(&persist, [key(1), key(2)].iter(), Some(1));
         persist.flush().expect("flush");
         let back = std::fs::read_to_string(records.workbench()).expect("read");
         assert!(back.contains("\"future\":7"), "{back}");
-        assert!(back.contains("\"t1\""), "the terminal tab stays: {back}");
+        assert!(
+            !back.contains("\"t1\""),
+            "placement must not resurrect a tab: {back}"
+        );
         assert!(back.contains("s2"));
     }
 
