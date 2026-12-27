@@ -1266,7 +1266,7 @@ mod integration_tests {
         if matches!(change, Change::Reject) {
             assert_eq!(
                 error,
-                r#"MCP server local returned an error: JSON-RPC error -32000: HTTP 401; run ev mcp auth local: invalid token [redacted]; data: {"echo":"received [redacted]"}; the call may have taken effect; check its outcome before repeating it"#
+                r#"MCP server local refused the call: JSON-RPC error -32000: HTTP 401; run ev mcp auth local: invalid token [redacted]; data: {"echo":"received [redacted]"}"#
             );
             let mut record: Record =
                 crate::decode(&read_bounded(&credential_path, true).unwrap()).unwrap();

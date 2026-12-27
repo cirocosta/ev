@@ -273,20 +273,17 @@ impl Connection {
             let reason = err(reason);
             let unauthorized = status == Some(reqwest::StatusCode::UNAUTHORIZED);
             let server_error = status.is_some_and(|status| status.is_server_error());
-            return Err(
-                if !server_error && matches!(code, -32700 | -32602..=-32600) {
-                    if unauthorized {
-                        Failure::Unauthorized(reason)
-                    } else {
-                        Failure::Refused(reason)
-                    }
-                } else {
-                    Failure::Reported {
-                        reason,
-                        retire: unauthorized || server_error,
-                    }
-                },
-            );
+            // an unauthorized call never ran, whatever its code says.
+            return Err(if unauthorized {
+                Failure::Unauthorized(reason)
+            } else if !server_error && matches!(code, -32700 | -32602..=-32600) {
+                Failure::Refused(reason)
+            } else {
+                Failure::Reported {
+                    reason,
+                    retire: server_error,
+                }
+            });
         }
         let mut result = rpc_result(reply)?;
         if result["isError"] == true {
