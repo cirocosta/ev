@@ -1841,15 +1841,6 @@ impl Composer {
                 Some((command, None))
             }
             Pick::Run(command) => Some((command, None)),
-            Pick::With(Slashed::Model, model) => {
-                let (provider, ..) = self.picked();
-                self.clear_box();
-                self.apply_pick(picker::Out {
-                    model: Some((provider, model)),
-                    ..picker::Out::default()
-                });
-                None
-            }
             Pick::With(Slashed::Effort, effort) => {
                 self.clear_box();
                 self.apply_pick(picker::Out {
