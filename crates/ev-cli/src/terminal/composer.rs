@@ -80,6 +80,17 @@ enum Prompt {
 }
 
 impl Prompt {
+    fn multiline(&self) -> bool {
+        match self {
+            Self::Message
+            | Self::Observing
+            | Self::Loading
+            | Self::Waiting
+            | Self::Answer { .. } => true,
+            Self::Search | Self::Files => false,
+        }
+    }
+
     fn label(&self) -> &'static str {
         match self {
             Self::Message | Self::Observing => "> ",
@@ -90,6 +101,16 @@ impl Prompt {
             Self::Answer { .. } => ANSWER_PROMPT,
         }
     }
+}
+
+#[test]
+fn find_prompt_scrolls_instead_of_wrapping_at_ten_columns() {
+    let prompt = Prompt::Search;
+    let mut draft = editor::Draft::default();
+    draft.set("a long history search query");
+    let layout = editor::Layout::new(&draft, prompt.label(), prompt.multiline(), "", 10, 24);
+    assert!(!layout.draft.contains('\n'));
+    assert!(layout.draft.ends_with("query"));
 }
 
 /// The last flushed prompt and the oldest read allowed for each action.
@@ -637,6 +658,7 @@ impl Ui<'_> {
             editor::Layout::new(
                 draft,
                 prompt.label(),
+                prompt.multiline(),
                 &self.status_and_completion(columns, rows).0,
                 columns,
                 rows,

@@ -447,7 +447,7 @@ fn shell_drafts_stay_identifiable_after_scrolling_past_the_command() {
     ui.draft.set(&format!("/shell echo {}", "test".repeat(50)));
     for columns in [12, 30, 52, 80] {
         let status = ui.status(columns);
-        let layout = editor::Layout::new(&ui.draft, "> ", &status, columns, 8);
+        let layout = editor::Layout::new(&ui.draft, "> ", true, &status, columns, 8);
         assert!(layout.status.contains("[shell]"), "{status}");
         assert_eq!(layout.prompt, "« ");
         assert!(!layout.draft.contains("/shell"));

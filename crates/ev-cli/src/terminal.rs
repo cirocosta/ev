@@ -68,10 +68,6 @@ fn definitive_refusal(error: &Error) -> bool {
 /// A queued command must not inherit a new connection's capabilities.
 struct SetupFence(Arc<AtomicU64>, u64);
 
-struct RecoveredInput {
-    text: String,
-    images: Vec<ev_protocol::Attachment>,
-}
 impl SetupFence {
     fn check(&self) -> Result<()> {
         if self.0.load(Ordering::Acquire) != self.1 {
@@ -81,6 +77,11 @@ impl SetupFence {
         }
         Ok(())
     }
+}
+
+struct RecoveredInput {
+    text: String,
+    attachments: Vec<ev_protocol::Attachment>,
 }
 
 fn submit_input(
@@ -1409,7 +1410,7 @@ impl<'a> Ui<'a> {
                 (
                     RecoveredInput {
                         text: input.text.clone(),
-                        images: input.attachments.clone(),
+                        attachments: input.attachments.clone(),
                     },
                     input.compact,
                 )
@@ -1736,7 +1737,7 @@ impl<'a> Ui<'a> {
 
     fn restore_input(&mut self, input: RecoveredInput) {
         self.recover_draft(&commands::message_spelling(&input.text));
-        self.draft.attachments = input.images;
+        self.draft.attachments = input.attachments;
     }
 
     fn input_discarded(
