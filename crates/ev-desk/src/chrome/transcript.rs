@@ -169,6 +169,8 @@ pub struct Page {
     /// The viewport used to declare the virtual list last frame.
     viewport: f32,
     offset: f32,
+    #[cfg(target_os = "macos")]
+    pub(crate) list_scroller: Option<Id>,
     /// The reader's chosen height before any viewport clamp.
     detail_height: f32,
     /// The displayed height when a splitter drag began.
@@ -215,7 +217,8 @@ struct Bar {
 /// What the reader did in the page this frame.
 #[derive(Default)]
 pub struct Out {
-    /// The list moved since the previous frame.
+    /// The list moved before this frame applied its selection reveal.
+    #[cfg(target_os = "macos")]
     pub scrolled: bool,
     /// Show this journal line in the conversation.
     pub show: Option<u64>,
@@ -262,6 +265,8 @@ impl Page {
             query: String::new(),
             viewport: 0.0,
             offset: 0.0,
+            #[cfg(target_os = "macos")]
+            list_scroller: None,
             detail_height: DETAIL_INITIAL,
             detail_drag: None,
             raw: false,
@@ -1454,6 +1459,11 @@ fn list(ui: &mut Ui, styles: &Styles, page: &mut Page, out: &mut Out) {
         }
         let most = (page.rows.len() as f32 * ROW + 2.0 * space::S8 - viewport).max(0.0);
         let mut y = ui.scroll_offset_of(node).min(most);
+        #[cfg(target_os = "macos")]
+        {
+            page.list_scroller = Some(ui.scoped(node));
+            out.scrolled = !resized && y.to_bits() != page.offset.min(most).to_bits();
+        }
         // An explicit reveal waits for the new split to settle.
         if measured.is_some()
             && !resized
@@ -1476,7 +1486,6 @@ fn list(ui: &mut Ui, styles: &Styles, page: &mut Page, out: &mut Out) {
                 ui.set_scroll_offset(node, y);
             }
         }
-        out.scrolled = y.to_bits() != page.offset.to_bits();
         page.offset = y;
         let start = ((y / ROW) as usize).saturating_sub(4).min(page.rows.len());
         let end = (((y + viewport) / ROW).ceil() as usize + 4).min(page.rows.len());

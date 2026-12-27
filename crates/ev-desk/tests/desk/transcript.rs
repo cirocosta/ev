@@ -1,6 +1,10 @@
 //! The Transcript view: a turn's Context control opens it on what that
 //! turn's first request had, and its lines are the journal's.
 
+#[cfg(target_os = "macos")]
+#[path = "transcript/lead.rs"]
+mod lead;
+
 use crate::common;
 
 use common::Rig;
@@ -1419,4 +1423,140 @@ fn a_journal_the_fold_refuses_says_from_where_its_requests_are_unknown() {
             .filter_map(|at| geometry.node(at))
             .any(|node| node.label().starts_with(said))
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn later_clamped_list_does_not_hide_earlier_movement() {
+    two_list_batch(None);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn interrupt_blocks_only_lists_already_touched_in_the_batch() {
+    two_list_batch(Some(0));
+    two_list_batch(Some(1));
+}
+
+#[cfg(target_os = "macos")]
+fn split_transcripts() -> Rig {
+    use ev_live::SessionKey;
+    use std::time::Duration;
+    let history = common::journal(&[("question", "answer"); 48]);
+    let (mut rig, _) = Rig::with_children(&history, "", &[("neighbor", &history)]);
+    let pane = rig.desk().panes().command();
+    let a = SessionKey::new("alpha", "fixture");
+    let b = SessionKey::new("alpha", "neighbor");
+    rig.resize(1600., 800.);
+    rig.desk().open_session_beside(pane, &b);
+    rig.nudge();
+    for key in [&a, &b] {
+        rig.desk().open_transcript(key, None);
+        rig.nudge();
+        read(&mut rig);
+    }
+    rig.script
+        .set_refresh_interval(Duration::from_nanos(16_666_667));
+    rig
+}
+
+// `after` is the list receiving a wheel after the interrupt, if any.
+#[cfg(target_os = "macos")]
+fn two_list_batch(after: Option<usize>) {
+    use ev_draw::geom::Point;
+    use ev_host::{Event, Scroll, ScrollUnit};
+    let mut rig = split_transcripts();
+    let mut rects: Vec<_> = rig
+        .script
+        .handler()
+        .geometry()
+        .iter()
+        .filter(|n| n.label() == "Lines")
+        .map(|n| n.rect().intersect(n.clip()))
+        .filter(|r| !r.is_empty())
+        .collect();
+    assert_eq!(rects.len(), 2);
+    rects.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let centers = rects
+        .iter()
+        .map(|r| Point::new(r.x + r.w / 2., r.y + r.h / 2.))
+        .collect::<Vec<_>>();
+    let first = |rig: &Rig| {
+        rects
+            .iter()
+            .map(|r| {
+                rig.script
+                    .handler()
+                    .geometry()
+                    .iter()
+                    .find_map(|n| {
+                        let row = n.rect();
+                        let center = Point::new(row.x + row.w / 2., row.y + row.h / 2.);
+                        if !r.contains(center) {
+                            return None;
+                        }
+                        n.label()
+                            .strip_prefix("Line ")?
+                            .split(',')
+                            .next()?
+                            .parse::<u64>()
+                            .ok()
+                    })
+                    .unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    let wheel = |rig: &mut Rig, i: usize, dy: f32| {
+        rig.send(Event::Scroll(
+            Scroll::new((0., dy), ScrollUnit::Pixels).with_position((centers[i].x, centers[i].y)),
+        ));
+    };
+    let lead = |rig: &Rig| {
+        rig.script
+            .window(rig.window)
+            .unwrap()
+            .frame_lead()
+            .unwrap()
+            .as_millis()
+    };
+    // Put both lists at the top, then reset any boost before the measured batch.
+    for i in 0..2 {
+        wheel(&mut rig, i, 100_000.);
+        rig.nudge();
+    }
+    rig.send(Event::Text(
+        ev_host::TextEvent::Commit("x".into()),
+        ev_host::Time::default(),
+    ));
+    rig.nudge();
+    let before = first(&rig);
+    assert_eq!(lead(&rig), 3);
+    let g = rig.script.handler().geometry();
+    let ids = centers
+        .iter()
+        .map(|&p| g.wheel_target(p).unwrap().id())
+        .collect::<Vec<_>>();
+    assert_ne!(ids[0], ids[1]);
+    if let Some(i) = after {
+        wheel(&mut rig, 0, -100_000.); // A moves to its end before the interrupt.
+        rig.send(Event::Text(
+            ev_host::TextEvent::Commit("x".into()),
+            ev_host::Time::default(),
+        ));
+        wheel(&mut rig, i, -72.); // clamped on A, independent movement on B
+    } else {
+        wheel(&mut rig, 0, -72.);
+        wheel(&mut rig, 1, 72.);
+    }
+    assert!(rig.frame_once());
+    let moved_b = after == Some(1);
+    let expected = if after == Some(0) { 3 } else { 6 };
+    let after = first(&rig);
+    eprintln!(
+        "wheel targets {ids:?}, first visible rows {before:?} -> {after:?}, final lead {} ms",
+        lead(&rig)
+    );
+    assert_ne!(before[0], after[0]);
+    assert_eq!(before[1] != after[1], moved_b);
+    assert_eq!(lead(&rig), expected);
 }

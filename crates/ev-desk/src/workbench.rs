@@ -51,6 +51,37 @@ fn divider_node(pane: PaneId) -> Id {
     Id::within(Id::within(SCOPE, divider(pane)), Id::new("resize"))
 }
 
+/// One entry per presented list touched since the last build.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub(crate) struct ListWheels {
+    lists: Vec<u64>,
+    // A list exposes only a net offset. Never credit its pre-interrupt motion.
+    blocked: usize,
+}
+
+#[cfg(target_os = "macos")]
+impl ListWheels {
+    fn record(&mut self, serial: u64) {
+        if !self.lists.contains(&serial) {
+            self.lists.push(serial);
+        }
+    }
+
+    pub(crate) fn interrupt(&mut self) {
+        self.blocked = self.lists.len();
+    }
+
+    pub(crate) fn eligible(&self, serial: u64) -> bool {
+        self.lists[self.blocked..].contains(&serial)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.lists.clear();
+        self.blocked = 0;
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Workbench {
     pub layout: Layout,
@@ -59,6 +90,8 @@ pub(crate) struct Workbench {
     pub visible: Vec<Resource>,
     #[cfg(target_os = "macos")]
     pub last_transcript_scroll: Option<(u64, ev_host::Time)>,
+    #[cfg(target_os = "macos")]
+    pub list_wheels: ListWheels,
     visible_resources: FxHashSet<Resource>,
     pub facts: Vec<SessionKey>,
     pub details: Vec<SessionKey>,
@@ -411,14 +444,13 @@ impl Desk {
         if wheel.in_float() {
             return;
         }
-        let pane = self.presented_pane(cx, Some(wheel.id()));
-        if let Some(resource) = self.presented_resource(cx, Some(wheel.id()))
-            && let Resource::View(serial) = resource
-            && self
-                .views
-                .get(serial)
-                .is_some_and(|view| matches!(view.body, Body::File(_) | Body::Terminal(_)))
-        {
+        let target = wheel.id();
+        let pane = self.presented_pane(cx, Some(target));
+        let view = match self.presented_resource(cx, Some(target)) {
+            Some(Resource::View(serial)) => self.views.get(serial),
+            _ => None,
+        };
+        if view.is_some_and(|view| matches!(view.body, Body::File(_) | Body::Terminal(_))) {
             return;
         }
         if let Some(pane) = pane
@@ -434,24 +466,28 @@ impl Desk {
             bar_node(Axis::Horizontal),
             bar_node(Axis::Vertical),
         ]
-        .contains(&wheel.id());
+        .contains(&target);
         if pane.is_none() && !on_bench {
             return;
         }
         let (dx, dy) = scroll.delta;
-        let (axis, delta) = if dx.abs() > dy.abs() {
-            (Axis::Horizontal, dx)
+        let bench_wheel = if dx.abs() > dy.abs() {
+            Some((Axis::Horizontal, dx))
         } else if on_bench {
-            (Axis::Vertical, dy)
+            Some((Axis::Vertical, dy))
         } else {
-            return;
+            None
         };
         // Never let the generic scroller map vertical wheel input into x.
         if on_bench {
             cx.handled_preserving_press();
         }
-        let state = &mut self.workbench.scroll[axis.index()];
-        if delta.is_finite() && delta != 0.0 && state.overflow() {
+        if let Some((axis, delta)) = bench_wheel
+            && delta.is_finite()
+            && delta != 0.0
+            && self.workbench.scroll[axis.index()].overflow()
+        {
+            let state = &mut self.workbench.scroll[axis.index()];
             let unit = if scroll.unit == ScrollUnit::Lines {
                 self.workbench.scroll_line
             } else {
@@ -462,6 +498,16 @@ impl Desk {
             cx.handled_preserving_press();
             if state.pending != Some(offset) {
                 cx.request_frame();
+            }
+        } else {
+            #[cfg(target_os = "macos")]
+            if let Some(view) = view
+                && let Body::Transcript(page) = &view.body
+                && page.list_scroller == Some(target)
+                && dy.is_finite()
+                && dy != 0.0
+            {
+                self.workbench.list_wheels.record(view.serial);
             }
         }
     }
