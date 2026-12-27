@@ -38,6 +38,8 @@ pub(super) struct TableTail {
     settled: Columns,
     /// What the rows before the last one carry.
     shape: Arc<TableShape>,
+    /// The same columns with the current row count and last-row marker.
+    ending: Arc<TableShape>,
     /// Whether `shape` is that of `settled` alone.
     current: bool,
 }
@@ -57,7 +59,10 @@ impl TableTail {
     /// worth it yet.
     pub fn seed(src: &str, rows: &[TextBlock], from: usize, first: usize) -> Option<Self> {
         let count = rows.iter().take_while(|row| is_row(row)).count();
-        let (_, settled) = rows[..count].split_last()?;
+        let (last, settled) = rows[..count].split_last()?;
+        let BlockKind::TableRow { shape: ending, .. } = &last.kind else {
+            return None;
+        };
         let BlockKind::TableRow { aligns, shape, .. } = &settled.first()?.kind else {
             return None;
         };
@@ -82,6 +87,7 @@ impl TableTail {
             aligns: Arc::clone(aligns),
             settled: columns,
             shape: Arc::clone(shape),
+            ending: Arc::clone(ending),
             current: false,
         })
     }
@@ -136,9 +142,17 @@ impl TableTail {
             }
             self.current = !widens;
         }
-        let last = Arc::new(self.shape.ending(rows as u32));
+        // shape equality ignores row count. a new row still needs a new
+        // ending, but another token in the same row often does not.
+        if reshape.is_some() || self.ending.rows != rows as u32 {
+            self.ending = Arc::new(self.shape.ending(rows as u32));
+        }
         for (at, block) in blocks[..count].iter_mut().enumerate() {
-            let shape = if at + 1 == count { &last } else { &self.shape };
+            let shape = if at + 1 == count {
+                &self.ending
+            } else {
+                &self.shape
+            };
             set_shape(block, shape);
             if let BlockKind::TableRow { aligns, .. } = &mut block.kind {
                 *aligns = Arc::clone(&self.aligns);
@@ -202,4 +216,35 @@ fn a_burst_does_not_keep_its_parser_buffer() {
         assert_eq!(tail.src.capacity(), capacity);
         assert!(capacity < 64 * 1024, "{capacity}");
     }
+}
+
+#[test]
+fn the_last_row_shares_a_shape_until_a_column_or_the_count_changes() {
+    fn ending(rows: &[TextBlock]) -> Arc<TableShape> {
+        let BlockKind::TableRow { shape, .. } = &rows.last().unwrap().kind else {
+            panic!("a table row");
+        };
+        assert!(shape.last);
+        Arc::clone(shape)
+    }
+
+    let mut text = String::from("a|b\n--|--\nlongest|1\nsecond|1\nthird|1\nlast|1\nx");
+    let parsed = markdown::parse(&text, Role::Answer);
+    let mut tail = TableTail::seed(&text, &parsed.blocks, 0, 0).unwrap();
+    let initial = ending(&parsed.blocks);
+    let mut append = |delta: &str| {
+        text.push_str(delta);
+        let streamed = ending(&tail.advance(&text).unwrap().blocks);
+        let whole = ending(&markdown::parse(&text, Role::Answer).blocks);
+        assert_eq!(streamed, whole);
+        assert_eq!(streamed.rows, whole.rows);
+        streamed
+    };
+    assert!(Arc::ptr_eq(&initial, &append("y")));
+    let wider = append("z-more-text|1");
+    assert!(!Arc::ptr_eq(&initial, &wider));
+    let next = append("\nx|1");
+    assert_eq!(next, wider);
+    assert_eq!(next.rows, wider.rows + 1);
+    assert_eq!(initial.rows, 6);
 }
