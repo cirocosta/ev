@@ -118,7 +118,7 @@ fn bindings_are_lexical_and_scoped() {
         ok(r#"(let keys (list 2 1) (list (len keys) (keys {"a": keys})))"#),
         r#"[2,["a"]]"#
     );
-    assert!(err("(let f 1 (f 2))").contains("no user-defined functions"));
+    assert!(err("(let f 1 (f 2))").contains("f is a variable, not a function"));
     // comments and whitespace
     assert_eq!(ok("; leading\n(+ 1 ; inline\n 2)\n"), "3");
 }
@@ -1983,4 +1983,163 @@ fn reply_text_too_deep_for_the_envelope_has_no_data() {
         assert_eq!(data(depth).unwrap(), "true", "depth {depth}");
     }
     assert!(data(127).unwrap_err().message.contains("not comparable"));
+}
+
+#[test]
+fn functions_are_named_and_called_by_name() {
+    assert_eq!(ok("(defn double (n) (* n 2)) (double 21)"), "42");
+    assert_eq!(
+        ok("(defn pair (a b) [a b]) (pair 1 (pair 2 3))"),
+        "[1,[2,3]]"
+    );
+    assert_eq!(ok("(defn seven () 7) (+ (seven) 1)"), "8");
+    // models write Clojure's bracketed parameters.
+    assert_eq!(ok("(defn add [a b] (+ a b)) (add 1 2)"), "3");
+    assert_eq!(ok("(defn none [] 1) (none)"), "1");
+    // a written (list a b) names three parameters, not two.
+    assert!(err("(defn f (list a b) a) (f 1 2)").contains("(f list a b); got 2 arguments"));
+}
+
+#[test]
+fn functions_recurse_and_call_each_other_in_any_order() {
+    assert_eq!(
+        ok("(defn fact (n) (if (<= n 1) 1 (* n (fact (- n 1))))) (fact 10)"),
+        "3628800"
+    );
+    assert_eq!(
+        ok("(defn even (n) (if (= n 0) true (odd (- n 1))))
+            (defn odd (n) (if (= n 0) false (even (- n 1))))
+            [(even 10) (odd 10)]"),
+        "[true,false]"
+    );
+    // a walk over nested data, which no iteration form reaches.
+    assert_eq!(
+        ok(r#"(defn depth (v)
+                (if (= (type v) "array")
+                    (+ 1 (reduce most 0 item v (let d (depth item) (if (> d most) d most))))
+                    0))
+              (depth [1 [2 [3 [4]]] [5]])"#),
+        "4"
+    );
+}
+
+#[test]
+fn a_function_sees_only_its_parameters() {
+    let error = eval("(defn f (a) (+ a outer)) (let outer 1 (f 2))").unwrap_err();
+    assert_eq!(error.message, "unknown variable outer");
+    assert_eq!(error.at, Some((1, 18)));
+    // a variable may share a function's name, as it may a form's.
+    assert_eq!(ok("(defn f (f) (+ f 1)) (let f 2 (f f))"), "3");
+}
+
+#[test]
+fn a_call_keeps_its_callers_locals() {
+    // the callee's loops, bindings and in-place assoc work in its own window.
+    assert_eq!(
+        ok(r#"(defn count (words)
+                (reduce seen {} w words (assoc seen w (+ (get-or seen w 0) 1))))
+              (let words ["a" "b" "a"]
+                   seen {"kept": true}
+                   w "caller"
+                   [(count words) seen w (len words)])"#),
+        r#"[{"a":2,"b":1},{"kept":true},"caller",3]"#
+    );
+    assert_eq!(
+        ok(
+            "(defn sum-to (n) (if (= n 0) 0 (let rest (sum-to (- n 1)) (+ n rest))))
+            (map n [1 2 3 4] (let before n total (sum-to n) [before total]))"
+        ),
+        "[[1,1],[2,3],[3,6],[4,10]]"
+    );
+}
+
+#[test]
+fn function_definitions_are_checked() {
+    for (source, message) in [
+        ("(defn f (a) a) (f 1 2)", "(f a); got 2 arguments"),
+        ("(defn f (a) a) (f)", "(f a); got 0 arguments"),
+        (
+            "(defn f (a) a) (defn f (b) b) (f 1)",
+            "function f is already defined",
+        ),
+        ("(defn map (a) a) (map 1)", "map is a built-in form"),
+        ("(defn f (a a) a) (f 1 2)", "parameter a is listed twice"),
+        ("(defn f (a 1) a) (f 1 2)", "parameters are names"),
+        ("(defn f a a) (f 1)", "needs a parameter list"),
+        ("(defn (a) a) 1", "defn needs a name"),
+        ("(defn f (a)) (f 1)", "defn f needs a body"),
+        (
+            "(defn f (a) a)",
+            "ends with one expression after its functions",
+        ),
+        ("(let x 1 (defn f (a) a))", "it cannot be nested"),
+        ("(f 1) (defn f (a) a)", "put every (defn ...) before it"),
+        ("(defn f (a) (g a)) (f 1)", "unknown form g"),
+    ] {
+        let error = err(source);
+        assert!(error.contains(message), "{source}: {error}");
+    }
+    // a missing ) moves the final expression into the body's place.
+    let error = err("(defn f (a) (+ a 1) (f 2)");
+    assert!(
+        error.contains("takes one body, but (f ...) follows it"),
+        "{error}"
+    );
+    // every built-in name is reserved, and nothing else is.
+    for name in super::compile::FORMS {
+        assert!(
+            err(&format!("(defn {name} () 1) 1")).contains("built-in form"),
+            "{name}"
+        );
+        // (list) and (object) are whole programs; the rest fail on their arity.
+        let bare = eval(&format!("({name})")).map_or_else(|e| e.message, |_| String::new());
+        assert!(!bare.contains("unknown form"), "{name}");
+    }
+}
+
+#[test]
+fn recursion_is_bounded_by_depth_steps_and_live_values() {
+    let error = err("(defn down (n) (down (+ n 1))) (down 0)");
+    assert!(
+        error.contains("calls nest too deep: down was called 1000 calls down"),
+        "{error}"
+    );
+    assert!(error.starts_with("line 1, column 16"), "{error}");
+    let limits = limited(|l| l.frames = 3);
+    let source = "(defn down (n) (if (= n 0) 0 (down (- n 1)))) (down 2)";
+    assert_eq!(
+        eval_with(source, &limits, &mut Fake::default()).unwrap(),
+        "0"
+    );
+    let source = "(defn down (n) (if (= n 0) 0 (down (- n 1)))) (down 3)";
+    assert!(eval_with(source, &limits, &mut Fake::default()).is_err());
+    // each call charges its body, so calls that never nest still end.
+    let limits = limited(|l| l.steps = 10_000);
+    let source = "(defn id (n) n) (reduce t 0 a [1 2 3 4 5 6 7 8] (reduce u t b [1 2 3 4 5 6 7 8] (reduce v u c [1 2 3 4 5 6 7 8] (reduce w v d [1 2 3 4 5 6 7 8] (id w)))))";
+    let error = eval_with(source, &limits, &mut Fake::default()).unwrap_err();
+    assert!(error.message.contains("exceeds 10000 steps"), "{error}");
+    // operands left waiting across calls count against the live values.
+    let wide = (0..2000)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let source =
+        format!("(defn pile (n) (if (= n 0) 0 (len (list {wide} (pile (- n 1)))))) (pile 900)");
+    let error = eval(&source).unwrap_err();
+    assert!(error.message.contains("calls nest too deep"), "{error}");
+}
+
+#[test]
+fn a_failure_inside_a_function_names_its_form() {
+    let error = eval("(defn pick (row)\n  (get row \"missing\"))\n(pick {\"a\": 1})").unwrap_err();
+    assert_eq!(error.at, Some((2, 3)));
+    assert!(error.message.contains("missing key"), "{error}");
+}
+
+#[test]
+fn deep_iteration_frames_start_empty() {
+    // recursion opens one map per level over the same array; the result is
+    // what eager reservations would give.
+    let source = "(defn nest (xs n) (if (= n 0) 0 (len (map x xs (if (= x 1) (nest xs (- n 1)) 0))))) (nest [1 2 3] 40)";
+    assert_eq!(ok(source), "3");
 }

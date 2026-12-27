@@ -80,6 +80,23 @@ pub enum Op {
     Collect,
     /// Closes the frame, pushing its result unless it reduces into a slot.
     End,
+    /// Calls a function: its arguments leave the stack for a new window of
+    /// locals, and the op charges the steps of one pass through its body.
+    Invoke(u32),
+    /// Drops the window and resumes the caller, the result on the stack.
+    Return,
+}
+
+/// A named function. Its ops come before the main expression's.
+#[derive(Debug)]
+pub struct Function {
+    pub name: Box<str>,
+    pub params: Vec<Box<str>>,
+    /// Its ops are `entry..end`; the last is `Return`.
+    pub entry: u32,
+    pub end: u32,
+    /// The locals one call needs, parameters first.
+    pub slots: u32,
 }
 
 /// Constants stay thread-safe; each run materializes its own values.
@@ -103,6 +120,31 @@ impl Const {
     }
 }
 
+/// Where an op came from. Diagnostics read `at`; a debugger reads the rest.
+#[derive(Debug, Clone, Copy)]
+pub struct Mark {
+    /// The source offsets of the op's form: `at..end`.
+    pub at: u32,
+    pub end: u32,
+    /// Whether a debugger stops before the op. One op per form is a stop:
+    /// its own op once its operands are ready, an iteration's `Start`, the
+    /// branch of a condition, a call's `Invoke`, and the `Store` of a `let`
+    /// binding.
+    pub stop: bool,
+}
+
+/// A name and the ops over which its slot holds its value.
+#[derive(Debug)]
+pub struct Binding {
+    pub name: Box<str>,
+    pub slot: u32,
+    /// The first op that can write the slot for this binding.
+    pub start: u32,
+    /// The ops `from..to` see the binding.
+    pub from: u32,
+    pub to: u32,
+}
+
 enum Node {
     Const(Const),
     Name(String),
@@ -111,11 +153,20 @@ enum Node {
 struct Spanned {
     node: Node,
     at: u32,
+    /// The offset just past the node.
+    end: u32,
     /// Closed by the end of the source or a bracket, not its own closer.
     implied: bool,
 }
 
 pub fn compile(source: &str, limits: &Limits) -> Result<Program, Error> {
+    compile_scoped(source, limits, &[])
+}
+
+/// Compiles a program whose main expression already sees `names`, bound to
+/// its first slots in order: how a debugger evaluates an expression where a
+/// run stopped.
+pub fn compile_scoped(source: &str, limits: &Limits, names: &[&str]) -> Result<Program, Error> {
     let lines: Vec<u32> = std::iter::once(0)
         .chain(source.match_indices('\n').map(|(i, _)| to_u32(i + 1)))
         .collect();
@@ -137,39 +188,66 @@ pub fn compile(source: &str, limits: &Limits) -> Result<Program, Error> {
     if reader.at == source.len() {
         return Err(Error::new("source is empty; give one expression".into()));
     }
-    let root = reader.node(0).map_err(|(m, at)| fail(m, at))?;
-    reader.space();
-    // surplus closers after the last form change nothing; models add them.
-    while matches!(reader.bytes.get(reader.at), Some(b')' | b']' | b'}')) {
-        reader.at += 1;
+    // functions come first, then the one expression the program returns.
+    let mut forms = Vec::new();
+    loop {
+        let form = reader.node(0).map_err(|(m, at)| fail(m, at))?;
         reader.space();
+        // surplus closers after a form change nothing; models add them.
+        while matches!(reader.bytes.get(reader.at), Some(b')' | b']' | b'}')) {
+            reader.at += 1;
+            reader.space();
+        }
+        let last = reader.at == source.len();
+        let defines = form_name_of(&form) == Some("defn");
+        if !last && !defines {
+            let message = if form_name_of(&form) == Some("let") {
+                "one expression per program; if the next expression is the let body, keep the body inside let: (let x 1 y 2 (+ x y)), not (let x 1 y 2) (+ x y). For separate expressions use (do ...)"
+            } else {
+                "one expression per program; wrap several in (do ...), and put every (defn ...) before it"
+            };
+            return Err(fail(message.into(), to_u32(reader.at)));
+        }
+        forms.push(form);
+        if last {
+            break;
+        }
     }
-    if reader.at != source.len() {
-        let message = if matches!(&root.node, Node::List(items) if matches!(items.first().map(|item| &item.node), Some(Node::Name(name)) if name == "let"))
-        {
-            "one expression per program; if the next expression is the let body, keep the body inside let: (let x 1 y 2 (+ x y)), not (let x 1 y 2) (+ x y). For separate expressions use (do ...)"
-        } else {
-            "one expression per program; wrap several in (do ...)"
-        };
-        return Err(fail(message.into(), to_u32(reader.at)));
-    }
+    // most forms are a few bytes an op; room up front saves the regrowth.
+    let room = (source.len() / 4).min(limits.instructions);
     let mut c = Compiler {
-        ops: Vec::new(),
-        at: Vec::new(),
+        ops: Vec::with_capacity(room),
+        marks: Vec::with_capacity(room),
+        bindings: Vec::new(),
+        span_end: 0,
         consts: Vec::new(),
         scope: Vec::new(),
         slots: 0,
         max_ops: limits.instructions,
+        functions: Vec::new(),
+        entry: 0,
+        source: source.as_bytes(),
+        names,
     };
-    let misread = overfull(&root).filter(|_| reader.closed);
-    if let Some((m, at)) = misread.or_else(|| ambiguous(&root)) {
+    let misread = forms
+        .iter()
+        .find_map(overfull)
+        .filter(|_| reader.closed)
+        .or_else(|| forms.iter().find_map(ambiguous));
+    if let Some((m, at)) = misread {
         return Err(fail(m, at));
     }
-    c.expr(&root).map_err(|(m, at)| fail(m, at))?;
+    let (main, definitions) = forms.split_last().expect("at least one form");
+    c.program(definitions, main)
+        .map_err(|(m, at)| fail(m, at))?;
     Ok(Program {
         ops: c.ops,
-        at: c.at,
+        marks: c.marks,
+        bindings: c.bindings,
         consts: c.consts,
+        functions: c.functions,
+        entry: c.entry,
+        main_at: main.at,
         slots: c.slots as usize,
         lines,
         limits: limits.clone(),
@@ -278,7 +356,12 @@ impl Reader<'_> {
                 }
             }
         };
-        Ok(Spanned { node, at, implied })
+        Ok(Spanned {
+            node,
+            at,
+            end: to_u32(self.at),
+            implied,
+        })
     }
     /// Reads `[a, b]` as `(list a b)` and `{"k": v}` as `(object "k" v)`;
     /// commas and colons are optional, and values are any expressions.
@@ -294,6 +377,7 @@ impl Reader<'_> {
         let mut items = vec![Spanned {
             node: Node::Name(head.into()),
             at,
+            end: at + 1,
             implied: false,
         }];
         let mut implied = false;
@@ -322,6 +406,7 @@ impl Reader<'_> {
                         ));
                     }
                     let key = self.string()?;
+                    let key_end = to_u32(self.at);
                     self.space();
                     // {"k": v} and Clojure-style {"k" v} both read.
                     if self.bytes.get(self.at) == Some(&b':') {
@@ -334,6 +419,7 @@ impl Reader<'_> {
                     items.push(Spanned {
                         node: Node::Const(Const::Str(key.into())),
                         at: key_at,
+                        end: key_end,
                         implied: false,
                     });
                     items.push(self.node(depth + 1)?);
@@ -344,6 +430,7 @@ impl Reader<'_> {
         Ok(Spanned {
             node: Node::List(items),
             at,
+            end: to_u32(self.at),
             implied,
         })
     }
@@ -510,6 +597,24 @@ fn ambiguous(node: &Spanned) -> Option<(String, u32)> {
     })
 }
 
+/// The head of a form, when the node is one.
+fn form_name_of(node: &Spanned) -> Option<&str> {
+    match &node.node {
+        Node::List(items) => form_name(items),
+        _ => None,
+    }
+}
+
+/// Every built-in form. A function cannot take one of these names, since a
+/// call to it would run the form instead.
+pub(crate) const FORMS: &[&str] = &[
+    "let", "do", "if", "and", "or", "map", "filter", "sort-by", "group-by", "sum", "reduce",
+    "list", "object", "get", "concat", "+", "*", "has", "len", "type", "keys", "-", "/", "=", "<",
+    ">", "<=", ">=", "not", "json", "call", "try-call", "defer", "resolve", "split", "join",
+    "contains", "slice", "str", "reverse", "flatten", "assoc", "get-or", "round", "floor", "ceil",
+    "num", "defn",
+];
+
 fn form_name(items: &[Spanned]) -> Option<&str> {
     match &items.first()?.node {
         Node::Name(name) => Some(name),
@@ -531,23 +636,148 @@ fn brief(node: &Spanned) -> String {
     }
 }
 
-struct Compiler {
+struct Compiler<'a> {
     ops: Vec<Op>,
-    at: Vec<u32>,
+    marks: Vec<Mark>,
+    bindings: Vec<Binding>,
+    /// The end of the node being compiled, which its ops record.
+    span_end: u32,
     consts: Vec<Const>,
-    scope: Vec<(String, u32)>,
+    /// The bindings in scope, innermost last; a binding's slot is its depth.
+    scope: Vec<u32>,
     slots: u32,
     max_ops: usize,
+    functions: Vec<Function>,
+    /// Where the main expression starts.
+    entry: u32,
+    source: &'a [u8],
+    /// Names the main expression sees before it binds any.
+    names: &'a [&'a str],
 }
 
-impl Compiler {
+impl Compiler<'_> {
+    /// Compiles each function, then the main expression after them, so a run
+    /// that falls off the end of the ops has finished the program.
+    fn program(&mut self, definitions: &[Spanned], main: &Spanned) -> Result<(), Fail> {
+        if form_name_of(main) == Some("defn") {
+            // a missing ) can move the final expression inside the last function.
+            self.declare(main)?;
+            return Err((
+                "a program ends with one expression after its functions; call one, such as (name ...)".into(),
+                main.at,
+            ));
+        }
+        // every signature first, so functions may call each other in any order.
+        let mut bodies = Vec::with_capacity(definitions.len());
+        for definition in definitions {
+            bodies.push(self.declare(definition)?);
+        }
+        for (index, body) in bodies.into_iter().enumerate() {
+            let entry = self.here();
+            self.scope.clear();
+            self.slots = 0;
+            for i in 0..self.functions[index].params.len() {
+                self.open(self.functions[index].params[i].clone());
+            }
+            self.expr(body)?;
+            self.span_end = body.end;
+            self.emit(Op::Return, body.at)?;
+            let end = self.here();
+            for binding in self.scope.drain(..) {
+                self.bindings[binding as usize].to = end;
+            }
+            let function = &mut self.functions[index];
+            function.entry = entry;
+            function.end = end;
+            function.slots = self.slots;
+        }
+        self.entry = self.here();
+        self.slots = 0;
+        for name in self.names {
+            self.open((*name).into());
+        }
+        self.expr(main)
+    }
+
+    /// Reads `(defn name (params) body)` and returns its body.
+    fn declare<'n>(&mut self, definition: &'n Spanned) -> Result<&'n Spanned, Fail> {
+        const SHAPE: &str = "(defn name (params) body)";
+        let Node::List(items) = &definition.node else {
+            unreachable!("a definition is a form")
+        };
+        let Some(Node::Name(name)) = items.get(1).map(|item| &item.node) else {
+            return Err((format!("defn needs a name: {SHAPE}"), definition.at));
+        };
+        if FORMS.contains(&name.as_str()) {
+            return Err((
+                format!("{name} is a built-in form; give the function another name"),
+                items[1].at,
+            ));
+        }
+        if self.functions.iter().any(|f| &*f.name == name) {
+            return Err((format!("function {name} is already defined"), items[1].at));
+        }
+        let Some(Node::List(listed)) = items.get(2).map(|item| &item.node) else {
+            return Err((
+                format!("defn {name} needs a parameter list, () for none: {SHAPE}"),
+                definition.at,
+            ));
+        };
+        // [a b] reads as (list a b); only the bracket's own head is dropped.
+        let bracket = self.source.get(items[2].at as usize) == Some(&b'[');
+        let mut params: Vec<Box<str>> = Vec::with_capacity(listed.len());
+        for param in &listed[usize::from(bracket)..] {
+            let Node::Name(text) = &param.node else {
+                return Err((
+                    format!("parameters are names, but {} is not; {SHAPE}", brief(param)),
+                    param.at,
+                ));
+            };
+            if params.iter().any(|p| **p == **text) {
+                return Err((format!("parameter {text} is listed twice"), param.at));
+            }
+            params.push(text.as_str().into());
+        }
+        match items.len() {
+            4 => {}
+            0..=3 => return Err((format!("defn {name} needs a body: {SHAPE}"), definition.at)),
+            _ => {
+                return Err((
+                    format!(
+                        "defn {name} takes one body, but {} follows it; a closing parenthesis is probably missing before it, or wrap several steps in (do ...)",
+                        brief(&items[4])
+                    ),
+                    items[4].at,
+                ));
+            }
+        }
+        self.functions.push(Function {
+            name: name.as_str().into(),
+            params,
+            entry: 0,
+            end: 0,
+            slots: 0,
+        });
+        Ok(&items[3])
+    }
+
     fn emit(&mut self, op: Op, at: u32) -> Result<usize, Fail> {
         if self.ops.len() >= self.max_ops {
             return Err((format!("program exceeds {} instructions", self.max_ops), at));
         }
         self.ops.push(op);
-        self.at.push(at);
+        self.marks.push(Mark {
+            at,
+            end: self.span_end,
+            stop: false,
+        });
         Ok(self.ops.len() - 1)
+    }
+    /// Emits the op a debugger stops at for the form being compiled.
+    fn emit_stop(&mut self, op: Op, at: u32) -> Result<usize, Fail> {
+        let index = self.emit(op, at)?;
+        self.marks[index].stop = true;
+        Ok(index)
     }
     fn constant(&mut self, value: Const, at: u32) -> Result<(), Fail> {
         let index = to_u32(self.consts.len());
@@ -574,13 +804,43 @@ impl Compiler {
             return Err(("expected a variable name".into(), name.at));
         };
         // heads always name forms, so a variable may share a form's name.
+        Ok(self.open(text.as_str().into()))
+    }
+    /// Opens a binding in the next slot.
+    fn open(&mut self, name: Box<str>) -> u32 {
         let slot = to_u32(self.scope.len());
-        self.scope.push((text.clone(), slot));
+        let here = self.here();
+        self.scope.push(to_u32(self.bindings.len()));
+        self.bindings.push(Binding {
+            name,
+            slot,
+            start: here,
+            from: here,
+            to: u32::MAX,
+        });
         self.slots = self.slots.max(slot + 1);
-        Ok(slot)
+        slot
+    }
+    /// The slot of the innermost binding of `name`.
+    fn lookup(&self, name: &str) -> Option<u32> {
+        self.scope
+            .iter()
+            .rev()
+            .map(|&binding| &self.bindings[binding as usize])
+            .find(|binding| &*binding.name == name)
+            .map(|binding| binding.slot)
+    }
+    /// Marks the newest binding as holding its value from the next op on.
+    fn visible(&mut self) {
+        let here = self.here();
+        if let Some(&binding) = self.scope.last() {
+            self.bindings[binding as usize].from = here;
+        }
     }
     fn unbind(&mut self, slot: u32, at: u32) -> Result<(), Fail> {
-        self.scope.pop();
+        if let Some(binding) = self.scope.pop() {
+            self.bindings[binding as usize].to = self.here();
+        }
         self.emit(Op::Clear(slot), at).map(drop)
     }
     fn sequence(&mut self, body: &[Spanned], at: u32) -> Result<(), Fail> {
@@ -594,10 +854,18 @@ impl Compiler {
     }
 
     fn expr(&mut self, e: &Spanned) -> Result<(), Fail> {
+        // a node's ops record its extent; its children restore it on return.
+        let outer = std::mem::replace(&mut self.span_end, e.end);
+        let compiled = self.node(e);
+        self.span_end = outer;
+        compiled
+    }
+
+    fn node(&mut self, e: &Spanned) -> Result<(), Fail> {
         match &e.node {
             Node::Const(c) => self.constant(c.clone(), e.at),
             Node::Name(name) => {
-                let Some(&(_, slot)) = self.scope.iter().rev().find(|(n, _)| n == name) else {
+                let Some(slot) = self.lookup(name) else {
                     return Err((format!("unknown variable {name}"), e.at));
                 };
                 self.emit(Op::Load(slot), e.at).map(drop)
@@ -629,7 +897,23 @@ impl Compiler {
             ok.then_some(())
                 .ok_or_else(|| (format!("({name} {shape}); got {n} argument{plural}"), at))
         };
+        // before the forms: should a form ever be left out of `FORMS`, a
+        // function with its name is called as written, not silently ignored.
+        if let Some(index) = self.functions.iter().position(|f| &*f.name == name) {
+            let params = self.functions[index].params.join(" ");
+            arity(n == self.functions[index].params.len(), &params)?;
+            for arg in args {
+                self.expr(arg)?;
+            }
+            return self.emit_stop(Op::Invoke(to_u32(index)), at).map(drop);
+        }
         let builtin = match name {
+            "defn" => {
+                return Err((
+                    "defn defines a function at the top level, before the final expression; it cannot be nested".into(),
+                    at,
+                ));
+            }
             "let" => {
                 // a step beside the body sits where a name goes: say which.
                 if let Some(misplaced) = args
@@ -670,7 +954,11 @@ impl Compiler {
                 for pair in args[..n - 1].chunks(2) {
                     self.expr(&pair[1])?;
                     let slot = self.bind(&pair[0])?;
-                    self.emit(Op::Store(slot), at)?;
+                    // a debugger stops at the name, with its value ready.
+                    let form_end = std::mem::replace(&mut self.span_end, pair[0].end);
+                    self.emit_stop(Op::Store(slot), pair[0].at)?;
+                    self.span_end = form_end;
+                    self.visible();
                     slots.push(slot);
                 }
                 self.expr(&args[n - 1])?;
@@ -686,7 +974,7 @@ impl Compiler {
             "if" => {
                 arity(n == 3, "condition then else")?;
                 self.expr(&args[0])?;
-                let otherwise = self.emit(Op::BranchFalse(0), at)?;
+                let otherwise = self.emit_stop(Op::BranchFalse(0), at)?;
                 self.expr(&args[1])?;
                 let end = self.emit(Op::Jump(0), at)?;
                 self.patch(otherwise);
@@ -697,7 +985,7 @@ impl Compiler {
             "and" | "or" => {
                 arity(n == 2, "left right")?;
                 self.expr(&args[0])?;
-                let short = self.emit(
+                let short = self.emit_stop(
                     if name == "and" {
                         Op::BranchFalse(0)
                     } else {
@@ -717,8 +1005,8 @@ impl Compiler {
                 arity(n == 3, "item array expression")?;
                 if matches!(name, "sort-by" | "group-by")
                     && let (Node::Name(array), Node::Name(item)) = (&args[0].node, &args[1].node)
-                    && self.scope.iter().any(|(n, _)| n == array)
-                    && !self.scope.iter().any(|(n, _)| n == item)
+                    && self.lookup(array).is_some()
+                    && self.lookup(item).is_none()
                 {
                     let key = match &args[2].node {
                         Node::Name(key) => key.as_str(),
@@ -739,10 +1027,11 @@ impl Compiler {
                     "sum" => Iter::Sum,
                     _ => Iter::Sort,
                 };
-                self.emit(Op::Start(kind), at)?;
+                self.emit_stop(Op::Start(kind), at)?;
                 let item = self.bind(&args[0])?;
                 let top = self.here();
                 let next = self.emit(Op::Next(item, 0), at)?;
+                self.visible();
                 self.expr(&args[2])?;
                 self.emit(Op::Collect, at)?;
                 self.back(top, at)?;
@@ -757,11 +1046,13 @@ impl Compiler {
                 self.expr(&args[3])?;
                 let acc = self.bind(&args[0])?;
                 // Start pops the array; the initial value below it seeds the accumulator.
-                self.emit(Op::Start(Iter::Reduce), at)?;
+                self.emit_stop(Op::Start(Iter::Reduce), at)?;
                 self.emit(Op::Store(acc), at)?;
+                self.visible();
                 let item = self.bind(&args[2])?;
                 let top = self.here();
                 let next = self.emit(Op::Next(item, 0), at)?;
+                self.visible();
                 self.expr(&args[4])?;
                 self.emit(Op::Store(acc), at)?;
                 self.back(top, at)?;
@@ -792,6 +1083,9 @@ impl Compiler {
                     self.expr(arg)?;
                     self.emit(op, at)?;
                 }
+                // the last one completes the form.
+                let last = self.ops.len() - 1;
+                self.marks[last].stop = true;
                 return Ok(());
             }
             "has" => (Op::Has, Some((2, "container key"))),
@@ -802,7 +1096,7 @@ impl Compiler {
                 // (- a) negates: 0 - a.
                 self.constant(Const::Num(0.0), at)?;
                 self.expr(&args[0])?;
-                return self.emit(Op::Sub, at).map(drop);
+                return self.emit_stop(Op::Sub, at).map(drop);
             }
             "-" => (Op::Sub, Some((2, "a b, or (- a) to negate"))),
             "/" => (Op::Div, Some((2, "number number"))),
@@ -825,7 +1119,7 @@ impl Compiler {
                 self.expr(&args[0])?;
                 self.expr(&args[1])?;
                 self.constant(Const::Num(9_007_199_254_740_991.0), at)?;
-                return self.emit(Op::Slice, at).map(drop);
+                return self.emit_stop(Op::Slice, at).map(drop);
             }
             "slice" => (Op::Slice, Some((3, "value start [end]"))),
             "str" => (Op::Str, Some((1, "value"))),
@@ -843,9 +1137,11 @@ impl Compiler {
                 arity(n == 1 || n == 2, "value [default]")?;
                 (Op::Num(to_u32(n)), None)
             }
-            _ if self.scope.iter().any(|(n, _)| n == name) => {
+            _ if self.lookup(name).is_some() => {
                 return Err((
-                    format!("{name} is a variable; there are no user-defined functions"),
+                    format!(
+                        "{name} is a variable, not a function; define one with (defn {name} (params) body) before the final expression"
+                    ),
                     at,
                 ));
             }
@@ -858,6 +1154,6 @@ impl Compiler {
         for arg in args {
             self.expr(arg)?;
         }
-        self.emit(op, at).map(drop)
+        self.emit_stop(op, at).map(drop)
     }
 }

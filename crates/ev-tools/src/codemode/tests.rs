@@ -20,9 +20,18 @@ fn eval(source: &str, host: &mut dyn Host) -> std::result::Result<String, Error>
 
 #[test]
 fn instruction_examples_match_the_language() {
-    let source = r#"(let a 2 b (+ a 3) {"sum": (+ a b)})"#;
-    assert!(DESCRIPTION.contains(source));
-    assert!(eval(source, &mut Fake::default()).is_ok());
+    for (source, result) in [
+        (r#"(let a 2 b (+ a 3) {"sum": (+ a b)})"#, r#"{"sum":7}"#),
+        (
+            r#"(defn depth (v) (if (= (type v) "array") (+ 1 (reduce m 0 x v (let d (depth x) (if (> d m) d m)))) 0)) (depth [1 [2 [3]]])"#,
+            "3",
+        ),
+    ] {
+        assert!(DESCRIPTION.contains(source), "{source}");
+        assert_eq!(eval(source, &mut Fake::default()).unwrap(), result);
+    }
+    assert_eq!(limits().frames, 1000);
+    assert!(DESCRIPTION.contains("1000 nested function calls"));
 }
 
 #[test]
