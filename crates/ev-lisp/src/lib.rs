@@ -9,6 +9,7 @@
 mod compile;
 mod json;
 mod recipe;
+pub mod record;
 mod value;
 mod vm;
 
