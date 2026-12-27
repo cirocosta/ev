@@ -202,8 +202,7 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
     } else {
         slot::TEXT_DIM
     };
-    let needs_fit = essential || suffix.is_some();
-    let status_label = if !shell && needs_fit {
+    let status_label = if !shell {
         c.label_shape(&status, tint(st.small, tone))
     } else {
         None
@@ -225,16 +224,7 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
         Cow::Borrowed(&*line.verb)
     };
     let hint_at = at + c.label(&verb, verb_style, at, text) + space;
-    if !shell && !needs_fit {
-        // completed edits do not compete with a preview count; paint directly.
-        edge = right_side(
-            c,
-            (&status, tone),
-            &timing,
-            (line.added, line.removed),
-            (right, text),
-        );
-    } else if !shell {
+    if !shell && (status_width > 0.0 || !timing.is_empty() || line.added > 0 || line.removed > 0) {
         // the state and preview count get room before optional metadata.
         let preview_width = suffix.map_or(0.0, |at| GAP + c.width(&named[at..], hint_style));
         let room = right - hint_at - status_width - preview_width;

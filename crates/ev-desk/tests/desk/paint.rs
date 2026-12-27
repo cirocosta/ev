@@ -2057,6 +2057,36 @@ fn a_skipped_call_does_not_look_completed_at_narrow_widths() {
 }
 
 #[test]
+fn a_completed_edit_drops_counts_that_would_overlap_its_verb() {
+    let bench = Bench::new();
+    let mut line = process_line(None);
+    line.name = "edit_file".into();
+    line.verb = "Edited".into();
+    line.hint = "src/lib.rs".into();
+    line.reason = None;
+    line.added = 1_234_567_890;
+    line.removed = 9_876_543_210;
+    let row = FeedRow::standalone(
+        ev_live::Row {
+            id: ev_live::RowId(1),
+            rev: 1,
+            depth: 2,
+            fold: Fold::None,
+            body: Arc::new(RowBody::Tool(line)),
+        },
+        false,
+        false,
+        ev_desk::feed::model::Next::Other,
+    );
+    let narrow = bench.paint(&row, 230.0, 1.0);
+    assert!(narrow.has_text("Edited"));
+    assert!(!narrow.has_text("+1234567890"), "{:?}", narrow.texts());
+    let wide = bench.paint(&row, 900.0, 1.0);
+    assert!(wide.has_text("+1234567890"));
+    assert!(wide.has_text("-9876543210"));
+}
+
+#[test]
 fn a_process_surface_says_where_the_process_stands_unless_it_completed() {
     use ev_live::row::ProcessStatus;
     let bench = Bench::new();
