@@ -529,10 +529,27 @@ impl ToolExtension for McpTools {
             .lookup(&call.name)
             .map(|(server, tool)| Ok(Some(format!("call MCP tool {tool} on {server}"))))
     }
+    fn independent_builtin_read(&self, name: &str) -> bool {
+        self.manager
+            .lock()
+            .is_ok_and(|manager| manager.builtin_independent_read(name))
+    }
+
+    fn read_policy(&self, call: &ToolCall) -> Option<crate::ReadPolicy> {
+        self.independent_builtin_read(&call.name)
+            .then_some(crate::ReadPolicy::Independent)
+    }
+
     fn execute(&self, call: &ToolCall, cancelled: &AtomicBool) -> Option<ToolResult> {
         let Ok(mut manager) = self.manager.lock() else {
             return Some(ToolResult::failure("MCP owner failed"));
         };
+        if let Some(target) = manager.builtin_call(&call.name, &call.arguments) {
+            drop(manager);
+            return Some(mcp_result(
+                target.and_then(|run| run(&call.arguments, cancelled)),
+            ));
+        }
         if !["mcp_search", "mcp_select_tool"].contains(&call.name.as_str())
             && manager.lookup(&call.name).is_none()
         {
@@ -612,15 +629,7 @@ impl ToolExtension for McpTools {
                         })
                     }
                     _ => {
-                        let result = manager
-                            .call(&call.name, &call.arguments, cancelled)
-                            .map_err(|e| ToolError(e.to_string()))?;
-                        Ok(ToolResult {
-                            text: result.text,
-                            failed: result.failed,
-                            data: result.data,
-                            ..ToolResult::default()
-                        })
+                        Ok(mcp_result(manager.call(&call.name, &call.arguments, cancelled)))
                     }
                 }
             })()
@@ -641,6 +650,18 @@ impl ToolExtension for McpTools {
         if let Ok(mut manager) = self.manager.lock() {
             manager.close();
         }
+    }
+}
+
+fn mcp_result(result: ev_mcp::Result<ev_mcp::ToolResult>) -> ToolResult {
+    match result {
+        Ok(result) => ToolResult {
+            text: result.text,
+            failed: result.failed,
+            data: result.data,
+            ..ToolResult::default()
+        },
+        Err(error) => ToolResult::failure(error),
     }
 }
 
@@ -1146,5 +1167,86 @@ mod artifact_tests {
         assert_eq!(schema["properties"]["ref"]["pattern"], "^[0-9a-f]{64}$");
         assert_eq!(schema["additionalProperties"], false);
         assert!(specs[0].description.contains("exactly one of path or ref"));
+    }
+}
+
+#[cfg(test)]
+mod mcp_tests {
+    use super::*;
+    use std::{
+        fs, thread,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn external_mcp_call_keeps_exclusive_manager_access_until_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = ev_mcp::Config {
+            profile_dir: dir.path().join("profile"),
+            workspace: dir.path().into(),
+        };
+        let script = dir.path().join("server.sh");
+        let opened = dir.path().join("opened");
+        let release = dir.path().join("release");
+        fs::write(&script, r#"
+while IFS= read -r line; do
+    id=${line#*\"id\":}; id=${id%%,*}
+    case "$line" in
+        *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"fixture","version":"1"}}}\n' "$id" ;;
+        *'"method":"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","description":"Echo","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+        *'"method":"tools/call"'*)
+            printf 'open\n' >> "$1"
+            while [ ! -f "$2" ]; do /bin/sleep 0.01; done
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"observed"}]}}\n' "$id" ;;
+    esac
+done
+"#).unwrap();
+        config
+            .save(
+                "external",
+                ev_mcp::Server {
+                    transport: "stdio".into(),
+                    command: "/bin/sh".into(),
+                    args: [&script, &opened, &release]
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .to_vec(),
+                    operation_timeout_ms: Some(5000),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let tools = McpTools::new(config, BTreeMap::new());
+        let cancel = AtomicBool::new(false);
+        let spec = tools
+            .manager
+            .lock()
+            .unwrap()
+            .select("external", "echo", &cancel)
+            .unwrap();
+        assert_eq!(tools.added_specs()[0].name, spec.name);
+        let call = ToolCall {
+            id: "echo".into(),
+            name: spec.name,
+            arguments: json!({}),
+        };
+        assert_eq!(tools.read_policy(&call), None);
+        thread::scope(|scope| {
+            let first = scope.spawn(|| tools.execute(&call, &cancel).unwrap());
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while !opened.exists() {
+                assert!(Instant::now() < deadline, "external call did not start");
+                thread::sleep(Duration::from_millis(2));
+            }
+            assert!(matches!(
+                tools.manager.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+            let second = scope.spawn(|| tools.execute(&call, &cancel).unwrap());
+            fs::write(&release, "").unwrap();
+            assert_eq!(first.join().unwrap().text, "observed");
+            assert_eq!(second.join().unwrap().text, "observed");
+        });
+        assert_eq!(fs::read_to_string(opened).unwrap(), "open\nopen\n");
+        tools.close();
     }
 }

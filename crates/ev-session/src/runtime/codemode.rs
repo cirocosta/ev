@@ -292,6 +292,10 @@ impl Host<'_> {
 }
 
 impl codemode::Host for Host<'_> {
+    fn can_defer(&self, name: &str) -> bool {
+        self.offered.iter().any(|tool| tool.name == name) && self.tools.can_defer_read(name)
+    }
+
     fn resolve(
         &mut self,
         calls: &[DeferredCall],

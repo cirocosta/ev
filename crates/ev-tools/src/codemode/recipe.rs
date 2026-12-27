@@ -3,7 +3,7 @@
 use super::value::Value;
 use super::vm::{self, Meter};
 use super::{Budget, DeferredCall, Host, MAX_RECIPE_ARGUMENTS, MAX_RESOLVED_BYTES};
-use ev_protocol::{CODEMODE_MAX_RECIPES, READ_ONLY_TOOLS};
+use ev_protocol::CODEMODE_MAX_RECIPES;
 
 #[derive(Default)]
 pub(super) struct Recipes {
@@ -20,14 +20,15 @@ impl Recipes {
         &mut self,
         name: &Value,
         arguments: &Value,
+        host: &dyn Host,
         budget: &mut Budget,
     ) -> Result<Value, String> {
         let Value::Str(name) = name else {
             return Err("defer needs a tool name string".into());
         };
-        if !READ_ONLY_TOOLS.contains(&name.as_ref()) {
+        if !host.can_defer(name) {
             return Err(format!(
-                "defer supports only local builtin reads, not {name:?}"
+                "defer supports only local builtin reads or selected independent ev_github reads, not {name:?}"
             ));
         }
         if !matches!(arguments, Value::Obj(_)) {

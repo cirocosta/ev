@@ -117,6 +117,9 @@ pub trait ToolExtension: Send + Sync {
     fn read_policy(&self, _call: &ToolCall) -> Option<ReadPolicy> {
         None
     }
+    fn independent_builtin_read(&self, _name: &str) -> bool {
+        false
+    }
     fn begin_turn(&self) {}
     fn end_turn(&self) {}
     /// Whether it holds a resource, such as an open browser, that closing
@@ -412,21 +415,10 @@ impl ToolSet {
                 decode(&call.arguments)
                     .and_then(|a| search::grep(&self.directory, &a, cancelled, Returns::Data)),
             ),
-            _ => {
-                let mut result = self
-                    .run(call, cancelled, Returns::Data)
-                    .unwrap_or_else(ToolResult::failure);
-                let data = match result.data.take() {
-                    Some(data) => codemode::Data::Value(data),
-                    None if result.failed || result.text.len() <= MAX_OUTPUT => {
-                        codemode::Data::FromText
-                    }
-                    // the text cap would cut what the program reads, with no error to say so.
-                    None if is_json(&result.text) => codemode::Data::Json(result.text.clone()),
-                    None => codemode::Data::Text(result.text.clone()),
-                };
-                (result, data)
-            }
+            _ => result_with_data(
+                self.run(call, cancelled, Returns::Data)
+                    .unwrap_or_else(ToolResult::failure),
+            ),
         };
         bounded(&call.name, cap(result), data)
     }
@@ -605,6 +597,17 @@ impl Drop for ToolSet {
 /// data would only fail the program's next `get`, and hide the reason. A shell
 /// observation is exempt: the shell's buffer bounds its output, its command
 /// acted, and failing would lose the exit code and invite a rerun.
+fn result_with_data(mut result: ToolResult) -> (ToolResult, codemode::Data) {
+    let data = match result.data.take() {
+        Some(data) => codemode::Data::Value(data),
+        None if result.failed || result.text.len() <= MAX_OUTPUT => codemode::Data::FromText,
+        // the text cap would cut what the program reads, with no error to say so.
+        None if is_json(&result.text) => codemode::Data::Json(result.text.clone()),
+        None => codemode::Data::Text(result.text.clone()),
+    };
+    (result, data)
+}
+
 fn bounded(
     name: &str,
     mut result: ToolResult,
