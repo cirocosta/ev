@@ -1,9 +1,11 @@
 //! Action vocabulary for the built-in GitHub MCP. Other servers stay generic.
 
+use std::borrow::Cow;
+
 use ev_protocol::{ToolCall, ToolResult};
 use serde_json::Value;
 
-use super::tools::{argument, succeeded};
+use super::tools::{argument, phrase, succeeded};
 
 /// Small action shapes used in the corner of the GitHub mark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,8 +238,27 @@ fn write_tool(key: &str) -> Option<GithubTool> {
 }
 
 impl GithubTool {
-    pub(super) fn words(self, call: &ToolCall, result: Option<&ToolResult>) -> Words {
-        let (attempt, active, done) = if self.glyph == GithubGlyph::Body {
+    pub(super) fn verb(self, call: &ToolCall, result: Option<&ToolResult>) -> Cow<'static, str> {
+        let (attempt, active, done) = self.words(call);
+        let done = if let Some(requested) = self.requested {
+            let reply = json_reply(result);
+            if reply.as_ref().is_some_and(rejected) {
+                return Cow::Owned(format!("Attempted to {attempt}"));
+            }
+            reply
+                .as_ref()
+                .and_then(|r| self.applied_verb(r, done))
+                .unwrap_or(requested)
+        } else if watch_interrupted(call, result) {
+            return Cow::Borrowed("Attempted to watch PR");
+        } else {
+            done
+        };
+        phrase(result, (attempt, active, done))
+    }
+
+    fn words(self, call: &ToolCall) -> Words {
+        if self.glyph == GithubGlyph::Body {
             match argument(call, "section") {
                 "pull" => (
                     "read PR description",
@@ -263,26 +284,29 @@ impl GithubTool {
             }
         } else {
             self.words
-        };
-        let done = match self.requested {
-            Some(requested) => self.applied_verb(result, done).unwrap_or(requested),
-            None if watch_interrupted(call, result) => "Attempted to watch PR",
-            None => done,
-        };
-        (attempt, active, done)
+        }
     }
 
-    fn applied_verb(self, result: Option<&ToolResult>, done: &'static str) -> Option<&'static str> {
-        let value = json_reply(result)?;
-        let receipt = &value["receipt"];
-        if value["phase"] != "applied" || !receipt.is_object() {
+    fn applied_verb(self, value: &Value, done: &'static str) -> Option<&'static str> {
+        if value["phase"] != "applied" {
             return None;
         }
+        // Old journals hold the full operation. New writes return a compact
+        // receipt with the operation ID and effect fields at the top level.
+        let (receipt, compact) = match value.get("receipt") {
+            Some(receipt) if receipt.is_object() => (receipt, false),
+            None if compact_operation(value) => (value, true),
+            _ => return None,
+        };
         match self.glyph {
             GithubGlyph::Merge => (receipt["merged"] == true).then_some(done),
             GithubGlyph::Ready => match receipt["ready_outcome"].as_str() {
-                Some("ready_on_github") => Some(done),
+                Some("marked_ready") => Some(done),
+                Some("ready_on_github") => Some("Confirmed PR ready"),
                 Some("already_ready") => Some("PR was already ready"),
+                None if compact && receipt["draft"] == false && receipt["state"] == "open" => {
+                    Some("Confirmed PR ready")
+                }
                 _ => None,
             },
             GithubGlyph::Thread => receipt["resolved"].as_bool().map(|resolved| {
@@ -294,6 +318,17 @@ impl GithubTool {
             }),
             _ => Some(done),
         }
+    }
+
+    pub(super) fn rejection(self, result: &ToolResult) -> Option<String> {
+        self.requested?;
+        let value = json_reply(Some(result)).filter(rejected)?;
+        Some(
+            value["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        )
     }
 
     pub(super) fn hint(self, call: &ToolCall) -> String {
@@ -332,6 +367,19 @@ pub(super) fn watch_interrupted(call: &ToolCall, result: Option<&ToolResult>) ->
     // A watch interrupted by new input finishes with a JSON envelope and no new read.
     call.name.strip_prefix(PREFIX) == Some(WATCH)
         && json_reply(result).is_some_and(|r| r["interrupted"] == true)
+}
+
+fn rejected(value: &Value) -> bool {
+    value["phase"] == "rejected"
+}
+
+fn compact_operation(value: &Value) -> bool {
+    value["operation_id"].as_str().is_some_and(|id| {
+        id.len() == 32
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
 fn json_reply(result: Option<&ToolResult>) -> Option<Value> {
