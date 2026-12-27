@@ -291,7 +291,6 @@ main() {
     write_fixtures
     export TEST_ROOT=$work PATH="$work/commands:$PATH" BINDIR="$work/bin with 'quote" APPDIR="$work/apps with 'quote" VIEW_BIN="$work/viewer"
     export CARGO_TARGET_DIR="$work/build cache" SECURITY="$work/commands/security" SIGN_IDENTITY=
-    export INSTALL_GIT_IGNORE=0
     test_default_darwin_install
     if [ -n "${EV_TEST_VIEWER-}" ]; then
         # the stub's argument recording does not apply to a real viewer.

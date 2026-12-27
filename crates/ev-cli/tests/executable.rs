@@ -18,6 +18,9 @@ fn command(root: &Path) -> Command {
     command
         .current_dir(root)
         .env("HOME", root)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("GIT_CONFIG_GLOBAL")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("EV_STATE", root.join("state"))
         .env("EV_HOME", root.join("home"))
         .env("CODEX_HOME", root.join("codex"));
@@ -824,6 +827,40 @@ fn local_open_starts_the_viewer_when_no_owner_exists() {
         ]
     );
     assert!(!dir.path().join("state/ev.sock").exists());
+}
+
+#[test]
+fn server_ignores_scratch_globally_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let _guard = guard(root);
+    let ignore = root.join(".config/git/ignore");
+    checked(run(root, &["--version"]));
+    assert!(!ignore.exists());
+    checked(run(root, &["__app-server"]));
+    checked(run(root, &["stop"]));
+    assert_eq!(fs::read(&ignore).unwrap(), b".ev.local/\n");
+
+    // Both user config files exist, and the checkout points elsewhere.
+    fs::write(root.join(".gitconfig"), "[user]\nname = example\n").unwrap();
+    fs::write(
+        root.join(".config/git/config"),
+        "[core]\nexcludesFile = ~/my excludes\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join(".git/objects")).unwrap();
+    fs::create_dir_all(root.join(".git/refs")).unwrap();
+    fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(root.join(".git/config"), "[core]\nexcludesFile = ~/local\n").unwrap();
+    let custom = root.join("my excludes");
+    fs::write(&custom, "previous/").unwrap();
+    for _ in 0..2 {
+        checked(run(root, &["__app-server"]));
+        checked(run(root, &["stop"]));
+    }
+    assert_eq!(fs::read(custom).unwrap(), b"previous/\n.ev.local/\n");
+    assert!(!root.join("local").exists());
 }
 
 /// The installed app's viewer runs `ev __app-server` at launch: it starts

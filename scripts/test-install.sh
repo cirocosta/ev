@@ -90,85 +90,6 @@ test_direct_installer() {
     echo 'PASS direct installer defaults to the native executable'
 }
 
-test_upgrade_preserves_git_and_scratch() {
-    local custom="$work/upgrade ignore" old="$fixture/.agi.local/recording.mov"
-    git config --global core.excludesFile "$custom"
-    printf '%s' 'keep-this/' >"$custom"
-    cp "$custom" "$work/before ignore"
-    cp "$GIT_CONFIG_GLOBAL" "$work/before config"
-    mkdir -p "$fixture/.agi.local"
-    printf '%s' 'private fixture' >"$old"
-    cp "$root/.gitignore" "$fixture/.gitignore"
-    git -C "$fixture" init --quiet --template=
-    run_make install || fail 'ordinary upgrade'
-    cmp -s "$work/before config" "$GIT_CONFIG_GLOBAL" || fail 'upgrade changed Git config'
-    cmp -s "$work/before ignore" "$custom" || fail 'upgrade changed global ignores'
-    [ "$(cat "$old")" = 'private fixture' ] && [ ! -e "$fixture/.ev.local" ] || fail 'upgrade changed old scratch files'
-    git -C "$fixture" check-ignore -q .agi.local/recording.mov || fail 'old scratch visible to Git'
-    git -C "$fixture" check-ignore -q .ev.local/recording.mov || fail 'new scratch visible to Git'
-    git config --global --unset core.excludesFile
-    echo 'PASS default upgrade preserves Git settings and keeps existing scratch files private'
-}
-
-test_xdg_git_config() (
-    unset GIT_CONFIG_GLOBAL
-    mkdir -p "$XDG_CONFIG_HOME/git"
-    git config --file "$XDG_CONFIG_HOME/git/config" core.excludesFile '~/custom ignore'
-    git config --file "$HOME/.gitconfig" user.name example
-    git -C "$fixture" config core.excludesFile "$work/checkout ignore"
-    run_make install INSTALL_GIT_IGNORE=1 || fail 'install with both global Git config files'
-    grep -Fxq '.ev.local/' "$HOME/custom ignore" || fail 'ignored XDG setting with ~/.gitconfig present'
-    [ ! -e "$work/checkout ignore" ] || fail 'used checkout-local excludes'
-    echo 'PASS opt-in reads both global config files and skips checkout settings'
-)
-
-test_global_git_ignore() {
-    local repo="$work/ignore probe" expected="$work/expected ignore" custom="$work/dot files/custom ignore"
-    mkdir -p "$repo" "$XDG_CONFIG_HOME/git" "$(dirname -- "$custom")"
-    git -C "$repo" init --quiet
-    mkdir -p "$repo/nested/.ev.local" "$repo/cache-output"
-    printf '%s' 'cache-output/' >"$XDG_CONFIG_HOME/git/ignore"
-    printf '%s\n' 'cache-output/' '.ev.local/' >"$expected"
-    run_make install INSTALL_GIT_IGNORE=1 || fail 'install with Git default excludes'
-    cmp -s "$expected" "$XDG_CONFIG_HOME/git/ignore" || fail 'default ignores were not preserved and extended'
-    git -C "$repo" check-ignore -q nested/.ev.local/probe || fail 'default global ignore not in effect'
-    git -C "$repo" check-ignore -q cache-output/probe || fail 'existing global ignore not in effect'
-    run_make install INSTALL_GIT_IGNORE=1 || fail 'reinstall with Git default excludes'
-    cmp -s "$expected" "$XDG_CONFIG_HOME/git/ignore" || fail 'reinstall duplicated the ignore rule'
-
-    git config --global core.excludesFile "$custom"
-    printf '%s\r\n' '.DS_Store' >"$custom"
-    run_make install INSTALL_GIT_IGNORE=1 || fail 'install with a custom excludes path'
-    printf '%s\r\n%s\n' '.DS_Store' '.ev.local/' >"$expected"
-    cmp -s "$expected" "$custom" || fail 'custom ignores were not preserved and extended'
-    [ "$(git -C "$repo" check-ignore -v nested/.ev.local/probe | cut -f1)" = "$custom:2:.ev.local/" ] || fail 'Git does not use the custom rule'
-    printf '%s\n' '.ev.local/' '!.ev.local/' >"$custom"
-    cp "$custom" "$expected"
-    run_make install INSTALL_GIT_IGNORE=1 || fail 'install with an explicit ignore exception'
-    cmp -s "$expected" "$custom" || fail 'install changed an existing exception'
-    if git -C "$repo" check-ignore -q nested/.ev.local/probe; then fail 'exception was overridden'; fi
-    grep -Fq '.ev.local/ to the Git global ignore' "$work/stderr" || fail 'ineffective ignore rule went unreported'
-    printf '%s\r\n' '!.ev.local/' >"$custom"
-    cp "$custom" "$expected"
-    run_make install INSTALL_GIT_IGNORE=1 || fail 'install with a standalone exception'
-    cmp -s "$expected" "$custom" || fail 'install overrode a standalone exception'
-    grep -Fq '.ev.local/ to the Git global ignore' "$work/stderr" || fail 'standalone exception went unreported'
-    git config --global --unset core.excludesFile
-    echo 'PASS install preserves global ignore entries and adds .ev.local/ once'
-}
-
-test_git_ignore_opt_out_and_unwritable_target() {
-    local excludes="$work/not a regular file"
-    mkdir -p "$excludes"
-    git config --global core.excludesFile "$excludes"
-    run_make install INSTALL_GIT_IGNORE=0 || fail 'install with Git ignore disabled'
-    [ ! -s "$work/stderr" ] || fail 'opted-out install attempted to configure ignore'
-    run_make install INSTALL_GIT_IGNORE=1 || fail 'unwritable excludes file blocked the install'
-    grep -Fq '.ev.local/ to the Git global ignore' "$work/stderr" || fail 'missing Git ignore failure diagnostic'
-    git config --global --unset core.excludesFile
-    echo 'PASS Git ignore setup can be skipped and a bad target does not fail the install'
-}
-
 test_prebuilt_workers() {
     local artifacts="$work/prebuilt workers" platform
     for platform in $PLATFORMS; do
@@ -270,10 +191,7 @@ EOF
 printf '%s\n' '-'
 EOF
     chmod +x "$work/commands/uname" "$work/commands/lipo" "$fixture/packaging/macos/signing.sh"
-    printf '%s\n' 'cache-output/' >"$XDG_CONFIG_HOME/git/ignore"
-    cp "$XDG_CONFIG_HOME/git/ignore" "$work/pre-package ignore"
-    if run_make macos-app INSTALL_GIT_IGNORE=1; then fail 'fixture binary check unexpectedly succeeded'; fi
-    cmp -s "$work/pre-package ignore" "$XDG_CONFIG_HOME/git/ignore" || fail 'packaging changed global ignores'
+    if run_make macos-app; then fail 'fixture binary check unexpectedly succeeded'; fi
     grep -Fx 'build --profile dist -p ev-desk | bundle= | debug= incremental= release_incremental= dist_incremental=' "$work/cargo.log" >/dev/null || fail 'package viewer profile or environment'
     grep -Fx 'build --profile dist -p ev-cli | bundle= | debug= incremental= release_incremental= dist_incremental=' "$work/cargo.log" >/dev/null || fail 'package CLI profile or environment'
     grep -F 'must contain only the native arm64 slice' "$work/stderr" >/dev/null || fail 'package did not reach the fixture binary check'
@@ -303,17 +221,13 @@ main() {
     write_fixtures
     export INSTALL_TEST_ROOT="$work"
     export PATH="$work/commands:$PATH"
-    export HOME="$work/home" XDG_CONFIG_HOME="$work/xdg config" GIT_CONFIG_GLOBAL="$work/global gitconfig" GIT_CONFIG_NOSYSTEM=1
-    unset INSTALL_GIT_IGNORE GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
-    mkdir -p "$HOME"
     export BINDIR="$work/installed binaries"
     export CARGO_TARGET_DIR="$work/build target"
     unset INSTALL_WORKERS WORKER_ARTIFACTS INSTALL_TEST_DOCKER_READY EV_WORKER_BUNDLE_ID
     unset CARGO_INCREMENTAL CARGO_PROFILE_RELEASE_INCREMENTAL CARGO_PROFILE_DIST_INCREMENTAL CARGO_PROFILE_RELEASE_DEBUG CLI_PROFILE VIEW_PROFILE
     # test-local-app-install.sh covers the app that macOS adds by default.
     export INSTALL_VIEW=
-    for test in test_upgrade_preserves_git_and_scratch test_xdg_git_config test_global_git_ignore test_git_ignore_opt_out_and_unwritable_target \
-        test_dev_install test_plain_install test_direct_installer test_prebuilt_workers \
+    for test in test_dev_install test_plain_install test_direct_installer test_prebuilt_workers \
         test_docker_preflight test_worker_job_validation test_worker_output_allocation_failure \
         test_conflicting_workers test_worker_production test_cli_profiles test_package_profiles; do
         reset

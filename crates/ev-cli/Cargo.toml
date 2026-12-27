@@ -36,7 +36,7 @@ rustix = { version = "1", features = ["process", "fs", "termios"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "time", "sync", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "time", "sync", "macros", "process"] }
 
 shlex = "2"
 tempfile = "3"

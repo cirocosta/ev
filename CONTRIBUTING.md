@@ -17,7 +17,8 @@ mkdir -m 700 "$EV_HOME"
 printf '%s\n' '{"tailscale":false}' > "$EV_HOME/settings.json"
 chmod 600 "$EV_HOME/settings.json"
 cargo build --locked -p ev-cli --bin ev
-./target/debug/ev serve --tailscale=false
+HOME="$scratch" XDG_CONFIG_HOME="$scratch/config" GIT_CONFIG_GLOBAL=/dev/null \
+    ./target/debug/ev serve --tailscale=false
 ```
 
 Reuse those variables in a second terminal to connect to the scratch
@@ -38,12 +39,10 @@ you have files there. In other checkouts, check both paths with
 For a local rule in one checkout, add the missing pattern to the file
 reported by `git rev-parse --git-path info/exclude`.
 
-By default, `make install` leaves Git settings and ignore files alone.
-To ignore `.ev.local/` across repositories, run
-`make install INSTALL_GIT_IGNORE=1`. This adds the pattern once to your
+At startup, `ev serve` tries to add `.ev.local/` once to the server user's
 global `core.excludesFile` or Git's default `$XDG_CONFIG_HOME/git/ignore`
-(`~/.config/git/ignore` if unset). The installer warns if setup fails.
-Repository rules can override global patterns.
+(`~/.config/git/ignore` if unset). It preserves explicit exceptions and
+continues if setup fails. Repository rules can override global patterns.
 
 ## Choose a test
 
