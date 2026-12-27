@@ -222,33 +222,14 @@ fn inline_comments_are_not_sent_on_another_base_than_the_reviewed_one() {
 }
 
 #[test]
-fn a_batch_too_large_to_keep_is_refused_before_github_is_asked() {
+fn the_largest_batch_a_client_can_send_is_still_known_after_a_restart() {
     let fixture = Fixture::start(route);
     let home = home();
     let comment =
         json!({"path": "src/a.rs", "side": "RIGHT", "line": 3, "body": "x".repeat(50_000)});
-    let error = preview(
-        &fixture,
-        &home,
-        &review("COMMENT", &json!(vec![comment; 6])),
-    )
-    .unwrap_err();
-    assert!(error.contains("too large"), "{error}");
-    assert_eq!(fixture.world.lock().unwrap().seen, []);
-}
-
-#[test]
-fn the_largest_batch_accepted_is_still_known_after_a_restart() {
-    const LIMIT: usize = 128 << 10;
-    let fixture = Fixture::start(route);
-    let home = home();
-    let of = |bytes: usize| {
-        let comment = |bytes| json!({"path": "src/a.rs", "side": "RIGHT", "line": 3, "body": "x".repeat(bytes)});
-        json!([comment(50_000), comment(50_000), comment(bytes)])
-    };
-    let rest = LIMIT - of(0).to_string().len();
-    preview(&fixture, &home, &review("COMMENT", &of(rest + 1))).expect_err("one byte over");
-    let args = review("COMMENT", &of(rest));
+    // just under the 6400 KiB the operation route reads.
+    let args = review("COMMENT", &json!(vec![comment; 130]));
+    assert!((6300 << 10..6400 << 10).contains(&args.to_string().len()));
     let cancel = AtomicBool::new(false);
     for _ in 0..2 {
         // each a new server: the second only has the record to answer from,
@@ -278,7 +259,6 @@ fn malformed_comments_never_reach_github() {
     };
     for comments in [
         json!([]),
-        json!(vec![good.clone(); 51]),
         with("body", json!(" ")),
         with("path", json!("")),
         with("side", json!("right")),

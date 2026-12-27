@@ -11,8 +11,8 @@ use std::path::Path;
 
 /// The digest of each file as ev last wrote it, by its path in the directory.
 const RECORD: &str = ".ev-defaults.json";
-/// The most a session reads of a `SKILL.md`; the record is far smaller.
-const MAX_BYTES: u64 = 64 << 10;
+/// Far above any skill ev ships, and above its record.
+const MAX_BYTES: u64 = 1600 << 10;
 const DEFAULTS: &[(&str, &str)] = &[
     (
         "ev-gh-review-pr/SKILL.md",

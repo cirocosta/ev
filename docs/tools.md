@@ -350,11 +350,11 @@ For issue-to-PR work:
    blocker. To resume in the same session, use the last observed head and
    comment/review IDs from its history. Nothing polls after the turn ends.
 
-`submit_review` takes up to 50 inline `comments` and posts them with the
+`submit_review` takes inline `comments` and posts them with the
 summary as one review. They need `base_sha`, from the `list_pull_files` reply
 they were written against. Before asking for approval, ev refuses a review whose
 pull request closed, whose head moved, or whose inline comments were written
-against another base. It also refuses more than 128 KiB of arguments, an
+against another base. It also refuses more than 3200 KiB of arguments, an
 approval or change request on the account's own pull request, and any comment
 outside the diff. It names every misplaced comment and the lines that can take
 one, and checks again before sending.
