@@ -30,6 +30,9 @@ pub(super) mod merge;
 /// The longest title and body the server sends.
 const MAX_TITLE: usize = 256;
 const MAX_BODY: usize = 60_000;
+/// Well above the largest request a client or a tool call can send, so every
+/// record that was written can be read back.
+const MAX_RECORD: u64 = 25 << 20;
 /// Pages read when looking for an operation's marker.
 const RECONCILE_PAGES: u32 = 10;
 /// A queued write older than this at startup is rejected, not sent.
@@ -1395,7 +1398,7 @@ impl Service {
 
     fn load(&self, id: &str) -> Result<Option<Record>> {
         let path = self.operations().join(format!("{id}.json"));
-        match ev_store::fs::read(&path, 1 << 20) {
+        match ev_store::fs::read(&path, MAX_RECORD) {
             Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
             Err(ev_store::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
                 Ok(None)

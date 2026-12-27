@@ -12,7 +12,7 @@ pub use runtime::{Builtin, Health, Manager, Match, ToolDefinition, ToolResult, t
 use std::fmt;
 
 pub(crate) const MAX_MESSAGE: usize = 2 << 20;
-pub(crate) const MAX_ARGUMENTS: usize = 128 << 10;
+pub(crate) const MAX_ARGUMENTS: usize = 3200 << 10;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error(pub String);

@@ -930,7 +930,10 @@ fn rank_matches(documents: Vec<(Match, Value)>, query: &str) -> (Vec<Match>, usi
 
 fn check_size(args: &Value) -> Result<()> {
     if serde_json::to_vec(args)?.len() > MAX_ARGUMENTS {
-        return Err(err("MCP arguments exceed 128 KiB"));
+        return Err(err(format!(
+            "MCP arguments exceed {} KiB",
+            MAX_ARGUMENTS >> 10
+        )));
     }
     Ok(())
 }

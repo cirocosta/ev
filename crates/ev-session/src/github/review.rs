@@ -10,10 +10,6 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::ops::RangeInclusive;
 
-const MAX_COMMENTS: usize = 50;
-/// The encoded comments of one review: what a tool call can carry, and far
-/// below what an operation record can be read back at.
-const MAX_BATCH: usize = 128 << 10;
 /// GitHub's largest page; it lists at most 3000 changed files.
 const FILES_PER_PAGE: usize = 100;
 const FILE_PAGES: u32 = 30;
@@ -107,10 +103,10 @@ impl ReviewComment {
 
 /// Checks what can be told without GitHub.
 pub(super) fn validate_comments(comments: &[ReviewComment], max_body: usize) -> Result<()> {
-    if comments.is_empty() || comments.len() > MAX_COMMENTS {
-        return Err(SessionError::invalid(format!(
-            "comments has 1 to {MAX_COMMENTS} inline comments; leave it out for none"
-        )));
+    if comments.is_empty() {
+        return Err(SessionError::invalid(
+            "comments needs an inline comment; leave it out for none",
+        ));
     }
     for (index, comment) in comments.iter().enumerate() {
         let problem = if !valid_path(&comment.path) {
@@ -131,12 +127,6 @@ pub(super) fn validate_comments(comments: &[ReviewComment], max_body: usize) -> 
         };
         return Err(SessionError::invalid(format!(
             "comments[{index}] {problem}"
-        )));
-    }
-    if serde_json::to_vec(comments)?.len() > MAX_BATCH {
-        return Err(SessionError::invalid(format!(
-            "comments are too large together; keep them under {} KiB of JSON, or send two reviews",
-            MAX_BATCH >> 10
         )));
     }
     Ok(())
