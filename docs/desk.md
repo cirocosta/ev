@@ -25,17 +25,10 @@ On **Linux**, the experimental foreground SDL2/OpenGL 4.3 X11 [preview](../READM
 | `ev view settings` | Opens Settings. |
 | `ev view sessions` | Prints sessions from all listed machines and exits. |
 | `ev view dump [--full] FILE` or `ev view dump [--full] --live ID` | Prints saved events or a live session as text without a window. |
-| `ev view showcase` or `ev view showcase --feed` | Opens Desk with synthetic data and no server. Use `--feed` for five conversation tabs covering review, edits and tests, running work, steering, and prose. |
+| `ev view showcase` | Opens Desk with synthetic data and no server. Use `--feed` for five example conversations or `--gallery feed-icons` for the feed icon reference. From a checkout, run `cargo run --locked -p ev-desk --bin ev-view -- showcase --gallery feed-icons`. |
 
 `open`, `review`, `settings`, `monitor`, `sessions`, `dump`, `perf`, and `showcase` are reserved
 subcommands. If a directory has one of those names, use `ev view -- NAME`.
-
-To review the feed’s event glyphs, tool marks, status variants, and controls with synthetic examples,
-run this from the checkout on macOS. It opens the native gallery without a server or installation.
-
-```sh
-cargo run --locked -p ev-desk --bin ev-view -- showcase --gallery feed-icons
-```
 
 On macOS, Desk uses the local Unix socket at `$EV_STATE/ev.sock` (`~/.local/state/ev/ev.sock` by
 default) and starts the local server if absent. It asks that server which other machines to show. A

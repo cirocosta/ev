@@ -147,6 +147,7 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
                 Some(
                     ProcessStatus::Failed(_)
                         | ProcessStatus::Running
+                        | ProcessStatus::NotReported
                         | ProcessStatus::Awaiting
                         | ProcessStatus::AwaitingApproval
                 )
@@ -485,12 +486,14 @@ fn shell_status(
         (_, None) => Cow::Borrowed(""),
     };
     let mut edge = c.right();
-    let active_w =
-        if matches!(line.state, ToolState::Running | ToolState::Skipped) && !status.is_empty() {
-            c.width(&status, st.small) + GAP
-        } else {
-            0.0
-        };
+    let active_w = if (matches!(line.state, ToolState::Running | ToolState::Skipped)
+        || line.process == Some(ProcessStatus::NotReported))
+        && !status.is_empty()
+    {
+        c.width(&status, st.small) + GAP
+    } else {
+        0.0
+    };
     let keep_preview = !critical && preview_w > 0.0 && verb_w + preview_w + active_w <= edge - at;
     let reserve = if keep_preview {
         verb_w + preview_w
