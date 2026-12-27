@@ -1,0 +1,1 @@
+error: line 3, column 28: = compares scalars; arrays and objects are not comparable; got object and null. Compare selected scalar fields, not whole collections; do not use equality as an unknown-type probe

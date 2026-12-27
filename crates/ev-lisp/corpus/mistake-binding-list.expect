@@ -1,0 +1,1 @@
+error: line 2, column 6: let takes a name before each value, but (...) stands where a name goes; let has one body, so run steps before it inside the body with (do ...): (let x 1 (do (step x) x))
