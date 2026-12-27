@@ -705,9 +705,8 @@ fn retry_reason(error: &Error) -> ev_protocol::RetryReason {
     use ev_protocol::RetryReason;
     match error {
         Error::Provider { status, code, .. } => match (*status, code.as_str()) {
-            (429, _) | (_, "429" | "rate_limit_exceeded" | "rate_limit_error") => {
-                RetryReason::RateLimited
-            }
+            (429, _) => RetryReason::Http(429),
+            (_, "429" | "rate_limit_exceeded" | "rate_limit_error") => RetryReason::RateLimited,
             (529, _) | (_, "server_is_overloaded" | "overloaded_error") => RetryReason::Overloaded,
             (100..=599, _) => RetryReason::Http(*status),
             _ => RetryReason::Provider,
