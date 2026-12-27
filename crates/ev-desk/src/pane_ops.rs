@@ -81,7 +81,7 @@ impl Desk {
         }
     }
 
-    /// Projects only the command selection for legacy command/API readers.
+    /// Updates the command target and the focused view.
     pub(crate) fn derive_selection(&mut self) {
         let selected = self.command_resource();
         self.named_assistants

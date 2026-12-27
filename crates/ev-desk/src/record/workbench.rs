@@ -21,8 +21,7 @@
 //! - A tab is untagged, as the old viewer wrote it: a session is
 //!   `["machine","id"]`; `{"owner":KEY,"id":"..."}` is a terminal.
 //!   Files use `{"file":{machine,root,path}}`, and secondary
-//!   views use `{"view":{kind,...}}`. These have no top-level `owner`, so
-//!   older ev-desk versions preserve them as opaque tabs. A shape this version
+//!   views use `{"view":{kind,...}}`. A shape this version
 //!   does not know is kept as [`Tab::Other`].
 //! - `sessions` is this viewer's: folds and the scroll anchor keyed by row
 //!   id (`u64`, stable across replays), under `"v":2`. A missing `sessions`
@@ -95,18 +94,7 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub(crate) fn route_session(&self) -> Option<&SessionKey> {
-        match self {
-            Self::FileReference { file, .. } => file.session.as_ref(),
-            Self::ViewReference {
-                view: ViewReference::Files { session, .. },
-                ..
-            } => session.as_ref(),
-            _ => None,
-        }
-    }
-
-    /// Identity excludes extension fields; older file and Files references may omit the session.
+    /// Identity excludes extension fields.
     pub(crate) fn same_resource(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Terminal { owner: a, id: ai }, Self::Terminal { owner: b, id: bi }) => {
@@ -123,7 +111,7 @@ impl Tab {
                     }
                 };
                 a.machine == b.machine
-                    && (a.session.is_none() || b.session.is_none() || a.session == b.session)
+                    && a.session == b.session
                     && root(a) == root(b)
                     && path(a) == path(b)
             }
@@ -150,7 +138,7 @@ impl Tab {
                             session: bk,
                             ..
                         },
-                    ) => a == b && ar == br && (ak.is_none() || bk.is_none() || ak == bk),
+                    ) => a == b && ar == br && ak == bk,
                     (
                         ViewReference::Review {
                             machine: a,
@@ -257,8 +245,7 @@ pub struct FileReference {
     pub machine: String,
     pub root: String,
     pub path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<SessionKey>,
+    pub session: SessionKey,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -297,8 +284,7 @@ pub enum ViewReference {
     Files {
         machine: String,
         root: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        session: Option<SessionKey>,
+        session: SessionKey,
         #[serde(flatten)]
         extra: BTreeMap<String, Value>,
     },
