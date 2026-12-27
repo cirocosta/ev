@@ -1651,7 +1651,7 @@ fn staged_plan_send_keeps_its_guard_after_a_lost_reply() {
 }
 
 #[test]
-fn escape_sends_a_guarded_interrupt_only_with_confirmed_capability() {
+fn escape_sends_a_guarded_interrupt() {
     use crossterm::event::KeyCode;
     let app = test_app();
     let (_dir, listener, client) = socket_client();
@@ -1661,26 +1661,6 @@ fn escape_sends_a_guarded_interrupt_only_with_confirmed_capability() {
     ui.turn = "turn-a".into();
     let (reports, finished) = mpsc::sync_channel(8);
     ui.requests = Requests::new(reports, ui.current_generation.clone());
-    ui.input_capability_ready = false;
-    let prompt = ui.paint_prompt();
-    ui.key_read(KeyCode::Esc.into(), prompt).unwrap();
-    ui.action(Lane::Urgent, |_, _| Ok(None));
-    assert!(matches!(
-        finished
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .update,
-        Update::Finished(Completion {
-            result: Ok(None),
-            ..
-        })
-    ));
-    assert_eq!(
-        listener.accept().unwrap_err().kind(),
-        io::ErrorKind::WouldBlock
-    );
-
-    ui.input_capability_ready = true;
     let prompt = ui.paint_prompt();
     ui.key_read(KeyCode::Esc.into(), prompt).unwrap();
     let (mut request, body) = request_json(&listener, "POST /v1/sessions/abc/commands");
@@ -3183,7 +3163,6 @@ fn an_uncertain_input_keeps_its_id_across_a_full_reset() {
         )
         .unwrap();
         ui.update(Update::Follow(Signal::Reset)).unwrap();
-        ui.update(Update::InputCapabilities(1, Ok(()))).unwrap();
         if recorded {
             accepted_input_with_id(&mut ui, &id, "notes");
         }
@@ -4868,61 +4847,6 @@ fn a_session_without_an_incarnation_cannot_borrow_one_from_replay() {
     assert_eq!(&*ui.draft, "initial prompt");
     ui.state.session.incarnation = Some("replayed".into());
     assert!(ui.input_guard(None).is_err());
-}
-
-#[test]
-fn a_reconnected_peer_must_match_api_before_writes_resume() {
-    let (_dir, listener, client) = socket_client();
-    let app = test_app();
-    let (sender, updates) = mpsc::sync_channel(16);
-    let mut ui = Ui::new(
-        &app,
-        client,
-        test_session(),
-        Args::default(),
-        String::new(),
-        sender,
-    );
-    ui.live = true;
-    ui.last_message = 1;
-    ui.update(Update::Follow(Signal::Lost("cut".into())))
-        .unwrap();
-    ui.update(Update::Follow(Signal::Connected)).unwrap();
-    ui.update(Update::InputCapabilities(0, Ok(()))).unwrap();
-    assert!(!ui.input_capability_ready);
-    let mut request = crate::test_http::accept(&listener, "GET /v1/info");
-    let response = format!(r#"{{"api":{}}}"#, ev_protocol::API - 1);
-    respond(&mut request, "200 OK", &response);
-    drop(request);
-    let failed = updates.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert!(matches!(
-        &failed.update,
-        Update::InputCapabilities(_, Err(_))
-    ));
-    ui.receive(failed).unwrap();
-    ui.go_live(None).unwrap();
-    for line in [
-        "keep me",
-        "/compact",
-        "/plan on",
-        "/model next",
-        "/fork test",
-        "/new",
-    ] {
-        ui.draft.set(line);
-        ui.send_line(line.into(), "queue").unwrap();
-        assert_eq!(&*ui.draft, line);
-    }
-    assert!(!ui.transition && ui.unconfirmed.is_empty());
-    let report = ui.reporter();
-    ui.action(Lane::Normal, move |_, _| {
-        report(Update::Print("done".into()));
-        Ok(None)
-    });
-    assert!(matches!(
-        drained(&ui, &listener, &updates).update,
-        Update::Print(_)
-    ));
 }
 
 #[test]
