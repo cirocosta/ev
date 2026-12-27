@@ -214,6 +214,7 @@ pub trait Host {
 
 /// An inert run-local read request; identity is independent of its arguments.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DeferredCall {
     pub recipe: u32,
     pub name: String,
@@ -222,6 +223,7 @@ pub struct DeferredCall {
 
 /// A durably completed reply, associated by identity rather than completion order.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ResolvedReply {
     pub recipe: u32,
     pub reply: Reply,
@@ -255,6 +257,7 @@ pub enum Data {
 
 /// A successful nested result.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Reply {
     pub text: String,
     #[serde(default)]

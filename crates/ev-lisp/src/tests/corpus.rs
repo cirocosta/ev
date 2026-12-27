@@ -51,38 +51,39 @@ fn ends(name: &str, source: &str, recording: &Replay) -> String {
 #[test]
 fn every_corpus_program_ends_as_expected_however_it_is_run() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus");
-    let mut names = Vec::new();
-    let mut others = 0;
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let path = entry.unwrap().path();
-        match path.extension().and_then(|extension| extension.to_str()) {
-            Some("lisp") => names.push(path.file_stem().unwrap().to_str().unwrap().to_owned()),
-            Some("jsonl" | "expect") => others += 1,
-            _ => {}
-        }
-    }
-    names.sort();
-    assert!(!names.is_empty(), "no program under {}", dir.display());
-    let mut found = 0;
-    for name in &names {
+    let named = |extension: &str| {
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|found| found == extension))
+            .map(|path| path.file_stem().unwrap().to_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let programs = named("lisp");
+    assert!(!programs.is_empty(), "no program under {}", dir.display());
+    for name in &programs {
         let read =
             |extension: &str| std::fs::read_to_string(dir.join(format!("{name}.{extension}")));
         let recording = match read("jsonl") {
             Ok(text) => {
-                found += 1;
                 Replay::parse(&text).unwrap_or_else(|error| panic!("{name}.jsonl: {error}"))
             }
             Err(_) => Replay::empty(),
         };
         let actual = ends(name, &read("lisp").unwrap(), &recording);
-        if std::env::var_os("EV_LISP_BLESS").is_some() {
+        if std::env::var("EV_LISP_BLESS").as_deref() == Ok("1") {
             std::fs::write(dir.join(format!("{name}.expect")), &actual).unwrap();
         }
-        found += 1;
         assert_eq!(actual, read("expect").unwrap_or_default(), "{name}");
     }
-    assert_eq!(
-        found, others,
-        "a recording or an expectation has no program"
-    );
+    // a recording or an expectation belongs to a program.
+    assert_eq!(named("expect"), programs);
+    for recording in named("jsonl") {
+        assert!(
+            programs.contains(&recording),
+            "{recording}.jsonl has no program"
+        );
+    }
 }

@@ -4,6 +4,7 @@
 use super::json::{number_value, scan_number};
 use super::value::Value;
 use super::{Error, Limits, Program};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,16 +168,17 @@ pub fn compile(source: &str, limits: &Limits) -> Result<Program, Error> {
 /// its first slots in order: how a debugger evaluates an expression where a
 /// run stopped.
 pub fn compile_scoped(source: &str, limits: &Limits, names: &[&str]) -> Result<Program, Error> {
-    let lines: Vec<u32> = std::iter::once(0)
-        .chain(source.match_indices('\n').map(|(i, _)| to_u32(i + 1)))
-        .collect();
-    let fail = |message: String, at: u32| Error::at(message, &lines, at);
+    // before anything is built from it: the limit bounds that work too.
     if source.len() > limits.source {
         return Err(Error::new(format!(
             "source exceeds {} bytes",
             limits.source
         )));
     }
+    let lines: Vec<u32> = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(i, _)| to_u32(i + 1)))
+        .collect();
+    let fail = |message: String, at: u32| Error::at(message, &lines, at);
     let mut reader = Reader {
         text: source,
         bytes: source.as_bytes(),
@@ -225,15 +227,17 @@ pub fn compile_scoped(source: &str, limits: &Limits, names: &[&str]) -> Result<P
         slots: 0,
         max_ops: limits.instructions,
         functions: Vec::new(),
+        named: HashMap::new(),
         entry: 0,
         source: source.as_bytes(),
         names,
     };
     let misread = forms
         .iter()
+        .flat_map(expressions)
         .find_map(overfull)
         .filter(|_| reader.closed)
-        .or_else(|| forms.iter().find_map(ambiguous));
+        .or_else(|| forms.iter().flat_map(expressions).find_map(ambiguous));
     if let Some((m, at)) = misread {
         return Err(fail(m, at));
     }
@@ -513,6 +517,15 @@ fn most_arguments(name: &str) -> Option<usize> {
     })
 }
 
+/// The expressions of a top-level form: a definition's body, since its
+/// parameter list holds names, whatever forms they spell.
+fn expressions(form: &Spanned) -> &[Spanned] {
+    match &form.node {
+        Node::List(items) if form_name(items) == Some("defn") => items.get(3..).unwrap_or(&[]),
+        _ => std::slice::from_ref(form),
+    }
+}
+
 /// Finds the innermost fixed-arity form with too many arguments. A
 /// missing ) moves later forms inside it, and the end of the source then
 /// closes the rest, so this names the real mistake instead of an outer one.
@@ -648,6 +661,9 @@ struct Compiler<'a> {
     slots: u32,
     max_ops: usize,
     functions: Vec<Function>,
+    /// Each function's index by its name. A program with no function never
+    /// hashes a name: a lookup in an empty map returns at once.
+    named: HashMap<Box<str>, u32>,
     /// Where the main expression starts.
     entry: u32,
     source: &'a [u8],
@@ -714,7 +730,7 @@ impl Compiler<'_> {
                 items[1].at,
             ));
         }
-        if self.functions.iter().any(|f| &*f.name == name) {
+        if self.named.contains_key(name.as_str()) {
             return Err((format!("function {name} is already defined"), items[1].at));
         }
         let Some(Node::List(listed)) = items.get(2).map(|item| &item.node) else {
@@ -726,6 +742,7 @@ impl Compiler<'_> {
         // [a b] reads as (list a b); only the bracket's own head is dropped.
         let bracket = self.source.get(items[2].at as usize) == Some(&b'[');
         let mut params: Vec<Box<str>> = Vec::with_capacity(listed.len());
+        let mut seen = HashSet::with_capacity(listed.len());
         for param in &listed[usize::from(bracket)..] {
             let Node::Name(text) = &param.node else {
                 return Err((
@@ -733,7 +750,7 @@ impl Compiler<'_> {
                     param.at,
                 ));
             };
-            if params.iter().any(|p| **p == **text) {
+            if !seen.insert(text.as_str()) {
                 return Err((format!("parameter {text} is listed twice"), param.at));
             }
             params.push(text.as_str().into());
@@ -751,6 +768,8 @@ impl Compiler<'_> {
                 ));
             }
         }
+        self.named
+            .insert(name.as_str().into(), to_u32(self.functions.len()));
         self.functions.push(Function {
             name: name.as_str().into(),
             params,
@@ -899,13 +918,15 @@ impl Compiler<'_> {
         };
         // before the forms: should a form ever be left out of `FORMS`, a
         // function with its name is called as written, not silently ignored.
-        if let Some(index) = self.functions.iter().position(|f| &*f.name == name) {
-            let params = self.functions[index].params.join(" ");
-            arity(n == self.functions[index].params.len(), &params)?;
+        if let Some(&index) = self.named.get(name) {
+            let params = &self.functions[index as usize].params;
+            if n != params.len() {
+                arity(false, &params.join(" "))?;
+            }
             for arg in args {
                 self.expr(arg)?;
             }
-            return self.emit_stop(Op::Invoke(to_u32(index)), at).map(drop);
+            return self.emit_stop(Op::Invoke(index), at).map(drop);
         }
         let builtin = match name {
             "defn" => {

@@ -2115,10 +2115,17 @@ fn recursion_is_bounded_by_depth_steps_and_live_values() {
     );
     let source = "(defn down (n) (if (= n 0) 0 (down (- n 1)))) (down 3)";
     assert!(eval_with(source, &limits, &mut Fake::default()).is_err());
-    // each call charges its body, so calls that never nest still end.
+    // each call charges its body. no loop runs here, so only the calls
+    // spend steps: 15 of them fit, and 8191 that never nest deeply do not.
     let limits = limited(|l| l.steps = 10_000);
-    let source = "(defn id (n) n) (reduce t 0 a [1 2 3 4 5 6 7 8] (reduce u t b [1 2 3 4 5 6 7 8] (reduce v u c [1 2 3 4 5 6 7 8] (reduce w v d [1 2 3 4 5 6 7 8] (id w)))))";
-    let error = eval_with(source, &limits, &mut Fake::default()).unwrap_err();
+    let tree = |levels: u32| {
+        format!("(defn tree (n) (if (= n 0) 1 (+ (tree (- n 1)) (tree (- n 1))))) (tree {levels})")
+    };
+    assert_eq!(
+        eval_with(&tree(3), &limits, &mut Fake::default()).unwrap(),
+        "8"
+    );
+    let error = eval_with(&tree(12), &limits, &mut Fake::default()).unwrap_err();
     assert!(error.message.contains("exceeds 10000 steps"), "{error}");
     // operands left waiting across calls count against the live values.
     let wide = (0..2000)
@@ -2139,9 +2146,9 @@ fn a_failure_inside_a_function_names_its_form() {
 }
 
 #[test]
-fn deep_iteration_frames_start_empty() {
-    // recursion opens one map per level over the same array; the result is
-    // what eager reservations would give.
+fn loops_nested_past_the_eager_frames_collect_their_results() {
+    // recursion opens one map per level over the same array, 40 deep: past
+    // the depth where a loop stops reserving room for its result up front.
     let source = "(defn nest (xs n) (if (= n 0) 0 (len (map x xs (if (= x 1) (nest xs (- n 1)) 0))))) (nest [1 2 3] 40)";
     assert_eq!(ok(source), "3");
 }
@@ -2280,4 +2287,114 @@ fn a_recording_answers_only_the_run_that_made_it() {
         let error = record::Replay::parse(text).unwrap_err();
         assert!(error.contains(message), "{text}: {error}");
     }
+}
+
+/// Answers every call with an object whose only key is one that `serde_json`
+/// reserves: read back from text, the object becomes a number.
+struct Reserved(&'static str);
+impl Host for Reserved {
+    fn call(&mut self, _: &str, _: &str) -> Result<Reply, String> {
+        let mut object = serde_json::Map::new();
+        object.insert(self.0.into(), json!("123"));
+        Ok(Reply {
+            text: String::new(),
+            data: Data::Value(json!([{"row": object}])),
+        })
+    }
+}
+
+/// Answers with a string that only mentions a reserved key.
+struct Mentions;
+impl Host for Mentions {
+    fn call(&mut self, _: &str, _: &str) -> Result<Reply, String> {
+        Ok(Reply {
+            text: String::new(),
+            data: Data::Value(json!({"content": "$serde_json::private::Number"})),
+        })
+    }
+}
+
+#[test]
+fn a_reply_a_recording_would_read_back_changed_stops_the_recorded_run() {
+    let source = r#"(get (call "read_file" {}) "data" 0 "row")"#;
+    for key in [
+        "$serde_json::private::Number",
+        "$serde_json::private::RawValue",
+    ] {
+        let text = format!(r#"{{"{key}":"123"}}"#);
+        let read_back: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(read_back, json!(123));
+        let live = eval_with(source, &defaults(), &mut Reserved(key)).unwrap();
+        assert_eq!(live, text);
+        let (recorded, log) = record(source, &mut Reserved(key));
+        let error = recorded.unwrap_err().message;
+        assert!(
+            error.contains("cannot be recorded") && error.contains(key),
+            "{error}"
+        );
+        // and nothing of the reply is left for a replay to read back.
+        assert_eq!(log, "{\"recording\":1}\n");
+    }
+    // the same text as a value, not a key, is data like any other.
+    let source = r#"(get (call "read_file" {}) "data" "content")"#;
+    let (first, log) = record(source, &mut Mentions);
+    let mut replay = record::Replay::parse(&log).unwrap();
+    assert_eq!(eval_with(source, &defaults(), &mut replay), first);
+    assert_eq!(first.unwrap(), r#""$serde_json::private::Number""#);
+}
+
+#[test]
+fn a_recording_that_is_not_well_formed_is_refused_whole() {
+    let call = r#""call":{"name":"a","arguments":"{}"}"#;
+    for (text, message) in [
+        // a first line that is more than the version would lose its event.
+        (
+            format!(r#"{{"recording":1,{call},"error":"lost"}}"#),
+            "not a recording",
+        ),
+        (
+            format!("{{\"recording\":1}}\n{{\"recording\":1,{call},\"error\":\"x\"}}"),
+            "recording line 2: only the first line names the version",
+        ),
+        // an outcome its request cannot have.
+        (
+            format!("{{\"recording\":1}}\n{{{call},\"failed\":\"x\"}}"),
+            "recording line 2: a call ends in reply or error",
+        ),
+        (
+            format!("{{\"recording\":1}}\n{{{call},\"replies\":[]}}"),
+            "recording line 2: a call ends in reply or error",
+        ),
+        (
+            "{\"recording\":1}\n{\"resolve\":[],\"reply\":{\"text\":\"\"}}".to_owned(),
+            "recording line 2: a resolve ends in replies or error",
+        ),
+        // a misspelled field inside a reply is not silently dropped.
+        (
+            format!(
+                "{{\"recording\":1}}\n{{{call},\"reply\":{{\"text\":\"\",\"dtaa\":{{\"value\":42}}}}}}"
+            ),
+            "recording line 2: unknown field `dtaa`",
+        ),
+        // a line cut short, as a run that died mid-write leaves it.
+        (
+            format!("{{\"recording\":1}}\n{{{call},\"reply\":{{\"te"),
+            "recording line 2: EOF",
+        ),
+    ] {
+        let error = record::Replay::parse(&text).unwrap_err();
+        assert!(error.contains(message), "{text}: {error}");
+    }
+}
+
+#[test]
+fn a_parameter_list_is_names_whatever_they_spell() {
+    // len takes one argument, but here it is a parameter beside two others.
+    assert_eq!(ok("(defn f (len x y) (+ len x y))\n(f 1 2 3)"), "6");
+    // the end of the source closes the call; the list is still only names.
+    assert_eq!(ok("(defn f (len x y) (+ len x y))\n(f 1 2 3"), "6");
+    assert_eq!(ok("(defn f [get a] (+ get a))\n(f 1 2"), "3");
+    // a body is still read for the closer it lost.
+    let error = err("(defn f (xs) (len xs (+ 1 2)))\n(f [1]");
+    assert!(error.contains("(len ...) has 2 arguments"), "{error}");
 }

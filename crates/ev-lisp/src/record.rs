@@ -8,7 +8,7 @@
 //! interaction in order, written as each one finishes, so a run that dies
 //! still leaves what it read.
 
-use super::{DeferredCall, Host, Reply, ResolvedReply};
+use super::{Data, DeferredCall, Host, Reply, ResolvedReply};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::rc::Rc;
@@ -39,8 +39,45 @@ struct Line {
     error: Option<String>,
 }
 
+impl Line {
+    fn requests(&self) -> usize {
+        usize::from(self.call.is_some())
+            + usize::from(self.try_call.is_some())
+            + usize::from(self.resolve.is_some())
+    }
+
+    fn outcomes(&self) -> usize {
+        usize::from(self.reply.is_some())
+            + usize::from(self.replies.is_some())
+            + usize::from(self.failed.is_some())
+            + usize::from(self.error.is_some())
+    }
+
+    /// An event holds one request and one outcome that request can have.
+    fn check(&self) -> Result<(), &'static str> {
+        if self.recording.is_some() {
+            return Err("only the first line names the version");
+        }
+        if self.requests() != 1 || self.outcomes() != 1 {
+            return Err("expected one request and one outcome");
+        }
+        let stopped = self.error.is_some();
+        if self.call.is_some() && !(stopped || self.reply.is_some()) {
+            return Err("a call ends in reply or error");
+        }
+        if self.try_call.is_some() && self.replies.is_some() {
+            return Err("a try_call ends in reply, failed or error");
+        }
+        if self.resolve.is_some() && !(stopped || self.replies.is_some()) {
+            return Err("a resolve ends in replies or error");
+        }
+        Ok(())
+    }
+}
+
 /// A call's name and its arguments, exactly as the program encoded them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Named {
     name: String,
     arguments: String,
@@ -58,9 +95,23 @@ impl<'a, W: Write> Recorder<'a, W> {
         Ok(Self { host, out })
     }
 
-    /// A reply the recording lost must not reach the program: a rerun
-    /// would then differ from this run without saying so.
+    /// A reply the recording lost or would read back changed must not reach
+    /// the program: a rerun would then differ from this run without saying so.
     fn write(&mut self, line: &Line) -> Result<(), String> {
+        let replies = line
+            .replies
+            .iter()
+            .flatten()
+            .map(|resolved| &resolved.reply);
+        for reply in line.reply.iter().chain(replies) {
+            if let Data::Value(value) = &reply.data
+                && let Some(key) = reserved(value)
+            {
+                return Err(format!(
+                    "the reply cannot be recorded: an object in its data has the key {key}, which serde_json reads back as another value; run the program without a recording"
+                ));
+            }
+        }
         serde_json::to_writer(&mut self.out, line)
             .map_err(std::io::Error::from)
             .and_then(|()| self.out.write_all(b"\n"))
@@ -122,6 +173,23 @@ impl<W: Write> Host for Recorder<'_, W> {
     }
 }
 
+/// A key that `serde_json` keeps for itself. It reads an object that starts
+/// with one back from text as a number or as other JSON, not as the object.
+fn reserved(value: &serde_json::Value) -> Option<&'static str> {
+    const KEYS: [&str; 2] = [
+        "$serde_json::private::Number",
+        "$serde_json::private::RawValue",
+    ];
+    match value {
+        serde_json::Value::Array(items) => items.iter().find_map(reserved),
+        serde_json::Value::Object(fields) => KEYS
+            .into_iter()
+            .find(|key| fields.contains_key(*key))
+            .or_else(|| fields.values().find_map(reserved)),
+        _ => None,
+    }
+}
+
 fn named(name: &str, arguments: &str) -> Named {
     Named {
         name: name.into(),
@@ -136,6 +204,7 @@ fn named(name: &str, arguments: &str) -> Named {
 pub struct Replay {
     lines: Rc<[Line]>,
     next: usize,
+    diverged: bool,
 }
 
 impl Replay {
@@ -144,6 +213,7 @@ impl Replay {
         Self {
             lines: Rc::from(Vec::new()),
             next: 0,
+            diverged: false,
         }
     }
 
@@ -152,9 +222,12 @@ impl Replay {
             .lines()
             .enumerate()
             .filter(|(_, row)| !row.trim().is_empty());
+        // the first line is the version and nothing else: an event on it
+        // would be lost.
         let header = rows
             .next()
             .and_then(|(_, row)| serde_json::from_str::<Line>(row).ok())
+            .filter(|line| line.requests() + line.outcomes() == 0)
             .and_then(|line| line.recording);
         if header != Some(VERSION) {
             return Err(format!(
@@ -165,24 +238,14 @@ impl Replay {
         for (number, row) in rows {
             let line: Line = serde_json::from_str(row)
                 .map_err(|error| format!("recording line {}: {error}", number + 1))?;
-            let requests = usize::from(line.call.is_some())
-                + usize::from(line.try_call.is_some())
-                + usize::from(line.resolve.is_some());
-            let outcomes = usize::from(line.reply.is_some())
-                + usize::from(line.replies.is_some())
-                + usize::from(line.failed.is_some())
-                + usize::from(line.error.is_some());
-            if requests != 1 || outcomes != 1 {
-                return Err(format!(
-                    "recording line {}: expected one request and one outcome",
-                    number + 1
-                ));
-            }
+            line.check()
+                .map_err(|error| format!("recording line {}: {error}", number + 1))?;
             lines.push(line);
         }
         Ok(Self {
             lines: lines.into(),
             next: 0,
+            diverged: false,
         })
     }
 
@@ -192,25 +255,34 @@ impl Replay {
         Self {
             lines: Rc::clone(&self.lines),
             next: 0,
+            diverged: false,
         }
     }
 
-    /// Events the run has not asked for yet. A finished run that leaves any
+    /// Events the run has not asked for yet. A run that ends and leaves any
     /// did not follow the recording.
     pub fn unused(&self) -> usize {
         self.lines.len() - self.next
+    }
+
+    /// Whether the run asked for something the recording did not hold next,
+    /// which stopped it with an error that says so.
+    pub fn diverged(&self) -> bool {
+        self.diverged
     }
 
     /// The next event, when it holds the request the program made.
     fn expect(&mut self, made: &str, matches: impl Fn(&Line) -> bool) -> Result<Line, String> {
         let position = self.next + 1;
         let Some(line) = self.lines.get(self.next) else {
+            self.diverged = true;
             return Err(format!(
                 "the recording ends after {} events, but the program made {made}; record it again",
                 self.lines.len()
             ));
         };
         if !matches(line) {
+            self.diverged = true;
             return Err(format!(
                 "the recording diverges at event {position}: the program made {made}, but the recording has {}; record it again",
                 describe(line)
