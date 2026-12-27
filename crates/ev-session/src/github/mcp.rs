@@ -50,6 +50,13 @@ impl GithubMcp {
             if let Some((_, request)) = &review
                 && !self.service.recorded(&request.id)?
             {
+                let login = request.review_login.as_deref().unwrap_or_default();
+                if !login.eq_ignore_ascii_case(&access.login) {
+                    return Err(crate::SessionError::invalid(format!(
+                        "review_login is {login}, but this server's GitHub account is {}; nothing was sent",
+                        access.login
+                    )));
+                }
                 self.service
                     .check_review(&access, request, &mut Value::Null)
                     .await?;

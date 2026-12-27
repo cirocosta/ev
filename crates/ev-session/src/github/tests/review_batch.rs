@@ -269,12 +269,13 @@ fn an_unreadably_large_record_is_not_written_or_sent() {
 }
 
 #[test]
-fn the_largest_batch_a_client_can_send_is_still_known_after_a_restart() {
+fn a_large_review_record_is_readable_after_a_restart() {
     let fixture = Fixture::start(route);
     let home = home();
     let comment =
         json!({"path": "src/a.rs", "side": "RIGHT", "line": 3, "body": "x".repeat(50_000)});
-    // just under the 6400 KiB the operation route reads.
+    // as large as the 6400 KiB the operation route reads. this is the service
+    // and its record only: the route and the MCP manager apply their own limits.
     let args = review("COMMENT", &json!(vec![comment; 130]));
     assert!((6300 << 10..6400 << 10).contains(&args.to_string().len()));
     let cancel = AtomicBool::new(false);
@@ -292,6 +293,50 @@ fn the_largest_batch_a_client_can_send_is_still_known_after_a_restart() {
         assert_eq!(known["phase"], "applied", "{known}");
     }
     assert_eq!(fixture.count("POST", REVIEWS), 1);
+}
+
+#[test]
+fn a_review_whose_outcome_was_not_saved_is_not_sent_again() {
+    use std::os::unix::fs::PermissionsExt as _;
+    fn mode(directory: &str, mode: u32) {
+        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    fn unwritable(world: &mut World, request: &Request, url: &str) -> Reply {
+        if request.method == "POST" && request.path == REVIEWS {
+            mode(world.extra["operations"].as_str().unwrap(), 0o500);
+        }
+        route(world, request, url)
+    }
+    let fixture = Fixture::start(unwritable);
+    let home = home();
+    let operations = home.path().join("state/operations");
+    let operations = operations.to_str().unwrap();
+    fixture.world.lock().unwrap().extra = json!({"operations": operations});
+    let args = review("COMMENT", &Value::Null);
+    let cancel = AtomicBool::new(false);
+    let submit = || {
+        let mcp = GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
+        mcp.approval_preview("submit_review", &args, &cancel)
+            .unwrap()?;
+        mcp.call("submit_review", &args, &cancel)
+    };
+    submit().expect_err("the outcome could not be saved");
+    mode(operations, 0o700);
+    let status = submit().unwrap().data.unwrap();
+    assert_eq!(status["phase"], "unknown", "{status}");
+    assert_eq!(fixture.count("POST", REVIEWS), 1);
+}
+
+#[test]
+fn a_review_for_another_account_is_refused_before_a_person_is_asked() {
+    let fixture = Fixture::start(route);
+    let home = home();
+    let mut args = review("COMMENT", &Value::Null);
+    args["review_login"] = json!("Owner");
+    preview(&fixture, &home, &args).expect("logins ignore case");
+    args["review_login"] = json!("someone-else");
+    let error = preview(&fixture, &home, &args).unwrap_err();
+    assert!(error.contains("someone-else"), "{error}");
 }
 
 #[test]
