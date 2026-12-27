@@ -475,14 +475,6 @@ fn shell_status(
     let critical = matches!(line.state, ToolState::Failed | ToolState::Interrupted)
         || matches!(line.process, Some(ProcessStatus::Failed(_)));
     let status = match (line.state, line.process) {
-        (_, _)
-            if line
-                .reason
-                .as_deref()
-                .is_some_and(|r| r.starts_with(['A', 'D'])) =>
-        {
-            Cow::Borrowed(call_status(line))
-        }
         (ToolState::Interrupted, _) => Cow::Borrowed("Interrupted"),
         (_, Some(p @ ProcessStatus::Failed(_))) => p.label(),
         (ToolState::Failed | ToolState::Skipped, _) => Cow::Borrowed(call_status(line)),

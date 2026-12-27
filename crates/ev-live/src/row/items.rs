@@ -153,33 +153,12 @@ fn question_failure_without_card(cx: &Cx<'_>, tool: &ToolCallItem) -> bool {
         }
 }
 
-/// The call an approval or a question at item `at` names.
-struct CallOf<'a> {
-    item: &'a ToolCallItem,
-    /// Its `Tool` row, when the feed shows one: a later `plan` call, a
-    /// report a process surface shows and an `ask` call that a question
-    /// stands in for have none.
-    row: Option<RowId>,
-}
-
-/// The call `call_id`, found before item `at`: the call is recorded
-/// before the approval or question that names it, and usually just
-/// before.
-fn call_of<'a>(cx: &Cx<'a>, at: usize, call_id: &str) -> Option<CallOf<'a>> {
-    let calls = cx.turn.items.get(..at)?;
-    let found = calls
+/// The call a question names, recorded before the question.
+fn question_tool(cx: &Cx<'_>, at: usize, call_id: &str) -> Option<RowId> {
+    cx.turn.items[..at]
         .iter()
-        .rposition(|i| matches!(i, Item::Tool(t) if t.call.id == call_id))?;
-    let Item::Tool(item) = &cx.turn.items[found] else {
-        return None;
-    };
-    let shown = !process::consumed(cx.transcript, cx.entry, found, item)
-        && !item.is_plan()
-        && (!question_call(item) || question_failure_without_card(cx, item));
-    Some(CallOf {
-        item,
-        row: shown.then(|| tool_id(cx.key, call_id)),
-    })
+        .any(|item| matches!(item, Item::Tool(t) if t.call.id == call_id))
+        .then(|| tool_id(cx.key, call_id))
 }
 
 /// The head of a thought that is going on.
@@ -478,30 +457,6 @@ pub fn build(
         Item::Approval {
             approval, decision, ..
         } => {
-            if let Some(call) = ev_protocol::approval_call(&cx.turn.items[..at], approval)
-                && call_of(cx, at, &approval.call_id).is_some_and(|call| call.row.is_some())
-                && matches!(&cx.turn.items[call], Item::Tool(_))
-            {
-                return Built::new(
-                    RowId::of(Kind::Approval, mix(cx.key, text_key(&approval.id))),
-                    Class::Hidden,
-                    out,
-                    start,
-                );
-            }
-            let call = call_of(cx, at, &approval.call_id);
-            let tool = call
-                .as_ref()
-                .filter(|c| {
-                    let name = c.item.call.name.as_str();
-                    // relayed call ids belong to the child, even if a local call collides.
-                    approval.delegation.is_empty()
-                        && name == approval.tool
-                        && (name.starts_with("mcp__")
-                            || matches!(name, "mcp_search" | "mcp_select_tool"))
-                })
-                .map(|c| hints::hint(c.item, cx.cwd))
-                .map_or_else(|| approval.tool.as_str().into(), Arc::from);
             let (decision, reason) = match decision {
                 None => (Decision::Pending, ""),
                 Some(d) if d.approved => (Decision::Approved, d.reason.as_str()),
@@ -512,15 +467,8 @@ pub fn build(
                 0,
                 Fold::None,
                 RowBody::Approval(ApprovalRow {
-                    tool,
+                    tool: approval.tool.as_str().into(),
                     effect: approval.effect.as_str().into(),
-                    call_id: approval.call_id.as_str().into(),
-                    call: call.as_ref().and_then(|c| c.row),
-                    subject: call.map_or_else(
-                        || "".into(),
-                        |c| hints::full_hint(&c.item.call, cx.cwd).into(),
-                    ),
-                    required: approval.required,
                     decision,
                     reason: reason.into(),
                 }),
@@ -566,8 +514,7 @@ pub fn build(
                 RowBody::Question(QuestionRow {
                     state,
                     call_id: question.call_id.as_str().into(),
-                    call: call_of(cx, at, &question.call_id)
-                        .map(|c| tool_id(cx.key, &c.item.call.id)),
+                    call: question_tool(cx, at, &question.call_id),
                     queries,
                     reason: reason.into(),
                 }),
@@ -848,11 +795,7 @@ fn build_tool(
         file_target: file_target(cx, tool).map(Box::new),
         agent_targets: agent_targets(cx, tool).map(Box::new),
         state,
-        reason: tool
-            .recorded_approval
-            .as_deref()
-            .or(reason.as_deref())
-            .map(Into::into),
+        reason: reason.map(Into::into),
         duration_ms,
         output_lines,
         added,

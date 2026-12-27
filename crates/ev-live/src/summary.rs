@@ -1985,7 +1985,6 @@ mod tests {
         let time = now();
         ToolCallItem {
             message_seq: 0,
-            recorded_approval: None,
             human_shell: false,
             time,
             call: ToolCall {

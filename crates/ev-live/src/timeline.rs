@@ -411,15 +411,6 @@ fn turn_spans(
                 node.span.kind = Kind::Compact;
                 node.span.label = "compaction".into();
             }
-            StepKind::Approval => {
-                node.span.kind = Kind::Approval;
-                node.span.label = "approval".into();
-                if let Some(Item::Approval { approval, .. }) =
-                    step.item.and_then(|i| turn.items.get(i))
-                {
-                    node.span.target = Some(tool_id(key, &approval.call_id));
-                }
-            }
             StepKind::Queued | StepKind::Tool => {
                 if let Some(tool) = tool_at(turn, step.item) {
                     (node.span.label, node.graph) = tool_label(
@@ -552,22 +543,13 @@ fn append_steps(
     }
 }
 
-/// Whether something ended the step: a model call recorded, a result, a
-/// decision. A step that ends at the newest event runs only when nothing
-/// did.
+/// Whether a recorded model call or tool result ended the step.
 fn ended(turn: &Turn, step: &ev_protocol::TurnStep) -> bool {
     match step.kind {
         StepKind::Model | StepKind::Compact => step.call.is_some(),
         StepKind::Tool | StepKind::Queued => {
             tool_at(turn, step.item).is_some_and(|tool| tool.result.is_some())
         }
-        StepKind::Approval => matches!(
-            step.item.and_then(|i| turn.items.get(i)),
-            Some(Item::Approval {
-                decided: Some(_),
-                ..
-            })
-        ),
     }
 }
 
@@ -621,25 +603,24 @@ fn cut(text: &mut String) {
 /// overlap; time spent queued counts for nothing.
 fn busy(turn: &Turn, steps: &[ev_protocol::TurnStep]) -> Busy {
     let mut all = Vec::with_capacity(steps.len());
-    let mut by: [Vec<(i64, i64)>; 4] = Default::default();
+    let mut by: [Vec<(i64, i64)>; 3] = Default::default();
     for step in steps {
         let kind = match step.kind {
             StepKind::Model | StepKind::Compact => 0,
-            StepKind::Approval => 2,
             StepKind::Queued => continue,
-            StepKind::Tool if tool_at(turn, step.item).is_some_and(|t| t.child.is_some()) => 3,
+            StepKind::Tool if tool_at(turn, step.item).is_some_and(|t| t.child.is_some()) => 2,
             StepKind::Tool => 1,
         };
         let stretch = (ms(step.start), ms(step.end));
         by[kind].push(stretch);
         all.push(stretch);
     }
-    let [model, tools, waiting, subagents] = by.map(|mut s| union(&mut s));
+    let [model, tools, subagents] = by.map(|mut s| union(&mut s));
     Busy {
         all: union(&mut all),
         model,
         tools,
-        waiting,
+        waiting: 0,
         subagents,
     }
 }

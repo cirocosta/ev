@@ -401,8 +401,6 @@ pub struct ToolCallItem {
     pub time: Time,
     pub call: ToolCall,
     pub result: Option<ToolResult>,
-    /// Inert display evidence from a historical approval record.
-    pub recorded_approval: Option<Box<str>>,
     /// The session controller explicitly requested this shell command.
     pub human_shell: bool,
     /// The session a `subagent` call runs in.
@@ -1384,7 +1382,6 @@ impl Transcript {
             time,
             call: c.call.clone(),
             result: None,
-            recorded_approval: None,
             human_shell: false,
             child: None,
         }));
@@ -1675,7 +1672,6 @@ impl Transcript {
                         child: child(parent, &call),
                         call,
                         result: None,
-                        recorded_approval: None,
                         human_shell: m.human_shell,
                     }));
                     self.changes.mark(entry, Some(turn.items.len() - 1));
@@ -1821,10 +1817,6 @@ impl Transcript {
             .rev()
             .find_map(|(at, entry)| Some((at, turn_of_mut(entry)?)))
         {
-            if let Some(at) = approval_call(&turn.items, &approval) {
-                set_recorded_approval(turn, at, &approval, None);
-                self.changes.mark(entry, Some(at));
-            }
             turn.items.push(Item::Approval {
                 time: e.time,
                 approval,
@@ -1849,17 +1841,12 @@ impl Transcript {
             if let Some(at) = turn.items.iter().rposition(|item| {
                 matches!(item, Item::Approval { approval, .. } if approval.id == decision.approval)
             }) {
-                let Item::Approval { approval, decision: slot, decided, .. } = &mut turn.items[at] else {
+                let Item::Approval { decision: slot, decided, .. } = &mut turn.items[at] else {
                     unreachable!();
                 };
-                let approval = approval.clone();
                 *slot = Some(decision.clone());
                 *decided = Some(e.time);
                 self.changes.mark(entry, Some(at));
-                if let Some(call) = approval_call(&turn.items[..at], &approval) {
-                    set_recorded_approval(turn, call, &approval, Some(decision));
-                    self.changes.mark(entry, Some(call));
-                }
                 return;
             }
         }
@@ -2077,45 +2064,6 @@ fn turn_of(entry: &Entry) -> Option<&Turn> {
         Entry::Turn(turn) => Some(turn),
         Entry::Setup(_) | Entry::Note(_) => None,
     }
-}
-
-/// A relayed record names a different session's call, even when ids coincide.
-pub fn approval_call(items: &[Item], approval: &Approval) -> Option<usize> {
-    if approval.delegation.is_empty() && !approval.call_id.is_empty() {
-        items.iter().rposition(|item| {
-            matches!(item, Item::Tool(tool) if tool.call.id == approval.call_id
-                && (approval.tool.is_empty() || tool.call.name == approval.tool))
-        })
-    } else {
-        None
-    }
-}
-
-fn set_recorded_approval(
-    turn: &mut Turn,
-    at: usize,
-    approval: &Approval,
-    decision: Option<&Decision>,
-) {
-    let Item::Tool(tool) = &mut turn.items[at] else {
-        return;
-    };
-    let (outcome, reason) = match decision {
-        Some(decision) if decision.approved => ("Approved", decision.reason.as_str()),
-        Some(decision) => ("Denied", decision.reason.as_str()),
-        None => ("Approval requested (historical)", ""),
-    };
-    let detail = if reason.is_empty() {
-        approval.effect.as_str()
-    } else {
-        reason
-    };
-    let detail = detail.lines().next().unwrap_or_default().trim();
-    tool.recorded_approval = Some(if detail.is_empty() {
-        outcome.into()
-    } else {
-        format!("{outcome}: {detail}").into_boxed_str()
-    });
 }
 
 fn tool_mut(entries: &mut [Entry], entry: usize, item: usize) -> Option<&mut ToolCallItem> {

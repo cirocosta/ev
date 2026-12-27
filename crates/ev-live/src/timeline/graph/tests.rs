@@ -402,7 +402,6 @@ fn long_hints_have_eighty_characters_without_the_chart_prefix() {
     ] {
         let tool = ToolCallItem {
             message_seq: 0,
-            recorded_approval: None,
             human_shell: false,
             time: chrono::DateTime::from_timestamp_millis(0)
                 .unwrap()

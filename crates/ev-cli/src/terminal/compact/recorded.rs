@@ -107,14 +107,10 @@ fn through_polls<'a>(
     let mut last = first;
     let mut previous = shell.observation;
     for next in shell.process.observations.iter().skip(1) {
-        while match remaining.as_slice().first() {
-            Some(Item::Thinking { .. }) => true,
-            Some(Item::Approval { approval, .. }) => !approval.call_id.is_empty(),
-            _ => false,
-        } {
-            remaining.next();
-        }
-        let Some(Item::Tool(poll)) = remaining.as_slice().first() else {
+        let mut adjacent = remaining.clone();
+        let Some(Item::Tool(poll)) =
+            adjacent.find(|item| !matches!(item, Item::Thinking { .. } | Item::Approval { .. }))
+        else {
             break;
         };
         if previous.running != Some(true)
@@ -133,7 +129,7 @@ fn through_polls<'a>(
         {
             break;
         }
-        remaining.next();
+        *remaining = adjacent;
         previous = next;
         last = poll;
     }
