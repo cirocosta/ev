@@ -448,7 +448,9 @@ impl Manager {
 
     pub fn call(&mut self, name: &str, args: &Value, cancel: &AtomicBool) -> Result<ToolResult> {
         if !args.is_object() {
-            return Err(err("MCP arguments must be a JSON object"));
+            return Err(err(
+                "Nothing was sent; retry with arguments as a JSON object",
+            ));
         }
         check_size(args)?;
         let selected = self
@@ -467,7 +469,9 @@ impl Manager {
                 .call(&selected.remote, args, cancel);
         };
         self.load()?;
-        let listed = self.ready(server, cancel)?;
+        let listed = self
+            .ready(server, cancel)
+            .map_err(|e| err(format!("{e}; the call was not sent")))?;
         self.config.revalidate(entry)?;
         let peer = self.peers.get_mut(server).expect("selected peer");
         let connection = peer.connection.as_mut().expect("ready connection");
@@ -488,6 +492,7 @@ impl Manager {
                 "MCP server {server}: tool schema changed; inspect configuration and reselect the tool",
             )));
         }
+        check_arguments(&selected.spec, args)?;
         self.config.revalidate(entry)?;
         let failure = match connection.call(
             json!({"name":selected.remote,"arguments":args}),
@@ -499,13 +504,15 @@ impl Manager {
         };
         let message = match failure {
             Failure::Refused(reason) => {
-                return Err(err(format!("MCP server {server}: call failed: {reason}")));
+                return Err(err(format!(
+                    "MCP server {server} refused the call: {reason}"
+                )));
             }
             Failure::NotSent(reason) | Failure::Expired(reason) => {
                 format!("MCP server {server}: {reason}; the call was not sent")
             }
             Failure::Unknown(reason) => format!(
-                "MCP server {server}: call failed: {reason}; outcome may be unknown, do not blindly repeat"
+                "MCP server {server}: call failed: {reason}; the call may have taken effect; check its outcome before repeating it"
             ),
         };
         if let Some(closed) = peer.connection.take() {
@@ -687,7 +694,13 @@ fn catalog(connection: &mut Connection, entry: &Entry, cancel: &AtomicBool) -> R
                 .and_then(Value::as_str)
                 .unwrap_or("");
             let Some(parameters) = tool.get("inputSchema").filter(|s| {
-                s.is_object() && s.get("type").and_then(Value::as_str) == Some("object")
+                s.is_object()
+                    && (s["type"].as_str() == Some("object")
+                        || (s.get("type").is_none()
+                            && (s["$ref"].is_string()
+                                || s["oneOf"]
+                                    .as_array()
+                                    .is_some_and(|choices| !choices.is_empty()))))
             }) else {
                 skipped.insert(remote.into(), "its schema must describe an object".into());
                 continue;
@@ -760,6 +773,7 @@ fn restates_wrapped(structured: &Value, parts: &[String]) -> bool {
             }))
 }
 fn project_result(value: &Value) -> Result<ToolResult> {
+    let failed = value["isError"] == true;
     let structured = value.get("structuredContent").filter(|s| !s.is_null());
     let content = value.get("content").and_then(Value::as_array);
     if content.is_none() && structured.is_none() {
@@ -789,11 +803,12 @@ fn project_result(value: &Value) -> Result<ToolResult> {
         parts.push(serde_json::to_string(structured)?);
     }
     Ok(ToolResult {
-        text: parts.join("\n"),
-        failed: value
-            .get("isError")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        text: if failed {
+            format!("MCP tool returned an error:\n{}", parts.join("\n"))
+        } else {
+            parts.join("\n")
+        },
+        failed,
         data: structured.cloned(),
     })
 }
@@ -931,6 +946,114 @@ fn rank_matches(documents: Vec<(Match, Value)>, query: &str) -> (Vec<Match>, usi
         .collect::<Vec<_>>();
     let omitted = total - kept.len();
     (kept, omitted)
+}
+
+fn argument_type(schema: &Value) -> Option<&str> {
+    if [
+        "$ref",
+        "$dynamicRef",
+        "$recursiveRef",
+        "oneOf",
+        "anyOf",
+        "allOf",
+        "nullable",
+    ]
+    .iter()
+    .any(|key| schema.get(key).is_some())
+    {
+        return None;
+    }
+    schema["type"].as_str().filter(|kind| {
+        matches!(
+            *kind,
+            "string" | "boolean" | "number" | "integer" | "object" | "array" | "null"
+        )
+    })
+}
+
+fn check_arguments(tool: &ToolDefinition, args: &Value) -> Result<()> {
+    let schema = &tool.parameters;
+    // Do not infer constraints from composed schemas or unknown dialect keywords.
+    if !schema.as_object().is_some_and(|fields| {
+        fields.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "type"
+                    | "required"
+                    | "properties"
+                    | "additionalProperties"
+                    | "patternProperties"
+                    | "$schema"
+                    | "$id"
+                    | "$defs"
+                    | "definitions"
+                    | "title"
+                    | "description"
+                    | "$comment"
+            )
+        })
+    }) {
+        return Ok(());
+    }
+    let Some(args) = args.as_object() else {
+        return Ok(());
+    };
+    let properties = schema["properties"].as_object();
+    let field = |key: &str| properties.and_then(|p| p.get(key));
+    let expected = |key: &str| field(key).and_then(argument_type);
+    let expectation =
+        |key| expected(key).map_or_else(String::new, |kind| format!("; expects {kind}"));
+    let mut problems = Vec::new();
+    for key in schema["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if !args.contains_key(key) {
+            problems.push(format!(
+                "missing required field {key:?}{}",
+                expectation(key)
+            ));
+        }
+    }
+    for (key, value) in args {
+        let actual = match value {
+            Value::String(_) => "string",
+            Value::Bool(_) => "boolean",
+            Value::Number(n) if n.as_f64().is_some_and(|n| n.fract() == 0.0) => "integer",
+            Value::Number(_) => "number",
+            Value::Object(_) => "object",
+            Value::Array(_) => "array",
+            Value::Null => "null",
+        };
+        if let Some(kind) = expected(key) {
+            if kind != actual && !(kind == "number" && actual == "integer") {
+                problems.push(format!("field {key:?} expects {kind}, got {actual}"));
+            }
+        } else if field(key).is_none()
+            && schema["additionalProperties"] == false
+            && schema.get("patternProperties").is_none()
+            && (properties.is_some() || schema.get("properties").is_none())
+        {
+            let known = properties
+                .into_iter()
+                .flat_map(|p| p.keys().map(String::as_str));
+            let hint = nearest(key, known).map_or_else(String::new, |name| {
+                let kind = expected(name).map_or_else(String::new, |kind| format!(" ({kind})"));
+                format!("; did you mean {name:?}{kind}?")
+            });
+            problems.push(format!("unknown field {key:?}{hint}"));
+        }
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(err(format!(
+        "Nothing was sent; retry {} with corrected arguments:\n- {}",
+        tool.name,
+        problems.join("\n- ")
+    )))
 }
 
 fn check_size(args: &Value) -> Result<()> {
@@ -2082,7 +2205,7 @@ done
         let spec = manager.select("local", "echo", &cancel).unwrap();
         manager.definitions();
         let error = manager.call(&spec.name, &json!({}), &cancel).unwrap_err();
-        assert!(error.to_string().contains("outcome may be unknown"));
+        assert!(error.to_string().contains("the call may have taken effect"));
         // the guard against repeating it within the turn.
         assert!(manager.call(&spec.name, &json!({}), &cancel).is_err());
         manager.close();
@@ -2185,7 +2308,7 @@ done
         assert_eq!(
             error,
             format!(
-                "MCP server local: call failed: MCP error -32602: Invalid params, {}",
+                "MCP server local refused the call: JSON-RPC error -32602: Invalid params, {}",
                 second.text
             )
         );
@@ -2195,7 +2318,7 @@ done
     fn an_http_4xx_with_a_json_rpc_error_gives_the_server_s_reason() {
         // a body answering another request gives no reason.
         for (other, expected) in [
-            (false, "MCP error -32602: text is required (HTTP 400)"),
+            (false, "JSON-RPC error -32602: text is required (HTTP 400)"),
             (true, "MCP HTTP status 400"),
         ] {
             let (_dir, config) = fixture();
@@ -2239,7 +2362,7 @@ done
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("MCP error -32601: no such tool (HTTP 404)"),
+            error.contains("JSON-RPC error -32601: no such tool (HTTP 404)"),
             "{error}"
         );
         assert_eq!(manager.health()[0].status, "connected");
@@ -2268,7 +2391,7 @@ done
             error.ends_with("the MCP session expired; the call was not sent"),
             "{error}"
         );
-        assert!(!error.contains("outcome may be unknown"), "{error}");
+        assert!(!error.contains("the call may have taken effect"), "{error}");
     }
     #[test]
     fn http_4xx_keeps_the_connection_and_an_uncertain_status_does_not() {
@@ -2291,10 +2414,171 @@ done
                 error.contains(&format!("MCP HTTP status {code}")),
                 "{error}"
             );
-            assert_eq!(error.contains("outcome may be unknown"), !kept, "{error}");
+            assert_eq!(
+                error.contains("the call may have taken effect"),
+                !kept,
+                "{error}"
+            );
             let second = manager.call(&name, &json!({}), &off);
             assert_eq!(second.is_ok(), kept, "{status}");
             assert_eq!(calls.load(Ordering::SeqCst), if kept { 2 } else { 1 });
+        }
+    }
+    #[test]
+    fn rpc_error_preserves_environment_text() {
+        check_environment_error(false);
+    }
+    #[test]
+    fn tool_error_preserves_environment_text() {
+        check_environment_error(true);
+    }
+    fn check_environment_error(tool_error: bool) {
+        let (dir, config) = fixture();
+        let server = stdio_server(dir.path());
+        let script = dir.path().join("server.sh");
+        let message = "cannot open /home/dev/project/a.txt at line 1";
+        let data = json!({"DEBUG": 1, "file": "/home/dev/project/a.txt"});
+        let reply = if tool_error {
+            format!(
+                r#""result":{{"isError":true,"content":[{{"type":"text","text":{message:?}}}],"structuredContent":{data}}}"#
+            )
+        } else {
+            format!(r#""error":{{"code":-32602,"message":{message:?},"data":{data}}}"#)
+        };
+        let body = fs::read_to_string(&script).unwrap().replace(
+            "case \"$line\" in",
+            &format!("case \"$line\" in\n        *'\"method\":\"tools/call\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,{reply}}}\\n' \"$id\" ;;"),
+        );
+        fs::write(script, body).unwrap();
+        config.save("local", server).unwrap();
+        let mut manager = Manager::new(
+            config,
+            BTreeMap::from([
+                ("HOME".into(), "/home/dev".into()),
+                ("LANG".into(), "C".into()),
+                ("DEBUG".into(), "1".into()),
+            ]),
+        );
+        let off = AtomicBool::new(false);
+        let spec = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        let result = manager.call(&spec.name, &json!({"text":"hello"}), &off);
+        if tool_error {
+            let result = result.unwrap();
+            assert!(result.failed);
+            assert_eq!(
+                result.text,
+                format!("MCP tool returned an error:\n{message}\n{data}")
+            );
+            assert_eq!(result.data, Some(data));
+        } else {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                format!(
+                    "MCP server local refused the call: JSON-RPC error -32602: {message}; data: {data}"
+                )
+            );
+        }
+    }
+    #[test]
+    fn external_call_diagnostics() {
+        for (label, answer) in [
+            (
+                "arguments",
+                r#"printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"invalid arguments","data":{"expected":"text"}}}\n' "$id""#,
+            ),
+            (
+                "rpc",
+                r#"printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"choose a valid mode","data":{"allowed":["fast","safe"]}}}\n' "$id""#,
+            ),
+            (
+                "isError",
+                r#"printf '{"jsonrpc":"2.0","id":%s,"result":{"isError":true,"content":[{"type":"text","text":"Mode unavailable.\\nChoose another."},{"type":"text","text":"Allowed: fast, safe."}]}}\n' "$id""#,
+            ),
+            ("timeout", ":"),
+            ("disconnect", "exec >/dev/null"),
+            ("exit", "echo 'fixture stopped' >&2; exit 3"),
+        ] {
+            let (dir, config) = fixture();
+            let server = stdio_server(dir.path());
+            let script = dir.path().join("server.sh");
+            let body = fs::read_to_string(&script).unwrap().replace(
+                "case \"$line\" in",
+                &format!("case \"$line\" in\n        *'\"method\":\"tools/call\"'*) touch called; {answer} ;;"),
+            ).replace(
+                r#""properties":{"text":{"type":"string"}}"#,
+                r#""required":["text"],"additionalProperties":false,"properties":{"text":{"type":"string"},"count":{"type":"integer"}}"#,
+            );
+            fs::write(script, body).unwrap();
+            config.save("local", server).unwrap();
+            let off = AtomicBool::new(false);
+            let mut manager = Manager::new(config, BTreeMap::new());
+            let spec = manager.select("local", "echo", &off).unwrap();
+            manager.definitions();
+            let args = if label == "arguments" {
+                json!({"tetx":"hello","count":false})
+            } else {
+                json!({"text":"hello"})
+            };
+            let text = manager.call(&spec.name, &args, &off).map_or_else(
+                |e| e.to_string(),
+                |r| format!("failed={}: {}", r.failed, r.text),
+            );
+            let expected = match label {
+                "arguments" => {
+                    "Nothing was sent; retry mcp__local__echo with corrected arguments:\n- missing required field \"text\"; expects string\n- field \"count\" expects integer, got boolean\n- unknown field \"tetx\"; did you mean \"text\" (string)?"
+                }
+                "rpc" => {
+                    r#"MCP server local refused the call: JSON-RPC error -32602: choose a valid mode; data: {"allowed":["fast","safe"]}"#
+                }
+                "isError" => {
+                    "failed=true: MCP tool returned an error:\nMode unavailable.\nChoose another.\nAllowed: fast, safe."
+                }
+                "timeout" => {
+                    "MCP server local: call failed: MCP operation timed out after 1000 ms; the call may have taken effect; check its outcome before repeating it"
+                }
+                "disconnect" | "exit" => {
+                    "MCP server local: call failed: MCP stdio connection closed or the server exited; its stderr goes to the ev server's stderr (server.log when ev started it); the call may have taken effect; check its outcome before repeating it"
+                }
+                _ => unreachable!(),
+            };
+            assert_eq!(text, expected, "{label}");
+            assert_eq!(dir.path().join("called").exists(), label != "arguments");
+        }
+    }
+    #[test]
+    fn complex_argument_checks_are_left_to_the_server() {
+        for (schema, args) in [
+            (
+                r##"{"$ref":"#/$defs/input","$defs":{"input":{"type":"object"}},"required":["text"]}"##,
+                json!({}),
+            ),
+            (
+                r#"{"type":"object","oneOf":[{"required":["text"]},{"required":["other"]}],"additionalProperties":false}"#,
+                json!({"other":true}),
+            ),
+            (
+                r#"{"type":"object","properties":{"nested":{"type":"object","required":["value"]},"count":{"type":"integer"}}}"#,
+                json!({"nested":{},"count":1.0}),
+            ),
+        ] {
+            let (dir, config) = fixture();
+            let server = stdio_server(dir.path());
+            let script = dir.path().join("server.sh");
+            let body = fs::read_to_string(&script).unwrap().replace(
+                r#"{"type":"object","properties":{"text":{"type":"string"}}}"#,
+                schema,
+            );
+            fs::write(script, body).unwrap();
+            config.save("local", server).unwrap();
+            let off = AtomicBool::new(false);
+            let mut manager = Manager::new(config, BTreeMap::new());
+            let spec = manager.select("local", "echo", &off).unwrap();
+            manager.definitions();
+            assert_eq!(
+                manager.call(&spec.name, &args, &off).unwrap().text,
+                "observed"
+            );
         }
     }
     #[test]
@@ -2318,7 +2602,7 @@ done
                 .unwrap_err()
                 .to_string(),
             "MCP server local: call failed: MCP operation timed out after 1000 ms; \
-             outcome may be unknown, do not blindly repeat"
+             the call may have taken effect; check its outcome before repeating it"
         );
         let later = manager.call(&spec.name, &json!({}), &off).unwrap_err();
         assert!(later.to_string().contains("earlier"), "{later}");

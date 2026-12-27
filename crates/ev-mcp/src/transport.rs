@@ -56,6 +56,15 @@ struct Binding {
     environment: BTreeMap<String, String>,
     login_id: Option<String>,
 }
+impl Binding {
+    fn oauth_server(&self) -> Option<&str> {
+        self.entry
+            .server
+            .oauth
+            .as_ref()
+            .map(|_| self.entry.name.as_str())
+    }
+}
 enum Transport {
     Stdio(Process),
     Http(Http),
@@ -203,16 +212,64 @@ impl Connection {
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> std::result::Result<Value, Failure> {
-        let reply = self
+        let sent_session = match &self.transport {
+            Transport::Http(http) => http.session.clone(),
+            Transport::Stdio(_) => None,
+        };
+        let mut reply = self
             .exchange("tools/call", params, timeout, cancel)
             .map_err(|failure| match failure {
                 Failure::Expired(_) => Failure::NotSent(err("the MCP session expired")),
                 failure => failure,
             })?;
+        let mut secrets = Vec::new();
+        if let Transport::Http(http) = &self.transport {
+            let header = |name: &str| {
+                http.headers
+                    .get(name)
+                    .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
+            };
+            if let Some(auth) = header("authorization") {
+                secrets.push(auth);
+                secrets.extend(auth.split_once(' ').map(|(_, credential)| credential));
+            }
+            secrets.extend(
+                self.binding
+                    .entry
+                    .server
+                    .header_env
+                    .keys()
+                    .filter_map(|name| header(name)),
+            );
+            secrets.extend(sent_session.as_deref());
+            secrets.retain(|secret| secret.len() >= 8);
+            secrets.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+            secrets.dedup();
+        }
+        if let Some(error) = reply.get_mut("error").and_then(Value::as_object_mut) {
+            for field in ["message", "data"] {
+                if let Some(value) = error.get_mut(field) {
+                    redact(value, &secrets);
+                }
+            }
+        }
         if let Some(reason) = rpc_refusal(&reply) {
             return Err(Failure::Refused(err(reason)));
         }
-        Ok(rpc_result(reply)?)
+        let mut result = rpc_result(reply)?;
+        if result["isError"] == true {
+            if let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) {
+                for item in content {
+                    if let Some(text) = item.get_mut("text") {
+                        redact(text, &secrets);
+                    }
+                }
+            }
+            if let Some(data) = result.get_mut("structuredContent") {
+                redact(data, &secrets);
+            }
+        }
+        Ok(result)
     }
     /// Send a request and return the whole reply bearing its id.
     fn exchange(
@@ -259,7 +316,13 @@ impl Connection {
                 }
             }
             Transport::Http(http) => Ok(http
-                .send(&request, Some(id), timeout, cancel)?
+                .send(
+                    &request,
+                    Some(id),
+                    timeout,
+                    cancel,
+                    self.binding.oauth_server(),
+                )?
                 .ok_or_else(|| err("MCP request returned no response"))?),
         }
     }
@@ -276,7 +339,7 @@ impl Connection {
         match &mut self.transport {
             Transport::Stdio(process) => process.send(&message, Instant::now() + timeout, cancel),
             Transport::Http(http) => {
-                http.send(&message, None, timeout, cancel)?;
+                http.send(&message, None, timeout, cancel, self.binding.oauth_server())?;
                 Ok(())
             }
         }
@@ -379,6 +442,29 @@ fn timed_out(timeout: Duration) -> Error {
         timeout.as_millis()
     ))
 }
+fn redact(value: &mut Value, secrets: &[&str]) {
+    if secrets.is_empty() {
+        return;
+    }
+    match value {
+        Value::String(text) => {
+            for secret in secrets {
+                if text.contains(secret) {
+                    *text = text.replace(secret, "[redacted]");
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| redact(item, secrets)),
+        Value::Object(fields) => fields.values_mut().for_each(|value| redact(value, secrets)),
+        _ => {}
+    }
+}
+fn bounded(text: &str, bytes: usize) -> String {
+    if text.len() <= bytes {
+        return text.into();
+    }
+    format!("{}… [truncated]", &text[..text.floor_char_boundary(bytes)])
+}
 fn rpc_refusal(value: &Value) -> Option<String> {
     if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return None;
@@ -389,10 +475,12 @@ fn rpc_refusal(value: &Value) -> Option<String> {
         .get("message")
         .and_then(Value::as_str)
         .unwrap_or("no reason given");
-    Some(format!(
-        "MCP error {code}: {}",
-        reason.chars().take(1024).collect::<String>()
-    ))
+    let mut text = format!("JSON-RPC error {code}: {}", bounded(reason, 1024));
+    if let Some(data) = error.get("data") {
+        use std::fmt::Write as _;
+        let _ = write!(text, "; data: {}", bounded(&data.to_string(), 4096));
+    }
+    Some(text)
 }
 /// The outcome of a request answered with a failure status. A 4xx body that
 /// is a JSON-RPC error for the request is its reply, so a call quotes the
@@ -404,14 +492,22 @@ async fn refused(
     response: &mut reqwest::Response,
     id: Option<u64>,
     named: bool,
+    oauth_server: Option<&str>,
 ) -> std::result::Result<Option<Value>, Failure> {
+    let auth = oauth_server
+        .filter(|_| status == reqwest::StatusCode::UNAUTHORIZED)
+        .map_or_else(String::new, |name| format!("; run ev mcp auth {name}"));
     if status.is_client_error()
         && let Some(id) = id
         && let Some(mut reply) = rpc_error_body(response, id).await
     {
         // keep the status beside the reason: a 401 is about access.
         if let Some(message) = reply["error"]["message"].as_str() {
-            reply["error"]["message"] = format!("{message} (HTTP {})", status.as_u16()).into();
+            reply["error"]["message"] = if auth.is_empty() {
+                format!("{message} (HTTP {})", status.as_u16()).into()
+            } else {
+                format!("HTTP {}{auth}: {message}", status.as_u16()).into()
+            };
         }
         return Ok(Some(reply));
     }
@@ -420,7 +516,7 @@ async fn refused(
     if named && status == reqwest::StatusCode::NOT_FOUND {
         return Err(Failure::Expired(err("MCP HTTP status 404 for the session")));
     }
-    let error = err(format!("MCP HTTP status {}", status.as_u16()));
+    let error = err(format!("MCP HTTP status {}{auth}", status.as_u16()));
     Err(if status.is_client_error() {
         Failure::Refused(error)
     } else {
@@ -457,7 +553,7 @@ fn rpc_result(mut value: Value) -> Result<Value> {
 /// wake of its own.
 const CANCEL_RECHECK: Duration = Duration::from_millis(25);
 /// Where a stdio server's reason for exiting can be read.
-const STDIO_CLOSED: &str = "MCP stdio connection closed; the server's stderr goes to the ev server's stderr (server.log when ev started it)";
+const STDIO_CLOSED: &str = "MCP stdio connection closed or the server exited; its stderr goes to the ev server's stderr (server.log when ev started it)";
 impl Process {
     fn spawn(
         entry: &Entry,
@@ -738,6 +834,7 @@ impl Http {
         id: Option<u64>,
         timeout: Duration,
         cancel: &AtomicBool,
+        oauth: Option<&str>,
     ) -> std::result::Result<Option<Value>, Failure> {
         let endpoint = self.endpoint.clone();
         let session = self.session.clone();
@@ -772,7 +869,7 @@ impl Http {
                 })?;
                 let status = response.status();
                 if !status.is_success() {
-                    return refused(status, &mut response, id, named)
+                    return refused(status, &mut response, id, named, oauth)
                         .await
                         .map(|reply| (reply, None));
                 }
@@ -979,12 +1076,16 @@ mod stream_tests {
         );
     }
     #[test]
-    fn a_refusal_quotes_at_most_1024_chars_of_a_well_formed_error() {
+    fn a_refusal_bounds_message_and_data_at_utf8_boundaries() {
         let reply = |error: Value| json!({"jsonrpc":"2.0","id":1,"error":error});
-        let long = reply(json!({"code":-32603,"message":"é".repeat(2000)}));
+        let long = reply(json!({"code":-32603,"message":"é".repeat(2000),"data":"é".repeat(3000)}));
         assert_eq!(
             rpc_refusal(&long).unwrap(),
-            format!("MCP error -32603: {}", "é".repeat(1024))
+            format!(
+                "JSON-RPC error -32603: {}… [truncated]; data: \"{}… [truncated]",
+                "é".repeat(512),
+                "é".repeat(2047)
+            )
         );
         assert_eq!(rpc_refusal(&reply(Value::Null)), None);
     }
