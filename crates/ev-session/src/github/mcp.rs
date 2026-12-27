@@ -475,7 +475,7 @@ const WRITES: &[(&str, &str, &str)] = &[
     (
         "submit_review",
         "review.create",
-        "Submit a formal PR review at the named commit as review_login, with its inline comments in one write. Refused before approval if the head moved, or if a comment is outside the diff",
+        "Submit a formal PR review at the named commit as review_login, with its inline comments in one write. Inline comments also need base_sha. Refused before approval if the head or that base changed, or if a comment is outside the diff",
     ),
     (
         "post_inline_comment",
@@ -532,6 +532,9 @@ fn property(name: &str) -> Value {
         "side" => json!({"type":"string","enum":["LEFT","RIGHT"]}),
         "comments" => {
             json!({"type":"array","minItems":1,"maxItems":50,"description":"Inline comments on source lines of the diff: RIGHT for added or unchanged lines, LEFT for deleted ones. start_line begins a range that ends at line, in one hunk.","items":{"type":"object","additionalProperties":false,"required":["path","side","line","body"],"properties":{"path":property("path"),"side":property("side"),"start_line":property("line"),"line":property("line"),"body":property("body")}}})
+        }
+        "base_sha" => {
+            json!({"type":"string","description":"The base_sha list_pull_files gave with the diff. Required with comments."})
         }
         "event" => json!({"type":"string","enum":["COMMENT","APPROVE","REQUEST_CHANGES"]}),
         _ => json!({"type":"string"}),

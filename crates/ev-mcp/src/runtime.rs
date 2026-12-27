@@ -455,7 +455,12 @@ impl Manager {
         cancel: &AtomicBool,
     ) -> Option<Result<String>> {
         let (server, tool) = self.lookup(name)?;
-        self.builtin(server)?.approval_preview(tool, args, cancel)
+        let builtin = self.builtin(server)?;
+        // a person is not asked about a call that `call` would refuse.
+        if let Err(error) = check_size(args) {
+            return Some(Err(error));
+        }
+        builtin.approval_preview(tool, args, cancel)
     }
 
     pub fn builtin_effect(&self, name: &str, args: &Value) -> Option<Result<Option<String>>> {
@@ -467,9 +472,7 @@ impl Manager {
         if !args.is_object() {
             return Err(err("MCP arguments must be a JSON object"));
         }
-        if serde_json::to_vec(args)?.len() > MAX_ARGUMENTS {
-            return Err(err("MCP arguments exceed 128 KiB"));
-        }
+        check_size(args)?;
         let selected = self
             .active
             .iter()
@@ -925,6 +928,13 @@ fn rank_matches(documents: Vec<(Match, Value)>, query: &str) -> (Vec<Match>, usi
     (kept, omitted)
 }
 
+fn check_size(args: &Value) -> Result<()> {
+    if serde_json::to_vec(args)?.len() > MAX_ARGUMENTS {
+        return Err(err("MCP arguments exceed 128 KiB"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -992,6 +1002,23 @@ done
                 data: None,
             })
         }
+    }
+
+    #[test]
+    fn a_call_too_large_to_run_is_refused_before_approval() {
+        let (_dir, config) = fixture();
+        let mut manager = Manager::new(config, BTreeMap::new());
+        manager.set_builtin(std::sync::Arc::new(BuiltinFixture));
+        let cancel = AtomicBool::new(false);
+        manager.select("ev_github", "echo", &cancel).unwrap();
+        let name = manager.definitions()[0].name.clone();
+        let preview = |bytes: usize| {
+            manager
+                .builtin_approval_preview(&name, &json!({"text": "x".repeat(bytes)}), &cancel)
+                .unwrap()
+        };
+        assert!(preview(1).is_ok());
+        assert!(preview(MAX_ARGUMENTS).is_err());
     }
 
     #[test]
