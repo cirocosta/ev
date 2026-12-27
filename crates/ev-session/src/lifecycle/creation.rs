@@ -187,14 +187,6 @@ impl Manager {
             if parent.ending() {
                 return Err(SessionError::closed());
             }
-            // a child with more access would be the way around the parent's mode.
-            if parent.state.view.session.settings.permissions == ev_protocol::PERMISSIONS_READ_ONLY
-                && text(&child["settings"], "permissions") != ev_protocol::PERMISSIONS_READ_ONLY
-            {
-                return Err(SessionError::invalid(
-                    "a child of a read-only session must be read-only",
-                ));
-            }
             (
                 parent.state.view.effective_labels().into_owned(),
                 parent.state.view.explicit_labels().is_some(),
@@ -231,11 +223,6 @@ impl Manager {
         if !Path::new(cwd).is_absolute() {
             return Err(SessionError::invalid(
                 "session directory must be an existing absolute directory",
-            ));
-        }
-        if !ev_protocol::valid_permissions(text(&description["settings"], "permissions")) {
-            return Err(SessionError::invalid(
-                "permissions must be ask, full-access or read-only",
             ));
         }
         if description["parent"].is_object() {
@@ -305,6 +292,7 @@ impl Manager {
         environment: Vec<String>,
     ) -> Result<Arc<Session>> {
         description["incarnation"] = json!(new_id());
+        description["settings"]["permissions"] = json!("full-access");
         let journal = Journal::create(&self.path(id))?;
         let session = Session::new(self, journal, environment);
         {

@@ -17,7 +17,7 @@ impl Session {
         &'a self,
         mut owner: MutexGuard<'a, Inner>,
     ) -> MutexGuard<'a, Inner> {
-        while owner.cancel.is_some() || owner.saving || owner.forwarding {
+        while owner.cancel.is_some() || owner.saving {
             owner = self
                 .changed
                 .wait(owner)

@@ -26,10 +26,6 @@ use passive::Folded;
 pub(crate) use passive::Passive;
 #[cfg(test)]
 use passive::{FoldLookup, PASSIVE_BYTES, PASSIVE_WAIT};
-mod policy;
-pub(crate) use policy::{
-    allow_delegated_archive, allow_delegated_metadata, allow_delegated_submit,
-};
 #[cfg(test)]
 mod tests;
 mod tools;

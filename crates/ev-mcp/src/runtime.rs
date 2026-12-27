@@ -53,14 +53,6 @@ pub trait Builtin: Send + Sync {
     fn tools(&self) -> BTreeMap<String, ToolDefinition>;
     /// What the call would do, told without waiting on anything.
     fn effect(&self, tool: &str, args: &Value) -> Result<Option<String>>;
-    /// What a person approves, for a tool that no permission mode may run
-    /// unasked. It may wait on a remote service until `cancel` is set.
-    fn approval_preview(
-        &self,
-        tool: &str,
-        args: &Value,
-        cancel: &AtomicBool,
-    ) -> Option<Result<String>>;
     fn call(&self, tool: &str, args: &Value, cancel: &AtomicBool) -> Result<ToolResult>;
 }
 
@@ -447,21 +439,6 @@ impl Manager {
             .iter()
             .find(|s| s.spec.name == name)
             .map(|s| (s.server.as_str(), s.remote.as_str()))
-    }
-
-    pub fn builtin_approval_preview(
-        &self,
-        name: &str,
-        args: &Value,
-        cancel: &AtomicBool,
-    ) -> Option<Result<String>> {
-        let (server, tool) = self.lookup(name)?;
-        let builtin = self.builtin(server)?;
-        // a person is not asked about a call that `call` would refuse.
-        if let Err(error) = check_size(args) {
-            return Some(Err(error));
-        }
-        builtin.approval_preview(tool, args, cancel)
     }
 
     pub fn builtin_effect(&self, name: &str, args: &Value) -> Option<Result<Option<String>>> {
@@ -1019,9 +996,6 @@ done
         fn effect(&self, _: &str, _: &Value) -> Result<Option<String>> {
             Ok(Some("fixture write".into()))
         }
-        fn approval_preview(&self, _: &str, _: &Value, _: &AtomicBool) -> Option<Result<String>> {
-            Some(Ok("fixture write".into()))
-        }
         fn call(&self, _: &str, _: &Value, _: &AtomicBool) -> Result<ToolResult> {
             Ok(ToolResult {
                 text: "built-in".into(),
@@ -1032,20 +1006,17 @@ done
     }
 
     #[test]
-    fn a_call_too_large_to_run_is_refused_before_approval() {
+    fn builtin_calls_enforce_the_argument_limit() {
         let (_dir, config) = fixture();
         let mut manager = Manager::new(config, BTreeMap::new());
         manager.set_builtin(std::sync::Arc::new(BuiltinFixture));
         let cancel = AtomicBool::new(false);
         manager.select("ev_github", "echo", &cancel).unwrap();
         let name = manager.definitions()[0].name.clone();
-        let preview = |bytes: usize| {
-            manager
-                .builtin_approval_preview(&name, &json!({"text": "x".repeat(bytes)}), &cancel)
-                .unwrap()
-        };
-        assert!(preview(1).is_ok());
-        assert!(preview(MAX_ARGUMENTS).is_err());
+        let mut call =
+            |bytes: usize| manager.call(&name, &json!({"text": "x".repeat(bytes)}), &cancel);
+        assert!(call(1).is_ok());
+        assert!(call(MAX_ARGUMENTS).is_err());
     }
 
     #[test]

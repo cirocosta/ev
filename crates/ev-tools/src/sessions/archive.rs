@@ -77,7 +77,7 @@ pub(super) fn definitions() -> [ToolSpec; 2] {
         ),
         super::spec(
             ARCHIVE_APPLY,
-            "Close eligible sessions using exact, unchanged session_archive_preview fences, keeping all workspaces. Requires controller approval of the exact batch. Never takes over, forces, cascades or discards work. Use only for work the user wants archived; idle alone does not mean finished. Report each result. Inspect unknown outcomes, do not refresh a fence and retry silently.",
+            "Close eligible sessions using exact, unchanged session_archive_preview fences, keeping all workspaces. Never takes over, forces, cascades or discards work. Use only for work the user wants archived; idle alone does not mean finished. Report each result. Inspect unknown outcomes, do not refresh a fence and retry silently.",
             json!({"previews":{"type":"array","minItems":1,"maxItems":MAX_BATCH,"items":{
                 "type":"object","additionalProperties":false,"required":["session","incarnation","last_seq","controller_revision"],
                 "properties":{"session":id,"incarnation":id,"last_seq":{"type":"integer","minimum":1},"controller_revision":{"type":"integer","minimum":0}}

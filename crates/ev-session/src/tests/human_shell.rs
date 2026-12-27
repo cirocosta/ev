@@ -286,7 +286,7 @@ fn interrupt_stops_only_the_owned_shell_and_busy_rejects_a_second_command() {
 }
 
 #[test]
-fn plan_and_read_only_refuse_before_recording_a_command() {
+fn plan_mode_refuses_before_recording_a_command() {
     let shell = || ShellCommand {
         id: new_id(),
         command: "true".into(),
@@ -300,21 +300,6 @@ fn plan_and_read_only_refuse_before_recording_a_command() {
             .unwrap_err()
             .to_string()
             .contains("Plan mode")
-    );
-    assert!(!session.events().iter().any(|e| e["type"] == "turn.start"));
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-    let settings = Settings {
-        permissions: ev_protocol::PERMISSIONS_READ_ONLY.into(),
-        ..settings_for_test()
-    };
-    let (root, manager, session) = fixture_as(Arc::new(Script::default()), settings);
-    assert!(
-        session
-            .submit_shell("owner", shell())
-            .unwrap_err()
-            .to_string()
-            .contains("read-only")
     );
     assert!(!session.events().iter().any(|e| e["type"] == "turn.start"));
     manager.shutdown().unwrap();

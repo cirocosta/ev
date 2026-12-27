@@ -408,7 +408,6 @@ struct Inner {
     cancel: Option<Arc<AtomicBool>>,
     turn_goal: Option<String>,
     observed_goal: Option<(String, u64)>,
-    forwarding: bool,
     remote_stop_generations: std::collections::HashMap<String, u64>,
     stopping: bool,
     closing: bool,
@@ -436,7 +435,6 @@ struct Inner {
     compact_turn: bool,
     named_turn_sources: Option<assistant::TurnSources>,
     activity: String,
-    decision: Option<bool>,
     answer: Option<Value>,
     environment: Arc<Environment>,
     requests: context::TurnRequests,
@@ -629,7 +627,6 @@ impl Session {
                 cancel: None,
                 turn_goal: None,
                 observed_goal: None,
-                forwarding: false,
                 remote_stop_generations: HashMap::default(),
                 stopping: false,
                 closing: false,
@@ -649,7 +646,6 @@ impl Session {
                 compact_turn: false,
                 named_turn_sources: None,
                 activity: String::new(),
-                decision: None,
                 answer: None,
                 environment,
                 requests: context::TurnRequests::default(),
@@ -743,19 +739,6 @@ impl Session {
     /// How many of [`Self::shells`] still run.
     pub fn running_shells(&self) -> usize {
         self.tools.get().map_or(0, |tools| tools.running_shells())
-    }
-    /// The row of this session for a create request that asked for
-    /// `permissions` and made or found it. An existing id answers with the
-    /// session it names and the mode that one started in, so a caller that
-    /// asked for read-only must not be handed a session that can write.
-    pub fn created(&self, permissions: &str) -> Result<Value> {
-        let info = self.info();
-        if permissions == ev_protocol::PERMISSIONS_READ_ONLY && info["permissions"] != permissions {
-            return Err(SessionError::conflict(
-                "session id belongs to a session that is not read-only",
-            ));
-        }
-        Ok(info)
     }
     /// Whether the session has durably closed and takes no new resources.
     pub fn is_closed(&self) -> bool {

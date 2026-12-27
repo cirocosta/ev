@@ -45,7 +45,7 @@ Run ev help COMMAND for command-specific usage.
 
 Session flags:
   --remote NAME  --cwd DIR  --provider NAME  --model ID
-  --effort LEVEL  --permissions full-access|ask|read-only
+  --effort LEVEL
   --compact=false  Expanded tool output in interactive sessions (default: compact)
   --input NAME=git:ENDPOINT#BRANCH[#COMMIT]  --input NAME=volume:HANDLE[/PATH]  --input NAME=dir:PATH
   --input NAME=github-pr:URL  A pull request's discussion and a checkout of its head

@@ -147,71 +147,6 @@ fn a_program_result_enters_context_capped_and_its_end_survives() {
 }
 
 #[test]
-fn nested_effects_are_journaled_before_approval_and_denial_stops_the_program() {
-    let source = r#"(do (call "write_file" (object "path" "first" "content" "x"))
-                        (call "write_file" (object "path" "second" "content" "y")))"#;
-    let script = Script::new(vec![program("outer", source)]);
-    let (root, manager, session) = fixture(&script);
-    ask(&session);
-    session.claim("client").unwrap();
-    session.submit("client", input("write")).unwrap();
-    wait(|| text(&session.info(), "status") == "approval");
-    let order = kinds(&session);
-    let intent = order.iter().position(|k| k == "codemode.call").unwrap();
-    let approval = order.iter().position(|k| k == "approval").unwrap();
-    assert!(intent < approval);
-    let call = session.info()["approval"].clone();
-    assert_eq!(call["tool"], "write_file");
-    assert!(!root.join("first").exists());
-    session
-        .decide(
-            "client",
-            Decision {
-                approval: text(&call, "id").into(),
-                approved: false,
-                reason: String::new(),
-            },
-        )
-        .unwrap();
-    done(&session);
-    assert!(!root.join("first").exists() && !root.join("second").exists());
-    let order = kinds(&session);
-    assert_eq!(order.iter().filter(|k| *k == "codemode.call").count(), 1);
-    let result = outer(&session, "outer");
-    assert_eq!(result["failed"], true);
-    let message = text(&result, "text");
-    assert!(message.contains("declined"), "{message}");
-    assert!(message.contains("started=1 completed=0"), "{message}");
-    assert!(!message.contains("earlier effects"), "{message}");
-    // the decline says not to retry, so nothing may invite a rerun.
-    assert!(!message.contains("rerunning"), "{message}");
-    assert!(message.contains("write_file"), "{message}");
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn an_interrupt_at_an_approval_stops_the_program_without_a_decline() {
-    let source = r#"(do (try-call "write_file" (object "path" "first" "content" "x"))
-                        (call "write_file" (object "path" "second" "content" "y")))"#;
-    let script = Script::new(vec![program("outer", source)]);
-    let (root, manager, session) = fixture(&script);
-    ask(&session);
-    session.claim("client").unwrap();
-    session.submit("client", input("write")).unwrap();
-    wait(|| text(&session.info(), "status") == "approval");
-    session.interrupt("client", "").unwrap();
-    done(&session);
-    let message = text(&outer(&session, "outer"), "text").to_owned();
-    assert!(message.contains("before a decision"), "{message}");
-    assert!(!message.contains("declined"), "{message}");
-    assert!(message.contains("started=1 completed=0"), "{message}");
-    assert!(!root.join("first").exists() && !root.join("second").exists());
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
 fn steering_stops_the_program_at_the_next_call() {
     let source = r#"(do (call "shell" (object "action" "run" "command" "sleep 0.4" "yield_ms" 5000))
                         (call "shell" (object "action" "run" "command" "touch ran")))"#;
@@ -1032,13 +967,7 @@ fn a_nested_call_costs_two_syncs() {
     };
     let tools = session.toolset();
     let result = session
-        .program(
-            &tools,
-            &outer,
-            &tools.specs(),
-            &settings_for_test(),
-            &AtomicBool::new(false),
-        )
+        .program(&tools, &outer, &tools.specs(), &AtomicBool::new(false))
         .unwrap();
     assert!(!result.failed, "{}", result.text);
     assert_eq!(result.text, "4");

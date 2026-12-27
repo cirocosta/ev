@@ -1,5 +1,5 @@
 //! A literal controller command, owned by the same session as model tools.
-use super::{WorkerCompletion, refuses, tool_message};
+use super::{WorkerCompletion, tool_message};
 use crate::journal::AppendClass;
 use crate::{
     Arc, AtomicBool, Inner, Ordering, Result, Session, SessionError, Value, json, lock, new_id,
@@ -114,7 +114,6 @@ impl Session {
             || owner.cancel.is_some()
             || owner.saving
             || owner.state.workspace_pending()
-            || owner.forwarding
             || !owner.state.queue().is_empty()
             || Self::has_delegation_result(owner)
             || owner.state.view.compaction_paused.is_some()
@@ -139,9 +138,6 @@ impl Session {
             return Err(SessionError::conflict(
                 "turn off Plan mode before running a shell command",
             ));
-        }
-        if let Some(reason) = refuses(&owner.state.view.session.settings) {
-            return Err(SessionError::conflict(reason));
         }
         Ok(())
     }

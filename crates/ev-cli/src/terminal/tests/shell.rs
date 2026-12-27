@@ -455,8 +455,6 @@ fn shell_drafts_stay_identifiable_after_scrolling_past_the_command() {
     ui.planning = true;
     assert!(ui.status(60).contains("[shell · Plan mode]"));
     ui.planning = false;
-    ui.session.permissions = ev_protocol::PERMISSIONS_READ_ONLY.into();
-    assert!(ui.status(60).contains("[shell · read-only]"));
     ui.approval = Some(Approval::default());
     assert!(!ui.status(60).contains("[shell"));
     ui.approval = None;
@@ -777,9 +775,10 @@ fn resetting_to_the_same_session_record_cannot_execute_an_unconfirmed_command_tw
 }
 
 #[test]
-fn a_mode_change_requires_a_new_shell_key_and_read_only_sends_nothing() {
+fn a_plan_mode_change_requires_a_new_shell_key() {
     let app = test_app();
-    for permissions in ["read-only", "ask"] {
+    {
+        let permissions = "ask";
         let dir = tempfile::tempdir().unwrap();
         let (mut ui, listener, updates) = attached(&app, dir.path());
         record(
@@ -789,9 +788,7 @@ fn a_mode_change_requires_a_new_shell_key_and_read_only_sends_nothing() {
             &json!({"id":"abc","cwd":"/tmp","settings":{"permissions":permissions}}),
         );
         ui.draft.set("/shell pwd");
-        if permissions == "read-only" {
-            press(&mut ui, KeyCode::Enter);
-        } else {
+        {
             record(&mut ui, "planning", "planning", &json!({"enabled":true}));
             press(&mut ui, KeyCode::Enter);
             let held = ui.paint_prompt();

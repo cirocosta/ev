@@ -4,16 +4,8 @@ use super::{
     json, lock, text,
 };
 
-/// The Claude Code tools a read-only session lets run. Claude Code asks
-/// before every tool, its reads included, so read-only cannot deny them
-/// all; these three only read files and change nothing. Every other tool
-/// is denied, among them the ones that write, run commands, fetch from
-/// the network, or keep state of their own.
-const READS: &[&str] = &["Read", "Glob", "Grep"];
-
 struct ClaudeHost<'a> {
     session: &'a Arc<Session>,
-    settings: &'a Settings,
     /// The turn's cancel, which an interrupt sets and signals before the
     /// adapter sets an approval's own flag.
     turn: &'a AtomicBool,
@@ -38,7 +30,7 @@ impl ev_provider::claude::Host for ClaudeHost<'_> {
     }
     fn approve(
         &mut self,
-        call: &ToolCall,
+        _call: &ToolCall,
         cancel: &AtomicBool,
     ) -> std::result::Result<std::result::Result<(), &'static str>, ev_provider::Error> {
         self.session
@@ -50,29 +42,7 @@ impl ev_provider::claude::Host for ClaudeHost<'_> {
         self.session
             .verify_named_project()
             .map_err(|error| ev_provider::Error::Protocol(error.to_string()))?;
-        // a read needs no decision in a read-only session; in ask a person
-        // still approves each one.
-        if self.settings.permissions == "full-access"
-            || super::refuses(self.settings).is_some() && READS.contains(&call.name.as_str())
-        {
-            return Ok(Ok(()));
-        }
-        self.session
-            .permit(
-                call,
-                Some(&format!("run Claude tool {}", call.name)),
-                self.settings,
-                &[cancel, self.turn],
-            )
-            // a person's refusal is worded for ev's own tools; the mode's
-            // is the one Claude should read.
-            .map(|permitted| {
-                permitted.map_err(|reason| match reason {
-                    super::READ_ONLY => reason,
-                    _ => ev_provider::claude::DENIED,
-                })
-            })
-            .map_err(|error| ev_provider::Error::Protocol(error.to_string()))
+        Ok(Ok(()))
     }
 }
 impl Session {
@@ -101,7 +71,6 @@ impl Session {
         };
         let mut host = ClaudeHost {
             session: self,
-            settings,
             turn: cancel,
         };
         let mut usage = Usage::default();
@@ -265,14 +234,9 @@ mod tests {
                 crate::journal::AppendClass::Normal,
             )
             .unwrap();
-        let settings = Settings {
-            permissions: "full-access".into(),
-            ..Default::default()
-        };
         let turn = AtomicBool::new(false);
         let mut host = ClaudeHost {
             session: &session,
-            settings: &settings,
             turn: &turn,
         };
         let now = std::time::Instant::now();
@@ -321,13 +285,8 @@ mod tests {
             owner.cancel = Some(cancel.clone());
             owner.journal.fail_next_sync();
         }
-        let settings = Settings {
-            permissions: "full-access".into(),
-            ..Default::default()
-        };
         let mut host = ClaudeHost {
             session: &session,
-            settings: &settings,
             turn: &cancel,
         };
         host.progress(Progress::Reasoning("readable".into()));

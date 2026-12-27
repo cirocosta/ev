@@ -78,7 +78,7 @@ pub(super) fn definition() -> ToolSpec {
     let id = json!({"type":"string","pattern":"^[0-9a-f]{32}$"});
     spec(
         SUBMIT,
-        "Propose one ordinary text input to a loaded local session (standing assistant only). Queue can start an idle target; steer requires the exact observed running turn and never becomes queued work for a later turn. The controller must approve the exact request. Acceptance is not delivery or completion. After an uncertain outcome keep the same target, incarnation, operation ID, mode, turn and text; never issue a new ID to compensate. This does not answer questions or approvals, interrupt a turn or take control.",
+        "Propose one ordinary text input to a loaded local session (standing assistant only). Queue can start an idle target; steer requires the exact observed running turn and never becomes queued work for a later turn. Acceptance is not delivery or completion. After an uncertain outcome keep the same target, incarnation, operation ID, mode, turn and text; never issue a new ID to compensate. This does not answer questions or approvals, interrupt a turn or take control.",
         json!({"session":id,"incarnation":id,"operation_id":id,"text":{"type":"string","minLength":1,"maxLength":MAX_TEXT},"mode":{"type":"string","enum":["queue","steer"]},"turn":id}),
         &["session", "incarnation", "operation_id", "text", "mode"],
     )

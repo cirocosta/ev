@@ -107,60 +107,6 @@ fn a_stop_after_tries_rolls_nothing_back_and_names_every_call() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// Answers the next approval after `previous`, returning its id.
-fn answer(session: &Session, previous: &str, approved: bool) -> String {
-    let mut id = String::new();
-    wait(|| {
-        id = text(&session.info()["approval"], "id").to_owned();
-        !id.is_empty() && id != previous
-    });
-    session
-        .decide(
-            "client",
-            Decision {
-                approval: id.clone(),
-                approved,
-                reason: String::new(),
-            },
-        )
-        .unwrap();
-    id
-}
-
-#[test]
-fn denial_stops_a_try_call_program_and_keeps_earlier_edits() {
-    let source = r#"(do (try-call "edit_file" {"path":"a","old_string":"old","new_string":"new"})
-                         (try-call "edit_file" {"path":"b","old_string":"old","new_string":"new"})
-                         (try-call "edit_file" {"path":"c","old_string":"old","new_string":"new"})
-                         "continued")"#;
-    let script = Script::new(vec![program("outer", source)]);
-    let (root, manager, session) = fixture(&script);
-    for file in ["a", "b", "c"] {
-        fs::write(root.join(file), "old").unwrap();
-    }
-    ask(&session);
-    session.claim("client").unwrap();
-    session.submit("client", input("edit")).unwrap();
-    let first = answer(&session, "", true);
-    answer(&session, &first, false);
-    done(&session);
-    let result = outer(&session, "outer");
-    assert_eq!(result["failed"], true, "{result}");
-    let message = text(&result, "text");
-    assert!(message.contains("declined"), "{message}");
-    assert!(!message.contains("continued"), "{message}");
-    assert!(message.contains("started=2 completed=1"), "{message}");
-    assert!(message.contains("\ncompleted edit_file a\n"), "{message}");
-    assert!(message.contains("\nfailed edit_file b: "), "{message}");
-    assert_eq!(
-        [body(&root, "a"), body(&root, "b"), body(&root, "c")],
-        ["new", "old", "old"]
-    );
-    assert_eq!(nested_results(&session), [false, true]);
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-
 #[test]
 fn try_call_rejects_tools_whose_failure_can_hide_effects() {
     for tool in ["shell", "session_list", "no_such_tool"] {

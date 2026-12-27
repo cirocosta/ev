@@ -31,163 +31,6 @@ fn goal_fixture() -> (PathBuf, Manager, Arc<Session>) {
 }
 
 #[test]
-fn session_transition_approvals_require_exact_review_and_do_not_take_control() {
-    let (root, manager, session) = goal_fixture();
-    session.claim("desk").unwrap();
-    let append = |kind, key, body| {
-        session
-            .append(
-                &mut lock(&session.inner),
-                kind,
-                key,
-                body,
-                AppendClass::Normal,
-            )
-            .unwrap();
-    };
-    append("turn.start", "turn_start", json!({"id":"turn"}));
-    for (i, tool) in [
-        ev_protocol::REQUEST_GOAL_TOOL,
-        ev_protocol::REQUEST_PLAN_MODE_TOOL,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let call = format!("call-{i}");
-        let approval = format!("approval-{i}");
-        let effect = "Review the exact proposal.\nA second line has material terms.";
-        append(
-            "message",
-            "message",
-            json!({"role":"assistant","tool_calls":[{"id":call,"name":tool,"arguments":{}}]}),
-        );
-        append(
-            "approval",
-            "approval",
-            json!({"id":approval,"call_id":call,"tool":tool,"effect":effect,"required":true}),
-        );
-        let decision = Decision {
-            approval: approval.clone(),
-            approved: true,
-            reason: String::new(),
-        };
-        assert!(session.decide("desk", decision.clone()).is_err());
-        assert!(
-            session
-                .decide_with_review(
-                    "desk",
-                    decision.clone(),
-                    false,
-                    Some("Review the exact proposal.")
-                )
-                .is_err()
-        );
-        assert!(
-            session
-                .decide_with_review("phone", decision.clone(), true, Some(effect))
-                .is_err()
-        );
-        assert_eq!(session.info()["controller"], "desk");
-        assert_eq!(session.info()["approval"]["id"], approval);
-        if i == 0 {
-            session
-                .decide_with_review("desk", decision.clone(), false, Some(effect))
-                .unwrap();
-            session
-                .decide_with_review("desk", decision, false, Some(effect))
-                .unwrap();
-        } else {
-            session
-                .decide(
-                    "desk",
-                    Decision {
-                        approved: false,
-                        ..decision
-                    },
-                )
-                .unwrap();
-        }
-        append(
-            "message",
-            "message",
-            json!({"role":"tool","tool_call_id":call,"text":"done"}),
-        );
-    }
-    assert_eq!(kinds(&session.events(), "decision"), 2);
-    assert!(
-        session
-            .events()
-            .iter()
-            .filter(|event| event["type"] == "decision")
-            .all(|event| event["decision"].get("reviewed_effect").is_none())
-    );
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn an_unreviewed_retry_leaves_the_uncertain_decision_pending() {
-    let (root, manager, session) = goal_fixture();
-    let tool = ev_protocol::REQUEST_PLAN_MODE_TOOL;
-    let effect = "Enter Plan mode.\nThe change applies after this turn.";
-    session.claim("desk").unwrap();
-    {
-        let mut owner = lock(&session.inner);
-        for (kind, key, body) in [
-            ("turn.start", "turn_start", json!({"id":"turn"})),
-            (
-                "message",
-                "message",
-                json!({"role":"assistant","tool_calls":[{"id":"call","name":tool,"arguments":{}}]}),
-            ),
-            (
-                "approval",
-                "approval",
-                json!({"id":"approval","call_id":"call","tool":tool,"effect":effect,"required":true}),
-            ),
-        ] {
-            session
-                .append(&mut owner, kind, key, body, AppendClass::Normal)
-                .unwrap();
-        }
-        owner.journal.fail_next_sync();
-    }
-    let decision = Decision {
-        approval: "approval".into(),
-        approved: true,
-        reason: String::new(),
-    };
-    session
-        .decide_with_review("desk", decision.clone(), false, Some(effect))
-        .unwrap_err();
-    assert!(lock(&session.inner).journal.pending());
-
-    let refused = session.decide("desk", decision.clone());
-    {
-        let owner = lock(&session.inner);
-        assert!(
-            owner.journal.pending(),
-            "the unreviewed retry drained the pending write: {refused:?}"
-        );
-        assert_eq!(owner.state.approval.as_ref().unwrap()["id"], "approval");
-        assert_eq!(owner.decision, None);
-    }
-    assert_eq!(refused.unwrap_err().code, ErrorCode::Conflict);
-
-    session
-        .decide_with_review("desk", decision, false, Some(effect))
-        .unwrap();
-    assert_eq!(kinds(&session.events(), "decision"), 1);
-    assert_eq!(
-        lock(&session.inner).decision,
-        None,
-        "replay must not wake a worker with fresh consent"
-    );
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
 fn a_resubmitted_input_runs_once_and_other_content_conflicts() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let sent = input("hello");
@@ -346,8 +189,9 @@ fn guarded_decline_releases_the_ask_without_answering() {
 
 #[allow(clippy::too_many_lines)] // one retry scenario, told in order
 #[test]
-fn decision_take_control_only_claims_for_a_fresh_durable_decision() {
-    for (target, record) in [("question", "answer"), ("approval", "decision")] {
+fn answer_take_control_only_claims_for_a_fresh_durable_answer() {
+    let (target, record) = ("question", "answer");
+    {
         let (root, manager, session) = fixture(&Script::new(vec![]));
         let sub = session.subscribe(0).unwrap();
         // use a workerless turn so an uncertain write can be repaired immediately.
@@ -366,39 +210,27 @@ fn decision_take_control_only_claims_for_a_fresh_durable_decision() {
                 AppendClass::Normal).unwrap();
         };
         let decide = |session: &Session, client, id, outcome, take_control| {
-            if target == "question" {
-                session.answer_with_control(
-                    client,
-                    ev_protocol::Answer {
-                        question: id,
-                        answers: if outcome {
-                            vec![ev_protocol::Reply {
-                                text: "small".into(),
-                                ..Default::default()
-                            }]
-                        } else {
-                            vec![]
-                        },
-                        reason: if outcome {
-                            String::new()
-                        } else {
-                            "not now".into()
-                        },
-                        delegated: None,
+            session.answer_with_control(
+                client,
+                ev_protocol::Answer {
+                    question: id,
+                    answers: if outcome {
+                        vec![ev_protocol::Reply {
+                            text: "small".into(),
+                            ..Default::default()
+                        }]
+                    } else {
+                        vec![]
                     },
-                    take_control,
-                )
-            } else {
-                session.decide_with_control(
-                    client,
-                    Decision {
-                        approval: id,
-                        approved: outcome,
-                        reason: String::new(),
+                    reason: if outcome {
+                        String::new()
+                    } else {
+                        "not now".into()
                     },
-                    take_control,
-                )
-            }
+                    delegated: None,
+                },
+                take_control,
+            )
         };
         let control_frames = || {
             sub.receiver
@@ -455,10 +287,7 @@ fn decision_take_control_only_claims_for_a_fresh_durable_decision() {
 
 #[test]
 fn matching_takeover_retries_leave_mixed_pending_decisions_fenced() {
-    for (target, other, record) in [
-        ("question", "approval", "answer"),
-        ("approval", "question", "decision"),
-    ] {
+    for (target, other, record) in [("question", "approval", "answer")] {
         let (root, manager, session) = fixture(&Script::new(vec![]));
         session.claim("desk").unwrap();
         {
@@ -489,31 +318,19 @@ fn matching_takeover_retries_leave_mixed_pending_decisions_fenced() {
             owner.journal.fail_next_sync();
         }
         let decide = || {
-            if target == "question" {
-                session.answer_with_control(
-                    "phone",
-                    ev_protocol::Answer {
-                        question: "q".into(),
-                        answers: vec![ev_protocol::Reply {
-                            text: "small".into(),
-                            ..Default::default()
-                        }],
-                        reason: String::new(),
-                        delegated: None,
-                    },
-                    true,
-                )
-            } else {
-                session.decide_with_control(
-                    "phone",
-                    Decision {
-                        approval: "a".into(),
-                        approved: true,
-                        reason: String::new(),
-                    },
-                    true,
-                )
-            }
+            session.answer_with_control(
+                "phone",
+                ev_protocol::Answer {
+                    question: "q".into(),
+                    answers: vec![ev_protocol::Reply {
+                        text: "small".into(),
+                        ..Default::default()
+                    }],
+                    reason: String::new(),
+                    delegated: None,
+                },
+                true,
+            )
         };
         let failure = decide().unwrap_err();
         let pending = lock(&session.inner).journal.pending_first().unwrap();

@@ -20,39 +20,14 @@ the tool.
 Tools use the server account's access in both directory and volume sessions.
 The `claude` adapter runs Claude Code's own tool loop rather than ev's.
 
-## Permission checks and approvals
+## Tool access
 
-Set the mode when creating the session. `full-access` is the default:
-effects run without asking. `ask` records an approval before effects
-such as commands, edits, browser actions, and selected MCP calls.
-`read-only` rejects effects without asking. Observe the effect shown
-for the specific call, not just the model's description of its plan.
-
-In the terminal, `y` approves and an empty answer, `n`, or Esc declines.
-An unanswered approval is declined when its turn ends. An unattended
-`ev ask` refuses calls requiring approval. Some cross-session reads or
-messages follow `approvals.sessions` even in `full-access`; see
-[Sessions](sessions.md). A child cannot raise its parent's privileges.
-
-## Read-only sessions
-
-```sh
-ev ask --permissions read-only "review the error handling in src/"
-```
-
-This mode stops new commands, file writes, all calls to selected MCP tools, desktop
-actions, outbound session mail, and new bug reports.
-Reading files, polling a shell already started, observing a desktop, and
-recording a question or plan in the journal can still work. Saving a plan
-as a file cannot. The Claude adapter offers only Read, Glob, and Grep.
-
-Read-only is not an OS sandbox or a networking prohibition. Configured
-Decisions calls can send evidence to their provider. MCP discovery can
-start or contact trusted servers, but invoking a selected MCP tool
-requires approval in `ask` mode and is blocked in `read-only`. A delegated
-child remains read-only.
-Don't run an older server on a state directory containing read-only
-sessions: a build predating that mode may not enforce it during replay.
+Every session runs with the server account's access. ev does not sandbox
+tools or ask for approval before running them. Configure repository and
+integration access on the server, and use OS or VM isolation where needed.
+The server accepts the old `ask`, `read-only`, and `full-access` values in
+session creation requests but treats them all as `full-access`. The
+`ask` tool still asks the person a question about the task.
 
 ## File and shell work
 
@@ -236,8 +211,7 @@ physical action leaves held input uncertain: it can release input a
 person is holding on the shared desktop.
 
 On macOS, `record` writes a 1–24-second region of the main display into
-`.agi.local/computer-recordings/` under the working directory. In
-`ask` mode it requires approval. The video is not attached to the
+`.agi.local/computer-recordings/` under the working directory. The video is not attached to the
 conversation and is not automatically deleted or ignored by Git.
 `nominal_fps` is container metadata, not presented frame pacing;
 missing metadata is null with a `metadata_note`. Linux cannot record
@@ -400,11 +374,7 @@ and reads it again after a successful merge. The receipt reports the
 branch and warns if it differs from the requested branch, or if it could
 not be verified.
 
-Writes (including merges) follow the session's permissions: full-access sessions send them
-without asking, `ask` sessions ask first, and read-only sessions refuse them.
-The approval shows the effective GitHub account and destination; if either
-changes before dispatch, ev refuses the write. `get_job_log` follows the same
-rule because it puts an excerpt in model context and the session journal.
+Writes do not wait for a tool decision. The server still enforces configured repository access. `get_job_log` puts an excerpt in model context and the session journal.
 Supply a unique 32-character lowercase hex `operation_id` for each intended write.
 If delivery is uncertain, use `get_operation` with the same repository and
 ID. This is an observation, not a dispatcher. An unknown result or a
@@ -451,7 +421,6 @@ or provider failure does not return a substantive No.
 
 `report_bug` queues an investigation and may publish to `cirocosta/ev`
 using the server's `gh` credential. Repository readers can see the issue.
-In `ask` mode approve a new report first; read-only sessions can only
-check status. Keep the original report ID and use `action: "status"`
+Keep the original report ID and use `action: "status"`
 rather than make another report. `publication_unknown` means the
 server could not confirm the outcome, not that nothing was published.

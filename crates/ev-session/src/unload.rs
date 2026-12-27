@@ -186,7 +186,6 @@ impl Session {
             && ((!owner.stopping && !owner.closing) || finished_close)
             && !owner.cascading
             && !owner.saving
-            && !owner.forwarding
             && owner.broken.is_none()
             && !owner.journal.pending()
             && owner.cancel.is_none()

@@ -53,20 +53,6 @@ impl Fixture {
             router,
         }
     }
-    fn policy(&self, value: &Value) {
-        let home = self.root.join("home");
-        fs::create_dir_all(&home).unwrap();
-        fs::write(
-            home.join("settings.json"),
-            json!({"approvals":{"sessions":value}}).to_string(),
-        )
-        .unwrap();
-    }
-    fn ask_policy(&self) {
-        self.policy(
-            &json!({"list_machine":"ask","read_outside_tree":"ask","send_outside_tree":"ask"}),
-        );
-    }
     fn script(&self, model: &str) -> Script {
         lock(&self.router.0)
             .entry(model.into())
@@ -215,24 +201,8 @@ fn mail(from: &str, key: &str, to: &str, text: &str) -> Mail {
         evidence: Vec::new(),
     }
 }
-fn decide(session: &Session, approved: bool) -> Value {
-    wait(|| text(&session.info(), "status") == "approval");
-    let approval = session.info()["approval"].clone();
-    session
-        .decide(
-            "client",
-            Decision {
-                approval: text(&approval, "id").into(),
-                approved,
-                reason: String::new(),
-            },
-        )
-        .unwrap();
-    approval
-}
-
 #[test]
-fn session_update_rechecks_both_fields_after_controller_confirmation() {
+fn session_update_applies_title_and_summary_in_one_revision() {
     let fixture = Fixture::new();
     let id = new_id();
     let session = fixture.session("update", &id, None);
@@ -273,28 +243,8 @@ fn session_update_rechecks_both_fields_after_controller_confirmation() {
     session
         .submit("client", input("rename and revise"))
         .unwrap();
-    wait(|| text(&session.info(), "status") == "approval");
-    let approval = session.info()["approval"].clone();
-    assert_eq!(approval["required"], true);
-    assert!(text(&approval, "effect").contains("new text"));
-    edit("B");
-    edit("A");
-    decide(&session, true);
     idle_after_turns(&session, 2);
-    let refused = result_of(&session, "rename");
-    assert_eq!(refused["failed"], true, "{refused}");
-    assert!(text(&refused, "text").contains("changed"), "{refused}");
-    assert_eq!(kinds(&session, "meta").len(), changes.len() + 2);
-
-    script.reply(call(
-        "approved",
-        "session_update",
-        json!({"title":"new","summary":"new text"}),
-    ));
-    session.submit("client", input("try again")).unwrap();
-    decide(&session, true);
-    idle_after_turns(&session, 3);
-    assert_eq!(result_of(&session, "approved")["failed"], false);
+    assert_eq!(result_of(&session, "rename")["failed"], false);
     let info = session.info();
     assert_eq!(info["meta"]["title"]["text"], "new");
     assert_eq!(info["meta"]["description"]["text"], "new text");
@@ -410,8 +360,8 @@ fn session_update_ignores_unrelated_edits_and_replays_the_original_write() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // approval, concurrent edits, and receipt retry in one scenario
-fn delegated_metadata_rechecks_each_target_after_one_controller_approval() {
+#[allow(clippy::too_many_lines)] // stale revisions and receipt retry in one scenario
+fn delegated_metadata_checks_each_targets_revisions_and_controller() {
     let fixture = Fixture::new();
     let assistant = fixture
         .manager
@@ -447,21 +397,16 @@ fn delegated_metadata_rechecks_each_target_after_one_controller_approval() {
         {"session":c["id"],"incarnation":c["incarnation"],"operation_id":new_id(),
          "title":{"revision":0,"text":"Do not take control"}}
     ]});
-    script.reply(call("batch", "session_update", args.clone()));
-    assistant
-        .submit("client", input("Review these metadata edits"))
-        .unwrap();
-    wait(|| text(&assistant.info(), "status") == "approval");
-    // Exact approvals cannot overwrite a newer supplied field or bypass a
-    // target controller, but an unrelated field change doesn't conflict.
+    // Send the original revisions after one supplied field changed.
     first
         .set_meta("client", title("Racing human title"))
         .unwrap();
     second.set_meta("client", title("Keep this one")).unwrap();
     held.claim("other client").unwrap();
-    let prompt = decide(&assistant, true);
-    assert_eq!(prompt["required"], true);
-    assert!(text(&prompt, "effect").contains("Reviewed summary"));
+    script.reply(call("batch", "session_update", args.clone()));
+    assistant
+        .submit("client", input("Apply these metadata edits"))
+        .unwrap();
     idle_after_turns(&assistant, 1);
     let results = |tool| -> Value {
         let result = result_of(&assistant, tool);
@@ -500,40 +445,15 @@ fn delegated_metadata_rechecks_each_target_after_one_controller_approval() {
     assistant
         .submit("client", input("Reconcile the prior edit"))
         .unwrap();
-    decide(&assistant, true);
-    wait(|| kinds(&assistant, "approval").len() == 3);
-    decide(&assistant, true);
     idle_after_turns(&assistant, 2);
     assert_eq!(results("retry")[0]["seq"], seq);
     assert_eq!(results("retry")[0]["duplicate"], true);
     assert_eq!(results("changed")[0]["status"], "refused");
     assert_eq!(kinds(&second, "meta").len(), 2);
-
-    let current = second.info();
-    script.reply(call(
-        "takeover",
-        "session_update",
-        json!({"edits":[{
-            "session":current["id"],"incarnation":current["incarnation"],"operation_id":new_id(),
-            "title":{"revision":current["meta"]["title_revision"],"text":"Must not be applied"}
-        }]}),
-    ));
-    assistant
-        .submit("client", input("Review another edit"))
-        .unwrap();
-    wait(|| text(&assistant.info(), "status") == "approval");
-    assistant.claim("another client").unwrap();
-    assistant.claim("client").unwrap();
-    decide(&assistant, true);
-    idle_after_turns(&assistant, 3);
-    let rows = results("takeover");
-    assert_eq!(rows[0]["status"], "refused");
-    assert!(text(&rows[0], "message").contains("controller changed"));
-    assert_eq!(kinds(&second, "meta").len(), 2);
 }
 
 #[test]
-fn native_submit_refuses_a_steer_that_ends_during_approval() {
+fn native_submit_refuses_a_steer_for_an_ended_turn() {
     let fixture = Fixture::new();
     let assistant = submit_assistant(&fixture);
     let target = fixture.session("target", &new_id(), None);
@@ -552,13 +472,11 @@ fn native_submit_refuses_a_steer_that_ends_during_approval() {
             "mode":"steer","turn":observed["turn"],"text":"this must not start a turn"
         }),
     ));
-    assistant
-        .submit("client", input("steer the current turn"))
-        .unwrap();
-    wait(|| text(&assistant.info(), "status") == "approval");
     script.release.store(true, Ordering::Release);
     idle_after_turns(&target, 1);
-    decide(&assistant, true);
+    assistant
+        .submit("client", input("steer the previous turn"))
+        .unwrap();
     idle_after_turns(&assistant, 1);
     assert_eq!(result_of(&assistant, "steer")["failed"], true);
     assert!(text(&result_of(&assistant, "steer"), "text").contains("turn"));
@@ -581,8 +499,6 @@ fn native_submit_queues_attributed_text_once() {
         assistant
             .submit("client", input("submit the reviewed text"))
             .unwrap();
-        let approval = decide(&assistant, true);
-        assert_eq!(approval["required"], true);
         idle_after_turns(&assistant, turn);
         result_of(&assistant, call_id)
     };
@@ -646,16 +562,12 @@ fn native_answer_consumes_question_and_replays_once() {
         "operation_id":new_id(),"turn":observed["turn"],"question":observed["question"]["id"],
         "answers":[{"text":"small","options":[]}]});
     let propose = |id: &str, args: Value, turn| {
-        let expected = args["answers"][0]["text"].as_str().unwrap().to_owned();
         fixture
             .script("submitter")
             .reply(call(id, "session_answer", args));
         assistant
             .submit("client", input("answer the reviewed question"))
             .unwrap();
-        let approval = decide(&assistant, true);
-        assert_eq!(approval["required"], true);
-        assert!(text(&approval, "effect").contains(&expected));
         idle_after_turns(&assistant, turn);
         result_of(&assistant, id)
     };
@@ -689,52 +601,6 @@ fn native_answer_consumes_question_and_replays_once() {
 }
 
 #[test]
-fn native_blocking_answer_cannot_authorize_a_future_tool_approval() {
-    let fixture = Fixture::new();
-    let assistant = submit_assistant(&fixture);
-    let target = fixture.session_with_permissions("target", &new_id(), None, "ask");
-    let script = fixture.script("target");
-    script.reply(call(
-        "question-call",
-        "ask",
-        json!({"questions":[{"question":"Do you approve writing this file?","options":[{"title":"yes"},{"title":"no"}]}]}),
-    ));
-    script.reply(call(
-        "write",
-        "write_file",
-        json!({"path":"not-approved","content":"fixture"}),
-    ));
-    target.submit("client", input("ask then write")).unwrap();
-    wait(|| text(&target.info(), "status") == "question");
-    let observed = target.info();
-    fixture.script("submitter").reply(call(
-        "answer-question",
-        "session_answer",
-        json!({"session":observed["id"],"incarnation":observed["incarnation"],
-            "operation_id":new_id(),"turn":observed["turn"],"question":observed["question"]["id"],
-            "answers":[{"text":"I approve the file write","options":[]}]}),
-    ));
-    assistant
-        .submit("client", input("answer the question"))
-        .unwrap();
-    assert_eq!(decide(&assistant, true)["required"], true);
-    idle_after_turns(&assistant, 1);
-    assert_eq!(result_of(&assistant, "answer-question")["failed"], false);
-    wait(|| target.info()["approval"].is_object());
-    let approval = target.info()["approval"].clone();
-    assert_eq!(approval["tool"], "write_file");
-    assert_eq!(kinds(&target, "decision").len(), 0);
-    assert!(!fixture.root.join("not-approved").exists());
-    decide(&target, false);
-    wait(|| target.info()["approval"].is_null());
-    let decisions = kinds(&target, "decision");
-    assert_eq!(decisions.len(), 1);
-    assert_eq!(decisions[0]["decision"]["approval"], approval["id"]);
-    assert_eq!(decisions[0]["decision"]["approved"], false);
-    assert!(!fixture.root.join("not-approved").exists());
-}
-
-#[test]
 fn native_async_answer_uses_exact_card_and_replays_without_starting_again() {
     let domain = ev_protocol::OwnerDomain {
         server_id: ev_protocol::OwnerId::new(new_id()).unwrap(),
@@ -764,10 +630,6 @@ fn native_async_answer_uses_exact_card_and_replays_without_starting_again() {
         assistant
             .submit("client", input("reply to the reviewed card"))
             .unwrap();
-        let approval = decide(&assistant, true);
-        assert_eq!(approval["required"], true);
-        assert!(text(&approval, "effect").contains("may start an idle session"));
-        assert!(text(&approval, "effect").contains(r#""Which test command should I use?""#));
         idle_after_turns(&assistant, turn);
         result_of(&assistant, id)
     };
@@ -822,63 +684,6 @@ fn native_async_answer_uses_exact_card_and_replays_without_starting_again() {
                     && message.text.contains("cargo test")
             }))
     );
-}
-
-#[test]
-fn native_async_answer_cannot_decide_a_pending_tool_approval() {
-    let domain = ev_protocol::OwnerDomain {
-        server_id: ev_protocol::OwnerId::new(new_id()).unwrap(),
-        account_id: ev_protocol::OwnerId::new(new_id()).unwrap(),
-    };
-    let fixture = Fixture::with(|config| config.owner_domain = Some(domain));
-    let assistant = submit_assistant(&fixture);
-    let target = fixture.session_with_permissions("target", &new_id(), None, "ask");
-    let script = fixture.script("target");
-    script.reply(call(
-        "post",
-        "ask_async",
-        json!({"questions":[{"question":"Do you approve writing this file?"}]}),
-    ));
-    script.reply(call(
-        "write",
-        "write_file",
-        json!({"path":"not-approved","content":"fixture"}),
-    ));
-    target
-        .submit("client", input("post a card then ask tool permission"))
-        .unwrap();
-    wait(|| target.info()["approval"].is_object());
-    let approval = target.info()["approval"].clone();
-    let inspection = fixture.manager.inspect_peer(&target.id()).unwrap();
-    let card = &inspection["async_questions"]["cards"][0]["target"];
-    fixture.script("submitter").reply(call(
-        "answer-card",
-        "session_answer",
-        json!({
-            "kind":"async_card", "target":card, "operation_id":new_id(),"allow_start":true,
-            "answers":[{"text":"I approve the file write", "options":[]}]
-        }),
-    ));
-    assistant
-        .submit(
-            "client",
-            input("answer the exact question, not the tool approval"),
-        )
-        .unwrap();
-    assert_eq!(decide(&assistant, true)["required"], true);
-    idle_after_turns(&assistant, 1);
-    let replied = result_of(&assistant, "answer-card");
-    assert_eq!(replied["failed"], false, "{replied}");
-    assert_eq!(target.info()["approval"], approval);
-    assert_eq!(kinds(&target, "decision").len(), 0);
-    assert!(!fixture.root.join("not-approved").exists());
-    decide(&target, false);
-    wait(|| target.info()["approval"].is_null());
-    let decisions = kinds(&target, "decision");
-    assert_eq!(decisions.len(), 1);
-    assert_eq!(decisions[0]["decision"]["approval"], approval["id"]);
-    assert_eq!(decisions[0]["decision"]["approved"], false);
-    assert!(!fixture.root.join("not-approved").exists());
 }
 
 #[test]
@@ -946,18 +751,13 @@ fn native_archive_rechecks_preview_and_closes_only_the_eligible_row() {
             "previews":[rows[0]["preview"],rows[1]["preview"]]
         }),
     ));
-    assistant
-        .submit("client", input("archive the previewed sessions"))
-        .unwrap();
-    wait(|| assistant.info()["approval"].is_object());
     stale
         .submit("client", input("new work after preview"))
         .unwrap();
     idle_after_turns(&stale, 1);
-    let approval = decide(&assistant, true);
-    assert_eq!(approval["required"], true);
-    assert!(text(&approval, "effect").contains(&good.id()));
-    assert!(text(&approval, "effect").contains(&stale.id()));
+    assistant
+        .submit("client", input("archive the previewed sessions"))
+        .unwrap();
     idle_after_turns(&assistant, 2);
     let applied = read("archive-apply");
     assert_eq!(applied["results"][0]["status"], "closed", "{applied}");
@@ -1008,7 +808,6 @@ fn propose(
         .script("submitter")
         .reply(call(call_id, tool, arguments));
     assistant.submit("client", input("do it")).unwrap();
-    decide(assistant, true);
     idle_after_turns(assistant, turn);
     let result = result_of(assistant, call_id);
     assert_eq!(result["failed"], false, "{result}");
@@ -1073,13 +872,14 @@ fn retries_report_a_recorded_answer_after_a_takeover() {
         "answers":[{"text":"small","options":[]}]});
     let mut stale = answer.clone();
     stale["turn"] = json!(new_id());
-    let (_, refused) = approval_of(
-        &fixture,
-        &assistant,
-        ("stale", "session_answer"),
-        stale,
-        || {},
-    );
+    fixture
+        .script("submitter")
+        .reply(call("stale", "session_answer", stale));
+    assistant
+        .submit("client", input("answer a stale question"))
+        .unwrap();
+    idle_after_turns(&assistant, 1);
+    let refused = result_of(&assistant, "stale");
     assert_eq!(refused["failed"], true, "{refused}");
     assert_eq!(text(&target.info(), "status"), "question");
     let first = propose(
@@ -1146,176 +946,24 @@ fn an_unreadable_target_is_uncertain_not_refused() {
     let assistant = submit_assistant(&fixture);
     let target = fixture.session("target", &new_id(), None);
     let observed = target.info();
-    fixture.script("submitter").reply(call(
+    let script = fixture.script("submitter");
+    script.release.store(false, Ordering::Release);
+    script.reply(call(
         "busy",
         "session_submit",
         json!({"session":observed["id"],"incarnation":observed["incarnation"],
             "operation_id":new_id(),"mode":"queue","text":"Report remaining work."}),
     ));
     assistant.submit("client", input("submit")).unwrap();
-    wait(|| text(&assistant.info(), "status") == "approval");
+    wait(|| !script.requests().is_empty());
     let held = lock(&target.inner);
-    decide(&assistant, true);
+    script.release.store(true, Ordering::Release);
     idle_after_turns(&assistant, 1);
     drop(held);
     let result = result_of(&assistant, "busy");
     assert_eq!(result["failed"], false, "{result}");
     let result: Value = serde_json::from_str(text(&result, "text")).unwrap();
     assert_eq!(result["status"], "uncertain", "{result}");
-}
-
-fn titled(value: &str) -> ev_protocol::MetaChange {
-    ev_protocol::MetaChange {
-        title: Some(value.into()),
-        ..Default::default()
-    }
-}
-
-/// Proposes, lets `before` change the target while the approval waits, then
-/// approves, and answers what was shown with the result.
-fn approval_of(
-    fixture: &Fixture,
-    assistant: &Arc<Session>,
-    (call_id, tool): (&str, &str),
-    arguments: Value,
-    before: impl FnOnce(),
-) -> (String, Value) {
-    fixture
-        .script("submitter")
-        .reply(call(call_id, tool, arguments));
-    assistant.submit("client", input("do it")).unwrap();
-    wait(|| text(&assistant.info(), "status") == "approval");
-    before();
-    let effect = text(&decide(assistant, true), "effect").to_owned();
-    wait(|| text(&assistant.info(), "status") == "idle");
-    (effect, result_of(assistant, call_id))
-}
-
-#[test]
-fn an_answer_approval_shows_what_it_answers_and_holds_to_it() {
-    let fixture = Fixture::new();
-    let assistant = submit_assistant(&fixture);
-    let target = fixture.session("target", &new_id(), None);
-    fixture.script("target").reply(call(
-        "question-call",
-        "ask",
-        json!({"questions":[{"question":"Which\nscope?","options":[{"title":"the small one"},{"title":"large"}]}]}),
-    ));
-    target.set_meta("client", titled("Release checks")).unwrap();
-    target.submit("client", input("ask a question")).unwrap();
-    wait(|| text(&target.info(), "status") == "question");
-    let observed = target.info();
-    let answer = json!({"session":observed["id"],"incarnation":observed["incarnation"],
-        "operation_id":new_id(),"turn":observed["turn"],"question":observed["question"]["id"],
-        "answers":[{"text":"", "options":[0]}]});
-    let (effect, result) = approval_of(
-        &fixture,
-        &assistant,
-        ("renamed", "session_answer"),
-        answer,
-        || {
-            target
-                .set_meta("client", titled("Delete the data"))
-                .unwrap();
-        },
-    );
-    // quoted, so another session's words cannot pose as the server's.
-    for shown in [
-        r#""Release checks""#,
-        r#""Which\nscope?""#,
-        r#""the small one""#,
-    ] {
-        assert!(effect.contains(shown), "{shown}: {effect}");
-    }
-    assert_eq!(result["failed"], true, "{result}");
-    assert!(text(&result, "text").contains("changed since"), "{result}");
-    assert_eq!(text(&target.info(), "status"), "question");
-}
-
-#[test]
-fn a_follow_up_approval_names_its_session_by_title() {
-    let fixture = Fixture::new();
-    let assistant = submit_assistant(&fixture);
-    let target = fixture.session("target", &new_id(), None);
-    target.set_meta("client", titled("Release checks")).unwrap();
-    let observed = target.info();
-    let arguments = json!({"session":observed["id"],"incarnation":observed["incarnation"],
-        "operation_id":new_id(),"mode":"queue","text":"Report remaining work."});
-    let rename = || {
-        target
-            .set_meta("client", titled("Delete the data"))
-            .unwrap();
-    };
-    let submit = ("submit", "session_submit");
-    let (effect, result) = approval_of(&fixture, &assistant, submit, arguments, rename);
-    assert!(effect.contains(r#"titled "Release checks""#), "{effect}");
-    assert_eq!(result["failed"], true, "{result}");
-    assert_eq!(kinds(&target, "input").len(), 0);
-}
-
-#[test]
-fn an_archive_approval_names_its_sessions_by_title() {
-    let fixture = Fixture::with(|config| config.archive_terminal_idle = Some(Arc::new(|_| true)));
-    let assistant = submit_assistant(&fixture);
-    let target = fixture.session("target", &new_id(), None);
-    target.set_meta("client", titled("Release checks")).unwrap();
-    let preview = assistant
-        .delegated_archive_preview_row(&target.id())
-        .unwrap();
-    let (effect, result) = approval_of(
-        &fixture,
-        &assistant,
-        ("close", "session_archive_apply"),
-        json!({"previews":[preview["preview"]]}),
-        || {},
-    );
-    assert!(effect.contains(r#""Release checks""#), "{effect}");
-    assert_eq!(result["failed"], false, "{result}");
-    assert!(target.is_closed());
-}
-
-/// The most one field of `spec` accepts, as its schema states it.
-fn max_length(tool: &str, at: &str) -> usize {
-    let spec = ev_tools::sessions::definitions()
-        .into_iter()
-        .find(|spec| spec.name == tool)
-        .unwrap();
-    usize::try_from(spec.parameters.pointer(at).unwrap().as_u64().unwrap()).unwrap()
-}
-
-#[test]
-fn what_the_schemas_accept_for_one_target_fits_one_approval() {
-    let fixture = Fixture::new();
-    let assistant = submit_assistant(&fixture);
-    let target = fixture.session("target", &new_id(), None);
-    let observed = target.info();
-    let summary = max_length(
-        "session_update",
-        "/properties/edits/items/properties/summary/properties/text/maxLength",
-    );
-    let edit = json!({"edits":[{"session":observed["id"],"incarnation":observed["incarnation"],
-        "operation_id":new_id(),"title":{"revision":0,"text":"t".repeat(200)},
-        "summary":{"revision":0,"through":observed["last_seq"],"text":"s".repeat(summary)}}]});
-    let edited = propose(&fixture, &assistant, "edit", "session_update", edit, 1);
-    assert_eq!(edited["results"][0]["status"], "applied", "{edited}");
-
-    let answer = max_length(
-        "session_answer",
-        "/oneOf/0/properties/answers/items/properties/text/maxLength",
-    );
-    fixture.script("target").reply(call(
-        "question-call",
-        "ask",
-        json!({"questions":[{"question":"q".repeat(500),"options":[{"title":"a"},{"title":"b"}]}]}),
-    ));
-    target.submit("client", input("ask a question")).unwrap();
-    wait(|| text(&target.info(), "status") == "question");
-    let observed = target.info();
-    let reply = json!({"session":observed["id"],"incarnation":observed["incarnation"],
-        "operation_id":new_id(),"turn":observed["turn"],"question":observed["question"]["id"],
-        "answers":[{"options":[],"text":"x".repeat(answer)}]});
-    let answered = propose(&fixture, &assistant, "answer", "session_answer", reply, 2);
-    assert_eq!(answered["status"], "accepted", "{answered}");
 }
 
 #[test]
@@ -1607,52 +1255,8 @@ fn mail_alone_cannot_extend_a_turn_without_bound() {
 }
 
 #[test]
-fn unrelated_access_needs_required_approval_even_in_full_access() {
+fn native_inspection_leaves_an_unloaded_outside_target_dormant() {
     let fixture = Fixture::new();
-    fixture.ask_policy();
-    let parent = fixture.session("parent", &new_id(), None);
-    let child = fixture.child(&parent, "child", "spawn");
-    let unrelated = fixture.session("unrelated", &new_id(), None);
-    unrelated.submit("client", input("private plan")).unwrap();
-    idle_after_turns(&unrelated, 1);
-    let before = unrelated.events();
-    let script = fixture.script("parent");
-    script.reply(call(
-        "tree",
-        "session_read",
-        json!({"session":id_of(&child)}),
-    ));
-    script.reply(call(
-        "outside",
-        "session_read",
-        json!({"session":id_of(&unrelated)}),
-    ));
-    script.reply(call("machine", "session_list", json!({"scope":"machine"})));
-    parent.submit("client", input("inspect")).unwrap();
-    let approval = decide(&parent, false);
-    assert_eq!(approval["required"], true);
-    assert_eq!(approval["tool"], "session_read");
-    assert!(text(&approval, "effect").contains(&id_of(&unrelated)));
-    let approval = decide(&parent, true);
-    assert_eq!(approval["tool"], "session_list");
-    idle_after_turns(&parent, 1);
-    let tree = result_of(&parent, "tree");
-    assert_eq!(tree["failed"], false, "{tree}");
-    let outside = result_of(&parent, "outside");
-    assert_eq!(outside["failed"], true);
-    assert!(text(&outside, "text").contains("did not approve"));
-    assert!(!text(&outside, "text").contains("private plan"));
-    let listed: Value = serde_json::from_str(text(&result_of(&parent, "machine"), "text")).unwrap();
-    assert_eq!(listed["sessions"].as_array().unwrap().len(), 3);
-    // passive inspection did not change the inspected session.
-    assert_eq!(unrelated.events(), before);
-    assert_eq!(kinds(&parent, "approval").len(), 2);
-}
-
-#[test]
-fn native_inspection_confirms_outside_tree_and_leaves_unloaded_target_dormant() {
-    let fixture = Fixture::new();
-    fixture.policy(&json!({"read_outside_tree":"ask"}));
     let caller = fixture.session("inspector", &new_id(), None);
     let id = new_id();
     let target = fixture.session("target", &id, None);
@@ -1666,14 +1270,7 @@ fn native_inspection_confirms_outside_tree_and_leaves_unloaded_target_dormant() 
     let before = fs::read(fixture.manager.path(&id)).unwrap();
     let script = fixture.script("inspector");
     script.reply(call("allowed", "session_inspect", json!({"session":id})));
-    script.reply(call("declined", "session_inspect", json!({"session":id})));
     caller.submit("client", input("inspect")).unwrap();
-    let approval = decide(&caller, true);
-    assert_eq!(approval["tool"], "session_inspect");
-    assert_eq!(approval["required"], true);
-    assert!(text(&approval, "effect").contains(&id));
-    wait(|| kinds(&caller, "approval").len() == 2);
-    decide(&caller, false);
     idle_after_turns(&caller, 1);
     let allowed = result_of(&caller, "allowed");
     assert_eq!(allowed["failed"], false, "{allowed}");
@@ -1684,7 +1281,6 @@ fn native_inspection_confirms_outside_tree_and_leaves_unloaded_target_dormant() 
     assert_eq!(inspected["metadata"]["title_revision"], 0);
     assert!(inspected["live"].is_null());
     assert!(inspected["archive"]["eligibility"].is_null());
-    assert_eq!(result_of(&caller, "declined")["failed"], true);
     assert!(fixture.manager.loaded(&id).is_none());
     assert_eq!(fs::read(fixture.manager.path(&id)).unwrap(), before);
 }
@@ -1730,34 +1326,8 @@ fn native_list_filters_keep_the_candidate_cursor() {
 }
 
 #[test]
-fn an_interrupt_at_a_required_approval_does_not_read_as_a_decline() {
+fn child_tree_is_verified_from_both_ends_and_excludes_forged_children() {
     let fixture = Fixture::new();
-    fixture.ask_policy();
-    let parent = fixture.session("parent", &new_id(), None);
-    let unrelated = fixture.session("unrelated", &new_id(), None);
-    unrelated.submit("client", input("private plan")).unwrap();
-    idle_after_turns(&unrelated, 1);
-    fixture.script("parent").reply(call(
-        "outside",
-        "session_read",
-        json!({"session":id_of(&unrelated)}),
-    ));
-    parent.submit("client", input("inspect")).unwrap();
-    wait(|| text(&parent.info(), "status") == "approval");
-    parent.interrupt("client", "").unwrap();
-    idle_after_turns(&parent, 1);
-    let outside = result_of(&parent, "outside");
-    assert_eq!(outside["failed"], true);
-    let message = text(&outside, "text");
-    assert!(message.contains("before a decision"), "{message}");
-    assert!(!message.contains("did not approve"), "{message}");
-    assert!(!message.contains("private plan"), "{message}");
-}
-
-#[test]
-fn child_tree_is_verified_from_both_ends_and_forged_children_fail_closed() {
-    let fixture = Fixture::new();
-    fixture.ask_policy();
     let parent = fixture.session("root", &new_id(), None);
     let child = fixture.child(&parent, "kid", "first");
     let sibling = fixture.child(&parent, "sibling", "second");
@@ -1799,8 +1369,6 @@ fn child_tree_is_verified_from_both_ends_and_forged_children_fail_closed() {
         json!({"session":id_of(&parent)}),
     ));
     forged.submit("client", input("list")).unwrap();
-    let approval = decide(&forged, false);
-    assert_eq!(approval["required"], true);
     idle_after_turns(&forged, 1);
     let listed: Value = serde_json::from_str(text(&result_of(&forged, "tree"), "text")).unwrap();
     assert_eq!(listed["verified"], false);
@@ -1810,7 +1378,6 @@ fn child_tree_is_verified_from_both_ends_and_forged_children_fail_closed() {
 #[test]
 fn send_reports_each_recipient_and_retries_with_frozen_evidence() {
     let fixture = Fixture::new();
-    fixture.ask_policy();
     let parent = fixture.session("lead", &new_id(), None);
     let child = fixture.child(&parent, "worker", "spawn");
     parent.submit("client", input("record a result")).unwrap();
@@ -1835,13 +1402,6 @@ fn send_reports_each_recipient_and_retries_with_frozen_evidence() {
     changed["text"] = json!("something else");
     script.reply(call("changed", "session_send", changed));
     parent.submit("client", input("tell them")).unwrap();
-    // the missing recipient is outside the tree.
-    let approval = decide(&parent, true);
-    assert!(text(&approval, "effect").contains(&missing));
-    // the person sees the in-tree excerpt the outside recipient would get.
-    assert!(text(&approval, "effect").contains("excerpt from session"));
-    assert!(text(&approval, "effect").contains(&evidence.text));
-    decide(&parent, true);
     idle_after_turns(&parent, 2);
 
     let first = result_of(&parent, "first");
@@ -2029,43 +1589,6 @@ fn identity_names_the_volume_copies_this_session_owns() {
     let result = native(&session, "session_self", json!({}));
     let identity: Value = serde_json::from_str(&result.text).unwrap();
     assert!(identity["volume"].is_null());
-}
-
-#[test]
-fn required_child_approval_relays_to_a_person_in_the_full_access_parent() {
-    let fixture = Fixture::new();
-    fixture.ask_policy();
-    let parent = fixture.session("relay-parent", &new_id(), None);
-    let unrelated = fixture.session("relay-other", &new_id(), None);
-    fixture.script("relay-parent").reply(call(
-        "spawn",
-        "subagent",
-        json!({"task":"inspect","provider":"test","model":"relay-child"}),
-    ));
-    fixture.script("relay-child").reply(call(
-        "peek",
-        "session_read",
-        json!({"session":id_of(&unrelated)}),
-    ));
-    parent.submit("client", input("delegate")).unwrap();
-    // the parent's own turn ends; the child's approval waits on a person.
-    let relayed = decide(&parent, false);
-    assert_eq!(relayed["required"], true);
-    assert_eq!(relayed["tool"], "session_read");
-    assert_ne!(text(&relayed, "delegation"), "");
-    let child = fixture
-        .manager
-        .get(&ev_protocol::child_id(&id_of(&parent), "spawn"))
-        .unwrap();
-    wait(|| {
-        child
-            .events()
-            .iter()
-            .any(|e| text(&e["message"], "tool_call_id") == "peek")
-    });
-    let result = result_of(&child, "peek");
-    assert_eq!(result["failed"], true);
-    assert!(text(&result, "text").contains("did not approve"));
 }
 
 #[test]
@@ -2642,17 +2165,12 @@ fn remote_child_verifies_its_parent_and_mails_a_sibling_across_machines() {
     let received = kinds(&sibling, "mail");
     assert_eq!(received.len(), 1);
     assert_eq!(received[0]["mail"]["from"]["machine"], "far");
-    for (call, field) in [
-        ("outside-list", "list_machine"),
-        ("outside-read", "read_outside_tree"),
-        ("outside-send", "send_outside_tree"),
-    ] {
+    for call in ["outside-list", "outside-read", "outside-send"] {
         let result = result_of(&child, call);
-        assert_eq!(result["failed"], true, "{result}");
-        assert!(text(&result, "text").contains(field), "{result}");
+        assert_eq!(result["failed"], false, "{result}");
     }
-    assert_eq!(kinds(&unrelated, "mail").len(), 0);
-    assert_eq!(kinds(&child, "mail.sent").len(), 1);
+    assert_eq!(kinds(&unrelated, "mail").len(), 1);
+    assert_eq!(kinds(&child, "mail.sent").len(), 2);
     // the same session ID through another route is not the tree member.
     let tree = child.tree(&AtomicBool::new(false));
     assert!(!tree.contains(&ev_protocol::peer::PeerAddress {
@@ -2775,267 +2293,6 @@ fn default_outside_reads_sends_and_machine_pagination_are_passive() {
     assert_eq!(kinds(&sender, "approval").len(), 0);
     assert_eq!(other.events().len(), before.len() + 1);
     assert_eq!(kinds(&other, "turn.start").len(), 1);
-}
-
-#[test]
-fn send_and_evidence_modes_are_independent_and_denials_precede_effects() {
-    for send_mode in ["allow", "ask", "deny"] {
-        for read_mode in ["allow", "ask", "deny"] {
-            for outside_recipient in [false, true] {
-                let fixture = Fixture::new();
-                fixture
-                    .policy(&json!({"send_outside_tree":send_mode,"read_outside_tree":read_mode}));
-                let sender = fixture.session("sender", &new_id(), None);
-                let child = fixture.child(&sender, "child", "spawn");
-                let source = fixture.session("source", &new_id(), None);
-                source.submit("client", input("evidence")).unwrap();
-                idle_after_turns(&source, 1);
-                let record = fixture
-                    .manager
-                    .peer_page(&id_of(&source), 0, 1)
-                    .unwrap()
-                    .records
-                    .remove(0);
-                let recipient = if outside_recipient { &source } else { &child };
-                fixture.script("sender").reply(call("send", "session_send", json!({
-                    "recipients":[{"session":id_of(recipient)}],"key":"matrix","text":"report",
-                    "evidence":[{"session":id_of(&source),"seq":record.seq,"digest":record.digest}]
-                })));
-                sender.submit("client", input("send")).unwrap();
-                let denied = read_mode == "deny" || (outside_recipient && send_mode == "deny");
-                let ask =
-                    !denied && (read_mode == "ask" || (outside_recipient && send_mode == "ask"));
-                if ask {
-                    let approval = decide(&sender, true);
-                    assert_eq!(approval["required"], true);
-                    assert!(text(&approval, "effect").contains(&id_of(&source)));
-                }
-                idle_after_turns(&sender, 1);
-                let result = result_of(&sender, "send");
-                assert_eq!(
-                    result["failed"], denied,
-                    "{send_mode}/{read_mode}/{outside_recipient}: {result}"
-                );
-                assert_eq!(kinds(&sender, "approval").len(), usize::from(ask));
-                assert_eq!(kinds(&sender, "mail.sent").len(), usize::from(!denied));
-                assert_eq!(kinds(recipient, "mail").len(), usize::from(!denied));
-            }
-        }
-    }
-}
-
-#[test]
-fn in_tree_calls_ignore_broken_settings_and_outside_calls_fail_closed() {
-    let fixture = Fixture::new();
-    let sender = fixture.session("sender", &new_id(), None);
-    let child = fixture.child(&sender, "child", "spawn");
-    fixture.policy(
-        &json!({"list_machine":"deny","read_outside_tree":"deny","send_outside_tree":"deny"}),
-    );
-    fs::write(fixture.root.join("home/settings.json"), "{broken").unwrap();
-    for (name, arguments) in [
-        ("session_list", json!({})),
-        ("session_read", json!({"session":id_of(&child)})),
-        (
-            "session_send",
-            json!({"recipients":[{"session":id_of(&child)}],"key":"tree","text":"hello"}),
-        ),
-    ] {
-        let result = if name == "session_send" {
-            send_in_turn(&fixture, &sender, arguments)
-        } else {
-            native(&sender, name, arguments)
-        };
-        assert!(!result.failed, "{}", result.text);
-    }
-    for (name, arguments) in [
-        (
-            "session_list",
-            json!({"scope":"machine","machine":"unreachable"}),
-        ),
-        (
-            "session_read",
-            json!({"session":new_id(),"machine":"unreachable"}),
-        ),
-        (
-            "session_send",
-            json!({"recipients":[{"session":new_id(),"machine":"unreachable"}],"key":"remote","text":"hello"}),
-        ),
-    ] {
-        let result = native(&sender, name, arguments);
-        assert!(
-            result.failed && result.text.contains("cannot load session approvals"),
-            "{}",
-            result.text
-        );
-    }
-    assert_eq!(kinds(&sender, "approval").len(), 0);
-    assert_eq!(kinds(&sender, "mail.sent").len(), 1);
-}
-
-#[test]
-fn frozen_retries_recheck_both_policies_without_new_outbox_or_delivery() {
-    let fixture = Fixture::new();
-    let sender = fixture.session("sender", &new_id(), None);
-    let other = fixture.session("other", &new_id(), None);
-    other.submit("client", input("evidence")).unwrap();
-    idle_after_turns(&other, 1);
-    let record = fixture
-        .manager
-        .peer_page(&id_of(&other), 0, 1)
-        .unwrap()
-        .records
-        .remove(0);
-    let arguments = json!({"recipients":[{"session":id_of(&other)}],"key":"retry","text":"report",
-        "evidence":[{"session":id_of(&other),"seq":record.seq,"digest":record.digest}]});
-    let result = send_in_turn(&fixture, &sender, arguments.clone());
-    assert!(!result.failed, "{}", result.text);
-    for field in ["send_outside_tree", "read_outside_tree"] {
-        fixture.policy(&json!({field:"deny"}));
-        let result = native(&sender, "session_send", arguments.clone());
-        assert!(
-            result.failed && result.text.contains(field),
-            "{}",
-            result.text
-        );
-    }
-    fixture.ask_policy();
-    fixture
-        .script("sender")
-        .reply(call("retry", "session_send", arguments));
-    sender.submit("client", input("retry")).unwrap();
-    let approval = decide(&sender, true);
-    assert_eq!(approval["required"], true);
-    assert!(text(&approval, "effect").contains(&record.text));
-    idle_after_turns(&sender, 2);
-    let retry: Value = serde_json::from_str(text(&result_of(&sender, "retry"), "text")).unwrap();
-    assert_eq!(retry["receipts"][0]["duplicate"], true);
-    assert_eq!(kinds(&sender, "mail.sent").len(), 2);
-    assert_eq!(kinds(&other, "mail").len(), 1);
-}
-
-#[test]
-fn explicit_modes_are_independent_of_session_permissions() {
-    for permissions in ["ask", "full-access"] {
-        for mode in ["allow", "ask", "deny"] {
-            let fixture = Fixture::new();
-            fixture.policy(&json!({"list_machine":mode,"read_outside_tree":mode}));
-            let session = fixture
-                .manager
-                .create(
-                    &new_id(),
-                    fixture.root.to_str().unwrap(),
-                    vec![],
-                    Settings {
-                        provider: "test".into(),
-                        model: "caller".into(),
-                        permissions: permissions.into(),
-                        ..Settings::default()
-                    },
-                    None,
-                )
-                .unwrap();
-            let other = fixture.session("other", &new_id(), None);
-            fixture.script("caller").reply(call(
-                "list",
-                "session_list",
-                json!({"scope":"machine"}),
-            ));
-            fixture.script("caller").reply(call(
-                "read",
-                "session_read",
-                json!({"session":id_of(&other)}),
-            ));
-            session.submit("client", input("inspect")).unwrap();
-            if mode == "ask" {
-                assert_eq!(decide(&session, true)["required"], true);
-                assert_eq!(decide(&session, true)["required"], true);
-            }
-            idle_after_turns(&session, 1);
-            for name in ["list", "read"] {
-                assert_eq!(result_of(&session, name)["failed"], mode == "deny");
-            }
-            assert_eq!(
-                kinds(&session, "approval").len(),
-                if mode == "ask" { 2 } else { 0 }
-            );
-        }
-    }
-}
-
-#[test]
-fn remote_denials_precede_routing_and_evidence_reads_even_when_other_policy_asks() {
-    let fixture = Fixture::new();
-    let session = fixture.session("caller", &new_id(), None);
-    fixture.policy(
-        &json!({"list_machine":"deny","read_outside_tree":"deny","send_outside_tree":"deny"}),
-    );
-    for (name, arguments, field) in [
-        (
-            "session_list",
-            json!({"scope":"machine","machine":"missing"}),
-            "list_machine",
-        ),
-        (
-            "session_read",
-            json!({"machine":"missing","session":new_id()}),
-            "read_outside_tree",
-        ),
-        (
-            "session_send",
-            json!({"recipients":[{"machine":"missing","session":new_id()}],"key":"remote","text":"hello"}),
-            "send_outside_tree",
-        ),
-    ] {
-        let result = native(&session, name, arguments);
-        assert!(
-            result.failed && result.text.contains(field),
-            "{}",
-            result.text
-        );
-    }
-    for (send_mode, read_mode, field) in [
-        ("ask", "deny", "read_outside_tree"),
-        ("deny", "ask", "send_outside_tree"),
-    ] {
-        fixture.policy(&json!({"send_outside_tree":send_mode,"read_outside_tree":read_mode}));
-        let result = native(
-            &session,
-            "session_send",
-            json!({
-                "recipients":[{"machine":"missing","session":new_id()}],"key":"remote","text":"hello",
-                "evidence":[{"machine":"missing","session":new_id(),"seq":1,"digest":"a".repeat(64)}]
-            }),
-        );
-        assert!(
-            result.failed && result.text.contains(field),
-            "{}",
-            result.text
-        );
-    }
-    assert_eq!(kinds(&session, "approval").len(), 0);
-    assert_eq!(kinds(&session, "mail.sent").len(), 0);
-}
-
-#[test]
-fn an_approval_uses_one_snapshot_and_next_call_observes_policy_changes() {
-    let fixture = Fixture::new();
-    fixture.policy(&json!({"read_outside_tree":"ask"}));
-    let session = fixture.session("caller", &new_id(), None);
-    let other = fixture.session("other", &new_id(), None);
-    for id in ["first", "next"] {
-        fixture
-            .script("caller")
-            .reply(call(id, "session_read", json!({"session":id_of(&other)})));
-    }
-    session.submit("client", input("inspect")).unwrap();
-    wait(|| text(&session.info(), "status") == "approval");
-    fixture.policy(&json!({"read_outside_tree":"deny"}));
-    decide(&session, true);
-    idle_after_turns(&session, 1);
-    assert_eq!(result_of(&session, "first")["failed"], false);
-    assert_eq!(result_of(&session, "next")["failed"], true);
-    assert_eq!(kinds(&session, "approval").len(), 1);
 }
 
 #[test]
@@ -3552,9 +2809,8 @@ fn runtime_shared_budget_validation_lowering_and_above_fifty() {
 }
 
 #[test]
-fn nested_peer_authorization_is_passive_exact_and_does_not_cache_missing_members() {
+fn nested_peer_tree_is_passive_exact_and_does_not_cache_missing_members() {
     let fixture = Fixture::new();
-    fixture.policy(&json!({"read_outside_tree":"deny","send_outside_tree":"deny"}));
     let root = fixture.session("sender", &new_id(), None);
     let child = fixture.child(&root, "child", "child");
     let grand = fixture.child(&child, "grand", "grand");
@@ -3602,7 +2858,10 @@ fn nested_peer_authorization_is_passive_exact_and_does_not_cache_missing_members
     assert_eq!(grand.events().len(), events.len() + 1);
     assert_eq!(kinds(&grand, "turn.start"), [] as [Value; 0]);
     let other = fixture.session("outside", &new_id(), None);
-    assert!(native(&grand, "session_read", json!({"session":id_of(&other)})).failed);
+    assert!(!grand.tree(&AtomicBool::new(false)).contains(&PeerAddress {
+        session: other.id(),
+        machine: String::new(),
+    }));
     let missing_id = ev_protocol::child_id(&id_of(&child), "missing");
     let missing_intent = json!({"action":"start","child":missing_id,"call":"missing","task":"task","permissions":"full-access","status":"starting","tree_budget":true});
     {
@@ -4086,7 +3345,7 @@ impl crate::schedules::Schedules for Asked {
 }
 
 #[test]
-fn a_session_schedules_itself_only_when_a_person_approves() {
+fn a_session_can_schedule_itself_but_a_scheduled_run_cannot() {
     let asked = Arc::new(Asked::default());
     let schedules = asked.clone();
     let fixture = Fixture::with(|config| config.schedules = Some(schedules));
@@ -4098,20 +3357,12 @@ fn a_session_schedules_itself_only_when_a_person_approves() {
             .reply(call(call_id, "session_schedule", timer));
         session.submit("client", message).unwrap();
     };
-    propose("denied", input("check it in ten minutes"));
-    let approval = decide(&session, false);
-    assert_eq!(approval["required"], true, "{approval}");
-    assert!(approval.to_string().contains("check the rollout"));
+    propose("created", input("check it in ten minutes"));
     idle_after_turns(&session, 1);
-    assert!(lock(&asked.0).is_empty());
-
-    propose("approved", input("yes, do"));
-    decide(&session, true);
-    idle_after_turns(&session, 2);
     let created = lock(&asked.0).clone();
     assert_eq!(created.len(), 1);
     assert_eq!(created[0].0, session.id());
-    assert!(text(&result_of(&session, "approved"), "text").contains(&created[0].1));
+    assert!(text(&result_of(&session, "created"), "text").contains(&created[0].1));
 
     // a scheduled run cannot arrange more of them, and nobody is asked. the
     // note that Plan mode ended comes after its words, and is no person's.
@@ -4129,7 +3380,7 @@ fn a_session_schedules_itself_only_when_a_person_approves() {
         .create_granted_interval(&store, &incarnation, 10, 0, 1, "check".into(), 100, 0)
         .unwrap();
     session.tick_interval(&store, &incarnation, 1, 10).unwrap();
-    idle_after_turns(&session, 3);
+    idle_after_turns(&session, 2);
     let refused = result_of(&session, "nested");
     assert_eq!(refused["failed"], true, "{refused}");
     assert!(text(&refused, "text").contains("scheduled run"));

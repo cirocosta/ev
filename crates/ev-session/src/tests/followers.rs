@@ -808,9 +808,6 @@ fn following_again_delivers_each_result_once() {
 }
 
 /// A child of `parent` bound to its call `call_0`, as a launch makes it.
-fn bound_child(f: &Fixture, parent: &Session) -> Arc<Session> {
-    child_of_call(&f.manager, &f.root, parent, 0, "call_0")
-}
 /// The session a launch of `parent`'s call `n` would load, bound to
 /// `call`.
 fn child_of_call(
@@ -839,114 +836,6 @@ fn child_of_call(
             }),
         )
         .unwrap()
-}
-fn wait_for_approval(child: &Session, approval: Option<&str>) {
-    lock(&child.inner).state.approval =
-        approval.map(|id| json!({"id": id, "tool": "write_file", "arguments": {}}));
-}
-
-#[test]
-fn a_child_approval_is_forwarded_then_withdrawn() {
-    let f = Fixture::new();
-    let parent = f.idle_parent("quick", 0);
-    let child = bound_child(&f, &parent);
-    let id = text(&child.info(), "id").to_owned();
-    // an approval of another turn than the task's is the child's own.
-    wait_for_approval(&child, Some("approve-1"));
-    parent.reconcile_child_approval(&child, &id, Some("later"));
-    assert!(lock(&parent.inner).state.approval.is_none());
-    parent.reconcile_child_approval(&child, &id, None);
-    let forwarded = lock(&parent.inner).state.approval.clone().unwrap();
-    assert_eq!(
-        (text(&forwarded, "id"), text(&forwarded, "delegation")),
-        ("approve-1", id.as_str())
-    );
-    wait_for_approval(&child, None);
-    parent.reconcile_child_approval(&child, &id, None);
-    assert!(lock(&parent.inner).state.approval.is_none());
-    let decision = parent
-        .events()
-        .into_iter()
-        .rfind(|e| text(e, "type") == "decision")
-        .unwrap();
-    assert_eq!(text(&decision["decision"], "approval"), "approve-1");
-    assert_eq!(decision["decision"]["approved"], false);
-    f.close();
-}
-
-#[test]
-fn a_delegated_approval_requires_an_explicit_claim() {
-    let f = Fixture::new();
-    let parent = f.idle_parent("quick", 0);
-    let child = bound_child(&f, &parent);
-    let id = child.id();
-    // journal a pending approval without a worker racing the assertions.
-    {
-        let mut owner = lock(&child.inner);
-        child
-            .append(
-                &mut owner,
-                "turn.start",
-                "turn_start",
-                json!({"id":"task-turn"}),
-                AppendClass::Normal,
-            )
-            .unwrap();
-        child
-            .append(
-                &mut owner,
-                "approval",
-                "approval",
-                json!({"id":"approve-1","tool":"write_file","arguments":{}}),
-                AppendClass::Normal,
-            )
-            .unwrap();
-    }
-    parent.reconcile_child_approval(&child, &id, Some("task-turn"));
-    parent.claim("desk").unwrap();
-    let sub = parent.subscribe(0).unwrap();
-    let decision = Decision {
-        approval: "approve-1".into(),
-        approved: true,
-        reason: String::new(),
-    };
-
-    let error = parent
-        .decide_with_control("phone", decision.clone(), true)
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::Conflict);
-    let error = parent.decide("phone", decision.clone()).unwrap_err();
-    assert_eq!(error.code, ErrorCode::NotController);
-    assert_eq!(parent.info()["controller"], "desk");
-    assert_eq!(parent.info()["approval"]["delegation"], id);
-    assert_eq!(child.info()["approval"]["id"], decision.approval);
-    assert_eq!(kinds(&child.events(), "decision"), 0);
-    assert_eq!(kinds(&parent.events(), "decision"), 0);
-    assert!(sub.receiver.try_recv().is_err());
-
-    parent.claim("phone").unwrap();
-    let claim = sub.receiver.try_recv().unwrap().event;
-    assert_eq!(claim["type"], "control");
-    assert_eq!(claim["control"]["client"], "phone");
-    parent.decide("phone", decision.clone()).unwrap();
-
-    // a retry must succeed even when the child would refuse another forward.
-    child.claim("desk").unwrap();
-    parent.decide("phone", decision.clone()).unwrap();
-    assert_eq!(parent.info()["controller"], "phone");
-    assert!(
-        sub.receiver
-            .try_iter()
-            .all(|p| p.event["type"] != "control")
-    );
-    for session in [&child, &parent] {
-        assert!(session.info()["approval"].is_null());
-        let events = session.events();
-        assert_eq!(kinds(&events, "decision"), 1);
-        let recorded = events.iter().find(|e| e["type"] == "decision").unwrap();
-        assert_eq!(recorded["decision"], json!(decision));
-    }
-    f.close();
 }
 
 #[test]

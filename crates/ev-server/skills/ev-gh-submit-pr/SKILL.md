@@ -32,7 +32,7 @@ If they are missing or refuse the repository, report the exact error and stop.
    are missing. Push only if the user asked for a push or a submitted pull
    request. Never force-push. Check that the remote branch is at local HEAD.
 6. Call `create_pull_request` or `update_pull_request` once, with a new
-   `operation_id`. An `ask` session asks first; read-only refuses. If the outcome
+   `operation_id`. If the outcome
    is unclear, call `get_operation` with the same id; do not send it again.
 7. Read the pull request back even if the user supplied the title and body.
    Verify the head SHA, base, title, and body. For a submission without a merge,

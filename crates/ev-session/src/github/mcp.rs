@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -24,11 +24,8 @@ const MAX_WAIT: u64 = 3600;
 pub(crate) struct GithubMcp {
     service: Arc<Service>,
     session: String,
-    preview: Mutex<Option<(String, Value, Access)>>,
     /// Whether a wait should end early, for input that is waiting for it.
     yields: Box<dyn Fn() -> bool + Send + Sync>,
-    /// Whether the session may write and read job logs without asking a person.
-    unasked: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl GithubMcp {
@@ -36,90 +33,13 @@ impl GithubMcp {
         Self {
             service,
             session,
-            preview: Mutex::new(None),
             yields: Box::new(|| false),
-            unasked: Box::new(|| false),
         }
     }
 
     pub(crate) fn yielding_to(mut self, yields: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         self.yields = Box::new(yields);
         self
-    }
-
-    pub(crate) fn unasked_if(mut self, unasked: impl Fn() -> bool + Send + Sync + 'static) -> Self {
-        self.unasked = Box::new(unasked);
-        self
-    }
-
-    fn remember_preview(
-        &self,
-        tool: &str,
-        args: &Value,
-        repo: &str,
-        description: &str,
-        cancel: &AtomicBool,
-    ) -> Result<String> {
-        let (owner, name) = repository(repo).map_err(|e| Error(e.to_string()))?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        let review = (tool == "submit_review")
-            .then(|| write_args(args, "review.create"))
-            .transpose()?;
-        let prepare = async {
-            let access = self.service.approval_access(owner, name).await?;
-            // a person is not asked about a review that cannot be sent. one
-            // already recorded answers with its status instead.
-            if let Some((_, request)) = &review
-                && !self.service.recorded(&request.id)?
-            {
-                let login = request.review_login.as_deref().unwrap_or_default();
-                if !login.eq_ignore_ascii_case(&access.login) {
-                    return Err(crate::SessionError::invalid(format!(
-                        "review_login is {login}, but this server's GitHub account is {}; nothing was sent",
-                        access.login
-                    )));
-                }
-                self.service
-                    .check_review(&access, request, &mut Value::Null)
-                    .await?;
-            }
-            crate::Result::Ok(access)
-        };
-        let access = runtime.block_on(async {
-            tokio::select! {
-                access = prepare => access.map_err(|e| Error(e.to_string())),
-                () = cancelled(cancel) => Err(Error("GitHub approval preview cancelled".into())),
-            }
-        })?;
-        let base = |url: &str| -> Result<String> {
-            let mut url = reqwest::Url::parse(url).map_err(|e| Error(e.to_string()))?;
-            let _ = url.set_username("");
-            let _ = url.set_password(None);
-            url.set_query(None);
-            url.set_fragment(None);
-            Ok(url.as_str().trim_end_matches('/').to_owned())
-        };
-        let preview = format!(
-            "{description} in {}/{repo} as {} via {}\n{}",
-            base(&access.settings.web_url)?,
-            serde_json::to_string(&access.login)?,
-            base(&access.settings.api_url)?,
-            serde_json::to_string_pretty(args)?
-        );
-        *crate::lock(&self.preview) = Some((tool.into(), args.clone(), access));
-        Ok(preview)
-    }
-
-    fn take_preview(&self, tool: &str, args: &Value) -> Result<Access> {
-        crate::lock(&self.preview)
-            .take()
-            .filter(|(name, payload, _)| name == tool && payload == args)
-            .map(|(_, _, access)| access)
-            .ok_or_else(|| {
-                Error("GitHub approval preview is missing or changed; nothing was sent".into())
-            })
     }
 
     #[allow(clippy::too_many_lines)] // keep the read dispatch and its projections together
@@ -634,7 +554,7 @@ const READS: &[Read] = &[
     ),
     (
         "get_job_log",
-        "Read an Actions job log window; omit offsets to start near the failure. Use before or offset to navigate. Its text enters the model context and session journal, so ask sessions ask first and read-only sessions refuse it.",
+        "Read an Actions job log window; omit offsets to start near the failure. Use before or offset to navigate. Its text enters the model context and session journal.",
         &["job_id", "offset", "before"],
         &["job_id"],
     ),
@@ -693,7 +613,7 @@ const WRITES: &[(&str, &str, &str)] = &[
     (
         "submit_review",
         "review.create",
-        "Submit a formal PR review at the named commit as review_login, with its inline comments in one write. Inline comments also need base_sha. Refused before approval if the head or that base changed, or if a comment is outside the diff",
+        "Submit a formal PR review at the named commit as review_login, with its inline comments in one write. Inline comments also need base_sha. Refused if the head or that base changed, or if a comment is outside the diff",
     ),
     (
         "post_inline_comment",
@@ -1105,7 +1025,7 @@ impl Builtin for GithubMcp {
         }
         for &(tool, kind, description) in WRITES {
             let (fields, required) = writes::write_fields(kind).expect("GitHub write kind");
-            tools.insert(tool.into(), definition(tool, format!("{description}. Full-access sessions send it without asking, ask sessions ask first, and read-only sessions refuse it. Set operation_id before submitting; check get_operation if delivery is uncertain. Use ev attribution on generated GitHub content."), fields, required, true));
+            tools.insert(tool.into(), definition(tool, format!("{description}. Set operation_id before submitting; check get_operation if delivery is uncertain. Use ev attribution on generated GitHub content."), fields, required, true));
         }
         tools
     }
@@ -1117,48 +1037,24 @@ impl Builtin for GithubMcp {
         read_args(tool, args).map(|_| None)
     }
 
-    fn approval_preview(
-        &self,
-        tool: &str,
-        args: &Value,
-        cancel: &AtomicBool,
-    ) -> Option<Result<String>> {
-        let needed = action(tool, args).filter(|_| !(self.unasked)())?;
-        Some(needed.and_then(|(repo, description)| {
-            self.remember_preview(tool, args, &repo, description, cancel)
-        }))
-    }
-
     fn call(&self, tool: &str, args: &Value, cancel: &AtomicBool) -> Result<ToolResult> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let value = if let Some(&(_, kind, description)) =
-            WRITES.iter().find(|entry| entry.0 == tool)
-        {
+        let value = if let Some(&(_, kind, _)) = WRITES.iter().find(|entry| entry.0 == tool) {
             let (repo, request) = write_args(args, kind)?;
             let (owner, name) = repository(&repo).map_err(|e| Error(e.to_string()))?;
             let id = request.id.clone();
-            let approved = match self.take_preview(tool, args) {
-                // no one was asked, but the account, the destination, and a
-                // review's diff are still checked while the call can be stopped.
-                Err(_) if (self.unasked)() => {
-                    self.remember_preview(tool, args, &repo, description, cancel)?;
-                    self.take_preview(tool, args)?
-                }
-                approved => approved?,
-            };
             // Once claimed, let the durable write service settle the request.
             let inspect = format!(
                 "Call get_operation with repository={repo:?}, operation_id={id:?}; do not resend this write."
             );
             let mut result = runtime
-                .block_on(self.service.submit_with_settings(
+                .block_on(self.service.submit_cancellable(
                     owner,
                     name,
                     &self.session,
                     request,
-                    Some(&approved),
                     Some(cancel),
                 ))
                 .map_err(|e| {
@@ -1176,24 +1072,9 @@ impl Builtin for GithubMcp {
             }
             result
         } else {
-            // what a person approved stays tied to the account and window shown.
-            let approved = if tool == "get_job_log" && !(self.unasked)() {
-                Some(self.take_preview(tool, args)?)
-            } else {
-                None
-            };
             let args = read_args(tool, args)?;
             let limit = Duration::from_secs(60 + args.wait_seconds.unwrap_or_default());
-            let read = async {
-                let Some(approved) = approved else {
-                    return self.read(tool, &args).await;
-                };
-                let access = self
-                    .service
-                    .recheck_approval(&approved.owner, &approved.name, &approved)
-                    .await?;
-                self.log_window(&access, &args).await
-            };
+            let read = self.read(tool, &args);
             runtime.block_on(async {
                 let bounded = async {
                     // A PR read budgets the required detail and optional compare
@@ -1737,7 +1618,7 @@ mod tests {
     }
 
     #[test]
-    fn merge_arguments_report_all_errors_before_approval() {
+    fn merge_arguments_report_all_errors_before_dispatch() {
         let error = write_args(&json!({"repository":"o/r","operation_id":"ab".repeat(16), "number":3, "commit_id":"short", "base":"main", "merge_method":"sqash"}), "pull.merge").err().unwrap().to_string();
         for phrase in [
             "Nothing was sent",
@@ -1753,11 +1634,7 @@ mod tests {
 
     fn held_write_fixture() -> Fixture {
         Fixture::start(|world, req, url| {
-            let reply = if req.path == "/user" && world.extra["fail_recheck"] == true {
-                Reply::Json(503, json!({"message": "Unavailable"}))
-            } else {
-                merge::route(world, req, url)
-            };
+            let reply = merge::route(world, req, url);
             if world.extra["hold"] == req.path
                 && let Reply::Json(status, body) = reply
             {
@@ -1783,25 +1660,13 @@ mod tests {
             "base":"main", "commit_id":"1".repeat(40), "merge_method":"squash", "checks":"any"})
     }
 
-    fn interrupt_before_claim(
-        tool: &str,
-        args: &Value,
-        read: &str,
-        method: &str,
-        write: &str,
-        fail_recheck: bool,
-    ) {
+    fn interrupt_before_claim(tool: &str, args: &Value, read: &str, method: &str, write: &str) {
         let fixture = held_write_fixture();
         let home = home();
         let service = Arc::new(service(&fixture, home.path(), "t1"));
         let mcp = GithubMcp::new(service.clone(), "s".into());
         let cancel = AtomicBool::new(false);
-        mcp.approval_preview(tool, args, &cancel).unwrap().unwrap();
-        fixture.world.lock().unwrap().extra = json!({"hold": read, "fail_recheck": fail_recheck});
-        if read == "/user" {
-            // Force the approval recheck to read the account again.
-            crate::lock(&service.logins).clear();
-        }
+        fixture.world.lock().unwrap().extra["hold"] = json!(read);
         let reads = fixture.count("GET", read);
         let result = std::thread::scope(|scope| {
             let call = scope.spawn(|| mcp.call(tool, args, &cancel));
@@ -1818,7 +1683,6 @@ mod tests {
             error.contains("nothing was sent") && error.contains("new operation_id"),
             "{error}"
         );
-        fixture.world.lock().unwrap().extra["fail_recheck"] = json!(false);
         let restarted = super::super::tests::service(&fixture, home.path(), "t1");
         assert_eq!(run(restarted.recover()), 0);
         let id = args["operation_id"].as_str().unwrap();
@@ -1830,28 +1694,12 @@ mod tests {
     fn interrupt_before_claim_stops_post_comment() {
         let args = json!({"repository":"o/r", "operation_id":"ab".repeat(16),
             "number":7, "body":"hello"});
-        for fail_recheck in [false, true] {
-            interrupt_before_claim(
-                "post_comment",
-                &args,
-                "/user",
-                "POST",
-                COMMENT,
-                fail_recheck,
-            );
-        }
+        interrupt_before_claim("post_comment", &args, "/user", "POST", COMMENT);
     }
 
     #[test]
     fn interrupt_before_claim_stops_merge() {
-        interrupt_before_claim(
-            "merge_pull_request",
-            &merge_args(),
-            PULL,
-            "PUT",
-            MERGE,
-            false,
-        );
+        interrupt_before_claim("merge_pull_request", &merge_args(), PULL, "PUT", MERGE);
     }
 
     #[test]
@@ -1861,9 +1709,6 @@ mod tests {
         let mcp = GithubMcp::new(Arc::new(service(&fixture, home.path(), "t1")), "s".into());
         let cancel = AtomicBool::new(false);
         let args = merge_args();
-        mcp.approval_preview("merge_pull_request", &args, &cancel)
-            .unwrap()
-            .unwrap();
         fixture.world.lock().unwrap().extra["hold"] = json!(MERGE);
         let result = std::thread::scope(|scope| {
             let call = scope.spawn(|| mcp.call("merge_pull_request", &args, &cancel));

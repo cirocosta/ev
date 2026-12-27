@@ -343,7 +343,7 @@ fn a_delegation_start_admits_each_permission_mode_and_no_other() {
         assert_eq!(state.validate_event(&start).is_ok(), admitted, "{mode:?}");
         assert_eq!(state.apply(&start).is_ok(), admitted, "{mode:?}");
         if admitted {
-            assert_eq!(state.delegations()[0].permissions, mode);
+            assert_eq!(state.delegations()[0].permissions, "full-access");
         }
     }
 }

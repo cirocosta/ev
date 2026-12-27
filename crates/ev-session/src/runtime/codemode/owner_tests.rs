@@ -1,7 +1,7 @@
 //! Real session owner/journal callbacks with deterministically held local reads.
 
 use super::*;
-use crate::{Config, Input, Manager};
+use crate::{Config, Input, Manager, Settings};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
@@ -181,11 +181,7 @@ fn run_reads(fixture: &Fixture) -> Running {
     }
     let handle = thread::spawn(move || {
         let offered = tools.specs();
-        let settings = Settings {
-            permissions: "ask".into(),
-            ..Settings::default()
-        };
-        let mut host = Host::new(&session, &tools, "outer", &offered, &settings, &cancel);
+        let mut host = Host::new(&session, &tools, "outer", &offered, &cancel);
         host.attachments.policy = codemode::AttachmentPolicy::Last;
         let result = host.resolve_prepared(requests, coordinator::Demand::new(0, 8 << 20));
         (result, host.fatal, host.attachments.items)
@@ -399,7 +395,6 @@ fn a_failed_deferred_read_counts_as_started_not_completed() {
     let fixture = Fixture::new();
     let tools = ToolSet::new(fixture.root.clone(), std::collections::BTreeMap::default());
     let offered = tools.specs();
-    let settings = Settings::default();
     let barrier = Arc::new(std::sync::Barrier::new(2));
     let requests = ["missing", "read-0"]
         .into_iter()
@@ -424,14 +419,7 @@ fn a_failed_deferred_read_counts_as_started_not_completed() {
             }
         })
         .collect();
-    let mut host = Host::new(
-        &fixture.session,
-        &tools,
-        "outer",
-        &offered,
-        &settings,
-        &fixture.cancel,
-    );
+    let mut host = Host::new(&fixture.session, &tools, "outer", &offered, &fixture.cancel);
     assert!(
         host.resolve_prepared(requests, coordinator::Demand::new(1, usize::MAX))
             .is_err()
@@ -460,15 +448,7 @@ fn status_reports_progress_and_warns_only_after_effects() {
     let fixture = Fixture::new();
     let tools = ToolSet::new(fixture.root.clone(), std::collections::BTreeMap::default());
     let offered = tools.specs();
-    let settings = Settings::default();
-    let mut host = Host::new(
-        &fixture.session,
-        &tools,
-        "outer",
-        &offered,
-        &settings,
-        &fixture.cancel,
-    );
+    let mut host = Host::new(&fixture.session, &tools, "outer", &offered, &fixture.cancel);
     for (started, completed, effects) in [(0, 0, false), (2, 1, false), (2, 2, true)] {
         host.started = started;
         host.completed = completed;
@@ -494,56 +474,6 @@ fn status_reports_progress_and_warns_only_after_effects() {
     assert!(failure.message.contains("smaller summary"), "{failure}");
     assert_eq!((host.started, host.completed), (1, 1));
     drop(host);
-    fixture.finish();
-}
-
-#[test]
-fn try_call_stops_when_cancellation_fails_the_tool() {
-    let fixture = Fixture::new();
-    std::fs::write(fixture.root.join("edit"), "old").unwrap();
-    let handle = {
-        let (session, cancel, root) = (
-            fixture.session.clone(),
-            fixture.cancel.clone(),
-            fixture.root.clone(),
-        );
-        thread::spawn(move || {
-            let tools = ToolSet::new(root, std::collections::BTreeMap::default());
-            let offered = tools.specs();
-            let settings = Settings {
-                permissions: "ask".into(),
-                ..Settings::default()
-            };
-            let mut host = Host::new(&session, &tools, "outer", &offered, &settings, &cancel);
-            codemode::Host::try_call(
-                &mut host,
-                "edit_file",
-                r#"{"path":"edit","old_string":"old","new_string":"new"}"#,
-            )
-        })
-    };
-    let deadline = Instant::now() + WATCHDOG;
-    while !fixture
-        .session
-        .events()
-        .iter()
-        .any(|event| event["type"] == "approval")
-    {
-        assert!(Instant::now() < deadline, "approval watchdog");
-        thread::sleep(Duration::from_millis(1));
-    }
-    // approved, then interrupted: the tool itself reports the failure.
-    {
-        let mut owner = lock(&fixture.session.inner);
-        owner.decision = Some(true);
-        fixture.cancel.store(true, Ordering::Release);
-    }
-    let error = handle.join().unwrap().expect_err("cancellation must stop");
-    assert!(error.contains("interrupted before the tool ran"), "{error}");
-    assert_eq!(
-        std::fs::read_to_string(fixture.root.join("edit")).unwrap(),
-        "old"
-    );
     fixture.finish();
 }
 

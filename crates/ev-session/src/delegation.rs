@@ -1017,30 +1017,6 @@ impl Session {
         )
         .is_ok()
     }
-    /// Forward the approval `child` waits for in the task's turn, or
-    /// withdraw one it no longer waits for.
-    pub(crate) fn reconcile_child_approval(
-        &self,
-        child: &Session,
-        id: &str,
-        task_turn: Option<&str>,
-    ) {
-        // read the child under the parent's lock: unlocked, a decision
-        // forwarded meanwhile would let a stale approval be raised again.
-        let mut owner = lock(&self.inner);
-        if owner.forwarding || owner.stopping {
-            return;
-        }
-        let approval = {
-            let source = lock(&child.inner);
-            source
-                .state
-                .approval
-                .clone()
-                .filter(|_| source.state.turn.as_deref() == task_turn)
-        };
-        self.reconcile_approval_locked(&mut owner, id, approval);
-    }
 }
 /// The `key` list of a new task's scope, each item trimmed: none when
 /// absent, else at most `SCOPE_ITEMS` one-line items of 1 to
@@ -1681,13 +1657,6 @@ impl Session {
                                         session.broadcast(&mut owner, crate::frame("child.activity", "child_activity", activity));
                                     }
                                     terminal = info["ended"].is_object() && info["turn"].as_str().is_none_or(str::is_empty);
-                                    if !owner.forwarding {
-                                        session.reconcile_approval_locked(&mut owner, &id,
-                                            (!terminal && info["approval"].is_object()).then(|| info["approval"].clone()));
-                                    } else if terminal {
-                                        terminal = false;
-                                        return;
-                                    }
                                     if terminal {
                                         let status = text(&info["ended"], "status");
                                         let error = text(&info["ended"], "error");
@@ -1736,42 +1705,5 @@ impl Session {
             &mut owner,
             crate::frame("child.activity", "child_activity", activity),
         );
-    }
-
-    fn finish_delegated_approval(&self, id: &str) {
-        let mut owner = lock(&self.inner);
-        while owner.forwarding && !owner.stopping {
-            owner = self
-                .changed
-                .wait(owner)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
-        if !owner.stopping {
-            self.reconcile_approval_locked(&mut owner, id, None);
-        }
-    }
-
-    fn reconcile_approval_locked(&self, owner: &mut Inner, id: &str, approval: Option<Value>) {
-        let current = owner
-            .state
-            .approval
-            .clone()
-            .filter(|a| text(a, "delegation") == id);
-        if current.is_none() && approval.is_none() {
-            return;
-        }
-        if let Some(current) = current
-            && approval
-                .as_ref()
-                .is_none_or(|a| text(a, "id") != text(&current, "id"))
-        {
-            let _=self.append(owner,"decision","decision",json!({"approval":current["id"],"approved":false,"reason":"the child no longer waits for this approval"}),AppendClass::Normal);
-        }
-        if owner.state.approval.is_none()
-            && let Some(mut approval) = approval
-        {
-            approval["delegation"] = json!(id);
-            let _ = self.append(owner, "approval", "approval", approval, AppendClass::Normal);
-        }
     }
 }

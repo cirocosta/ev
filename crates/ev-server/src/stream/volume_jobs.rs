@@ -123,21 +123,14 @@ pub(crate) fn start(
         environment: effective_environment,
     };
     register(app, id, job, DEADLINE, move |cancel, progress, recorded| {
-        let permissions = launch["settings"]["permissions"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
         let session = if early {
             manager.create_volumes_early(launch, environment, cancel, progress, &|session| {
-                // a refusal here comes again with the result.
-                if let Ok(info) = session.created(&permissions) {
-                    recorded(&info);
-                }
+                recorded(&session.info());
             })
         } else {
             manager.create_volumes(launch, environment, cancel, progress)
         };
-        session?.created(&permissions).map_err(Into::into)
+        Ok(session?.info())
     })
 }
 

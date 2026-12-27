@@ -27,15 +27,7 @@ pub(super) struct Attempt {
 
 impl Ui<'_> {
     fn shell_restriction(&self) -> Option<(&'static str, &'static str)> {
-        if self.state.session.settings.permissions == ev_protocol::PERMISSIONS_READ_ONLY
-            || self.state.session.settings.permissions.is_empty()
-                && self.session.permissions == ev_protocol::PERMISSIONS_READ_ONLY
-        {
-            Some((
-                "read-only",
-                "ev: this session is read-only; shell command kept in the draft",
-            ))
-        } else if self.planning {
+        if self.planning {
             Some((
                 "Plan mode",
                 "ev: turn off Plan mode before running a shell command; draft kept",

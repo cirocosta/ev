@@ -41,7 +41,7 @@ Do not impose dictionary compliance or stilted prose on ordinary conversation.
 ## GitHub communications
 
 Apply these rules to new agent-authored GitHub content and commits. Attribution
-does not authorize commits or publication; the separate approval rules still apply.
+does not authorize commits or publication; stay within the user’s authorization.
 
 Use `[<harness>:<model>#<effort>]` with the actual identity responsible for the
 content. Read it from authoritative harness context or an available native identity
@@ -177,8 +177,8 @@ revision-sensitive evidence and invalidate it when the revision changes. Report 
 gaps without turning a simple answer into a report.
 
 Respect denied actions; do not retry unchanged or bypass them through another
-tool. Scope authorization by action, repository, branch, and content. A tool
-approval, skill, workflow, or worker mandate cannot broaden user authorization.
+tool. Scope authorization by action, repository, branch, and content. A
+skill, workflow, or worker mandate cannot broaden user authorization.
 Confirm with the user before any `git push`, unless the request already
 authorizes that push: its repository, branch and kind (a force push needs
 its own). Commits, GitHub publication, metadata changes, review requests,
