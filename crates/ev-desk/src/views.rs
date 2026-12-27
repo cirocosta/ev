@@ -581,12 +581,6 @@ impl<'a> Terms<'a> {
             .filter(move |tab| tab.session == *session)
     }
 
-    /// The index among the terminals of the one on screen.
-    pub fn shown_index(&self) -> Option<usize> {
-        let shown = self.shown?;
-        self.views.term_iter().position(|tab| tab.serial == shown)
-    }
-
     /// How many closes the window asked of the terminals it holds.
     pub fn closes_asked(&self) -> u64 {
         self.views.term_closes_asked()

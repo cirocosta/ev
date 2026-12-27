@@ -1518,10 +1518,6 @@ impl Desk {
             persist.arrangement(self.saved_arrangement());
             persist.files(&self.open_files());
             persist.views(&self.open_views());
-            persist.terminals(
-                self.views.term_ids().map(|(key, id)| (key, &**id)),
-                self.terms().shown_index(),
-            );
             self.tabs_dirty = false;
         }
         anchors_saved
