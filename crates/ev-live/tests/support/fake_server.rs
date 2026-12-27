@@ -1226,9 +1226,8 @@ async fn file_route(
             }
             Some((content, version)) => {
                 let mut body = json!({"path": wanted, "content": content, "version": version});
-                if known.is_some() {
+                if query.split('&').any(|part| part == "git_head=defer") {
                     body["head_version"] = json!(version);
-                    body["conditional"] = json!(true);
                 }
                 respond(stream, 200, &json_type, body.to_string().as_bytes()).await
             }

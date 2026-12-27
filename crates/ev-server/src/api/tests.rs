@@ -5382,11 +5382,10 @@ async fn deferred_file_head_is_bound_to_the_resolved_working_version() {
     assert_eq!(calls(), 0, "deferred read ran Git");
     assert_eq!(working["content"], "working");
     assert!(working.get("git_head").is_none());
-    assert!(working.get("conditional").is_none());
     let first_check = read("path=alias&git_head=defer&known_version=").await;
-    assert_eq!(first_check["conditional"], true);
     let changed_check = read("path=alias&git_head=defer&known_version=older").await;
-    assert_eq!(changed_check["conditional"], true);
+    assert_eq!(first_check, working);
+    assert_eq!(changed_check, working);
     let version = working["version"].as_str().unwrap();
     let conditional = format!("{url}?path=alias&git_head=defer&known_version={version}");
     assert_eq!(get(conditional.clone(), StatusCode::OK).await, Value::Null);
@@ -5399,7 +5398,6 @@ async fn deferred_file_head_is_bound_to_the_resolved_working_version() {
     assert!(calls() > 0, "the counter must see combined reads");
     assert_eq!(working["version"], combined["version"]);
     assert!(combined.get("head_version").is_none());
-    assert!(combined.get("conditional").is_none());
     assert_eq!(combined["git_head"], "first");
     assert_eq!(
         head("alias", &working).await,
