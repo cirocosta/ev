@@ -1182,7 +1182,7 @@ impl FeedTab {
         self.list.get(at).map(|row| row.rev())
     }
 
-    pub(crate) fn sync_agent_names(&mut self, authority: Option<&Arc<AgentAuthority>>) {
+    pub(crate) fn sync_agent_names(&mut self, authority: Option<&AgentAuthority>) {
         if self.agents.is_empty() {
             self.agents_dirty = false;
             self.agent_authority = None;

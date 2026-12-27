@@ -12,18 +12,18 @@ use crate::feed::model::AgentNames;
 /// Current name authority, shared by every pane in the window. The reader
 /// keeps only resolved titles, not this global directory and tab snapshot.
 pub(crate) struct AgentAuthority {
-    // A feed can skip label work without retaining a stale directory.
-    pub(super) revision: Arc<()>,
     directory: Arc<DirectorySnap>,
     loaded: Arc<[(SessionKey, SessionKey, Arc<str>)]>,
+    // A feed can skip label work without retaining a stale directory.
+    pub(super) revision: Arc<()>,
 }
 
 impl AgentAuthority {
     pub(crate) fn update<'a, I: Iterator<Item = (&'a SessionKey, &'a SessionKey, &'a str)>>(
-        old: Option<&Arc<Self>>,
+        old: Option<&Self>,
         directory: Arc<DirectorySnap>,
         loaded: impl Fn() -> I,
-    ) -> Option<Arc<Self>> {
+    ) -> Option<Self> {
         let same_loaded = old.is_some_and(|old| {
             let mut current = loaded();
             old.loaded.iter().all(|(key, parent, title)| {
@@ -49,11 +49,11 @@ impl AgentAuthority {
                 .map(|(key, parent, title)| (key.clone(), parent.clone(), title.into()))
                 .collect()
         };
-        Some(Arc::new(Self {
+        Some(Self {
             directory,
             loaded,
             revision,
-        }))
+        })
     }
 
     /// Only exact parent/child authority can supply the title. The short
