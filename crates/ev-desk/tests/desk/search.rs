@@ -72,6 +72,32 @@ fn matching_is_exact_and_case_sensitive_over_messages_and_answers() {
 }
 
 #[test]
+fn the_first_match_is_highlighted_before_the_reader_steps() {
+    use ev_desk::theme::slots;
+    use ev_draw::color::Paint;
+
+    let mut rig = Rig::with_journal(&journal(&[("first folio", "last folio")]));
+    search_for(&mut rig, "folio");
+    assert_eq!(count(&mut rig), "1 of 2");
+    let mut highlights: Vec<_> = rig
+        .script
+        .handler()
+        .presenter()
+        .0
+        .resolved()
+        .filter_map(|(item, at)| {
+            let paint = item.fill_paint();
+            let selected = paint == Paint::indexed(slots::MATCH_CURRENT);
+            (selected || paint == Paint::indexed(slots::MATCH))
+                .then(|| (item.rect().y + at.offset[1], selected))
+        })
+        .collect();
+    highlights.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(highlights.len(), 2);
+    assert!(highlights[0].1 && !highlights[1].1, "{highlights:?}");
+}
+
+#[test]
 fn while_searching_a_letter_before_n_in_one_frame_hands_nothing_to_the_box() {
     let mut rig = Rig::with_journal(&journal(&[("one a", "two a"), ("three a", "four a")]));
     search_for(&mut rig, "a");
