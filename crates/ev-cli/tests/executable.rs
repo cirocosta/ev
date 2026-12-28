@@ -3764,6 +3764,9 @@ fn close_replay_requires_the_same_complete_receipt() {
         "absent",
         "conflicting phase",
         "no selected receipt",
+        "changed volume",
+        "missing volume",
+        "removed without a volume",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -3781,6 +3784,14 @@ fn close_replay_requires_the_same_complete_receipt() {
         if case == "conflicting phase" {
             row["archive"]["volume_cleanup"] = json!("reclaimed");
         }
+        // a receipt for a removed workspace, so only the volume can be wrong.
+        if case.ends_with("volume") {
+            row["archive"] =
+                json!({"complete":true,"keep_workspace":false,"volume_cleanup":"reclaimed"});
+        }
+        if case == "removed without a volume" {
+            row["volume"] = Value::Null;
+        }
         let mut exact = row.clone();
         match case {
             "replaced" => exact["incarnation"] = json!("replacement"),
@@ -3789,6 +3800,10 @@ fn close_replay_requires_the_same_complete_receipt() {
             "missing" => exact["archive"] = Value::Null,
             "incomplete" => exact["archive"]["complete"] = json!(false),
             "changed choice" => exact["archive"]["keep_workspace"] = json!(false),
+            "changed volume" => {
+                exact["volume"]["handle"] = json!("fedcba9876543210fedcba9876543210");
+            }
+            "missing volume" => exact["volume"] = Value::Null,
             _ => {}
         }
         let get = format!("GET /v1/sessions/{id}");
