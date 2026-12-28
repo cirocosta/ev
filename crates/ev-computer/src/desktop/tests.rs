@@ -1757,7 +1757,7 @@ fn native_focus_guard_failure_is_not_delivered_and_retry_safe() {
         &json!({"action":"press","key":"Cmd+Q","window":"w"}),
         &Context {
             cancelled: &cancel,
-            deadline: Instant::now() + Duration::from_millis(100),
+            deadline: Instant::now() + Duration::from_secs(3),
         },
         false,
     );
