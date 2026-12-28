@@ -4639,7 +4639,7 @@ fn show_fails_without_a_turn_that_ended() {
 
 /// A closed session takes no more input; its answer is still to be read.
 #[test]
-fn show_reads_a_closed_session() {
+fn show_and_wait_read_a_closed_session() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     local_home(root);
@@ -4659,8 +4659,9 @@ fn show_reads_a_closed_session() {
     assert_eq!(shown.stdout, asked.stdout);
     assert_eq!(String::from_utf8_lossy(&shown.stderr), "");
     let ends = turn_ends(root, &id);
+    let answer = json_result(&checked(show(root, &["--json", &id])).stdout);
     assert_eq!(
-        json_result(&checked(show(root, &["--json", &id])).stdout),
+        answer,
         json!({
             "session": id,
             "turn": ends[0]["id"],
@@ -4669,6 +4670,11 @@ fn show_reads_a_closed_session() {
             "usage": usage_of(&ends),
         })
     );
+    let waited = checked(run(root, &["wait", "--json", &id]));
+    assert_eq!(json_result(&waited.stdout), answer);
+    let missing = run(root, &["wait", "--turn", "missing", &id]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no such turn missing"));
     let shown = checked(show(root, &["--transcript", &id]));
     assert_eq!(
         String::from_utf8_lossy(&shown.stdout),

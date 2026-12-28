@@ -212,7 +212,7 @@ enum Completion {
     Question(Question),
 }
 
-/// Replay once and follow the same stream. At the live boundary, select
+/// Replay once and follow the same stream. At the end of replay, select
 /// the active turn (or the last end), and only then report pending questions.
 struct TurnWait<'a> {
     session: &'a SessionInfo,
@@ -327,8 +327,8 @@ impl<'a> TurnWait<'a> {
         {
             return Err(discarded_input());
         }
-        if event.kind == TYPE_LIVE {
-            self.live = true;
+        // a closed journal ends the follow at close, before any live frame.
+        if event.kind == TYPE_LIVE || event.kind == TYPE_CLOSE && !self.live {
             if self.target.is_none() {
                 self.target = self.state.turn.clone();
                 if self.target.is_none() {
@@ -345,6 +345,14 @@ impl<'a> TurnWait<'a> {
             {
                 return Err(Error::Message(format!("no such turn {target}")));
             }
+        }
+        if event.kind == TYPE_CLOSE {
+            return Err(Error::Message(
+                "session closed before the turn ended".into(),
+            ));
+        }
+        if event.kind == TYPE_LIVE {
+            self.live = true;
             if !self.interrupt && self.target == self.state.turn {
                 crate::turn::report_retry(event, &mut self.last_retry);
             }
@@ -356,11 +364,6 @@ impl<'a> TurnWait<'a> {
             && let Some(question) = &self.state.question
         {
             return Ok(Some(Completion::Question(question.clone())));
-        }
-        if event.kind == TYPE_CLOSE && self.live {
-            return Err(Error::Message(
-                "session closed before the turn ended".into(),
-            ));
         }
         Ok(None)
     }
