@@ -1810,6 +1810,18 @@ fn building_an_object_in_a_reduce_is_linear_in_values() {
 }
 
 #[test]
+fn released_debugger_value_cannot_be_encoded() {
+    use crate::value::{Value, encode_within, show};
+    let released = Value::Released;
+    assert_eq!(show(&released, 64), "<released>");
+    let mut out = String::new();
+    assert!(encode_within(&released, &mut out, 64).is_err());
+    assert!(out.is_empty());
+    let nested = Value::array(vec![released]).unwrap();
+    assert!(encode_within(&nested, &mut out, 64).is_err());
+}
+
+#[test]
 fn building_an_object_through_a_function_is_linear_in_values() {
     let keys = (0..2000).map(|i| format!("k{i}")).collect::<Vec<_>>();
     let keys = format!(r#"(split "{}" ",")"#, keys.join(","));
