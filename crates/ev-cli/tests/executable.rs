@@ -1539,7 +1539,7 @@ fn close_retries_owned_cleanup_from_a_fresh_client_without_restarting() {
     let handle = &owner.volume.as_ref().unwrap().handle;
     let export = run(root, &["volumes", "export", handle]);
     assert!(!export.status.success());
-    assert!(export.stdout.is_empty());
+    assert_eq!(export.stdout, b"");
     let warning = String::from_utf8_lossy(&export.stderr);
     assert!(warning.contains(id), "{warning}");
     assert!(warning.contains("ev close discards"), "{warning}");
