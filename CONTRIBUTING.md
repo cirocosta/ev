@@ -80,6 +80,8 @@ toolkit crates pinned to the same [ev-ui revision](https://github.com/cirocosta/
 
 - For shell and Swift changes, use `make shell-check` and
   `make swift-check SWIFTFORMAT=/path/to/swiftformat` (SwiftFormat 0.64.4).
+- For [ev Assistant on Mac](docs/macos.md), follow the
+  [build and test instructions](apps/macos/README.md).
 - For browser changes, set `EV_BROWSER_TEST_CHROME` to the browser's
   absolute path and run `cargo test -p ev-browser -- --ignored`.
 - Verify live desktop control and audio separately with a disposable
