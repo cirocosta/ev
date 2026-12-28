@@ -116,6 +116,14 @@ package struct Profile: Identifiable, Decodable, Hashable, Sendable {
     package let instructions: String
     package let project: String?
     package let revision: String
+
+    package static func validName(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The server rejects control scalars. Foundation's control
+        // character set also includes joiners used in ordinary names.
+        return (1 ... 128).contains(trimmed.utf8.count) &&
+            !trimmed.unicodeScalars.contains { $0.properties.generalCategory == .control }
+    }
 }
 
 package struct CatalogEntry: Decodable, Equatable, Sendable {

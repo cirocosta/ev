@@ -4,6 +4,16 @@ import Testing
 
 private let original = Profile(id: newID(), name: "Notes", instructions: "Before", project: nil, revision: "v1")
 
+@Test func `profile names allow joiners and reject control scalars`() {
+    #expect(Profile.validName("گزارش\u{200C}ها"))
+    #expect(Profile.validName("Notes\u{200D}QA"))
+    #expect(Profile.validName(String(repeating: "é", count: 64)))
+    #expect(!Profile.validName(String(repeating: "é", count: 65)))
+    #expect(!Profile.validName(" \t "))
+    #expect(!Profile.validName("Build\nLogs"))
+    #expect(!Profile.validName("Build\u{0080}Logs"))
+}
+
 private func config(_ profile: Profile) -> Data {
     Data("""
     {"id":"\(profile.id)","name":"\(profile.name)","instructions":"\(profile.instructions)",
