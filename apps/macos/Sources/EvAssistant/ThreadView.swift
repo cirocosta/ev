@@ -149,14 +149,18 @@ private struct ConversationView: View {
             .padding(.horizontal, 18).padding(.bottom, 17).padding(.top, 5)
             .frame(maxWidth: .infinity)
             .onChange(of: view.question?.id, initial: true) { previous, question in
+                let editor = (NSApp.keyWindow ?? NSApp.mainWindow)?.firstResponder as? NSTextView
+                // leave search fields and text composition alone.
+                if focus == nil && editor != nil || editor?.hasMarkedText() == true {
+                    return
+                }
                 if question == nil {
                     // a second Return must not submit a draft left behind the form.
-                    focus = previous != nil && page.draft.hasContent ? nil : .message
-                } else {
-                    let editor = NSApp.keyWindow?.firstResponder as? NSTextView
-                    if focus != .message || page.draft.text.isEmpty && editor?.hasMarkedText() != true {
-                        focus = .answer(0)
+                    if focus != .message {
+                        focus = previous != nil && page.draft.hasContent ? nil : .message
                     }
+                } else if focus != .message || page.draft.text.isEmpty {
+                    focus = .answer(0)
                 }
             }
         }
