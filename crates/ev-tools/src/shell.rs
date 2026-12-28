@@ -1206,7 +1206,15 @@ mod construction_tests {
             "thread 'expected' panicked at fixture.rs:1\n",
             "error: could not compile `x` (lib) due to 1 previous error\n",
             "noise: error[E0308]\nerr\nerrors\nerror[E0308]: mismatch\n",
+            // a line that starts like a failure and is none, then one that
+            // is, on a last line with no end.
+            "test result: ok\ntest result: FAILED",
+            "thread 'main' slept\n\"thread 'a' panicked at x.rs\"\nthread 'b' panicked at",
+            "Traceback (most\r\n\n  \n--- FAIL: TestExample",
         ] {
+            let mut bytes = FailureOutput::default();
+            text.bytes().for_each(|byte| bytes.read(&[byte]));
+            assert!(bytes.seen, "{text:?}");
             for split in 0..=text.len() {
                 let mut diagnostic = FailureOutput::default();
                 diagnostic.read(&text.as_bytes()[..split]);
@@ -1218,7 +1226,12 @@ mod construction_tests {
         for text in [
             "src/x.rs:3:    panic!(\"panicked at\");\n",
             "grep: panicked at\n",
+            "\"thread 'main' panicked at x.rs:1\"\n> thread 'main' panicked at x.rs:1",
+            "thread 'main' slept\npanicked at\nerror: could not\ntest result: FAIL\nED",
         ] {
+            let mut bytes = FailureOutput::default();
+            text.bytes().for_each(|byte| bytes.read(&[byte]));
+            assert!(!bytes.seen, "{text:?}");
             for split in 0..=text.len() {
                 let mut diagnostic = FailureOutput::default();
                 diagnostic.read(&text.as_bytes()[..split]);
