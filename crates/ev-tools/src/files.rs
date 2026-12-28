@@ -130,7 +130,7 @@ pub(crate) fn read_text_limit(path: &Path, limit: u64) -> Result<String> {
     // a sized buffer avoids regrowing; the file may still change size.
     let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).map_or(0, |n| n + 1));
     file.take(limit + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit || bytes.contains(&0) {
+    if bytes.len() as u64 > limit || memchr::memchr(0, &bytes).is_some() {
         return Err(ToolError(format!(
             "{} is not UTF-8 text of at most {limit} bytes",
             path.display()
