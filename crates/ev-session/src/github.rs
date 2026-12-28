@@ -150,6 +150,7 @@ type WatchKey = (String, String, Vec<(String, String)>);
 #[derive(Default)]
 struct WatchCache {
     answers: HashMap<WatchKey, (Answer, bool)>,
+    blocked_until: Option<Instant>,
 }
 
 impl WatchCache {
@@ -718,22 +719,27 @@ impl Service {
             request = request.header(IF_NONE_MATCH, etag);
         }
         let (status, headers, bytes) = Self::send_github(request, None, true).await?;
+        let answer = Answer {
+            status,
+            headers,
+            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        };
+        if let (_, Some(until)) = warm::Rate::feedback(&answer) {
+            let mut cache = crate::lock(watch);
+            cache.blocked_until = cache.blocked_until.max(Some(until));
+        }
         let answer = if status == StatusCode::NOT_MODIFIED
             && let Some(mut previous) = previous
         {
             // Keep pagination metadata when a 304 doesn't repeat it.
             for name in [ETAG, LINK] {
-                if let Some(value) = headers.get(&name) {
+                if let Some(value) = answer.headers.get(&name) {
                     previous.headers.insert(name, value.clone());
                 }
             }
             previous
         } else {
-            Answer {
-                status,
-                headers,
-                body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-            }
+            answer
         };
         if answer.status.is_success() && !answer.body.is_null() && answer.headers.contains_key(ETAG)
         {
