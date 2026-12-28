@@ -51,20 +51,20 @@ fn divider_node(pane: PaneId) -> Id {
     Id::within(Id::within(SCOPE, divider(pane)), Id::new("resize"))
 }
 
-/// One entry per presented list touched since the last build.
+/// One entry per presented list or feed touched since the last build.
 #[cfg(target_os = "macos")]
 #[derive(Default)]
 pub(crate) struct ListWheels {
-    lists: Vec<u64>,
+    lists: Vec<Resource>,
     /// A list exposes only a net offset. Never credit its pre-interrupt motion.
     blocked: usize,
 }
 
 #[cfg(target_os = "macos")]
 impl ListWheels {
-    fn record(&mut self, serial: u64) {
-        if !self.lists.contains(&serial) {
-            self.lists.push(serial);
+    pub(crate) fn record(&mut self, resource: Resource) {
+        if !self.lists.contains(&resource) {
+            self.lists.push(resource);
         }
     }
 
@@ -72,8 +72,8 @@ impl ListWheels {
         self.blocked = self.lists.len();
     }
 
-    pub(crate) fn eligible(&self, serial: u64) -> bool {
-        self.lists[self.blocked..].contains(&serial)
+    pub(crate) fn eligible(&self, resource: Resource) -> bool {
+        self.lists[self.blocked..].contains(&resource)
     }
 
     pub(crate) fn clear(&mut self) {
@@ -89,7 +89,7 @@ pub(crate) struct Workbench {
     layout_viewport: Size,
     pub visible: Vec<Resource>,
     #[cfg(target_os = "macos")]
-    pub last_transcript_scroll: Option<(u64, ev_host::Time)>,
+    pub last_scroll: Option<(Resource, ev_host::Time)>,
     #[cfg(target_os = "macos")]
     pub list_wheels: ListWheels,
     visible_resources: FxHashSet<Resource>,
@@ -107,6 +107,17 @@ pub(crate) struct Workbench {
     pub(crate) transcript_releasing: bool,
     scroll_line: f32,
     pointer: Option<Point>,
+}
+
+#[cfg(target_os = "macos")]
+impl Workbench {
+    /// Keeps the scroll lead for `resource`, which moved in this frame,
+    /// if a wheel moved it and nothing interrupted that wheel.
+    pub(crate) fn note_scroll(&mut self, ui: &Ui, resource: Resource) {
+        if ui.presentation_visible() && self.list_wheels.eligible(resource) {
+            self.last_scroll = Some((resource, ui.frame_time().now));
+        }
+    }
 }
 
 #[derive(Default)]
@@ -507,7 +518,8 @@ impl Desk {
                 && dy.is_finite()
                 && dy != 0.0
             {
-                self.workbench.list_wheels.record(view.serial);
+                let list = Resource::View(view.serial);
+                self.workbench.list_wheels.record(list);
             }
         }
     }

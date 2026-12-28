@@ -78,6 +78,8 @@ mod feed_place_replay;
 mod feed_questions;
 mod feed_restore;
 mod feed_scale;
+#[cfg(target_os = "macos")]
+mod feed_scroll_lead;
 mod feed_shell;
 mod feed_shell_bounds;
 mod feed_tools;
