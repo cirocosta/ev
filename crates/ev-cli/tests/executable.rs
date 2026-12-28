@@ -118,7 +118,11 @@ fn offline_help_version_and_invalid_host_flags_do_not_start_a_server() {
             .output()
             .unwrap(),
     );
-    assert!(String::from_utf8_lossy(&dictate.stdout).contains("ev dictate"));
+    let usage = String::from_utf8_lossy(&dictate.stdout);
+    assert!(usage.contains("ev dictate [--stdio] [--input FILE.wav]"));
+    for detail in ["24 kHz", "finish", "cancel", "EOF", "error", "exit 0"] {
+        assert!(usage.contains(detail), "{detail:?} missing from {usage}");
+    }
     let invalid = command(dir.path())
         .args(["stop", "--remote", "wrong"])
         .output()
