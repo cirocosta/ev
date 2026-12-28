@@ -78,7 +78,7 @@ func unchangedIsAboutTheListItsRequestNamed() async throws {
 }
 
 private func info(_ name: String) throws -> ServerInfo {
-    try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":11,"name":"\#(name)"}"#.utf8))
+    try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":12,"name":"\#(name)"}"#.utf8))
 }
 
 /// A machine renamed while its list stays as it was: the rows kept wear
