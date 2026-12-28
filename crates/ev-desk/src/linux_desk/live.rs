@@ -6,12 +6,12 @@ use ev_host::{
     Button, Event, Host, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, Script, Scroll,
     ScrollUnit, TextEvent, WindowId, code,
 };
-use ev_ui::Driver;
+use ev_ui::{App, Driver};
 
 use super::presenter::Preview;
 use crate::app::Desk;
 
-type PreviewScript = Script<Driver<Desk, Preview>>;
+pub(super) type PreviewScript<A = Desk> = Script<Driver<A, Preview>>;
 
 const KMOD_MODE: u16 = 0x4000; // SDL AltGr
 const DEMAND_INTERVAL: Duration = Duration::from_nanos(8_333_333);
@@ -50,49 +50,19 @@ pub(super) fn run(script: &mut PreviewScript, window: WindowId) -> io::Result<()
         script.advance(now - last);
         last = now;
         if let Some(native) = native {
-            match native.event {
-                SdlEvent::Close => break,
-                SdlEvent::Reveal => {
-                    visible = true;
-                    script.send(window, Event::Visibility(true));
-                    let size = script.handler().presenter().dimensions();
-                    configure(script, window, size, true)?;
-                }
-                SdlEvent::Hide => {
-                    visible = false;
-                    script.handler_mut().presenter_mut().configure(None)?;
-                    script.send(window, Event::Visibility(false));
-                }
-                SdlEvent::Resize(size) if visible => configure(script, window, size, false)?,
-                // the window lost pixels, so draw even an unchanged frame.
-                SdlEvent::Expose if visible => {
-                    script.handler_mut().force_present();
-                    request_frame(script, window);
-                }
-                event => {
-                    let stamped = script.host().now();
-                    if let Some(event) = input(
-                        script,
-                        &event,
-                        sdl_modifiers(native.modifiers),
-                        stamped,
-                        &mut held,
-                    ) {
-                        script.send(window, event);
-                    }
+            if matches!(native.event, SdlEvent::Close) {
+                break;
+            }
+            if !surface_event(script, window, &native.event, &mut visible)? {
+                let stamped = script.host().now();
+                let modifiers = sdl_modifiers(native.modifiers);
+                if let Some(event) = input(script, &native.event, modifiers, stamped, &mut held) {
+                    script.send(window, event);
                 }
             }
         }
         script.wake_pending();
-        if script.handler().presenter().reap()? && visible {
-            script.handler_mut().force_present();
-            request_frame(script, window);
-        }
-        let built = visible
-            && now >= next_frame
-            && script.handler().presenter().can_build()
-            && frame_requested(script, window)
-            && script.frame_now(window);
+        let built = frame(script, window, visible, now >= next_frame)?;
         // cursor changes aren't gated on a free graphics packet.
         if let Some(w) = script.window(window) {
             script.handler().presenter().set_cursor(w.cursor());
@@ -115,13 +85,62 @@ pub(super) fn run(script: &mut PreviewScript, window: WindowId) -> io::Result<()
     Ok(())
 }
 
-fn frame_requested(script: &PreviewScript, window: WindowId) -> bool {
+/// Handles what happens to the window itself. False for any other event.
+pub(super) fn surface_event<A: App>(
+    script: &mut PreviewScript<A>,
+    window: WindowId,
+    event: &SdlEvent,
+    visible: &mut bool,
+) -> io::Result<bool> {
+    match *event {
+        SdlEvent::Reveal => {
+            *visible = true;
+            script.send(window, Event::Visibility(true));
+            let size = script.handler().presenter().dimensions();
+            configure(script, window, size, true)?;
+        }
+        SdlEvent::Hide => {
+            *visible = false;
+            script.handler_mut().presenter_mut().configure(None)?;
+            script.send(window, Event::Visibility(false));
+        }
+        SdlEvent::Resize(size) if *visible => configure(script, window, size, false)?,
+        // the window lost pixels, so draw even an unchanged frame.
+        SdlEvent::Expose if *visible => {
+            script.handler_mut().force_present();
+            request_frame(script, window);
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// Collects finished frames, and builds the next one if it is `due`, wanted
+/// and has room.
+pub(super) fn frame<A: App>(
+    script: &mut PreviewScript<A>,
+    window: WindowId,
+    visible: bool,
+    due: bool,
+) -> io::Result<bool> {
+    if script.handler().presenter().reap()? && visible {
+        script.handler_mut().force_present();
+        request_frame(script, window);
+    }
+    Ok(visible
+        && due
+        && script.handler().presenter().can_build()
+        && frame_requested(script, window)
+        && script.frame_now(window))
+}
+
+fn frame_requested<A: App>(script: &PreviewScript<A>, window: WindowId) -> bool {
     script
         .window(window)
         .is_some_and(ev_host::ScriptWindow::frame_requested)
 }
 
-fn request_frame(script: &mut PreviewScript, window: WindowId) {
+pub(super) fn request_frame<A: App>(script: &mut PreviewScript<A>, window: WindowId) {
     if let Some(w) = script.host_mut().window(window) {
         w.request_frame();
     }
@@ -234,8 +253,8 @@ pub fn key_input<P: ev_ui::Presenter>(
     Some(key)
 }
 
-fn configure(
-    script: &mut PreviewScript,
+fn configure<A: App>(
+    script: &mut PreviewScript<A>,
     window: WindowId,
     size: SdlSize,
     repair: bool,

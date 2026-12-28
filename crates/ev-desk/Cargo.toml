@@ -90,6 +90,10 @@ png = "0.18"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# a second X11 client covers the native window and reads what it shows.
+x11rb = "0.13"
+
 [lints]
 workspace = true
 

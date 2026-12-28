@@ -1,26 +1,27 @@
 //! Experimental SDL/X11 Desk preview.
 
+use std::sync::{Arc, OnceLock};
+
+use ev_draw::arena::{Arena, DEFAULT_BLOCK_CAPACITY};
+use ev_draw::atlas::Atlas;
+use ev_draw::image::ImageStore;
+use ev_draw::linux_egl::{GraphicsConfig, GraphicsWorker, RetainedBlocks};
+use ev_draw::text::{LinuxShaper, ShapeCache, Shaper};
+use ev_host::{Appearance, Event, Host, Script, Waker, WindowId, WindowOptions};
+use ev_ui::{Context, Driver, Theme, surface::Pool};
+
 mod live;
 mod presenter;
+#[cfg(test)]
+mod tests;
 
 #[cfg(feature = "probe")]
 pub use live::key_input;
 
 /// Opens the experimental Linux window and runs until it closes.
-// keep window setup and graphics worker ownership together.
-#[allow(clippy::too_many_lines)]
 pub fn preview(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::fs::FileTypeExt;
     use std::path::PathBuf;
-    use std::sync::{Arc, OnceLock};
-
-    use ev_draw::arena::{Arena, DEFAULT_BLOCK_CAPACITY};
-    use ev_draw::atlas::Atlas;
-    use ev_draw::image::ImageStore;
-    use ev_draw::linux_egl::{GraphicsConfig, GraphicsWorker, RetainedBlocks};
-    use ev_draw::text::{LinuxShaper, ShapeCache, Shaper};
-    use ev_host::{Appearance, Event, Host, Script, Waker, WindowOptions};
-    use ev_ui::{Context, Driver, surface::Pool};
 
     let socket = match args {
         [] => None,
@@ -60,7 +61,30 @@ pub fn preview(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
     let images = ImageStore::new();
     setup.images = Some(images.clone());
-    let (width, height) = (1120_u16, 760_u16);
+    // SAFETY: the preview is dispatched at process entry, before any SDL or Xlib use.
+    #[allow(unsafe_code)]
+    let (mut script, window) = unsafe {
+        open((1120, 760), images, |cx| {
+            let desk = crate::app::Desk::new(cx, setup);
+            let theme = desk.theme();
+            (desk, theme)
+        })
+    }?;
+    live::run(&mut script, window)?;
+    Ok(())
+}
+
+/// Opens the native window and starts `app` in it.
+///
+/// # Safety
+/// As for `GraphicsWorker::start_x11_with_title`: nothing else in this
+/// process uses SDL video or Xlib.
+#[allow(unsafe_code)]
+unsafe fn open<A: ev_ui::App>(
+    (width, height): (u16, u16),
+    images: ImageStore,
+    app: impl FnOnce(&Context) -> (A, Theme),
+) -> Result<(live::PreviewScript<A>, WindowId), Box<dyn std::error::Error>> {
     let size = (f32::from(width), f32::from(height));
     let blocks = Arc::new(RetainedBlocks::default());
     let arena = Arena::new(blocks.clone(), DEFAULT_BLOCK_CAPACITY);
@@ -81,8 +105,7 @@ pub fn preview(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     };
-    // SAFETY: the preview is dispatched at process entry, before any SDL or Xlib use.
-    #[allow(unsafe_code)]
+    // SAFETY: the caller keeps other users of SDL video and Xlib away.
     let mut graphics = unsafe { GraphicsWorker::start_x11_with_title(graphics, c"ev", notify) }
         .map_err(std::io::Error::other)?;
     let signal = graphics.native_events().map_err(std::io::Error::other)?;
@@ -108,10 +131,9 @@ pub fn preview(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             appearance: Appearance::Dark,
             waker,
         };
-        let desk = crate::app::Desk::new(&cx, setup);
-        let theme = desk.theme();
+        let (app, theme) = app(&cx);
         Driver::new(
-            desk,
+            app,
             backend,
             shaper,
             atlas,
@@ -128,6 +150,5 @@ pub fn preview(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let window = script.windows()[0];
     script.send(window, Event::Resized { size, scale: 1.0 });
     script.set_appearance(Appearance::Dark);
-    live::run(&mut script, window)?;
-    Ok(())
+    Ok((script, window))
 }
