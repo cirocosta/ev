@@ -2751,7 +2751,7 @@ async fn a_create_that_names_a_project_is_refused() {
 }
 
 #[tokio::test]
-async fn a_create_that_asks_for_less_than_full_access_is_refused() {
+async fn retired_create_permissions_are_refused() {
     let (_root, app) = fixture(true);
     let id = "a".repeat(32);
     for (path, body) in [
@@ -2764,6 +2764,10 @@ async fn a_create_that_asks_for_less_than_full_access_is_refused() {
             json!({"id":id,"general":true,"permissions":"ask"}),
         ),
         (
+            "/v1/sessions",
+            json!({"id":id,"general":true,"permissions":"full-access"}),
+        ),
+        (
             "/v1/volume-sessions",
             json!({"id":id,"inputs":[],"settings":{"permissions":"read-only"}}),
         ),
@@ -2774,10 +2778,6 @@ async fn a_create_that_asks_for_less_than_full_access_is_refused() {
         assert!(refused.contains("full access"), "{refused}");
     }
     assert_eq!(app.sessions.list().unwrap(), [] as [Value; 0]);
-    // older clients send this with every start.
-    let body = json!({"id":id,"general":true,"permissions":"full-access"}).to_string();
-    let started = request(app.clone(), "POST", "/v1/sessions", &body).await;
-    assert_eq!(started.status(), StatusCode::OK);
     app.sessions.shutdown().unwrap();
 }
 

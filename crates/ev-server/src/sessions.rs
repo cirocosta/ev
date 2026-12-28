@@ -98,17 +98,7 @@ pub(crate) fn refuse_retired_create_fields(call: &Call) -> Result<(), ServerErro
             "projects are retired: remove project_id and organize sessions with labels",
         ));
     }
-    // Refuse a create that asks for less access than it would get.
-    // `full-access` still passes: older clients always send it.
-    let asked = [
-        body.get("permissions"),
-        body.pointer("/settings/permissions"),
-    ];
-    if asked
-        .into_iter()
-        .flatten()
-        .any(|mode| !(mode.is_null() || mode == "" || mode == "full-access"))
-    {
+    if body.get("permissions").is_some() || body.pointer("/settings/permissions").is_some() {
         return Err(ServerError::invalid(
             "permission modes are retired: every session has full access, so this one was not started; remove permissions to start it with full access",
         ));
