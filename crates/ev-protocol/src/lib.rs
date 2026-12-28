@@ -43,7 +43,7 @@ pub struct ForkSession {
 
 /// `POST /v1/sessions`: empty settings take the server's defaults.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct CreateSession {
     /// Omission permits a local child to snapshot its parent; empty overrides inheritance.
     #[serde(skip_serializing_if = "Option::is_none")]

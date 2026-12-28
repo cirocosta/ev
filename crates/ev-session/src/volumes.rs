@@ -41,13 +41,22 @@ struct Request {
 }
 
 #[derive(Serialize, Deserialize, Default)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct RequestSettings {
     #[serde(skip_serializing_if = "String::is_empty")]
     provider: String,
     model: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     effort: String,
+}
+
+#[cfg(test)]
+#[test]
+fn volume_create_rejects_misspelled_settings() {
+    let error = serde_json::from_str::<RequestSettings>(r#"{"effrot":"high"}"#)
+        .err()
+        .expect("misspelled setting");
+    assert!(error.to_string().contains("unknown field `effrot`"));
 }
 
 /// What a volume session request asks for, hashed as its retry identity.

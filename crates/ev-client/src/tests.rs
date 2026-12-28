@@ -618,15 +618,19 @@ fn create_contract_accepts_legacy_and_parent_and_rejects_unknown_fields() {
     let legacy: Create = serde_json::from_str(r#"{"id":"a"}"#).unwrap();
     assert_eq!(legacy.cwd, "");
     assert!(legacy.parent.is_none());
-    let with_parent: Create = serde_json::from_str(
-        r#"{"id":"a","env":["A=B"],"permissions":"read-only","parent":{"session":"s","call":"c"}}"#,
-    )
-    .unwrap();
+    let with_parent: Create =
+        serde_json::from_str(r#"{"id":"a","env":["A=B"],"parent":{"session":"s","call":"c"}}"#)
+            .unwrap();
     assert_eq!(with_parent.parent.as_ref().unwrap().session, "s");
     let encoded = serde_json::to_value(&with_parent).unwrap();
     assert_eq!(encoded["parent"]["call"], "c");
     assert_eq!(encoded["env"][0], "A=B");
-    assert!(encoded.get("permissions").is_none());
+    assert!(
+        serde_json::from_str::<Create>(r#"{"id":"a","effrot":"high"}"#)
+            .unwrap_err()
+            .to_string()
+            .contains("unknown field `effrot`")
+    );
 }
 
 #[test]
