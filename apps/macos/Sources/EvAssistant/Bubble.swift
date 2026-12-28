@@ -29,6 +29,16 @@ extension View {
             .speaker(mine ? "You" : "Assistant", first: first)
     }
 
+    func reply(first: Bool, last: Bool) -> some View {
+        bubble(mine: false, first: first, last: last)
+            .environment(\.openURL, OpenURLAction { url in
+                switch url.scheme?.lowercased() {
+                case "https", "http": .systemAction
+                default: .discarded
+                }
+            })
+    }
+
     @ViewBuilder private func speaker(_ name: LocalizedStringKey, first: Bool) -> some View {
         if first {
             accessibilityElement(children: .contain).accessibilityLabel(name)
@@ -54,13 +64,7 @@ struct Bubble: View {
                     Text(text)
                 }
             }
-            .bubble(mine: false, first: row.first, last: row.last)
-            .environment(\.openURL, OpenURLAction { url in
-                switch url.scheme?.lowercased() {
-                case "https", "http": .systemAction
-                default: .discarded
-                }
-            })
+            .reply(first: row.first, last: row.last)
             .contextMenu { CopyText(text: text) }
         case let .user(line):
             VStack(alignment: .trailing, spacing: 6) {
@@ -201,7 +205,7 @@ struct Questions: View {
     }
 }
 
-private struct Prose: View {
+struct Prose: View {
     let block: MarkdownBlock
 
     var body: some View {
