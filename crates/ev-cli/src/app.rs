@@ -686,7 +686,7 @@ impl App {
     }
 
     fn steer(input: &[String]) -> Result<()> {
-        let mut args = Args::prompt(input, &["json", "stdin"])?;
+        let mut args = Args::prompt(input, &["remote"], &["json", "stdin"])?;
         if args.words.is_empty() {
             return Err(Error::Usage(
                 "steer requires a session ID, prefix, or last".into(),
@@ -703,7 +703,7 @@ impl App {
             "closed" => return Err(Error::Message("the session is closed".into())),
             "idle" => {
                 args.set_remote(machine);
-                let ask = session_command("ask --id", &args, &session.id);
+                let ask = session_command("ask", &args, &format!("--id {}", session.id));
                 let quoted = if prompt.contains(['"', '\\', '$', '`', '!']) {
                     ev_remote::ssh::shell_quote(&prompt)
                 } else {

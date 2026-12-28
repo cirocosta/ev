@@ -5745,7 +5745,7 @@ fn show_transcript_ends_quietly_on_a_closed_stdout_and_fails_on_a_full_one() {
 
 /// `--remote` names the server that holds the session, as for other verbs.
 #[test]
-fn show_reads_a_session_on_a_remote() {
+fn show_and_steer_select_the_named_remote() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     local_home(root);
@@ -5785,6 +5785,13 @@ fn show_reads_a_session_on_a_remote() {
     let shown = checked(show(root, &["--remote", "r1", &id[..8]]));
     assert_eq!(String::from_utf8_lossy(&shown.stdout), "fixture answer\n");
     assert_eq!(shown.stdout, asked.stdout);
+    let idle = run(root, &["steer", "--remote", "r1", &id, "next step"]);
+    assert_eq!(idle.status.code(), Some(1));
+    let advice = String::from_utf8_lossy(&idle.stderr);
+    assert!(
+        advice.contains(&format!("ev ask --remote r1 --id {id} \"next step\"")),
+        "{advice}"
+    );
     // a remote that is not configured is not this machine by default.
     let unknown = show(root, &["--remote", "r2", &id]);
     assert_eq!(unknown.status.code(), Some(1));

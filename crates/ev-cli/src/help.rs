@@ -53,7 +53,9 @@ pub(super) fn print(args: &[String]) -> Result<()> {
     let examples = match topic {
         Some("wait") => "  ev wait --timeout 60 --json last",
         Some("interrupt") => "  ev interrupt last",
-        Some("steer") => "  ev steer last \"also check the tests\"",
+        Some("steer") => {
+            "  ev steer last \"also check the tests\"\n  ev steer --remote xps ID \"include the build log\""
+        }
         Some("show") => "  ev show --answer last\n  ev show --transcript --last 3 --json last",
         Some("ask") => {
             "  ev ask --json \"explain this repository\"\n  ev ask --id last \"summarize the changes\"\n  git diff --stat | ev ask --stdin \"summarize this diff\"\n  ev ask --plan -- \"add a --dry-run flag\""
