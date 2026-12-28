@@ -5,8 +5,8 @@
     /// A room replayed from one that was recorded against a real server,
     /// with its timing: for looking at the room's motion where no one can
     /// speak to it, such as the simulator. `EV_ROOM_DEMO` turns it on.
-    enum RoomDemo {
-        static var isOn: Bool {
+    public enum RoomDemo {
+        public static var isOn: Bool {
             ProcessInfo.processInfo.environment["EV_ROOM_DEMO"] != nil
         }
 

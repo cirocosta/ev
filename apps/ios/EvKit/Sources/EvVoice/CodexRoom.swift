@@ -410,6 +410,7 @@ public final class CodexRoom {
 extension CodexRoom {
     /// The person ends the room.
     public func end() {
+        trace?.note("live voice ended from the page")
         finish(nil)
     }
 

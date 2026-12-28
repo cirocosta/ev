@@ -7,8 +7,10 @@ import os
 /// once a frame, so it is a lock around two numbers and nothing observed:
 /// a level that changes fifty times a second must not redraw anything but
 /// the ring that shows it. It falls away by itself when nothing feeds it.
-final class Loudness: Sendable {
-    static let shared = Loudness()
+public final class Loudness: Sendable {
+    public init() {}
+
+    public static let shared = Loudness()
 
     private struct State {
         var level = 0.0
@@ -17,10 +19,10 @@ final class Loudness: Sendable {
 
     private let state = OSAllocatedUnfairLock(initialState: State())
     /// The time a level takes to fall to about a third.
-    static let fall = 0.16
+    public static let fall = 0.16
 
     /// The level at `time`, fallen from when it was last fed.
-    func value(at time: Double = CACurrentMediaTime()) -> Double {
+    public func value(at time: Double = CACurrentMediaTime()) -> Double {
         // the lock is held for a copy of two numbers, no more.
         let now = state.withLock { $0 }
         return now.level * exp(-max(0, time - now.at) / Self.fall)
@@ -33,7 +35,7 @@ final class Loudness: Sendable {
     /// behind a frame being drawn. A level that finds the lock taken is
     /// dropped, and says so; the next one is a few milliseconds away.
     @discardableResult
-    func feed(_ level: Double, at time: Double = CACurrentMediaTime()) -> Bool {
+    public func feed(_ level: Double, at time: Double = CACurrentMediaTime()) -> Bool {
         state.withLockIfAvailable { state -> Bool in
             let now = state.level * exp(-max(0, time - state.at) / Self.fall)
             if level >= now {
@@ -45,12 +47,12 @@ final class Loudness: Sendable {
 
     /// Holds the lock while `body` runs: for a test to stand in for a
     /// reader that was descheduled with it.
-    func held<T: Sendable>(_ body: @Sendable () -> T) -> T {
+    public func held<T: Sendable>(_ body: @Sendable () -> T) -> T {
         state.withLock { _ in body() }
     }
 
     /// The level of a buffer of microphone audio.
-    func hear(_ buffer: AVAudioPCMBuffer) {
+    public func hear(_ buffer: AVAudioPCMBuffer) {
         guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
         var sum: Float = 0
         for i in 0 ..< Int(buffer.frameLength) {
@@ -61,7 +63,7 @@ final class Loudness: Sendable {
 
     /// A root-mean-square amplitude as a level: silence at -50 dB and
     /// below, full at -12 dB, even steps of loudness between.
-    static func level(rms: Double) -> Double {
+    public static func level(rms: Double) -> Double {
         guard rms > 0 else { return 0 }
         let decibels = 20 * log10(rms)
         return min(1, max(0, (decibels + 50) / 38))
