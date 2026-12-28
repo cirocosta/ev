@@ -14,6 +14,7 @@ final class CallFixture: RoomLink, RoomSound, RoomSocket, @unchecked Sendable {
         var cuts = 0
         var speaking = false
         var muted = false
+        var silent = false
         var epoch: UInt64?
         var revision: UInt64 = 1
         var lines: [LiveRoom.Line] = []
@@ -85,6 +86,9 @@ final class CallFixture: RoomLink, RoomSound, RoomSocket, @unchecked Sendable {
 
     func status(_: RoomKey, kept _: LiveRoom.Snapshot?) async throws -> LiveRoom.Snapshot {
         let snapshot = current
+        if snapshot.silent {
+            throw URLError(.timedOut)
+        }
         let json = """
         {"room":"r","generation":1,"state":"ready","muted":\(snapshot.muted),
          "epoch":1,"capture_epoch":0,"revision":\(snapshot.revision),"transcripts":[]}

@@ -134,10 +134,10 @@ private enum Extra {
     }
 
     var timeout: Int {
-        if case let .room(room) = self, let timeout = room.timeout {
-            return timeout
-        }
-        return 30
+        guard case let .room(room) = self else { return 30 }
+        // A status poll reads an in-memory snapshot on this Mac. The
+        // call allows ten misses before shutting down the microphone.
+        return room.timeout ?? (room.method == "GET" ? 1 : 30)
     }
 }
 
