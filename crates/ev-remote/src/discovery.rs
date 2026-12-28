@@ -1449,6 +1449,25 @@ mod tests {
     }
 
     #[test]
+    fn admission_denies_a_tagged_device_with_the_owners_id() {
+        let who = |tags: Value| serde_json::json!({"Node":{"DNSName":"caller.example.","Tags":tags},"UserProfile":{"ID":42}});
+        let (_temporary, daemon, server) = fixture(vec![
+            (200, who(serde_json::json!(["tag:ci"]))),
+            (200, who(Value::Null)),
+        ]);
+        let admission = Admission {
+            daemon,
+            owner: 42,
+            seen: Mutex::new(HashMap::new()),
+        };
+        let address = "100.64.0.1:54321".parse().unwrap();
+        assert!(admission.check(address).is_err());
+        assert!(!admission.admitted(address));
+        admission.check(address).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
     fn ssh_machine_names_require_prefix() {
         let server = Server {
             name: "ssh:mini".into(),

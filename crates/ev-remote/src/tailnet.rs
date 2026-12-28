@@ -34,6 +34,7 @@ impl Machine {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
+    /// The device's owner, or 0 if no user owns it.
     pub user: i64,
     pub machine: String,
 }
@@ -131,13 +132,18 @@ impl Daemon {
             profile: Option<Profile>,
         }
         let who: Who = self.get(&format!("/localapi/v0/whois?addr={}", escape_query(remote)))?;
-        let machine = who
+        let node = who
             .node
-            .ok_or_else(|| Error(format!("tailscale does not know {remote}")))?
-            .machine();
+            .ok_or_else(|| Error(format!("tailscale does not know {remote}")))?;
+        // a tagged device belongs to its tags, not to a user, whatever ID its
+        // profile has: Headscale gives every tagged device the same one.
+        let tagged = node.tags.as_ref().is_some_and(|tags| !tags.is_empty());
         Ok(Caller {
-            user: who.profile.map_or(0, |profile| profile.id),
-            machine: machine.name,
+            user: who
+                .profile
+                .filter(|_| !tagged)
+                .map_or(0, |profile| profile.id),
+            machine: node.machine().name,
         })
     }
 }
@@ -161,6 +167,8 @@ struct Node {
     user_id: i64,
     #[serde(rename = "User")]
     user: i64,
+    #[serde(rename = "Tags")]
+    tags: Option<Vec<String>>,
 }
 
 impl Node {
