@@ -53,12 +53,19 @@ public final class Loudness: Sendable {
 
     /// The level of a buffer of microphone audio.
     public func hear(_ buffer: AVAudioPCMBuffer) {
-        guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
+        if let level = Self.level(of: buffer) {
+            feed(level)
+        }
+    }
+
+    /// Read channel zero once, even when the device exposes auxiliary channels.
+    public static func level(of buffer: AVAudioPCMBuffer) -> Double? {
+        guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return nil }
         var sum: Float = 0
         for i in 0 ..< Int(buffer.frameLength) {
             sum += samples[i] * samples[i]
         }
-        feed(Self.level(rms: Double((sum / Float(buffer.frameLength)).squareRoot())))
+        return level(rms: Double((sum / Float(buffer.frameLength)).squareRoot()))
     }
 
     /// A root-mean-square amplitude as a level: silence at -50 dB and
