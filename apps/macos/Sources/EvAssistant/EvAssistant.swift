@@ -122,7 +122,9 @@ struct Home: View {
                         AssistantDetails(book: book, editor: $editor)
                     }
                 }
-                if !book.suspended, book.outboxNotice != nil || !book.savedDrafts.isEmpty {
+                if !book.suspended,
+                   book.outboxNotice != nil || !book.savedDrafts.isEmpty || !book.savedQuestions.isEmpty
+                {
                     ToolbarItem(placement: .primaryAction) {
                         Button("Drafts", systemImage: "tray.full") { drafts = true }
                             .help("Other drafts and unconfirmed messages")
