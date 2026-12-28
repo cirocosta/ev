@@ -105,6 +105,20 @@ enum Source {
 }
 
 impl Item {
+    fn shares_split_line(&self) -> bool {
+        match &self.source {
+            Source::Patch {
+                patch,
+                at,
+                split: true,
+            } => {
+                let pair = &patch.split[*at];
+                pair.old.is_some() && pair.old == pair.new
+            }
+            _ => false,
+        }
+    }
+
     fn content(&self) -> Content<'_> {
         match &self.source {
             Source::File(title) => Content::File(title),
@@ -372,33 +386,53 @@ impl Draw {
         }
     }
 
-    fn line(&self, cx: &mut PrepareCx<'_>, line: &Line<'_>, x: f32, width: f32, group: u8) -> f32 {
+    fn line(
+        &self,
+        cx: &mut PrepareCx<'_>,
+        line: &Line<'_>,
+        x: f32,
+        width: f32,
+        group: u8,
+        shared: Option<&[ev_draw::text::StyleRun]>,
+    ) -> f32 {
         let (sign, color) = match line.sign {
             b'+' => ("+", role::SUCCESS),
             b'-' => ("−", role::DANGER),
             _ => (" ", role::TEXT_2),
         };
         self.ink(cx, sign, color, None, x);
-        let style = Type::MONO.style(cx.shaper, role::TEXT);
-        let mut runs = syntax_runs(line, style);
-        if !line.mark.is_empty() {
-            let slot = if line.sign == b'+' {
-                role::ADDED_WORD
-            } else {
-                role::REMOVED_WORD
-            };
-            runs = shade(runs, 0, &[(line.mark.clone(), slot)]);
-        }
+        let owned;
+        let runs = match shared {
+            Some(runs) => runs,
+            None => {
+                owned = line_runs(line, Type::MONO.style(cx.shaper, role::TEXT));
+                &owned
+            }
+        };
         let height = crate::text::put(
             cx,
             &self.0,
-            (line.text, &runs),
+            (line.text, runs),
             Point::new(x + space::S12, space::S2),
             Some((width - space::S24).max(space::S8)),
         ) + space::S4;
         cx.builder
             .select_last_text_in(group, 0, Some([x, x + width]));
         height
+    }
+}
+
+fn line_runs(line: &Line<'_>, style: TextStyle) -> Vec<ev_draw::text::StyleRun> {
+    let runs = syntax_runs(line, style);
+    if line.mark.is_empty() {
+        runs
+    } else {
+        let slot = if line.sign == b'+' {
+            role::ADDED_WORD
+        } else {
+            role::REMOVED_WORD
+        };
+        shade(runs, 0, &[(line.mark.clone(), slot)])
     }
 }
 
@@ -474,17 +508,30 @@ impl Prepare for Draw {
                 self.number(cx, old, space::S4);
                 self.number(cx, new, GUTTER);
                 let start = GUTTER * 2.0;
-                let h = self.line(cx, &line, start, width - start, 0);
+                let h = self.line(cx, &line, start, width - start, 0, None);
                 tint(cx, Some(&line), 0.0, width, h);
                 h
             }
             Content::Split(old, new) => {
                 let half = width * 0.5;
                 let mut h = self.estimate(row, width);
+                // A context row is one source line, even when the split view
+                // places it on both sides with different line numbers.
+                let shared = old
+                    .as_ref()
+                    .filter(|_| row.shares_split_line())
+                    .map(|line| line_runs(line, Type::MONO.style(cx.shaper, role::TEXT)));
                 for (side, x, group) in [(old.as_ref(), 0.0, 0), (new.as_ref(), half, 1)] {
                     if let Some(line) = side {
                         self.number(cx, Some(line.number), x + space::S4);
-                        h = h.max(self.line(cx, line, x + GUTTER, half - GUTTER, group));
+                        h = h.max(self.line(
+                            cx,
+                            line,
+                            x + GUTTER,
+                            half - GUTTER,
+                            group,
+                            shared.as_deref(),
+                        ));
                     }
                 }
                 tint(cx, old.as_ref(), 0.0, half, h);
@@ -1679,6 +1726,77 @@ mod tests {
             marked("x\tcafé()", "x    cafès()"),
             ("café".into(), "cafès".into())
         );
+    }
+
+    #[test]
+    fn split_context_shares_runs_but_keeps_the_two_selection_groups() {
+        use ev_draw::{
+            arena::{Arena, HeapBlocks},
+            atlas::Atlas,
+            text::FixedShaper,
+        };
+
+        let patch = Arc::new(rows_of(vec![hunk(
+            1,
+            3,
+            "",
+            &["-same", "+same", "+extra", " value = 'café'"],
+        )]));
+        let make = |at, split| Item {
+            id: at as u64 + 1,
+            rev: 1,
+            source: Source::Patch {
+                patch: Arc::clone(&patch),
+                at,
+                split,
+            },
+        };
+        assert!(!make(0, true).shares_split_line());
+        assert!(!make(1, true).shares_split_line());
+        assert!(!make(2, false).shares_split_line());
+        let context = make(2, true);
+        assert!(context.shares_split_line());
+        let Content::Split(Some(old), Some(new)) = context.content() else {
+            panic!("context must appear on both sides");
+        };
+        assert_eq!((old.number, new.number), (2, 3));
+        let style = Type::MONO.style(&FixedShaper, role::TEXT);
+        assert_eq!(line_runs(&old, style), line_runs(&new, style));
+
+        let atlas = Atlas::default();
+        let arena = Arena::new(Arc::new(HeapBlocks::new()), 1 << 16);
+        let draw = Draw(Arc::new(ShapeCache::new(1 << 20)));
+        let mut builder = ChunkBuilder::new();
+        let mut cx = PrepareCx {
+            builder: &mut builder,
+            shaper: &FixedShaper,
+            atlas: &atlas,
+            arena: &arena,
+            scale: Scale(1.0),
+            width: 500.0,
+        };
+        let prepared = draw.prepare(&context, &mut cx);
+        let selectable: Vec<_> = prepared
+            .chunk
+            .texts()
+            .iter()
+            .filter(|text| text.selection_start.is_some())
+            .collect();
+        assert_eq!(selectable.len(), 2);
+        assert_eq!(
+            (selectable[0].selection_group, selectable[1].selection_group),
+            (0, 1)
+        );
+        assert_ne!(
+            selectable[0].selection_bounds,
+            selectable[1].selection_bounds
+        );
+        assert_eq!(selectable[0].shaped.source(), selectable[1].shaped.source());
+        for side in [0, 1] {
+            let mut copied = String::new();
+            assert!(copy(&context, None, 0..u32::MAX, side, false, &mut copied));
+            assert_eq!(copied, "value = 'café'");
+        }
     }
 
     #[test]
