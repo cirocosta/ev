@@ -535,8 +535,7 @@ impl Service {
         }
         let answer = self
             .read_json(settings, credential, "/user", &[], watch)
-            .await
-            .map_err(transport_error)?;
+            .await?;
         let answer = check(answer, "the account")?;
         let login = answer.body["login"]
             .as_str()
@@ -686,10 +685,22 @@ impl Service {
         path: &str,
         query: &[(&str, String)],
         watch: Option<&Mutex<WatchCache>>,
-    ) -> std::result::Result<Answer, Transport> {
+    ) -> Result<Answer> {
         let Some(watch) = watch else {
-            return self.request(settings, Method::GET, path, query, None).await;
+            return self
+                .request(settings, Method::GET, path, query, None)
+                .await
+                .map_err(transport_error);
         };
+        if let Some(left) = crate::lock(watch)
+            .blocked_until
+            .and_then(|until| until.checked_duration_since(Instant::now()))
+        {
+            let wait = left.as_secs().saturating_add(1);
+            return Err(SessionError::unavailable(format!(
+                "GitHub asked this watch to wait. Wait at least {wait} seconds before another request."
+            )));
+        }
         let key = (
             credential.to_owned(),
             path.to_owned(),
@@ -718,7 +729,9 @@ impl Service {
         {
             request = request.header(IF_NONE_MATCH, etag);
         }
-        let (status, headers, bytes) = Self::send_github(request, None, true).await?;
+        let (status, headers, bytes) = Self::send_github(request, None, true)
+            .await
+            .map_err(transport_error)?;
         let answer = Answer {
             status,
             headers,
@@ -766,8 +779,7 @@ impl Service {
                 query,
                 access.watch.as_deref(),
             )
-            .await
-            .map_err(transport_error)?;
+            .await?;
         if rest == "/pulls" {
             self.note_pull_list_denial(access, &answer);
         }
