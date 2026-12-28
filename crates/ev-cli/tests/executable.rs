@@ -173,6 +173,13 @@ fn command_help_shows_only_the_requested_topic_offline() {
     for note in ["RFC 3339", "must be reconciled"] {
         assert!(schedules.contains(note), "{note}: {schedules}");
     }
+    let close = String::from_utf8(run(&["help", "close"])).unwrap();
+    for note in ["--cwd", "history", "--input", "uncommitted"] {
+        assert!(close.contains(note), "{note}: {close}");
+    }
+    let volumes = String::from_utf8(run(&["volumes", "--help"])).unwrap();
+    assert!(volumes.contains("ev close"), "{volumes}");
+    assert!(volumes.contains("tar"), "{volumes}");
     assert!(!dir.path().join("state").exists());
 }
 

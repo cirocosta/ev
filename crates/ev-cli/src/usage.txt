@@ -24,9 +24,9 @@ Usage:
   ev schedules revise ID [--remote NAME] --revision N --first-due TIME [--every SECONDS] --expires TIME --instruction TEXT  Change future admissions. Give --every for a ticker; omit it for a timer. A bound occurrence must be reconciled before editing.
   ev schedules pause|resume|cancel ID [--remote NAME] --revision N  Control future admissions, not already admitted turns
   ev schedules delete ID [--remote NAME]  Remove a cancelled or finished schedule
-  ev sessions delete [--remote NAME] [--yes] ID|PREFIX  Removes a closed session and its volume
+  ev sessions delete [--remote NAME] [--yes] ID|PREFIX  Permanently removes a closed session's history and any remaining owned volume. Use --yes without a terminal.
   ev mcp list [--connect] | show|remove|enable|disable|auth|logout NAME | add NAME FILE | trust approve|reject NAME FINGERPRINT
-  ev volumes [show H | remove H | export H | pull MACHINE H] [--remote NAME]
+  ev volumes [show H | remove H | export H | pull MACHINE H] [--remote NAME]  Lists volume handles. show prints the server path. export writes a tar archive and requires an unused volume. Save live work elsewhere before ev close.
   ev machines
   ev lisp run (-f FILE | -e SOURCE) [--record FILE | --replay FILE] [--cwd DIR]  Runs a code-mode program without a session and prints its result. Its calls reach this machine's file, search and shell tools in the directory, with their real effects. --record saves what the tools answered; --replay answers from that file and calls no tool. -f - reads the program from standard input.
   ev lisp check (-f FILE | -e SOURCE)  Compiles a program and reports its first error.
@@ -37,7 +37,7 @@ Usage:
   ev open [--] [PATH]  Open a local file or directory in Desk
   ev view monitor --root DIR --repo OWNER/NAME --number N [--machine NAME]  One pull request in its own window
   ev view --linux-preview [--demo | --socket ABSOLUTE_PATH]  Experimental Linux X11 viewer
-  ev close [--remote NAME] ID|last
+  ev close [--remote NAME] [--cwd DIR] ID|last  Stops the session and keeps its history. Deletes the --input workspace, including uncommitted files. Leaves an existing --cwd directory in place.
   ev serve [--listen ADDR] [--tailscale=false] [--tailscale-announce=false] [--mdns=false]
   ev stop  Stops the local server. To stop only a session's turn, use ev interrupt ID.
   ev restart [--force]
@@ -58,5 +58,6 @@ Session flags:
   --input NAME=github-issue:URL  One issue captured by the configured GitHub server
   --input NAME=jira:https://SITE/browse/KEY  One ticket captured by the configured server
   Inputs occupy named subdirectories; NAME cannot be . for a new session.
+  Save changes outside the --input workspace before ev close deletes it.
   --id ID
   --  Ends the flags; what follows is prompt text
