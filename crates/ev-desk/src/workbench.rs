@@ -457,7 +457,8 @@ impl Desk {
         }
         let target = wheel.id();
         let pane = self.presented_pane(cx, Some(target));
-        let view = match self.presented_resource(cx, Some(target)) {
+        let resource = self.presented_resource(cx, Some(target));
+        let view = match resource {
             Some(Resource::View(serial)) => self.views.get(serial),
             _ => None,
         };
@@ -520,6 +521,19 @@ impl Desk {
             {
                 let list = Resource::View(view.serial);
                 self.workbench.list_wheels.record(list);
+            }
+            // a control over the feed, such as "Copy code", hands its wheel
+            // to the feed in the next build, past `feed_pan_input`.
+            #[cfg(target_os = "macos")]
+            if let Some(Resource::Session(serial)) = resource
+                && dy.is_finite()
+                && self.tabs.iter().any(|tab| {
+                    tab.serial == serial
+                        && tab.data.presented_node == Some(target)
+                        && tab.data.moves_by(-dy)
+                })
+            {
+                self.workbench.list_wheels.record(Resource::Session(serial));
             }
         }
     }

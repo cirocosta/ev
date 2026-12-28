@@ -144,3 +144,26 @@ fn a_move_that_no_wheel_made_keeps_the_usual_lead() {
     assert_ne!(scrolled(&mut rig), top);
     assert_eq!(lead(&rig), USUAL);
 }
+
+#[test]
+fn a_wheel_over_a_control_on_the_feed_takes_the_scroll_lead() {
+    let code = format!("```text\n{}```", "a line of code\n".repeat(80));
+    let mut rig = Rig::with_journal(&common::journal(&[("write it", code.as_str())]));
+    rig.script.set_refresh_interval(SLOW);
+    rig.nudge();
+    let feed = rig.desk().feed().unwrap();
+    feed.view().surface_mut().scroll_by(-240_000.);
+    rig.nudge();
+    rest(&mut rig);
+    let copy = rig.center_of("Copy code").expect("the code copy control");
+    let top = scrolled(&mut rig);
+    wheel(&mut rig, copy, 24.);
+    rig.frame_once();
+    assert_eq!(scrolled(&mut rig), top);
+    assert_eq!(lead(&rig), USUAL);
+
+    wheel(&mut rig, copy, -24.);
+    assert!(rig.frame_once());
+    assert_ne!(scrolled(&mut rig), top);
+    assert_eq!(lead(&rig), SCROLLING);
+}
