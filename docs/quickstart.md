@@ -24,22 +24,24 @@ ev sessions --json
 ```
 
 The first client starts the server in the background. A new server
-prints `[]`. Check `ev machines` for the local build. To inspect startup,
-run `ev serve --tailscale=false` in the foreground instead of the last
-command. Use the same variables and build in any other terminal.
+prints `[]`. Check `ev status` for the server build and work defaults.
+To inspect startup, run `ev serve --tailscale=false` in the foreground
+instead of the last command. Use the same variables and build in any
+other terminal.
 
 ## Pick a model
 
 Configure the account **on the server**. A model call can incur charges.
-The test above keeps your existing model logins available.
+The test above can use existing logins. For suggested model IDs and
+efforts, [read the catalog](server.md#find-a-model).
 
 * **Codex** is the default. Run `codex login` if needed. ev reads
   `$CODEX_HOME/auth.json`, normally `~/.codex/auth.json`.
-* **Claude Code** runs in the session environment. For these local
-  sessions the CLI passes your shell environment, including `PATH`,
-  to the server. Check
-  `claude auth status` and run `claude auth login` if needed. Use an
-  exact model ID you can access and an explicit effort.
+* **Claude Code** runs in the session environment. When you create a
+  local session, the CLI sends your shell environment, including `PATH`,
+  to the server. Run `claude auth status` in the test shell and
+  `claude auth login` if needed. Use an exact model ID you can access
+  and an explicit effort.
 * **OpenRouter** reads `OPENROUTER_API_KEY` from the server environment.
   Set it before starting the server. Use `--provider openrouter`.
 
@@ -92,7 +94,9 @@ journals in `$dev`. Close that shell to drop the temporary settings.
 | Cargo cannot fetch `ev-ui` | Check the account Git uses for HTTPS access to the private repository. |
 | `too long for a Unix socket` | Set `EV_STATE` to a shorter absolute path before starting either process. |
 | `server did not start within 15 seconds` | Read `$EV_STATE/server.log` and check directory permissions. |
-| `local server speaks API` | Check `ev version` and `EV_STATE`. Give the new build a fresh state directory. |
-| A model cannot sign in | Check the login, environment and executable path of the account that started the server. |
+| `local server speaks API` | Compare `api` with `client_api` in `ev status --json`. Check `EV_STATE`. Give the new build a fresh state directory. |
+| `effort is unsupported` | [Check the server defaults](server.md#repair-a-bad-configuration). |
+| Codex or OpenRouter cannot sign in | Check the credentials available to the account that started the server. |
+| Claude cannot sign in | Check `claude auth status` and `PATH` in the shell that created the session. After a restart, check the shell that started the server. |
 
 [Documentation](README.md)
