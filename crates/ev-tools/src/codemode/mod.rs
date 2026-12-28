@@ -18,6 +18,33 @@ pub use ev_lisp::{
 };
 pub use ev_protocol::{CODEMODE_FORBIDDEN as FORBIDDEN, CODEMODE_TOOL as TOOL};
 
+/// The local program host has the core tools, without any session
+/// extensions. Structured reads and command waits differ from direct calls.
+pub fn local_parameters() -> impl Iterator<Item = (String, serde_json::Value)> {
+    crate::schemas::core()
+        .into_iter()
+        .filter(|tool| !FORBIDDEN.contains(&tool.name.as_str()))
+        .map(|tool| {
+            let mut schema = tool.parameters;
+            match tool.name.as_str() {
+                "read_file" => {
+                    schema["properties"]["line_count"] = json!({"type":"integer", "minimum":1});
+                }
+                "experiment" => {
+                    schema["properties"]["yield_ms"]["minimum"] = json!(crate::MIN_STEP_YIELD_MS);
+                }
+                "shell" => {
+                    // Omitting action starts a command. Poll can still use zero.
+                    schema["if"] = json!({"properties":{"action":{"const":"run"}}});
+                    schema["then"] =
+                        json!({"properties":{"yield_ms":{"minimum":crate::MIN_STEP_YIELD_MS}}});
+                }
+                _ => {}
+            }
+            (tool.name, schema)
+        })
+}
+
 /// The limits of a program run by ev: the language's defaults, with ev's
 /// bound on deferred reads.
 pub fn limits() -> Limits {
