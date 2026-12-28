@@ -39,6 +39,29 @@ import Testing
     }
 }
 
+@MainActor @Test func `the sidebar rewraps a visible message without discarding the cell`() throws {
+    let reader = try Reader()
+    let sample = reader.sample
+    let scroll = reader.scroll
+    let table = reader.table
+    let text = String(repeating: "A sentence that wraps. ", count: 10)
+    let message = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"\#(text)"}}"#
+    try reader.append([sample.start, message, sample.live].joined(separator: "\n"))
+    let first = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+    let height = table.rect(ofRow: 0).height
+    scroll.setFrameSize(NSSize(width: 720, height: 330))
+    scroll.layoutSubtreeIfNeeded()
+    table.layoutSubtreeIfNeeded()
+    #expect(reader.cell(0, create: true) == ObjectIdentifier(first))
+    #expect(table.rect(ofRow: 0).height < height)
+
+    scroll.setFrameSize(NSSize(width: 510, height: 330))
+    scroll.layoutSubtreeIfNeeded()
+    table.layoutSubtreeIfNeeded()
+    #expect(reader.cell(0, create: true) == ObjectIdentifier(first))
+    #expect(table.rect(ofRow: 0).height == height)
+}
+
 @MainActor @Test func `a live block grows without replacing an earlier cell`() throws {
     let reader = try Reader()
     let sample = reader.sample
