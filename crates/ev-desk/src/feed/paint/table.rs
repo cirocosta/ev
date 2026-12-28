@@ -108,8 +108,10 @@ impl Natural {
     }
 }
 
-/// Measures a cell and its longest word. If the whole cell is that
-/// word, both requests cover the exact same bytes and style runs.
+/// Measures a cell and its longest word. `width` must return the same
+/// measurement for an identical range, even if its cache state changes.
+/// If the whole cell is the word, both requests cover the same bytes and
+/// style runs.
 fn measure_text(text: &str, mut width: impl FnMut(Range<usize>) -> f32) -> Natural {
     let line = width(0..text.len());
     let word = text
@@ -654,7 +656,7 @@ mod tests {
     #[test]
     fn measured_table_sizes_and_fitted_columns_match_the_separate_measurements() {
         let s = parsed(
-            "| **Market** | `State` | Count | Note |\n|---|---|---:|---|\n| 東京 | `row_1` | 12 | a b |\n| é👩‍👩‍👧 | `x y` | 4 |  |\n",
+            "| **Market** | `State` | Count | Note |\n|---|---|---:|---|\n| 東京 | `row_1` | 12 | a b |\n| e\u{301}👩‍👩‍👧 | `x y` | 4 |  |\n",
         );
         let width = |text: &str, spans: &[Span], head: bool, range: Range<usize>| {
             let marked: usize = spans
