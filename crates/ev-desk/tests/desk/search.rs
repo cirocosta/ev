@@ -1,4 +1,4 @@
-//! Search this chat (`docs/desk.md`, "Search"): exact and case
+//! Search this chat (`docs/desk.md#search`): exact and case
 //! sensitive, over messages, answers and tool output including what is
 //! folded; the scan runs on a worker.
 

@@ -1,12 +1,11 @@
 //! The draft editor: the composer's draft in the same `ev-edit` editor as a
 //! file tab, replacing the compact editing surface at the bottom of the pane.
 //!
-//! See "The draft editor" in `docs/desk.md`: Ctrl-G opens it, `:w`
-//! writes the text back to the
-//! composer, Cmd-Enter and `:wq` write it back and close, and nothing is
-//! ever sent. `:q` over unsaved edits is refused, `:q!` discards, and the
-//! close control asks (`Save changes before closing?`). Closing puts the
-//! keyboard back in the composer.
+//! See `docs/desk.md#the-draft-editor`. Ctrl-G opens it, `:w` writes the
+//! text back to the composer. Cmd-Enter and `:wq` write it back and close.
+//! None of these commands send. `:q` refuses unsaved edits, `:q!` discards,
+//! and the close control asks (`Save changes before closing?`). Closing
+//! puts the keyboard back in the composer.
 //!
 //! One draft editor belongs to one composer ([`Draft`] in
 //! `Composer::draft`). It lives with the session's tab, so switching tabs

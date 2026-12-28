@@ -1,7 +1,7 @@
 //! The product's commands, their default keys, and the reserved keys.
 //!
-//! The table is `docs/desk.md` ("Application shortcuts" and
-//! "Message box shortcuts"): the ID is the key in `view-shortcuts.json`.
+//! See `docs/desk.md#application-shortcuts` for common bindings.
+//! The ID here is the key in `view-shortcuts.json`.
 //! A command here is a name the application maps to an action; this crate
 //! does not know what the action does.
 //!

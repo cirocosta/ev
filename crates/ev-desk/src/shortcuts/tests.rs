@@ -1,7 +1,7 @@
 use super::*;
 
-/// `docs/desk.md`, "Application shortcuts" and "Message box
-/// shortcuts": ID, default in words ("" for none).
+/// All defaults behind `docs/desk.md#application-shortcuts` and
+/// `docs/desk.md#message-box-shortcuts`. The empty string means unbound.
 const DOCUMENTED: &[(&str, &str)] = &[
     ("app.quit", "Cmd-Q"),
     ("app.settings", "Cmd-,"),
