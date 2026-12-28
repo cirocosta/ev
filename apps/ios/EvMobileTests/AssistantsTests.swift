@@ -11,7 +11,7 @@ private func rows(_ json: String) throws -> [SessionInfo] {
 private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo {
     let list = capabilities.map { "\"\($0)\"" }.joined(separator: ",")
     return try JSONDecoder().decode(
-        ServerInfo.self, from: Data(#"{"api":11,"name":"\#(name)","capabilities":[\#(list)]}"#.utf8)
+        ServerInfo.self, from: Data(#"{"api":12,"name":"\#(name)","capabilities":[\#(list)]}"#.utf8)
     )
 }
 

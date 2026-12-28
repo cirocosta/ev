@@ -6,7 +6,7 @@
 
 /// The HTTP API version that every ev server and client speaks: `api` in
 /// `GET /v1/info`. Peers with another version refuse to talk.
-pub const API: u32 = 11;
+pub const API: u32 = 12;
 
 /// Input receipts and lookup, guarded setup, Plan selection, uploads, forks,
 /// targeted interrupts and control transfer on fresh input admission.

@@ -39,7 +39,7 @@ private final class GoalStartStub: URLProtocol, @unchecked Sendable {
     let client = EvClient(endpoint: endpoint, clientName: UUID().uuidString, configuration: config)
     let server = try JSONDecoder().decode(
         ServerInfo.self,
-        from: Data(#"{"api":11,"capabilities":["session-inputs-v3"]}"#.utf8)
+        from: Data(#"{"api":12,"capabilities":["session-inputs-v3"]}"#.utf8)
     )
     let model = SessionsModel(clients: [client]) { _, _, _ in .init(sessions: [], info: server) }
     await model.refresh()
@@ -85,7 +85,7 @@ private final class GoalStartStub: URLProtocol, @unchecked Sendable {
 private func checkGoalCommand(
     _ attempt: Attempt, client: EvClient, model: SessionsModel, session: SessionInfo, server: ServerInfo
 ) async throws {
-    let legacy = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":11,"capabilities":[]}"#.utf8))
+    let legacy = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":12,"capabilities":[]}"#.utf8))
     await #expect(throws: StartRefusal.self) {
         try await attempt.beginMode(on: client, in: model, session: session, server: legacy)
     }

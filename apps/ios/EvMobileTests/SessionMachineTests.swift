@@ -25,7 +25,7 @@ import Testing
             [SessionInfo].self, from: Data(#"[{"id":"s","status":"idle","provider":"codex"}]"#.utf8)
         )
         fetched.info = try JSONDecoder().decode(
-            ServerInfo.self, from: Data(#"{"api":11,"name":"\#(host.prefix { $0 != "." })-tailnet"}"#.utf8)
+            ServerInfo.self, from: Data(#"{"api":12,"name":"\#(host.prefix { $0 != "." })-tailnet"}"#.utf8)
         )
         lists.answer(n, with: fetched)
     }
