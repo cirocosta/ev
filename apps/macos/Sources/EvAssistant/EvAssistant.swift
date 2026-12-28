@@ -95,12 +95,15 @@ extension FocusedValues {
 
 private struct TurnCommands: Commands {
     @FocusedValue(\.stopTurn) private var stop
+    @FocusedValue(\.voiceActions) private var actions
 
     var body: some Commands {
         CommandGroup(after: .newItem) {
-            Button("Stop Turn") { stop?.run() }
-                .keyboardShortcut(".")
-                .disabled(stop == nil)
+            if actions?.voice.live != true {
+                Button("Stop Turn") { stop?.run() }
+                    .keyboardShortcut(".")
+                    .disabled(stop == nil)
+            }
         }
     }
 }

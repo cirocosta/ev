@@ -35,14 +35,18 @@ struct LevelHistory {
 /// invalidate the transcript, the composer or even the elapsed timer.
 struct VoiceMeter: NSViewRepresentable {
     @Environment(\.accessibilityReduceMotion) private var reduce
-    var paused = false
+    enum Display {
+        case connecting, input, output, paused
+    }
+
+    let display: Display
 
     func makeNSView(context _: Context) -> Meter {
         Meter(frame: .zero)
     }
 
     func updateNSView(_ meter: Meter, context _: Context) {
-        meter.configure(paused: paused, reduce: reduce)
+        meter.configure(display: display, reduce: reduce)
     }
 
     static func dismantleNSView(_ meter: Meter, coordinator _: ()) {
@@ -52,7 +56,8 @@ struct VoiceMeter: NSViewRepresentable {
     final class Meter: NSView {
         private var link: CADisplayLink?
         private var history = LevelHistory()
-        private var paused = true
+        private var mode = Display.paused
+        private var quietSince: CFTimeInterval?
         private var reduce = false
         private let trace = CAShapeLayer()
 
@@ -72,12 +77,13 @@ struct VoiceMeter: NSViewRepresentable {
 
         override func viewDidChangeEffectiveAppearance() {
             super.viewDidChangeEffectiveAppearance()
-            tick()
+            color(animated: false)
         }
 
         override func layout() {
             super.layout()
             trace.frame = bounds
+            quietSince = nil
             tick()
         }
 
@@ -86,24 +92,69 @@ struct VoiceMeter: NSViewRepresentable {
             link = nil
         }
 
-        func configure(paused: Bool, reduce: Bool) {
-            guard self.paused != paused || self.reduce != reduce else { return }
-            self.paused = paused
+        func configure(display: Display, reduce: Bool) {
+            guard mode != display || self.reduce != reduce else { return }
+            mode = display
             self.reduce = reduce
-            history = LevelHistory()
             updateClock()
         }
 
         private func updateClock() {
-            link?.isPaused = paused
+            history = LevelHistory()
+            quietSince = nil
+            link?.isPaused = mode == .paused || reduce && mode == .connecting
             link?.preferredFrameRateRange = reduce ? .init(minimum: 1, maximum: 4, preferred: 4) : .default
+            color(animated: !reduce)
+            let previous = trace.path
             tick()
+            if !reduce, let previous, mode == .paused {
+                let fade = CABasicAnimation(keyPath: "path")
+                fade.duration = 0.15
+                fade.fromValue = previous
+                trace.add(fade, forKey: "silence")
+            } else {
+                trace.removeAnimation(forKey: "silence")
+            }
+        }
+
+        private func color(animated: Bool) {
+            let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let tint: NSColor = switch mode {
+            case .output where dark: NSColor(red: 0.96, green: 0.74, blue: 0.43, alpha: 1)
+            case .output: NSColor(red: 0.62, green: 0.40, blue: 0.16, alpha: 1)
+            case .input: .controlAccentColor
+            case .paused, .connecting: .secondaryLabelColor
+            }
+            if animated, let previous = trace.strokeColor {
+                let fade = CABasicAnimation(keyPath: "strokeColor")
+                fade.duration = 0.15
+                fade.fromValue = previous
+                trace.add(fade, forKey: "tint")
+            }
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                trace.strokeColor = tint.cgColor
+            }
         }
 
         @objc private func tick() {
             guard bounds.width > 0, bounds.height > 0 else { return }
             let now = CACurrentMediaTime()
-            let level = paused ? 0 : Loudness.shared.value(at: now)
+            let level: Double = switch mode {
+            case .output: Loudness.shared.value(at: now)
+            case .input: MacSound.inputLevel.value(at: now)
+            default: 0
+            }
+            // Leave the resting shape in place after the last bar rolls off.
+            if mode != .connecting, level < 0.008 {
+                if let quietSince, now - quietSince > 0.85 {
+                    return
+                }
+                if quietSince == nil {
+                    quietSince = now
+                }
+            } else {
+                quietSince = nil
+            }
             history.append(level, at: now)
             let path = CGMutablePath()
             let count = min(22, max(1, Int(bounds.width / 4.5)))
@@ -111,18 +162,25 @@ struct VoiceMeter: NSViewRepresentable {
             for i in 0 ..< count {
                 let x = width * (Double(i) + 0.5)
                 let amplitude = reduce ? level : history.sample(count - 1 - i)
-                let y = 0.45 + amplitude * (bounds.height * 0.44 - 0.45)
+                let base = restingHeight(x / bounds.width, at: now)
+                let y = base + amplitude * (bounds.height * 0.44 - base)
                 path.move(to: CGPoint(x: x, y: bounds.midY - y))
                 path.addLine(to: CGPoint(x: x, y: bounds.midY + y))
             }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            let color = dark ? NSColor(red: 0.96, green: 0.74, blue: 0.43, alpha: 1)
-                : NSColor(red: 0.62, green: 0.40, blue: 0.16, alpha: 1)
-            trace.strokeColor = paused ? NSColor.secondaryLabelColor.cgColor : color.cgColor
             trace.path = path
             CATransaction.commit()
+        }
+
+        private func restingHeight(_ x: Double, at time: Double) -> Double {
+            switch mode {
+            case .paused: 0.3
+            case .connecting:
+                reduce ? 1.5 : 0.5 + 4 * pow(0.5 + 0.5 * cos((x - time / 1.2) * 2 * .pi), 3)
+            case .input, .output:
+                0.6 + 1.9 * pow(sin(x * 2 * .pi), 2)
+            }
         }
     }
 }

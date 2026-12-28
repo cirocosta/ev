@@ -8,7 +8,7 @@ import Testing
 
 private struct DraftSurface: View {
     let book: Notebook
-    private let voice = VoiceController()
+    let voice: VoiceController
     let page: Page
     let view: Conversation
     @FocusState private var focus: ConversationField?
@@ -31,7 +31,7 @@ private struct DraftSurface: View {
     let field: NSView
     let editor: NSTextView
 
-    init(width: CGFloat) throws {
+    init(width: CGFloat, voice: VoiceController = VoiceController()) throws {
         let sample = SampleChapter()
         var journal = try sample.journal()
         let view = try #require(try journal.receive(
@@ -41,7 +41,7 @@ private struct DraftSurface: View {
         let book = Notebook(daemon: Daemon(socket: temp.directory.appending(path: "ev.sock").path))
         draft = Draft(target: journal.target, outbox: temp.store)
         let page = try Page(chapter: sample.chapter(), draft: draft)
-        let host = NSHostingView(rootView: DraftSurface(book: book, page: page, view: view))
+        let host = NSHostingView(rootView: DraftSurface(book: book, voice: voice, page: page, view: view))
         let rect = NSRect(x: 0, y: 0, width: width, height: 480)
         window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = host
@@ -409,4 +409,35 @@ func `text wins even when the image occupies a separate pasteboard item`(imageFi
     #expect(draft.availableSlots == 7)
     #expect(draft.pending == nil)
     #expect(draft.attachments.isEmpty)
+}
+
+@MainActor @Test(arguments: [272.0, 510.0, 780.0])
+func `dictation keeps the composer anchored until the text is accepted`(width: Double) async throws {
+    let speech = Recognition()
+    let voice = VoiceController(allow: { true }, make: { _ in speech })
+    let ui = try DraftWindow(width: width, voice: voice)
+    defer {
+        voice.leave()
+        ui.window.contentView = nil
+    }
+    let anchor = ui.field.convert(ui.field.bounds, to: nil)
+    let insertion = DraftInsertion()
+    insertion.field = try #require(ui.editor as? DraftText)
+    voice.dictate(.init(
+        page: UUID(), draft: ui.draft, link: CallFixture(), check: {},
+        insert: { insertion.insert($0, into: ui.draft.text) }, valid: { true },
+    ))
+    try await waitForAudio { voice.stage == .recording }
+    let result = try #require(speech.updates.first)
+    let words = String(repeating: "Continue testing that long draft. ", count: 8)
+    result(words, false, nil)
+    ui.settle()
+    #expect(ui.draft.text.isEmpty)
+    #expect(ui.field.convert(ui.field.bounds, to: nil) == anchor)
+    voice.finishDictating()
+    result(words, true, nil)
+    ui.settle()
+    #expect(ui.field.frame.height > anchor.height)
+    #expect(ui.draft.text == words.trimmingCharacters(in: .whitespaces))
+    #expect(ui.draft.pending == nil)
 }

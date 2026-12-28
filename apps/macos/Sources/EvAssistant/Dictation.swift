@@ -25,7 +25,7 @@ protocol Dictating: AnyObject {
                 for word in "Read the two failing tests and explain what changed.".split(separator: " ") {
                     do { try await Task.sleep(for: .milliseconds(430)) } catch { return }
                     words += (words.isEmpty ? "" : " ") + word
-                    Loudness.shared.feed(0.65)
+                    MacSound.inputLevel.feed(0.65)
                     update(words, false, nil)
                 }
             }
@@ -69,7 +69,7 @@ final class Dictation: Dictating {
             try graph.start { _ in
                 { buffer, _ in
                     input.request.append(buffer)
-                    Loudness.shared.hear(buffer)
+                    MacSound.inputLevel.hear(buffer)
                 }
             } lost: {
                 Task { @MainActor in update(nil, false, SoundFailure.route.localizedDescription) }

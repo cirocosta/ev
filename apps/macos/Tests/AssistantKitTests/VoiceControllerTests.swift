@@ -7,7 +7,7 @@ import os
 import Testing
 
 @MainActor
-private final class Recognition: Dictating {
+final class Recognition: Dictating {
     var updates: [Update] = []
     var finished = 0
     var cancelled = 0
@@ -50,7 +50,7 @@ private final class PageAudio {
 }
 
 @MainActor
-private func waitForAudio(_ ready: () -> Bool) async throws {
+func waitForAudio(_ ready: () -> Bool) async throws {
     let deadline = ContinuousClock.now + .seconds(2)
     while !ready(), ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(5))
