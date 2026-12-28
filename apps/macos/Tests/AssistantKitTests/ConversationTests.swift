@@ -135,3 +135,27 @@ struct SampleChapter {
     let close = s.line(#"{"type":"close","seq":7}"#)
     #expect(try journal.receive(lineage: s.log, bytes: close)?.closed == true)
 }
+
+@Test func `a completed plan step and a delegated task finish independently`() throws {
+    let s = SampleChapter()
+    var journal = try s.journal()
+    let plan = #"{"steps":[{"text":"Check","status":"in_progress"},{"text":"Write","status":"pending"}]}"#
+    let received = try journal.receive(lineage: s.log, bytes: s.line([
+        s.start,
+        #"{"seq":2,"type":"turn.start","turn_start":{"id":"t"}}"#,
+        #"{"seq":3,"type":"message","message":{"role":"assistant","tool_calls":[{"id":"p","name":"plan","arguments":\#(plan)}]}}"#,
+        #"{"seq":4,"type":"message","message":{"role":"tool","tool_call_id":"p","text":"Recorded"}}"#,
+        #"{"seq":5,"type":"delegation","delegation":{"action":"start","child":"\#(s.worker)","call":"c","machine":"","task":"Run"}}"#,
+        s.live,
+    ].joined(separator: "\n")))
+    #expect(received?.checklist?.current?.text == "Check")
+    let end = s.line(#"{"seq":6,"type":"turn.end","turn_end":{"id":"t","status":"done"}}"#)
+    let ended = try journal.receive(lineage: s.log, bytes: end)
+    #expect(ended?.checklist?.steps.map(\.status) == [.done, .pending])
+    #expect(ended?.children.first?.finished == false)
+    let update = s
+        .line(#"{"seq":7,"type":"delegation","delegation":{"action":"update","child":"\#(s.worker)","status":"done"}}"#)
+    let later = try journal.receive(lineage: s.log, bytes: update)
+    #expect(later?.children.first?.finished == true)
+    #expect(later?.checklist == ended?.checklist)
+}
