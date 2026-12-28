@@ -1808,8 +1808,20 @@ pub struct Status {
     #[serde(default)]
     pub activity: String,
     /// A retry announced by a live frame, not replayed from the journal.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub provider_retry: Option<Box<ProviderRetry>>,
+}
+
+#[cfg(test)]
+#[test]
+fn an_unknown_retry_reason_keeps_the_live_status() {
+    let status: Status = serde_json::from_value(serde_json::json!({
+        "activity": "retrying",
+        "provider_retry": {"attempt": 2, "limit": 5, "delay_ms": 8000, "reason": "from_the_future"}
+    }))
+    .unwrap();
+    assert_eq!(status.activity, "retrying");
+    assert!(status.provider_retry.is_none());
 }
 
 /// Safe retry details: no provider-controlled strings.
