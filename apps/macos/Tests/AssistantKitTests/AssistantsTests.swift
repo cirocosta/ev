@@ -1,4 +1,5 @@
 @testable import AssistantKit
+import EvKit
 import Foundation
 import Testing
 
@@ -68,4 +69,17 @@ func `catalog and revision guards`() async throws {
     #expect(current.controller == initial.controller)
     let final: Status = try await daemon.read(target.path)
     #expect(final.controller == initial.controller)
+
+    let other = Daemon(socket: testSocket)
+    let claim = Command.claimControlGuarded(expectedIncarnation: chapter.incarnation)
+    let _: EvClient.CommandReceipt = try await other.read(
+        target.path + "/commands", method: "POST", body: JSONEncoder().encode(claim),
+    )
+    let input = try Submission(current, text: "Reply only with ready. Use no tools.")
+    #expect(await daemon.submit(input) == .needsControl)
+    let controlled: Status = try await daemon.read(target.path)
+    #expect(controlled.controller == other.client)
+    try await other.release(target)
+    let released: Status = try await daemon.read(target.path)
+    #expect(released.controller.isEmpty)
 }
