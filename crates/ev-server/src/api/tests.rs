@@ -2582,6 +2582,37 @@ async fn a_create_that_names_a_project_is_refused() {
     app.sessions.shutdown().unwrap();
 }
 
+#[tokio::test]
+async fn a_create_that_asks_for_less_than_full_access_is_refused() {
+    let (_root, app) = fixture(true);
+    let id = "a".repeat(32);
+    for (path, body) in [
+        (
+            "/v1/sessions",
+            json!({"id":id,"general":true,"permissions":"read-only"}),
+        ),
+        (
+            "/v1/sessions",
+            json!({"id":id,"general":true,"permissions":"ask"}),
+        ),
+        (
+            "/v1/volume-sessions",
+            json!({"id":id,"inputs":[],"settings":{"permissions":"read-only"}}),
+        ),
+    ] {
+        let response = request(app.clone(), "POST", path, &body.to_string()).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        let refused = value(response).await.to_string();
+        assert!(refused.contains("full access"), "{refused}");
+    }
+    assert_eq!(app.sessions.list().unwrap(), [] as [Value; 0]);
+    // older clients send this with every start.
+    let body = json!({"id":id,"general":true,"permissions":"full-access"}).to_string();
+    let started = request(app.clone(), "POST", "/v1/sessions", &body).await;
+    assert_eq!(started.status(), StatusCode::OK);
+    app.sessions.shutdown().unwrap();
+}
+
 #[test]
 fn directory_home_is_expanded_only_by_the_server() {
     const CHILD: &str = "EV_TEST_DIRECTORY_HOME";

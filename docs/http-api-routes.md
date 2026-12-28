@@ -132,7 +132,7 @@ Retry with the same ID and creation identity (directory or General, parent, and 
 
 An invalid working directory or provider, or General with a directory or parent, is `400`.
 
-Work projects are retired: a create request on either route that still has `project_id` is `400`. Organize sessions with `labels`.
+Work projects are retired: a create request on either route that still has `project_id` is `400`. Organize sessions with `labels`. Permission modes are retired too: a create that asks for any `permissions` but `full-access` is `400`, and no session starts.
 
 ## Schedules
 
