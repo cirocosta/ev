@@ -1,0 +1,217 @@
+import AssistantKit
+import AVFoundation
+import EvKit
+import EvVoice
+import Observation
+
+struct VoiceEndpoint: Sendable {
+    let link: any RoomLink
+    let microphone: Microphone?
+}
+
+typealias LiveCall = VoiceCall<VoiceEndpoint>
+
+/// One owner for the window. Permission prompts, recognition results and
+/// room admission can finish after the user leaves a chapter.
+@MainActor @Observable
+final class VoiceController {
+    enum Stage {
+        case idle, preparing, recording, finishing, joining
+    }
+
+    @MainActor
+    struct Context {
+        let page: UUID
+        let draft: Draft
+        let link: any RoomLink
+        let check: () async throws -> Void
+        let valid: () -> Bool
+    }
+
+    let call: LiveCall
+    var selected: Microphone?
+    var notice: String?
+    private(set) var stage = Stage.idle
+    private(set) var partial = ""
+    private(set) var tail = LiveRoom.Tail()
+    private(set) var owner: UUID?
+    @ObservationIgnored private let allow: @Sendable () async -> Bool
+    @ObservationIgnored private let make: @MainActor (Microphone?) -> any Dictating
+    @ObservationIgnored private var context: Context?
+    @ObservationIgnored private var speech: (any Dictating)?
+    @ObservationIgnored private var pending: Task<Void, Never>?
+    @ObservationIgnored private var ticket = 0
+
+    init(
+        allow: @escaping @Sendable () async -> Bool = Microphone.allow,
+        make: @escaping @MainActor (Microphone?) -> any Dictating = { Dictation(selected: $0) },
+        rooms: @escaping LiveCall.Rooms = { endpoint, id, muted in
+            CodexRoom(
+                link: endpoint.link, session: id, sound: MacSound(selected: endpoint.microphone),
+                muted: muted, trace: nil, allowed: { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized },
+            )
+        },
+    ) {
+        self.allow = allow
+        self.make = make
+        call = LiveCall(prepare: {}, rooms: rooms)
+    }
+
+    var busy: Bool {
+        stage != .idle || call.isOn
+    }
+
+    var dictating: Bool {
+        stage == .preparing || stage == .recording || stage == .finishing
+    }
+
+    private func begin(_ next: Stage, context: Context) -> Int? {
+        guard !busy, context.valid() else { return nil }
+        if owner != context.page {
+            tail = LiveRoom.Tail()
+        }
+        owner = context.page
+        self.context = context
+        notice = nil
+        stage = next
+        ticket += 1
+        return ticket
+    }
+
+    private func current(_ id: Int) -> Bool {
+        guard ticket == id else { return false }
+        guard context?.valid() == true else {
+            leave()
+            return false
+        }
+        return true
+    }
+
+    private func permitted(_ id: Int) async -> Bool {
+        guard current(id) else { return false }
+        let granted = await allow()
+        guard current(id) else { return false }
+        if !granted {
+            stop()
+            notice = "Allow Microphone in System Settings → Privacy & Security to use voice."
+        }
+        return granted
+    }
+
+    func dictate(_ context: Context) {
+        guard let id = begin(.preparing, context: context) else { return }
+        pending = Task { [weak self] in
+            guard let self, await permitted(id) else { return }
+            let speech = make(selected)
+            self.speech = speech
+            do {
+                try await speech.start { [weak self] text, final, problem in
+                    guard let self, current(id) else { return }
+                    if let text, !text.isEmpty {
+                        partial = text
+                    }
+                    if final || problem != nil {
+                        complete(problem)
+                    }
+                }
+                guard current(id) else { return }
+                stage = .recording
+            } catch {
+                guard current(id) else { return }
+                stop()
+                notice = error.localizedDescription
+            }
+        }
+    }
+
+    func finishDictating() {
+        if stage == .preparing {
+            return stop()
+        }
+        guard stage == .recording else { return }
+        let id = ticket
+        stage = .finishing
+        speech?.finish()
+        guard stage == .finishing else { return }
+        pending = Task {
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            guard current(id) else { return }
+            complete("Dictation timed out. Check the draft.")
+        }
+    }
+
+    private func complete(_ problem: String?) {
+        let words = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let draft = context?.draft, !words.isEmpty, !draft.busy, draft.pending == nil {
+            if draft.text.last?.isWhitespace == false {
+                draft.text += " "
+            }
+            draft.text += words
+        }
+        stop()
+        notice = problem ?? (words.isEmpty ? "No speech detected." : nil)
+    }
+
+    func join(_ context: Context) {
+        guard let id = begin(.joining, context: context) else { return }
+        pending = Task {
+            do {
+                #if DEBUG
+                    if RoomDemo.isOn {
+                        return start(context, id: id)
+                    }
+                #endif
+                try await context.check()
+                guard await permitted(id) else { return }
+                start(context, id: id)
+            } catch {
+                guard current(id) else { return }
+                stop()
+                notice = error.localizedDescription
+            }
+        }
+    }
+
+    private func start(_ context: Context, id: Int) {
+        guard current(id) else { return }
+        stage = .idle
+        call.start(
+            room: VoiceEndpoint(link: context.link, microphone: selected), session: context.draft.target.session,
+            hold: { [weak self] lines in
+                guard let self, current(id) else { return }
+                tail.hold(lines, named: { _ in false })
+            },
+            report: { [weak self] message in
+                guard let self, current(id) else { return }
+                notice = message
+            },
+        )
+    }
+
+    func published(_ cursor: UInt64, named: (LiveRoom.LineKey) -> Bool) {
+        if !tail.held.isEmpty {
+            tail.show(through: cursor, named: named)
+        }
+    }
+
+    /// Invalidate callbacks before stopping their source. An interrupted
+    /// call stays stopped until the person explicitly rejoins.
+    func stop() {
+        ticket += 1
+        pending?.cancel()
+        pending = nil
+        speech?.cancel()
+        speech = nil
+        stage = .idle
+        partial = ""
+        context = nil
+        call.end()
+    }
+
+    func leave() {
+        stop()
+        tail = LiveRoom.Tail()
+        owner = nil
+        notice = nil
+    }
+}
