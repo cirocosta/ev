@@ -277,7 +277,11 @@ impl Connection {
             let server_error = status.is_some_and(|status| status.is_server_error());
             // an unauthorized call never ran, whatever its code says.
             return Err(if unauthorized {
-                Failure::Unauthorized(reason)
+                if self.binding.oauth_server().is_some() {
+                    Failure::Unauthorized(reason)
+                } else {
+                    Failure::Refused(reason)
+                }
             } else if !server_error && matches!(code, -32700 | -32602..=-32600) {
                 Failure::Refused(reason)
             } else {
@@ -531,7 +535,7 @@ async fn refused(
     id: Option<u64>,
     named: bool,
     oauth_server: Option<&str>,
-) -> std::result::Result<Option<Value>, Failure> {
+) -> Failure {
     let auth = oauth_server
         .filter(|_| status == reqwest::StatusCode::UNAUTHORIZED)
         .map_or_else(String::new, |name| format!("; run ev mcp auth {name}"));
@@ -549,27 +553,24 @@ async fn refused(
         } else if let Some(message) = reply["error"]["message"].as_str() {
             reply["error"]["message"] = format!("{message} (HTTP {})", status.as_u16()).into();
         }
-        if !auth.is_empty() || status.is_server_error() {
-            return Err(Failure::HttpErrorReply {
-                status,
-                reason: error,
-                reply,
-            });
-        }
-        return Ok(Some(reply));
+        return Failure::HttpErrorReply {
+            status,
+            reason: error,
+            reply,
+        };
     }
     // the spec answers a request naming an unknown session with a bare
     // 404; one carrying a JSON-RPC reply was answered above.
     if named && status == reqwest::StatusCode::NOT_FOUND {
-        return Err(Failure::Expired(err("MCP HTTP status 404 for the session")));
+        return Failure::Expired(err("MCP HTTP status 404 for the session"));
     }
-    Err(if !auth.is_empty() {
+    if !auth.is_empty() {
         Failure::Unauthorized(error)
     } else if status.is_client_error() {
         Failure::Refused(error)
     } else {
         Failure::Unknown(error)
-    })
+    }
 }
 /// A JSON-RPC error answering request `id`, read from at most 64 KiB of a
 /// refused response's body; anything else gives no reason.
@@ -917,9 +918,7 @@ impl Http {
                 })?;
                 let status = response.status();
                 if !status.is_success() {
-                    return refused(status, &mut response, id, named, oauth)
-                        .await
-                        .map(|reply| (reply, None));
+                    return Err(refused(status, &mut response, id, named, oauth).await);
                 }
                 let session = response
                     .headers()

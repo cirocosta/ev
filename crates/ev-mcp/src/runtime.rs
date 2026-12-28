@@ -2584,7 +2584,13 @@ done
             let count = calls.clone();
             let address = scripted_http(move |value| {
                 (value["method"] == "tools/call" && count.fetch_add(1, Ordering::SeqCst) == 0)
-                    .then(|| http_reply(status, ""))
+                    .then(|| {
+                        if kept {
+                            http_reply(status, &json!({"jsonrpc":"2.0","id":value["id"],"error":{"code":-32000,"message":"Unauthorized"}}).to_string())
+                        } else {
+                            http_reply(status, "")
+                        }
+                    })
             });
             let (mut manager, name) = selected_http(address, config);
             let off = AtomicBool::new(false);
@@ -2592,11 +2598,12 @@ done
                 .call(&name, &json!({}), &off)
                 .unwrap_err()
                 .to_string();
-            let code = status.split(' ').next().unwrap();
-            assert!(
-                error.contains(&format!("MCP HTTP status {code}")),
-                "{error}"
-            );
+            let expected = if kept {
+                "MCP server local refused the call: JSON-RPC error -32000: Unauthorized (HTTP 401)"
+            } else {
+                "MCP HTTP status 500"
+            };
+            assert!(error.contains(expected), "{error}");
             assert_eq!(
                 error.contains("the call may have taken effect"),
                 !kept,
