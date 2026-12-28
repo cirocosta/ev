@@ -207,10 +207,13 @@ also shows how to page through a journal.
 
 ## Terminals
 
+See [Run a terminal on the session host](http-terminals.md) for
+the Desk demo, the binary protocol and reconnect rules.
+
 | Method and path | Access | Purpose |
 | --- | --- | --- |
 | `POST /v1/terminals` | client | Start a shell for `session` with terminal `id` and `size`. |
-| `GET /v1/terminals` | client | List live terminals. |
+| `GET /v1/terminals` | client | List terminals, including retained shells with `exited: true`. |
 | `GET /v1/terminals/{id}` | client | Read a terminal's session, directory and exit state. |
 | `GET /v1/terminals/{id}/attach` | client | Upgrade to WebSocket for terminal input and output. |
 | `DELETE /v1/terminals/{id}` | client | Close the terminal and stop the shell. |

@@ -6,6 +6,7 @@ that follows a session, keeps a local view or recovers a lost reply.
 [Route index](http-api-routes.md) |
 [Session commands](http-commands.md) |
 [Files and attachments](http-files.md) |
+[Terminals](http-terminals.md) |
 [Integration routes](http-api-integrations.md) |
 [Command types](../crates/ev-protocol/src/command.rs) |
 [Event types](../crates/ev-protocol/src/event.rs)

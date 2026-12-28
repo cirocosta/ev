@@ -237,8 +237,9 @@ the palette. The server holds the session history.
 ### What happens when the viewer or the session closes
 
 Closing a conversation tab leaves the session running. Quitting Desk
-leaves the server terminal running too. Reopening can reconnect to
-the same shell. Closing the terminal tab ends that shell. To finish a
+leaves the server terminal running too. Reopening can
+[reattach to the same shell](http-terminals.md#attach-a-client).
+Closing the terminal tab ends that shell. To finish a
 session, review the [archive and delete rules](workspaces.md) first.
 
 [Documentation](README.md)
