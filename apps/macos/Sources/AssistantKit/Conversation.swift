@@ -65,7 +65,7 @@ struct Journal {
     private var rows: [ChatRow] = []
     private var decoder = JSONDecoder()
 
-    init(domain: Host.Owner, chapter: Chapter) {
+    init(domain: DaemonInfo.Owner, chapter: Chapter) {
         target = Target(domain: domain, chapter: chapter)
         header = chapter.header
     }

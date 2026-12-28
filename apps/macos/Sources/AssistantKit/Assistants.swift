@@ -1,7 +1,7 @@
 import EvKit
 import Foundation
 
-package struct Host: Decodable, Sendable {
+package struct DaemonInfo: Decodable, Sendable {
     package let api: Int
     package let build: String
     package let capabilities: [String]
@@ -93,12 +93,12 @@ package struct Chapter: Identifiable, Decodable, Sendable, Equatable {
 
 /// Bind all requests from a conversation to the observed host and chapter.
 package struct Target: Hashable, Sendable, Codable {
-    package let domain: Host.Owner
+    package let domain: DaemonInfo.Owner
     package let assistant: AssistantID
     package let session: String
     package let incarnation: String
 
-    package init(domain: Host.Owner, chapter: Chapter) {
+    package init(domain: DaemonInfo.Owner, chapter: Chapter) {
         self.domain = domain
         assistant = chapter.owner
         session = chapter.id
@@ -124,7 +124,7 @@ package struct CatalogEntry: Decodable, Sendable {
 }
 
 package struct Catalog: Sendable {
-    package let host: Host
+    package let host: DaemonInfo
     package let primary: Chapter?
     package let named: [CatalogEntry]
 
@@ -155,7 +155,7 @@ package func newID() -> String {
 }
 
 package struct Daemon: Sendable {
-    let http: SocketHTTP
+    let http: any LocalTransport
     package var socket: String {
         http.socket
     }
@@ -168,14 +168,19 @@ package struct Daemon: Sendable {
         http = SocketHTTP(socket: socket ?? SocketHTTP.socketPath())
     }
 
+    init(http: any LocalTransport) {
+        self.http = http
+    }
+
     func read<T: Decodable>(_ path: String, method: String = "GET", body: Data = Data()) async throws -> T {
-        let data = try await http.request(path, method: method, body: body)
+        let data = try await http.request(path, method: method, body: body, consume: nil)
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    package func host() async throws -> Host {
-        let info: Host = try await read("/v1/info")
-        guard info.api == 11, info.capabilities.contains("assistant-v1"),
+    package func host() async throws -> DaemonInfo {
+        let info: DaemonInfo = try await read("/v1/info")
+        guard !info.owner.server.isEmpty, !info.owner.account.isEmpty,
+              info.api == 11, info.capabilities.contains("assistant-v1"),
               info.capabilities.contains("session-inputs-v3")
         else { throw DaemonError.invalid("Use an ev server with API 11 and assistant support.") }
         return info
@@ -221,10 +226,11 @@ package struct Daemon: Sendable {
         return entries
     }
 
-    package func open(_ id: AssistantID) async throws -> Chapter {
+    package func open(_ id: AssistantID, on domain: DaemonInfo.Owner) async throws -> Chapter {
         if case let .named(key) = id, !LinkedStatusRequest.validID(key) {
             throw DaemonError.invalid("Invalid assistant ID.")
         }
+        try await verify(domain)
         let chapter: Chapter = try await read(id.openPath, method: "PUT", body: Data("{}".utf8))
         guard chapter.owner == id, chapter.status != "closed" else {
             throw DaemonError.invalid("The server did not open the requested assistant.")
@@ -232,25 +238,38 @@ package struct Daemon: Sendable {
         return chapter
     }
 
-    package func create(_ request: NewAssistant) async throws -> Profile {
+    package func create(_ request: NewAssistant, on domain: DaemonInfo.Owner) async throws -> Profile {
+        try await verify(domain)
         let profile: Profile = try await read("/v1/assistants", method: "POST", body: JSONEncoder().encode(request))
         guard profile.id == request.id else { throw DaemonError.invalid("Unexpected assistant ID.") }
         return profile
     }
 
-    package func rename(_ profile: Profile, to name: String) async throws -> Profile {
-        try await edit(profile, field: "name", value: name)
+    package func rename(_ profile: Profile, to name: String, on domain: DaemonInfo.Owner) async throws -> Profile {
+        try await edit(profile, field: "name", value: name.trimmingCharacters(in: .whitespacesAndNewlines), on: domain)
     }
 
-    package func save(_ profile: Profile, instructions: String) async throws -> Profile {
-        try await edit(profile, field: "instructions", value: instructions)
+    package func save(_ profile: Profile, instructions: String, on domain: DaemonInfo.Owner) async throws -> Profile {
+        try await edit(profile, field: "instructions", value: instructions, on: domain)
     }
 
-    private func edit(_ profile: Profile, field: String, value: String) async throws -> Profile {
-        guard LinkedStatusRequest.validID(profile.id) else { throw DaemonError.invalid("Invalid assistant ID.") }
+    private func edit(
+        _ profile: Profile,
+        field: String,
+        value: String,
+        on domain: DaemonInfo.Owner,
+    ) async throws -> Profile {
+        guard LinkedStatusRequest.validID(profile.id), !profile.revision.isEmpty else {
+            throw DaemonError.invalid("Missing assistant ID or revision.")
+        }
+        try await verify(domain)
         let body = try JSONEncoder().encode(["revision": profile.revision, field: value])
         let updated: Profile = try await read("/v1/assistants/\(profile.id)/\(field)", method: "PUT", body: body)
-        guard updated.id == profile.id else { throw DaemonError.invalid("Unexpected assistant ID.") }
+        guard updated.id == profile.id, !updated.revision.isEmpty, updated.project == profile.project,
+              updated == profile || updated.revision != profile.revision,
+              updated.name == (field == "name" ? value : profile.name),
+              updated.instructions == (field == "instructions" ? value : profile.instructions)
+        else { throw DaemonError.invalid("Could not confirm the edit. Reload before saving again.") }
         return updated
     }
 }
