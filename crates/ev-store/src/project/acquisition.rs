@@ -309,10 +309,9 @@ impl Provisioner {
         let _lock = lock(&cache.with_extension("lock"), cancellation).await?;
         self.ensure_repository(endpoint, endpoint_hash, cancellation)
             .await?;
-        let remote = |branch: &str| format!("refs/remotes/origin/{branch}");
         let refspecs = selections
             .iter()
-            .map(|(from, branch)| format!("+{from}:{}", remote(branch)))
+            .map(|(from, branch)| format!("+{from}:{}", cache_ref(branch)))
             .collect::<Vec<_>>();
         let mut args = vec![
             // every object is checked once, as it enters the cache, so a
@@ -344,7 +343,7 @@ impl Provisioner {
             &[
                 "rev-parse",
                 "--verify",
-                &format!("{}^{{commit}}", remote(selections[0].1)),
+                &format!("{}^{{commit}}", cache_ref(selections[0].1)),
             ],
             true,
             cancellation,
@@ -400,7 +399,7 @@ impl Provisioner {
                     "merge-base",
                     "--is-ancestor",
                     commit,
-                    &format!("refs/remotes/origin/{}", definition.base_branch),
+                    &cache_ref(&definition.base_branch),
                 ],
                 true,
                 cancellation,
@@ -510,6 +509,13 @@ impl Provisioner {
             Err(error) => Err(error.into()),
         }
     }
+}
+
+/// The cache's ref for a branch of the endpoint. Git cannot keep `a` beside
+/// `a/b`, and the cache may still hold `a` long after the endpoint replaced
+/// it, so the name is a hash.
+fn cache_ref(branch: &str) -> String {
+    format!("refs/ev/{}", hex(&Sha256::digest(branch.as_bytes())))
 }
 
 /// The deterministic handle and labels of a definition's version volume.
@@ -1146,6 +1152,38 @@ mod tests {
             .resolve(&definition, &CancellationToken::new())
             .await;
         assert_eq!(fetched.unwrap(), commit);
+    }
+
+    #[tokio::test]
+    async fn a_branch_may_take_the_place_of_a_deleted_one() {
+        let (source, state) = (private_directory(), private_directory());
+        let path = source.path();
+        literal_repository(path, |tree| {
+            let who = "Fixture <fixture@example.invalid> 1700000000 +0000";
+            format!("tree {tree}\nauthor {who}\ncommitter {who}\n\nfirst\n")
+        });
+        let provisioner = Provisioner::new(state.path().join("projects")).unwrap();
+        let volumes = Volumes::open(state.path().join("volumes")).unwrap();
+        let cancellation = CancellationToken::new();
+        // git keeps no `topic` beside `topic/one`, in either order.
+        for branch in ["topic", "topic/one", "topic"] {
+            git(path, &["branch", branch, "main"], None);
+            let definition = Definition {
+                repository: path.to_str().unwrap().into(),
+                base_branch: branch.into(),
+            };
+            let commit = provisioner
+                .resolve(&definition, &cancellation)
+                .await
+                .unwrap();
+            let volume = provisioner
+                .version_volume(&volumes, &definition, &commit, &cancellation)
+                .await
+                .unwrap();
+            let head = git(&volume.path, &["symbolic-ref", "--short", "HEAD"], None);
+            assert_eq!(head, branch);
+            git(path, &["branch", "-D", branch], None);
+        }
     }
 
     #[tokio::test]
