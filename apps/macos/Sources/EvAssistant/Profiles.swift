@@ -9,6 +9,10 @@ struct AssistantList: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            AssistantSearch(text: $filter)
+                .padding(.horizontal, 13)
+                .padding(.top, 9)
+                .padding(.bottom, 6)
             List(selection: Binding(get: { book.selection }, set: { book.select($0) })) {
                 if !book.suspended {
                     if matches("ev Default") {
@@ -42,8 +46,7 @@ struct AssistantList: View {
                 }
             }
             .listStyle(.sidebar)
-            .searchable(text: $filter, placement: .sidebar, prompt: "Find an assistant")
-            .navigationTitle("ev Assistant")
+            .scrollContentBackground(.hidden)
             HStack {
                 Button("New Assistant", systemImage: "plus") { editor = .create }
                     .disabled(book.catalog == nil || book.suspended)
@@ -63,6 +66,42 @@ struct AssistantList: View {
 
     private func matches(_ name: String) -> Bool {
         filter.isEmpty || name.localizedStandardContains(filter)
+    }
+}
+
+private struct AssistantSearch: NSViewRepresentable {
+    @Binding var text: String
+
+    func makeNSView(context: Context) -> NSSearchField {
+        let field = NSSearchField()
+        field.placeholderString = "Find an assistant"
+        field.setAccessibilityLabel("Find an assistant")
+        field.sendsSearchStringImmediately = true
+        field.target = context.coordinator
+        field.action = #selector(Coordinator.search)
+        return field
+    }
+
+    func updateNSView(_ field: NSSearchField, context _: Context) {
+        if field.stringValue != text {
+            field.stringValue = text
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator($text)
+    }
+
+    @MainActor final class Coordinator: NSObject {
+        private let text: Binding<String>
+
+        init(_ text: Binding<String>) {
+            self.text = text
+        }
+
+        @objc func search(_ field: NSSearchField) {
+            text.wrappedValue = field.stringValue
+        }
     }
 }
 
