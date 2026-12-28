@@ -23,7 +23,7 @@ tool. Use an isolated OS account or VM for untrusted work.
 | --- | --- | --- |
 | List paths | `glob_files` | Use `pattern`, for example `crates/*/Cargo.toml`. |
 | Find text | `grep_files` | Use `query` for a regular expression and `include` for a file filter. |
-| Read text | `read_file` | `start_line` starts at 1. `line_count` defaults to 200 and caps at 2,000. Check `truncated`. |
+| Read text | `read_file` | `start_line` starts at 1. `line_count` defaults to 200 and caps at 2,000. Continue at the `next start_line` in the last line. |
 | Change text | `edit_file` | Read first. Each replacement needs one exact match. A batch applies in order. |
 | Write a file | `write_file` | Creates parents and can replace the whole file. |
 | Run Bash | `shell` | Inspect `running`, `id`, `output` and `exit_code`. |
@@ -206,7 +206,17 @@ the screenshot scale. Window coordinates start at the top left.
 `physical_drag` uses window space. `release_input` can release keys or
 buttons a person is holding. Reserve it for failed physical input.
 
-On macOS, `record` saves a short main-display capture under
+### Record the screen
+
+On macOS, the separate `record` tool takes a `region` in points on the
+main display and a `duration` in seconds (1 to 24). The origin is the
+top left. Check the region for private content before recording.
+
+```json
+{"region":{"x":80,"y":120,"width":640,"height":480},"duration":5}
+```
+
+The tool saves the capture under
 `.ev.local/computer-recordings/`. The file stays on disk. Check what it
 shows and whether Git ignores it before sharing any evidence. Container
 frame rate alone cannot measure display pacing.
