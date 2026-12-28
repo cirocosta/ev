@@ -5818,6 +5818,14 @@ fn lisp_shows_local_call_arguments_without_starting_a_server() {
         if name == "read_file" {
             assert_eq!(schema["required"], json!(["path"]));
             assert_eq!(schema["properties"]["line_count"]["type"], "integer");
+            // the 2,000-line page limit applies to direct calls only.
+            assert!(schema["properties"]["line_count"].get("maximum").is_none());
+        }
+        if name == "experiment" {
+            assert_eq!(schema["properties"]["yield_ms"]["minimum"], 100);
+        }
+        if name == "shell" {
+            assert_eq!(schema["then"]["properties"]["yield_ms"]["minimum"], 100);
         }
     }
     for name in ["plan", "unknown"] {
@@ -5825,6 +5833,18 @@ fn lisp_shows_local_call_arguments_without_starting_a_server() {
     }
     fails(&run(root, &["lisp", "tools", "a", "b"]), 2, "ev lisp tools");
     assert!(!root.join("state").exists());
+}
+
+#[test]
+fn lisp_reads_a_larger_window_than_a_direct_tool_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("data"), "line\n".repeat(2500)).unwrap();
+    let code = r#"(get (call "read_file" {"path":"data" "line_count":2500}) "data" "end_line")"#;
+    assert_eq!(
+        checked(run(root, &["lisp", "run", "-e", code])).stdout,
+        b"2500\n"
+    );
 }
 
 #[test]
