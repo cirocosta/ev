@@ -407,10 +407,9 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         if let cell = prepared.removeValue(forKey: row) {
             return cell
         }
-        // A collapsed viewport can still ask for a row. Use the last
-        // positive width so restoring that width needs no extra rewrap.
-        let availableWidth = contentSize.width
-        let rowWidth = availableWidth > 0 ? availableWidth : width
+        // Keep new hosts at the same width as measured rows until
+        // layout publishes and rewraps to the next positive width.
+        let rowWidth = width > 0 ? width : contentSize.width
         return host(source.row(row, width: rowWidth))
     }
 
