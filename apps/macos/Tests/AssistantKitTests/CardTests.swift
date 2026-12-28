@@ -182,6 +182,25 @@ struct SampleQuestion {
     await #expect(throws: DaemonError.self) { try await book.retry(send) }
 }
 
+@Test @MainActor func `a retry drops a card removed by another launch without posting it`() async throws {
+    let temp = TemporaryOutbox()
+    defer { withExtendedLifetime(temp) {} }
+    let q = SampleQuestion()
+    let send = try await q.prepare(.close)
+    let first = Outbox(directory: temp.directory.appending(path: "assistant-outbox"))
+    try await first.prepare(send, retry: false)
+    let script = ScriptedHTTP(on: q.sample.domain, [
+        .success(Data("[]".utf8)), .success(Data("[]".utf8)),
+    ], socket: temp.directory.appending(path: "ev.sock").path)
+    let book = Notebook(daemon: Daemon(http: script))
+    await book.refresh()
+    #expect(book.savedQuestions == [send])
+    try await first.remove(send)
+    await #expect(throws: DaemonError.self) { try await book.retry(send) }
+    #expect(book.savedQuestions.isEmpty)
+    #expect(await script.calls.allSatisfy { $0.hasPrefix("GET ") })
+}
+
 @Test @MainActor func `an explicit retry can repair an unreadable question and never takes control`() async throws {
     let temp = TemporaryOutbox()
     defer { withExtendedLifetime(temp) {} }
