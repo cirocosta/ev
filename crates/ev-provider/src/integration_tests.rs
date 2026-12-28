@@ -340,6 +340,31 @@ fn truncated_reasoning_stream_recovers_on_another_request() {
     handle.join().unwrap();
 }
 #[test]
+fn a_stream_past_its_event_limit_ends_the_call() {
+    let token = event(json!({"choices":[{"index":0,"delta":{"content":"a"}}]}));
+    let (url, handle, requests) = server(vec![
+        (200, token.repeat((1 << 18) + 1) + &finish()),
+        (200, finish()),
+    ]);
+    let mut tokens = 0;
+    let result = chat(url).complete(
+        &Request::default(),
+        &AtomicBool::new(false),
+        &mut |progress| match progress {
+            Progress::Text(_) => tokens += 1,
+            other => panic!("unexpected {other:?}"),
+        },
+    );
+    assert!(
+        matches!(&result, Err(Error::Protocol(message)) if message == "chat stream exceeds limit"),
+        "{result:?}"
+    );
+    // nothing after the limit is read, and the answer is not asked for again.
+    assert_eq!(tokens, 1 << 18);
+    assert_eq!(requests.load(Ordering::Acquire), 1);
+    drop(handle);
+}
+#[test]
 fn cancellation_aborts_http_response_wait() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}/chat", listener.local_addr().unwrap());
