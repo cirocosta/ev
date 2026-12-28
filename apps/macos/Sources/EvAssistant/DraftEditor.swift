@@ -1,0 +1,101 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Preserve the text system's editing, selection, undo and plain text
+/// paste. Only image data takes the attachment path.
+final class DraftText: NSTextView {
+    private static let pictures: [NSPasteboard.PasteboardType] = [
+        .png, .init(UTType.jpeg.identifier), .init(UTType.gif.identifier), .tiff,
+    ]
+    private let history = UndoManager()
+    var attach: ([Data]) -> Void = { _ in }
+    var changed: (String) -> Void = { _ in }
+    var submit: () -> Void = {}
+
+    override var undoManager: UndoManager? {
+        history
+    }
+
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        Self.pictures + super.readablePasteboardTypes
+    }
+
+    override func readSelection(from board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        guard Self.pictures.contains(type) else { return super.readSelection(from: board, type: type) }
+        guard isEditable else { return false }
+        let data = (board.pasteboardItems ?? []).compactMap { item -> Data? in
+            guard let format = item.availableType(from: Self.pictures) else { return nil }
+            return item.data(forType: format)
+        }
+        guard !data.isEmpty else { return false }
+        attach(data)
+        return true
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        changed(string)
+    }
+
+    func replace(_ text: String) {
+        guard text != string, !hasMarkedText() else { return }
+        history.removeAllActions()
+        string = text
+        let end = NSRange(location: text.utf16.count, length: 0)
+        setSelectedRange(end)
+        scrollRangeToVisible(end)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard event.keyCode == 36 || event.keyCode == 76,
+              event.modifierFlags.isDisjoint(with: [.shift, .option, .control]), !hasMarkedText()
+        else { return super.keyDown(with: event) }
+        if isEditable, !event.isARepeat {
+            submit()
+        }
+    }
+}
+
+struct DraftEditor: NSViewRepresentable {
+    @Binding var text: String
+    let title: String
+    let attach: ([Data]) -> Void
+    let submit: () -> Void
+
+    func makeNSView(context _: Context) -> NSScrollView {
+        let field = DraftText(usingTextLayoutManager: true)
+        field.isRichText = false
+        field.importsGraphics = false
+        field.allowsUndo = true
+        field.isAutomaticQuoteSubstitutionEnabled = false
+        field.isAutomaticDashSubstitutionEnabled = false
+        field.drawsBackground = false
+        field.font = .systemFont(ofSize: 15)
+        field.textColor = .labelColor
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 3
+        field.defaultParagraphStyle = paragraph
+        field.textContainerInset = .zero
+        field.isVerticallyResizable = true
+        field.isHorizontallyResizable = false
+        field.autoresizingMask = .width
+        field.textContainer?.widthTracksTextView = true
+        field.textContainer?.containerSize.height = .greatestFiniteMagnitude
+        field.setAccessibilityIdentifier("composer")
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.documentView = field
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let field = scroll.documentView as? DraftText else { return }
+        field.setAccessibilityLabel("Message \(title)")
+        field.isEditable = context.environment.isEnabled
+        field.changed = { text = $0 }
+        field.attach = attach
+        field.submit = submit
+        field.replace(text)
+    }
+}

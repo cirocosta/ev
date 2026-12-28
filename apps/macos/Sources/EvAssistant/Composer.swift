@@ -134,19 +134,15 @@ struct Composer: View {
                 .padding(.horizontal, 5)
                 .hidden()
                 .overlay {
-                    TextEditor(text: $draft.text)
-                        .scrollContentBackground(.hidden)
-                        .accessibilityLabel("Message \(book.title)")
-                        .accessibilityIdentifier("composer")
-                        .focused($focus, equals: .message)
-                        .disabled(draft.pending != nil || draft.busy || view.closed)
-                        .onSendReturn {
-                            if writable, view.question != nil {
-                                focus = .answer(0)
-                            } else {
-                                send()
-                            }
+                    DraftEditor(text: $draft.text, title: book.title, attach: paste) {
+                        if writable, view.question != nil {
+                            focus = .answer(0)
+                        } else {
+                            send()
                         }
+                    }
+                    .focused($focus, equals: .message)
+                    .disabled(draft.pending != nil || draft.busy || view.closed)
                 }
                 .overlay(alignment: .leading) {
                     if draft.text.isEmpty {
@@ -250,6 +246,14 @@ struct Composer: View {
             guard writable, let current = page.view else { return }
             await draft.confirm(current, via: book.daemon)
         }
+    }
+
+    private func paste(_ images: [Data]) {
+        guard writable else {
+            draft.notice = "Reconnect to the current chapter before attaching a screenshot."
+            return
+        }
+        draft.attach(images.map(ImageSource.screenshot), via: book.daemon)
     }
 
     private func send() {
