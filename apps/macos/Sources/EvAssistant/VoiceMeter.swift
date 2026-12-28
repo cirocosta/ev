@@ -167,6 +167,9 @@ struct VoiceMeter: NSViewRepresentable {
             if mode != .connecting, level < InputLevel.quiet {
                 if let quietSince, now - quietSince > 0.85 {
                     if mode == .input {
+                        // An occluded window can miss the entire roll-off.
+                        history = LevelHistory()
+                        plot(0, at: now)
                         input.pause(self, at: now)
                     }
                     return
@@ -177,6 +180,10 @@ struct VoiceMeter: NSViewRepresentable {
             } else {
                 quietSince = nil
             }
+            plot(level, at: now)
+        }
+
+        private func plot(_ level: Double, at now: CFTimeInterval) {
             history.append(level, at: now)
             let path = CGMutablePath()
             let count = min(22, max(1, Int(bounds.width / 4.5)))
