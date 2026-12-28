@@ -75,7 +75,12 @@ package extension Notebook {
     }
 
     private func deliver(_ send: QuestionSend, retry: Bool) async throws -> Delivery {
-        try await outbox.prepare(send, retry: retry)
+        do {
+            try await outbox.prepare(send, retry: retry)
+        } catch CocoaError.fileReadNoSuchFile where retry {
+            pendingQuestions.removeAll { $0.id == send.id }
+            throw DaemonError.invalid("The saved action was removed. Check the conversation before trying again.")
+        }
         if !retry {
             pendingQuestions.append(send)
         }
