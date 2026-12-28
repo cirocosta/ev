@@ -267,7 +267,6 @@ impl GithubMcp {
                 }
                 let cache = Arc::new(Mutex::new(WatchCache::default()));
                 loop {
-                    crate::lock(&cache).next_poll();
                     let read = async {
                         let access = service
                             .access_with_refresh(
@@ -296,7 +295,13 @@ impl GithubMcp {
                         Err(error) if last || writes::definitive_error(error) => return read,
                         _ => {}
                     }
-                    let blocked = crate::lock(&cache).blocked_until;
+                    let blocked = {
+                        let mut cache = crate::lock(&cache);
+                        if read.is_ok() {
+                            cache.next_poll();
+                        }
+                        cache.blocked_until
+                    };
                     let next = Instant::now() + WATCH_POLL;
                     let next = next.max(blocked.unwrap_or(next));
                     self.pause(deadline.min(next)).await;
@@ -345,7 +350,7 @@ impl GithubMcp {
             recent_page(service, access, &conversations),
             recent_page(service, access, &reviews),
             recent_page(service, access, &inline),
-            service.checks_for_head(access, number, pins.0, false),
+            service.checks_for_head(access, number, pins.0, false, args.seen.is_some()),
         )?;
         service
             .check_pull_pins(

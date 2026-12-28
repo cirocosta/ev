@@ -2,12 +2,13 @@
 //! with its source and how much of it was read, and the Actions jobs
 //! behind check runs, with their attempts.
 use super::{Access, Service, text};
-use crate::{Result, SessionError};
+use crate::{ErrorCode, Result, SessionError};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 /// Pages read from each source of checks.
 const CHECK_PAGES: u32 = 10;
+const CHECK_PAGE_LIMIT: &str = "check_page_limit";
 /// Pages of one workflow run's jobs, across its attempts.
 const JOB_PAGES: u32 = 5;
 
@@ -31,7 +32,8 @@ impl Service {
                 "GitHub returned a pull request without a head commit",
             ));
         }
-        self.checks_for_head(&access, number, &head, true).await
+        self.checks_for_head(&access, number, &head, true, false)
+            .await
     }
 
     pub(super) async fn checks_for_head(
@@ -40,9 +42,20 @@ impl Service {
         number: u64,
         head: &str,
         include_attempts: bool,
+        waiting: bool,
     ) -> Result<Value> {
         let (runs, statuses) =
             tokio::join!(self.check_runs(access, head), self.statuses(access, head));
+        if waiting {
+            for (_, error) in [runs.as_ref().err(), statuses.as_ref().err()]
+                .into_iter()
+                .flatten()
+            {
+                if error.code == ErrorCode::Unavailable && error.reason != Some(CHECK_PAGE_LIMIT) {
+                    return Err(error.clone());
+                }
+            }
+        }
         let mut missing = Vec::new();
         let (mut runs, runs_complete) = runs.unwrap_or_else(|(rows, error)| {
             missing.push(json!({"source": "check_runs", "error": error.message}));
@@ -114,7 +127,10 @@ impl Service {
         }
         Err((
             rows,
-            SessionError::unavailable("too many check runs to read"),
+            SessionError {
+                reason: Some(CHECK_PAGE_LIMIT),
+                ..SessionError::unavailable("too many check runs to read")
+            },
         ))
     }
 
@@ -169,7 +185,13 @@ impl Service {
                 _ => return Ok((rows, true)),
             }
         }
-        Err((rows, SessionError::unavailable("too many statuses to read")))
+        Err((
+            rows,
+            SessionError {
+                reason: Some(CHECK_PAGE_LIMIT),
+                ..SessionError::unavailable("too many statuses to read")
+            },
+        ))
     }
 
     /// Each Actions check run's run, attempt and the attempts of its job.

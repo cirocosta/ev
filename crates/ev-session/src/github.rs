@@ -711,8 +711,8 @@ impl Service {
         );
         let previous = crate::lock(watch)
             .answers
-            .remove(&key)
-            .map(|(answer, _)| answer);
+            .get(&key)
+            .map(|(answer, _)| answer.clone());
         let mut request = self.github_request(settings, Method::GET, path, query);
         if let Some(etag) = previous
             .as_ref()
@@ -759,6 +759,10 @@ impl Service {
             crate::lock(watch)
                 .answers
                 .insert(key, (answer.clone(), true));
+        } else if answer.status.is_success()
+            || (matches!(answer.status.as_u16(), 401 | 403 | 404 | 410) && !rate_limited(&answer))
+        {
+            crate::lock(watch).answers.remove(&key);
         }
         Ok(answer)
     }
