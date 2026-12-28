@@ -682,7 +682,8 @@ impl Client {
             source: http::Source::Bytes(bytes),
             progress,
         };
-        let response = http::upload(&self.endpoint, path, &self.id, body, HEAD_TIMEOUT)?;
+        let waits = (image_wait(&self.endpoint, bytes.len()), HEAD_TIMEOUT);
+        let response = http::request(&self.endpoint, "POST", path, &self.id, Some(body), waits)?;
         decode(path, &answer(response, path)?)
     }
 
@@ -899,6 +900,22 @@ impl Client {
             return Err(refusal(response.status, &body));
         }
         Ok(response)
+    }
+}
+
+/// How long uploading an image of `length` bytes may take in all: a slow
+/// link gets a second for each 64 KiB.
+pub(crate) fn image_deadline(length: usize) -> Duration {
+    HEAD_TIMEOUT + Duration::from_secs((length >> 16) as u64)
+}
+
+/// How long the blocking upload of an image waits for the answer to begin.
+/// Over a remote endpoint that wait covers sending the image too; the
+/// others time each write by itself.
+fn image_wait(endpoint: &Endpoint, length: usize) -> Duration {
+    match endpoint {
+        Endpoint::Remote { .. } => image_deadline(length),
+        Endpoint::Socket(_) | Endpoint::Tcp(_) => HEAD_TIMEOUT,
     }
 }
 

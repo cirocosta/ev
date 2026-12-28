@@ -52,8 +52,12 @@ const MAX_GITHUB_OPERATION_BODY: usize = 6400 << 10;
 pub(crate) enum Limit {
     /// The body is never read.
     Empty,
-    /// The body is buffered up to this many bytes; more is 413.
+    /// The body is buffered up to this many bytes, in 30 s; more is 413.
     Read(usize),
+    /// As [`Limit::Read`], but a body that declares its length gets another
+    /// second for each 64 KiB: an image may come over a slow link. The
+    /// async client allows its upload as long.
+    Image(usize),
     /// The handler streams the body itself.
     Stream,
 }
@@ -210,7 +214,7 @@ fn route(
 #[allow(clippy::too_many_lines)] // one route per line keeps the table auditable
 fn table() -> Vec<Route> {
     use Handler::{Async, Blocking};
-    use Limit::{Empty, Read, Stream};
+    use Limit::{Empty, Image, Read, Stream};
     use Method as M;
     use crate::{api, github, jira, mcp, notifications, peers, providers, sessions, ssh, voice, volumes, terminal};
     let file = Read(ev_protocol::FILE_JSON_BYTES);
@@ -289,7 +293,7 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/sessions/{}/files/all", CLIENT, Empty, Blocking(sessions::all_files)),
         route(M::GET, "/v1/sessions/{}/image", CLIENT, Empty, Blocking(sessions::image)),
         route(M::GET, "/v1/sessions/{}/document/image", CLIENT, Empty, Blocking(sessions::document_image)),
-        route(M::POST, "/v1/sessions/{}/incarnations/{}/blobs", CLIENT, Read(ev_session::MAX_BLOB), Blocking(sessions::put_blob_guarded)),
+        route(M::POST, "/v1/sessions/{}/incarnations/{}/blobs", CLIENT, Image(ev_session::MAX_BLOB), Blocking(sessions::put_blob_guarded)),
         route(M::GET, "/v1/sessions/{}/incarnations/{}/transcript", CLIENT, Empty, Blocking(sessions::read_transcript)),
         route(M::GET, "/v1/sessions/{}/incarnations/{}/records", CLIENT, Empty, Blocking(sessions::read_records)),
         route(M::GET, LINKED_STATUS_PATH, CLIENT, Empty, Blocking(sessions::linked_status)),
@@ -507,19 +511,17 @@ pub(crate) fn admit(
 
 /// Reads the body the route takes: none, a capped buffer, or the stream.
 pub(crate) async fn body(route: &Route, body: Body) -> Result<(Bytes, Option<Body>), ServerError> {
-    let limit = match route.body {
+    let (limit, extra) = match route.body {
         Limit::Empty => return Ok((Bytes::new(), None)),
         Limit::Stream => return Ok((Bytes::new(), Some(body))),
-        Limit::Read(limit) => limit,
+        Limit::Read(limit) => (limit, 0),
+        Limit::Image(limit) => {
+            let declared = http_body::Body::size_hint(&body).exact().unwrap_or(0);
+            (limit, declared.min(limit as u64) >> 16)
+        }
     };
-    // a large image needs more than 30 s on a slow link, so the wait grows
-    // with the length the body declares, as the clients' deadline does.
-    let declared = http_body::Body::size_hint(&body)
-        .exact()
-        .unwrap_or(0)
-        .min(limit as u64);
     let bytes = tokio::time::timeout(
-        Duration::from_secs(30 + declared / (64 << 10)),
+        Duration::from_secs(30 + extra),
         axum::body::to_bytes(body, limit),
     )
     .await
@@ -549,11 +551,12 @@ pub(crate) async fn body(route: &Route, body: Body) -> Result<(Bytes, Option<Bod
 mod tests {
     use super::*;
 
-    /// A body of `left` parts of 64 KiB, one each half second, that
-    /// declares its length when `sized`.
+    /// A body of `left` parts of 64 KiB, one every `pace`, that declares
+    /// the length `declared`.
     struct Slow {
         left: u64,
-        sized: bool,
+        pace: Duration,
+        declared: Option<u64>,
         next: Pin<Box<tokio::time::Sleep>>,
     }
 
@@ -570,38 +573,97 @@ mod tests {
             }
             std::task::ready!(self.next.as_mut().poll(cx));
             self.left -= 1;
-            let next = tokio::time::Instant::now() + Duration::from_millis(500);
+            let next = tokio::time::Instant::now() + self.pace;
             self.next.as_mut().reset(next);
             let part = Bytes::from(vec![7; 64 << 10]);
             std::task::Poll::Ready(Some(Ok(http_body::Frame::data(part))))
         }
 
         fn size_hint(&self) -> http_body::SizeHint {
-            if self.sized {
-                http_body::SizeHint::with_exact(self.left * (64 << 10))
-            } else {
-                http_body::SizeHint::default()
-            }
+            self.declared.map_or_else(
+                http_body::SizeHint::default,
+                http_body::SizeHint::with_exact,
+            )
         }
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_large_declared_body_has_time_for_a_slow_link() {
-        let path = "/v1/sessions/s/incarnations/i/blobs";
-        let (route, _) = find(&Method::POST, path).unwrap();
-        // 5 MiB at 128 KiB/s takes 40 s.
-        let slow = |sized| {
-            Body::new(Slow {
-                left: 80,
-                sized,
-                next: Box::pin(tokio::time::sleep(Duration::from_millis(500))),
-            })
-        };
-        let (bytes, _) = body(route, slow(true)).await.unwrap();
-        assert_eq!(bytes.len(), 5 << 20);
-        // a body that does not say how long it is keeps the 30 s.
-        let error = body(route, slow(false)).await.err().unwrap();
-        assert_eq!(error.into_response().status(), StatusCode::REQUEST_TIMEOUT);
+    async fn only_a_declared_image_gets_more_than_30_seconds() {
+        const IMAGE: &str = "/v1/sessions/s/incarnations/i/blobs";
+        const MIB: u64 = 1 << 20;
+        let ok = StatusCode::OK;
+        let timeout = StatusCode::REQUEST_TIMEOUT;
+        let too_large = StatusCode::PAYLOAD_TOO_LARGE;
+        for (case, path, sent, pace, declared, expected, seconds) in [
+            ("slow image", IMAGE, 5 * MIB, 500, Some(5 * MIB), ok, 40),
+            (
+                "stalled image",
+                IMAGE,
+                5 * MIB,
+                9000,
+                Some(5 * MIB),
+                timeout,
+                110,
+            ),
+            ("no length", IMAGE, 5 * MIB, 500, None, timeout, 30),
+            // the length a body claims buys no more than the largest image.
+            (
+                "claims too much",
+                IMAGE,
+                5 * MIB,
+                9000,
+                Some(1 << 40),
+                timeout,
+                286,
+            ),
+            (
+                "too large",
+                IMAGE,
+                17 * MIB,
+                10,
+                Some(17 * MIB),
+                too_large,
+                2,
+            ),
+            (
+                "too large, no length",
+                IMAGE,
+                17 * MIB,
+                10,
+                None,
+                too_large,
+                2,
+            ),
+            (
+                "slow JSON",
+                "/v1/sessions",
+                MIB,
+                2500,
+                Some(MIB),
+                timeout,
+                30,
+            ),
+            ("JSON in time", "/v1/sessions", MIB, 1500, Some(MIB), ok, 24),
+        ] {
+            let (route, _) = find(&Method::POST, path).unwrap();
+            let pace = Duration::from_millis(pace);
+            let start = tokio::time::Instant::now();
+            let slow = Body::new(Slow {
+                left: sent >> 16,
+                pace,
+                declared,
+                next: Box::pin(tokio::time::sleep(pace)),
+            });
+            let status = match body(route, slow).await {
+                Ok((bytes, _)) => {
+                    assert_eq!(bytes.len() as u64, sent, "{case}");
+                    ok
+                }
+                Err(error) => error.into_response().status(),
+            };
+            assert_eq!(status, expected, "{case}");
+            assert_eq!(start.elapsed().as_secs(), seconds, "{case}");
+        }
     }
 
     #[test]
