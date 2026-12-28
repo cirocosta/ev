@@ -40,7 +40,7 @@ assistant in the window has no effect on the command.
 | Cmd-B | Show or hide the assistant list on the left |
 | Cmd-R | Show or hide Tasks on the right |
 | Shift-Cmd-R | Refresh the assistant list |
-| Cmd-Period | Stop the current turn |
+| Cmd-Period | Stop the current turn, or interrupt speech during a call |
 | Return or Cmd-Return | Send a message or submit an answer |
 | Shift-Return or Option-Return | Insert a line break |
 
@@ -81,6 +81,84 @@ can store 128 MiB of attachments.
 Scroll up to read while a reply arrives. Click **Latest** to follow
 new output. Use the square stop button or **File > Stop Turn** to
 interrupt the current turn. Quitting leaves work running on the server.
+
+## Dictate a draft
+
+Hold the microphone button. Speak when **Dictating** appears. Release
+to insert the words at the cursor. For hands-free input, press
+Shift-Cmd-D to start and again to finish. Esc cancels. Dictation
+replaces selected text. Cmd-Z undoes the edit. Review the draft and
+press Return to send it.
+
+Allow Microphone and Speech Recognition when macOS asks. The app uses
+Apple's on-device recognizer for your language. If it is unavailable,
+type the message. Switching apps cancels unfinished dictation.
+
+Right-click the microphone or choose **Voice > Choose Microphone**
+before you start. The choice applies to dictation and Live Voice.
+**System Default** follows the Mac's input setting. Selecting a device
+in ev leaves the system setting alone.
+
+## Talk to the assistant
+
+Live Voice sends audio through the local ev server to Codex. Spoken
+requests go straight to the assistant. Use dictation when you want
+to review the words first.
+
+1. On this Mac, sign in with `codex login` if needed. Run
+   `ev view settings`. In **Defaults**, set **Realtime** to **Enabled**.
+   Select a Codex subscription connection and click **Save**.
+2. Open a conversation. Send or clear the draft, including attachments.
+   Wait for the current turn to finish and answer or close any question.
+3. Click the waveform or press Ctrl-Cmd-V. Allow microphone access.
+   Wait for **Listening**, then try "Summarize our last exchange in
+   one sentence."
+4. Switch to another app. The call stays connected. Use the microphone
+   in the menu bar to mute, interrupt, end the call or show ev Assistant.
+
+With ev Assistant in front, use these keys.
+
+| Keys | During Live Voice |
+| --- | --- |
+| Shift-Cmd-M | Mute or unmute the microphone |
+| Cmd-Period | Interrupt the spoken reply |
+| Option-Cmd-Period | Stop the running turn |
+| Shift-Cmd-E | End the call |
+| Esc | Cancel a connection or dismiss an interruption |
+
+Hiding or minimizing the window keeps the call and its mute setting.
+Closing the window or changing chapters ends the call. The app also
+ends the call when the Mac or its display sleeps, the screen locks
+or you switch users. Start a new call when you return. If you leave ev
+during a permission prompt, start again after granting access.
+
+If the connection or audio device drops and **Interrupted** appears,
+click **Rejoin** to resume. The app never rejoins on its own.
+
+Captions appear as you speak. The conversation keeps the lines the
+server records. When the room ends, ev warns if a final caption has
+no matching line in the current chapter. A late match clears the
+warning. Partial captions disappear without a warning.
+
+### Check the server without starting a call
+
+Open a conversation with the default assistant before running this.
+The request reads the Realtime configuration. It reserves no room
+and uses no microphone.
+
+```sh
+id=$(ev sessions --json assistant | jq -er '.[0].id')
+curl --fail-with-body -sS --unix-socket "${EV_STATE:-$HOME/.local/state/ev}/ev.sock" \
+    -H 'X-Ev-Client: voice-check' \
+    "http://localhost/v1/sessions/$id/voice/rooms"
+```
+
+`"ready"` means the server found a Realtime configuration. It does
+not verify a working login, contact the provider or test the audio
+device. `"disabled"` means the role is off. For HTTP 400, read the
+response and check the connection and login. See
+[Live Voice rooms](voice-room-protocol.md) to test admission on a
+disposable server.
 
 ## Give a task its own assistant
 

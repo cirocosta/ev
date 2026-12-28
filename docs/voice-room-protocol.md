@@ -5,11 +5,14 @@ microphone and speaker. The session server sends audio to Codex and
 records final lines in the session. The server needs a Codex subscription
 connection for the `realtime` role to carry a call.
 
-To enter text in a draft, use [dictation](dictation.md).
+To enter text in a draft, use [Mac dictation](macos.md#dictate-a-draft)
+or [read audio from a pipe](dictation.md).
 
 [Room routes](http-api-routes.md#session-voice-rooms) |
 [Rust client](../crates/ev-client/src/room.rs) |
-[iOS client](../apps/ios/EvKit/Sources/EvKit/LiveRoom.swift) |
+[Swift call state](../apps/ios/EvKit/Sources/EvVoice/VoiceCall.swift) |
+[Mac transport](../apps/macos/Sources/AssistantKit/LocalRoom.swift) |
+[iOS transport](../apps/ios/EvMobile/Voice/RoomParts.swift) |
 [Server](../crates/ev-server/src/voice/room.rs)
 
 ## Try admission without audio
@@ -92,7 +95,15 @@ receiver should still accept.
 `transcripts` holds up to 64 recent lines. A partial line can change in
 place. Match it by `id` within this room and generation. Use the
 [session event stream](http-api.md) for history. The same utterance can
-reach the room and session views.
+reach the room and session views. Match the room, generation and
+utterance ID. Equal text can belong to two different lines.
+
+`final` ends a caption in the room. The client can see it before
+the server writes the corresponding `voice` event. Only the matching
+`utterance` in the journal confirms the write. An `end` event closes
+the room even if a write failed. The Swift clients clear the remaining
+previews for that room and flag missing final lines. They never resubmit
+the words as a new request.
 
 ## Send and receive audio
 
