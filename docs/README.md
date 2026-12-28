@@ -4,6 +4,7 @@
 | --- | --- |
 | Build the command-line client | [Local build](../README.md#build-locally) |
 | Ask a question and return to it | [First session](quickstart.md) |
+| Return to an assistant or create a named one | [Assistants](assistants.md) |
 | Keep a checkout, copy inputs or archive a session | [Workspaces](workspaces.md) |
 | Follow live output, find a message or preview a file | [Desk](desk.md) and [file previews](desk.md#edit-and-preview-files) |
 | Pair a phone or reproduce a lost send | [iOS](ios.md) |
