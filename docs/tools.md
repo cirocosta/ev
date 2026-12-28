@@ -296,6 +296,12 @@ individual tools with `mcp_select_tool` (for example,
 external endpoint, or separate login. Calls use the same server GitHub
 service as the native clients.
 
+Independent calls to `get_discussion_page`, `get_body`, `list_issues`,
+`list_pull_requests`, `search_issues`, `list_labels`, `get_issue`,
+`get_pull_request`, `list_pull_files`, `get_checks`, and `get_job_log` can
+overlap. `watch_pull_request` is a separate wait; writes, `get_operation`,
+and external MCP calls do not join these parallel read batches.
+
 Use `search_issues` with `repository` (`owner/name`) and `query` to find
 issues and pull requests without paging through `list_issues` or
 `list_pull_requests`. For example, use `"job log" is:open author:@me
