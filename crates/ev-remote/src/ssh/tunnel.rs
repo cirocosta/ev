@@ -153,8 +153,35 @@ pub struct Tunnel {
     info: Value,
 }
 
+pub(super) enum ConnectError {
+    Retry(Error),
+    Mismatch(Error),
+}
+
+impl<E: Into<Error>> From<E> for ConnectError {
+    fn from(error: E) -> Self {
+        Self::Retry(error.into())
+    }
+}
+
+impl ConnectError {
+    pub(super) fn into_error(self) -> Error {
+        match self {
+            Self::Retry(error) | Self::Mismatch(error) => error,
+        }
+    }
+}
+
 impl Tunnel {
     pub fn connect(worker: &Worker, cancel: &AtomicBool, timeout: Duration) -> Result<Self, Error> {
+        Self::connect_checked(worker, cancel, timeout).map_err(ConnectError::into_error)
+    }
+
+    pub(super) fn connect_checked(
+        worker: &Worker,
+        cancel: &AtomicBool,
+        timeout: Duration,
+    ) -> Result<Self, ConnectError> {
         let directory = Arc::new(
             tempfile::Builder::new()
                 .prefix("ev-ssh-")
@@ -169,10 +196,10 @@ impl Tunnel {
         directory: Arc<TempDir>,
         cancel: &AtomicBool,
         timeout: Duration,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, ConnectError> {
         worker.validate_endpoint()?;
         if cancel.load(Ordering::Acquire) || timeout.is_zero() {
-            return Err(Error("SSH tunnel cancelled or timed out".into()));
+            return Err(Error("SSH tunnel cancelled or timed out".into()).into());
         }
         let control = directory.path().join("c");
         let socket = directory.path().join("s");
@@ -180,7 +207,7 @@ impl Tunnel {
             match fs::remove_file(path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(Error(format!("remove stale SSH socket: {error}"))),
+                Err(error) => return Err(Error(format!("remove stale SSH socket: {error}")).into()),
             }
         }
         let mut process = Process::spawn(&master_args(worker, &control))?;
@@ -188,12 +215,12 @@ impl Tunnel {
         let mut forwarded = false;
         loop {
             if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
-                return Err(Error("SSH tunnel cancelled or timed out".into()));
+                return Err(Error("SSH tunnel cancelled or timed out".into()).into());
             }
             if !process.running() {
-                return Err(Error(
-                    "SSH exited; verify the alias with ssh outside Ev".into(),
-                ));
+                return Err(
+                    Error("SSH exited; verify the alias with ssh outside Ev".into()).into(),
+                );
             }
             if !forwarded && private_socket(&control) {
                 let args = vec![
@@ -220,13 +247,19 @@ impl Tunnel {
                 .is_ok()
                     || private_socket(&socket);
             }
-            if forwarded && let Ok(info) = probe(&socket) {
-                return Ok(Self {
-                    process,
-                    _directory: directory,
-                    socket,
-                    info,
-                });
+            if forwarded {
+                match probe(&socket) {
+                    Ok(info) => {
+                        return Ok(Self {
+                            process,
+                            _directory: directory,
+                            socket,
+                            info,
+                        });
+                    }
+                    Err(error @ ConnectError::Mismatch(_)) => return Err(error),
+                    Err(ConnectError::Retry(_)) => {}
+                }
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -245,9 +278,9 @@ impl Tunnel {
     }
 }
 
-pub(super) fn probe(path: &Path) -> Result<Value, Error> {
+pub(super) fn probe(path: &Path) -> Result<Value, ConnectError> {
     if !private_socket(path) {
-        return Err(Error("SSH forwarded socket is not private".into()));
+        return Err(Error("SSH forwarded socket is not private".into()).into());
     }
     let (status, bytes) = http::get(
         &Endpoint::Unix(path.into()),
@@ -256,14 +289,9 @@ pub(super) fn probe(path: &Path) -> Result<Value, Error> {
         1 << 20,
         Duration::from_millis(800),
     )?;
-    if status != 200 {
-        return Err(Error(
-            "SSH remote server did not answer successfully".into(),
-        ));
-    }
-    let info: Value = serde_json::from_slice(&bytes)?;
-    if info.get("api").and_then(Value::as_u64) != Some(ev_protocol::API.into()) {
-        return Err(Error("SSH remote server uses an incompatible API".into()));
+    let info = crate::discovery::read_info(status, &bytes)?;
+    if let Some(error) = crate::discovery::api_mismatch(&info) {
+        return Err(ConnectError::Mismatch(error));
     }
     Ok(info)
 }

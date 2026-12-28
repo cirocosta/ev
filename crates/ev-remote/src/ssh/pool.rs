@@ -1,3 +1,4 @@
+use super::tunnel::ConnectError;
 use super::{Tunnel, Worker, read_workers};
 use crate::Error;
 use crate::discovery::Server;
@@ -184,17 +185,21 @@ fn worker_loop(worker: &Worker, cancel: &AtomicBool, published: &Mutex<Published
                 server.answered(tunnel.info());
                 publish(published, server);
                 let socket = tunnel.socket().to_owned();
-                watch(&worker.name, &socket, cancel, published, || {
+                let mismatch = watch(&worker.name, &socket, cancel, published, || {
                     tunnel.running()
                 });
                 drop(tunnel);
                 if !cancel.load(Ordering::Acquire) {
-                    publish_failure(worker, published, &Error("SSH exited".into()));
+                    publish_failure(
+                        worker,
+                        published,
+                        &mismatch.unwrap_or_else(|| Error("SSH exited".into())),
+                    );
                 }
                 true
             }
             Err(error) if !cancel.load(Ordering::Acquire) => {
-                publish_failure(worker, published, &error);
+                publish_failure(worker, published, &error.into_error());
                 false
             }
             Err(_) => false,
@@ -214,7 +219,7 @@ fn watch(
     cancel: &AtomicBool,
     published: &Mutex<Published>,
     mut running: impl FnMut() -> bool,
-) {
+) -> Option<Error> {
     // connecting just probed the remote.
     let mut next = Instant::now() + Duration::from_secs(5);
     while !cancel.load(Ordering::Acquire) && running() {
@@ -222,29 +227,34 @@ fn watch(
             pause(cancel, Duration::from_millis(300));
             continue;
         }
-        if let Ok(info) = super::tunnel::probe(socket) {
-            let mut server = Server {
-                name: format!("ssh:{name}"),
-                unix: socket.to_string_lossy().into_owned(),
-                online: true,
-                ..Server::default()
-            };
-            server.answered(&info);
-            publish(published, server);
-            next = Instant::now() + Duration::from_secs(5);
-        } else {
-            publish(
-                published,
-                Server {
+        match super::tunnel::probe(socket) {
+            Ok(info) => {
+                let mut server = Server {
                     name: format!("ssh:{name}"),
-                    diagnostic: "waiting for compatible remote ev; check its socket and version"
-                        .into(),
+                    unix: socket.to_string_lossy().into_owned(),
+                    online: true,
                     ..Server::default()
-                },
-            );
-            next = Instant::now() + Duration::from_secs(1);
+                };
+                server.answered(&info);
+                publish(published, server);
+                next = Instant::now() + Duration::from_secs(5);
+            }
+            Err(ConnectError::Mismatch(error)) => return Some(error),
+            Err(ConnectError::Retry(_)) => {
+                publish(
+                    published,
+                    Server {
+                        name: format!("ssh:{name}"),
+                        diagnostic:
+                            "waiting for compatible remote ev; check its socket and version".into(),
+                        ..Server::default()
+                    },
+                );
+                next = Instant::now() + Duration::from_secs(1);
+            }
         }
     }
+    None
 }
 
 /// The pause before reconnecting, given whether the last attempt connected
@@ -263,7 +273,7 @@ fn publish_failure(worker: &Worker, published: &Mutex<Published>, error: &Error)
             format!("ssh:{}", worker.name),
             Server {
                 name: format!("ssh:{}", worker.name),
-                diagnostic: "check SSH authentication, host key and remote ev socket".into(),
+                diagnostic: error.to_string(),
                 ..Server::default()
             },
         );

@@ -88,7 +88,11 @@ impl Targets {
         Err(ServerError::new(
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             "unavailable",
-            "selected machine has no reachable ev server",
+            if target.diagnostic.is_empty() {
+                "selected machine has no reachable ev server".into()
+            } else {
+                format!("{}: {}", target.name, target.diagnostic)
+            },
         ))
     }
     pub(crate) fn subagent_client(&self, machine: &str) -> ev_session::Result<Client> {
