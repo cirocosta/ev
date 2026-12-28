@@ -169,6 +169,25 @@ Run `help` at the debugger prompt. Use `next` to step over a call,
 to see remaining resources. `print` evaluates in the current scope
 without running tools.
 
+### Inspect a released local
+
+`stepi` stops after one instruction. If a call or `assoc` overwrites a
+variable, the VM can release the old value before storing the new one.
+A function that returns `assoc` directly can also release its locals.
+This lets `assoc` update an object in place when no other reference
+remains.
+
+```sh
+ev lisp debug -e '(defn add (o k) (assoc o k 1)) (add {} "x")' \
+    -ex 'break add' -ex run -ex stepi -ex 'info locals' \
+    -ex 'print o' -ex reverse-stepi -ex 'print o' -ex quit
+```
+
+After `assoc`, `info locals` lists `o` and `k` as `<released>`. The first
+`print o` reports `variable was released before this stop`. Use
+`reverse-stepi` to inspect the value before the instruction. The second
+`print o` shows `{}`.
+
 ## Overlap reads in a session
 
 Use `defer` and `resolve` for independent file reads in the server's
