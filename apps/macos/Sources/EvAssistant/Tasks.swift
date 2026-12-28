@@ -44,10 +44,13 @@ private struct ChapterTasks: View {
     @FocusState private var searchFocused: Bool
     @State private var visible: Set<String> = []
     @State private var statuses: [String: LinkedWorkerStatus] = [:]
+    @State private var selected: LinkedChild?
     @Environment(\.scenePhase) private var scene
 
     private var children: [LinkedChild] {
-        view.children.reversed().filter { filter.includes(done: $0.finished) && matches($0.task) }
+        view.children.reversed().filter {
+            filter.includes(done: $0.finished) && (matches($0.task) || matches(view.reports[$0.id] ?? ""))
+        }
     }
 
     private var requests: [LinkedStatusRequest] {
@@ -142,6 +145,9 @@ private struct ChapterTasks: View {
             }
         }
         .padding(15)
+        .sheet(item: $selected) { child in
+            TaskReport(page: page, lineage: view.lineage, id: child.id)
+        }
         .task(id: requests) {
             let active = requests
             statuses = [:]
@@ -174,11 +180,68 @@ private struct ChapterTasks: View {
         case .unknown: "Status unavailable"
         case nil: child.status.isEmpty ? "Delegated" : child.status.capitalized
         }
-        return TaskRow(
-            title: child.task.isEmpty ? "Delegated task" : child.task, state: label,
-            detail: [child.machine ?? "", child.id].filter { !$0.isEmpty }.joined(separator: " · "),
-            done: child.status == "done", warning: live == .question || child.status == "error",
-        )
+        return VStack(alignment: .leading, spacing: 6) {
+            TaskRow(
+                title: child.task.isEmpty ? "Delegated task" : child.task, state: label,
+                detail: [child.machine ?? "", child.id].filter { !$0.isEmpty }.joined(separator: " · "),
+                done: child.status == "done", warning: live == .question || child.status == "error",
+            )
+            if view.reports[child.id] != nil {
+                Button(child.finished ? "View Report" : "View Update") { selected = child }
+                    .buttonStyle(.link).padding(.leading, 25)
+                    .accessibilityHint(Text(child.task))
+            }
+        }
+    }
+}
+
+/// Read from this page even as the task updates. Never open a child
+/// session or show text from another history with the same worker ID.
+private struct TaskReport: View {
+    let page: Page
+    let lineage: String
+    let id: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let view = page.view, view.lineage == lineage,
+               let child = view.children.first(where: { $0.id == id }),
+               let text = view.reports[id]
+            {
+                HStack {
+                    Text(child.finished ? "Task Report" : "Task Update").font(.title2.bold())
+                    Spacer()
+                    Text(child.status.capitalized).foregroundStyle(.secondary)
+                }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text(verbatim: child.task).fontWeight(.medium)
+                        Divider()
+                        Text(verbatim: text)
+                        Text([child.machine ?? "", id].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                }
+                HStack {
+                    CopyText(text: text)
+                    if text.utf8.count + 64 > 65536 {
+                        Text("The server may have shortened this report.").font(.caption)
+                    }
+                    Spacer()
+                    close
+                }
+            } else {
+                ContentUnavailableView("No current report", systemImage: "text.page")
+                close
+            }
+        }
+        .padding(24).frame(width: 500, height: 380)
+    }
+
+    private var close: some View {
+        Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
     }
 }
 
