@@ -9,9 +9,9 @@
 use std::fs::File;
 use std::io::{BufRead as _, IsTerminal as _, Read as _, Write as _};
 use std::os::fd::AsFd as _;
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use ev_lisp::debug::Debugger;
 use ev_lisp::record::{Recorder, Replay};
@@ -150,6 +150,7 @@ fn create(path: &str, program: Option<Identity>) -> Result<File> {
         .write(true)
         .create(true)
         .truncate(false)
+        .mode(0o600)
         .open(path)
         .map_err(failed)?;
     let metadata = file.metadata().map_err(failed)?;
@@ -160,6 +161,8 @@ fn create(path: &str, program: Option<Identity>) -> Result<File> {
     }
     // a device or a pipe holds nothing to empty, and some refuse the attempt.
     if metadata.is_file() {
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(failed)?;
         file.set_len(0).map_err(failed)?;
     }
     Ok(file)
@@ -218,7 +221,7 @@ pub fn run(input: &[String]) -> Result<()> {
             let program = compile(&source.text)?;
             let result = if let Some(path) = &options.replay {
                 let mut replay = recording(path)?;
-                let result = execute(&program, &mut replay);
+                let result = execute(&program, &mut replay, &AtomicBool::new(false));
                 // a run that ends where its recording did has asked for all
                 // of it; a divergence has already said what differs.
                 let left = format!(
@@ -239,12 +242,10 @@ pub fn run(input: &[String]) -> Result<()> {
                     Some(path) => Some(create(path, source.file)?),
                     None => None,
                 };
-                let result = match file {
-                    Some(file) => execute(&program, &mut Recorder::new(&mut local, file)?),
-                    None => execute(&program, &mut local),
-                };
-                local.tools.close();
-                result
+                live(&mut local, |local| match file {
+                    Some(file) => execute(&program, &mut Recorder::new(local, file)?, &STOP),
+                    None => execute(&program, local, &STOP),
+                })?
             };
             Ok(writeln!(std::io::stdout(), "{}", result?)?)
         }
@@ -259,9 +260,55 @@ pub fn run(input: &[String]) -> Result<()> {
     }
 }
 
-fn execute(program: &Program, host: &mut dyn Host) -> Result<String> {
+// One live run per process. A positive state holds its first signal;
+// FINISHED lets the listener signal a debugger waiting for input normally.
+static STOP: AtomicBool = AtomicBool::new(false);
+static SIGNAL: AtomicI32 = AtomicI32::new(0);
+const FINISHED: i32 = -1;
+
+fn live<T>(tools: &mut Local, run: impl FnOnce(&mut Local) -> T) -> Result<T> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let runtime = crate::current_thread_runtime()?;
+    let entered = runtime.enter();
+    let listen = |number| {
+        if crate::app::ignored(number) {
+            Ok(None)
+        } else {
+            signal(SignalKind::from_raw(number)).map(Some)
+        }
+    };
+    let mut interrupt = listen(libc::SIGINT)?;
+    let mut terminate = listen(libc::SIGTERM)?;
+    drop(entered);
+    std::thread::spawn(move || {
+        runtime.block_on(async {
+            loop {
+                let number = tokio::select! {
+                    () = crate::app::received(&mut interrupt) => libc::SIGINT,
+                    () = crate::app::received(&mut terminate) => libc::SIGTERM,
+                };
+                match SIGNAL.compare_exchange(0, number, Ordering::AcqRel, Ordering::Acquire) {
+                    Ok(_) => STOP.store(true, Ordering::Release),
+                    Err(FINISHED) => crate::app::die_of(number),
+                    // a second signal must not cut group cleanup short.
+                    Err(_) => (),
+                }
+            }
+        });
+    });
+    let result = run(tools);
+    tools.tools.close_shells_on_cancel(&STOP);
+    let number = SIGNAL.swap(FINISHED, Ordering::AcqRel);
+    if number != 0 {
+        crate::app::die_of(number);
+    }
+    Ok(result)
+}
+
+fn execute(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Result<String> {
     program
-        .run(host, &AtomicBool::new(false))
+        .run(host, cancel)
         .map_err(|error| Error::Message(error.to_string()))
 }
 
@@ -280,10 +327,9 @@ fn debug(options: &Options) -> Result<()> {
         if let Some(path) = &options.record {
             kept.file = Some(create(path, file)?);
         }
-        let live = Recorder::new(&mut local, &mut kept)
-            .map_err(Error::from)
-            .and_then(|mut recorder| execute(&program, &mut recorder));
-        local.tools.close();
+        let live = live(&mut local, |local| {
+            execute(&program, &mut Recorder::new(local, &mut kept)?, &STOP)
+        })?;
         // a file that holds less than the run was answered is not its
         // recording, and a session must not start as if it were.
         if let (Some(path), Some(error)) = (&options.record, &kept.failed) {
@@ -301,7 +347,7 @@ fn debug(options: &Options) -> Result<()> {
         // the debugger shows the replay, so it must end as the run did,
         // after it asked for all that the run was answered.
         let mut replayed = replay.rewound();
-        let again = execute(&program, &mut replayed);
+        let again = execute(&program, &mut replayed, &AtomicBool::new(false));
         let shown = |end: &Result<String>| match end {
             Ok(result) => format!("returned {result}"),
             Err(error) => format!("failed: {error}"),
@@ -355,7 +401,6 @@ fn debug(options: &Options) -> Result<()> {
 struct Local {
     tools: ToolSet,
     offered: Vec<String>,
-    cancel: AtomicBool,
     calls: usize,
 }
 
@@ -371,7 +416,6 @@ impl Local {
         Ok(Self {
             tools,
             offered,
-            cancel: AtomicBool::new(false),
             calls: 0,
         })
     }
@@ -411,7 +455,7 @@ impl Local {
         let call = self.admit(name, arguments)?;
         let (result, data) = match self.tools.effect(&call) {
             Err(error) => (ToolResult::failure(error), Data::FromText),
-            Ok(_) => self.tools.execute_structured(&call, &self.cancel),
+            Ok(_) => self.tools.execute_structured(&call, &STOP),
         };
         if result.failed {
             let failure = ev_tools::cap_at(&result.text, 2048);
@@ -465,7 +509,7 @@ impl Host for Local {
         let mut replies = Vec::with_capacity(reads.len());
         let mut kept = 0;
         for (deferred, read) in reads {
-            let (result, data, _) = read.execute(&self.cancel);
+            let (result, data, _) = read.execute(&STOP);
             if result.failed {
                 return Err(format!(
                     "{} failed: {}",

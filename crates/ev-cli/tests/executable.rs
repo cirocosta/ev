@@ -6054,3 +6054,98 @@ fn lisp_debugs_a_recorded_program_from_piped_commands() {
     }
     assert!(!root.join("state").exists());
 }
+
+#[test]
+fn lisp_recordings_are_private_even_when_replacing_an_output() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = lisp_fixture();
+    let root = dir.path();
+    for mode in ["run", "debug"] {
+        let path = root.join("output.jsonl");
+        for replace in [false, true] {
+            if replace {
+                fs::write(&path, "not a recording").unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            }
+            let mut args = vec!["lisp", mode, "-f", "sum.lisp", "--record", "output.jsonl"];
+            if mode == "debug" {
+                args.extend(["-ex", "quit"]);
+            }
+            checked(run(root, &args));
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600,
+                "{mode}, replace={replace}"
+            );
+            let replay = checked(run(
+                root,
+                &["lisp", "run", "-f", "sum.lisp", "--replay", "output.jsonl"],
+            ));
+            assert_eq!(replay.stdout, b"7\n");
+        }
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn lisp_repeated_signals_stop_the_shell_without_a_late_write() {
+    let mut failures = Vec::new();
+    for mode in ["run", "debug"] {
+        for signal in [libc::SIGINT, libc::SIGTERM] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let source = r#"(call "shell" {"command":"trap '' TERM; echo $$ > pid.tmp; mv pid.tmp pid; sleep 1; touch late; sleep 5" "yield_ms":10000})"#;
+            let mut ev = command(root)
+                .args(["lisp", mode, "-e", source])
+                .process_group(0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let shell = loop {
+                if let Ok(pid) = fs::read_to_string(root.join("pid")) {
+                    break pid.trim().parse::<i32>().unwrap();
+                }
+                assert!(
+                    ev.try_wait().unwrap().is_none(),
+                    "{mode} exited before starting the shell"
+                );
+                if Instant::now() >= deadline {
+                    ev.kill().unwrap();
+                    ev.wait().unwrap();
+                    panic!("{mode} did not start the shell");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            let pid = i32::try_from(ev.id()).unwrap();
+            // SAFETY: these are the fixture's child and shell group.
+            unsafe {
+                assert_eq!(libc::getpgid(shell), shell);
+                assert_ne!(pid, shell);
+                assert_eq!(libc::kill(pid, signal), 0);
+                std::thread::sleep(Duration::from_millis(20));
+                if ev.try_wait().unwrap().is_none() {
+                    let _ = libc::kill(pid, signal);
+                }
+            }
+            let status = ev.wait().unwrap();
+            // SAFETY: probe the fixture shell, then clean up if the test failed.
+            let alive = unsafe { libc::kill(shell, 0) == 0 };
+            std::thread::sleep(Duration::from_millis(1050));
+            let late = root.join("late").exists();
+            if alive {
+                // SAFETY: the group was created by this fixture.
+                unsafe { libc::kill(-shell, libc::SIGKILL) };
+            }
+            if status.signal() != Some(signal) || alive || late {
+                failures.push(format!(
+                    "{mode} {signal}: {status}, shell alive={alive}, late write={late}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

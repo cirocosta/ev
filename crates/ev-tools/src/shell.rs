@@ -588,6 +588,9 @@ impl Manager {
         }
     }
     pub fn close(&self) {
+        self.close_on_cancel(None);
+    }
+    pub(crate) fn close_on_cancel(&self, cancelled: Option<&AtomicBool>) {
         let processes = {
             let mut registry = lock(&self.registry);
             if registry.closed {
@@ -610,7 +613,7 @@ impl Manager {
                         });
                     }
                     // mandatory cleanup must proceed even when durable recording failed.
-                    process.stop(false);
+                    process.stop_on_cancel(false, cancelled);
                 });
             }
         });
@@ -975,23 +978,40 @@ impl Process {
         observation
     }
     fn stop(&self, force: bool) {
+        self.stop_on_cancel(force, None);
+    }
+    fn stop_on_cancel(&self, force: bool, cancelled: Option<&AtomicBool>) {
         let mut stopped = lock(&self.stopped);
         if *stopped {
             return;
         }
-        if !force {
+        let cancelled_now = || cancelled.is_some_and(|flag| flag.load(Ordering::Acquire));
+        if !force && !cancelled_now() {
             let _ = killpg(self.pid, Signal::SIGTERM);
-            let deadline = Instant::now() + Duration::from_secs(2);
-            let state = lock(&self.state.0);
-            drop(
-                self.state
+            let grace = Duration::from_secs(2);
+            let deadline = Instant::now() + grace;
+            let mut state = lock(&self.state.0);
+            while state.ended.is_none() && !cancelled_now() {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                let wait = if cancelled.is_some() {
+                    remaining.min(Duration::from_millis(20))
+                } else {
+                    remaining
+                };
+                state = self
+                    .state
                     .1
-                    .wait_timeout_while(state, Duration::from_secs(2), |s| s.ended.is_none())
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            );
+                    .wait_timeout(state, wait)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0;
+            }
+            drop(state);
             // the rest of the group gets the same grace as the leader, whose
             // unreaped exit still anchors the group id.
-            while Instant::now() < deadline && members_remain(self.pid) {
+            while !cancelled_now() && Instant::now() < deadline && members_remain(self.pid) {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
