@@ -36,6 +36,7 @@ assistant in the window has no effect on the command.
 | --- | --- |
 | Cmd-N | Create a named assistant |
 | Cmd-R | Refresh the list |
+| Ctrl-Cmd-S | Show or hide the assistant list |
 | Cmd-Option-T | Show or hide Tasks |
 | Cmd-Period | Stop the current turn |
 | Return or Cmd-Return | Send a message or submit an answer |

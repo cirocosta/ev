@@ -38,17 +38,21 @@ struct EvAssistant: App {
 
     @State private var editor: ProfileEdit?
     @State private var tasks = false
+    @State private var sidebar = false
 
     var body: some Scene {
         Window("ev Assistant", id: "assistant") {
-            Home(book: book, editor: $editor, tasks: $tasks)
+            Home(book: book, editor: $editor, sidebar: $sidebar, tasks: $tasks)
                 .frame(minWidth: 510, minHeight: 480)
         }
         .defaultSize(width: 780, height: 820)
         .windowResizability(.contentMinSize)
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
-            SidebarCommands()
+            CommandGroup(replacing: .sidebar) {
+                Button(sidebar ? "Hide Sidebar" : "Show Sidebar") { sidebar.toggle() }
+                    .keyboardShortcut("s", modifiers: [.control, .command])
+            }
             CommandGroup(replacing: .newItem) {
                 Button("New Assistant…") { editor = .create }
                     .keyboardShortcut("n")
@@ -96,8 +100,8 @@ private struct TurnCommands: Commands {
 struct Home: View {
     let book: Notebook
     @Binding var editor: ProfileEdit?
+    @Binding var sidebar: Bool
     @Binding var tasks: Bool
-    @State private var columns: NavigationSplitViewVisibility = .detailOnly
     @State private var width: CGFloat = 780
     @State private var details = false
     @State private var drafts = false
@@ -116,62 +120,68 @@ struct Home: View {
     }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columns) {
-            AssistantList(book: book, editor: $editor)
-                .navigationSplitViewColumnWidth(min: 190, ideal: 228, max: 300)
-        } detail: {
-            HStack(spacing: 0) {
-                content.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-                if tasks, !narrow {
-                    Divider()
-                    TaskPanel(book: book, presented: $tasks)
-                        .frame(width: min(340, width * 0.42))
-                        .background(.bar)
-                }
+        HStack(spacing: 0) {
+            if sidebar {
+                AssistantList(book: book, editor: $editor)
+                    .frame(width: min(228, width * 0.38))
+                    .glassEffect(.regular, in: .rect(cornerRadius: 22))
+                    .padding(.leading, 8)
+                    .padding(.bottom, 8)
             }
-            .navigationSplitViewColumnWidth(min: 260, ideal: 530)
-            .background(Color(nsColor: .textBackgroundColor))
-            .navigationTitle("")
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Button { details.toggle() } label: {
-                        HStack(spacing: 6) {
-                            Mark(size: 26)
-                            if case .named = book.selection {
-                                Text(book.title).fontWeight(.medium).lineLimit(1).frame(maxWidth: 150)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .help("Assistant details")
-                    .accessibilityLabel("Assistant details")
-                    .popover(isPresented: $details) {
-                        AssistantDetails(book: book, editor: $editor)
-                    }
-                }
-                if !book.suspended,
-                   book.outboxNotice != nil || !book.savedDrafts.isEmpty || !book.savedQuestions.isEmpty
-                {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("Drafts", systemImage: "tray.full") { drafts = true }
-                            .help("Other drafts and unconfirmed messages")
-                    }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Tasks", systemImage: "checklist") { tasks.toggle() }
-                        .help("Show or hide tasks")
-                        .popover(isPresented: taskPopover, arrowEdge: .bottom) {
-                            TaskPanel(book: book, presented: $tasks).frame(width: 320, height: 390)
-                        }
-                        .overlay(alignment: .topTrailing) {
-                            if book.page?.view?.children.contains(where: { !$0.finished }) == true {
-                                Circle().fill(.blue).frame(width: 7, height: 7)
-                            }
-                        }
-                }
+            content.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+            if tasks, !narrow {
+                Divider()
+                TaskPanel(book: book, presented: $tasks)
+                    .frame(width: min(340, width * 0.42))
+                    .background(.bar)
             }
         }
-        .navigationSplitViewStyle(.balanced)
+        .background(Color(nsColor: .textBackgroundColor))
+        .navigationTitle("")
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button(sidebar ? "Hide Sidebar" : "Show Sidebar", systemImage: "sidebar.left") {
+                    sidebar.toggle()
+                }
+                .help(sidebar ? "Hide Sidebar" : "Show Sidebar")
+            }
+            ToolbarItem(placement: .principal) {
+                Button { details.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Mark(size: 26)
+                        if case .named = book.selection {
+                            Text(book.title).fontWeight(.medium).lineLimit(1).frame(maxWidth: 150)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .help("Assistant details")
+                .accessibilityLabel("Assistant details")
+                .popover(isPresented: $details) {
+                    AssistantDetails(book: book, editor: $editor)
+                }
+            }
+            if !book.suspended,
+               book.outboxNotice != nil || !book.savedDrafts.isEmpty || !book.savedQuestions.isEmpty
+            {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Drafts", systemImage: "tray.full") { drafts = true }
+                        .help("Other drafts and unconfirmed messages")
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button("Tasks", systemImage: "checklist") { tasks.toggle() }
+                    .help("Show or hide tasks")
+                    .popover(isPresented: taskPopover, arrowEdge: .bottom) {
+                        TaskPanel(book: book, presented: $tasks).frame(width: 320, height: 390)
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if book.page?.view?.children.contains(where: { !$0.finished }) == true {
+                            Circle().fill(.blue).frame(width: 7, height: 7)
+                        }
+                    }
+            }
+        }
         .sheet(isPresented: $drafts) {
             if !book.suspended {
                 SavedMessages(book: book)
@@ -201,18 +211,18 @@ struct Home: View {
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { value in
             width = value
-            if value < 1020, tasks, columns != .detailOnly {
+            if value < 1020, tasks, sidebar {
                 tasks = false
             }
         }
-        .onChange(of: columns) { _, value in
-            if value != .detailOnly, width < 1020 {
+        .onChange(of: sidebar) { _, showing in
+            if showing, width < 1020 {
                 tasks = false
             }
         }
         .onChange(of: tasks) { _, showing in
             if showing, !narrow, width < 1020 {
-                columns = .detailOnly
+                sidebar = false
             }
         }
         .onChange(of: book.suspended) { _, suspended in
