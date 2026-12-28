@@ -392,3 +392,55 @@ fn a_launch_into_settings_is_not_covered_by_the_restored_terminal() {
     assert_eq!(rig.desk().terms().len(), 1);
     assert!(rig.desk().terms().shown.is_none());
 }
+
+#[test]
+fn an_unreachable_machines_tabs_survive_a_rearrangement() {
+    let dir = tempfile::tempdir().expect("dir");
+    let records = Records::new(dir.path());
+    let source = SyntheticTerminals::new();
+    let (mut rig, _) = window(&records, &source, 1);
+    let local = rig.desk().active_key().expect("local session").clone();
+    rig.desk().shutdown();
+    drop(rig);
+
+    let mut saved = workbench(&records);
+    let remote = json!(["unreachable", "remote"]);
+    let tabs = json!([
+        remote,
+        {"owner":remote,"id":"remote-shell"},
+        {"file":{"machine":"unreachable","root":"/w","path":"src/main.rs","session":remote}},
+        {"view":{"kind":"files","machine":"unreachable","root":"/w","session":remote}},
+        {"view":{"kind":"details","session":remote}},
+        {"view":{"kind":"review","machine":"unreachable","root":"/w","pull":{"number":42}}}
+    ]);
+    let state = &mut saved["content"]["state"];
+    state["files"] = json!([{"session":remote,"root":"/w","path":"src/main.rs"}]);
+    state["views"] = json!([{"session":remote,"kind":"files","root":"/w"}]);
+    let arrangement = &mut state["workbench"];
+    arrangement["columns"].as_array_mut().unwrap().insert(
+        0,
+        json!({
+            "id": 2, "tabs": tabs, "active": remote, "width": 400.0
+        }),
+    );
+    arrangement["next_id"] = json!(3);
+    std::fs::write(records.workbench(), saved.to_string()).unwrap();
+
+    let (mut rig, _) = window(&records, &source, 0);
+    let new = ev_live::SessionKey::new(&local.machine, "another-local-session");
+    let origin = rig.desk().panes().command();
+    rig.desk().open_session_beside(origin, &new);
+    rig.nudge();
+    rig.desk().shutdown();
+    drop(rig);
+
+    let rewritten = workbench(&records);
+    let columns = rewritten["content"]["state"]["workbench"]["columns"]
+        .as_array()
+        .unwrap();
+    assert_eq!(columns.len(), 3, "the window saved a new pane");
+    let remote_pane = columns.iter().find(|column| column["id"] == 2).unwrap();
+    assert_eq!(remote_pane["tabs"], tabs);
+    assert_eq!(remote_pane["active"], remote);
+    assert_eq!(remote_pane["width"], 400.0);
+}
