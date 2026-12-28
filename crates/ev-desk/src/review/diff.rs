@@ -402,12 +402,11 @@ impl Draw {
         };
         self.ink(cx, sign, color, None, x);
         let owned;
-        let runs = match shared {
-            Some(runs) => runs,
-            None => {
-                owned = line_runs(line, Type::MONO.style(cx.shaper, role::TEXT));
-                &owned
-            }
+        let runs = if let Some(runs) = shared {
+            runs
+        } else {
+            owned = line_runs(line, Type::MONO.style(cx.shaper, role::TEXT));
+            &owned
         };
         let height = crate::text::put(
             cx,
