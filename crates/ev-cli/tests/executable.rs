@@ -3264,6 +3264,54 @@ fn scripting_detach_and_wait_match_ask() {
 }
 
 #[test]
+fn scripting_question_reply_releases_only_its_own_control() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let mut first = true;
+    let provider = fixture_chat(root, 3, move |_| {
+        if std::mem::take(&mut first) {
+            return tool_call(
+                "ask_async",
+                &json!({"questions":[{"question":"Which build?"}]}),
+            );
+        }
+        json!({"role":"assistant","content":"done"})
+    });
+    let server = guard(root);
+    let ask = json_result(&checked(run(root, &["ask", "--json", "choose"])).stdout);
+    let id = ask["session"].as_str().unwrap();
+    let cards: Value =
+        serde_json::from_slice(&checked(run(root, &["questions", "list", id])).stdout).unwrap();
+    let target = root.join("target.json");
+    let answers = root.join("answers.json");
+    private_json(&target, &cards[0]["target"]);
+    private_json(&answers, &json!([{"text":"Release"}]));
+    let args = [
+        "questions",
+        "reply",
+        "--target",
+        target.to_str().unwrap(),
+        "--answers",
+        answers.to_str().unwrap(),
+        "--operation-id",
+        "0123456789abcdef0123456789abcdef",
+        "--take-control",
+    ];
+    let human = human(root);
+    human.claim(id).unwrap();
+    let refusal = run(root, &args[..args.len() - 1]);
+    assert_eq!(refusal.status.code(), Some(1));
+    assert_eq!(listed(&server.0, id).controller, "human");
+    let receipt = checked(run(root, &args));
+    assert_eq!(listed(&server.0, id).controller, "");
+    provider.join().unwrap();
+    human.claim(id).unwrap();
+    assert_eq!(checked(run(root, &args)).stdout, receipt.stdout);
+    assert_eq!(listed(&server.0, id).controller, "human");
+}
+
+#[test]
 fn scripting_wait_returns_a_question() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
