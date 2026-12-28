@@ -17,6 +17,7 @@ pub struct Machine {
     pub os: String,
     pub addrs: Vec<IpAddr>,
     pub online: bool,
+    /// The device's owner, or 0 if no user owns it.
     pub user: i64,
     #[serde(rename = "self")]
     pub self_: bool,
@@ -135,14 +136,8 @@ impl Daemon {
         let node = who
             .node
             .ok_or_else(|| Error(format!("tailscale does not know {remote}")))?;
-        // a tagged device belongs to its tags, not to a user, whatever ID its
-        // profile has: Headscale gives every tagged device the same one.
-        let tagged = node.tags.as_ref().is_some_and(|tags| !tags.is_empty());
         Ok(Caller {
-            user: who
-                .profile
-                .filter(|_| !tagged)
-                .map_or(0, |profile| profile.id),
+            user: who.profile.map_or(0, |profile| node.owner(profile.id)),
             machine: node.machine().name,
         })
     }
@@ -172,7 +167,16 @@ struct Node {
 }
 
 impl Node {
+    /// `user`, unless the device is tagged. A tagged device belongs to its
+    /// tags, not to a user, whatever ID it has: Headscale gives every
+    /// tagged device the same one.
+    fn owner(&self, user: i64) -> i64 {
+        let tagged = self.tags.as_ref().is_some_and(|tags| !tags.is_empty());
+        if tagged { 0 } else { user }
+    }
+
     fn machine(self) -> Machine {
+        let user = self.owner(self.user_id + self.user);
         let dns = format!("{}{}", self.dns_name, self.name)
             .trim_end_matches('.')
             .to_owned();
@@ -189,7 +193,7 @@ impl Node {
             os: self.os,
             addrs,
             online: self.online.unwrap_or(false),
-            user: self.user_id + self.user,
+            user,
             self_: false,
         }
     }

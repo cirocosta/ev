@@ -35,7 +35,7 @@ the name, so keep secrets out of it. Only `GET /v1/info` and
 | --- | --- |
 | Unix socket | `$EV_STATE/ev.sock`, mode `0600`. Default state directory is `~/.local/state/ev`. |
 | Explicit TCP listener | Send `Authorization: Bearer TOKEN` on every request. The server stores the token in `$EV_STATE/server-token`. |
-| Tailnet | The server checks device ownership with Tailscale. A configured TCP bearer also works here. |
+| Tailnet | The server admits devices that Tailscale says have the same owner as its own machine, and asks again after a minute. A tagged device has no owner: a tagged caller is refused, and a tagged server admits no device. A configured TCP bearer also works here, whatever the owner. |
 
 Keep the token private. Tools run as the server user. TCP carries plain
 HTTP. Use a protected connection. Network access never enables socket-only
