@@ -297,10 +297,12 @@ struct Banner: View {
 }
 
 struct Mark: View {
+    private static let waves: NSImage = Bundle.main.url(forResource: "ev", withExtension: "icns")
+        .flatMap { NSImage(contentsOf: $0) } ?? NSApplication.shared.applicationIconImage
     var size: CGFloat
 
     var body: some View {
-        Image(nsImage: NSApplication.shared.applicationIconImage)
+        Image(nsImage: Self.waves)
             .renderingMode(.original)
             .resizable()
             .frame(width: size, height: size)
