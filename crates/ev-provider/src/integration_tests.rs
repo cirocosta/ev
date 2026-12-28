@@ -434,7 +434,7 @@ fn a_chat_provider_sends_and_keeps_only_the_messages_it_is_given() {
         Arc::new(|| Ok("fixture-key".into())),
     );
     config.vision = Some(true);
-    let provider = chat::Chat::new(config).unwrap();
+    let provider = chat::Chat::new(config.clone()).unwrap();
     let call = |request: &Request| provider.complete(request, &cancel, &mut |_| {});
     let [refused, cancelled, unrelated] = ["refused", "cancelled", "unrelated"].map(ask);
     assert!(call(&refused).is_err());
@@ -465,8 +465,12 @@ fn a_chat_provider_sends_and_keeps_only_the_messages_it_is_given() {
             let found = body(index).matches(&format!("{secret}-")).count();
             assert_eq!(found > 0, secret == own, "{secret} in request {index}");
         }
-        let first: Value = provider.body(request).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&body(index)).unwrap(), first);
+        // a provider that has sent nothing yet.
+        let first = chat::Chat::new(config.clone())
+            .unwrap()
+            .encode(request, false)
+            .unwrap();
+        assert_eq!(body(index).as_bytes(), first);
     }
     // of the last call it holds the messages, and of the others nothing.
     let held = |request: &Request| request.messages.iter().map(Arc::strong_count).max();
