@@ -21,7 +21,7 @@ impl crate::meter::Script for Capture {
 
 pub(super) struct Window {
     pub script: Script<Driver<Desk, MetalPresenter>>,
-    id: ev_host::WindowId,
+    pub id: ev_host::WindowId,
     captured: Arc<Mutex<Option<ev_ui::Capture>>>,
     dimensions: (u32, u32),
 }
