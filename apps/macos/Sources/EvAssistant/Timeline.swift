@@ -41,9 +41,19 @@ struct Timeline: NSViewRepresentable {
                 first += 1
             }
         }
-        // Leave a running progress indicator in place as the answer grows.
-        let footer = extra && old.extra && work == old.work && view.activity == old.view.activity ? 1 : 0
-        return (first ..< old.count - footer, first ..< count - footer)
+        // A reply can grow above a selected live caption. Keep the common
+        // tail, stopping before it overlaps the unchanged prefix.
+        var tail = 0
+        if extra == old.extra, !extra || work == old.work && view.activity == old.view.activity {
+            tail = extra ? 1 : 0
+            while count - tail > first, old.count - tail > first,
+                  let line = caption(at: count - tail - 1),
+                  old.caption(at: old.count - tail - 1) == line
+            {
+                tail += 1
+            }
+        }
+        return (first ..< old.count - tail, first ..< count - tail)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView _: MessageScroll, context _: Context) -> CGSize? {
@@ -208,7 +218,7 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             if removed.isEmpty, added.isEmpty, !jump {
                 return
             }
-            let anchor = pinned ? nil : top()
+            var anchor = pinned ? nil : top()
             let bounce = jump ? 0 : stretch
             if added.count == 1, added == removed,
                let caption = next.caption(at: added.lowerBound),
@@ -216,6 +226,9 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             {
                 reviseCaption(added.lowerBound, next)
             } else if !removed.isEmpty || !added.isEmpty {
+                if let row = anchor?.row, row >= removed.upperBound {
+                    anchor?.row = row + added.count - removed.count
+                }
                 replace(removed, with: added, previousCount: old.count)
             }
             measure(around: anchor, bounce: bounce)
@@ -235,14 +248,18 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     }
 
     private func replace(_ removed: Range<Int>, with added: Range<Int>, previousCount: Int) {
-        // The edited suffix can leave one unchanged progress row at its end.
         for index in removed {
             heights[index] = nil
             prepared[index] = nil
         }
-        if removed.upperBound < previousCount, removed.upperBound != added.upperBound {
-            heights[added.upperBound] = heights.removeValue(forKey: removed.upperBound)
-            prepared[added.upperBound] = prepared.removeValue(forKey: removed.upperBound)
+        // Move from the far end on insertion so overlapping keys survive.
+        let shift = added.count - removed.count
+        if shift != 0 {
+            for offset in 0 ..< (previousCount - removed.upperBound) {
+                let row = shift > 0 ? previousCount - offset - 1 : removed.upperBound + offset
+                heights[row + shift] = heights.removeValue(forKey: row)
+                prepared[row + shift] = prepared.removeValue(forKey: row)
+            }
         }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0
