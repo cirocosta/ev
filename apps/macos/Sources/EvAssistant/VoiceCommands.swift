@@ -39,9 +39,15 @@ struct VoiceCommands: Commands {
                     .keyboardShortcut("m", modifiers: [.command, .shift])
                     .disabled(!voice.connected)
                 Button("Interrupt Reply") { voice.call.interrupt() }
+                    .keyboardShortcut(".")
                     .disabled(voice.call.phase != .speaking)
-                Button("End Live Voice") { voice.stop() }
-                    .keyboardShortcut("e", modifiers: [.command, .shift])
+                if voice.connected {
+                    Button("End Live Voice") { voice.stop() }
+                        .keyboardShortcut("e", modifiers: [.command, .shift])
+                } else {
+                    Button(voice.call.phase == .interrupted ? "Dismiss" : "Cancel Connection") { voice.stop() }
+                        .keyboardShortcut(.cancelAction)
+                }
             } else {
                 Button("Start Live Voice") { actions?.join() }
                     .keyboardShortcut("v", modifiers: [.command, .control])

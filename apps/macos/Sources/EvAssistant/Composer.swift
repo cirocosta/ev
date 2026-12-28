@@ -173,23 +173,47 @@ extension Composer {
                     .labelStyle(.iconOnly)
             }.font(.callout)
         }
-        if voice.dictating {
-            DictationBar(voice: voice)
-        }
         ZStack {
             if voice.live {
-                VoiceBar(voice: voice).transition(.opacity)
+                VoiceBar(voice: voice).transition(swap)
             } else {
-                field.transition(.opacity)
+                // Keep the text view, selection and held button alive until
+                // mouse-up. On a multi-line draft cover only its control row.
+                field
+                    .accessibilityHidden(voice.dictating)
+                    .overlay(alignment: .bottom) {
+                        ZStack {
+                            if voice.dictating {
+                                DictationBar(voice: voice)
+                                    .frame(height: 30).background(.background)
+                                    .transition(.opacity)
+                            }
+                        }
+                        .animation(.easeOut(duration: 0.11), value: voice.dictating)
+                    }
+                    .transition(swap)
             }
         }
-        .animation(.easeOut(duration: reduce ? 0.1 : voice.live ? 0.18 : 0.14), value: voice.live)
+        .animation(.easeOut(duration: 0.16), value: voice.live)
+        .onChange(of: voice.dictating) { _, recording in
+            if !recording, active, view.question == nil {
+                focus = .message
+            }
+        }
         .onChange(of: voice.live) { previous, live in
             if previous, !live, active, view.question == nil {
                 focus = .message
                 AccessibilityNotification.Announcement(voice.notice ?? "Live Voice ended").post()
             }
         }
+    }
+
+    private var swap: AnyTransition {
+        let appear = reduce ? AnyTransition.opacity : .opacity.combined(with: .offset(y: 3))
+        return .asymmetric(
+            insertion: appear.animation(.easeOut(duration: 0.14).delay(0.065)),
+            removal: .opacity.animation(.easeOut(duration: 0.08)),
+        )
     }
 
     private var field: some View {
@@ -241,7 +265,7 @@ extension Composer {
             } else {
                 MicButton(voice: voice, start: dictate)
                     .frame(width: 30, height: 30)
-                    .background(.primary.opacity(hoveringMic ? 0.07 : 0), in: .rect(cornerRadius: 9))
+                    .background(.primary.opacity(hoveringMic && canDictate ? 0.07 : 0), in: .rect(cornerRadius: 9))
                     .onHover { hoveringMic = $0 }
                     .disabled(!canDictate && !voice.dictating)
                 if view.turn != nil {
