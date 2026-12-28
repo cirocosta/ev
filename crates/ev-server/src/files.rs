@@ -93,12 +93,24 @@ fn git_head(root: &str, path: &str) -> Option<String> {
             deadline.saturating_duration_since(std::time::Instant::now()),
         )
     };
-    if run(&["rev-parse", "--is-inside-work-tree"]).ok()? != b"true\n" {
-        return None;
-    }
     // resolve once: a concurrent commit cannot mix a tree from one HEAD with
     // content from another. Object reads run no filters, textconv, or helpers.
-    let Ok(head) = run(&["rev-parse", "--verify", "HEAD^{commit}"]) else {
+    // --revs-only leaves out a HEAD that does not resolve instead of failing.
+    let place = run(&[
+        "rev-parse",
+        "--is-inside-work-tree",
+        "--show-prefix",
+        "--revs-only",
+        "HEAD^{commit}",
+    ])
+    .ok()?;
+    let place = std::str::from_utf8(&place).ok()?.strip_prefix("true\n")?;
+    // a prefix ends with a slash, so it never reads as an object ID.
+    let resolved = place
+        .strip_suffix('\n')?
+        .rsplit_once('\n')
+        .filter(|(_, head)| head.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let Some((prefix, head)) = resolved else {
         // an unborn branch has no tree; failed/timeout discovery is not an
         // empty baseline unless the symbolic branch is demonstrably absent.
         let branch = run(&["symbolic-ref", "-q", "HEAD"]).ok()?;
@@ -106,14 +118,12 @@ fn git_head(root: &str, path: &str) -> Option<String> {
         let refs = run(&["for-each-ref", "--format=%(objectname)", "--", branch]).ok()?;
         return refs.is_empty().then(String::new);
     };
-    let head = std::str::from_utf8(&head).ok()?.trim();
-    let prefix = run(&["rev-parse", "--show-prefix"]).ok()?;
-    let prefix = std::str::from_utf8(&prefix).ok()?.strip_suffix('\n')?;
     let path = format!("{prefix}{path}");
     let tree = run(&[
         "--literal-pathspecs",
         "ls-tree",
         "-z",
+        "--long",
         "--full-tree",
         head,
         "--",
@@ -128,13 +138,14 @@ fn git_head(root: &str, path: &str) -> Option<String> {
     if name.get(1..)? != path.as_bytes() {
         return None;
     }
-    let fields: Vec<_> = std::str::from_utf8(metadata).ok()?.split(' ').collect();
-    if fields.len() != 3 || !matches!(fields[0], "100644" | "100755") || fields[1] != "blob" {
+    let fields: Vec<_> = std::str::from_utf8(metadata)
+        .ok()?
+        .split_ascii_whitespace()
+        .collect();
+    let &["100644" | "100755", "blob", oid, length] = fields.as_slice() else {
         return None;
-    }
-    let oid = fields[2];
-    let length = run(&["cat-file", "-s", oid]).ok()?;
-    let length: usize = std::str::from_utf8(&length).ok()?.trim().parse().ok()?;
+    };
+    let length: usize = length.parse().ok()?;
     if length > MAX_FILE_BYTES {
         return None;
     }
@@ -839,9 +850,12 @@ mod tests {
         let nested = repo.path().join("nested");
         let _budget = RelaxedHeadBudget::for_root(&nested);
         let root = nested.to_str().unwrap();
+        GIT_CALLS.lock().unwrap().insert(nested.clone(), 0);
         let file = read(root, ":note").unwrap();
         assert_eq!(file["content"], "disk text\n");
         assert_eq!(file["git_head"], "HEAD text\n");
+        // each run is a process to start, so the baseline takes three.
+        assert_eq!(GIT_CALLS.lock().unwrap().remove(&nested), Some(3));
         assert_eq!(read(root, "untracked").unwrap()["git_head"], "");
         assert!(read(root, "../nested/:note").is_err());
         assert!(read(root, ".git/config").is_err());
@@ -852,12 +866,17 @@ mod tests {
         let runtime = runtime();
         let _entered = runtime.enter();
         let repo = tempfile::tempdir().unwrap();
-        sh(repo.path(), "git init -q && printf new > note");
-        let _budget = RelaxedHeadBudget::for_root(repo.path());
-        assert_eq!(
-            read(repo.path().to_str().unwrap(), "note").unwrap()["git_head"],
-            ""
+        sh(
+            repo.path(),
+            "git init -q && mkdir nested && printf new | tee nested/note > note",
         );
+        for root in [repo.path().to_owned(), repo.path().join("nested")] {
+            let _budget = RelaxedHeadBudget::for_root(&root);
+            assert_eq!(
+                read(root.to_str().unwrap(), "note").unwrap()["git_head"],
+                ""
+            );
+        }
     }
 
     #[test]
