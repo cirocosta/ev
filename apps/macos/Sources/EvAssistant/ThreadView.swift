@@ -103,9 +103,10 @@ private struct ConversationView: View {
                     Button("Continue in a New Chapter") { Task { await book.open() } }
                         .buttonStyle(.glassProminent).disabled(book.opening || book.unavailable)
                 }
-                if let question = view.question, book.writable {
-                    QuestionForm(view: view, question: question, page: page, daemon: book.daemon)
+                if let question = view.question, !view.closed, book.newer == nil {
+                    QuestionForm(view: view, question: question, page: page, book: book)
                         .id(question.id)
+                        .disabled(!book.writable)
                 }
                 if !view.closed && book.newer == nil || page.draft.hasContent || page.draft.pending != nil {
                     Composer(book: book, page: page, view: view, draft: page.draft)

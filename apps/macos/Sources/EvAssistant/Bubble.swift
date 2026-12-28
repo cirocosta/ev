@@ -131,7 +131,12 @@ private struct Questions: View {
                 let options = reply.options.compactMap { index in
                     query.options.indices.contains(index) ? query.options[index].title : nil
                 }
-                Text((options + [reply.text]).filter { !$0.isEmpty }.joined(separator: ", ")).bubble(mine: true)
+                let response = (options + [reply.text]).filter { !$0.isEmpty }.joined(separator: ", ")
+                if response.isEmpty {
+                    Text("Skipped").foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .trailing)
+                } else {
+                    Text(response).bubble(mine: true)
+                }
             }
         }
         if replies?.isEmpty == true {

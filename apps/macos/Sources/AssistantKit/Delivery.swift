@@ -112,6 +112,11 @@ package extension Daemon {
         try await send(answer, to: view.target)
     }
 
+    /// A claim is a separate user action. Never retry a refused answer here.
+    func claim(_ target: Target) async throws {
+        try await send(Command.claimControlGuarded(expectedIncarnation: target.incarnation), to: target)
+    }
+
     func release(_ target: Target) async throws {
         try await send(["type": "control.release", "expected_incarnation": target.incarnation], to: target)
     }
