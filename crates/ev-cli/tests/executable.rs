@@ -1827,6 +1827,10 @@ fn the_assistant_goes_on_in_one_session_that_stays_open() {
     let sessions = server.0.list().unwrap();
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].assistant.as_ref().unwrap().chapter, 1);
+    let listed = checked(run(root, &["sessions", "--json", "assistant"]));
+    let rows: Vec<Value> = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(rows[0]["id"], sessions[0].id);
+    assert_eq!(rows[0]["assistant"], json!({"chapter": 1}));
     let shown = checked(run(root, &["show", "assistant"]));
     assert_eq!(
         String::from_utf8_lossy(&shown.stdout).trim(),

@@ -63,7 +63,7 @@ pub(super) fn print(args: &[String]) -> Result<()> {
         }
         Some("resume") => "  ev resume last",
         Some("assistant") => {
-            "  ev assistant\n  ev assistant --remote xps \"what is using the disk?\"\n  ev show --answer assistant"
+            "  ev assistant\n  ev assistant --remote xps \"what is using the disk?\"\n  ev show --answer assistant\n  ev sessions --json assistant"
         }
         Some("top") => "  ev top --once",
         Some("volumes") => {
