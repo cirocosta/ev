@@ -772,24 +772,25 @@ fn message_items(
 /// `images::messages`, which a call sends again while the message is
 /// equal. A message with images has none: its parts depend on the images
 /// after it and on the blob store.
-struct Encoded {
+pub(crate) struct Encoded {
     /// Shared with the request that sent it, so a later request holding the
     /// same `Arc` reuses it without comparing.
-    message: Arc<Message>,
-    /// Its input items, encoded and joined by commas.
-    items: Vec<u8>,
+    pub(crate) message: Arc<Message>,
+    /// Its items in the request, encoded and joined by commas.
+    pub(crate) items: Vec<u8>,
 }
-/// The JSON of `body(request)`, followed by a compaction trigger when
-/// `compact`, as `serde_json::to_vec` writes it, reusing what `sent`
-/// holds for each message equal to the one before at its position.
-fn encode(
-    model: &str,
-    typed: bool,
-    envelope: &Value,
-    request: &Request,
-    compact: bool,
-    sent: &mut Vec<Option<Encoded>>,
-) -> Result<Vec<u8>, Error> {
+/// What `sent` holds for `message` at `index`, if it is still equal.
+pub(crate) fn reused<'a>(
+    sent: &'a [Option<Encoded>],
+    index: usize,
+    message: &Arc<Message>,
+) -> Option<&'a Encoded> {
+    sent.get(index)
+        .and_then(Option::as_ref)
+        .filter(|sent| Arc::ptr_eq(&sent.message, message) || *sent.message == **message)
+}
+/// Room for the JSON of `request` with the messages in `sent`.
+pub(crate) fn capacity(request: &Request, sent: &[Option<Encoded>]) -> usize {
     // allow for the fixed fields and roughly a KiB of schema per tool.
     // counting the exact JSON here would serialize the envelope twice.
     let tools = request
@@ -811,9 +812,20 @@ fn encode(
         .skip(sent.len())
         .map(|message| message.text.len())
         .sum::<usize>();
-    let mut json = Vec::with_capacity(
-        512 + request.instructions.len() + tools + cached + appended + appended / 8,
-    );
+    512 + request.instructions.len() + tools + cached + appended + appended / 8
+}
+/// The JSON of `body(request)`, followed by a compaction trigger when
+/// `compact`, as `serde_json::to_vec` writes it, reusing what `sent`
+/// holds for each message equal to the one before at its position.
+fn encode(
+    model: &str,
+    typed: bool,
+    envelope: &Value,
+    request: &Request,
+    compact: bool,
+    sent: &mut Vec<Option<Encoded>>,
+) -> Result<Vec<u8>, Error> {
+    let mut json = Vec::with_capacity(capacity(request, sent));
     let mut first = true;
     json.push(b'{');
     for (key, value) in envelope.as_object().expect("the body is an object") {
@@ -831,11 +843,7 @@ fn encode(
         let mut images = Budget::new(request);
         let mut index = 0;
         for message in images::messages(request) {
-            let reused = sent
-                .get(index)
-                .and_then(Option::as_ref)
-                .filter(|sent| Arc::ptr_eq(&sent.message, &message) || *sent.message == *message);
-            if let Some(sent) = reused {
+            if let Some(sent) = reused(sent, index, &message) {
                 join(&mut json, start, &sent.items);
             } else {
                 let mut values = Vec::new();
