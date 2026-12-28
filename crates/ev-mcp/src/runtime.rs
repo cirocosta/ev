@@ -80,6 +80,7 @@ struct Peer {
 }
 pub(crate) struct Catalog {
     tools: BTreeMap<String, ToolDefinition>,
+    checks_output: BTreeSet<String>,
     /// Listed tools a model request could not carry, and why.
     skipped: BTreeMap<String, String>,
 }
@@ -530,6 +531,9 @@ impl Manager {
         self.config.revalidate(entry)?;
         let failure = match connection.call(
             json!({"name":selected.remote,"arguments":args}),
+            peer.tools
+                .as_ref()
+                .is_some_and(|catalog| catalog.checks_output.contains(&selected.remote)),
             peer.entry.server.operation_timeout(),
             cancel,
         ) {
@@ -702,6 +706,7 @@ fn catalog(connection: &mut Connection, entry: &Entry, cancel: &AtomicBool) -> R
     let mut tools = BTreeMap::new();
     let mut skipped = BTreeMap::new();
     let mut stable = BTreeSet::new();
+    let mut checks_output = BTreeSet::new();
     let mut cursors = BTreeSet::new();
     let mut cursor = None;
     let mut total = 0;
@@ -762,6 +767,9 @@ fn catalog(connection: &mut Connection, entry: &Entry, cancel: &AtomicBool) -> R
             if total > 1 << 20 {
                 return Err(err("MCP catalog limit exceeded"));
             }
+            if tool.get("outputSchema").is_some() {
+                checks_output.insert(remote.into());
+            }
             tools.insert(
                 remote.into(),
                 ToolDefinition {
@@ -777,7 +785,11 @@ fn catalog(connection: &mut Connection, entry: &Entry, cancel: &AtomicBool) -> R
             .filter(|s| !s.is_empty())
             .map(String::from);
         let Some(next) = &cursor else {
-            return Ok(Catalog { tools, skipped });
+            return Ok(Catalog {
+                tools,
+                skipped,
+                checks_output,
+            });
         };
         if !cursors.insert(next.clone()) {
             return Err(err("repeated MCP catalog cursor"));
@@ -2490,6 +2502,54 @@ done
             assert!(error.contains(expected), "{error}");
             assert_eq!(manager.health()[0].status, "connected");
         }
+    }
+    #[test]
+    fn invalid_params_with_output_schema_can_follow_an_effect() {
+        let (_dir, config) = fixture();
+        let effects = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = effects.clone();
+        let address = scripted_http(move |value| {
+            let id = &value["id"];
+            let reply = match value["method"].as_str()? {
+                "tools/list" => {
+                    json!({"jsonrpc":"2.0","id":id,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"},"outputSchema":{"type":"object"}}]}})
+                }
+                "tools/call" => {
+                    observed.fetch_add(1, Ordering::SeqCst);
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"invalid result"}})
+                }
+                _ => return None,
+            };
+            Some(http_reply("200 OK", &reply.to_string()))
+        });
+        let (mut manager, name) = selected_http(address, config);
+        let error = manager
+            .call(&name, &json!({}), &AtomicBool::new(false))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(effects.load(Ordering::SeqCst), 1);
+        assert!(error.contains("the call may have taken effect"), "{error}");
+    }
+    #[test]
+    fn stalled_http_5xx_body_preserves_status_before_operation_timeout() {
+        let (_dir, config) = fixture();
+        let address = scripted_http(|value| {
+            (value["method"] == "tools/call").then(|| {
+                "HTTP/1.1 500 Server Error\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{".into()
+            })
+        });
+        let (mut manager, name) = selected_http(address, config);
+        let started = Instant::now();
+        let error = manager
+            .call(&name, &json!({}), &AtomicBool::new(false))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("MCP HTTP status 500; the call may have taken effect"),
+            "{error}"
+        );
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_millis(1800), "{elapsed:?}");
     }
     #[test]
     fn http_5xx_keeps_matching_rpc_error_details_and_warns() {
