@@ -1,9 +1,13 @@
 # ev
 
-ev is a remote-first coding workspace for your own development
-machines. Give a session a goal in the terminal, check the work on
-your iPhone and continue in Desk. The server runs the tools and keeps
-the conversation when you disconnect.
+ev is a remote-first coding workspace for your own development machines.
+From your iPhone, Desk or a terminal, choose a machine and start a
+session with a goal. Work stays on that machine. Come back to the same
+conversation from any of the three.
+
+Use a session for a task you can finish and archive. Return to a
+machine's assistant for ongoing work across projects. Archiving a
+session keeps its history and discards any working copy ev made for it.
 
 <img align="right" width="260" src="docs/images/daily-totals.png"
      alt="An iPhone session with sample payments before and after the fix.">
