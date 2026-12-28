@@ -9,7 +9,7 @@ use ev_draw::color::Paint;
 use ev_edit::buffer::Snapshot;
 use ev_edit::doc::Document;
 use ev_host::Waker;
-use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui};
+use ev_ui::{Align, Edges, Id, PaintCx, Role, Sizing, Style, Truncate, Ui};
 
 use crate::chrome::controls::{self, Button, Kind};
 use crate::chrome::page_shell::typed;
@@ -121,6 +121,7 @@ pub(crate) struct View {
     folded: Vec<bool>,
     visible: Vec<usize>,
     reset_scroll: bool,
+    viewport: Option<(Id, f32)>,
 }
 
 impl View {
@@ -156,6 +157,7 @@ impl View {
         (styles, marks): (&Styles, &mut Vec<Mark>),
         revision: Revision,
     ) {
+        self.viewport = None;
         if !self.current(revision) {
             return;
         }
@@ -167,6 +169,7 @@ impl View {
             ui.set_scroll_offset(scroll, 0.0);
         }
         let viewport = ui.rect(scroll).map_or(ui.input().size.h, |rect| rect.h);
+        self.viewport = Some((ui.scoped(scroll), viewport));
         let y = ui.scroll_offset_of(scroll);
         let start = ((y / HEIGHT) as usize)
             .saturating_sub(4)
@@ -195,6 +198,18 @@ impl View {
             self.folded[i] = !self.folded[i];
             self.project();
             ui.request_frame();
+        }
+    }
+
+    /// Both mounted rows and the trailing spacer use the build's viewport.
+    /// After layout changes it, renew that declaration once on the next frame.
+    #[allow(clippy::float_cmp)] // compare the same rounded layout coordinate across frames
+    pub(crate) fn correct_viewport(&self, cx: &mut PaintCx) {
+        if let Some((scroll, height)) = self.viewport
+            && cx.visible_rect(scroll).is_some()
+            && cx.rect(scroll).is_some_and(|rect| rect.h != height)
+        {
+            cx.request_frame();
         }
     }
 }
