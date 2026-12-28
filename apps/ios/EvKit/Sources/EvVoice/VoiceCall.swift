@@ -57,9 +57,13 @@ public final class VoiceCall<Endpoint: Sendable> {
     @ObservationIgnored private let rooms: Rooms
 
     @ObservationIgnored private let prepare: @MainActor () -> Void
+    @ObservationIgnored private let bothSides: Bool
 
-    public init(prepare: @escaping @MainActor () -> Void, rooms: @escaping Rooms) {
+    /// A client that displays the person's own captions in the thread
+    /// can hold both sides of the call until the journal catches up.
+    public init(prepare: @escaping @MainActor () -> Void, bothSides: Bool = false, rooms: @escaping Rooms) {
         self.prepare = prepare
+        self.bothSides = bothSides
         self.rooms = rooms
     }
 
@@ -142,12 +146,12 @@ public final class VoiceCall<Endpoint: Sendable> {
         let identity = snapshot.identity
         guard !identity.room.isEmpty, identity.generation > 0 else { return }
         // hold a finished line before the exchange moves on to the next.
-        let finished = finals.note(snapshot.transcripts, room: identity)
+        let finished = finals.note(snapshot.transcripts, room: identity, bothSides: bothSides)
         if !finished.isEmpty {
             hold(finished)
         }
         var turn = Self.turn(snapshot.transcripts)
-        if showsPersonInFeed {
+        if showsPersonInFeed || bothSides {
             turn.mineFinals = Self.finals(snapshot.transcripts, identity: identity)
         } else {
             // the demo shows its voice preview without publishing any rows.
