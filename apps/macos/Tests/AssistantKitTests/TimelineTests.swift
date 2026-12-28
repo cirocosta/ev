@@ -39,6 +39,130 @@ import Testing
     }
 }
 
+@MainActor private func selectableText(_ view: NSView) -> NSTextField? {
+    if let field = view as? NSTextField {
+        return field
+    }
+    for subview in view.subviews {
+        if let field = selectableText(subview) {
+            return field
+        }
+    }
+    return nil
+}
+
+@MainActor @Test func `a visible paragraph keeps its text selection on resize`() throws {
+    let reader = try Reader()
+    let sample = reader.sample
+    let scroll = reader.scroll
+    let window = NSWindow(contentRect: scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    defer { window.contentView = nil }
+    window.contentView = scroll
+    let message = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"Status: **ready** to review."}}"#
+    try reader.append([sample.start, message, sample.live].joined(separator: "\n"))
+    window.displayIfNeeded()
+    let cell = try #require(reader.table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+    let field = try #require(selectableText(cell))
+    let match = (field.stringValue as NSString).range(of: "ready")
+    try #require(match.location != NSNotFound)
+    field.selectText(nil)
+    let editor = try #require(field.currentEditor())
+    editor.selectedRange = match
+
+    window.setContentSize(NSSize(width: 680, height: 330))
+    window.displayIfNeeded()
+    try #require(field.currentEditor() === editor)
+    #expect(editor.selectedRange == match)
+    #expect(editor.string == "Status: ready to review.")
+}
+
+@MainActor @Test func `resizing while a reply grows keeps the same messages under the reader`() throws {
+    let reader = try Reader()
+    let sample = reader.sample
+    let scroll = reader.scroll
+    let table = reader.table
+    let window = NSWindow(contentRect: scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    defer { window.contentView = nil }
+    window.contentView = scroll
+
+    let lines = (0 ..< 48).map { i in
+        "Result \(i). " + String(repeating: "A sentence that wraps. ", count: i % 4 * 3)
+    }.joined(separator: #"\n\n"#)
+    let first = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"\#(lines)"}}"#
+    let turn = #"{"seq":3,"type":"turn.start","turn_start":{"id":"a"}}"#
+    let delta = #"{"type":"text","text":{"turn":"a","offset":0,"delta":"Line 1"}}"#
+    try reader.append([sample.start, first, turn, sample.live, delta].joined(separator: "\n"))
+    window.displayIfNeeded()
+    let clip = scroll.contentView
+    let target = 22
+    clip.scroll(to: CGPoint(x: 0, y: table.rect(ofRow: target).minY + 8))
+    scroll.reflectScrolledClipView(clip)
+    NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+    try #require(!reader.following)
+
+    func check() throws {
+        scroll.layoutSubtreeIfNeeded()
+        table.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        #expect(table.rows(in: clip.bounds).location == target)
+        let offset = clip.bounds.minY - table.rect(ofRow: target).minY
+        #expect(abs(offset - 8) <= 0.5)
+        for row in target ... target + 2 {
+            let cell = try #require(table.view(atColumn: 0, row: row, makeIfNecessary: false))
+            let field = try #require(selectableText(cell))
+            #expect(field.stringValue.hasPrefix("Result \(row)."))
+            #expect(field.isSelectable)
+            #expect(field.frame.height <= cell.frame.height)
+        }
+    }
+    try check()
+    window.setContentSize(NSSize(width: 720, height: 330))
+    try check()
+    try reader.append(#"{"type":"text","text":{"turn":"a","offset":6,"delta":"\nLine 2\nLine 3"}}"#)
+    try check()
+    window.setContentSize(NSSize(width: 510, height: 330))
+    try check()
+}
+
+@MainActor @Test func `measuring older rows preserves the wheel distance`() throws {
+    let reader = try Reader()
+    let sample = reader.sample
+    let scroll = reader.scroll
+    let table = reader.table
+    let window = NSWindow(contentRect: scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    defer { window.contentView = nil }
+    window.contentView = scroll
+    let lines = (1 ... 1400).map { index in
+        index.isMultiple(of: 3) ? "A short line." : String(repeating: "Message \(index). ", count: 23)
+    }.joined(separator: #"\n\n"#)
+    let message = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"\#(lines)"}}"#
+    try reader.append([sample.start, message, sample.live].joined(separator: "\n"))
+    let clip = scroll.contentView
+    window.displayIfNeeded()
+    try #require(clip.bounds.minY > 1000)
+    // Cross a group of previously unvisited rows in the middle
+    // of the conversation, away from the pinned end.
+    try #require(table.numberOfRows >= 1400)
+    clip.scroll(to: CGPoint(x: 0, y: table.rect(ofRow: 600).minY + 8))
+    scroll.reflectScrolledClipView(clip)
+    NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+    table.layoutSubtreeIfNeeded()
+    window.displayIfNeeded()
+    #expect(abs(clip.bounds.minY - table.rect(ofRow: 600).minY - 8) <= 0.5)
+    for _ in 0 ..< 152 {
+        let row = table.row(at: CGPoint(x: clip.bounds.midX, y: clip.bounds.midY))
+        let cell = try #require(table.view(atColumn: 0, row: row, makeIfNecessary: true))
+        let before = cell.convert(cell.bounds, to: scroll).minY
+        clip.scroll(to: CGPoint(x: 0, y: clip.bounds.minY - 47))
+        scroll.reflectScrolledClipView(clip)
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        table.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        let after = cell.convert(cell.bounds, to: scroll).minY
+        try #require(abs(after - before - 47) <= 0.5)
+    }
+}
+
 @MainActor @Test func `a long link measures its label on the first layout`() throws {
     let reader = try Reader()
     let sample = reader.sample
@@ -49,6 +173,52 @@ import Testing
     try #require(reader.cell(0, create: true) != nil)
     reader.table.layoutSubtreeIfNeeded()
     #expect(reader.table.rect(ofRow: 0).height < 100)
+}
+
+@MainActor @Test func `saving a streamed reply keeps the line under the reader`() throws {
+    let reader = try Reader()
+    let sample = reader.sample
+    let scroll = reader.scroll
+    let table = reader.table
+    let window = NSWindow(contentRect: scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    defer { window.contentView = nil }
+    window.contentView = scroll
+
+    let wrap = String(repeating: "A **bold** sentence with `code` that wraps. ", count: 8)
+    let code = "```swift\n" + (1 ... 40).map { "let line\($0) = \($0)" }.joined(separator: "\n") + "\n```"
+    let text = ([wrap, "Short.", wrap, wrap, code] + (1 ... 6).map { "Tail \($0)." }).joined(separator: "\n\n")
+    let json = try #require(String(data: JSONEncoder().encode(text), encoding: .utf8))
+    let first = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"First."}}"#
+    let turn = #"{"seq":3,"type":"turn.start","turn_start":{"id":"a"}}"#
+    let delta = #"{"type":"text","text":{"turn":"a","offset":0,"delta":\#(json)}}"#
+    try reader.append([sample.start, first, turn, sample.live, delta].joined(separator: "\n"))
+    try #require(table.numberOfRows == 13)
+    for row in 0 ..< table.numberOfRows {
+        _ = reader.cell(row, create: true)
+    }
+    table.layoutSubtreeIfNeeded()
+    let clip = scroll.contentView
+    let target = 5
+    try #require(table.rect(ofRow: target).height > 300)
+    clip.scroll(to: CGPoint(x: 0, y: table.rect(ofRow: target).minY + 200))
+    scroll.reflectScrolledClipView(clip)
+    NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+    try #require(!reader.following)
+    func offset() -> CGFloat {
+        clip.bounds.minY - table.rect(ofRow: target).minY
+    }
+    try #require(abs(offset() - 200) <= 0.5)
+
+    try reader.append(#"{"seq":4,"type":"message","message":{"role":"assistant","text":\#(json)}}"#)
+    #expect(table.numberOfRows == 13)
+    #expect(table.rows(in: clip.bounds).location == target)
+    #expect(abs(offset() - 200) <= 0.5)
+    for _ in 0 ..< 12 {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        window.displayIfNeeded()
+    }
+    #expect(abs(offset() - 200) <= 0.5)
+    #expect(!reader.following)
 }
 
 @MainActor @Test func `the sidebar rewraps a visible message without discarding the cell`() throws {
@@ -121,6 +291,10 @@ import Testing
     let position = clip.bounds.minY - table.rect(ofRow: row).minY
     try reader.append(#"{"seq":3,"type":"message","message":{"role":"assistant","text":"New answer."}}"#)
     #expect(clip.bounds.minY - table.rect(ofRow: row).minY == position)
+
+    reader.following = true
+    try reader.append(#"{"seq":4,"type":"message","message":{"role":"assistant","text":"Last answer."}}"#)
+    #expect(abs(clip.bounds.maxY - table.frame.height) <= 0.5)
 }
 
 @MainActor @Test func `pictures reserve space before the download finishes`() throws {
