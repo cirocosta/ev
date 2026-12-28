@@ -206,7 +206,9 @@ fn check_grid(window: &mut Window, narrow: bool) -> (u64, u64) {
     let _ = text("exit 1");
     let style = |t: &ev_draw::chunk::PlacedText| *t.shaped.style(t.shaped.glyphs()[0].run);
     let verb_style = style(verb);
-    for t in [verb, thought, commentary, pending, completed, verified, goal] {
+    for t in [
+        verb, thought, commentary, pending, completed, verified, goal,
+    ] {
         near(style(t).size, 13.0);
         near(style(t).line_height, 18.0);
         assert_eq!(style(t).font, verb_style.font);
