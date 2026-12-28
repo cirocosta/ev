@@ -1,0 +1,11 @@
+=== RUN   TestParse
+    c_test.go:8: bad date
+--- FAIL: TestParse (0.00s)
+=== RUN   TestSave
+saving...--- PASS: TestSave (0.00s)
+=== RUN   TestSend
+    c_test.go:13: no answer
+sending...--- FAIL: TestSend (0.00s)
+FAIL
+FAIL	shop/c	0.002s
+FAIL
