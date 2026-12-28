@@ -24,22 +24,31 @@ func `a quiet microphone stops the clock until the first sound`(reduce: Bool) as
     meter.draw(at: now + 3)
     meter.draw(at: now + 4)
     #expect(link.isPaused)
-    input.feed(0.7)
-    meter.configure(display: .paused, reduce: reduce)
-    await Task.yield()
-    #expect(link.isPaused)
     meter.configure(display: .output, reduce: reduce)
     meter.draw(at: now + 6)
     meter.draw(at: now + 7)
     #expect(!link.isPaused)
-    meter.configure(display: .input, reduce: reduce)
-    meter.draw(at: now + 10)
-    meter.draw(at: now + 11)
-    #expect(link.isPaused)
-    window.contentView = nil
-    input.feed(0.7)
-    await Task.yield()
-    #expect(meter.link == nil)
+}
+
+@MainActor @Test
+func `the first frame after a long gap clears the last spoken word`() throws {
+    let meter = VoiceMeter.Meter(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
+    meter.input = .init()
+    let window = NSWindow(contentRect: meter.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentView = meter
+    defer { window.contentView = nil }
+    meter.configure(display: .input, reduce: false)
+    let trace = try #require(meter.layer?.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
+    let resting = try #require(trace.path)
+    meter.input.feed(0.18)
+    let now = CACurrentMediaTime()
+    meter.draw(at: now + 0.01)
+    meter.draw(at: now + 0.56)
+    try #require(trace.path != resting)
+    // AppKit suspends the display link when the window is occluded.
+    meter.draw(at: now + 2)
+    #expect(trace.path == resting)
+    #expect(meter.link?.isPaused == true)
 }
 
 @MainActor @Test
@@ -58,8 +67,8 @@ func `a tap racing the last display sample keeps the clock running`() throws {
     #expect(!link.isPaused)
 }
 
-@MainActor @Test
-func `an outgoing meter cannot steal the incoming meter's wake`() async throws {
+@MainActor @Test(arguments: [true, false])
+func `an outgoing meter cannot steal the incoming meter's wake`(mute: Bool) async throws {
     let frame = NSRect(x: 0, y: 0, width: 100, height: 24)
     let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
     let input = InputLevel()
@@ -73,8 +82,14 @@ func `an outgoing meter cannot steal the incoming meter's wake`() async throws {
         meter.draw(at: CACurrentMediaTime() + 1)
         try #require(meter.link?.isPaused == true)
     }
-    old.removeFromSuperview()
-    input.feed(InputLevel.quiet)
+    if mute {
+        input.feed(InputLevel.quiet)
+        old.configure(display: .paused, reduce: false)
+    } else {
+        old.removeFromSuperview()
+        input.feed(InputLevel.quiet)
+    }
+    // Both views share one wake. Wait for its delivery before checking the old view.
     try await waitForAudio { next.link?.isPaused == false }
-    #expect(old.link == nil)
+    #expect(mute ? old.link?.isPaused == true : old.link == nil)
 }
