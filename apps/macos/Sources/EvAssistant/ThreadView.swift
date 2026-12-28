@@ -64,11 +64,14 @@ private struct ConversationView: View {
                     Greeting(name: book.title, draft: page.draft)
                 }
                 ForEach(view.rows.enumerated(), id: \.element.id) { index, row in
-                    if let date = row.date, showDate(date, at: index) {
-                        Stamp(date: date)
-                    }
-                    Bubble(row: row, daemon: book.daemon, target: view.target) { card in
-                        selection = CardSheet.Selection(card: card)
+                    // one child per row lets the lazy stack skip offscreen dates and bubbles.
+                    VStack(spacing: 10) {
+                        if let date = row.date, showDate(date, at: index) {
+                            Stamp(date: date)
+                        }
+                        Bubble(row: row, daemon: book.daemon, target: view.target) { card in
+                            selection = CardSheet.Selection(card: card)
+                        }
                     }
                 }
                 if !view.text.isEmpty {
