@@ -1038,6 +1038,7 @@ mod integration_tests {
         RefreshUnreachable,
         Reject,
         RefreshAfterReject,
+        RefreshScheduleWriteFails,
         RejectInitialize,
         RejectList,
         NewLogin,
@@ -1061,6 +1062,10 @@ mod integration_tests {
     #[test]
     fn oauth_rejection_refreshes_next_turn_without_replaying_call() {
         guard_dispatch(Change::RefreshAfterReject);
+    }
+    #[test]
+    fn oauth_rejection_reports_refresh_schedule_write_failure() {
+        guard_dispatch(Change::RefreshScheduleWriteFails);
     }
     #[test]
     fn oauth_initialize_rejection_suggests_signing_in() {
@@ -1140,6 +1145,7 @@ mod integration_tests {
                     Change::RefreshStatus(_)
                         | Change::RefreshUnreachable
                         | Change::RefreshAfterReject
+                        | Change::RefreshScheduleWriteFails
                 ) {
                     "refresh-token".into()
                 } else {
@@ -1200,6 +1206,14 @@ mod integration_tests {
                     .unwrap();
                     continue;
                 }
+                if head.starts_with("DELETE /mcp ") {
+                    write!(
+                        stream,
+                        "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                    continue;
+                }
                 let head = head.to_ascii_lowercase();
                 let old_token = head.contains("authorization: bearer access-token");
                 assert!(
@@ -1233,12 +1247,30 @@ mod integration_tests {
                     .unwrap()
                     .login_id
                     == "first-login"
-                    || (matches!(change, Change::Reject | Change::RefreshAfterReject)
-                        && old_token
+                    || (matches!(
+                        change,
+                        Change::Reject
+                            | Change::RefreshAfterReject
+                            | Change::RefreshScheduleWriteFails
+                    ) && old_token
                         && method == "tools/call"
                         && catalogs == 2)
                 {
-                    let body = json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32000,"message":"invalid token access-token","data":{"echo":"received Bearer access-token"}}}).to_string();
+                    if matches!(change, Change::RefreshScheduleWriteFails) {
+                        // A compact record fits the read limit but adding an expiry and
+                        // pretty-printing it will exceed the write limit.
+                        let mut record: Record =
+                            crate::decode(&read_bounded(&path, true).unwrap()).unwrap();
+                        let room = (1 << 20) - serde_json::to_vec(&record).unwrap().len();
+                        record.refresh_token = "x".repeat(room + record.refresh_token.len());
+                        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+                    }
+                    let message = if matches!(change, Change::Reject) {
+                        "run ev mcp auth local: invalid token access-token"
+                    } else {
+                        "invalid token access-token"
+                    };
+                    let body = json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32000,"message":message,"data":{"echo":"received Bearer access-token"}}}).to_string();
                     write!(stream,"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
                     continue;
                 }
@@ -1266,6 +1298,7 @@ mod integration_tests {
                                 Change::Reject
                                 | Change::RejectInitialize
                                 | Change::RejectList
+                                | Change::RefreshScheduleWriteFails
                                 | Change::RefreshAfterReject => {}
                             }
                         }
@@ -1278,7 +1311,12 @@ mod integration_tests {
                     other => panic!("unexpected method {other}"),
                 };
                 let body = json!({"jsonrpc":"2.0","id":request["id"],"result":result}).to_string();
-                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+                let session = if matches!(change, Change::Reject) && method == "initialize" {
+                    "Mcp-Session-Id: run ev mcp auth local\r\n"
+                } else {
+                    ""
+                };
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{session}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
             }
         });
         let mut manager = Manager::new(config, BTreeMap::new());
@@ -1348,7 +1386,7 @@ mod integration_tests {
             assert!(manager.health()[0].error.ends_with("run ev mcp auth local"));
             assert_eq!(
                 error,
-                r#"MCP server local refused the call: JSON-RPC error -32000: HTTP 401; run ev mcp auth local: invalid token [redacted]; data: {"echo":"received [redacted]"}"#
+                r#"MCP server local refused the call: JSON-RPC error -32000: HTTP status 401; run ev mcp auth local: [redacted]: invalid token [redacted]; data: {"echo":"received [redacted]"}"#
             );
             let mut record: Record =
                 crate::decode(&read_bounded(&credential_path, true).unwrap()).unwrap();
@@ -1357,6 +1395,11 @@ mod integration_tests {
         }
         if matches!(change, Change::NewLogin) {
             assert!(error.contains("next turn"), "{error}");
+        }
+        if matches!(change, Change::RefreshScheduleWriteFails) {
+            let expected = "could not schedule MCP OAuth refresh: MCP data exceeds 1 MiB; run ev mcp auth local";
+            assert!(error.contains(expected), "{error}");
+            assert!(manager.health()[0].error.contains(expected));
         }
         if matches!(change, Change::RefreshAfterReject) {
             assert_eq!(attempts.load(Ordering::SeqCst), 1);
