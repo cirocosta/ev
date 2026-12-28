@@ -727,11 +727,41 @@ fn codex_config(root: &Path, settings: &Settings) -> ev_provider::codex::Config 
     }
 }
 
+fn chat(settings: &Settings) -> ev_provider::chat::Chat {
+    ev_provider::chat::Chat::new(ev_provider::chat::Config::new(
+        "test".into(),
+        settings.model.clone(),
+        "https://example.com".into(),
+        Arc::new(|| panic!("building a body needs no credentials")),
+    ))
+    .unwrap()
+}
+
+fn chat_encode(
+    settings: &Settings,
+    request: &ev_provider::Request,
+    (case, count, size): (&str, u64, u64),
+) {
+    let chat = chat(settings);
+    let samples = perf::repeat(2, 10, Duration::from_secs(2), || {
+        let timer = Timer::start();
+        black_box(chat.encode(request, false).unwrap());
+        timer.stop()
+    });
+    perf::report(
+        "request.build",
+        &format!("{case} chat encode, later call"),
+        count,
+        size,
+        &samples,
+    );
+}
+
 #[test]
 #[ignore = "manual scoped performance comparison"]
 fn bench_server_request_build() {
     perf::header(
-        "one provider call's request: Session::request, estimate, Codex body, encoding, zstd",
+        "one provider call's request: Session::request, estimate, Codex and Chat bodies, encoding, zstd",
     );
     let root = perf::scratch("request");
     let directory = root.join("sessions");
@@ -819,6 +849,7 @@ fn bench_server_request_build() {
             size,
             &samples,
         );
+        chat_encode(&settings, &request, (&case, count, size));
         sends(&root, &settings, &codex, &request, (&case, count, size));
         drop(session);
         manager.shutdown().unwrap();
@@ -832,7 +863,7 @@ fn bench_server_request_build() {
 #[test]
 #[ignore = "manual scoped performance comparison"]
 fn bench_server_provider_payload() {
-    use ev_provider::{Attachment, Message, Request, chat, codex};
+    use ev_provider::{Attachment, Message, Request, codex};
     perf::header("short provider requests with and without an image");
     let root = perf::scratch("payload");
     let settings = Settings {
@@ -840,13 +871,7 @@ fn bench_server_provider_payload() {
         ..Settings::default()
     };
     let codex = codex::Codex::new(codex_config(&root, &settings)).unwrap();
-    let chat = chat::Chat::new(chat::Config::new(
-        "test".into(),
-        "test".into(),
-        "https://example.com".into(),
-        Arc::new(|| panic!("building a body needs no credentials")),
-    ))
-    .unwrap();
+    let chat = chat(&settings);
     let image = Attachment {
         r#ref: "0".repeat(64),
         mime: "image/png".into(),

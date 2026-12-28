@@ -1,13 +1,14 @@
 use crate::{
     Breakpoints, Cache, CacheReported, Error, Message, Progress, Provider, Replay, Request,
     Response, Stats, ToolCall, Usage,
+    codex::{Encoded, capacity, reused},
     images::{self, Budget},
     sse,
 };
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, Mutex, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 pub type KeySource = Arc<dyn Fn() -> Result<String, Error> + Send + Sync>;
@@ -50,6 +51,14 @@ pub struct Chat {
     config: Config,
     runtime: &'static tokio::runtime::Runtime,
     client: reqwest::Client,
+    /// What earlier calls sent, by message.
+    sent: Mutex<Sent>,
+}
+#[derive(Default)]
+struct Sent {
+    /// Whether text went as parts, which changes every message.
+    breakpoints: bool,
+    messages: Vec<Option<Encoded>>,
 }
 impl Chat {
     pub fn new(config: Config) -> Result<Self, Error> {
@@ -66,10 +75,27 @@ impl Chat {
             config,
             runtime: &shared.runtime,
             client: shared.client.clone(),
+            sent: Mutex::default(),
         })
     }
+    /// What a first call sends for `request`.
     pub fn body(&self, request: &Request) -> Result<Value, Error> {
-        self.body_marked(request, self.breakpoints())
+        let json = self.encode_with(request, self.breakpoints(), &mut Vec::new())?;
+        Ok(serde_json::from_slice(&json)?)
+    }
+    /// The JSON a call sends for `request`, with cache breakpoints when
+    /// `breakpoints`. It reuses the encoding of each message an earlier
+    /// call of this provider sent unchanged, such as the history before a
+    /// turn's newest tool results.
+    pub fn encode(&self, request: &Request, breakpoints: bool) -> Result<Vec<u8>, Error> {
+        let mut sent = crate::lock(&self.sent);
+        if sent.breakpoints != breakpoints {
+            *sent = Sent {
+                breakpoints,
+                ..Sent::default()
+            };
+        }
+        self.encode_with(request, breakpoints, &mut sent.messages)
     }
     /// Whether requests mark cache breakpoints: the connection asks for
     /// them and its endpoint has not refused them.
@@ -89,69 +115,35 @@ impl Chat {
             },
         }
     }
-    fn body_marked(&self, request: &Request, breakpoints: bool) -> Result<Value, Error> {
+    fn encode_with(
+        &self,
+        request: &Request,
+        breakpoints: bool,
+        sent: &mut Vec<Option<Encoded>>,
+    ) -> Result<Vec<u8>, Error> {
+        let envelope = self.envelope(request)?;
+        let mut json = Vec::with_capacity(capacity(request, sent));
+        json.push(b'{');
+        for (key, value) in envelope.as_object().expect("the body is an object") {
+            if json.len() > 1 {
+                json.push(b',');
+            }
+            serde_json::to_writer(&mut json, key)?;
+            json.push(b':');
+            if key == "messages" {
+                self.messages(request, breakpoints, sent, &mut json)?;
+            } else {
+                serde_json::to_writer(&mut json, value)?;
+            }
+        }
+        json.push(b'}');
+        Ok(json)
+    }
+    /// The body without its messages, which go where `messages` is null.
+    fn envelope(&self, request: &Request) -> Result<Value, Error> {
         let output_limit = request
             .output_limit()?
             .or(self.config.default_output_tokens);
-        // a breakpoint goes on a text part, so text is always sent as
-        // parts, and a request keeps the bytes of the one before it.
-        let text = |text: &str| {
-            if breakpoints {
-                json!([{"type":"text","text":text}])
-            } else {
-                json!(text)
-            }
-        };
-        let mut messages = Vec::with_capacity(request.messages.len() + 1);
-        if !request.instructions.is_empty() {
-            let mut system = json!({"role":"system"});
-            system["content"] = text(&request.instructions);
-            messages.push(system);
-        }
-        let mut images = Budget::new(request);
-        for message in images::messages(request) {
-            let content = if message.attachments.is_empty() {
-                if message.text.is_empty() && !message.tool_calls.is_empty() {
-                    Value::Null
-                } else {
-                    text(&message.text)
-                }
-            } else {
-                Value::Array(images.parts(&message, true, self.config.vision, &self.config.model))
-            };
-            let mut projected = json!({"role":message.role});
-            projected["content"] = content;
-            if !message.tool_call_id.is_empty() {
-                projected["tool_call_id"] = json!(message.tool_call_id);
-            }
-            if !message.tool_calls.is_empty() {
-                let mut calls = Vec::with_capacity(message.tool_calls.len());
-                for call in &message.tool_calls {
-                    calls.push(json!({"id":call.id,"type":"function","function":{"name":call.name,"arguments":serde_json::to_string(&call.arguments)?}}));
-                }
-                projected["tool_calls"] = Value::Array(calls);
-            }
-            if let Some(replay) = message.replay.as_ref().filter(|r| {
-                message.role == "assistant"
-                    && r.provider == self.config.name
-                    && r.model == self.config.model
-            }) {
-                for key in ["reasoning", "reasoning_content"] {
-                    let joined: String = replay
-                        .items
-                        .iter()
-                        .filter_map(|i| i[key].as_str())
-                        .collect();
-                    if !joined.is_empty() {
-                        projected[key] = Value::String(joined);
-                    }
-                }
-            }
-            messages.push(projected);
-        }
-        if breakpoints {
-            mark_breakpoints(&mut messages);
-        }
         let tools = request
             .tools
             .iter()
@@ -168,15 +160,137 @@ impl Chat {
             .collect();
         let mut body = json!({
             "model": self.config.model,
+            "messages": null,
             "stream": true,
             "stream_options": {"include_usage": true},
         });
-        body["messages"] = Value::Array(messages);
         body["tools"] = Value::Array(tools);
         if let Some(limit) = output_limit {
             body["max_completion_tokens"] = json!(limit);
         }
         Ok(body)
+    }
+    /// Append the message array to `json`, reusing what `sent` holds for
+    /// each message equal to the one before at its position. A message with
+    /// images is always built: its parts depend on the images after it. So
+    /// is one with a breakpoint, which a later call leaves out.
+    fn messages(
+        &self,
+        request: &Request,
+        breakpoints: bool,
+        sent: &mut Vec<Option<Encoded>>,
+        json: &mut Vec<u8>,
+    ) -> Result<(), Error> {
+        let messages: Vec<_> = images::messages(request).collect();
+        // which text parts these have is known only once built.
+        let mut images = Budget::new(request);
+        let mut shown = BTreeMap::new();
+        for (index, message) in messages.iter().enumerate() {
+            if !message.attachments.is_empty() {
+                shown.insert(index, self.message(message, breakpoints, &mut images)?);
+            }
+        }
+        let marks = if breakpoints {
+            marks(&messages, |index| {
+                shown.get(&index).map_or_else(
+                    || !content_is_null(&messages[index]),
+                    |message| text_part(message).is_some(),
+                )
+            })
+        } else {
+            Vec::new()
+        };
+        json.push(b'[');
+        if !request.instructions.is_empty() {
+            let mut system = json!({"role":"system"});
+            system["content"] = text(&request.instructions, breakpoints);
+            if breakpoints {
+                mark(&mut system);
+            }
+            serde_json::to_writer(&mut *json, &system)?;
+        }
+        sent.truncate(messages.len());
+        for (index, message) in messages.into_iter().enumerate() {
+            if json.last() != Some(&b'[') {
+                json.push(b',');
+            }
+            let marked = marks.contains(&index);
+            let known = reused(sent, index, &message);
+            if let Some(known) = known.filter(|_| !marked) {
+                json.extend_from_slice(&known.items);
+                continue;
+            }
+            let known = known.is_some();
+            let shown = shown.remove(&index);
+            let plain = shown.is_none() && !marked;
+            let mut value = match shown {
+                Some(value) => value,
+                None => self.message(&message, breakpoints, &mut images)?,
+            };
+            if marked {
+                mark(&mut value);
+            }
+            let start = json.len();
+            serde_json::to_writer(&mut *json, &value)?;
+            if known {
+                continue;
+            }
+            let entry = plain.then(|| Encoded {
+                message,
+                items: json[start..].to_vec(),
+            });
+            if index < sent.len() {
+                sent[index] = entry;
+            } else {
+                sent.push(entry);
+            }
+        }
+        json.push(b']');
+        Ok(())
+    }
+    /// One message of `images::messages`, without a breakpoint.
+    fn message(
+        &self,
+        message: &Message,
+        breakpoints: bool,
+        images: &mut Budget,
+    ) -> Result<Value, Error> {
+        let content = if !message.attachments.is_empty() {
+            Value::Array(images.parts(message, true, self.config.vision, &self.config.model))
+        } else if content_is_null(message) {
+            Value::Null
+        } else {
+            text(&message.text, breakpoints)
+        };
+        let mut projected = json!({"role":message.role});
+        projected["content"] = content;
+        if !message.tool_call_id.is_empty() {
+            projected["tool_call_id"] = json!(message.tool_call_id);
+        }
+        if !message.tool_calls.is_empty() {
+            let mut calls = Vec::with_capacity(message.tool_calls.len());
+            for call in &message.tool_calls {
+                calls.push(json!({"id":call.id,"type":"function","function":{"name":call.name,"arguments":serde_json::to_string(&call.arguments)?}}));
+            }
+            projected["tool_calls"] = Value::Array(calls);
+        }
+        if let Some(replay) = message.replay.as_ref().filter(|r| {
+            message.role == "assistant"
+                && r.provider == self.config.name
+                && r.model == self.config.model
+        }) {
+            for key in ["reasoning", "reasoning_content"] {
+                let joined: String = replay
+                    .items
+                    .iter()
+                    .filter_map(|i| i[key].as_str())
+                    .collect();
+                if !joined.is_empty() {
+                    projected[key] = Value::String(joined);
+                }
+            }
+        }
+        Ok(projected)
     }
     async fn execute(
         &self,
@@ -186,13 +300,12 @@ impl Chat {
     ) -> Result<Response, Error> {
         crate::check_cancel(cancel)?;
         let mut breakpoints = self.breakpoints();
-        let mut body = self.body_marked(request, breakpoints)?;
+        let mut bytes = bytes::Bytes::from(self.encode(request, breakpoints)?);
         let key = (self.config.key)()?;
         let mut metrics = Stats::default();
         let start = Instant::now();
         let mut failed_usage = Usage::default();
         let mut retries = crate::Retries::of(request, crate::MAX_ATTEMPTS);
-        let mut bytes = bytes::Bytes::from(serde_json::to_vec(&body)?);
         loop {
             let mut state = Stream::new(&self.config.name, &self.config.model, progress, start);
             let mut send = self
@@ -246,8 +359,7 @@ impl Chat {
                         // send it again as an endpoint that ignores them reads it.
                         lock_refused().insert(self.config.url.clone());
                         breakpoints = false;
-                        body = self.body_marked(request, false)?;
-                        bytes = bytes::Bytes::from(serde_json::to_vec(&body)?);
+                        bytes = bytes::Bytes::from(self.encode(request, false)?);
                         continue;
                     }
                     failed_usage.add(usage);
@@ -300,34 +412,42 @@ fn lock_refused() -> std::sync::MutexGuard<'static, BTreeSet<String>> {
 fn refuses_breakpoints(error: &Error) -> bool {
     matches!(error, Error::Provider { status: 400 | 422, message, .. } if message.contains("cache_control"))
 }
-/// The most breakpoints a request may mark.
-const BREAKPOINTS: usize = 4;
-/// Mark where an Anthropic model caches the prompt: after the tools and
-/// system message, at the end, and where the request before ended, just
-/// before the newest assistant message. A cached prefix is read only at
-/// a breakpoint, or within 20 content blocks before one; the last mark
-/// keeps a long batch of tool results from passing beyond that reach.
-fn mark_breakpoints(messages: &mut [Value]) {
-    let text_part = |message: &Value| {
-        message["content"]
-            .as_array()
-            .and_then(|parts| parts.iter().rposition(|part| part["type"] == "text"))
-    };
-    let before = |end: usize| (0..end).rev().find(|&i| text_part(&messages[i]).is_some());
-    let mut marks = Vec::new();
-    if messages.first().is_some_and(|m| m["role"] == "system") {
-        marks.push(0);
+/// A message's text. A breakpoint goes on a text part, so with them text
+/// is always sent as parts, and a request keeps the bytes of the one
+/// before it.
+fn text(text: &str, breakpoints: bool) -> Value {
+    if breakpoints {
+        json!([{"type":"text","text":text}])
+    } else {
+        json!(text)
     }
-    marks.extend(before(messages.len()));
-    if let Some(assistant) = messages.iter().rposition(|m| m["role"] == "assistant") {
-        marks.extend(before(assistant));
-    }
-    marks.sort_unstable();
-    marks.dedup();
-    for index in marks.into_iter().take(BREAKPOINTS) {
-        let part = text_part(&messages[index]).expect("marked message has a text part");
-        messages[index]["content"][part]["cache_control"] = json!({"type":"ephemeral"});
-    }
+}
+/// Whether a message without images only calls tools.
+fn content_is_null(message: &Message) -> bool {
+    message.text.is_empty() && !message.tool_calls.is_empty()
+}
+fn text_part(message: &Value) -> Option<usize> {
+    message["content"]
+        .as_array()
+        .and_then(|parts| parts.iter().rposition(|part| part["type"] == "text"))
+}
+/// The messages where an Anthropic model caches the prompt, besides the
+/// system message, which covers the tools: at the end, and where the
+/// request before ended, just before the newest assistant message. A
+/// cached prefix is read only at a breakpoint, or within 20 content blocks
+/// before one; the last mark keeps a long batch of tool results from
+/// passing beyond that reach. A request may mark four.
+fn marks(messages: &[Arc<Message>], has_text: impl Fn(usize) -> bool) -> Vec<usize> {
+    let before = |end: usize| (0..end).rev().find(|&index| has_text(index));
+    let assistant = messages.iter().rposition(|m| m.role == "assistant");
+    before(messages.len())
+        .into_iter()
+        .chain(assistant.and_then(before))
+        .collect()
+}
+fn mark(message: &mut Value) {
+    let part = text_part(message).expect("marked message has a text part");
+    message["content"][part]["cache_control"] = json!({"type":"ephemeral"});
 }
 fn rejected(status: u16, value: &Value, retry_after: Option<Duration>) -> Error {
     let fault = crate::fault(status, value, retry_after);
@@ -729,6 +849,7 @@ fn cache_count(usage: &Value, detail: &str, alias: &str) -> Result<(i64, bool), 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Attachment;
     fn marked(body: &Value) -> Vec<usize> {
         body["messages"]
             .as_array()
@@ -797,7 +918,101 @@ mod tests {
         .unwrap()
         .body(&many)
         .unwrap();
-        assert!(marked(&body).len() <= BREAKPOINTS);
+        assert!(marked(&body).len() <= 4);
+    }
+    #[test]
+    fn encoding_reuses_only_equal_messages_and_matches_a_first_call() {
+        let text = |role: &str, text: &str| Message {
+            role: role.into(),
+            text: text.into(),
+            ..Message::default()
+        };
+        let image = |name: &str| Attachment {
+            r#ref: "0".repeat(64),
+            name: name.into(),
+            mime: "image/png".into(),
+            size: 1,
+            ..Attachment::default()
+        };
+        let call = Message {
+            tool_calls: vec![ToolCall {
+                id: "c1".into(),
+                name: "shell".into(),
+                arguments: json!({"command":"ls","é":"\u{0}"}),
+            }],
+            replay: Some(Replay {
+                provider: "router".into(),
+                model: "claude-sonnet-5".into(),
+                items: vec![json!({"reasoning":"why"})],
+                ..Replay::default()
+            }),
+            ..text("assistant", "")
+        };
+        let result = Message {
+            tool_call_id: "c1".into(),
+            ..text("tool", "one\n\"two\"")
+        };
+        let mut config = Config::new(
+            "router".into(),
+            "claude-sonnet-5".into(),
+            "https://example.com/encoding".into(),
+            Arc::new(|| Ok(String::new())),
+        );
+        config.cache_control = true;
+        let chat = Chat::new(config).unwrap();
+        let check = |request: &Request| {
+            for breakpoints in [true, true, false, false, true] {
+                let first = chat.encode_with(request, breakpoints, &mut Vec::new());
+                assert_eq!(
+                    String::from_utf8(chat.encode(request, breakpoints).unwrap()).unwrap(),
+                    String::from_utf8(first.unwrap()).unwrap()
+                );
+            }
+        };
+        let mut request = Request {
+            instructions: "be brief".into(),
+            blobs: Some(Arc::new(|_: &str| Ok(vec![42]))),
+            ..Request::default()
+        };
+        check(&request);
+        request.messages.push(Arc::new(text("user", "hello")));
+        check(&request);
+        // a breakpoint moves off each result as the next ones arrive.
+        for n in 0..4 {
+            request.messages.push(Arc::new(call.clone()));
+            for _ in 0..n {
+                request.messages.push(Arc::new(result.clone()));
+            }
+            check(&request);
+        }
+        let sent = crate::lock(&chat.sent);
+        assert!(
+            sent.messages[..request.messages.len() - 5]
+                .iter()
+                .all(Option::is_some)
+        );
+        drop(sent);
+        // a message changes in place, then every later one shifts.
+        Arc::make_mut(&mut request.messages[0]).text = "hallo".into();
+        check(&request);
+        Arc::make_mut(&mut request.messages[1]).tool_calls[0].arguments = json!({});
+        check(&request);
+        request.messages.remove(0);
+        check(&request);
+        // a tool's images follow its group, and enough of them age the first.
+        for n in 0..9 {
+            request.messages.push(Arc::new(Message {
+                attachments: vec![image(&format!("i{n}"))],
+                ..result.clone()
+            }));
+            request.messages.push(Arc::new(text("user", "")));
+            check(&request);
+        }
+        request.instructions.clear();
+        request.max_output_tokens = Some(64);
+        check(&request);
+        request.messages.truncate(2);
+        check(&request);
     }
     #[test]
     fn only_anthropic_chat_models_mark_breakpoints() {
