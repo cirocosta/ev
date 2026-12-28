@@ -1,0 +1,204 @@
+import AssistantKit
+import EvKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct Composer: View {
+    let book: Notebook
+    let page: Page
+    let view: Conversation
+    @Bindable var draft: Draft
+    @FocusState private var focused: Bool
+    @State private var choosingImage = false
+    @State private var editingUnconfirmed = false
+    @State private var confirmStop = false
+    @State private var stopTarget: String?
+    @State private var stopping = false
+
+    private var writable: Bool {
+        book.page === page && book.writable && page.view?.lineage == view.lineage
+    }
+
+    private var canSend: Bool {
+        writable && draft.pending == nil && !draft.busy && draft.hasContent
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            if draft.pending != nil, !draft.busy {
+                recovery
+            } else if let notice = draft.notice {
+                HStack {
+                    Text(notice).textSelection(.enabled)
+                    Spacer()
+                    Button("Dismiss", systemImage: "xmark") { draft.notice = nil }
+                        .labelStyle(.iconOnly)
+                }.font(.callout)
+            }
+            if !draft.attachments.isEmpty {
+                attachments
+            }
+            if view.planning || view.waiting > 0 {
+                HStack {
+                    if view.planning {
+                        Label("Plan", systemImage: "list.number")
+                    }
+                    if view.waiting > 0 {
+                        Text("\(view.waiting) queued")
+                    }
+                }.foregroundStyle(.secondary).font(.callout)
+            }
+            field
+        }
+        .padding(.horizontal, 13).padding(.vertical, 10)
+        .glassEffect(.regular, in: .rect(cornerRadius: 23))
+        .fileImporter(isPresented: $choosingImage, allowedContentTypes: [.jpeg, .png, .gif]) { result in
+            guard writable else { return }
+            switch result {
+            case let .success(url): Task { await draft.attach(url, via: book.daemon) }
+            case let .failure(error): draft.notice = error.localizedDescription
+            }
+        }
+        .confirmationDialog("Edit Unconfirmed Message?", isPresented: $editingUnconfirmed) {
+            Button("Edit as a New Message", role: .destructive) { draft.edit() }
+        } message: {
+            Text("The original may have been delivered. Sending the edited text can start a second turn.")
+        }
+        .confirmationDialog("Another client has control", isPresented: $confirmStop) {
+            Button("Take Control and Stop", role: .destructive) {
+                if stopTarget == view.turn {
+                    stop(takeControl: true)
+                }
+            }
+        } message: { Text("Stop this turn only if it is still running.") }
+        .onAppear {
+            if view.question == nil {
+                focused = true
+            }
+        }
+    }
+
+    private var field: some View {
+        HStack(alignment: .bottom, spacing: 10) {
+            Button("Attach Image", systemImage: "plus") { choosingImage = true }
+                .buttonStyle(.plain).labelStyle(.iconOnly).font(.system(size: 18))
+                .frame(width: 24, height: 30)
+                .help("Attach a PNG, JPEG or GIF to this chapter")
+                .disabled(!writable || draft.pending != nil || draft.busy || draft.attachments.count >= 8)
+            TextField("Message \(book.title)", text: $draft.text, axis: .vertical)
+                .textFieldStyle(.plain).font(.system(size: 15))
+                .lineLimit(1 ... 10).padding(.vertical, 6)
+                .accessibilityIdentifier("composer")
+                .focused($focused)
+                .disabled(draft.pending != nil || draft.busy || view.closed)
+                .onKeyPress(.return, phases: .down) { press in
+                    let editor = NSApp.keyWindow?.firstResponder as? NSTextView
+                    if editor?.hasMarkedText() == true {
+                        return .ignored
+                    }
+                    if press.modifiers.contains(.shift) || press.modifiers.contains(.option) {
+                        guard let editor else { return .ignored }
+                        editor.insertNewlineIgnoringFieldEditor(nil)
+                        return .handled
+                    }
+                    send()
+                    return .handled
+                }
+            if draft.busy {
+                ProgressView().controlSize(.small).frame(width: 30, height: 30)
+            } else {
+                if view.turn != nil {
+                    Button { stop(takeControl: false) } label: {
+                        Image(systemName: "stop.fill").font(.system(size: 12)).frame(width: 30, height: 30)
+                            .background(.quaternary, in: .circle)
+                    }
+                    .buttonStyle(.plain).disabled(stopping || !writable)
+                    .accessibilityLabel("Stop turn").help("Stop this turn")
+                }
+                if view.turn == nil || draft.hasContent {
+                    Button(action: send) {
+                        Image(systemName: "arrow.up").font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Color(nsColor: .textBackgroundColor))
+                            .frame(width: 30, height: 30)
+                            .background(Color(nsColor: .labelColor), in: .circle)
+                    }
+                    .accessibilityLabel(view.turn == nil ? "Send" : "Queue")
+                    .buttonStyle(.plain).disabled(!canSend)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .help(view.turn == nil ? "Send (Return)" : "Queue after this turn")
+                }
+            }
+        }
+    }
+
+    private var attachments: some View {
+        ScrollView(.horizontal) {
+            HStack {
+                ForEach(draft.attachments.indices, id: \.self) { index in
+                    let file = draft.attachments[index]
+                    HStack {
+                        Label(file.name, systemImage: "photo").lineLimit(1)
+                        Button("Remove", systemImage: "xmark.circle.fill") {
+                            draft.attachments.remove(at: index)
+                        }.labelStyle(.iconOnly).buttonStyle(.plain)
+                    }
+                    .font(.callout).padding(8).background(.quaternary, in: .capsule)
+                    .disabled(draft.pending != nil || draft.busy)
+                }
+            }
+        }
+    }
+
+    private var recovery: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            let matches = writable && draft.pending?.lineage == view.lineage && draft.pending?.planning == view.planning
+            if draft.needsControl {
+                Text(matches ? "Another client has control." : "This chapter changed. Check the draft before sending.")
+                HStack {
+                    Button("Keep Editing") { draft.edit() }
+                    if matches {
+                        Button("Take Control and Send") { Task { await draft.confirm(view, via: book.daemon) } }
+                    }
+                }
+            } else {
+                Text(draft.notice ?? "Delivery is unconfirmed.").textSelection(.enabled)
+                HStack {
+                    Button("Check Status") { Task { await draft.check(via: book.daemon) } }
+                    if draft.canRetry, matches {
+                        Button("Retry") { Task { await draft.confirm(view, via: book.daemon) } }
+                    }
+                    Button("Edit…") { editingUnconfirmed = true }
+                }
+            }
+        }.font(.callout)
+    }
+
+    private func send() {
+        guard canSend else { return }
+        Task {
+            guard writable else { return }
+            await draft.send(view, via: book.daemon)
+            if book.page === page {
+                focused = true
+            }
+        }
+    }
+
+    private func stop(takeControl: Bool) {
+        guard writable, !stopping, view.turn != nil, page.view?.turn == view.turn else { return }
+        stopping = true
+        Task {
+            defer { stopping = false }
+            do {
+                try await book.daemon.stop(view, takeControl: takeControl)
+            } catch DaemonError.refused(409, "not_controller", _, _) where !takeControl {
+                if view.turn == page.view?.turn {
+                    stopTarget = view.turn
+                    confirmStop = true
+                }
+            } catch {
+                draft.notice = "Check this turn. \(error.localizedDescription)"
+            }
+        }
+    }
+}

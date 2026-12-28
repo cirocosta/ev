@@ -1,0 +1,167 @@
+import AssistantKit
+import EvKit
+import SwiftUI
+
+struct ThreadView: View {
+    let book: Notebook
+    let page: Page
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let failure = page.failure {
+                Banner(message: failure) { book.reload() }
+            } else if page.reconnecting {
+                Label("Reconnecting…", systemImage: "arrow.clockwise").font(.callout).padding(6)
+            }
+            if let view = page.view {
+                ConversationView(view: view, book: book, page: page)
+            } else if page.failure == nil {
+                ProgressView("Reading messages…").frame(maxHeight: .infinity)
+            } else {
+                Spacer()
+            }
+        }
+    }
+}
+
+private struct ConversationView: View {
+    let view: Conversation
+    let book: Notebook
+    let page: Page
+    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var nearBottom = true
+    @State private var following = true
+    @State private var scrolling = false
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 10) {
+                if page.chapter.previous != nil {
+                    Button("Show Earlier Messages") { Task { await book.previous() } }
+                        .buttonStyle(.link)
+                        .disabled(book.opening).padding(.vertical, 6)
+                }
+                if view.rows.isEmpty, view.turn == nil, view.text.isEmpty {
+                    Greeting(name: book.title, draft: page.draft)
+                }
+                ForEach(view.rows.enumerated(), id: \.element.id) { index, row in
+                    if let date = row.date, showDate(date, at: index) {
+                        Stamp(date: date)
+                    }
+                    Bubble(row: row, daemon: book.daemon, target: view.target)
+                }
+                if !view.text.isEmpty {
+                    Text(view.text).bubble(mine: false)
+                }
+                if view.turn != nil, view.question == nil {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(view.activity.isEmpty ? "Working…" : view.activity)
+                            .foregroundStyle(.secondary).lineLimit(2)
+                        Spacer()
+                    }.font(.callout).padding(.horizontal, 10)
+                }
+                Color.clear.frame(height: 1)
+            }
+            .frame(maxWidth: 740)
+            .padding(.horizontal, 26).padding(.vertical, 14)
+            .frame(maxWidth: .infinity)
+        }
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .scrollPosition($position)
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY < 42
+        } action: { _, near in
+            nearBottom = near
+            if near || scrolling {
+                following = near
+            }
+        }
+        .onScrollPhaseChange { _, phase in
+            scrolling = phase == .interacting || phase == .decelerating
+            if phase == .idle {
+                following = nearBottom
+            }
+        }
+        .onChange(of: view.cursor) { scrollIfNeeded() }
+        .onChange(of: view.text) { scrollIfNeeded() }
+        .overlay(alignment: .bottom) {
+            if !following, !nearBottom {
+                Button("Latest", systemImage: "arrow.down") {
+                    following = true
+                    withAnimation { position.scrollTo(edge: .bottom) }
+                }
+                .buttonStyle(.glass).clipShape(.capsule).padding(.bottom, 12)
+            }
+        }
+        .safeAreaBar(edge: .bottom) {
+            VStack(spacing: 8) {
+                if let newer = book.newer {
+                    Button("Go to Chapter \(newer.number)", systemImage: "arrow.down") { book.showLatest() }
+                        .buttonStyle(.glass)
+                } else if view.closed {
+                    Button("Continue in a New Chapter") { Task { await book.open() } }
+                        .buttonStyle(.glassProminent).disabled(book.opening || book.unavailable)
+                }
+                if let question = view.question, book.writable {
+                    QuestionForm(view: view, question: question, page: page, daemon: book.daemon)
+                        .id(question.id)
+                }
+                if !view.closed && book.newer == nil || page.draft.hasContent || page.draft.pending != nil {
+                    Composer(book: book, page: page, view: view, draft: page.draft)
+                }
+            }
+            .frame(maxWidth: 750)
+            .padding(.horizontal, 18).padding(.bottom, 17).padding(.top, 5)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func showDate(_ date: Date, at index: Int) -> Bool {
+        guard index > 0, let last = view.rows[index - 1].date else { return true }
+        return date.timeIntervalSince(last) >= 600 || !Calendar.current.isDate(date, inSameDayAs: last)
+    }
+
+    private func scrollIfNeeded() {
+        if following, !scrolling {
+            position.scrollTo(edge: .bottom)
+        }
+    }
+}
+
+private struct Stamp: View {
+    let date: Date
+
+    var body: some View {
+        let day = Calendar.current.isDateInToday(date) ? "Today" : date.formatted(.dateTime.month(.abbreviated).day())
+        Text("\(day) \(date.formatted(date: .omitted, time: .shortened))")
+            .font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+            .padding(.top, 13).padding(.bottom, 3)
+    }
+}
+
+private struct Greeting: View {
+    let name: String
+    let draft: Draft
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Mark(size: 56)
+            Text("What can I help with?")
+                .font(.system(size: 26, weight: .medium, design: .serif))
+            Text("Message \(name) below or start with an example.")
+                .foregroundStyle(.secondary)
+            HStack {
+                suggestion("Plan my day", "Help me plan my day. Start by asking about my priorities.")
+                suggestion("Review a change", "Review my latest change. Tell me which tests to run.")
+            }
+            .padding(.top, 6)
+        }
+        .padding(.vertical, 70)
+    }
+
+    private func suggestion(_ title: String, _ text: String) -> some View {
+        Button(title) { draft.text = text }
+            .buttonStyle(.glass).disabled(draft.hasContent || draft.pending != nil)
+    }
+}
