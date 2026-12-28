@@ -5,6 +5,39 @@ import Testing
 
 private let socket = ProcessInfo.processInfo.environment["EV_MAC_TEST_SOCKET"]
 
+@Test func `live voice checks configuration without reserving a room`() async throws {
+    let s = SampleChapter()
+    let same = Data("{\(s.identity),\"status\":\"idle\"}".utf8)
+    let script = ScriptedHTTP(on: s.domain, [.success(same), .success(Data(#""disabled""#.utf8))])
+    let target = try Target(domain: s.domain, chapter: s.chapter())
+    let link = LocalRoom(daemon: Daemon(http: script), target: target)
+    await #expect(throws: DaemonError.self) { try await link.check() }
+    #expect(await script.calls == ["GET \(target.path)", "GET \(target.path)/voice/rooms"])
+}
+
+@Test func `a change of host, owner or incarnation prevents voice admission`() async throws {
+    let s = SampleChapter()
+    let target = try Target(domain: s.domain, chapter: s.chapter())
+    let other = ScriptedHTTP(on: SampleChapter().domain)
+    let swapped = LocalRoom(daemon: Daemon(http: other), target: target)
+    await #expect(throws: DaemonError.self) { try await swapped.check() }
+    #expect(await other.calls.isEmpty)
+    for changed in [
+        s.identity.replacingOccurrences(of: s.life, with: newID()),
+        s.identity.replacingOccurrences(of: #""chapter":3"#, with: #""chapter":3,"owner":"\#(newID())""#),
+    ] {
+        let script = ScriptedHTTP(on: s.domain, [.success(Data("{\(changed),\"status\":\"idle\"}".utf8))])
+        let link = LocalRoom(daemon: Daemon(http: script), target: target)
+        do {
+            _ = try await link.open(session: target.session, attempt: UUID().uuidString.lowercased())
+            Issue.record("opened a stale room")
+        } catch let error as EvError {
+            #expect(error.isRefusal)
+        }
+        #expect(await script.calls == ["GET \(target.path)"])
+    }
+}
+
 /// Admission alone never attaches sound or contacts a voice provider.
 @Test(.enabled(if: socket != nil))
 func `a local room stays bound to one client and attempt`() async throws {
