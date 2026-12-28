@@ -94,9 +94,24 @@ func `a trackpad bounce can settle without a scroll correction`(atBottom: Bool, 
     #expect(text.stringValue == (grow ? "End." : "Draft. More. End."))
 }
 
-@MainActor private func selectableText(_ view: NSView) -> NSTextField? {
+/// SwiftUI may render selectable text with an NSTextField or with a
+/// view exposing its selection through AppKit's accessibility API.
+@MainActor private struct SelectableText {
+    let view: NSView
+    let stringValue: String
+    let isSelectable: Bool
+}
+
+@MainActor private func selectableText(_ view: NSView) -> SelectableText? {
     if let field = view as? NSTextField {
-        return field
+        return SelectableText(view: field, stringValue: field.stringValue, isSelectable: field.isSelectable)
+    }
+    if view.accessibilityRole() == .staticText,
+       let text = view.accessibilityValue() as? String,
+       view.accessibilitySelectedText() != nil,
+       view.isAccessibilitySelectorAllowed(#selector(NSView.setAccessibilitySelectedTextRange(_:)))
+    {
+        return SelectableText(view: view, stringValue: text, isSelectable: true)
     }
     for subview in view.subviews {
         if let field = selectableText(subview) {
@@ -120,15 +135,36 @@ func `a trackpad bounce can settle without a scroll correction`(atBottom: Bool, 
     let field = try #require(selectableText(cell))
     let match = (field.stringValue as NSString).range(of: "ready")
     try #require(match.location != NSNotFound)
-    field.selectText(nil)
-    let editor = try #require(field.currentEditor())
-    editor.selectedRange = match
+    let nativeField = field.view as? NSTextField
+    let editor: NSText?
+    if let nativeField {
+        nativeField.selectText(nil)
+        let currentEditor = try #require(nativeField.currentEditor())
+        currentEditor.selectedRange = match
+        editor = currentEditor
+    } else {
+        editor = nil
+        field.view.setAccessibilitySelectedTextRange(match)
+        try #require(field.view.accessibilitySelectedText() == "ready")
+        try #require(field.view.accessibilitySelectedTextRange() == match)
+    }
 
-    window.setContentSize(NSSize(width: 680, height: 330))
-    window.displayIfNeeded()
-    try #require(field.currentEditor() === editor)
-    #expect(editor.selectedRange == match)
-    #expect(editor.string == "Status: ready to review.")
+    for width: CGFloat in [680, 900, 901, 793, 792, 791, 510] {
+        window.setContentSize(NSSize(width: width, height: 330))
+        window.displayIfNeeded()
+        try #require(reader.table.view(atColumn: 0, row: 0, makeIfNecessary: false) === cell)
+        let current = try #require(selectableText(cell))
+        try #require(current.view === field.view)
+        #expect(current.stringValue == "Status: ready to review.")
+        if let editor, let nativeField {
+            try #require(nativeField.currentEditor() === editor)
+            #expect(editor.selectedRange == match)
+            #expect(editor.string == "Status: ready to review.")
+        } else {
+            #expect(current.view.accessibilitySelectedTextRange() == match)
+            #expect(current.view.accessibilitySelectedText() == "ready")
+        }
+    }
 }
 
 @MainActor @Test func `resizing while a reply grows keeps the same messages under the reader`() throws {
@@ -167,7 +203,7 @@ func `a trackpad bounce can settle without a scroll correction`(atBottom: Bool, 
             let field = try #require(selectableText(cell))
             #expect(field.stringValue.hasPrefix("Result \(row)."))
             #expect(field.isSelectable)
-            #expect(field.frame.height <= cell.frame.height)
+            #expect(field.view.frame.height <= cell.frame.height)
         }
     }
     try check()
