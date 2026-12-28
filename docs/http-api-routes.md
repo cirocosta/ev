@@ -83,6 +83,13 @@ It grants no additional access.
 | `GET /v1/sessions/{id}/changes/file?path=PATH` | client | Inspect the recorded change for a path. |
 | `POST /v1/sessions/{id}/coordination` | client | Exchange delegation updates between servers. |
 
+A [fork](sessions.md#fork-a-conversation) selects a recorded message
+by sequence. Keep the target `id`, source incarnation and sequence for
+retries. A successful final reply can carry its turn result into the
+copy. The session summary marks a copied result with `ended.inherited`.
+It does not trigger a second audit. A turn that ends in the new session
+replaces this summary.
+
 ## Schedules
 
 | Method and path | Access | Purpose |
