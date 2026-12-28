@@ -1475,6 +1475,14 @@ pub struct Step {
 }
 
 impl Plan {
+    pub(crate) fn finish_in_progress(&mut self) {
+        for step in &mut self.steps {
+            if step.status == STEP_IN_PROGRESS {
+                step.status = STEP_DONE.into();
+            }
+        }
+    }
+
     /// How many steps are done.
     pub fn done(&self) -> usize {
         self.steps.iter().filter(|s| s.status == STEP_DONE).count()

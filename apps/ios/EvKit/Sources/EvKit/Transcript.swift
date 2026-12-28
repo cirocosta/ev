@@ -17,6 +17,7 @@ public struct Transcript: Sendable {
     public private(set) var goal: Goal?
     /// The plan the session keeps of its work, as it last wrote it.
     public private(set) var checklist: Checklist?
+    private var checklistCall: String?
     /// What the goal has achieved so far, oldest first.
     public private(set) var milestones: [Milestone] = []
     /// Plan mode: whether it is on, and the plan presented for review.
@@ -205,6 +206,7 @@ public struct Transcript: Sendable {
     /// before, whether it was set or an accepted plan became it.
     private mutating func startGoal() {
         checklist = nil
+        checklistCall = nil
         milestones = []
     }
 
@@ -311,7 +313,17 @@ public struct Transcript: Sendable {
     private mutating func endTurn(_ e: Event, _ t: TurnEnd) {
         if t.status != "done" {
             plan.proposal = nil
+        } else if t.id == runningTurn, let call = checklistCall, let index = toolIndex[call],
+                  case .tool(let tool) = items[index].kind, !tool.failed, !tool.interrupted, !tool.skipped,
+                  tool.result != nil, var finished = checklist
+        {
+            for index in finished.steps.indices where finished.steps[index].status == .working {
+                finished.steps[index].status = .done
+            }
+            checklist = finished
+            updateTool(call) { $0.finishedChecklist = finished }
         }
+        checklistCall = nil
         plan.calls.removeAll()
         (runningTurn, preamble) = (nil, nil)
         if let enabled = planningPending {
@@ -363,8 +375,9 @@ extension Transcript {
             if plan.enabled {
                 plan.calls.formUnion(m.toolCalls.lazy.filter { $0.name == "present_plan" }.map(\.id))
             }
-            if let written = m.toolCalls.last(where: { $0.name == "plan" }).flatMap({ Checklist($0.arguments) }) {
+            if let call = m.toolCalls.last(where: { $0.name == "plan" }), let written = Checklist(call.arguments) {
                 checklist = written
+                checklistCall = runningTurn == nil ? nil : call.id
             }
             record(e, calls: m.toolCalls, label: label)
         case "tool":
