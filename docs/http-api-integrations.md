@@ -5,7 +5,8 @@ The server uses its configured accounts. Check the repository, target
 revision and available actions before sending a write.
 
 The two GitHub operation reads differ. To inspect an operation without
-dispatching queued work, use the repository-scoped URL.
+dispatching queued work, use the repository-scoped URL. Try the
+[lost reply example](github.md#recover-a-lost-reply) with a local fixture.
 
 ## GitHub
 

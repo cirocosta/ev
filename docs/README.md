@@ -12,6 +12,7 @@
 | Follow live output, find a message or preview a file | [Desk](desk.md) and [file previews](desk.md#edit-and-preview-files) |
 | Pair a phone or reproduce a lost send | [iOS](ios.md) |
 | Read files, run commands and connect MCP servers | [Session tools](tools.md) |
+| Trace a failed job or check a lost comment | [GitHub](github.md) |
 | Combine reads, record a program and step backward | [ev Lisp](lisp.md) |
 | Connect a client and recover after a disconnect | [HTTP API](http-api.md) |
 | Write a client that can stop turns and answer questions | [Session commands](http-commands.md) and [cards](http-api-routes.md#nonblocking-session-questions) |

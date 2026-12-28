@@ -43,9 +43,8 @@ const STALE_QUEUE: chrono::TimeDelta = chrono::TimeDelta::hours(1);
 #[serde(deny_unknown_fields)]
 pub struct OperationRequest {
     pub id: String,
-    /// `issue.create`, `issue.update`, `pull.create`, `pull.update`,
-    /// `comment.create`, `comment.update`, `review_comment.create`,
-    /// `review_comment.reply`, `review.create` or `pull.merge`.
+    /// Operation name, for example `comment.create`. See `write_fields`
+    /// for the accepted names and the fields each operation requires.
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<String>,
