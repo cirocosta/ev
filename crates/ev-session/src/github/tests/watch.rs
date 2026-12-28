@@ -600,20 +600,21 @@ fn checks_count_when_one_fails_or_all_pass() {
     assert_ne!(passed, partly);
 }
 
+fn down(world: &mut World, request: &Request, url: &str) -> Reply {
+    if world.extra["down"]
+        .as_str()
+        .is_some_and(|source| request.path.ends_with(source))
+    {
+        std::thread::sleep(Duration::from_millis(
+            world.extra["delay_ms"].as_u64().unwrap(),
+        ));
+        return Reply::Json(502, json!({}));
+    }
+    route(world, request, url)
+}
+
 #[test]
 fn a_watch_reports_a_change_while_a_check_source_stays_down() {
-    fn down(world: &mut World, request: &Request, url: &str) -> Reply {
-        if world.extra["down"]
-            .as_str()
-            .is_some_and(|source| request.path.ends_with(source))
-        {
-            std::thread::sleep(Duration::from_millis(
-                world.extra["delay_ms"].as_u64().unwrap(),
-            ));
-            return Reply::Json(502, json!({}));
-        }
-        route(world, request, url)
-    }
     for (path, source, delay_ms) in [
         ("/status", "statuses", 0),
         ("/check-runs", "check_runs", 0),
@@ -635,5 +636,28 @@ fn a_watch_reports_a_change_while_a_check_source_stays_down() {
         if delay_ms > 0 {
             assert_eq!(fixture.count("GET", PULL), 2 * one_poll);
         }
+    }
+}
+
+#[test]
+fn an_unchanged_watch_names_the_check_source_that_is_down() {
+    for (path, source) in [("/status", "statuses"), ("/check-runs", "check_runs")] {
+        let fixture = Fixture::start(down);
+        let home = home();
+        let mcp = tools(&fixture, &home);
+        let pending = json!([{"id": 1, "name": "test", "status": "in_progress"}]);
+        fixture.world.lock().unwrap().extra = json!({"checks": pending});
+        let first = watch(&mcp, &json!({})).unwrap();
+        let again = json!({"seen": first["version"], "wait_seconds": 1});
+        let next = watch(&mcp, &again).unwrap();
+        assert_eq!(next["changed"], false);
+        assert!(next.get("checks_missing").is_none(), "{next}");
+
+        fixture.world.lock().unwrap().extra =
+            json!({"checks": pending, "down": path, "delay_ms": 0});
+        let next = watch(&mcp, &again).unwrap();
+        assert_eq!(next["changed"], false);
+        assert_eq!(next["checks"], "partial");
+        assert_eq!(next["checks_missing"][0]["source"], source);
     }
 }
