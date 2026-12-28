@@ -1,0 +1,137 @@
+@testable import AssistantKit
+import EvKit
+import Foundation
+import Testing
+
+struct SampleChapter {
+    let domain = Host.Owner(server: newID(), account: newID())
+    let id = newID()
+    let life = newID()
+    let log = newID()
+    let worker = newID()
+
+    var identity: String {
+        #""id":"\#(id)","incarnation":"\#(life)","assistant":{"chapter":3}"#
+    }
+
+    func chapter() throws -> Chapter {
+        try JSONDecoder().decode(Chapter.self, from: Data("{\(identity),\"status\":\"idle\"}".utf8))
+    }
+
+    func journal() throws -> Journal {
+        try Journal(domain: domain, chapter: chapter())
+    }
+
+    var start: String {
+        #"{"seq":1,"type":"session","session":{\#(identity)}}"#
+    }
+
+    var live: String {
+        #"{"type":"live","live":{"lineage":"\#(log)","text":""}}"#
+    }
+
+    func line(_ raw: String) -> Data {
+        Data((raw + "\n").utf8)
+    }
+}
+
+@Test func `replay waits for live even with one byte at a time`() throws {
+    let sample = SampleChapter()
+    var journal = try sample.journal()
+    let input = #"{"seq":2,"type":"input","input":{"id":"i","mode":"queue","text":"café"}}"#
+    let unknown = #"{"seq":3,"type":"future"}"#
+    for byte in sample.line([sample.start, input, unknown].joined(separator: "\n")) {
+        let result = try journal.receive(lineage: sample.log, bytes: Data([byte]))
+        #expect(result == nil)
+    }
+    let received = try journal.receive(lineage: sample.log, bytes: sample.line(sample.live))
+    let view = try #require(received)
+    #expect(view.cursor == 3)
+    #expect(view.waiting == 1)
+    guard case let .user(row) = view.rows.first?.item.kind else {
+        Issue.record("missing input")
+        return
+    }
+    #expect(row.input.text == "café")
+}
+
+@Test func `reconnect keeps only applied records and resets transient text`() throws {
+    let sample = SampleChapter()
+    var journal = try sample.journal()
+    let text = #"{"type":"text","text":{"turn":"a","offset":0,"delta":"hi"}}"#
+    let partial = [sample.start, sample.live, text, #"{"seq":2"#].joined(separator: "\n")
+    let first = try journal.receive(lineage: sample.log, bytes: Data(partial.utf8))
+    #expect(first?.cursor == 1)
+    #expect(first?.text == "hi")
+    #expect(journal.reconnect() == 1)
+    let retry = sample.line([sample.start, sample.live].joined(separator: "\n"))
+    let next = try journal.receive(lineage: sample.log, bytes: retry)
+    #expect(next?.cursor == 1)
+    #expect(next?.text == "")
+    #expect(throws: StreamEnd.self) {
+        _ = try journal.receive(lineage: sample.log, bytes: sample.line(sample.start))
+    }
+}
+
+@Test func `reject a changed identity even on the same socket`() throws {
+    let sample = SampleChapter()
+    let other = newID()
+    for wrong in [
+        sample.start.replacingOccurrences(of: sample.id, with: other),
+        sample.start.replacingOccurrences(of: sample.life, with: other),
+        sample.start.replacingOccurrences(of: #""chapter":3"#, with: #""chapter":3,"owner":"\#(other)""#),
+    ] {
+        var journal = try sample.journal()
+        #expect(throws: DaemonError.self) {
+            _ = try journal.receive(lineage: sample.log, bytes: sample.line(wrong))
+        }
+        #expect(journal.cursor == 0)
+    }
+}
+
+@Test func `journal mismatch and gaps cannot be folded`() throws {
+    let sample = SampleChapter()
+    var journal = try sample.journal()
+    _ = try journal.receive(lineage: sample.log, bytes: sample.line(sample.start))
+    #expect(throws: StreamEnd.self) {
+        _ = try journal.receive(lineage: newID(), bytes: sample.line(sample.live))
+    }
+    #expect(throws: StreamEnd.self) {
+        _ = try journal.receive(lineage: sample.log, bytes: sample.line(#"{"seq":3,"type":"future"}"#))
+    }
+    #expect(throws: StreamEnd.self) {
+        _ = try journal.receive(lineage: sample.log, bytes: sample.line(#"{"type":"live","live":{"lineage":"other"}}"#))
+    }
+    #expect(journal.cursor == 1)
+}
+
+@Test func `an earlier input and a worker change in one batch`() throws {
+    let s = SampleChapter()
+    var journal = try s.journal()
+    let replay = s.line([
+        s.start,
+        #"{"seq":2,"type":"input","input":{"id":"i","text":"check this","mode":"queue"}}"#,
+        #"{"seq":3,"type":"turn.start","turn_start":{"id":"i"}}"#,
+        s.live,
+    ].joined(separator: "\n"))
+    let pending = try journal.receive(lineage: s.log, bytes: replay)
+    #expect(pending?.waiting == 1)
+    let messages = s.line([
+        #"{"seq":4,"type":"message","message":{"role":"user","input":"i","text":"check this"}}"#,
+        #"{"seq":5,"type":"delegation","delegation":{"action":"start","child":"\#(s.worker)","call":"c","machine":"","task":"test"}}"#,
+        #"{"seq":6,"type":"message","message":{"role":"assistant","text":"**Done**"}}"#,
+    ].joined(separator: "\n"))
+    let received = try journal.receive(lineage: s.log, bytes: messages)
+    let view = try #require(received)
+    #expect(view.rows.count == 2)
+    #expect(view.waiting == 0)
+    #expect(view.children.map(\.id) == [s.worker])
+    #expect(view.rows.last?.blocks == [.paragraph("**Done**")])
+    guard case let .user(item) = view.rows.first?.item.kind else {
+        Issue.record("missing user")
+        return
+    }
+    #expect(item.messageSeq == 4)
+    let close = s.line(#"{"type":"close","seq":7}"#)
+    #expect(try journal.receive(lineage: s.log, bytes: close)?.closed == true)
+}
