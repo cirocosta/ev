@@ -1,0 +1,215 @@
+import EvKit
+import Foundation
+
+package struct Host: Decodable, Sendable {
+    package let api: Int
+    package let build: String
+    package let capabilities: [String]
+    package let owner: Owner
+
+    package struct Owner: Codable, Hashable, Sendable {
+        package let server: String
+        package let account: String
+        enum CodingKeys: String, CodingKey {
+            case server = "server_id", account = "account_id"
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case api, build, capabilities, owner = "owner_domain"
+    }
+}
+
+package enum AssistantID: Hashable, Sendable, Codable {
+    case primary
+    case named(String)
+
+    var openPath: String {
+        switch self {
+        case .primary: "/v1/assistant"
+        case let .named(id): "/v1/assistants/\(id)/open"
+        }
+    }
+}
+
+/// Only an omitted owner identifies the default assistant. A null or
+/// invalid owner must never redirect a draft to a different conversation.
+package struct Chapter: Identifiable, Decodable, Sendable {
+    package let id: String
+    package let incarnation: String
+    package let owner: AssistantID
+    package let number: Int
+    package let previous: String?
+    package let status: String
+    package let model: String
+
+    private enum Key: String, CodingKey {
+        case id, incarnation, assistant, status, model, owner, chapter, previous
+    }
+
+    package init(from decoder: Decoder) throws {
+        let row = try decoder.container(keyedBy: Key.self)
+        let header = try row.nestedContainer(keyedBy: Key.self, forKey: .assistant)
+        id = try row.decode(String.self, forKey: .id)
+        incarnation = try row.decode(String.self, forKey: .incarnation)
+        number = try header.decode(Int.self, forKey: .chapter)
+        previous = try header.decodeIfPresent(String.self, forKey: .previous)
+        status = try row.decode(String.self, forKey: .status)
+        model = try row.decodeIfPresent(String.self, forKey: .model) ?? ""
+        if header.contains(.owner) {
+            let named = try header.decode(String.self, forKey: .owner)
+            guard LinkedStatusRequest.validID(named) else { throw DaemonError.invalid("Invalid assistant ID.") }
+            owner = .named(named)
+        } else {
+            owner = .primary
+        }
+        guard LinkedStatusRequest.validID(id), LinkedStatusRequest.validID(incarnation), number > 0,
+              previous.map(LinkedStatusRequest.validID) ?? true
+        else { throw DaemonError.invalid("Invalid assistant chapter.") }
+    }
+}
+
+package struct Profile: Identifiable, Decodable, Hashable, Sendable {
+    package let id: String
+    package let name: String
+    package let instructions: String
+    package let project: String?
+    package let revision: String
+}
+
+package struct CatalogEntry: Decodable, Sendable {
+    package let config: Profile
+    package let current: Chapter?
+}
+
+package struct Catalog: Sendable {
+    package let host: Host
+    package let primary: Chapter?
+    package let named: [CatalogEntry]
+
+    package func chapter(for id: AssistantID) -> Chapter? {
+        switch id {
+        case .primary: primary
+        case let .named(key): named.first { $0.config.id == key }?.current
+        }
+    }
+}
+
+/// Freeze the id and fields together so retrying a lost reply is idempotent.
+package struct NewAssistant: Encodable, Sendable {
+    package let id = newID()
+    package let name: String
+    package let project: String?
+    package let instructions: String
+
+    package init(name: String, project: String?, instructions: String) {
+        self.name = name
+        self.project = project
+        self.instructions = instructions
+    }
+}
+
+package func newID() -> String {
+    UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+}
+
+package struct Daemon: Sendable {
+    let http: SocketHTTP
+    package var socket: String {
+        http.socket
+    }
+
+    package var client: String {
+        http.client
+    }
+
+    package init(socket: String? = nil) {
+        http = SocketHTTP(socket: socket ?? SocketHTTP.socketPath())
+    }
+
+    func read<T: Decodable>(_ path: String, method: String = "GET", body: Data = Data()) async throws -> T {
+        let data = try await http.request(path, method: method, body: body)
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    package func host() async throws -> Host {
+        let info: Host = try await read("/v1/info")
+        guard info.api == 11, info.capabilities.contains("assistant-v1"),
+              info.capabilities.contains("session-inputs-v3")
+        else { throw DaemonError.invalid("Use an ev server with API 11 and assistant support.") }
+        return info
+    }
+
+    /// Listing is passive. Only an explicit open can create or roll a chapter.
+    package func catalog() async throws -> Catalog {
+        let info = try await host()
+        async let rows: [SessionRow] = read("/v1/sessions")
+        async let named = profiles()
+        let primary = try await rows.compactMap(\.chapter).max { $0.number < $1.number }
+        return try await Catalog(host: info, primary: primary, named: named)
+    }
+
+    private struct SessionRow: Decodable {
+        var chapter: Chapter?
+        enum Key: CodingKey { case assistant, status }
+
+        init(from decoder: Decoder) throws {
+            let row = try decoder.container(keyedBy: Key.self)
+            guard row.contains(.assistant), try row.decode(String.self, forKey: .status) != "closed" else { return }
+            let current = try Chapter(from: decoder)
+            if current.owner == .primary {
+                chapter = current
+            }
+        }
+    }
+
+    package func profiles() async throws -> [CatalogEntry] {
+        let entries: [CatalogEntry]
+        do {
+            entries = try await read("/v1/assistants")
+        } catch DaemonError.refused(404, _, _, _) {
+            return []
+        }
+        var ids: Set<String> = []
+        for entry in entries {
+            let id = entry.config.id
+            guard LinkedStatusRequest.validID(id), ids.insert(id).inserted,
+                  entry.current.map({ $0.owner == .named(id) }) ?? true
+            else { throw DaemonError.invalid("The server returned an inconsistent assistant catalog.") }
+        }
+        return entries
+    }
+
+    package func open(_ id: AssistantID) async throws -> Chapter {
+        if case let .named(key) = id, !LinkedStatusRequest.validID(key) {
+            throw DaemonError.invalid("Invalid assistant ID.")
+        }
+        let chapter: Chapter = try await read(id.openPath, method: "PUT", body: Data("{}".utf8))
+        guard chapter.owner == id, chapter.status != "closed" else {
+            throw DaemonError.invalid("The server did not open the requested assistant.")
+        }
+        return chapter
+    }
+
+    package func create(_ request: NewAssistant) async throws -> Profile {
+        let profile: Profile = try await read("/v1/assistants", method: "POST", body: JSONEncoder().encode(request))
+        guard profile.id == request.id else { throw DaemonError.invalid("Unexpected assistant ID.") }
+        return profile
+    }
+
+    package func rename(_ profile: Profile, to name: String) async throws -> Profile {
+        try await edit(profile, field: "name", value: name)
+    }
+
+    package func save(_ profile: Profile, instructions: String) async throws -> Profile {
+        try await edit(profile, field: "instructions", value: instructions)
+    }
+
+    private func edit(_ profile: Profile, field: String, value: String) async throws -> Profile {
+        guard LinkedStatusRequest.validID(profile.id) else { throw DaemonError.invalid("Invalid assistant ID.") }
+        let body = try JSONEncoder().encode(["revision": profile.revision, field: value])
+        let updated: Profile = try await read("/v1/assistants/\(profile.id)/\(field)", method: "PUT", body: body)
+        guard updated.id == profile.id else { throw DaemonError.invalid("Unexpected assistant ID.") }
+        return updated
+    }
+}
