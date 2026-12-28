@@ -1,9 +1,41 @@
 import AssistantKit
 import SwiftUI
 
+@MainActor
+private final class AppDelegate: NSObject, NSApplicationDelegate {
+    let book = Notebook()
+    private var quitting = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !quitting else { return .terminateLater }
+        quitting = true
+        let release = Task {
+            await book.daemon.releaseControls()
+            finish(sender)
+        }
+        // A stopped or unresponsive daemon must not prevent Quit.
+        Task {
+            try? await Task.sleep(for: .seconds(1))
+            release.cancel()
+            finish(sender)
+        }
+        return .terminateLater
+    }
+
+    private func finish(_ app: NSApplication) {
+        guard quitting else { return }
+        quitting = false
+        app.reply(toApplicationShouldTerminate: true)
+    }
+}
+
 @main
 struct EvAssistant: App {
-    @State private var book = Notebook()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    private var book: Notebook {
+        delegate.book
+    }
+
     @State private var editor: ProfileEdit?
     @State private var tasks = false
 
