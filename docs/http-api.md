@@ -4,6 +4,7 @@ Use the CLI to submit work from a shell. Use HTTP to build a client
 that follows a session, keeps a local view or recovers a lost reply.
 
 [Route index](http-api-routes.md) |
+[Session commands](http-commands.md) |
 [Integration routes](http-api-integrations.md) |
 [Command types](../crates/ev-protocol/src/command.rs) |
 [Event types](../crates/ev-protocol/src/event.rs)
@@ -59,7 +60,7 @@ api() {
         -H "X-Ev-Client: $client" -H 'Content-Type: application/json' "$@"
 }
 
-info=$(api "$base/info")
+info=$(api "$base/info") || { printf '%s\n' "$info" >&2; exit 1; }
 printf '%s\n' "$info" | jq -e '
     .api == 11 and (.capabilities | index("session-inputs-v3") != null)
 ' >/dev/null
@@ -68,7 +69,10 @@ session=$(openssl rand -hex 16)
 input=$(openssl rand -hex 16)
 printf 'session=%s input=%s\n' "$session" "$input" >&2
 create=$(jq -nc --arg id "$session" --arg cwd "$PWD" '{id:$id, cwd:$cwd}')
-entry=$(api --data "$create" "$base/sessions")
+entry=$(api --data "$create" "$base/sessions") || {
+    printf '%s\n' "$entry" >&2
+    exit 1
+}
 life=$(printf '%s\n' "$entry" | jq -er --arg id "$session" '
     select(.id == $id) | .incarnation | strings | select(length > 0)
 ')
@@ -78,7 +82,10 @@ body=$(jq -nc --arg id "$input" --arg life "$life" '{
     type:"input.submit", id:$id, mode:"queue", expected_incarnation:$life,
     text:"Reply with the word ready. Use no tools."
 }')
-receipt=$(api --data "$body" "$url/commands")
+receipt=$(api --data "$body" "$url/commands") || {
+    printf '%s\n' "$receipt" >&2
+    exit 1
+}
 printf '%s\n' "$receipt" | jq -e --arg id "$input" '
     select(.input.id == $id and (.input.seq | type) == "number" and
            .input.seq > 0 and .input.seq <= .seq and
