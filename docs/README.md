@@ -1,0 +1,14 @@
+# ev manuals
+
+| Task | Read |
+| --- | --- |
+| Build the command-line client | [Local build](../README.md#build-locally) |
+| Ask a question and return to it | [First session](quickstart.md) |
+| Connect a client and recover after a disconnect | [HTTP API](http-api.md) |
+| Look up a method, path or access rule | [Server routes](http-api-routes.md) and [integrations](http-api-integrations.md) |
+| Find the code behind a turn | [Architecture](architecture.md) |
+| Test a change | [Contributing](../CONTRIBUTING.md) |
+
+For the command synopsis, run `ev help`. Use `ev help COMMAND` for
+examples, `ev help flags` for session options and `ev help --all`
+for the complete reference.
