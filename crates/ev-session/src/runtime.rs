@@ -571,9 +571,7 @@ impl Session {
                     ev_tools::sessions::SUBMIT
                     | ev_tools::sessions::ANSWER
                     | ev_tools::sessions::ARCHIVE_PREVIEW
-                    | ev_tools::sessions::ARCHIVE_APPLY => {
-                        crate::assistant::is_standing(session)
-                    }
+                    | ev_tools::sessions::ARCHIVE_APPLY => crate::assistant::is_standing(session),
                     // a subagent works for its parent, not for a person.
                     ev_tools::sessions::SCHEDULE => {
                         !session["parent"].is_object()
@@ -582,14 +580,14 @@ impl Session {
                     }
                     _ => true,
                 })
-                .map(|mut tool| {
-                    if tool.name == ev_tools::sessions::UPDATE && !crate::assistant::is_standing(session) {
-                        if let Some(properties) = tool.parameters["properties"].as_object_mut() {
-                            properties.remove("edits");
-                        }
-                        tool.description = "Save explicit metadata for this session. Omitted fields remain unchanged. A chat summary request is not authority to save metadata.".into();
+                .map(|tool| {
+                    if tool.name == ev_tools::sessions::UPDATE
+                        && !crate::assistant::is_standing(session)
+                    {
+                        own_update_spec(tool)
+                    } else {
+                        tool
                     }
-                    tool
                 }),
         );
         if self.config.bugs.is_some() {
@@ -1186,11 +1184,20 @@ impl Session {
         (usage, None)
     }
     pub(crate) fn capture_prompt(&self, request: &Request, scope: &str) -> Result<()> {
-        // a recorded tool is the text of its value, as the journal wrote it;
-        // encode the tools before taking the lock.
-        let tools = json!(request.tools);
-        let texts: Vec<String> = tools.as_array().map_or_else(Vec::new, |tools| {
-            tools.iter().map(Value::to_string).collect()
+        // compare the tools, tens of kilobytes, without holding the lock.
+        let latest = lock(&self.inner)
+            .state
+            .view
+            .prompt
+            .as_ref()
+            .map(|p| p.tools.clone());
+        let same_tools = latest.filter(|recorded| {
+            recorded.len() == request.tools.len()
+                && request
+                    .tools
+                    .iter()
+                    .zip(&**recorded)
+                    .all(|(tool, recorded)| records_as(tool, recorded.get()))
         });
         let mut owner = lock(&self.inner);
         let turn = owner
@@ -1214,11 +1221,7 @@ impl Session {
                 && previous.instruction_sources == sources
         });
         if previous.is_some_and(|previous| {
-            texts.len() == previous.tools.len()
-                && texts
-                    .iter()
-                    .zip(&*previous.tools)
-                    .all(|(text, recorded)| text == recorded.get())
+            same_tools.is_some_and(|tools| Arc::ptr_eq(&tools, &previous.tools))
         }) {
             return Ok(());
         }
@@ -1229,7 +1232,7 @@ impl Session {
         prompt
             .as_object_mut()
             .expect("constructed prompt object")
-            .insert("tools".into(), tools);
+            .insert("tools".into(), json!(request.tools));
         self.append(&mut owner, "prompt", "prompt", prompt, AppendClass::Normal)
     }
 
@@ -2076,8 +2079,56 @@ pub(crate) fn tool_message(call: &ToolCall, result: ev_tools::ToolResult) -> Val
     json!({"role":"tool","tool_call_id":call.id,"text":Value::String(text),"failed":failed,"facts":facts,"attachments":attachments})
 }
 
+/// Whether `text` is how the journal records `tool`: the text of its value,
+/// whose keys are sorted. Compares as it encodes, so nothing is allocated.
+fn records_as(tool: &ToolSpec, text: &str) -> bool {
+    #[derive(serde::Serialize)]
+    struct Recorded<'a> {
+        description: &'a str,
+        name: &'a str,
+        parameters: &'a Value,
+    }
+    /// What is left of the text to compare.
+    struct Rest<'a>(&'a [u8]);
+    impl std::io::Write for Rest<'_> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .strip_prefix(bytes)
+                .ok_or(std::io::ErrorKind::InvalidData)?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let ToolSpec {
+        name,
+        description,
+        parameters,
+    } = tool;
+    let mut rest = Rest(text.as_bytes());
+    let recorded = Recorded {
+        description,
+        name,
+        parameters,
+    };
+    serde_json::to_writer(&mut rest, &recorded).is_ok() && rest.0.is_empty()
+}
+/// `tool`, which updates sessions, for a session that updates only itself.
+fn own_update_spec(mut tool: ToolSpec) -> ToolSpec {
+    static SPEC: std::sync::OnceLock<ToolSpec> = std::sync::OnceLock::new();
+    SPEC.get_or_init(|| {
+        if let Some(properties) = Arc::make_mut(&mut tool.parameters)["properties"].as_object_mut() {
+            properties.remove("edits");
+        }
+        tool.description = "Save explicit metadata for this session. Omitted fields remain unchanged. A chat summary request is not authority to save metadata.".into();
+        tool
+    })
+    .clone()
+}
 fn question_spec() -> ToolSpec {
-    ToolSpec {name:"ask".into(),description:"Ask the user one to four focused questions and wait. Options are suggestions; the user can always enter free text.".into(),parameters:json!({"type":"object","properties":{"questions":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"object","properties":{"question":{"type":"string","maxLength":500},"hint":{"type":"string","maxLength":4000},"multiple":{"type":"boolean"},"options":{"type":"array","minItems":2,"maxItems":5,"items":{"type":"object","properties":{"title":{"type":"string","maxLength":100},"description":{"type":"string","maxLength":1000},"recommended":{"type":"boolean"}},"required":["title"]}}},"required":["question","options"]}}},"required":["questions"]})}
+    ToolSpec {name:"ask".into(),description:"Ask the user one to four focused questions and wait. Options are suggestions; the user can always enter free text.".into(),parameters:json!({"type":"object","properties":{"questions":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"object","properties":{"question":{"type":"string","maxLength":500},"hint":{"type":"string","maxLength":4000},"multiple":{"type":"boolean"},"options":{"type":"array","minItems":2,"maxItems":5,"items":{"type":"object","properties":{"title":{"type":"string","maxLength":100},"description":{"type":"string","maxLength":1000},"recommended":{"type":"boolean"}},"required":["title"]}}},"required":["question","options"]}}},"required":["questions"]}).into()}
 }
 
 /// What a call to a name this request does not offer says: name the tool that
@@ -2269,6 +2320,35 @@ mod thinking_tests;
 #[cfg(test)]
 mod compaction_tests {
     #[test]
+    fn a_recorded_tool_is_matched_whole() {
+        let tool = super::ToolSpec {
+            name: "n\u{1}\"é".into(),
+            description: "d\\\n".into(),
+            parameters: serde_json::json!({"b":[1,-0.5,1e300],"a":{"":null}}).into(),
+        };
+        let text = serde_json::json!(tool).to_string();
+        assert!(super::records_as(&tool, &text));
+        for end in (0..text.len()).filter(|&end| text.is_char_boundary(end)) {
+            assert!(!super::records_as(&tool, &text[..end]), "{end}");
+        }
+        assert!(!super::records_as(&tool, &format!("{text} ")));
+        let spaced = text.replacen(':', ": ", 1);
+        assert!(!super::records_as(&tool, &spaced));
+        for other in [
+            super::ToolSpec {
+                name: "n".into(),
+                ..tool.clone()
+            },
+            super::ToolSpec {
+                parameters: serde_json::json!({"b":[1,-0.5,1e300],"a":{"":0}}).into(),
+                ..tool.clone()
+            },
+        ] {
+            assert!(!super::records_as(&other, &text));
+        }
+    }
+
+    #[test]
     fn planning_implementation_message_contains_bounded_snapshot_and_canonical_path() {
         let content = "\u{1}".repeat(ev_protocol::MAX_PLAN_BYTES);
         let input = crate::Input {
@@ -2369,7 +2449,7 @@ mod compaction_tests {
                 .into_iter()
                 .map(|(description, parameters)| ToolSpec {
                     description: description.into(),
-                    parameters,
+                    parameters: parameters.into(),
                     ..ToolSpec::default()
                 })
                 .collect(),

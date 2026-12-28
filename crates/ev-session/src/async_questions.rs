@@ -27,7 +27,7 @@ pub(super) fn spec() -> ToolSpec {
                     }}
                 }
             }}}
-        }),
+        }).into(),
     }
 }
 

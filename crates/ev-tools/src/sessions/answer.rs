@@ -118,7 +118,7 @@ pub(super) fn definition() -> ev_protocol::model::ToolSpec {
                      "properties":{"session":id,"lineage":id,"question":id,"owner":{
                          "type":"object","additionalProperties":false,"required":["server_id","account_id"],
                          "properties":{"server_id":id,"account_id":id}}}}}}
-        ]}),
+        ]}).into(),
     }
 }
 

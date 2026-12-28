@@ -10,7 +10,7 @@ use ev_protocol::model::ToolSpec;
 use serde_json::json;
 use std::borrow::Cow;
 use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 pub use ev_lisp::{
     Data, DeferredCall, Error, Host, Limits, MAX_CALL_ARGUMENTS, MAX_DATA, MAX_RECIPE_ARGUMENTS,
@@ -25,7 +25,7 @@ pub fn local_parameters() -> impl Iterator<Item = (String, serde_json::Value)> {
         .into_iter()
         .filter(|tool| !FORBIDDEN.contains(&tool.name.as_str()))
         .map(|tool| {
-            let mut schema = tool.parameters;
+            let mut schema = Arc::unwrap_or_clone(tool.parameters);
             match tool.name.as_str() {
                 "read_file" => {
                     schema["properties"]["line_count"] = json!({"type":"integer", "minimum":1});
@@ -151,7 +151,7 @@ pub fn spec_with_tools(lab: Option<&Path>, offers: impl Fn(&str) -> bool) -> Too
                 "source":{"type":"string","description":"One Lisp expression, after any defn forms."},
                 "attachments":{"type":"string","enum":["all","last","none"],"description":"Forward attachments from successful nested results: all (default, max32/8MiB), last (latest only, no older substitute if over bounds), or none. Nested evidence remains stored; failed calls do not replace earlier successful attachments."}
             },
-        }),
+        }).into(),
     }
 }
 
