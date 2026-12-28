@@ -798,7 +798,7 @@ fn timed_steps_come_from_recorded_calls_and_runs() {
 }
 
 #[test]
-fn old_steps_are_inferred_without_approval_waits() {
+fn old_steps_are_inferred_with_approvals_as_waits() {
     let t = Transcript::from_events(&load("idle"));
     let turn = t.turns().next().unwrap();
     let steps: Vec<_> = turn
@@ -810,7 +810,8 @@ fn old_steps_are_inferred_without_approval_waits() {
         steps,
         [
             (StepKind::Model, 4000, Some(1)),
-            (StepKind::Tool, 26_000, Some(1)),
+            (StepKind::Approval, 6000, Some(2)),
+            (StepKind::Tool, 20_000, Some(1)),
             (StepKind::Model, 2000, Some(3)),
         ]
     );
