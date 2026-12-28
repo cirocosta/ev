@@ -71,7 +71,7 @@ Here `last` selects the most recently updated open top-level session
 in this directory. It skips assistants. Other clients can change which
 session that is. In scripts, keep the returned session and turn IDs.
 
-For an interactive session, run `ev` in a terminal. Use `ev resume last`
+For an [interactive session](sessions.md), run `ev` in a terminal. Use `ev resume last`
 to return, or `ev resume --observe last` to follow without taking control.
 For one conversation you can reach from any directory, use
 [the default assistant](assistants.md).
