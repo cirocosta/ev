@@ -221,6 +221,7 @@ struct TurnWait<'a> {
     last: Option<(Outcome, ev_protocol::TurnEnd)>,
     target: Option<String>,
     live: bool,
+    last_retry: Option<String>,
     interrupt: bool,
 }
 
@@ -233,6 +234,7 @@ impl<'a> TurnWait<'a> {
             last: None,
             target: target.map(str::to_owned),
             live: false,
+            last_retry: None,
             interrupt,
         }
     }
@@ -344,7 +346,7 @@ impl<'a> TurnWait<'a> {
                 return Err(Error::Message(format!("no such turn {target}")));
             }
             if !self.interrupt && self.target == self.state.turn {
-                crate::turn::report_retry(event);
+                crate::turn::report_retry(event, &mut self.last_retry);
             }
         }
         if self.live
