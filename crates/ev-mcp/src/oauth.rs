@@ -1155,6 +1155,10 @@ mod integration_tests {
         let stopping = stop.clone();
         let effects = Arc::new(AtomicUsize::new(0));
         let observed = effects.clone();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempted = attempts.clone();
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let token_requests = refreshes.clone();
         let changed_config = config.clone();
         let fixture = thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -1171,6 +1175,7 @@ mod integration_tests {
                 let (head, body) = read_request(&mut stream);
                 if head.starts_with("POST /token ") {
                     if matches!(change, Change::RefreshAfterReject) {
+                        token_requests.fetch_add(1, Ordering::SeqCst);
                         assert!(
                             String::from_utf8(body)
                                 .unwrap()
@@ -1205,6 +1210,14 @@ mod integration_tests {
 
                 let request: Value = serde_json::from_slice(&body).unwrap();
                 let method = request["method"].as_str().unwrap();
+                if matches!(change, Change::RefreshAfterReject)
+                    && attempted.load(Ordering::SeqCst) != 0
+                {
+                    assert!(head.contains("authorization: bearer new-access-token"));
+                }
+                if method == "tools/call" {
+                    attempted.fetch_add(1, Ordering::SeqCst);
+                }
                 if method == "notifications/initialized" {
                     write!(
                         stream,
@@ -1346,6 +1359,8 @@ mod integration_tests {
             assert!(error.contains("next turn"), "{error}");
         }
         if matches!(change, Change::RefreshAfterReject) {
+            assert_eq!(attempts.load(Ordering::SeqCst), 1);
+            assert_eq!(refreshes.load(Ordering::SeqCst), 0);
             assert!(error.contains("ev refreshes next turn"), "{error}");
             assert!(!error.contains("ev mcp auth"), "{error}");
             let second = manager
@@ -1357,6 +1372,8 @@ mod integration_tests {
                 "{second}"
             );
             assert_eq!(effects.load(Ordering::SeqCst), 0);
+            assert_eq!(attempts.load(Ordering::SeqCst), 1);
+            assert_eq!(refreshes.load(Ordering::SeqCst), 0);
         }
         if matches!(
             change,
@@ -1370,6 +1387,10 @@ mod integration_tests {
         }
         stop.store(true, Ordering::Release);
         fixture.join().unwrap();
+        if matches!(change, Change::RefreshAfterReject) {
+            assert_eq!(refreshes.load(Ordering::SeqCst), 1);
+            assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        }
         manager.close();
     }
     #[test]
