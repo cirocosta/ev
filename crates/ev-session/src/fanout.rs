@@ -125,10 +125,21 @@ impl Session {
             );
             self.listing_changed();
         }
+        let mut status = json!({"activity":owner.activity});
+        if let Some((retry, started)) = &owner.provider_retry {
+            let elapsed = started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
+            let delay_ms = retry.delay_ms.saturating_sub(elapsed);
+            if delay_ms > 0 {
+                status["provider_retry"] = json!(ev_protocol::ProviderRetry {
+                    delay_ms,
+                    ..retry.clone()
+                });
+            }
+        }
         let live = frame(
             "live",
             "live",
-            json!({"lineage":owner.journal.lineage,"controller":owner.controller,"status":{"activity":owner.activity},"text":owner.partial}),
+            json!({"lineage":owner.journal.lineage,"controller":owner.controller,"status":status,"text":owner.partial}),
         );
         let next = owner.journal.len() as u64;
         drop(owner);
