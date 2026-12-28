@@ -15,6 +15,8 @@ extension View {
             )
             .padding(mine ? .leading : .trailing, 38)
             .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(mine ? "You" : "Assistant")
     }
 }
 
