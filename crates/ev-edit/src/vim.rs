@@ -21,6 +21,8 @@ use crate::grid::char_cols;
 
 /// Counts stay bounded however long a key repeats.
 const MAX_COUNT: usize = 1_000_000;
+/// The goal column `$` leaves: the end of whatever line the cursor is on.
+const LINE_END: usize = usize::MAX;
 /// Width `gq` reflows to.
 const REFLOW: usize = 80;
 
@@ -345,6 +347,9 @@ impl Document {
         }
         if let Some(motion) = self.motion(key, count, None) {
             self.cursor = motion.to;
+            if key == "$" {
+                self.goal = Some(LINE_END);
+            }
             return;
         }
         let n = count.unwrap_or(1);
@@ -1257,6 +1262,11 @@ impl Document {
     }
 
     fn block_columns(&self, v: &Visual) -> Range<usize> {
+        if self.goal == Some(LINE_END) {
+            // every row to its own end; a shorter cursor line widens the block
+            let end = self.display_col(self.buf.end_of_line(self.cursor));
+            return v.cols.start.min(end)..LINE_END;
+        }
         let col = self.goal.unwrap_or_else(|| self.display_col(self.cursor));
         v.cols.start.min(col)..v.cols.end.max(col + 1)
     }
