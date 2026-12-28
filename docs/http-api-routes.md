@@ -49,7 +49,7 @@ without this field.
 | --- | --- | --- |
 | `GET /v1/models` | client | List providers, models and supported efforts. |
 | `GET /v1/providers/metrics` | client | Read request metrics for `window=15m` or `1h`. |
-| `GET /v1/providers/settings` | client | Read configuration, `revision` and `can_manage`. |
+| `GET /v1/providers/settings` | client | Read `config`, `effective`, `overrides`, `revision` and `can_manage`. |
 | `PUT /v1/providers/settings` | local | Replace `config` at a known `revision`. |
 | `PUT /v1/providers/defaults` | client | Replace `defaults` at a known `revision`. |
 | `PUT /v1/providers/{name}/credentials` | local | Store a credential with `revision`, `source` and `key`. |

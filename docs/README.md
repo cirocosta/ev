@@ -4,6 +4,7 @@
 | --- | --- |
 | Build the command-line client | [Local build](../README.md#build-locally) |
 | Ask a question and return to it | [First session](quickstart.md) |
+| Check the server, choose a model or restart | [Server operation](server.md) |
 | Observe a session, take control or fork it | [Terminal sessions](sessions.md) |
 | Wait for a turn, check an input or answer a card | [Scripting](scripting.md) |
 | Return to an assistant or create a named one | [Assistants](assistants.md) |
