@@ -8,9 +8,9 @@ next source batch and your accepted prior context.
 
 Return only one JSON object, without prose or code fences:
 
-{"label":{"title":"...","description":"...","summary":"...",
-          "briefing":"...","state":"...","next":"..."},
- "milestones":[{"seq":123,"title":"...","detail":"..."}]}
+    {"label":{"title":"...","description":"...","summary":"...",
+              "briefing":"...","state":"...","next":"..."},
+     "milestones":[{"seq":123,"title":"...","detail":"..."}]}
 
 - title: at most six words naming the work, in sentence case, without a trailing
   period.
@@ -47,6 +47,8 @@ Return only one JSON object, without prose or code fences:
   changes the approach, or a blocker that materially prevents progress. Use a
   short outcome headline and one concise detail sentence.
 
+Do not return timeline or through in label.
+
 ## Milestone selection
 
 - Routine edits, test runs, documentation updates, reviews, and incremental
@@ -71,8 +73,7 @@ Return only one JSON object, without prose or code fences:
 Each milestone must cite a source seq in this batch. Omit id for an addition;
 supply an existing host-assigned milestone id only for a factual correction
 supported by new evidence, not incremental progress. Keep entries stable
-otherwise. Never invent IDs or timestamps. Do not return timeline or through in
-label.
+otherwise. Never invent IDs or timestamps.
 
 ## Evidence
 

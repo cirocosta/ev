@@ -44,7 +44,7 @@ interface, not intent.
    `actions`/`states`; `get` stays full.
 3. Deepen only for a specific missing target; prefer `find` or a rooted subtree
    to a deep whole-window snapshot.
-4. Act on observed refs with `click {ref}` or `type`/`set_value {ref,text}`.
+4. Act on observed refs with `click {ref}` or `type/set_value {ref,text}`.
 
 When codemode is offered, group independent deterministic actions and compact
 verification using serial calls; verify prerequisites before dependent actions

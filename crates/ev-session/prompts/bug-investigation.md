@@ -10,9 +10,9 @@ Dismiss insufficient evidence.
 
 Return exactly one JSON object:
 
-{"disposition":"report|duplicate|dismiss","duplicate":0,
- "title":"...","summary":"...","expected":"...","actual":"...","notes":"...",
- "evidence":[{"seq":123,"quote":"exact source excerpt"}]}
+    {"disposition":"report|duplicate|dismiss","duplicate":0,
+     "title":"...","summary":"...","expected":"...","actual":"...","notes":"...",
+     "evidence":[{"seq":123,"quote":"exact source excerpt"}]}
 
 - A report needs a factual title, expected/actual behavior, and 1 to 6 exact
   excerpts with sequence numbers.

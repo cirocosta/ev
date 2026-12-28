@@ -1659,11 +1659,10 @@ fn closing_a_session_of_this_machine_reports_workspace_disposition() {
             .iter()
             .find(|tool| tool["function"]["name"] == "computer")
             .expect("local session offers computer");
-        // the prompt file wraps its lines and marks commands as code.
+        // the prompt file wraps its lines.
         let description = computer["function"]["description"]
             .as_str()
             .unwrap()
-            .replace('`', "")
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
@@ -1672,9 +1671,9 @@ fn closing_a_session_of_this_machine_reports_workspace_disposition() {
             "explicit UDID of the selected booted simulator",
             "already installed agent-device CLI",
             "report what is missing and do not fall back to host input",
-            "--platform ios --udid <UDID> --session <name> --foreground",
-            "With agent-device 0.21.46, use a fresh target ref from the open result if available; otherwise run agent-device snapshot -i --session <name> before pressing.",
-            "Run agent-device press <ref> --settle --session <name>, then run agent-device snapshot -i --session <name> again to verify",
+            "--platform ios --udid <UDID> --session <name> --foreground`.",
+            "With agent-device 0.21.46, use a fresh target ref from the open result if available; otherwise run `agent-device snapshot -i --session <name>` before pressing.",
+            "Run `agent-device press <ref> --settle --session <name>`, then run `agent-device snapshot -i --session <name>` again to verify",
         ] {
             assert!(
                 description.contains(guidance),

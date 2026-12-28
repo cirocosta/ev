@@ -184,8 +184,8 @@ mutation to learn its reply shape.
 
 `try-call` is `call` that continues past a failed local
 {{if edit_file write_file}}`edit_file`, `write_file`, {{end}}`read_file`, `glob_files` or `grep_files`: it
-adds `"ok"`, and a failure gives `{"ok":false,"text":error,"data":null}`;
-{{if edit_file write_file}}map it over known edits and return which failed. {{end}}Denial, cancellation and
+adds `"ok"`, and a failure gives `{"ok":false,"text":error,"data":null}`.
+{{if edit_file write_file}}Map it over known edits and return which failed. {{end}}Denial, cancellation and
 program budgets still stop the program, failed tries count against the 32 calls,
 and nothing rolls back. Other tools and runner-backed sessions reject it.
 

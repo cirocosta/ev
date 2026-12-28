@@ -110,7 +110,7 @@ fn goal_set_can_complete_in_its_first_turn() {
             .instructions
             .contains("Goal work is active for this turn")
     );
-    assert!(first.instructions.contains("Completion audit:"));
+    assert!(first.instructions.contains("### Completion audit"));
     assert!(first.tools.iter().any(|spec| spec.name == "get_goal"));
     assert_eq!(goal["status"], "complete");
     assert_eq!(goal["tokens_used"], 15);
