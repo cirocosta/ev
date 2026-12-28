@@ -49,12 +49,20 @@ struct Timeline: NSViewRepresentable {
         scroll.apply(self)
     }
 
+    private static let maximumContentWidth: CGFloat = 740
+    private static let horizontalPadding: CGFloat = 26
+
+    /// Beyond this width the row moves, but its content does not rewrap.
+    fileprivate static func measurementWidth(_ width: CGFloat) -> CGFloat {
+        min(width, maximumContentWidth + 2 * horizontalPadding)
+    }
+
     fileprivate func row(_ number: Int, width: CGFloat) -> some View {
         VStack(spacing: 10) {
             content(number)
         }
-        .frame(maxWidth: 740)
-        .padding(.horizontal, 26)
+        .frame(maxWidth: Self.maximumContentWidth)
+        .padding(.horizontal, Self.horizontalPadding)
         .padding(.vertical, 5)
         .frame(width: width)
     }
@@ -111,9 +119,16 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     private typealias Anchor = (row: Int, offset: CGFloat)
     private var width: CGFloat = 0
     private var updating = false
+    private struct Measurement: Equatable {
+        let width: CGFloat
+        let scale: CGFloat
+        let appearance: NSAppearance.Name
+    }
+
+    private var measurement: Measurement?
     // Unseen rows keep estimates. On resize a previous measurement is
     // still useful until the reader gets close enough to rewrap the row.
-    private var heights: [Int: (width: CGFloat, height: CGFloat)] = [:]
+    private var heights: [Int: (key: Measurement, height: CGFloat)] = [:]
     private var prepared: [Int: NSView] = [:]
 
     /// Code and tables pan sideways. Let the conversation handle the
@@ -236,7 +251,7 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         guard rows.location != NSNotFound, rows.length > 0 else { return nil }
         // During an upward fling the first row can still have an estimated
         // height. Anchor to a measured row that was already on screen.
-        let row = (rows.location ..< NSMaxRange(rows)).first { heights[$0]?.width == width } ?? rows.location
+        let row = (rows.location ..< NSMaxRange(rows)).first { heights[$0]?.key == measurement } ?? rows.location
         return (row, bounds.minY - table.rect(ofRow: row).minY)
     }
 
@@ -263,22 +278,34 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         let count = table.numberOfRows
         let viewport = contentView.bounds
         guard width > 0, viewport.height > 0, count > 0, count == source?.count else { return }
+        let hostWindow = window
+        let appearance = if hostWindow == nil, let measurement {
+            measurement.appearance
+        } else {
+            effectiveAppearance.name
+        }
+        let key = Measurement(
+            width: Timeline.measurementWidth(width),
+            scale: hostWindow?.backingScaleFactor ?? measurement?.scale ?? 1,
+            appearance: appearance,
+        )
+        measurement = key
         var changes = IndexSet()
         let row = min(anchor?.row ?? count - 1, count - 1)
-        let current = height(row, changes: &changes)
+        let current = height(row, key: key, changes: &changes)
         let offset = min(anchor?.offset ?? current, current)
         let margin: CGFloat = 128
         var first = row
         var before = offset
         while first > 0, before < (anchor == nil ? viewport.height : 0) + margin {
             first -= 1
-            before += height(first, changes: &changes)
+            before += height(first, key: key, changes: &changes)
         }
         var last = row
         var after = current - offset
         while last + 1 < count, after < viewport.height + margin {
             last += 1
-            after += height(last, changes: &changes)
+            after += height(last, key: key, changes: &changes)
         }
 
         // AppKit revises its estimate in groups of rows. Ask for a
@@ -304,8 +331,8 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         }
     }
 
-    private func height(_ row: Int, changes: inout IndexSet) -> CGFloat {
-        if let cached = heights[row], cached.width == width {
+    private func height(_ row: Int, key: Measurement, changes: inout IndexSet) -> CGFloat {
+        if let cached = heights[row], cached.key == key {
             return cached.height
         }
         let cell: NSView
@@ -321,7 +348,7 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         if value != heights[row]?.height ?? table.rowHeight {
             changes.insert(row)
         }
-        heights[row] = (width, value)
+        heights[row] = (key, value)
         return value
     }
 
