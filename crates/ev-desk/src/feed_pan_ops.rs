@@ -141,10 +141,15 @@ impl Desk {
                             && scroll.delta.1.is_finite()
                             && scroll.delta.1 != 0.0
                         {
+                            #[cfg(target_os = "macos")]
+                            let before = tab.data.scroll_position();
                             tab.data.view().scroll_by(cx, -scroll.delta.1 * unit);
                             tab.data.reader_scrolled();
+                            // a wheel against either end moves nothing
                             #[cfg(target_os = "macos")]
-                            self.workbench.list_wheels.record(Resource::Session(serial));
+                            if (tab.data.scroll_position() - before).abs() > 0.01 {
+                                self.workbench.list_wheels.record(Resource::Session(serial));
+                            }
                         }
                     } else if let Some(scene) = scene
                         && tab.data.pan_scene(scene.row) == Some(scene)
