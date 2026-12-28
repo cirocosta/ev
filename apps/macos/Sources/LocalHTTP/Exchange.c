@@ -30,13 +30,14 @@ static int progress(void *context, curl_off_t a, curl_off_t b, curl_off_t c, cur
 }
 
 const char *ev_exchange(const char *socket_path, const char *url, const char *client_header,
+                        const char *content_header,
                         const char *method, const void *body, size_t size, bool stream,
                         void *context, ev_receive receive, ev_cancelled cancelled, long *status) {
     CURL *curl = curl_easy_init();
     if (!curl) return "Could not initialize HTTP";
     struct exchange x = {curl, context, receive, cancelled};
     struct curl_slist *list = NULL;
-    const char *fields[] = {client_header, "Content-Type: application/json", "Expect:"};
+    const char *fields[] = {client_header, content_header, "Expect:"};
     CURLcode code = CURLE_OUT_OF_MEMORY;
     for (size_t i = 0; i < sizeof(fields) / sizeof(*fields); i++) {
         struct curl_slist *more = curl_slist_append(list, fields[i]);

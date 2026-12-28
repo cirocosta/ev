@@ -82,4 +82,17 @@ func `catalog and revision guards`() async throws {
     try await other.release(target)
     let released: Status = try await daemon.read(target.path)
     #expect(released.controller.isEmpty)
+
+    let image = FileManager.default.temporaryDirectory.appendingPathComponent(newID() + ".png")
+    let pixel = try #require(Data(
+        base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    ))
+    try pixel.write(to: image, options: .withoutOverwriting)
+    defer { try? FileManager.default.removeItem(at: image) }
+    let attachment = try await daemon.upload(image, to: target)
+    #expect(attachment.size == pixel.count)
+    #expect(attachment.name == image.lastPathComponent)
+    let result = try await daemon.thumbnail(attachment, in: target)
+    #expect(result.width == 1)
+    #expect(result.height == 1)
 }

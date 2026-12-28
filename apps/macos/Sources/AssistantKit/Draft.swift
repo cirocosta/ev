@@ -24,6 +24,18 @@ package final class Draft {
         self.target = target
     }
 
+    package func attach(_ file: URL, via daemon: Daemon) async {
+        guard pending == nil, !busy, attachments.count < 8 else { return }
+        busy = true
+        notice = nil
+        defer { busy = false }
+        do {
+            try await attachments.append(daemon.upload(file, to: target))
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
     package func send(_ view: Conversation, via daemon: Daemon) async {
         guard view.target == target, pending == nil, !busy else { return }
         do {
