@@ -314,7 +314,7 @@ impl<'a> Machine<'a> {
                         continue;
                     }
                     Op::BatchMap(tool, target) => {
-                        if matches!(stack.last(), Some(Value::Arr(array)) if !array.items.is_empty())
+                        if matches!(stack.last(), Some(Value::Arr(array)) if !array.items.is_empty() && array.depth < value::MAX_DEPTH)
                         {
                             let Value::Str(name) = &consts[tool as usize] else {
                                 unreachable!("literal tool name")
@@ -328,6 +328,10 @@ impl<'a> Machine<'a> {
                             }
                         }
                     }
+                    Op::Charge(cost) => vm
+                        .meter
+                        .charge(u64::from(cost))
+                        .map_err(|e| (e, Some(pc)))?,
                     Op::Loop(target, cost) => {
                         // loops charge their passes here; other code runs at most once.
                         vm.meter
@@ -447,7 +451,7 @@ impl<'a> Machine<'a> {
                 let function = &vm.program.functions[index as usize];
                 // before the window exists: a call that cannot be paid for allocates nothing.
                 vm.meter
-                    .charge(u64::from(function.end - function.entry))
+                    .charge(u64::from(function.cost))
                     .map_err(|e| (e, Some(pc)))?;
                 let slots = function.slots as usize;
                 if calls.len() >= vm.program.limits.frames as usize

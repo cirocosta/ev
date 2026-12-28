@@ -101,7 +101,12 @@ impl Recipes {
                 return Err("cancelled".into());
             }
             *calls += count;
-            let limit = budget.room().min(MAX_RESOLVED_BYTES);
+            let explicit = requests.iter().any(|call| !call.from_call);
+            let limit = if explicit {
+                budget.room().min(MAX_RESOLVED_BYTES)
+            } else {
+                budget.room()
+            };
             let replies = host.resolve(&requests, limit)?;
             if replies.len() != requests.len() {
                 return Err("resolver returned a different number of recipe replies".into());
@@ -121,7 +126,9 @@ impl Recipes {
                     return Err("resolver returned a duplicate recipe identity".into());
                 }
                 received[id] = true;
-                bytes += result.reply.retained_bytes(limit - bytes)?;
+                if explicit {
+                    bytes += result.reply.retained_bytes(limit - bytes)?;
+                }
             }
             // validate the complete identity set before publishing any reply.
             for result in replies {
@@ -139,11 +146,11 @@ fn collect(
     budget: &mut Budget,
     meter: &mut Meter,
 ) -> Result<(), String> {
+    meter.charge(1)?;
+    budget.values(1)?;
     if !value.unresolved() {
         return Ok(());
     }
-    meter.charge(1)?;
-    budget.values(1)?;
     match value {
         Value::Recipe(id) => {
             let id = usize::try_from(*id).map_err(|_| "invalid recipe identity")?;
@@ -170,11 +177,11 @@ fn rebuild(
     budget: &mut Budget,
     meter: &mut Meter,
 ) -> Result<Value, String> {
+    meter.charge(1)?;
+    budget.values(1)?;
     if !value.unresolved() {
         return Ok(value.clone());
     }
-    meter.charge(1)?;
-    budget.values(1)?;
     Ok(match value {
         Value::Recipe(id) => {
             let id = usize::try_from(*id).map_err(|_| "invalid recipe identity")?;

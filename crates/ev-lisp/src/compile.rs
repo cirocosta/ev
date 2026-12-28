@@ -57,6 +57,7 @@ pub enum Op {
     DeferCall,
     /// Jump to a map prepass if the host permits batching its literal tool.
     BatchMap(u32, u32),
+    Charge(u32),
     TryCall,
     Defer,
     Resolve,
@@ -99,6 +100,8 @@ pub struct Function {
     /// Its ops are `entry..end`; the last is `Return`.
     pub entry: u32,
     pub end: u32,
+    /// Straight-line cost excluding optional map bytecode.
+    pub cost: u32,
     /// The locals one call needs, parameters first.
     pub slots: u32,
 }
@@ -220,7 +223,7 @@ pub fn compile_scoped(source: &str, limits: &Limits, names: &[&str]) -> Result<P
     }
     // most forms are a few bytes an op; room up front saves the regrowth.
     let room = (source.len() / 4).min(limits.instructions);
-    let mut c = Compiler {
+    let compiler = |parallel_maps| Compiler {
         ops: Vec::with_capacity(room),
         marks: Vec::with_capacity(room),
         bindings: Vec::new(),
@@ -232,7 +235,8 @@ pub fn compile_scoped(source: &str, limits: &Limits, names: &[&str]) -> Result<P
         functions: Vec::new(),
         named: HashMap::new(),
         body: None,
-        parallel_maps: false,
+        parallel_maps,
+        optional_ops: 0,
         effectful: Vec::new(),
         prefetched: None,
         entry: 0,
@@ -249,8 +253,16 @@ pub fn compile_scoped(source: &str, limits: &Limits, names: &[&str]) -> Result<P
         return Err(fail(m, at));
     }
     let (main, definitions) = forms.split_last().expect("at least one form");
-    c.program(definitions, main)
-        .map_err(|(m, at)| fail(m, at))?;
+    let mut c = compiler(true);
+    if let Err((message, at)) = c.program(definitions, main) {
+        if !c.parallel_maps || c.ops.len() < limits.instructions {
+            return Err(fail(message, at));
+        }
+        // An optional path must not make an otherwise valid program too large.
+        c = compiler(false);
+        c.program(definitions, main)
+            .map_err(|(m, at)| fail(m, at))?;
+    }
     Ok(Program {
         ops: c.ops,
         marks: c.marks,
@@ -724,6 +736,7 @@ struct Compiler<'a> {
     named: HashMap<Box<str>, u32>,
     body: Option<usize>,
     parallel_maps: bool,
+    optional_ops: u32,
     effectful: Vec<bool>,
     prefetched: Option<(u32, u32)>,
     /// Where the main expression starts.
@@ -801,19 +814,18 @@ impl Compiler<'_> {
 
     fn iterate(
         &mut self,
-        kind: Iter,
         name: &Spanned,
         at: u32,
         body: impl FnOnce(&mut Self) -> Result<(), Fail>,
     ) -> Result<(), Fail> {
-        self.emit_stop(Op::Start(kind), at)?;
         let item = self.bind(name)?;
         let top = self.here();
+        let cost_start = self.cost_position();
         let next = self.emit(Op::Next(item, 0), at)?;
         self.visible();
         body(self)?;
         self.emit(Op::Collect, at)?;
-        self.back(top, at)?;
+        self.back(top, cost_start, at)?;
         self.patch(next);
         self.emit(Op::End, at)?;
         self.unbind(item, at)
@@ -828,10 +840,12 @@ impl Compiler<'_> {
     ) -> Result<(), Fail> {
         // Compile the original body first, both for serial hosts and to check
         // lexical loads of the arguments without guessing about shadowing.
-        let gate = self.emit(Op::Jump(0), at)?;
+        let gate = self.emit_stop(Op::Jump(0), at)?;
+        self.optional_ops += 1;
         let serial = self.ops.len();
         let first_local = to_u32(self.scope.len()) + 1;
-        self.iterate(Iter::Map, item, at, |c| c.expr(body))?;
+        self.emit(Op::Start(Iter::Map), at)?;
+        self.iterate(item, at, |c| c.expr(body))?;
         let body_local = first_local..first_local + read.locals;
         if self.ops[serial..]
             .iter()
@@ -848,8 +862,9 @@ impl Compiler<'_> {
         let finish = self.emit(Op::Jump(0), at)?;
         let tool = to_u32(self.consts.len());
         self.consts.push(Const::Str(read.tool.into()));
-        self.ops[gate] = Op::BatchMap(tool, self.here());
-        self.iterate(Iter::Map, item, at, |c| {
+        let batch = self.emit(Op::Charge(0), at)?;
+        self.emit(Op::Start(Iter::Map), at)?;
+        self.iterate(item, at, |c| {
             c.emit(Op::Load(first_local - 1), item.at)?;
             let call_span = std::mem::replace(&mut c.span_end, read.call.end);
             c.emit(Op::Const(tool), read.call.at)?;
@@ -867,7 +882,8 @@ impl Compiler<'_> {
             end: self.span_end,
             implied: false,
         };
-        self.iterate(Iter::Map, &pair, at, |c| {
+        self.emit(Op::Start(Iter::Map), at)?;
+        self.iterate(&pair, at, |c| {
             let pair = first_local - 1;
             let bound = c.bind(item)?;
             c.pair_field(pair, 0.0, at)?;
@@ -883,6 +899,11 @@ impl Compiler<'_> {
             c.unbind(bound, at)
         })?;
         self.patch(finish);
+        let batch_pc = to_u32(batch);
+        let cost = self.here() - batch_pc;
+        self.ops[batch] = Op::Charge(cost);
+        self.ops[gate] = Op::BatchMap(tool, batch_pc);
+        self.optional_ops += cost + 1; // generated path and serial jump over it
         Ok(())
     }
 
@@ -912,16 +933,18 @@ impl Compiler<'_> {
         for definition in definitions {
             bodies.push(self.declare(definition)?);
         }
-        self.parallel_maps = !bodies
-            .iter()
-            .copied()
-            .chain([main])
-            .any(|body| body.any_form(&mut |name| matches!(name, "defer" | "resolve")));
+        self.parallel_maps = self.parallel_maps
+            && !bodies
+                .iter()
+                .copied()
+                .chain([main])
+                .any(|body| body.any_form(&mut |name| matches!(name, "defer" | "resolve")));
         if self.parallel_maps {
             self.map_effects(&bodies);
         }
         for (index, body) in bodies.into_iter().enumerate() {
             let entry = self.here();
+            let cost_start = self.cost_position();
             self.scope.clear();
             self.slots = 0;
             for i in 0..self.functions[index].params.len() {
@@ -935,9 +958,11 @@ impl Compiler<'_> {
             for binding in self.scope.drain(..) {
                 self.bindings[binding as usize].to = end;
             }
+            let cost = self.cost_position() - cost_start;
             let function = &mut self.functions[index];
             function.entry = entry;
             function.end = end;
+            function.cost = cost;
             function.slots = self.slots;
         }
         self.body = None;
@@ -1009,6 +1034,7 @@ impl Compiler<'_> {
             params,
             entry: 0,
             end: 0,
+            cost: 0,
             slots: 0,
         });
         Ok(&items[3])
@@ -1038,9 +1064,12 @@ impl Compiler<'_> {
         self.emit(Op::Const(index), at).map(drop)
     }
     /// Closes an iteration; straight-line code is bounded by its length.
-    fn back(&mut self, top: u32, at: u32) -> Result<(), Fail> {
-        let cost = self.here() - top + 1;
+    fn back(&mut self, top: u32, cost_start: u32, at: u32) -> Result<(), Fail> {
+        let cost = self.cost_position() - cost_start + 1;
         self.emit(Op::Loop(top, cost), at).map(drop)
+    }
+    fn cost_position(&self) -> u32 {
+        self.here() - self.optional_ops
     }
     fn here(&self) -> u32 {
         to_u32(self.ops.len())
@@ -1048,11 +1077,7 @@ impl Compiler<'_> {
     fn patch(&mut self, index: usize) {
         let target = self.here();
         match &mut self.ops[index] {
-            Op::Jump(t)
-            | Op::BranchFalse(t)
-            | Op::BranchTrue(t)
-            | Op::Next(_, t)
-            | Op::BatchMap(_, t) => *t = target,
+            Op::Jump(t) | Op::BranchFalse(t) | Op::BranchTrue(t) | Op::Next(_, t) => *t = target,
             _ => unreachable!("only jumps are patched"),
         }
     }
@@ -1316,7 +1341,8 @@ impl Compiler<'_> {
                 {
                     return self.batch_map(&args[0], &args[2], &read, at);
                 }
-                self.iterate(kind, &args[0], at, |c| c.expr(&args[2]))?;
+                self.emit_stop(Op::Start(kind), at)?;
+                self.iterate(&args[0], at, |c| c.expr(&args[2]))?;
                 return Ok(());
             }
             "reduce" => {
@@ -1331,11 +1357,12 @@ impl Compiler<'_> {
                 self.visible();
                 let item = self.bind(&args[2])?;
                 let top = self.here();
+                let cost_start = self.cost_position();
                 let next = self.emit(Op::Next(item, 0), at)?;
                 self.visible();
                 self.expr(&args[4])?;
                 self.emit(Op::Store(acc), at)?;
-                self.back(top, at)?;
+                self.back(top, cost_start, at)?;
                 self.patch(next);
                 self.emit(Op::End, at)?;
                 self.unbind(item, at)?;

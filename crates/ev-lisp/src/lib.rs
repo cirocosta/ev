@@ -269,6 +269,47 @@ pub struct Reply {
 }
 
 impl Reply {
+    /// Counts call payload bytes without charging JSON escaping or metadata.
+    /// The VM accounts for decoding and values when it builds the envelope.
+    pub fn call_payload_bytes(&self, limit: usize) -> Result<usize, String> {
+        fn spend(room: &mut usize, bytes: usize) -> Option<()> {
+            *room = room.checked_sub(bytes)?;
+            Some(())
+        }
+        fn data(room: &mut usize, value: &serde_json::Value) -> Option<()> {
+            match value {
+                serde_json::Value::String(text) => spend(room, text.len())?,
+                serde_json::Value::Array(items) => {
+                    for item in items {
+                        data(room, item)?;
+                    }
+                }
+                serde_json::Value::Object(fields) => {
+                    for (key, value) in fields {
+                        spend(room, key.len())?;
+                        data(room, value)?;
+                    }
+                }
+                _ => (),
+            }
+            Some(())
+        }
+        let mut room = limit;
+        let counted = match &self.data {
+            Data::Text(whole) => spend(&mut room, whole.len()),
+            other => spend(&mut room, self.text.len()).and_then(|()| match other {
+                Data::Json(raw) => spend(&mut room, raw.len()),
+                Data::Value(value) => data(&mut room, value),
+                _ => Some(()),
+            }),
+        };
+        counted.map(|()| limit - room).ok_or_else(|| {
+            format!(
+                "map replies exceed the remaining cumulative data bytes; read less, {WAY_FORWARD}"
+            )
+        })
+    }
+
     /// Counts the complete JSON representation without allocating an encoding.
     pub fn retained_bytes(&self, limit: usize) -> Result<usize, String> {
         /// Counts encoded bytes without keeping them.

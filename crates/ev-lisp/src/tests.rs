@@ -1025,7 +1025,9 @@ impl Host for DeferredFake {
         calls: &[DeferredCall],
         max_reply_bytes: usize,
     ) -> Result<Vec<ResolvedReply>, String> {
-        assert!(max_reply_bytes <= MAX_RESOLVED_BYTES);
+        if calls.iter().any(|call| !call.from_call) {
+            assert!(max_reply_bytes <= MAX_RESOLVED_BYTES);
+        }
         self.batches
             .push(calls.iter().map(|call| call.recipe).collect());
         self.calls.extend(
@@ -2749,4 +2751,82 @@ fn automatic_maps_leave_malformed_let_diagnostics_alone() {
             .contains("(call ...) stands where a name goes"),
         "{error}"
     );
+}
+
+#[test]
+fn resolve_charges_concrete_siblings_in_shared_arrays() {
+    let source = format!(
+        r#"(let seed [0 {}] mixed (concat seed [(defer "read_file" {{}})]) tree (reduce a mixed i [{}] [a a]) (resolve tree))"#,
+        "0 ".repeat(31),
+        "0 ".repeat(5)
+    );
+    let limits = limited(|l| l.values = 1000);
+    let mut host = DeferredFake::default();
+    let error = eval_with(&source, &limits, &mut host).unwrap_err();
+    assert!(error.message.contains("values"), "{error}");
+    assert_eq!(host.batches.len(), 0);
+}
+
+#[test]
+fn automatic_map_replies_can_exceed_the_explicit_resolve_limit() {
+    let body = |tool| format!(r#"(len (get (call "{tool}" {{}}) "text"))"#);
+    let source = format!("(map x [{}] {})", "0 ".repeat(32), body(MAP_READ));
+    let mut host = DeferredFake {
+        reply_text: "x".repeat(300 << 10),
+        ..DeferredFake::default()
+    };
+    assert_eq!(
+        eval_with(&source, &defaults(), &mut host).unwrap(),
+        format!("[{}307200]", "307200,".repeat(31))
+    );
+    assert_eq!(host.batches.len(), 1);
+}
+
+#[test]
+fn unused_map_alternatives_do_not_spend_steps() {
+    // Keep the value budget out of the way in both the loop and function.
+    let rows = " rows (concat rows rows)".repeat(17);
+    let map = r#"(len (map x empty (call "read_file" {"path":x})))"#;
+    let direct = format!("(let rows [0]{rows} empty [] (sum i rows {map}))");
+    let in_function = format!("(defn f (empty) {map}) (let rows [0]{rows} (sum i rows (f [])))");
+    let limits = limited(|l| l.steps = 4_500_000);
+    for source in [direct, in_function] {
+        assert_eq!(
+            eval_with(&source, &limits, &mut Fake::default()).unwrap(),
+            "0"
+        );
+    }
+}
+
+#[test]
+fn generated_map_code_does_not_require_more_instruction_room() {
+    let source = r#"(do (map x [1] (call "fixture-read" {})) 42)"#;
+    let limits = limited(|l| l.instructions = 13);
+    let mut host = DeferredFake::default();
+    assert_eq!(eval_with(source, &limits, &mut host).unwrap(), "42");
+    assert_eq!(host.eager, 1);
+}
+
+#[test]
+fn automatic_map_uses_serial_calls_at_the_depth_limit() {
+    let source = format!(
+        r#"(let item (reduce a 0 i [{}] [a]) (map x [item] (do (call "{MAP_READ}" {{}}) (len x))))"#,
+        "0 ".repeat(127)
+    );
+    let mut host = DeferredFake::default();
+    assert_eq!(eval_with(&source, &defaults(), &mut host).unwrap(), "[1]");
+    assert_eq!(host.eager, 1);
+}
+
+#[test]
+fn serial_map_recording_replays_after_extracting_tool_name() {
+    let literal = r#"(map x [1 2] (call "json" {"x":x}))"#;
+    let bound = r#"(let tool "json" (map x [1 2] (call tool {"x":x})))"#;
+    let (original, log) = record(literal, &mut Varied::default());
+    let mut replay = record::Replay::parse(&log).unwrap();
+    assert_eq!(
+        eval_with(bound, &defaults(), &mut replay).unwrap(),
+        original.unwrap()
+    );
+    assert_eq!(replay.unused(), 0);
 }
