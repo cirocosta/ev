@@ -41,6 +41,7 @@ private struct ChapterTasks: View {
     @State private var filter = Filter.all
     @State private var search = ""
     @State private var searching = false
+    @FocusState private var searchFocused: Bool
     @State private var visible: Set<String> = []
     @State private var statuses: [String: LinkedWorkerStatus] = [:]
     @Environment(\.scenePhase) private var scene
@@ -65,6 +66,13 @@ private struct ChapterTasks: View {
     }
 
     var body: some View {
+        let goal = view.goal.flatMap { goal in
+            matches(goal.objective) && filter.includes(done: goal.status == .done) ? goal : nil
+        }
+        let steps = view.checklist?.steps.enumerated().filter { _, step in
+            matches(step.text) && filter.includes(done: step.status == .done)
+        } ?? []
+        let workers = children
         VStack(spacing: 10) {
             HStack {
                 Picker("Filter", selection: $filter) {
@@ -72,19 +80,24 @@ private struct ChapterTasks: View {
                 }
                 .labelsHidden().pickerStyle(.segmented)
                 Button("Search", systemImage: "magnifyingglass") {
-                    searching.toggle()
-                    if !searching {
-                        search = ""
+                    if searching {
+                        clearSearch()
+                    } else {
+                        searching = true
                     }
                 }
                 .buttonStyle(.plain).labelStyle(.iconOnly)
+                .help(searching ? "Close task search" : "Search tasks")
             }
             if searching {
                 TextField("Find a task", text: $search)
+                    .focused($searchFocused)
+                    .onAppear { searchFocused = true }
+                    .onExitCommand { clearSearch() }
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
-                    if let goal = view.goal, matches(goal.objective), filter.includes(done: goal.status == .done) {
+                    if let goal {
                         Text("Goal").font(.headline)
                         TaskRow(
                             title: goal.objective, state: goal.status.rawValue.capitalized,
@@ -92,20 +105,16 @@ private struct ChapterTasks: View {
                             done: goal.status == .done, warning: goal.status == .blocked,
                         )
                     }
-                    if let plan = view.checklist {
-                        let steps = plan.steps.filter { matches($0.text) && filter.includes(done: $0.status == .done) }
-                        if !steps.isEmpty {
-                            Text(plan.title.isEmpty ? "Plan" : plan.title).font(.headline)
-                            ForEach(steps.indices, id: \.self) { index in
-                                let step = steps[index]
-                                let label = step.status == .working ? "Working" : step.status.rawValue.capitalized
-                                TaskRow(title: step.text, state: label, detail: "", done: step.status == .done)
-                            }
+                    if let plan = view.checklist, !steps.isEmpty {
+                        Text(plan.title.isEmpty ? "Plan" : plan.title).font(.headline)
+                        ForEach(steps, id: \.offset) { _, step in
+                            let label = step.status == .working ? "Working" : step.status.rawValue.capitalized
+                            TaskRow(title: step.text, state: label, detail: "", done: step.status == .done)
                         }
                     }
-                    if !children.isEmpty {
+                    if !workers.isEmpty {
                         Text("Delegated").font(.headline)
-                        ForEach(children) { child in
+                        ForEach(workers) { child in
                             childTask(child)
                                 .onAppear { visible.insert(child.id) }
                                 .onDisappear { visible.remove(child.id) }
@@ -118,6 +127,16 @@ private struct ChapterTasks: View {
                             Text("Plans, goals and delegated work from this chapter appear here.")
                         }
                         .padding(.top, 50)
+                    } else if goal == nil, steps.isEmpty, workers.isEmpty {
+                        ContentUnavailableView {
+                            Label("No matching tasks", systemImage: "magnifyingglass")
+                        } actions: {
+                            Button("Clear Filters") {
+                                clearSearch()
+                                filter = .all
+                            }
+                        }
+                        .padding(.top, 30)
                     }
                 }.padding(.vertical, 10)
             }
@@ -139,6 +158,12 @@ private struct ChapterTasks: View {
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
             }
         }
+    }
+
+    private func clearSearch() {
+        searchFocused = false
+        search = ""
+        searching = false
     }
 
     private func childTask(_ child: LinkedChild) -> some View {
@@ -169,6 +194,7 @@ private struct TaskRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: done ? "checkmark.circle.fill" : warning ? "exclamationmark.circle" : "circle.dotted")
                 .foregroundStyle(done ? .green : warning ? .orange : Color.secondary)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Button { expanded.toggle() } label: {
                     Text(title).fontWeight(.medium).lineLimit(expanded ? nil : 2)
