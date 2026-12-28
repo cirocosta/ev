@@ -37,13 +37,14 @@ assistant in the window has no effect on the command.
 | Cmd-N | Create a named assistant |
 | Cmd-R | Refresh the list |
 | Cmd-Option-T | Show or hide Tasks |
-| Return or Cmd-Return | Send, or queue after the running turn |
+| Cmd-Period | Stop the current turn |
+| Return or Cmd-Return | Send a message or submit an answer |
 | Shift-Return or Option-Return | Insert a line break |
 
-The composer sends plain text. A slash command here is a message to
-the assistant. Use the terminal or Desk to switch models or Plan mode.
-The conversation shows replies and questions. Tool calls and thinking
-stay out of the chat.
+Sending during a turn queues the message. The composer sends plain
+text. A slash command here is a message to the assistant. Use the
+terminal or Desk to switch models or Plan mode. The conversation shows
+replies and questions. Tool calls and thinking stay out of the chat.
 
 Click the plus button (**Attach Image**) to add a PNG, JPEG or GIF.
 The app uploads each file to the chapter as soon as you select it.
@@ -52,8 +53,8 @@ store 128 MiB of attachments. Removing an image from the draft does
 not undo the upload.
 
 Scroll up to read while a reply arrives. Click **Latest** to follow
-new output. Use the square stop button to interrupt the current
-turn. Quitting the app leaves work running on the server.
+new output. Use the square stop button or **File > Stop Turn** to
+interrupt the current turn. Quitting leaves work running on the server.
 
 ## Give a task its own assistant
 
@@ -120,10 +121,15 @@ a question lets you review the answer before sending it. The other
 client loses control. Open assistant details and choose **Release
 Control** to give it up.
 
-A blocking question waits for a reply. Other questions can stay open
-while work continues. Open a question above the composer to answer it
-or close it. If the server recorded an answer but delivery stopped,
-use **Resume** to continue that answer.
+A blocking question pauses the turn. Answer or decline it before
+sending another message. If it arrives while you type a draft, press
+Return to move to the question. The draft stays in the composer.
+In an answer field, Return moves to the first unanswered question.
+Once all fields have answers, Return submits them.
+
+Other questions can stay open while work continues. Open a question
+above the composer to answer it or close it. If the server recorded
+an answer but delivery stopped, use **Resume** to continue that answer.
 
 ## Recover after losing a reply
 
