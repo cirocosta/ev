@@ -42,13 +42,15 @@ impl Server {
                         break;
                     }
                 }
-                let body = b"{\"api\":11,\"build\":\"local-ssh-fixture\"}";
+                let body =
+                    serde_json::json!({"api": ev_protocol::API, "build": "local-ssh-fixture"})
+                        .to_string();
                 let _ = write!(
                     connection,
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
                     body.len()
                 );
-                let _ = connection.write_all(body);
+                let _ = connection.write_all(body.as_bytes());
             }
         });
         Self {
