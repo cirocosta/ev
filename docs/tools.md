@@ -166,6 +166,7 @@ schema before calling them.
 
 ### Built-in GitHub tools
 
+Check the [server account and repository list](github.md#use-your-own-account).
 Set `server` to `ev_github` in `mcp_search` to search the built-in
 service. For example, select `get_issue` with these `mcp_select_tool`
 arguments.
