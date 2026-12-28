@@ -4,27 +4,44 @@ import Foundation
 /// The window keeps only conversation rows. A successful turn or tool
 /// call needs no extra bubble. Delegations appear in the task inspector.
 package struct ChatRow: Identifiable, Sendable {
-    let index: Int
-    package let item: FeedItem
-    package var id: String {
-        item.id
+    package struct Key: Hashable, Sendable {
+        let message: String
+        let part: Int
     }
 
+    let index: Int
+    package let id: Key
+    package let item: FeedItem
     package let date: Date?
-    package let blocks: [MarkdownBlock]
+    package let block: MarkdownBlock?
+    package var first: Bool {
+        id.part == 0
+    }
 
-    init?(_ item: FeedItem, index: Int) {
+    package let last: Bool
+
+    /// Anchor long replies by block. One message can span many screens.
+    static func append(_ item: FeedItem, index: Int, to rows: inout [Self]) {
+        let blocks: [MarkdownBlock]
         switch item.kind {
-        case .thinking, .tool: return nil
-        case let .turnEnd(summary) where summary.end.status == "done": return nil
+        case .thinking, .tool: return
+        case let .turnEnd(summary) where summary.end.status == "done": return
         case let .assistant(text):
-            guard !item.isPreamble else { return nil }
+            guard !item.isPreamble else { return }
             blocks = MarkdownBlock.cached(text)
         default: blocks = []
         }
-        self.item = item
-        self.index = index
-        date = EvTime.parse(item.time)
+        let date = EvTime.parse(item.time)
+        for part in 0 ..< max(1, blocks.count) {
+            rows.append(Self(
+                index: index,
+                id: Key(message: item.id, part: part),
+                item: item,
+                date: date,
+                block: blocks.isEmpty ? nil : blocks[part],
+                last: part + 1 >= blocks.count,
+            ))
+        }
     }
 }
 
@@ -126,9 +143,7 @@ struct Journal {
             rows.removeLast()
         }
         for index in start ..< transcript.items.count {
-            if let row = ChatRow(transcript.items[index], index: index) {
-                rows.append(row)
-            }
+            ChatRow.append(transcript.items[index], index: index, to: &rows)
         }
         firstChange = nil
     }

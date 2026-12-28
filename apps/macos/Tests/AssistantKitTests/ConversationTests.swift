@@ -94,6 +94,67 @@ struct SampleChapter {
     }
 }
 
+@Test func `a long answer has stable scroll targets for its paragraphs`() throws {
+    let sample = SampleChapter()
+    var journal = try sample.journal()
+    let paragraphs = (1 ... 180).map { "Row \($0)." }
+    let text = paragraphs.joined(separator: "\n\n")
+    let data = try JSONEncoder().encode(text)
+    let encoded = try #require(String(data: data, encoding: .utf8))
+    let messages = sample.line([
+        sample.start,
+        #"{"seq":2,"type":"message","message":{"role":"assistant","text":\#(encoded)}}"#,
+        sample.live,
+    ].joined(separator: "\n"))
+    let first = try #require(try journal.receive(lineage: sample.log, bytes: messages))
+    #expect(first.rows.count == paragraphs.count)
+    #expect(Set(first.rows.map(\.id)).count == paragraphs.count)
+    #expect(first.rows.compactMap(\.block) == paragraphs.map(MarkdownBlock.paragraph))
+    #expect(first.rows.filter(\.first).map(\.id) == first.rows.prefix(1).map(\.id))
+    #expect(first.rows.filter(\.last).map(\.id) == first.rows.suffix(1).map(\.id))
+    let next = sample.line(#"{"seq":3,"type":"message","message":{"role":"assistant","text":"Row 1."}}"#)
+    let later = try #require(try journal.receive(lineage: sample.log, bytes: next))
+    #expect(later.rows.dropLast().map(\.id) == first.rows.map(\.id))
+    #expect(Set(later.rows.map(\.id)).count == paragraphs.count + 1)
+}
+
+@Test func `a tool preamble removes every paragraph without losing earlier replies`() throws {
+    let s = SampleChapter()
+    var journal = try s.journal()
+    let messages = s.line([
+        s.start,
+        #"{"seq":2,"type":"message","message":{"role":"assistant","text":"Result."}}"#,
+        #"{"seq":3,"type":"message","message":{"role":"assistant","phase":"commentary","text":"Plan.\n\nCheck."}}"#,
+        s.live,
+    ].joined(separator: "\n"))
+    let before = try #require(try journal.receive(lineage: s.log, bytes: messages))
+    #expect(before.rows.count == 3)
+    let call = #""tool_calls":[{"id":"c","name":"shell","arguments":{"command":"ls"}}]"#
+    let tool = s.line(#"{"seq":4,"type":"message","message":{"role":"assistant",\#(call)}}"#)
+    let after = try #require(try journal.receive(lineage: s.log, bytes: tool))
+    #expect(after.rows.map(\.id) == before.rows.prefix(1).map(\.id))
+    #expect(after.rows.first?.block == .paragraph("Result."))
+}
+
+@Test func `delivery of a queued input keeps later paragraph identities`() throws {
+    let s = SampleChapter()
+    var journal = try s.journal()
+    let events = s.line([
+        s.start,
+        #"{"seq":2,"type":"input","input":{"id":"i","text":"continue","mode":"queue"}}"#,
+        #"{"seq":3,"type":"message","message":{"role":"assistant","text":"Ready.\n\nDone."}}"#,
+        s.live,
+    ].joined(separator: "\n"))
+    let pending = try #require(try journal.receive(lineage: s.log, bytes: events))
+    #expect(pending.waiting == 1)
+    #expect(pending.rows.count == 3)
+    let user = s.line(#"{"seq":4,"type":"message","message":{"role":"user","input":"i","text":"continue"}}"#)
+    let delivered = try #require(try journal.receive(lineage: s.log, bytes: user))
+    #expect(delivered.waiting == 0)
+    #expect(delivered.rows.map(\.id) == pending.rows.map(\.id))
+    #expect(delivered.rows.compactMap(\.block) == [.paragraph("Ready."), .paragraph("Done.")])
+}
+
 @Test func `journal mismatch and gaps cannot be folded`() throws {
     let sample = SampleChapter()
     var journal = try sample.journal()
@@ -131,7 +192,7 @@ struct SampleChapter {
     #expect(view.rows.count == 2)
     #expect(view.waiting == 0)
     #expect(view.children.map(\.id) == [s.worker])
-    #expect(view.rows.last?.blocks == [.paragraph("**Done**")])
+    #expect(view.rows.last?.block == .paragraph("**Done**"))
     guard case let .user(item) = view.rows.first?.item.kind else {
         Issue.record("missing user")
         return

@@ -3,20 +3,38 @@ import EvKit
 import SwiftUI
 
 extension View {
-    func bubble(mine: Bool) -> some View {
+    func bubble(mine: Bool, first: Bool = true, last: Bool = true) -> some View {
         font(.system(size: 15))
             .lineSpacing(3)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 17).padding(.vertical, 12)
+            .frame(maxWidth: first && last ? nil : .infinity, alignment: .leading)
+            .padding(.horizontal, 17)
+            .padding(.top, first ? 12 : 5)
+            .padding(.bottom, last ? 12 : 5)
             .background(
                 mine ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.052),
-                in: .rect(cornerRadius: 21),
+                in: .rect(
+                    topLeadingRadius: first ? 21 : 0,
+                    bottomLeadingRadius: last ? 21 : 0,
+                    bottomTrailingRadius: last ? 21 : 0,
+                    topTrailingRadius: first ? 21 : 0,
+                ),
             )
+            // continue the same bubble across the stack's inter-row gap.
+            .padding(.top, first ? 0 : -5)
+            .padding(.bottom, last ? 0 : -5)
             .padding(mine ? .leading : .trailing, 38)
             .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(mine ? "You" : "Assistant")
+            .speaker(mine ? "You" : "Assistant", first: first)
+    }
+
+    @ViewBuilder private func speaker(_ name: LocalizedStringKey, first: Bool) -> some View {
+        if first {
+            accessibilityElement(children: .contain).accessibilityLabel(name)
+        } else {
+            self
+        }
     }
 }
 
@@ -29,15 +47,14 @@ struct Bubble: View {
     var body: some View {
         switch row.item.kind {
         case let .assistant(text):
-            VStack(alignment: .leading, spacing: 10) {
-                if row.blocks.isEmpty {
+            Group {
+                if let block = row.block {
+                    Prose(block: block)
+                } else {
                     Text(text)
                 }
-                ForEach(row.blocks.indices, id: \.self) { i in
-                    Prose(block: row.blocks[i])
-                }
             }
-            .bubble(mine: false)
+            .bubble(mine: false, first: row.first, last: row.last)
             .environment(\.openURL, OpenURLAction { url in
                 switch url.scheme?.lowercased() {
                 case "https", "http": .systemAction
