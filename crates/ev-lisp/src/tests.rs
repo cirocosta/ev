@@ -1827,6 +1827,52 @@ fn building_an_object_through_a_function_is_linear_in_values() {
 }
 
 #[test]
+fn concrete_assoc_does_not_rescan_unchanged_entries() {
+    crate::value::OBJECT_METADATA_SCANS.set(0);
+    assert_eq!(
+        ok(r#"(reduce o {} k ["b" "a" "c" "b"] (assoc o k 1))"#),
+        r#"{"a":1,"b":1,"c":1}"#
+    );
+    assert_eq!(crate::value::OBJECT_METADATA_SCANS.get(), 1); // the empty seed
+}
+
+#[test]
+fn assoc_keeps_exact_collection_depth() {
+    let nest = "(defn nest (n) (if (= n 0) 0 [(nest (- n 1))]))";
+    assert_eq!(
+        ok(&format!(
+            r#"{nest} [(assoc (assoc {{}} "deep" (nest 127)) "deep" 0)]"#
+        )),
+        r#"[{"deep":0}]"#
+    );
+    for body in [
+        r#"(assoc {} "deep" (nest 128))"#,
+        r#"[(assoc (assoc {} "deep" (nest 127)) "shallow" 0)]"#,
+        r#"[(assoc (assoc (assoc {} "a" (nest 127)) "b" (nest 127)) "a" 0)]"#,
+    ] {
+        assert!(err(&format!("{nest} {body}")).contains("values nest deeper than 128 levels"));
+    }
+}
+
+#[test]
+fn assoc_preserves_and_clears_unresolved_recipes() {
+    let inserted = r#"(assoc {} "a" [(defer "read_file" {})])"#;
+    let one_left = format!(r#"(assoc (assoc {inserted} "b" (defer "read_file" {{}})) "a" 0)"#);
+    for form in [&inserted, one_left.as_str()] {
+        assert!(err(form).contains("unresolved recipe"));
+    }
+    assert_eq!(
+        ok(&format!(r#"(assoc {one_left} "b" 1)"#)),
+        r#"{"a":0,"b":1}"#
+    );
+    let mut host = DeferredFake::default();
+    let resolved = format!(r#"(get (resolve {one_left}) "b" "data" "id")"#);
+    assert_eq!(eval_with(&resolved, &defaults(), &mut host).unwrap(), "1");
+    assert_eq!(host.batches.len(), 1);
+    assert_eq!(host.batches[0].len(), 1);
+}
+
+#[test]
 fn assoc_leaves_other_holders_of_the_object_alone() {
     for (source, want) in [
         (
