@@ -1156,7 +1156,7 @@ mod tests {
         let mut response = String::new();
         stream.read_to_string(&mut response).await.unwrap();
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-        assert!(response.contains("\"api\":11"));
+        assert!(response.contains(&format!("\"api\":{}", ev_protocol::API)));
         assert!(skill.is_file(), "an answering server has its skills");
         let mut stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
         stream.write_all(b"POST /v1/shutdown HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
