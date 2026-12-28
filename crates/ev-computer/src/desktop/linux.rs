@@ -6,11 +6,13 @@ use serde_json::{Value, json};
 use std::io::{BufRead, Read, Write};
 pub(super) struct Linux {
     pipe: Pipe,
+    unread: Vec<u32>,
 }
 impl Linux {
     pub fn new() -> Self {
         Self {
             pipe: Pipe::default(),
+            unread: Vec::new(),
         }
     }
     #[allow(clippy::needless_pass_by_value)] // each adapter call owns a short-lived JSON request.
@@ -30,8 +32,13 @@ impl Backend for Linux {
         self.call("diagnostics", json!({}), cx, false)
     }
     fn windows(&mut self, cx: &Context<'_>) -> Result<Vec<Node>> {
-        serde_json::from_value(self.call("windows", json!({}), cx, false)?)
-            .map_err(|_| Failure::new("INTERNAL", "invalid AT-SPI windows"))
+        let mut data = self.call("windows", json!({}), cx, false)?;
+        let invalid = |_| Failure::new("INTERNAL", "invalid AT-SPI windows");
+        self.unread = serde_json::from_value(data["unread"].take()).map_err(invalid)?;
+        serde_json::from_value(data["windows"].take()).map_err(invalid)
+    }
+    fn unread(&self) -> &[u32] {
+        &self.unread
     }
     fn read(&mut self, node: &Node, window: &Node, cx: &Context<'_>) -> Result<Node> {
         Self::node(self.call("read", json!({"id":node.id,"window":window.id}), cx, false)?)

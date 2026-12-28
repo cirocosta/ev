@@ -148,6 +148,10 @@ impl Context<'_> {
 trait Backend: Send {
     fn diagnostics(&mut self, cx: &Context<'_>) -> Result<Value>;
     fn windows(&mut self, cx: &Context<'_>) -> Result<Vec<Node>>;
+    /// processes whose windows the last `windows` call could not all read.
+    fn unread(&self) -> &[u32] {
+        &[]
+    }
     fn read(&mut self, node: &Node, window: &Node, cx: &Context<'_>) -> Result<Node>;
     fn child(&mut self, node: &Node, index: usize, cx: &Context<'_>) -> Result<Node>;
     fn act(&mut self, request: &Request, target: Option<&Node>, cx: &Context<'_>) -> Result<Value>;
@@ -169,9 +173,17 @@ pub struct Computer {
     backend: Option<Box<dyn Backend>>,
     windows: VecDeque<(String, Node)>,
     snapshots: VecDeque<Snapshot>,
-    /// native window ids each recent `windows` call read, for `newer_than`;
-    /// pruning retains them so a listed window keeps its native id.
-    listings: VecDeque<(String, HashSet<String>)>,
+    listings: VecDeque<Listing>,
+}
+/// What a recent `windows` call read, for `newer_than`.
+struct Listing {
+    id: String,
+    /// native window ids; pruning retains them so a listed window keeps
+    /// its native id.
+    seen: HashSet<String>,
+    /// processes with windows it may have missed. one of theirs could be as
+    /// old as the listing, so none is called newer.
+    unread: Vec<u32>,
 }
 impl Computer {
     pub fn new() -> Self {
@@ -271,7 +283,7 @@ impl Computer {
             Some(
                 self.listings
                     .iter()
-                    .position(|(id, _)| id == request.string("newer_than"))
+                    .position(|listing| listing.id == request.string("newer_than"))
                     .ok_or_else(|| {
                         Failure::new(
                             "STALE_REF",
@@ -283,16 +295,12 @@ impl Computer {
             None
         };
         let nodes = self.backend()?.windows(cx)?;
+        let unread = self.backend()?.unread().to_vec();
         // every window read counts as seen, including rows the output limit drops.
-        let listing = (request.action() == "windows").then(|| {
-            (
-                format!("l{}", uuid::Uuid::new_v4().simple()),
-                nodes
-                    .iter()
-                    .take(256)
-                    .map(|n| n.id.clone())
-                    .collect::<HashSet<_>>(),
-            )
+        let listing = (request.action() == "windows").then(|| Listing {
+            id: format!("l{}", uuid::Uuid::new_v4().simple()),
+            seen: nodes.iter().take(256).map(|n| n.id.clone()).collect(),
+            unread: unread.clone(),
         });
         let mut listed = Vec::new();
         let mut evicted = Vec::new();
@@ -300,8 +308,11 @@ impl Computer {
         let mut truncated = false;
         let pid = request.fields.get("pid").and_then(Value::as_u64);
         for node in nodes.into_iter().take(256) {
-            if seen.is_some_and(|index| self.listings[index].1.contains(&node.id))
-                || pid.is_some_and(|pid| node.pid.map(u64::from) != Some(pid))
+            if seen.is_some_and(|index| {
+                let listing = &self.listings[index];
+                listing.seen.contains(&node.id)
+                    || node.pid.is_some_and(|pid| listing.unread.contains(&pid))
+            }) || pid.is_some_and(|pid| node.pid.map(u64::from) != Some(pid))
                 || !value_matches(
                     node.app_path.as_deref(),
                     request.string("app_path"),
@@ -346,13 +357,23 @@ impl Computer {
             }
             listed.push(row);
         }
-        let mut data = json!({"windows":listed,"evicted_windows":evicted,"complete":!truncated,"truncated":truncated,"reason":if truncated {Some("output_limit")} else {None},"delivery":"not_delivered","retry_safe":true});
-        if let Some((id, ids)) = listing {
-            data["listing"] = id.as_str().into();
+        let reason = if truncated {
+            Some("output_limit")
+        } else if unread.is_empty() {
+            None
+        } else {
+            Some("unread_apps")
+        };
+        let mut data = json!({"windows":listed,"evicted_windows":evicted,"complete":reason.is_none(),"truncated":truncated,"reason":reason,"delivery":"not_delivered","retry_safe":true});
+        if !unread.is_empty() {
+            data["unread_pids"] = json!(unread);
+        }
+        if let Some(listing) = listing {
+            data["listing"] = listing.id.as_str().into();
             if self.listings.len() == 4 {
                 self.listings.pop_front();
             }
-            self.listings.push_back((id, ids));
+            self.listings.push_back(listing);
         }
         self.prune(cx)?;
         Ok(data)
@@ -566,7 +587,7 @@ impl Computer {
             .chain(
                 self.listings
                     .iter()
-                    .flat_map(|(_, ids)| ids.iter().cloned()),
+                    .flat_map(|listing| listing.seen.iter().cloned()),
             )
             .collect::<std::collections::HashSet<_>>()
             .into_iter()

@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 #[allow(clippy::struct_excessive_bools)] // each bool is an independent fixture knob a single test toggles.
 struct World {
     nodes: HashMap<String, Node>,
+    unread: Vec<u32>,
     children: HashMap<String, Vec<String>>,
     actions: usize,
     fail_after_dispatch: bool,
@@ -53,7 +54,7 @@ enum CaptureStop {
     Cancel,
     Expire,
 }
-struct Fake(Arc<Mutex<World>>);
+struct Fake(Arc<Mutex<World>>, Vec<u32>);
 impl Drop for Fake {
     fn drop(&mut self) {
         self.0.lock().unwrap().dropped += 1;
@@ -74,7 +75,11 @@ impl Backend for Fake {
             .cloned()
             .collect();
         windows.sort_by(|a, b| a.id.cmp(&b.id));
+        self.1.clone_from(&self.0.lock().unwrap().unread);
         Ok(windows)
+    }
+    fn unread(&self) -> &[u32] {
+        &self.1
     }
     fn read(&mut self, node: &Node, _: &Node, cx: &Context<'_>) -> Result<Node> {
         let mut world = self.0.lock().unwrap();
@@ -240,7 +245,7 @@ fn setup() -> (Computer, Arc<Mutex<World>>) {
     );
     (
         Computer {
-            backend: Some(Box::new(Fake(world.clone()))),
+            backend: Some(Box::new(Fake(world.clone(), Vec::new()))),
             ..Default::default()
         },
         world,
@@ -1162,6 +1167,43 @@ fn wait_window_selects_windows_a_listing_did_not_see() {
     );
     assert_eq!(unknown["error"]["code"], "STALE_REF", "{unknown}");
     assert!(Request::parse(&json!({"action":"windows","newer_than":"x"})).is_err());
+}
+#[test]
+fn a_listing_that_missed_an_app_calls_none_of_its_windows_newer() {
+    let (mut computer, world) = setup();
+    let open = |id: &str, pid| {
+        world.lock().unwrap().nodes.insert(
+            id.into(),
+            Node {
+                id: id.into(),
+                role: "window".into(),
+                app: "busy".into(),
+                pid: Some(pid),
+                ..Default::default()
+            },
+        );
+    };
+    world.lock().unwrap().unread = vec![42];
+    let before = run(&mut computer, json!({"action":"windows"}));
+    assert_eq!(before["data"]["complete"], false, "{before}");
+    assert_eq!(before["data"]["truncated"], false);
+    assert_eq!(before["data"]["reason"], "unread_apps");
+    assert_eq!(before["data"]["unread_pids"], json!([42]));
+    // the app answers again. its window may be older than the listing.
+    world.lock().unwrap().unread.clear();
+    open("older", 42);
+    let listing = &before["data"]["listing"];
+    let newer = json!({"action":"wait_window","app":"busy","newer_than":listing,"timeout_ms":1});
+    let none = run(&mut computer, newer.clone());
+    assert_eq!(none["error"]["code"], "TIMEOUT", "{none}");
+    // other apps still have theirs, and a complete listing settles it.
+    open("newer", 43);
+    let found = run(&mut computer, newer);
+    assert_eq!(found["data"]["windows"].as_array().unwrap().len(), 1);
+    assert_eq!(found["data"]["windows"][0]["pid"], 43);
+    let after = run(&mut computer, json!({"action":"windows"}));
+    assert_eq!(after["data"]["complete"], true, "{after}");
+    assert!(after["data"].get("unread_pids").is_none());
 }
 #[test]
 fn a_listing_remembers_windows_its_output_truncated() {
