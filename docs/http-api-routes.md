@@ -173,6 +173,10 @@ See [the CLI example](scripting.md#reply-to-a-card) and the
 
 ## Files and attachments
 
+See [editor reads, save conflicts and image uploads](http-files.md)
+for examples. The [records example](http-files.md#inspect-the-result)
+also shows how to page through a journal.
+
 | Method and path | Access | Purpose |
 | --- | --- | --- |
 | `GET /v1/sessions/{id}/file` | client | Read UTF-8 text, version and optional Git baseline. Limit 2.5 MiB. |
