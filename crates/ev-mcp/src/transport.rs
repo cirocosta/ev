@@ -225,6 +225,7 @@ impl Connection {
     pub fn call(
         &mut self,
         params: Value,
+        checks_output: bool,
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> std::result::Result<Value, Failure> {
@@ -282,7 +283,10 @@ impl Connection {
                 } else {
                     Failure::Refused(reason)
                 }
-            } else if !server_error && matches!(code, -32700 | -32602..=-32600) {
+            // Some servers report output validation as InvalidParams after running the tool.
+            } else if !server_error
+                && (matches!(code, -32700 | -32601..=-32600) || (code == -32602 && !checks_output))
+            {
                 Failure::Refused(reason)
             } else {
                 Failure::Reported {
@@ -542,7 +546,7 @@ async fn refused(
     let error = err(format!("MCP HTTP status {}{auth}", status.as_u16()));
     if (status.is_client_error() || status.is_server_error())
         && let Some(id) = id
-        && let Some(mut reply) = rpc_error_body(response, id).await
+        && let Some(mut reply) = read_http_error_body(status, response, id).await
     {
         // keep the status beside the reason: a 401 is about access.
         if !auth.is_empty() {
@@ -571,6 +575,33 @@ async fn refused(
     } else {
         Failure::Unknown(error)
     }
+}
+async fn read_http_error_body(
+    status: reqwest::StatusCode,
+    response: &mut reqwest::Response,
+    id: u64,
+) -> Option<Value> {
+    if !status.is_server_error() {
+        return rpc_error_body(response, id).await;
+    }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)?
+        .to_str()
+        .ok()?;
+    if !content_type
+        .split(';')
+        .next()?
+        .trim()
+        .eq_ignore_ascii_case("application/json")
+    {
+        return None;
+    }
+    // A stalled proxy body must not consume the operation timeout.
+    tokio::time::timeout(Duration::from_secs(1), rpc_error_body(response, id))
+        .await
+        .ok()
+        .flatten()
 }
 /// A JSON-RPC error answering request `id`, read from at most 64 KiB of a
 /// refused response's body; anything else gives no reason.
