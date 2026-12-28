@@ -179,6 +179,28 @@ impl Auth {
             login_id: record.login_id,
         })
     }
+    /// Schedule refresh only for the credential that was actually rejected.
+    pub fn rejection_guidance(
+        &self,
+        entry: &Entry,
+        login_id: Option<&str>,
+        token: &str,
+        cancel: &AtomicBool,
+    ) -> Result<&'static str> {
+        let (path, _lock) = self.lock(entry, cancel)?;
+        self.config.revalidate(entry)?;
+        let mut record: Record = crate::decode(&read_bounded(&path, true)?)?;
+        validate_record(entry, &record, None)?;
+        if Some(record.login_id.as_str()) != login_id || record.access_token != token {
+            return Ok("ev connects again next turn");
+        }
+        if record.refresh_token.is_empty() {
+            return Ok("");
+        }
+        record.expires_at = Some(Utc::now());
+        save_json(&path, &record)?;
+        Ok("ev refreshes next turn")
+    }
     /// Optional pasted redirect URLs support an execution host reached through SSH.
     pub fn login_with_redirects(
         &self,
@@ -1013,6 +1035,7 @@ mod integration_tests {
         RefreshStatus(u16),
         RefreshUnreachable,
         Reject,
+        RefreshAfterReject,
         RejectInitialize,
         RejectList,
         NewLogin,
@@ -1032,6 +1055,10 @@ mod integration_tests {
     #[test]
     fn oauth_call_rejection_recovers_after_signing_in() {
         guard_dispatch(Change::Reject);
+    }
+    #[test]
+    fn oauth_rejection_refreshes_next_turn_without_replaying_call() {
+        guard_dispatch(Change::RefreshAfterReject);
     }
     #[test]
     fn oauth_initialize_rejection_suggests_signing_in() {
@@ -1108,13 +1135,16 @@ mod integration_tests {
                 access_token: "access-token".into(),
                 refresh_token: if matches!(
                     change,
-                    Change::RefreshStatus(_) | Change::RefreshUnreachable
+                    Change::RefreshStatus(_)
+                        | Change::RefreshUnreachable
+                        | Change::RefreshAfterReject
                 ) {
                     "refresh-token".into()
                 } else {
                     String::new()
                 },
-                expires_at: Some(Utc::now() + chrono::Duration::hours(1)),
+                expires_at: (!matches!(change, Change::RefreshAfterReject))
+                    .then(|| Utc::now() + chrono::Duration::hours(1)),
             },
         )
         .unwrap();
@@ -1138,6 +1168,16 @@ mod integration_tests {
                 };
                 let (head, body) = read_request(&mut stream);
                 if head.starts_with("POST /token ") {
+                    if matches!(change, Change::RefreshAfterReject) {
+                        assert!(
+                            String::from_utf8(body)
+                                .unwrap()
+                                .contains("refresh_token=refresh-token")
+                        );
+                        let body = r#"{"access_token":"new-access-token","token_type":"Bearer"}"#;
+                        write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                        continue;
+                    }
                     let Change::RefreshStatus(status) = change else {
                         panic!("unexpected refresh");
                     };
@@ -1153,10 +1193,14 @@ mod integration_tests {
                     .unwrap();
                     continue;
                 }
+                let head = head.to_ascii_lowercase();
+                let old_token = head.contains("authorization: bearer access-token");
                 assert!(
-                    head.to_ascii_lowercase()
-                        .contains("authorization: bearer access-token")
+                    old_token
+                        || (matches!(change, Change::RefreshAfterReject)
+                            && head.contains("authorization: bearer new-access-token"))
                 );
+
                 let request: Value = serde_json::from_slice(&body).unwrap();
                 let method = request["method"].as_str().unwrap();
                 if method == "notifications/initialized" {
@@ -1174,7 +1218,10 @@ mod integration_tests {
                     .unwrap()
                     .login_id
                     == "first-login"
-                    || (matches!(change, Change::Reject) && method == "tools/call" && catalogs == 2)
+                    || (matches!(change, Change::Reject | Change::RefreshAfterReject)
+                        && old_token
+                        && method == "tools/call"
+                        && catalogs == 2)
                 {
                     let body = json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32000,"message":"invalid token access-token","data":{"echo":"received Bearer access-token"}}}).to_string();
                     write!(stream,"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
@@ -1201,7 +1248,10 @@ mod integration_tests {
                                     save_json(&path, &record).unwrap();
                                 }
                                 Change::Disable => changed_config.enable("local", false).unwrap(),
-                                Change::Reject | Change::RejectInitialize | Change::RejectList => {}
+                                Change::Reject
+                                | Change::RejectInitialize
+                                | Change::RejectList
+                                | Change::RefreshAfterReject => {}
                             }
                         }
                         json!({"tools":[{"name":"effect","description":"Effect","inputSchema":{"type":"object"}}]})
@@ -1293,7 +1343,23 @@ mod integration_tests {
         if matches!(change, Change::NewLogin) {
             assert!(error.contains("next turn"), "{error}");
         }
-        if matches!(change, Change::NewLogin | Change::Reject) {
+        if matches!(change, Change::RefreshAfterReject) {
+            assert!(error.contains("ev refreshes next turn"), "{error}");
+            assert!(!error.contains("ev mcp auth"), "{error}");
+            let second = manager
+                .call(&selected.name, &json!({}), &off)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                second.contains("ev refreshes next turn; the call was not sent"),
+                "{second}"
+            );
+            assert_eq!(effects.load(Ordering::SeqCst), 0);
+        }
+        if matches!(
+            change,
+            Change::NewLogin | Change::Reject | Change::RefreshAfterReject
+        ) {
             manager.renew();
             let selected = manager.select("local", "effect", &off).unwrap();
             manager.definitions();
