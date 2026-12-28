@@ -4,6 +4,8 @@
 | --- | --- |
 | Build the command-line client | [Local build](../README.md#build-locally) |
 | Ask a question and return to it | [First session](quickstart.md) |
+| Read files, run commands and connect MCP servers | [Session tools](tools.md) |
+| Combine reads, record a program and step backward | [ev Lisp](lisp.md) |
 | Connect a client and recover after a disconnect | [HTTP API](http-api.md) |
 | Look up a method, path or access rule | [Server routes](http-api-routes.md) and [integrations](http-api-integrations.md) |
 | Find the code behind a turn | [Architecture](architecture.md) |
