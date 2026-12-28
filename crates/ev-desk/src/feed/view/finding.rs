@@ -96,20 +96,21 @@ impl FeedTab {
             return false;
         };
         if search.poll().is_some() {
+            // choose the first match before taking the paint snapshot
+            let target = if search.take_jump() {
+                let top = self.view.layout().map_or(0, |l| l.rows_in_view.start);
+                let first = search.set().first_from(top).unwrap_or(0);
+                search.go_to(first).cloned()
+            } else {
+                None
+            };
             let look = Look {
                 set: std::sync::Arc::clone(search.set()),
                 current: search.current(),
             };
             self.show_look(Some(look));
             cx.request_frame();
-            let top = self.view.layout().map_or(0, |l| l.rows_in_view.start);
-            let jump = self.search.as_mut().is_some_and(Search::take_jump);
-            if jump
-                && let Some(search) = &mut self.search
-                // the first match from the reader's place, wrapping
-                && let Some(first) = search.set().first_from(top).or(Some(0))
-                && let Some(found) = search.go_to(first).cloned()
-            {
+            if let Some(found) = target {
                 opened = self.reveal_match(&found, cx);
             }
         }
