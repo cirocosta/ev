@@ -37,7 +37,7 @@ import Testing
             )
         }
         let snapshot = Conversation(
-            target: target, lineage: sample.log, cursor: UInt64(count), rows: rows,
+            target: target, lineage: sample.log, cursor: UInt64(count), rows: rows, voiceKeys: [:].keys,
             reply: nil, question: nil, cards: [], turn: nil, endedTurns: 0, activity: "",
             controller: "", planning: false, waiting: 0, children: [], reports: [:],
             goal: nil, checklist: nil, closed: false,

@@ -27,6 +27,7 @@ final class VoiceController: NSObject {
         let check: () async throws -> Void
         let insert: (String) -> Bool
         let valid: () -> Bool
+        var named: (LiveRoom.LineKey) -> Bool = { _ in false }
     }
 
     let call: LiveCall
@@ -55,7 +56,7 @@ final class VoiceController: NSObject {
     ) {
         self.allow = allow
         self.make = make
-        call = LiveCall(prepare: {}, rooms: rooms)
+        call = LiveCall(prepare: {}, bothSides: true, rooms: rooms)
     }
 
     var busy: Bool {
@@ -201,7 +202,7 @@ final class VoiceController: NSObject {
             room: VoiceEndpoint(link: context.link, microphone: selected), session: context.draft.target.session,
             hold: { [weak self] lines in
                 guard let self, current(id) else { return }
-                tail.hold(lines, named: { _ in false })
+                tail.hold(lines, named: context.named)
             },
             report: { [weak self] message in
                 guard let self, current(id) else { return }
@@ -210,9 +211,9 @@ final class VoiceController: NSObject {
         )
     }
 
-    func published(_ cursor: UInt64, named: (LiveRoom.LineKey) -> Bool) {
-        if !tail.held.isEmpty {
-            tail.show(through: cursor, named: named)
+    func published(_ view: Conversation, page: UUID) {
+        if owner == page, !tail.held.isEmpty {
+            tail.show(through: view.cursor, named: view.voiceKeys.contains)
         }
     }
 
@@ -228,6 +229,11 @@ final class VoiceController: NSObject {
         partial = ""
         context = nil
         call.end()
+        #if DEBUG
+            if RoomDemo.isOn {
+                tail = LiveRoom.Tail()
+            }
+        #endif
     }
 
     func leave() {

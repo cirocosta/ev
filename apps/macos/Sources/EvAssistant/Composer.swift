@@ -74,6 +74,7 @@ struct Composer: View {
                 (NSApp.isActive || playback) && book.page === page && book.writable && page.view?.lineage == expected
                     && page.view?.closed == false && !page.draft.busy && page.draft.pending == nil
             },
+            named: { [weak page] in page?.view?.voiceKeys.contains($0) == true },
         )
     }
 

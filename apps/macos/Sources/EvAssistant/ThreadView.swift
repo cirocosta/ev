@@ -29,6 +29,24 @@ enum ConversationField: Hashable {
     case answer(Int)
 }
 
+/// Keep word-by-word caption updates out of the composer and the question form.
+private struct Feed: View {
+    @Environment(VoiceController.self) private var voice
+    let view: Conversation
+    let book: Notebook
+    let page: Page
+    @Binding var selection: CardSheet.Selection?
+    @Binding var following: Bool
+
+    var body: some View {
+        Timeline(
+            view: view, book: book, page: page, selection: $selection, following: $following,
+            captions: voice.captions(for: view, page: page.id),
+        )
+        .onChange(of: view.cursor) { voice.published(view, page: page.id) }
+    }
+}
+
 private struct ConversationView: View {
     let view: Conversation
     let book: Notebook
@@ -38,7 +56,7 @@ private struct ConversationView: View {
     @FocusState private var focus: ConversationField?
 
     var body: some View {
-        Timeline(view: view, book: book, page: page, selection: $selection, following: $following)
+        Feed(view: view, book: book, page: page, selection: $selection, following: $following)
             .sheet(item: $selection) { item in
                 CardSheet(card: item.card, page: page, book: book)
             }

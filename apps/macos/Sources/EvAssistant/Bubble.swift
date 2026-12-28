@@ -73,7 +73,9 @@ struct Bubble: View {
                     Photo(attachment: attachment, target: target, daemon: daemon)
                         .id(attachment.ref)
                 }
-                if !line.input.text.isEmpty {
+                if line.input.from == "voice", !line.input.text.isEmpty {
+                    SpokenBubble(text: line.input.text, mine: true)
+                } else if !line.input.text.isEmpty {
                     Text(line.input.text)
                         .bubble(mine: true)
                         .contextMenu { CopyText(text: line.input.text) }
@@ -110,11 +112,28 @@ struct Bubble: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
-        case let .spoken(line): Text(line.text).bubble(mine: line.mine)
+        case let .spoken(line): SpokenBubble(text: line.text, mine: line.mine)
         case let .notice(text), let .milestone(text):
             Text(text).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
         case .tool, .thinking: EmptyView()
         }
+    }
+}
+
+/// A partial, its final caption and its saved row share the same metrics.
+struct SpokenBubble: View {
+    let text: String
+    let mine: Bool
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "waveform")
+                .font(.system(size: 12, weight: .medium))
+                .accessibilityLabel("Voice")
+            Text(text)
+        }
+        .bubble(mine: mine)
+        .contextMenu { CopyText(text: text) }
     }
 }
 

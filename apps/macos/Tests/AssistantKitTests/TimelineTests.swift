@@ -1,6 +1,7 @@
 import AppKit
 @testable import AssistantKit
 @testable import EvAssistant
+import EvKit
 import SwiftUI
 import Testing
 
@@ -26,13 +27,16 @@ import Testing
         table = try #require(scroll.documentView as? NSTableView)
     }
 
-    func append(_ line: String) throws {
+    func append(_ line: String, captions: [VoiceCaption] = []) throws {
         let view = try #require(try journal.receive(lineage: sample.log, bytes: sample.line(line)))
         let binding = Binding(
             get: { [weak self] in self?.following ?? true },
             set: { [weak self] in self?.following = $0 },
         )
-        scroll.apply(Timeline(view: view, book: book, page: page, selection: .constant(nil), following: binding))
+        scroll.apply(Timeline(
+            view: view, book: book, page: page, selection: .constant(nil), following: binding,
+            captions: captions,
+        ))
         scroll.layoutSubtreeIfNeeded()
         table.layoutSubtreeIfNeeded()
     }
@@ -40,6 +44,37 @@ import Testing
     func cell(_ row: Int, create: Bool = false) -> ObjectIdentifier? {
         table.view(atColumn: 0, row: row, makeIfNecessary: create).map(ObjectIdentifier.init)
     }
+}
+
+@MainActor @Test(arguments: [true, false])
+func `saving a spoken line preserves the feed position and bubble size`(mine: Bool) throws {
+    let reader = try Reader()
+    let window = NSWindow(contentRect: reader.scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    defer { window.contentView = nil }
+    window.contentView = reader.scroll
+    let text = "A spoken line that wraps when the sidebar opens. Do the previous messages stay where they were?"
+    let role = mine ? "user" : "assistant"
+    let id = LiveRoom.LineKey(room: LiveRoom.Identity(room: "r", generation: 1), id: "t1")
+    let caption = VoiceCaption(key: id, text: text, mine: mine)
+    let lines = String(repeating: #"One short paragraph.\n\n"#, count: 25)
+    let message = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"\#(lines)"}}"#
+    let start = #"{"seq":3,"type":"voice","voice":{"action":"start"}}"#
+    let replay = [reader.sample.start, message, start, reader.sample.live].joined(separator: "\n")
+    try reader.append(replay, captions: [caption])
+    window.displayIfNeeded()
+    let row = reader.table.numberOfRows - 1
+    let previous = try #require(reader.cell(row - 1))
+    let bounds = reader.scroll.contentView.bounds
+    let rect = reader.table.rect(ofRow: row)
+    try #require(bounds.minY > 0)
+    let saved = #"{"seq":4,"type":"voice","voice":{"action":"utterance","role":"\#(role)","text":"\#(text)","#
+        + #""room":"r","generation":1,"utterance_id":"t1"}}"#
+    try reader.append(saved)
+    window.displayIfNeeded()
+    #expect(reader.table.numberOfRows == row + 1)
+    #expect(reader.cell(row - 1) == previous)
+    #expect(reader.scroll.contentView.bounds == bounds)
+    #expect(reader.table.rect(ofRow: row) == rect)
 }
 
 /// Real trackpad input lets AppKit set offsets outside the document.

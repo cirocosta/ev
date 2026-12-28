@@ -9,6 +9,7 @@ struct Timeline: NSViewRepresentable {
     let page: Page
     @Binding var selection: CardSheet.Selection?
     @Binding var following: Bool
+    var captions: [VoiceCaption] = []
 
     private var start: Int {
         page.chapter.previous == nil ? 0 : 1
@@ -19,15 +20,22 @@ struct Timeline: NSViewRepresentable {
     }
 
     private var extra: Bool {
-        view.parts == 0 && view.turn == nil || work
+        view.parts == 0 && captions.isEmpty && view.turn == nil || work
     }
 
     fileprivate var count: Int {
-        start + view.parts + (extra ? 1 : 0)
+        start + view.parts + captions.count + (extra ? 1 : 0)
     }
 
-    fileprivate func edits(from old: Timeline) -> (removed: Range<Int>, added: Range<Int>) {
-        let first = start + view.unchangedRows(from: old.view)
+    func edits(from old: Timeline) -> (removed: Range<Int>, added: Range<Int>) {
+        let stable = view.unchangedRows(from: old.view)
+        var first = start + stable
+        if stable == view.parts, stable == old.view.parts {
+            for (new, prior) in zip(captions, old.captions) {
+                guard new == prior else { break }
+                first += 1
+            }
+        }
         // Leave a running progress indicator in place as the answer grows.
         let footer = extra && old.extra && work == old.work && view.activity == old.view.activity ? 1 : 0
         return (first ..< old.count - footer, first ..< count - footer)
@@ -83,6 +91,9 @@ struct Timeline: NSViewRepresentable {
             let part = index - view.rows.count
             Prose(block: reply.blocks[part], streaming: true)
                 .reply(first: part == 0, last: part == reply.blocks.count - 1)
+        } else if index < view.parts + captions.count {
+            let caption = captions[index - view.parts]
+            SpokenBubble(text: caption.text, mine: caption.mine)
         } else if work {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
