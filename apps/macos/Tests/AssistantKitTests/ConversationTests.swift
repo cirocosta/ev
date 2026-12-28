@@ -116,6 +116,7 @@ struct SampleChapter {
     let later = try #require(try journal.receive(lineage: sample.log, bytes: next))
     #expect(later.rows.dropLast().map(\.id) == first.rows.map(\.id))
     #expect(Set(later.rows.map(\.id)).count == paragraphs.count + 1)
+    #expect(later.unchangedRows(from: first) == 180)
 }
 
 @Test func `a tool preamble removes every paragraph without losing earlier replies`() throws {
@@ -134,6 +135,7 @@ struct SampleChapter {
     let after = try #require(try journal.receive(lineage: s.log, bytes: tool))
     #expect(after.rows.map(\.id) == before.rows.prefix(1).map(\.id))
     #expect(after.rows.first?.block == .paragraph("Result."))
+    #expect(after.unchangedRows(from: before) == 1)
 }
 
 @Test func `delivery of a queued input keeps later paragraph identities`() throws {
@@ -153,6 +155,30 @@ struct SampleChapter {
     #expect(delivered.waiting == 0)
     #expect(delivered.rows.map(\.id) == pending.rows.map(\.id))
     #expect(delivered.rows.compactMap(\.block) == [.paragraph("Ready."), .paragraph("Done.")])
+    #expect(delivered.unchangedRows(from: pending) == 0)
+}
+
+@Test func `a skipped frame can change an earlier bubble without changing its ID`() throws {
+    let s = SampleChapter()
+    var journal = try s.journal()
+    let events = s.line([
+        s.start,
+        #"{"seq":2,"type":"message","message":{"role":"assistant","text":"Start."}}"#,
+        #"{"seq":3,"type":"input","input":{"id":"i","text":"next","mode":"queue"}}"#,
+        s.live,
+    ].joined(separator: "\n"))
+    let first = try #require(try journal.receive(lineage: s.log, bytes: events))
+    let user = s.line(#"{"seq":4,"type":"message","message":{"role":"user","input":"i","text":"next"}}"#)
+    let middle = try #require(try journal.receive(lineage: s.log, bytes: user))
+    let delta = s.line(#"{"type":"text","text":{"turn":"b","offset":0,"delta":"working"}}"#)
+    let latest = try #require(try journal.receive(lineage: s.log, bytes: delta))
+    #expect(latest.rows.map(\.id) == first.rows.map(\.id))
+    #expect(latest.unchangedRows(from: first) == 1)
+    #expect(latest.unchangedRows(from: middle) == 2)
+
+    var replay = try s.journal()
+    let fresh = try #require(try replay.receive(lineage: s.log, bytes: events))
+    #expect(fresh.unchangedRows(from: first) == 0)
 }
 
 @Test func `journal mismatch and gaps cannot be folded`() throws {

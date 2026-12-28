@@ -3,7 +3,7 @@ import Foundation
 
 /// The window keeps only conversation rows. A successful turn or tool
 /// call needs no extra bubble. Delegations appear in the task inspector.
-package struct ChatRow: Identifiable, Sendable {
+package final class ChatRow: Identifiable, Sendable {
     package struct Key: Hashable, Sendable {
         let message: String
         let part: Int
@@ -20,8 +20,17 @@ package struct ChatRow: Identifiable, Sendable {
 
     package let last: Bool
 
+    private init(index: Int, item: FeedItem, date: Date?, blocks: [MarkdownBlock], part: Int) {
+        self.index = index
+        id = Key(message: item.id, part: part)
+        self.item = item
+        self.date = date
+        block = blocks.isEmpty ? nil : blocks[part]
+        last = part + 1 >= blocks.count
+    }
+
     /// Anchor long replies by block. One message can span many screens.
-    static func append(_ item: FeedItem, index: Int, to rows: inout [Self]) {
+    static func append(_ item: FeedItem, index: Int, to rows: inout [ChatRow]) {
         let blocks: [MarkdownBlock]
         switch item.kind {
         case .thinking, .tool: return
@@ -33,14 +42,7 @@ package struct ChatRow: Identifiable, Sendable {
         }
         let date = EvTime.parse(item.time)
         for part in 0 ..< max(1, blocks.count) {
-            rows.append(Self(
-                index: index,
-                id: Key(message: item.id, part: part),
-                item: item,
-                date: date,
-                block: blocks.isEmpty ? nil : blocks[part],
-                last: part + 1 >= blocks.count,
-            ))
+            rows.append(Self(index: index, item: item, date: date, blocks: blocks, part: part))
         }
     }
 }
@@ -66,6 +68,16 @@ package struct Conversation: Sendable {
     package let goal: Goal?
     package let checklist: Checklist?
     package let closed: Bool
+
+    /// The journal replaces a suffix of immutable rows. The window can
+    /// skip snapshots, and delivery changes a row without changing its ID.
+    package func unchangedRows(from previous: Conversation) -> Int {
+        var count = min(rows.count, previous.rows.count)
+        while count > 0, rows[count - 1] !== previous.rows[count - 1] {
+            count -= 1
+        }
+        return count
+    }
 }
 
 enum StreamEnd: Error {
