@@ -60,9 +60,10 @@ public struct Transcript: Sendable {
     /// Where each line of the open room is, by the name its server gave it.
     private var utterances: [String: Int] = [:]
     private var roomUtterances: [LiveRoom.LineKey: Int] = [:]
+    private var roomEnds: [LiveRoom.Identity: UInt64] = [:]
     /// When the latest live room opened.
     private var roomOpened: Date?
-    /// Sequence of the latest named voice row folded into the thread.
+    /// Sequence of the latest named voice line or room end folded into the thread.
     public private(set) var latestNamedVoice: UInt64 = 0
 
     public init() {}
@@ -432,6 +433,19 @@ public extension Transcript {
         roomUtterances.keys
     }
 
+    var endedVoiceRooms: Dictionary<LiveRoom.Identity, UInt64>.Keys {
+        roomEnds.keys
+    }
+
+    /// The server drains pending writes before recording the room end.
+    /// A preview still waiting at that point has no more rows to wait for.
+    func settles(_ key: LiveRoom.LineKey, through published: UInt64) -> Bool {
+        if let end = roomEnds[key.room], end <= published {
+            return true
+        }
+        return records(key, through: published)
+    }
+
     /// Whether the named line's row was installed by this publication.
     func records(_ key: LiveRoom.LineKey, through published: UInt64) -> Bool {
         guard let row = roomUtterances[key] else { return false }
@@ -449,6 +463,10 @@ public extension Transcript {
             roomOpened = e.date
             append(e, id: "voice-\(e.seq)", .notice(Self.room.opened))
         case "end":
+            if let room = v.room {
+                roomEnds[room] = e.seq
+                latestNamedVoice = e.seq
+            }
             // a room where nothing was said or done is no part of the thread.
             if case .notice(Self.room.opened)? = items.last?.kind {
                 items.removeLast()

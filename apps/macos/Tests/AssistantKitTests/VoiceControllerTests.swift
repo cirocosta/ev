@@ -393,3 +393,30 @@ func `switching apps or chapters before permission prevents a late start`(change
     voice.stop()
     #expect(voice.captions(for: view, page: page.page).map(\.text) == ["That took…"])
 }
+
+@Test @MainActor func `a room end retires unrecorded captions from that generation only`() async throws {
+    let page = try PageAudio()
+    let sound = CallFixture()
+    let voice = withSound(sound)
+    defer { voice.leave() }
+    let chapter = SampleChapter()
+    var journal = try chapter.journal()
+    _ = try journal.receive(lineage: chapter.log, bytes: chapter.line(chapter.start + "\n" + chapter.live))
+    let user = #"{"id":"t1","role":"user","text":"Hello","final":true}"#
+    let reply = #"{"id":"t2","role":"assistant","text":"Hi","final":false}"#
+    let lines = try JSONDecoder().decode([LiveRoom.Line].self, from: Data("[\(user),\(reply)]".utf8))
+    sound.state.withLock { $0.lines = lines }
+    voice.join(page.context(using: sound))
+    try await waitForAudio { voice.tail.held.count == 1 && voice.call.partials.count == 1 }
+    func end(_ seq: Int, generation: Int) throws -> Conversation {
+        let row = #"{"seq":\#(seq),"type":"voice","voice":{"action":"end","room":"r","generation":\#(generation)}}"#
+        return try #require(try journal.receive(lineage: chapter.log, bytes: chapter.line(row)))
+    }
+    let other = try end(2, generation: 2)
+    voice.published(other, page: page.page)
+    #expect(voice.captions(for: other, page: page.page).count == 2)
+    let closed = try end(3, generation: 1)
+    #expect(voice.captions(for: closed, page: page.page).isEmpty)
+    voice.published(closed, page: page.page)
+    #expect(voice.tail.held.isEmpty)
+}

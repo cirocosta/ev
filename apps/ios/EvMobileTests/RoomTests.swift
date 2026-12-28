@@ -131,6 +131,27 @@ private func voiceFrame(_ seq: Int, _ room: LiveRoom.Identity, _ body: String) t
     #expect(model.spoken.held.isEmpty && previews().isEmpty)
 }
 
+@MainActor
+@Test func aPublishedRoomEndRetiresAFinalEvenIfItsWriteFailed() throws {
+    let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
+    let model = SessionModel(client: client, id: "s", info: nil)
+    let room = LiveRoom.Identity(room: "a", generation: 1)
+    model.receive(.connected)
+    try model.receive(voiceFrame(1, room, #""action":"start""#))
+    model.receive(liveFrame())
+    var finals = LiveRoom.Finals()
+    let lines = try finals.note(window(["t1 assistant final:Okay"]), room: room)
+    model.hold(lines)
+    model.receive(.disconnected)
+    model.receive(.connected)
+    try model.receive(voiceFrame(2, room, #""action":"end""#))
+    #expect(model.spoken.held == lines)
+    model.receive(liveFrame())
+    #expect(model.spoken.held.isEmpty)
+    model.hold(lines)
+    #expect(model.spoken.held.isEmpty)
+}
+
 /// An ended room's held caption is dropped when the journal starts over.
 @MainActor
 @Test func aStartOverDropsTheOldLifesCaptions() throws {
