@@ -58,7 +58,7 @@ fn send_with(
     token: &str,
     head: &Head<'_>,
     body: Option<Body<'_>>,
-    (mut head_wait, idle): (Duration, Duration),
+    (head_wait, idle): (Duration, Duration),
     total: Option<Duration>,
     stop: Option<&CancellationToken>,
 ) -> io::Result<Response> {
@@ -80,9 +80,6 @@ fn send_with(
     let mut progress = None;
     if let Some(body) = body {
         let length = body.source.len();
-        // the wait for the head covers sending the body here, so it grows
-        // with the body, as the shared transport's upload deadline does.
-        head_wait += Duration::from_secs(length / super::CHUNK as u64);
         let content = match body.source {
             super::Source::Bytes(bytes) => reqwest::Body::from(bytes.to_vec()),
             // streamed from the file, never held in memory.
@@ -253,38 +250,56 @@ mod tests {
     }
 
     #[test]
-    fn a_body_may_take_longer_to_send_than_the_answer_may_to_begin() {
-        let data = vec![7u8; 4 * super::super::CHUNK];
+    fn a_stalled_body_ends_at_the_wait_the_total_or_the_stop() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (uploading, started) = std::sync::mpsc::channel();
+        let (finish, finished) = std::sync::mpsc::channel::<()>();
+        // reads each request's head and never its body.
         let server = std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(socket.try_clone().unwrap());
-            let _ = request(&mut reader);
-            // a slow link: the body takes twice the wait for the head.
-            let mut part = vec![0; super::super::CHUNK];
-            for _ in 0..4 {
-                std::thread::sleep(Duration::from_millis(100));
-                reader.read_exact(&mut part).unwrap();
+            let mut open = Vec::new();
+            for _ in 0..3 {
+                let (socket, _) = listener.accept().unwrap();
+                let _ = request(&mut BufReader::new(socket.try_clone().unwrap()));
+                open.push(socket);
+                uploading.send(()).unwrap();
             }
-            socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
-                .unwrap();
+            finished.recv().unwrap();
         });
-        let head = Head {
-            method: "POST",
-            path: "/v1/sessions/s/incarnations/i/blobs",
-            client: "test",
-            unless: None,
+        let data = vec![7u8; 16 << 20];
+        let upload = |wait, total, stop: Option<&CancellationToken>| {
+            let head = Head {
+                method: "POST",
+                path: "/v1/sessions/s/incarnations/i/blobs",
+                client: "test",
+                unless: None,
+            };
+            let body = Body {
+                content_type: "image/png",
+                source: super::super::Source::Bytes(&data),
+                progress: &mut |_| {},
+            };
+            let waits = (wait, Duration::from_secs(5));
+            send(&origin, "token", &head, Some(body), waits, total, stop)
+                .err()
+                .expect("the server never answers")
         };
-        let body = Body {
-            content_type: "image/png",
-            source: super::super::Source::Bytes(&data),
-            progress: &mut |_| {},
-        };
-        let wait = (Duration::from_millis(200), Duration::from_secs(5));
-        let response = send(&origin, "token", &head, Some(body), wait, None, None).unwrap();
-        assert_eq!(response.status, 200);
+        let (short, hour) = (Duration::from_millis(200), Duration::from_hours(1));
+        // a body adds nothing to the wait the caller gave.
+        assert_eq!(upload(short, None, None).kind(), io::ErrorKind::TimedOut);
+        started.recv().unwrap();
+        let error = upload(hour, Some(short), None);
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        started.recv().unwrap();
+        let stop = CancellationToken::new();
+        let error = std::thread::scope(|scope| {
+            let uploading = scope.spawn(|| upload(hour, None, Some(&stop)));
+            started.recv().unwrap();
+            stop.cancel();
+            uploading.join().unwrap()
+        });
+        assert_eq!(error.to_string(), crate::stop::stopped().to_string());
+        finish.send(()).unwrap();
         server.join().unwrap();
     }
 

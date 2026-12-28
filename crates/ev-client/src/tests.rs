@@ -1762,6 +1762,21 @@ pub(super) fn raw_server(
 }
 
 #[test]
+fn only_a_remote_image_upload_waits_longer_than_other_requests() {
+    let remote = Endpoint::Remote {
+        url: "http://ev.example".into(),
+        token: String::new(),
+    };
+    let wait = |endpoint: &Endpoint, length| crate::image_wait(endpoint, length).as_secs();
+    assert_eq!(wait(&remote, 0), 30);
+    assert_eq!(wait(&remote, 5 << 20), 110);
+    assert_eq!(wait(&remote, 16 << 20), 286);
+    // these time each write, so a server that went away fails as before.
+    assert_eq!(wait(&Endpoint::Socket("ev.sock".into()), 5 << 20), 30);
+    assert_eq!(wait(&Endpoint::Tcp("ev.example:7448".into()), 5 << 20), 30);
+}
+
+#[test]
 fn the_async_upload_posts_what_the_blocking_upload_posts() {
     let reply =
         r#"{"ref":"abc123","name":"","mime":"image/png","size":200000,"width":8,"height":6}"#;

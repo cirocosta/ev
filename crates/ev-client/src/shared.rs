@@ -348,8 +348,9 @@ impl Transport {
             .header(reqwest::header::CONTENT_TYPE, mime)
             .header(reqwest::header::CONTENT_LENGTH, length)
             .body(body);
-        let deadline = HEAD_TIMEOUT + Duration::from_secs((length / CHUNK) as u64);
-        let reply = self.exchange_within(request, 16 << 20, deadline).await?;
+        let reply = self
+            .exchange_within(request, 16 << 20, crate::image_deadline(length))
+            .await?;
         if reply.status != 200 {
             return Err(refusal(reply.status, &reply.body));
         }
