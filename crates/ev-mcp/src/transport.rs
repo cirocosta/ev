@@ -601,6 +601,8 @@ fn rpc_error(
     status: Option<reqwest::StatusCode>,
     recovery: Option<&Error>,
 ) -> Option<(i64, String)> {
+    use std::fmt::Write as _;
+
     if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return None;
     }
@@ -610,7 +612,6 @@ fn rpc_error(
         .get("message")
         .and_then(Value::as_str)
         .unwrap_or("no reason given");
-    use std::fmt::Write as _;
     let mut text = format!("JSON-RPC error {code}: ");
     // The server's message is already redacted. Keep local guidance outside its bound.
     if let Some(recovery) = recovery {
