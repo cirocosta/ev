@@ -65,6 +65,7 @@ pub(super) fn print(args: &[String]) -> Result<()> {
         Some("assistant") => {
             "  ev assistant\n  ev assistant --remote xps \"what is using the disk?\"\n  ev show --answer assistant\n  ev sessions --json assistant"
         }
+        Some("assistants") => "  ev assistants --json\n  ev show --answer SESSION_ID",
         Some("top") => "  ev top --once",
         Some("volumes") => {
             "  ev volumes\n  ev volumes show HANDLE\n  ev volumes export HANDLE > work.tar"
