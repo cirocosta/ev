@@ -204,6 +204,7 @@ final class VoiceController: NSObject {
         stage = .idle
         call.start(
             room: VoiceEndpoint(link: context.link, microphone: selected), session: context.draft.target.session,
+            valid: context.valid,
             hold: { [weak self] lines in
                 guard let self, current(id) else { return }
                 tail.hold(lines, named: context.named)

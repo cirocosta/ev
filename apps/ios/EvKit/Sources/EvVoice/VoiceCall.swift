@@ -78,19 +78,22 @@ public final class VoiceCall<Endpoint: Sendable> {
     /// captions stay at the feed's end until their journal rows appear.
     public func start(
         room client: Endpoint, session id: String, muted: Bool = false,
+        valid: @escaping () -> Bool = { true },
         hold: @escaping ([LiveRoom.Finals.Said]) -> Void, report: @escaping (String) -> Void
     ) {
-        guard phase == .off else { return }
+        guard phase == .off, valid() else { return }
         self.hold = hold
         self.report = report
         again = { [weak self] muted in
-            self?.start(room: client, session: id, muted: muted, hold: hold, report: report)
+            self?.start(room: client, session: id, muted: muted, valid: valid, hold: hold, report: report)
         }
         finals = LiveRoom.Finals()
         prepare()
         let room = rooms(client, id, muted)
+        room.valid = valid
         self.room = room
         said = Turn()
+        partials = []
         self.muted = muted
         startedAt = .now
         phase = .connecting
@@ -136,7 +139,7 @@ public final class VoiceCall<Endpoint: Sendable> {
 
     /// The room as its server describes it, as what the page shows.
     private func adopt(_ snapshot: LiveRoom.Snapshot, speaking: Bool, showsPersonInFeed: Bool = true) {
-        guard room != nil, phase != .off else { return }
+        guard let room, phase != .off else { return }
         let now: Phase = switch snapshot.state {
         case .connecting: .connecting
         // the server's packets never stop; the sound says who has the floor.
@@ -152,6 +155,7 @@ public final class VoiceCall<Endpoint: Sendable> {
         let finished = finals.note(snapshot.transcripts, room: identity, bothSides: bothSides)
         if !finished.isEmpty {
             hold(finished)
+            guard self.room === room else { return }
         }
         updatePartials(snapshot)
         var turn = Self.turn(snapshot.transcripts)
