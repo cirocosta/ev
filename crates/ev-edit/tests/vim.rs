@@ -268,10 +268,39 @@ fn paragraph_edges_work_with_operators_and_visual_selection() {
 #[test]
 fn vertical_motion_keeps_its_column_across_short_lines() {
     let mut d = doc("abcd\nx\nabcdef");
-    d.vim_keys("$jj");
+    d.vim_keys("3ljj");
     assert_eq!(d.line(), 2);
     assert_eq!(d.cursor(), 10);
     assert_eq!(d.column(), 3);
+}
+
+/// The expected values are what Vim 9.1 does.
+#[test]
+fn a_line_end_motion_stays_at_line_ends() {
+    let text = "abcd\nx\nabcdef";
+    for (keys, line, column) in [
+        ("$jj", 2, 5),
+        ("$jjk", 1, 0),
+        ("2$j", 2, 5),
+        ("G$kk", 0, 3),
+        // another motion takes a column again.
+        ("$hjj", 2, 2),
+    ] {
+        let mut d = doc(text);
+        d.vim_keys(keys);
+        assert_eq!((d.line(), d.column()), (line, column), "{keys}");
+    }
+}
+
+/// The expected values are what Vim 9.1 does.
+#[test]
+fn a_block_after_a_line_end_motion_reaches_the_end_of_each_row() {
+    let text = "abcdef\nabcd\nabcdefgh";
+    assert_eq!(run(text, "ll<c-v>$jjd"), "ab\nab\nab");
+    assert_eq!(run(text, "ll<c-v>j$d"), "ab\nab\nabcdefgh");
+    assert_eq!(run(text, "ll<c-v>jj$cX<esc>"), "abX\nabX\nabX");
+    // the end of a shorter last row widens the block to the left.
+    assert_eq!(run("abcdef\nab", "4l<c-v>j$d"), "ab\nab");
 }
 
 #[test]
