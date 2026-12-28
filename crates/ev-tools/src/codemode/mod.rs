@@ -102,7 +102,7 @@ pub fn spec(lab: Option<&Path>) -> ToolSpec {
 pub fn spec_with_tools(lab: Option<&Path>, offers: impl Fn(&str) -> bool) -> ToolSpec {
     static DIRECT_ONLY: LazyLock<String> = LazyLock::new(|| {
         format!(
-            "\nDirect-only tools (not callable inside code mode): `{}`; call them directly instead. Code mode cannot call itself.",
+            "\n\nDirect-only tools (not callable inside code mode): `{}`; call them directly instead. Code mode cannot call itself.",
             FORBIDDEN.join("`, `")
         )
     });

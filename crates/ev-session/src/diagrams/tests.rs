@@ -202,8 +202,8 @@ fn invalid_visual_records_tool_free_repair_and_exact_replacement_reference() {
     let turn = fixture
         .session
         .request(&fixture.settings, &fixture.session.toolset());
-    assert!(turn.instructions.contains("Code mode:"));
-    assert!(!instructions.contains("Code mode:"), "{instructions}");
+    assert!(turn.instructions.contains("## Code mode"));
+    assert!(!instructions.contains("## Code mode"), "{instructions}");
     for tool in &turn.tools {
         let named = format!("`{}`", tool.name);
         assert!(!instructions.contains(&named), "{named}: {instructions}");

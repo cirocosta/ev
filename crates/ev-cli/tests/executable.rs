@@ -1451,7 +1451,14 @@ fn closing_a_session_of_this_machine_reports_workspace_disposition() {
             .iter()
             .find(|tool| tool["function"]["name"] == "computer")
             .expect("local session offers computer");
-        let description = computer["function"]["description"].as_str().unwrap();
+        // the prompt file wraps its lines and marks commands as code.
+        let description = computer["function"]["description"]
+            .as_str()
+            .unwrap()
+            .replace('`', "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         for guidance in [
             "macOS execution host",
             "explicit UDID of the selected booted simulator",

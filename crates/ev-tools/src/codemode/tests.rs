@@ -18,20 +18,54 @@ fn eval(source: &str, host: &mut dyn Host) -> std::result::Result<String, Error>
     Program::compile(source, &limits())?.run(host, &AtomicBool::new(false))
 }
 
+/// The `lisp` block of a prompt that contains `text`.
+fn example<'a>(prompt: &'a str, text: &str) -> &'a str {
+    prompt
+        .split("```lisp\n")
+        .skip(1)
+        .map(|block| block.split_once("\n```").unwrap().0)
+        .find(|block| block.contains(text))
+        .unwrap_or_else(|| panic!("no example contains {text}"))
+}
+
 #[test]
 fn instruction_examples_match_the_language() {
+    let inline = r#"(let a 2 b (+ a 3) {"sum": (+ a b)})"#;
+    assert!(DESCRIPTION.contains(inline));
     for (source, result) in [
-        (r#"(let a 2 b (+ a 3) {"sum": (+ a b)})"#, r#"{"sum":7}"#),
-        (
-            r#"(defn depth (v) (if (= (type v) "array") (+ 1 (reduce m 0 x v (let d (depth x) (if (> d m) d m)))) 0)) (depth [1 [2 [3]]])"#,
-            "3",
-        ),
+        (inline, r#"{"sum":7}"#),
+        (example(DESCRIPTION, "(defn depth"), "3"),
     ] {
-        assert!(DESCRIPTION.contains(source), "{source}");
         assert_eq!(eval(source, &mut Fake::default()).unwrap(), result);
     }
     assert_eq!(limits().frames, 1000);
     assert!(DESCRIPTION.contains("1000 nested function calls"));
+}
+
+#[test]
+fn system_prompt_examples_run() {
+    let prompt = include_str!("../../../ev-session/prompts/codemode.md");
+    for (text, data, expected) in [
+        (
+            "ledger.json",
+            json!({"content":r#"[{"region":"a","cents":2},{"region":"b","cents":9},{"region":"a","cents":3}]"#}),
+            r#"[["b",9],["a",5]]"#,
+        ),
+        (
+            "ledger.csv",
+            json!({"rows":[{"value":{"amount":"07"}},{"value":{"amount":"-2"}}]}),
+            r#"{"total":5}"#,
+        ),
+    ] {
+        let mut host = Fake {
+            replies: vec![Reply {
+                text: String::new(),
+                data: Data::Value(data),
+            }],
+            ..Fake::default()
+        };
+        assert_eq!(eval(example(prompt, text), &mut host).unwrap(), expected);
+    }
 }
 
 #[test]
@@ -105,10 +139,7 @@ fn outer_arguments_are_strict() {
 
 #[test]
 fn advertised_compute_before_write_example_runs() {
-    let source = DESCRIPTION
-        .lines()
-        .find_map(|line| line.strip_prefix("Example: "))
-        .unwrap();
+    let source = example(DESCRIPTION, "rows.json");
     for (content, expected) in [
         (r#"[{"n":2},{"n":4},{"n":7}]"#, r#"{"count":3,"sum":13}"#),
         ("[]", r#"{"count":0,"sum":0}"#),
