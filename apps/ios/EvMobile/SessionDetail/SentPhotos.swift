@@ -344,15 +344,13 @@ actor SentImages {
         }
     }
 
-    #if DEBUG
-        var bytesInFlight: Int {
-            inFlight
-        }
+    var bytesInFlight: Int {
+        inFlight
+    }
 
-        var flightCount: Int {
-            flights.count
-        }
-    #endif
+    var flightCount: Int {
+        flights.count
+    }
 
     /// Decoded straight to at most `side` pixels, the right way up, off
     /// the main actor and off this one.
