@@ -19,7 +19,6 @@ struct CardSheet: View {
     @State private var issue: String?
     @State private var refused = false
     @State private var takingControl = false
-    @State private var closing = false
     @FocusState private var focus: ConversationField?
 
     private var controller: String {
@@ -100,12 +99,8 @@ struct CardSheet: View {
                             Text("The other client will lose control. This does not send your answer.")
                         }
                 } else {
-                    Button("Close Question…") { closing = true }
-                        .confirmationDialog("Close this question?", isPresented: $closing) {
-                            Button("Close Question", role: .destructive) { submit(.close) }
-                        } message: {
-                            Text("This closes the card for everyone without sending an answer.")
-                        }
+                    Button("Close Question") { submit(.close) }
+                        .help("Close for everyone without sending an answer")
                     if card.status == .open {
                         Button("Answer", action: answer)
                             .buttonStyle(.borderedProminent)

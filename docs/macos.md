@@ -128,8 +128,10 @@ In an answer field, Return moves to the first unanswered question.
 Once all fields have answers, Return submits them.
 
 Other questions can stay open while work continues. Open a question
-above the composer to answer it or close it. If the server recorded
-an answer but delivery stopped, use **Resume** to continue that answer.
+above the composer. **Cancel** leaves it open. **Close Question** closes
+it immediately for everyone without sending an answer. You can send
+a message in chat later. If the server recorded an answer but delivery
+stopped, use **Resume** to continue that answer.
 
 ## Recover after losing a reply
 
