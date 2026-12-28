@@ -170,11 +170,15 @@ the model checks the process. To watch a command yourself, use a terminal.
 
 ### Search
 
-Press Cmd-F and type an exact, case-sensitive string. Search starts at
-the top of the view and wraps. It includes folded messages, answers and
-tool output. It skips thinking. Enter and Shift-Enter step forward and
-back. With focus in the feed use `n` and `N`. Esc leaves you at the
-match or restores your old position if nothing matched.
+Press Cmd-F and type an exact, case-sensitive string. Desk selects the
+first match at or below the top visible row. If the only visible hit
+is the last of three, the counter starts at `3 of 3`. Press Return to
+wrap to `1 of 3` or Shift-Return to go back. With focus in the feed
+use `n` and `N`.
+
+Search includes folded messages, answers and tool output. It skips
+thinking. Press Cmd-F again to replace the query. Esc leaves you at
+the selected match or restores your old position if nothing matched.
 
 A new match above the one you selected can change its number without
 moving you. `100,000+` means Desk stopped counting. For a text copy,
