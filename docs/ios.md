@@ -71,6 +71,15 @@ These development settings apply to this launch. To open a specific
 session, also set `SIMCTL_CHILD_EV_OPEN` to its full ID. A loopback
 address on a physical phone points at the phone itself.
 
+## Use Live Voice
+
+Clear the draft and stop dictation. Open the plus menu in the composer
+and choose **Live Voice**. The phone captures your audio.
+The session server relays it to Codex and saves final lines in the
+session. Use **End Live Voice** to disconnect. See the
+[room protocol](voice-room-protocol.md) for the required provider
+role and a test without audio.
+
 ## Follow a message
 
 The [outbox](../apps/ios/EvMobile/SessionDetail/SessionOutbox.swift)
