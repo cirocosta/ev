@@ -45,6 +45,7 @@ package struct Conversation: Sendable {
     package let planning: Bool
     package let waiting: Int
     package let children: [LinkedChild]
+    package let reports: [String: String]
     package let goal: Goal?
     package let checklist: Checklist?
     package let closed: Bool
@@ -66,6 +67,7 @@ struct Journal {
     private var transcript = Transcript()
     private var firstChange: Int?
     private var rows: [ChatRow] = []
+    private var reports: [String: String] = [:]
     private var decoder = JSONDecoder()
 
     init(domain: DaemonInfo.Owner, chapter: Chapter) {
@@ -139,9 +141,18 @@ struct Journal {
             cards: transcript.cards.waiting.compactMap { transcript.cards.card($0, in: transcript.items) },
             turn: transcript.runningTurn, endedTurns: transcript.endedTurns,
             activity: transcript.activity, controller: transcript.controller, planning: transcript.planningSelected,
-            waiting: transcript.waiting, children: transcript.linked.rows,
+            waiting: transcript.waiting, children: transcript.linked.rows, reports: reports,
             goal: transcript.goal, checklist: transcript.checklist, closed: closed,
         )
+    }
+
+    private func reportText(_ line: Data) -> String? {
+        struct Report: Decodable {
+            struct Update: Decodable { let text: String }
+            let delegation: Update
+        }
+        guard let text = try? decoder.decode(Report.self, from: line).delegation.text, !text.isEmpty else { return nil }
+        return text
     }
 
     private mutating func apply(_ line: Data) throws -> Bool {
@@ -182,6 +193,14 @@ struct Journal {
             }
         }
         transcript.apply(event)
+        // EvKit tracks membership and status. Read the extra text only
+        // when that fold accepted this update, including an empty one
+        // that clears a previous connection error.
+        if case let .delegation(change) = event.payload, change.action == "update",
+           let id = change.child, transcript.linked.revision == event.seq
+        {
+            reports[id] = reportText(line)
+        }
         if let index = transcript.touched {
             firstChange = min(firstChange ?? index, index)
         }
