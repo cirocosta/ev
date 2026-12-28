@@ -707,14 +707,19 @@ fn start_program(
     fixture: &Fixture,
     tools: Arc<ToolSet>,
     source: &str,
-) -> thread::JoinHandle<std::result::Result<String, codemode::Error>> {
+) -> thread::JoinHandle<ToolResult> {
     let session = fixture.session.clone();
     let cancel = fixture.cancel.clone();
-    let program = codemode::Program::compile(source, &codemode::Limits::default()).unwrap();
+    let outer = ToolCall {
+        id: "outer".into(),
+        name: "codemode".into(),
+        arguments: json!({"source":source}),
+    };
     thread::spawn(move || {
-        let offered = tools.specs();
-        let mut host = Host::new(&session, &tools, "outer", &offered, &cancel);
-        program.run(&mut host, &cancel)
+        // Session::program checks host.fatal before returning the model's result.
+        session
+            .program(&tools, &outer, &tools.specs(), &cancel)
+            .unwrap()
     })
 }
 
@@ -728,7 +733,9 @@ fn github_defer_overlaps_and_orders_structured_replies() {
     let [a, b] = two_open(&open);
     b.send(false).unwrap();
     a.send(false).unwrap();
-    assert_eq!(handle.join().unwrap().unwrap(), r#"["a","b"]"#);
+    let result = handle.join().unwrap();
+    assert!(!result.failed, "{}", result.text);
+    assert_eq!(result.text, r#"["a","b"]"#);
     fixture.finish();
 }
 
@@ -745,14 +752,17 @@ fn github_defer_failure_matches_serial() {
         let (id, release) = open.recv_timeout(WATCHDOG).unwrap();
         assert_eq!(id, failed);
         release.send(true).unwrap();
-        let serial = serial.join().unwrap().unwrap_err();
+        let serial = serial.join().unwrap();
+        assert!(serial.failed);
+        let expected = format!("{READ} failed: error: fixture failure {failed}");
+        assert!(serial.text.contains(&expected), "{}", serial.text);
         let parallel = start_program(&fixture, tools, DEFER_PAIR);
         let held = two_open(&open);
         held[index].send(true).unwrap();
-        assert_eq!(
-            parallel.join().unwrap().unwrap_err().message,
-            serial.message
-        );
+        let parallel = parallel.join().unwrap();
+        assert!(parallel.failed);
+        assert!(parallel.text.contains(&expected), "{}", parallel.text);
+        assert_cancelled_reads(&fixture, 1);
         fixture.finish();
     }
 }
@@ -763,18 +773,32 @@ fn github_defer_cancellation_drains_both_open_calls() {
     let (tools, open) = github_tools(&fixture.root);
     let handle = start_program(&fixture, tools, DEFER_PAIR);
     let _held = two_open(&open);
-    fixture.cancel.store(true, Ordering::Release);
-    assert!(
-        handle
-            .join()
-            .unwrap()
-            .unwrap_err()
-            .message
-            .contains("cancelled")
-    );
-    let owner = lock(&fixture.session.inner);
-    let open = owner.state.open_nested_calls();
-    assert!(open.is_empty(), "cancelled reads left open: {open:?}");
-    drop(owner);
+    fixture
+        .session
+        .interrupt("test", "read-owner-turn")
+        .unwrap();
+    let result = handle.join().unwrap();
+    assert!(result.failed);
+    assert!(result.text.lines().next().unwrap().ends_with("cancelled"));
+    assert_cancelled_reads(&fixture, 2);
     fixture.finish();
+}
+
+fn assert_cancelled_reads(fixture: &Fixture, expected: usize) {
+    let open = lock(&fixture.session.inner).state.open_nested_calls();
+    assert!(open.is_empty(), "cancelled reads left open: {open:?}");
+    let path = fixture.manager.path(&fixture.session.id());
+    let events = crate::Journal::snapshot(&path).unwrap();
+    let cancelled: Vec<_> = events
+        .iter()
+        .filter_map(|event| event.get("codemode_result"))
+        .filter(|result| result["text"].as_str().unwrap().contains("cancelled"))
+        .collect();
+    assert_eq!(cancelled.len(), expected);
+    for result in cancelled {
+        assert_eq!(result["failed"], true);
+        assert_eq!(result["interrupted"], false);
+        assert!(result["run"].is_object());
+        assert_eq!(result["execution"]["state"], "finished");
+    }
 }
