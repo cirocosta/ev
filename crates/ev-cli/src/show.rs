@@ -1,5 +1,5 @@
-//! `ev show`: a session's last answer or its turns, read from its events
-//! without attaching: it claims no control and sends the session nothing.
+//! `ev show`: read a session's last answer, turns or input status without
+//! attaching, taking control or sending the session a command.
 
 use std::fmt::Write as _;
 use std::io::{IsTerminal as _, Write as _};
@@ -22,7 +22,7 @@ impl App {
     pub fn show(input: &[String]) -> Result<()> {
         let args = Args::plain(
             input,
-            &["remote", "last"],
+            &["remote", "last", "input-status"],
             &["answer", "transcript", "json", "plain"],
         )?;
         let app = Self::find()?;
@@ -46,6 +46,18 @@ impl App {
                 "--answer and --transcript are two views; give one".into(),
             ));
         }
+        if args.has("input-status") {
+            if args.flag("answer") || args.flag("transcript") {
+                return Err(Error::Usage(
+                    "give one view: --input-status, --answer or --transcript".into(),
+                ));
+            }
+            if !ev_protocol::is_lower_hex(args.get("input-status"), 32) {
+                return Err(Error::Usage(
+                    "--input-status needs 32 lowercase hexadecimal characters".into(),
+                ));
+            }
+        }
         if args.flag("plain") {
             if !args.flag("transcript") {
                 return Err(Error::Usage("--plain requires --transcript".into()));
@@ -58,6 +70,14 @@ impl App {
         }
         let last = last_turns(&args)?;
         let (client, session, _) = app.locate_to_read(&args, reference)?;
+        if args.has("input-status") {
+            let status = client.input_status(&session.id, args.get("input-status"))?;
+            if status.incarnation != session.incarnation {
+                return Err(Error::Message("the session incarnation changed".into()));
+            }
+            writeln!(std::io::stdout(), "{}", serde_json::to_string(&status)?)?;
+            return Ok(());
+        }
         let view = if args.flag("transcript") {
             View::Transcript
         } else {

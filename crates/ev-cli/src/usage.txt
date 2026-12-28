@@ -12,6 +12,7 @@ Usage:
   ev assistants [--remote NAME] [--json]  List named assistants without opening a chapter. Columns are assistant ID, current session ID or -, status and name. JSON includes the chapter number when open.
   ev resume [--observe] [flags] [ID|PREFIX|last]  Follow a session. --observe leaves its controller in place.
   ev show [--remote NAME] [--answer|--transcript [--last N] [--plain]] [--json] ID|PREFIX|last  Shows the last ended turn's answer or a transcript without taking control. --last N shows the most recent N turns in order. --plain uses the piped transcript format.
+  ev show [--remote NAME] --input-status INPUT [--json] ID|PREFIX|last  Reads one input's status as JSON. For a delivered input, pass its turn, when present, to ev wait --turn.
   ev sessions [--remote NAME] [--status STATUSES] [--top-level] [--search TEXT] [--last N] [--plain | --json [ID|PREFIX|last|assistant]]  With --last, lists the newest matches across machines. --json emits one array with turn, status, started, updated, waiting questions and any assistant chapter. Pipes and --plain use tab-separated rows.
   ev questions list [--remote NAME] SESSION  Lists outstanding async questions as JSON
   ev questions show [--remote NAME] SESSION QUESTION  Reads a card and its saved target as JSON
