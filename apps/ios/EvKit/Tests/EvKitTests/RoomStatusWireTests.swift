@@ -55,7 +55,7 @@ private final class StatusStub: URLProtocol, @unchecked Sendable {
 /// what was read and counts its own bytes; a change replaces it (#1417).
 @Test func aStatusIsAskedSinceTheRevisionRead() async throws {
     func room(_ revision: Int, _ text: String) -> String {
-        #"{"room":"r","generation":1,"state":"listening","muted":false,"epoch":1,"revision":\#(revision),"#
+        #"{"room":"r","attempt":"a1","generation":1,"state":"listening","epoch":1,"revision":\#(revision),"#
             + #""transcripts":[{"id":"t1","role":"user","text":"\#(text)","final":false}]}"#
     }
     let brief = #"{"unchanged":true}"#
@@ -72,4 +72,51 @@ private final class StatusStub: URLProtocol, @unchecked Sendable {
     #expect(same.bytes == brief.utf8.count && brief.utf8.count == 18)
     #expect(next.revision == 8 && next.transcripts.first?.text == "hello")
     #expect(next.bytes == room(8, "hello").utf8.count)
+}
+
+@Test(arguments: [
+    #"{"room":"r","generation":1,"epoch":1,"revision":2}"#,
+    #"{"attempt":"other","room":"r","generation":1,"epoch":1,"revision":2}"#,
+    #"{"attempt":"a1","room":"","generation":1,"epoch":1,"revision":2}"#,
+    #"{"attempt":"a1","room":"r","generation":0,"epoch":1,"revision":2}"#,
+    #"{"attempt":"a1","room":"r","generation":1,"epoch":0,"revision":2}"#,
+])
+func anUnmatchedAdmissionStillNeedsReleaseByAttempt(_ body: String) async {
+    let (client, _) = StatusStub.client(answering: [body])
+    do {
+        _ = try await client.openRoom(session: "s", attempt: "a1")
+        Issue.record("admitted a room without a matching identity")
+    } catch let error as EvError {
+        #expect(error.code == "invalid_result")
+        #expect(!error.isRefusal)
+        #expect(error.body == nil)
+    } catch {
+        Issue.record(error)
+    }
+}
+
+@Test(arguments: [
+    #"{"attempt":"a2","room":"r","generation":1,"epoch":1,"revision":2}"#,
+    #"{"attempt":"a1","room":"other","generation":1,"epoch":1,"revision":2}"#,
+    #"{"attempt":"a1","room":"r","generation":2,"epoch":1,"revision":2}"#,
+])
+func statusAndControlRepliesMustMatchTheCall(_ body: String) async {
+    let (client, _) = StatusStub.client(answering: [body, body])
+    let key = RoomKey(session: "s", room: "r", generation: 1, attempt: "a1")
+    await #expect(throws: EvError.self) { try await client.room(key) }
+    await #expect(throws: EvError.self) { try await client.controlRoom(key, "mute") }
+}
+
+@Test func aRevisionOnlyAppliesToItsOwnVoiceRoom() async throws {
+    let reply = #"{"attempt":"a1","room":"r","generation":1,"state":"ready","epoch":1,"revision":2}"#
+    let (client, host) = StatusStub.client(answering: [reply, #"{"unchanged":true}"#])
+    let (key, first) = try await client.openRoom(session: "s", attempt: "a1")
+    let other = RoomKey(session: key.session, room: "other", generation: key.generation, attempt: key.attempt)
+    await #expect(throws: EvError.self) { try await client.room(other, kept: first) }
+    let newer = RoomKey(session: key.session, room: key.room, generation: 2, attempt: key.attempt)
+    await #expect(throws: EvError.self) { try await client.room(newer, kept: first) }
+    #expect(StatusStub.requests(host).count == 1)
+    let same = try await client.room(key, kept: first)
+    #expect(same.identity == first.identity)
+    #expect(StatusStub.requests(host).last?.query == "since=2")
 }

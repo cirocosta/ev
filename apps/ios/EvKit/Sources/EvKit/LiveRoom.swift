@@ -324,6 +324,38 @@ public struct RoomKey: Sendable, Equatable {
         self.generation = generation
         self.attempt = attempt
     }
+
+    fileprivate func check(_ snapshot: LiveRoom.Snapshot) throws {
+        guard room == snapshot.room, generation == snapshot.generation else {
+            throw EvError(status: 502, code: "invalid_result", message: "The server answered for another voice room.")
+        }
+    }
+}
+
+/// Read the echoed attempt with the snapshot, but keep it out of
+/// transcript state, diagnostics and errors. A bad admission reply
+/// still needs release by the original attempt.
+private struct RoomReply: Decodable {
+    let snapshot: LiveRoom.Snapshot
+    let attempt: String
+
+    init(from decoder: Decoder) throws {
+        enum Key: CodingKey { case attempt }
+        attempt = try decoder.container(keyedBy: Key.self).lenient(.attempt, "")
+        snapshot = try LiveRoom.Snapshot(from: decoder)
+    }
+
+    static func read(_ data: Data, attempt: String) throws -> LiveRoom.Snapshot {
+        let reply = try JSONDecoder().decode(Self.self, from: data)
+        let value = reply.snapshot
+        guard !attempt.isEmpty, reply.attempt == attempt,
+              !value.room.isEmpty, value.room != ".", value.room != "..",
+              value.generation > 0, value.epoch > 0
+        else {
+            throw EvError(status: 502, code: "invalid_result", message: "Invalid voice room identity.")
+        }
+        return value
+    }
 }
 
 public extension EvClient {
@@ -351,7 +383,7 @@ public extension EvClient {
             "attempt": attempt, "version": LiveRoom.version, "format": LiveRoom.format,
         ])
         let data = try await roomData(roomRequest(session, "", attempt: attempt, method: "POST", body: body))
-        let snapshot = try JSONDecoder().decode(LiveRoom.Snapshot.self, from: data)
+        let snapshot = try RoomReply.read(data, attempt: attempt)
         let key = RoomKey(session: session, room: snapshot.room, generation: snapshot.generation, attempt: attempt)
         return (key, snapshot)
     }
@@ -360,13 +392,17 @@ public extension EvClient {
     /// briefly when nothing changed since its revision, and that snapshot
     /// is kept.
     func room(_ key: RoomKey, kept: LiveRoom.Snapshot? = nil) async throws -> LiveRoom.Snapshot {
+        if let kept {
+            try key.check(kept)
+        }
         let since = kept.map { [URLQueryItem(name: "since", value: String($0.revision))] } ?? []
         let data = try await roomData(roomRequest(key.session, "/\(key.room)", attempt: key.attempt, query: since))
         if var kept, LiveRoom.isUnchanged(data) {
             kept.bytes = data.count
             return kept
         }
-        var snapshot = try JSONDecoder().decode(LiveRoom.Snapshot.self, from: data)
+        var snapshot = try RoomReply.read(data, attempt: key.attempt)
+        try key.check(snapshot)
         snapshot.bytes = data.count
         return snapshot
     }
@@ -377,7 +413,9 @@ public extension EvClient {
         let body = try JSONSerialization.data(withJSONObject: ["generation": key.generation, "action": action])
         var r = roomRequest(key.session, "/\(key.room)/control", attempt: key.attempt, method: "POST", body: body)
         r.timeoutInterval = 5
-        return try await JSONDecoder().decode(LiveRoom.Snapshot.self, from: roomData(r))
+        let snapshot = try await RoomReply.read(roomData(r), attempt: key.attempt)
+        try key.check(snapshot)
+        return snapshot
     }
 
     func endRoom(_ key: RoomKey) async throws {
