@@ -67,7 +67,8 @@ struct Timeline: NSViewRepresentable {
             }
         } else if let reply = view.reply, index < view.parts {
             let part = index - view.rows.count
-            Prose(block: reply.blocks[part]).reply(first: part == 0, last: part == reply.blocks.count - 1)
+            Prose(block: reply.blocks[part], streaming: true)
+                .reply(first: part == 0, last: part == reply.blocks.count - 1)
         } else if work {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
