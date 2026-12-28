@@ -1,1 +1,1 @@
-error: line 2, column 1: (map item array expression); got 2 arguments
+error: line 2, column 6: map binds each item by name. Put the expression after the array, as in (map row <array> <expression>)

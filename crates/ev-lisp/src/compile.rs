@@ -1020,6 +1020,15 @@ impl Compiler<'_> {
         self.expr(main)
     }
 
+    fn parameters<'n>(&self, node: &'n Spanned) -> Option<&'n [Spanned]> {
+        let Node::List(list) = &node.node else {
+            return None;
+        };
+        // [a b] reads as (list a b). Drop only the bracket's own head.
+        let bracket = self.source.get(node.at as usize) == Some(&b'[');
+        list.get(usize::from(bracket)..)
+    }
+
     /// Reads `(defn name (params) body)` and returns its body.
     fn declare<'n>(&mut self, definition: &'n Spanned) -> Result<&'n Spanned, Fail> {
         const SHAPE: &str = "(defn name (params) body)";
@@ -1038,17 +1047,15 @@ impl Compiler<'_> {
         if self.named.contains_key(name.as_str()) {
             return Err((format!("function {name} is already defined"), items[1].at));
         }
-        let Some(Node::List(listed)) = items.get(2).map(|item| &item.node) else {
+        let Some(listed) = items.get(2).and_then(|item| self.parameters(item)) else {
             return Err((
                 format!("defn {name} needs a parameter list, () for none: {SHAPE}"),
                 definition.at,
             ));
         };
-        // [a b] reads as (list a b); only the bracket's own head is dropped.
-        let bracket = self.source.get(items[2].at as usize) == Some(&b'[');
         let mut params: Vec<Box<str>> = Vec::with_capacity(listed.len());
         let mut seen = HashSet::with_capacity(listed.len());
-        for param in &listed[usize::from(bracket)..] {
+        for param in listed {
             let Node::Name(text) = &param.node else {
                 return Err((
                     format!("parameters are names, but {} is not; {SHAPE}", brief(param)),
@@ -1207,6 +1214,59 @@ impl Compiler<'_> {
         format!("unknown variable {name}")
     }
 
+    // A common two-argument spelling passes a function as a value. Show
+    // how the binding and its body fit around the array instead.
+    fn iterator_hint(&self, name: &str, function: &Spanned, array: &Spanned) -> Option<String> {
+        // Keep examples short and on one line. Omit string literals.
+        let snippet = |e: &Spanned| {
+            let bytes = &self.source[e.at as usize..e.end as usize];
+            if bytes.len() > 80 || e.implied || bytes.contains(&b'"') {
+                return None;
+            }
+            std::str::from_utf8(bytes)
+                .ok()
+                .filter(|text| !text.contains(char::is_control))
+        };
+        let (item, expression) = match &function.node {
+            Node::Name(f) if self.lookup(f).is_none() => {
+                let item = if let Some(&index) = self.named.get(f.as_str()) {
+                    let [param] = &self.functions[index as usize].params[..] else {
+                        return None;
+                    };
+                    &**param
+                } else if most_arguments(f) == Some(1) || matches!(f.as_str(), "num" | "round") {
+                    "item"
+                } else {
+                    return None;
+                };
+                if item.len() > 80 || item.contains(char::is_control) {
+                    return None;
+                }
+                (item, format!("({} {item})", snippet(function)?))
+            }
+            Node::List(parts) if matches!(form_name(parts), Some("fn" | "lambda")) => {
+                let [_, params, body] = &parts[..] else {
+                    return None;
+                };
+                let [param] = self.parameters(params)? else {
+                    return None;
+                };
+                if !matches!(param.node, Node::Name(_)) {
+                    return None;
+                }
+                (
+                    snippet(param)?,
+                    snippet(body).unwrap_or("<expression>").to_owned(),
+                )
+            }
+            _ => return None,
+        };
+        let items = snippet(array).unwrap_or("<array>");
+        Some(format!(
+            "{name} binds each item by name. Put the expression after the array, as in ({name} {item} {items} {expression})"
+        ))
+    }
+
     fn node(&mut self, e: &Spanned) -> Result<(), Fail> {
         if let Some((at, slot)) = self.prefetched
             && at == e.at
@@ -1356,6 +1416,11 @@ impl Compiler<'_> {
                 return Ok(());
             }
             "map" | "filter" | "sort-by" | "group-by" | "sum" => {
+                if let [function, array] = args
+                    && let Some(hint) = self.iterator_hint(name, function, array)
+                {
+                    return Err((hint, function.at));
+                }
                 arity(n == 3, "item array expression")?;
                 if matches!(name, "sort-by" | "group-by")
                     && let (Node::Name(array), Node::Name(item)) = (&args[0].node, &args[1].node)
