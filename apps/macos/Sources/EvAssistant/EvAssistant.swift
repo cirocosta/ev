@@ -58,7 +58,7 @@ struct EvAssistant: App {
         .commands {
             CommandGroup(replacing: .sidebar) {
                 Button(sidebar ? "Hide Sidebar" : "Show Sidebar") { sidebar.toggle() }
-                    .keyboardShortcut("s", modifiers: [.control, .command])
+                    .keyboardShortcut("b")
             }
             CommandGroup(replacing: .newItem) {
                 Button("New Assistant…") { editor = .create }
@@ -69,11 +69,11 @@ struct EvAssistant: App {
             VoiceCommands()
             CommandGroup(after: .sidebar) {
                 Button(tasks ? "Hide Tasks" : "Show Tasks") { tasks.toggle() }
-                    .keyboardShortcut("t", modifiers: [.option, .command])
+                    .keyboardShortcut("r")
                 Button("Refresh Assistants") {
                     Task { await book.refresh() }
                 }
-                .keyboardShortcut("r")
+                .keyboardShortcut("r", modifiers: [.shift, .command])
             }
         }
     }
@@ -155,7 +155,8 @@ struct Home: View {
                 Button(sidebar ? "Hide Sidebar" : "Show Sidebar", systemImage: "sidebar.left") {
                     sidebar.toggle()
                 }
-                .help(sidebar ? "Hide Sidebar" : "Show Sidebar")
+                .keyboardShortcut("s", modifiers: [.control, .command])
+                .help(sidebar ? "Hide Sidebar (⌘B)" : "Show Sidebar (⌘B)")
             }
             ToolbarItem(placement: .principal) {
                 Button { details.toggle() } label: {
@@ -183,7 +184,8 @@ struct Home: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Button("Tasks", systemImage: "checklist") { tasks.toggle() }
-                    .help("Show or hide tasks")
+                    .keyboardShortcut("t", modifiers: [.option, .command])
+                    .help(tasks ? "Hide Tasks (⌘R)" : "Show Tasks (⌘R)")
                     .popover(isPresented: taskPopover, arrowEdge: .bottom) {
                         TaskPanel(book: book, presented: $tasks).frame(width: 320, height: 390)
                     }
