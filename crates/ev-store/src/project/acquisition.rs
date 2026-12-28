@@ -1165,9 +1165,23 @@ mod tests {
         let provisioner = Provisioner::new(state.path().join("projects")).unwrap();
         let volumes = Volumes::open(state.path().join("volumes")).unwrap();
         let cancellation = CancellationToken::new();
+        let tree = |text: &str| {
+            let blob = git(
+                path,
+                &["hash-object", "-w", "--stdin"],
+                Some(text.as_bytes()),
+            );
+            let tree = format!("100644 blob {blob}\tREADME\n");
+            git(path, &["mktree"], Some(tree.as_bytes()))
+        };
         // git keeps no `topic` beside `topic/one`, in either order.
-        for branch in ["topic", "topic/one", "topic"] {
-            git(path, &["branch", branch, "main"], None);
+        for (branch, text) in [("topic", "1\n"), ("topic/one", "2\n"), ("topic", "3\n")] {
+            let expected = git(
+                path,
+                &["commit-tree", &tree(text), "-p", "main", "-m", text],
+                None,
+            );
+            git(path, &["branch", branch, &expected], None);
             let definition = Definition {
                 repository: path.to_str().unwrap().into(),
                 base_branch: branch.into(),
@@ -1176,13 +1190,22 @@ mod tests {
                 .resolve(&definition, &cancellation)
                 .await
                 .unwrap();
+            assert_eq!(commit, expected);
             let volume = provisioner
                 .version_volume(&volumes, &definition, &commit, &cancellation)
                 .await
                 .unwrap();
-            let head = git(&volume.path, &["symbolic-ref", "--short", "HEAD"], None);
-            assert_eq!(head, branch);
+            let checkout = |args: &[&str]| git(&volume.path, args, None);
+            assert_eq!(checkout(&["symbolic-ref", "--short", "HEAD"]), branch);
+            assert_eq!(checkout(&["rev-parse", "HEAD"]), expected);
+            assert_eq!(
+                stdfs::read_to_string(volume.path.join("README")).unwrap(),
+                text
+            );
+            // the cache still holds the deleted branch, and must not answer for it.
             git(path, &["branch", "-D", branch], None);
+            let gone = provisioner.resolve(&definition, &cancellation).await;
+            assert!(gone.is_err(), "{gone:?}");
         }
     }
 
