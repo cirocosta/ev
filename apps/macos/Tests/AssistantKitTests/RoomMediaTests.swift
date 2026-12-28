@@ -56,8 +56,10 @@ private func response(_ request: String) throws -> String {
         media.send(audio) { done.resume(returning: $0) }
     }
     #expect(!failed)
+    media.close()
     let received = try await reply
     #expect(received == audio)
+    await #expect(throws: CancellationError.self) { _ = try await media.receive() }
 }
 
 @Test func `a missing media socket ends a pending receive`() async {
@@ -121,7 +123,7 @@ private final class Peer: Sendable {
         while header.count < 8192, header.suffix(4) != Data("\r\n\r\n".utf8) {
             header += try readBytes(1, from: fd)
         }
-        let text = try #require(String(data: header, encoding: .ascii))
+        guard let text = String(data: header, encoding: .ascii) else { throw POSIXError(.EPROTO) }
         let reply = try Data(response(text).utf8)
         try writeBytes(reply.prefix(13), to: fd)
         usleep(20000)
@@ -130,11 +132,15 @@ private final class Peer: Sendable {
         let pong = try readBytes(2, from: fd)
         guard pong == Data([0x8A, 0x81]) else { throw POSIXError(.EPROTO) }
         let ping = try readBytes(5, from: fd)
-        #expect(ping[0] ^ ping[4] == 0x41)
+        guard ping[0] ^ ping[4] == 0x41 else { throw POSIXError(.EPROTO) }
         let packet = try readBytes(4, from: fd)
         guard packet == Data([0x82, 0xFE, 3, 208]) else { throw POSIXError(.EPROTO) }
         let mask = try readBytes(4, from: fd)
         let payload = try readBytes(LiveRoom.packetBytes, from: fd)
+        let close = try readBytes(8, from: fd)
+        guard close.prefix(2) == Data([0x88, 0x82]), close[2] ^ close[6] == 3, close[3] ^ close[7] == 232 else {
+            throw POSIXError(.EPROTO)
+        }
         return Data(payload.enumerated().map { $1 ^ mask[$0 % 4] })
     }
 

@@ -3,11 +3,13 @@ import EvKit
 import EvVoice
 import Foundation
 import Network
+import Synchronization
 
 /// Network.framework owns the WebSocket (masking, control frames, and
 /// message boundaries). Its URL handshake cannot name a Unix socket.
 final class RoomMedia: RoomSocket {
     private let connection: NWConnection
+    private let closed = Atomic(false)
 
     init(http: SocketHTTP, key: RoomKey) {
         let parameters = NWParameters.tcp
@@ -30,6 +32,7 @@ final class RoomMedia: RoomSocket {
     }
 
     func send(_ packet: Data, done: @escaping @Sendable (Bool) -> Void) {
+        guard !closed.load(ordering: .acquiring) else { return done(true) }
         let context = NWConnection.ContentContext(
             identifier: "pcm", metadata: [NWProtocolWebSocket.Metadata(opcode: .binary)],
         )
@@ -40,7 +43,8 @@ final class RoomMedia: RoomSocket {
 
     func receive() async throws -> Data? {
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { next in
+            guard !closed.load(ordering: .acquiring) else { throw CancellationError() }
+            return try await withCheckedThrowingContinuation { next in
                 connection.receiveMessage { data, context, complete, error in
                     if let error {
                         return next.resume(throwing: error)
@@ -59,7 +63,16 @@ final class RoomMedia: RoomSocket {
     }
 
     func close() {
-        connection.cancel()
+        guard !closed.exchange(true, ordering: .acquiringAndReleasing) else { return }
+        guard case .ready = connection.state else { return connection.cancel() }
+        // An EOF before DELETE is a lost media link to ev. Tell it the
+        // person hung up, even when the socket wins that race.
+        let frame = NWProtocolWebSocket.Metadata(opcode: .close)
+        frame.closeCode = .protocolCode(.normalClosure)
+        let context = NWConnection.ContentContext(identifier: "close", metadata: [frame])
+        let sent = NWConnection.SendCompletion.contentProcessed { [connection] _ in connection.cancel() }
+        connection.send(content: Data(), contentContext: context, isComplete: true, completion: sent)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { [weak connection] in connection?.cancel() }
     }
 
     var closing: String {
