@@ -353,7 +353,8 @@ impl FeedTab {
         let old_agents = std::mem::replace(&mut self.agents, caught.agents);
         self.agents_dirty = true;
         self.stale = caught.stale;
-        self.changes = caught.changes;
+        // Keep the original changes in the tab for Find. The worker
+        // trimmed its own copy to just the rows that paint differently.
         self.live_seen |= super::opened_live(&caught.next);
         // judgments of answers are made again for the rows in view
         self.judged.clear();
@@ -370,6 +371,7 @@ impl FeedTab {
         // they were of goes back to the hub as every replaced one does
         let _ = catch.garbage.send(Box::new((
             caught.surface,
+            caught.changes,
             old,
             old_groups,
             old_agents,

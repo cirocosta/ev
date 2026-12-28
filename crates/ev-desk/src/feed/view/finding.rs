@@ -119,8 +119,7 @@ impl FeedTab {
             && !search.scanning()
         {
             // the rows moved on (the answer streams): the matches follow
-            let query = search.query().to_owned();
-            search.start(self.list.rows().clone(), &query);
+            search.refresh_rows(self.list.rows().clone());
         }
         opened
     }
@@ -133,7 +132,14 @@ impl FeedTab {
         if !self.snap.rows.ptr_eq(&next.rows)
             && let Some(search) = &mut self.search
         {
-            search.mark_replay_stale(held);
+            // Both adoption paths keep the sorted, widened changes for
+            // these two snapshots. A reread starts with a new row epoch.
+            let first = if next.rows_epoch == self.snap.rows_epoch {
+                self.changes.first().map_or(0, |change| change.new.start)
+            } else {
+                0
+            };
+            search.mark_replay_stale(held, first);
         }
     }
 

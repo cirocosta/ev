@@ -801,6 +801,7 @@ fn search_tail(run: &mut Run) {
         &cancel,
         &scanned,
         &MatchSet::default(),
+        0,
     )
     .unwrap();
     scanned.store(0, Ordering::Relaxed);
@@ -810,8 +811,10 @@ fn search_tail(run: &mut Run) {
             49_999,
             answer(50_000, if hit { "A needle" } else { "A need" }),
         );
-        before =
-            run.sample(|| find::scan(&rows, "needle", CAP, &cancel, &scanned, &before).unwrap());
+        // The feed widens the edited range by one neighboring row.
+        before = run.sample(|| {
+            find::scan(&rows, "needle", CAP, &cancel, &scanned, &before, 49_998).unwrap()
+        });
         assert_eq!(before.len(), 500 + usize::from(hit));
     }
     run.note(

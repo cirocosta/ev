@@ -370,7 +370,7 @@ fn a_query_over_fifty_thousand_rows_is_scanned_on_a_worker() {
         .iter()
         .map(|(a, b)| (a.as_str(), b.as_str()))
         .collect();
-    let mut rig = Rig::with_journal(&journal(&refs));
+    let (mut rig, bus) = Rig::with_bus(&journal(&refs));
     let rows = rig.desk().feed().expect("feed").snapshot().rows.len();
     assert!(rows >= 50_000, "{rows} rows");
     search_for(&mut rig, "answer 12345");
@@ -387,11 +387,53 @@ fn a_query_over_fifty_thousand_rows_is_scanned_on_a_worker() {
         "the UI thread read {} rows of {rows}",
         search.ui_rows()
     );
+    let scanned = search.scanned();
+    bus.append(&more_turns(turns.len(), &[("more", "answer 12345 again")]));
+    rig.settle("the new answer also matches", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.found() == Some(("answer 12345", 2)))
+    });
+    assert_eq!(count(&mut rig), "1 of 2");
+    let search = rig.desk().feed().expect("feed").search().expect("search");
+    let read = search.scanned() - scanned;
+    assert!(read < 16, "the worker reread {read} rows for one turn");
     // typing more does not make the UI thread's share grow with the rows
     let before = search.ui_rows();
     search_for(&mut rig, "answer 12345 ");
     let search = rig.desk().feed().expect("feed").search().expect("search");
     assert!(search.ui_rows() - before < 6_000);
+}
+
+#[test]
+fn catching_up_a_hidden_feed_only_searches_the_new_turns_and_neighbor() {
+    let mut first = vec![("prompt", "answer"); 350];
+    first[100].1 = "needle";
+    let (mut rig, bus) = Rig::with_bus(&journal(&first));
+    search_for(&mut rig, "needle");
+    let feed = rig.desk().feed().expect("feed");
+    let rows = feed.snapshot().rows.len();
+    let scanned = feed.search().unwrap().scanned();
+    let gate = feed.catch_gate();
+    rig.desk().set_settings_open(true);
+    rig.nudge();
+    bus.append(&more_turns(first.len(), &first));
+    rig.settle("new turns available while hidden", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.slot().load().rows.len() == 2 * rows)
+    });
+    gate.hold();
+    rig.desk().set_settings_open(false);
+    rig.nudge();
+    let catching = rig.desk().feed().expect("feed").catching();
+    gate.release();
+    assert!(catching, "the tab should catch up on a worker");
+    rig.settle("both answers found after catching up", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.found() == Some(("needle", 2)))
+    });
+    assert_eq!(count(&mut rig), "1 of 2");
+    let read = rig.desk().feed().unwrap().search().unwrap().scanned() - scanned;
+    assert_eq!(read, rows as u64 + 1);
 }
 
 #[test]
