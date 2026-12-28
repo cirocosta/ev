@@ -1257,6 +1257,45 @@ mod tests {
         assert_eq!(facts.edit.unwrap().before_hash, "");
     }
     #[test]
+    fn a_search_reads_nothing_outside_its_folder() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("in");
+        let outside = directory.path().join("outside");
+        for folder in [root.join("sub"), outside.join("sub")] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        // more than two batches, so the walk runs ahead of the matching.
+        for index in 0..300 {
+            fs::write(root.join(format!("sub/{index:03}")), "needle in").unwrap();
+        }
+        fs::write(outside.join("sub/secret"), "needle outside").unwrap();
+        symlink(&outside, root.join("folder")).unwrap();
+        symlink(outside.join("sub/secret"), root.join("file")).unwrap();
+        symlink("../../outside/sub", root.join("sub/up")).unwrap();
+        let tools = set(&root);
+        for limit in [1, 299, 300, 1000] {
+            let result = run(
+                &tools,
+                "grep_files",
+                json!({"query":"needle","limit":limit}),
+            );
+            assert!(!result.failed);
+            assert!(!result.text.contains("outside"), "{}", result.text);
+            let facts = result.facts.unwrap().search.unwrap();
+            assert_eq!(facts.matches, limit.min(300));
+            assert_eq!(facts.limited, limit < 300);
+            assert!(!result.text.contains("skipped"), "nothing was refused");
+        }
+        // a folder that can't be searched is a failure, not an empty one.
+        for path in ["gone", "sub/000/deeper"] {
+            let refused = run(&tools, "grep_files", json!({"query":"needle","path":path}));
+            assert!(refused.failed, "{path}: {}", refused.text);
+        }
+        let absent = run(&tools, "grep_files", json!({"query":"nowhere"}));
+        assert!(!absent.failed);
+        assert_eq!(absent.text, "no matches");
+    }
+    #[test]
     fn search_skips_private_trees_symlinks_and_binary() {
         let directory = tempfile::tempdir().unwrap();
         let tools = set(directory.path());
