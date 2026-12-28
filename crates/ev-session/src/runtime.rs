@@ -1659,6 +1659,7 @@ impl Session {
                     delay.as_secs_f64()
                 );
                 let retry = ev_protocol::ProviderRetry {
+                    id: Some(new_id()),
                     attempt,
                     limit,
                     delay_ms: delay.as_millis().try_into().unwrap_or(u64::MAX),
@@ -2511,12 +2512,10 @@ mod compaction_tests {
             .find(|e| e["type"] == "live")
             .unwrap();
         assert_eq!(reset["live"]["text"], "");
-        assert_eq!(
-            reset["live"]["status"]["provider_retry"],
-            json!({
-                "attempt": 2, "limit": 5, "delay_ms": 2000, "reason": "overloaded"
-            })
-        );
+        let announced = &reset["live"]["status"]["provider_retry"];
+        assert!(announced["id"].as_str().is_some_and(|id| !id.is_empty()));
+        assert_eq!(announced["delay_ms"], 2000);
+        assert_eq!(announced["limit"], 5);
         assert_eq!(
             reset["live"]["lineage"],
             subscription.live["live"]["lineage"]
@@ -2529,6 +2528,7 @@ mod compaction_tests {
         );
         let late = session.subscribe(0).unwrap();
         let retry = &late.live["live"]["status"]["provider_retry"];
+        assert_eq!(retry["id"], announced["id"]);
         assert_eq!(retry["attempt"], 2);
         assert_eq!(retry["reason"], "overloaded");
         assert!(
