@@ -58,6 +58,7 @@ package final class Notebook {
     package let daemon: Daemon
     let outbox: Outbox
     var pendingQuestions: [QuestionSend] = []
+    var sendingQuestion: String?
     var questionBusy = false
     package private(set) var catalog: Catalog?
     package private(set) var selection: AssistantID = .primary

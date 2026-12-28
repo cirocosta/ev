@@ -43,7 +43,19 @@ extension Daemon {
 package extension Notebook {
     var savedQuestions: [QuestionSend] {
         guard let owner = catalog?.host.owner, !suspended else { return [] }
-        return pendingQuestions.filter { $0.target.domain == owner }
+        return pendingQuestions.filter { $0.target.domain == owner && $0.id != sendingQuestion }
+    }
+
+    /// A later connection may see the receipt that the original request
+    /// missed. Leave uncertain actions available for an explicit retry.
+    func checkSavedQuestions() async {
+        guard let page, page.connected else { return }
+        for send in savedQuestions where send.target == page.target {
+            guard !Task.isCancelled, self.page === page, page.connected, !questionBusy else { return }
+            guard await (try? daemon.resolution(of: send)) != nil else { continue }
+            guard !Task.isCancelled, !questionBusy, pendingQuestions.contains(send) else { return }
+            try? await remove(send)
+        }
     }
 
     func respond(_ action: AsyncAction, to card: AsyncQuestionItem, on page: Page) async throws -> Delivery {
@@ -54,6 +66,8 @@ package extension Notebook {
         defer { questionBusy = false }
         let send = try await daemon.prepare(action, for: card, in: view)
         guard current(card, on: page) else { throw DaemonError.invalid("This question changed.") }
+        sendingQuestion = send.id
+        defer { sendingQuestion = nil }
         return try await deliver(send, retry: false)
     }
 

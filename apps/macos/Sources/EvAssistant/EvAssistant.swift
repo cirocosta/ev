@@ -169,6 +169,9 @@ struct Home: View {
                 await book.refresh()
             }
         }
+        .task(id: book.page?.connected == true ? book.page?.id : nil) {
+            await book.checkSavedQuestions()
+        }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { value in
             width = value
             if value < 1020, tasks, columns != .detailOnly {
