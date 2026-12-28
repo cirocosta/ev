@@ -59,7 +59,13 @@ struct VoiceMeter: NSViewRepresentable {
         private var mode = Display.paused
         private var quietSince: CFTimeInterval?
         private var reduce = false
-        private let trace = CAShapeLayer()
+        /// Let AppKit batch samples with the rest of the frame. Only the
+        /// explicit transitions between microphone states should animate.
+        private let trace: CAShapeLayer = {
+            let layer = CAShapeLayer()
+            layer.actions = ["path": NSNull(), "strokeColor": NSNull(), "bounds": NSNull(), "position": NSNull()]
+            return layer
+        }()
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -167,10 +173,7 @@ struct VoiceMeter: NSViewRepresentable {
                 path.move(to: CGPoint(x: x, y: bounds.midY - y))
                 path.addLine(to: CGPoint(x: x, y: bounds.midY + y))
             }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
             trace.path = path
-            CATransaction.commit()
         }
 
         private func restingHeight(_ x: Double, at time: Double) -> Double {
