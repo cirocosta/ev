@@ -197,8 +197,9 @@ pub trait Host {
 
     /// Whether `defer` accepts a call to `name`: a read this host can run out
     /// of order. The answer is an input of the run like a reply is, so a
-    /// host can fail to give one.
-    fn can_defer(&mut self, _name: &str) -> Result<bool, String> {
+    /// host can fail to give one. `from_call` is true for an implicit map
+    /// batch, which a host may decline while still supporting explicit defer.
+    fn can_defer(&mut self, _name: &str, _from_call: bool) -> Result<bool, String> {
         Ok(false)
     }
 
@@ -219,6 +220,9 @@ pub struct DeferredCall {
     pub recipe: u32,
     pub name: String,
     pub arguments: String,
+    /// A map generated this request from an ordinary call.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_call: bool,
 }
 
 /// A durably completed reply, associated by identity rather than completion order.

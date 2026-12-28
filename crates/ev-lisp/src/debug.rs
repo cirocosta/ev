@@ -83,8 +83,8 @@ struct Point {
 }
 
 enum Kind {
-    /// Stops before the op.
-    Break(u32),
+    /// Stops before an op, or a copy of the same source form.
+    Break(u32, bool),
     /// Stops after any of these ops wrote its slot.
     Watch(Vec<(u32, u32)>),
 }
@@ -133,7 +133,15 @@ impl Tracer<'_> {
     fn check(&self, pc: usize) -> Option<Hit> {
         for point in self.points {
             match &point.kind {
-                Kind::Break(at) if *at as usize == pc => return Some(Hit::Break(point.id)),
+                Kind::Break(at, by_span) => {
+                    let mark = self.marks[*at as usize];
+                    let here = self.marks[pc];
+                    if *at as usize == pc
+                        || (*by_span && here.stop && (here.at, here.end) == (mark.at, mark.end))
+                    {
+                        return Some(Hit::Break(point.id));
+                    }
+                }
                 Kind::Watch(writers) => {
                     let wrote = self.previous.and_then(|previous| {
                         let (_, slot) = writers.iter().find(|(at, _)| *at as usize == previous)?;
@@ -146,7 +154,6 @@ impl Tracer<'_> {
                         return Some(Hit::Watch(point.id, slot));
                     }
                 }
-                Kind::Break(_) => {}
             }
         }
         let stop = self.marks[pc].stop;
@@ -605,7 +612,7 @@ impl<'a> Debugger<'a> {
                     .program
                     .bindings
                     .iter()
-                    .find(|binding| binding.start > at)
+                    .find(|binding| binding.start > at && !binding.name.is_empty())
                     .map_or("", |binding| &*binding.name);
                 format!("{form} {item}")
             }
@@ -618,7 +625,7 @@ impl<'a> Debugger<'a> {
         let pc = to_u32(self.machine.pc);
         let mut seen: Vec<&Binding> = Vec::new();
         for binding in &self.program.bindings {
-            if binding.from <= pc && pc < binding.to {
+            if !binding.name.is_empty() && binding.from <= pc && pc < binding.to {
                 seen.retain(|other| other.name != binding.name);
                 seen.push(binding);
             }
@@ -797,8 +804,12 @@ impl<'a> Debugger<'a> {
         let Some(pc) = found else {
             return format!("no form to stop at for {place}");
         };
+        let by_span = line.is_some();
         let (line, column) = self.line_column(marks[pc as usize].at);
-        let id = self.add_point(format!("line {line}, column {column}"), Kind::Break(pc));
+        let id = self.add_point(
+            format!("line {line}, column {column}"),
+            Kind::Break(pc, by_span),
+        );
         format!("breakpoint {id} at line {line}, column {column}")
     }
 
@@ -879,7 +890,7 @@ impl<'a> Debugger<'a> {
         self.points
             .iter()
             .map(|point| match point.kind {
-                Kind::Break(_) => format!("{}  break at {}", point.id, point.label),
+                Kind::Break(..) => format!("{}  break at {}", point.id, point.label),
                 Kind::Watch(_) => format!("{}  watch {}", point.id, point.label),
             })
             .collect::<Vec<_>>()

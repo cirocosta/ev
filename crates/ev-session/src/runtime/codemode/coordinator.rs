@@ -177,6 +177,7 @@ fn execute(work: Work, cancel: &AtomicBool, demanded: Instant) -> Observation {
 pub(super) struct Demand {
     stage: u32,
     max_reply_bytes: usize,
+    from_calls: bool,
     clock: Instant,
     at: Time,
 }
@@ -185,9 +186,15 @@ impl Demand {
         Self {
             stage,
             max_reply_bytes,
+            from_calls: false,
             clock: Instant::now(),
             at: chrono::Utc::now().into(),
         }
+    }
+
+    pub(super) fn with_call_origin(mut self, from_calls: bool) -> Self {
+        self.from_calls = from_calls;
+        self
     }
 }
 
@@ -217,6 +224,7 @@ fn run_with(
     let Demand {
         stage,
         max_reply_bytes,
+        from_calls,
         clock: demanded,
         at: demanded_at,
     } = demand;
@@ -226,7 +234,9 @@ fn run_with(
     if requests.is_empty() {
         return Ok(Vec::new());
     }
-    let mut reservations = budget.reserve(requests.len())?;
+    let mut reservations = (!from_calls)
+        .then(|| budget.reserve(requests.len()))
+        .transpose()?;
     let (send, receive) = mpsc::channel();
     let mut jobs = Jobs {
         cancel: Arc::new(AtomicBool::new(false)),
@@ -248,7 +258,9 @@ fn run_with(
         while let Ok(index) = receive.try_recv() {
             let mut observation = jobs.join(index);
             active -= 1;
-            reservations.complete();
+            if let Some(reservations) = &mut reservations {
+                reservations.complete();
+            }
             let admission = &admissions[index];
             if observation.result.failed && !observation.result.cancelled {
                 let message = format!(
@@ -346,7 +358,9 @@ fn run_with(
                     Err(error) => {
                         jobs.jobs.push(None);
                         drop(permit);
-                        reservations.complete();
+                        if let Some(reservations) = &mut reservations {
+                            reservations.complete();
+                        }
                         let mut observation = Observation::not_started(format!(
                             "could not start read worker: {error}"
                         ));
