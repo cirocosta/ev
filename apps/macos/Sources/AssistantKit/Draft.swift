@@ -39,6 +39,7 @@ package final class Draft: Identifiable {
     }
 
     private var uploads: [ImageSource] = []
+    @ObservationIgnored private var imageTask: Task<Void, Never>?
     private var screenshots = 0
     package var uploading: Bool {
         !uploads.isEmpty
@@ -59,8 +60,8 @@ package final class Draft: Identifiable {
         let start = !uploading
         uploads += sources
         guard start else { return }
-        Task {
-            while let source = uploads.first {
+        imageTask = Task {
+            while !Task.isCancelled, let source = uploads.first {
                 do {
                     let image: Attachment
                     switch source {
@@ -68,10 +69,17 @@ package final class Draft: Identifiable {
                         image = try await daemon.upload(url, to: target)
                     case let .screenshot(bytes):
                         screenshots += 1
-                        image = try await daemon.screenshot(bytes, number: screenshots, to: target)
+                        let result = try await daemon.screenshot(bytes, number: screenshots, to: target)
+                        guard !Task.isCancelled else { return }
+                        image = result.attachment
+                        if result.resized {
+                            notice = "\(image.name) resized to \(image.width) × \(image.height) pixels."
+                        }
                     }
+                    guard !Task.isCancelled else { return }
                     attachments.append(image)
                 } catch {
+                    guard !Task.isCancelled else { return }
                     notice = "Could not attach image. \(error.localizedDescription)"
                 }
                 uploads.removeFirst()
@@ -235,6 +243,9 @@ package final class Draft: Identifiable {
         }
         outbound = nil
         if discard {
+            imageTask?.cancel()
+            uploads.removeAll()
+            screenshots = 0
             text = ""
             attachments = []
         }

@@ -31,9 +31,12 @@ package extension Daemon {
         return try await upload(bytes, name: url.lastPathComponent, to: target)
     }
 
-    @concurrent func screenshot(_ bytes: Data, number: Int, to target: Target) async throws -> Attachment {
+    @concurrent func screenshot(
+        _ bytes: Data, number: Int, to target: Target,
+    ) async throws -> (attachment: Attachment, resized: Bool) {
         let image = try PasteImage(bytes)
-        return try await upload(image.bytes, name: "Screenshot \(number)." + image.suffix, to: target)
+        let attachment = try await upload(image.bytes, name: "Screenshot \(number)." + image.suffix, to: target)
+        return (attachment, image.resized)
     }
 
     private func upload(_ bytes: Data, name: String, to target: Target) async throws -> Attachment {
@@ -76,6 +79,7 @@ package extension Daemon {
 struct PasteImage {
     let bytes: Data
     let suffix: String
+    let resized: Bool
 
     init(_ data: Data) throws {
         guard data.count <= 64 << 20 else { throw DaemonError.invalid("Paste an image up to 64 MiB.") }
@@ -86,25 +90,42 @@ struct PasteImage {
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
               width > 0, height > 0
         else { throw DaemonError.invalid("Could not read the pasted image.") }
-        if data.count <= blobLimit, max(width, height) <= 8192,
+        let edge = max(width, height)
+        if data.count <= blobLimit, edge <= 8192,
            let ext = ["public.png": "png", "public.jpeg": "jpg", "com.compuserve.gif": "gif"][type]
         {
             bytes = data
             suffix = ext
+            resized = false
             return
         }
+        guard ["public.png", "public.jpeg", "public.tiff"].contains(type), edge <= 16384,
+              width * height <= 8192 * 8192
+        else { throw DaemonError.invalid("Try a smaller screenshot.") }
+        suffix = "png"
+        if type == "public.tiff", edge <= 8192 {
+            let png = try Self.encode(source, limit: edge)
+            if png.count <= blobLimit {
+                bytes = png
+                resized = false
+                return
+            }
+        }
+        bytes = try Self.encode(source, limit: 2048)
+        resized = edge > 2048
+    }
+
+    private static func encode(_ source: CGImageSource, limit: Int) throws -> Data {
         let png = NSMutableData()
-        guard ["public.png", "public.jpeg", "public.tiff"].contains(type),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                  kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceCreateThumbnailWithTransform: true,
-                  kCGImageSourceThumbnailMaxPixelSize: 2048,
-              ] as CFDictionary),
-              let output = CGImageDestinationCreateWithData(png, "public.png" as CFString, 1, nil)
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: limit,
+        ] as CFDictionary),
+            let output = CGImageDestinationCreateWithData(png, "public.png" as CFString, 1, nil)
         else { throw DaemonError.invalid("Could not convert the pasted image. Try a smaller screenshot.") }
         CGImageDestinationAddImage(output, image, nil)
         guard CGImageDestinationFinalize(output) else { throw DaemonError.invalid("Could not make a PNG.") }
-        bytes = png as Data
-        suffix = "png"
+        return png as Data
     }
 }

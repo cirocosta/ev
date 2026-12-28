@@ -208,7 +208,7 @@ func `the composer expands as a line wraps`(width: Double) throws {
 @MainActor @Test func `a TIFF screenshot becomes PNG without a temporary file`() throws {
     let pixel = NSBitmapImageRep(
         bitmapDataPlanes: nil,
-        pixelsWide: 2,
+        pixelsWide: 3000,
         pixelsHigh: 3,
         bitsPerSample: 8,
         samplesPerPixel: 4,
@@ -223,7 +223,54 @@ func `the composer expands as a line wraps`(width: Double) throws {
     #expect(png.suffix == "png")
     #expect(png.bytes.starts(with: [137, 80, 78, 71]))
     let result = try #require(NSBitmapImageRep(data: png.bytes))
-    #expect(result.pixelsWide == 2)
+    #expect(result.pixelsWide == 3000)
     #expect(result.pixelsHigh == 3)
     #expect(throws: DaemonError.self) { try PasteImage(Data("wrong".utf8)) }
+}
+
+@MainActor @Test func `a spreadsheet paste prefers the copied text over its preview`() throws {
+    let ui = try DraftWindow(width: 510)
+    defer { ui.window.contentView = nil }
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try #require(board.setData(Data([1]), forType: .png))
+    try #require(board.setString("Count\tTime", forType: .string))
+    #expect(ui.editor.readSelection(from: board))
+    #expect(ui.draft.text == "Count\tTime")
+    #expect(ui.draft.notice == nil)
+}
+
+@MainActor @Test func `a cleared draft removes marked text and the last undo group`() throws {
+    let ui = try DraftWindow(width: 600)
+    defer { ui.window.contentView = nil }
+    ui.type("Draft ")
+    let field = ui.editor
+    field.setMarkedText(
+        "入力",
+        selectedRange: NSRange(location: 2, length: 0),
+        replacementRange: NSRange(location: NSNotFound, length: 0),
+    )
+    try #require(field.hasMarkedText())
+    ui.draft.text = ""
+    ui.settle()
+    #expect(!field.hasMarkedText())
+    #expect(field.string.isEmpty)
+    #expect(field.undoManager?.canUndo == false)
+    ui.type("OK")
+    #expect(ui.draft.text == "OK")
+}
+
+@MainActor @Test func `discarding a draft cancels unsent image work`() async throws {
+    let sample = SampleChapter()
+    let temp = TemporaryOutbox()
+    let draft = try Draft(target: sample.view().target, outbox: temp.store)
+    let daemon = Daemon(socket: temp.directory.appending(path: "ev.sock").path)
+    draft.text = "Discard this draft"
+    draft.attach([.screenshot(Data())], via: daemon)
+    try #require(draft.uploading)
+    await draft.edit(discard: true)
+    #expect(!draft.uploading)
+    try await Task.sleep(for: .milliseconds(20))
+    #expect(draft.notice == nil)
+    #expect(!draft.hasContent)
 }

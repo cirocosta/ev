@@ -9,6 +9,7 @@ final class DraftText: NSTextView {
         .png, .init(UTType.jpeg.identifier), .init(UTType.gif.identifier), .tiff,
     ]
     private let history = UndoManager()
+    private var replacing = false
     var attach: ([Data]) -> Void = { _ in }
     var changed: (String) -> Void = { _ in }
     var submit: () -> Void = {}
@@ -18,7 +19,8 @@ final class DraftText: NSTextView {
     }
 
     override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
-        Self.pictures + super.readablePasteboardTypes
+        // A spreadsheet selection can come with a rendered preview.
+        super.readablePasteboardTypes + Self.pictures
     }
 
     override func readSelection(from board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
@@ -35,11 +37,20 @@ final class DraftText: NSTextView {
 
     override func didChangeText() {
         super.didChangeText()
-        changed(string)
+        if !replacing {
+            changed(string)
+        }
     }
 
     func replace(_ text: String) {
-        guard text != string, !hasMarkedText() else { return }
+        guard text != string else { return }
+        // Unmarking can call didChangeText with the old draft.
+        replacing = true
+        defer { replacing = false }
+        if hasMarkedText() {
+            inputContext?.discardMarkedText()
+            unmarkText()
+        }
         history.removeAllActions()
         string = text
         let end = NSRange(location: text.utf16.count, length: 0)
@@ -49,7 +60,7 @@ final class DraftText: NSTextView {
 
     override func keyDown(with event: NSEvent) {
         guard event.keyCode == 36 || event.keyCode == 76,
-              event.modifierFlags.isDisjoint(with: [.shift, .option, .control]), !hasMarkedText()
+              event.modifierFlags.isDisjoint(with: [.shift, .option]), !hasMarkedText()
         else { return super.keyDown(with: event) }
         if isEditable, !event.isARepeat {
             submit()
