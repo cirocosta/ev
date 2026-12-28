@@ -8,9 +8,8 @@
 //! the parts that differ from the session's settings, then the
 //! `Submit`. An accepted send clears the pick; a failed one keeps it.
 //!
-//! The lists come from `Hub::models`. Sessions keep their authoritative
-//! provider with model and effort; Home may infer a provider for defaults
-//! that name only a model.
+//! The lists come from `Hub::models`. Home uses the server's default
+//! provider, model and effort until the reader stages a pick.
 //!
 //! Home uses the same pickers before a session exists, with the models of
 //! unavailable providers listed but disabled, menus that open above the
@@ -92,18 +91,6 @@ impl Staged {
     }
 }
 
-/// The provider whose models list `model`, or Codex when the lists name
-/// none (an older server's historical empty name).
-pub fn provider_of(models: Option<&Models>, model: &str) -> String {
-    models
-        .and_then(|m| {
-            m.providers
-                .iter()
-                .find(|p| p.models.iter().any(|x| x == model))
-        })
-        .map_or_else(String::new, |p| p.name.clone())
-}
-
 /// What the next send changes: the staged parts that differ from the
 /// session's settings. A provider that differs brings its model with it.
 pub fn change(staged: &Staged, provider: &str, model: &str, effort: &str) -> Option<Command> {
@@ -145,7 +132,8 @@ pub fn provider_label(provider: &str) -> &str {
 pub struct Facts<'a> {
     pub models: Option<&'a Models>,
     pub staged: &'a Staged,
-    /// The session's own model and effort.
+    /// The server's default provider, model and effort.
+    pub provider: &'a str,
     pub model: &'a str,
     pub effort: &'a str,
     /// The providers that cannot run a turn, by name, with why: their
@@ -159,6 +147,14 @@ pub struct Facts<'a> {
 }
 
 impl Facts<'_> {
+    fn current_provider(&self) -> &str {
+        if self.staged.provider.is_empty() {
+            self.provider
+        } else {
+            &self.staged.provider
+        }
+    }
+
     pub(crate) fn model_label(&self) -> &str {
         let m = if self.staged.model.is_empty() {
             self.model
@@ -347,11 +343,7 @@ fn menu(
 }
 
 fn model_rows(ui: &mut Ui, styles: &Styles, models: &Models, facts: &Facts, out: &mut Out) -> bool {
-    let current_provider = if facts.staged.provider.is_empty() {
-        provider_of(Some(models), facts.model)
-    } else {
-        facts.staged.provider.clone()
-    };
+    let current_provider = facts.current_provider();
     let current_model = if facts.staged.model.is_empty() {
         facts.model
     } else {
@@ -359,17 +351,6 @@ fn model_rows(ui: &mut Ui, styles: &Styles, models: &Models, facts: &Facts, out:
     };
     let mut row = 0u64;
     let mut chosen = false;
-    if models.providers.is_empty() {
-        for model in &models.models {
-            row += 1;
-            let on = *model == current_model;
-            if item(ui, styles, row, model, on) {
-                out.model = Some((String::new(), model.clone()));
-                chosen = true;
-            }
-        }
-        return chosen;
-    }
     for provider in models.providers.iter().filter(|p| !p.models.is_empty()) {
         let head = Id::new("head").with(row);
         Popup::MENU.section(ui, styles, head, provider_label(&provider.name));
@@ -405,11 +386,7 @@ fn effort_rows(
     facts: &Facts,
     out: &mut Out,
 ) -> bool {
-    let provider = if facts.staged.provider.is_empty() {
-        provider_of(Some(models), facts.model)
-    } else {
-        facts.staged.provider.clone()
-    };
+    let provider = facts.current_provider();
     let current = if facts.staged.effort.is_empty() {
         facts.effort
     } else {
@@ -421,7 +398,7 @@ fn effort_rows(
     } else {
         &facts.staged.model
     };
-    for (at, effort) in models.efforts_for(&provider, model).iter().enumerate() {
+    for (at, effort) in models.efforts_for(provider, model).iter().enumerate() {
         if item(ui, styles, at as u64, effort, effort == current) {
             out.effort = Some(effort.clone());
             chosen = true;
@@ -486,24 +463,19 @@ mod tests {
 
     fn models() -> Models {
         Models {
-            models: vec![],
-            efforts: vec![
-                "minimal".into(),
-                "low".into(),
-                "medium".into(),
-                "high".into(),
-            ],
             providers: vec![
                 Provider {
                     name: "codex".into(),
                     models: vec!["gpt-a".into(), "gpt-b".into()],
-                    efforts: None,
+                    efforts: ["minimal", "low", "medium", "high"]
+                        .map(String::from)
+                        .to_vec(),
                     ..Default::default()
                 },
                 Provider {
                     name: "claude".into(),
                     models: vec!["opus".into()],
-                    efforts: Some(vec!["low".into(), "medium".into(), "high".into()]),
+                    efforts: vec!["low".into(), "medium".into(), "high".into()],
                     ..Default::default()
                 },
             ],
@@ -575,19 +547,12 @@ mod tests {
     }
 
     #[test]
-    fn the_session_provider_is_the_one_that_lists_its_model() {
-        let m = models();
-        assert_eq!(provider_of(Some(&m), "opus"), "claude");
-        assert_eq!(provider_of(Some(&m), "unknown"), "");
-        assert_eq!(provider_of(None, "opus"), "");
-    }
-
-    #[test]
     fn labels_fall_back_to_the_product_words() {
         let staged = Staged::default();
         let f = Facts {
             models: None,
             staged: &staged,
+            provider: "",
             model: "",
             effort: "",
             blocked: &[],

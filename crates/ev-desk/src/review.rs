@@ -1877,7 +1877,6 @@ impl Desk {
                     self.show_view(existing);
                 }
             } else {
-                self.claim_resource(Resource::View(serial));
                 self.tabs_changed();
             }
         }

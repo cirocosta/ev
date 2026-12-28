@@ -7,7 +7,7 @@ use ev_protocol::terminal::{self as wire, Frame, Input};
 use futures_util::{SinkExt, StreamExt};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
@@ -20,7 +20,7 @@ const QUEUED_BYTES: usize = 128 << 10;
 /// it a sleeping laptop or a dropped route shows a frozen screen until TCP
 /// gives up, which can take many minutes.
 const LIVENESS: std::time::Duration = std::time::Duration::from_secs(15);
-/// The inflate stream of an attachment whose server agreed to deflate.
+/// The inflate stream of an attachment that requested deflate.
 struct Inflate(Option<flate2::Decompress>);
 impl Inflate {
     fn new(enabled: bool) -> Self {
@@ -85,16 +85,11 @@ pub struct TerminalInput {
     attachment: Arc<AtomicU64>,
     sequence: Arc<AtomicU64>,
     budget: Arc<AtomicUsize>,
-    /// whether the server answered the attachment with
-    /// [`wire::APPEARANCE_HEADER`], known before the attachment is.
-    appearance: Arc<AtomicBool>,
     // a mutex orders concurrent producers without any network work inside it.
     order: Arc<std::sync::Mutex<()>>,
 }
 impl TerminalInput {
-    /// Queues `input`. An appearance change to a server that does not take
-    /// one is dropped: that server keeps the dark colors it always had,
-    /// and would refuse the attachment for a command it cannot decode.
+    /// Queues `input` for the current attachment.
     pub fn send(&self, input: Input) -> Result<(), Error> {
         let _order = self.order.lock().unwrap();
         let attachment = self.attachment.load(Ordering::Acquire);
@@ -102,9 +97,6 @@ impl TerminalInput {
             return Err(Error::Invalid(
                 "terminal has not attached; input was not sent".into(),
             ));
-        }
-        if matches!(input, Input::Appearance(_)) && !self.appearance.load(Ordering::Acquire) {
-            return Ok(());
         }
         let sequence = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
         let bytes = wire::Command {
@@ -147,7 +139,7 @@ impl Drop for TerminalConnection {
 }
 impl Client {
     /// Creates the terminal `request` names, its shell started with the
-    /// default colors of `appearance`. An older server ignores it.
+    /// default colors of `appearance`.
     pub fn create_terminal(
         &self,
         request: &wire::Create,
@@ -185,17 +177,16 @@ impl Client {
             return Err(Error::Invalid("invalid terminal id".into()));
         }
         let request = request(&self.endpoint, &self.id, id, appearance)?;
+        let deflate = request.headers().contains_key(wire::DEFLATE_HEADER);
         let (sender, incoming) = mpsc::channel(64);
         let (frames, receiver) = async_channel::bounded(2);
         let cancel = CancellationToken::new();
         let attachment = Arc::new(AtomicU64::new(0));
-        let agreed = Arc::new(AtomicBool::new(false));
         let input = TerminalInput {
             sender,
             attachment: attachment.clone(),
             sequence: Arc::default(),
             budget: Arc::default(),
-            appearance: agreed.clone(),
             order: Arc::default(),
         };
         let endpoint = self.endpoint.clone();
@@ -204,10 +195,8 @@ impl Client {
             tokio::select! {
                 ()=stopping.cancelled()=>{},
                 result=async {
-                    let (stream,agreement)=tokio::time::timeout(std::time::Duration::from_secs(10),connect(endpoint,request)).await.map_err(|_|"terminal connection timed out".to_owned())??;
-                    // stored before the first state makes input possible.
-                    agreed.store(agreement.appearance,Ordering::Release);
-                    exchange(stream,incoming,&frames,attachment,Inflate::new(agreement.deflate),LIVENESS).await
+                    let stream=tokio::time::timeout(std::time::Duration::from_secs(10),connect(endpoint,request)).await.map_err(|_|"terminal connection timed out".to_owned())??;
+                    exchange(stream,incoming,&frames,attachment,Inflate::new(deflate),LIVENESS).await
                 }=>{if let Err(error)=result{tokio::select!{()=stopping.cancelled()=>{},_=frames.send(Err(error))=>{}}}},
             }
         });
@@ -230,9 +219,14 @@ fn request(
         appearance.as_str()
     );
     let mut request = websocket::request(endpoint, client, &path)?;
-    // a local socket carries a megabyte faster than it is deflated; a
-    // remote path is where the bytes cost.
-    if matches!(endpoint, Endpoint::Remote { .. }) {
+    // compression pays for its CPU cost on network paths, not local ones.
+    let host = request.uri().host().unwrap_or_default();
+    let loopback = host.trim_end_matches('.').eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback());
+    if !matches!(endpoint, Endpoint::Socket(_)) && !loopback {
         request.headers_mut().insert(
             wire::DEFLATE_HEADER,
             tokio_tungstenite::tungstenite::http::HeaderValue::from_static("1"),
@@ -240,40 +234,25 @@ fn request(
     }
     Ok(request)
 }
-/// What the server agreed to in its answer to the attachment.
-struct Agreement {
-    deflate: bool,
-    appearance: bool,
-}
 async fn connect(
     endpoint: Endpoint,
     request: tokio_tungstenite::tungstenite::http::Request<()>,
-) -> Result<(Socket, Agreement), String> {
+) -> Result<Socket, String> {
     connect_with(endpoint, request, Some(tls_connector())).await
 }
 async fn connect_with(
     endpoint: Endpoint,
     request: tokio_tungstenite::tungstenite::http::Request<()>,
     connector: Option<tokio_tungstenite::Connector>,
-) -> Result<(Socket, Agreement), String> {
+) -> Result<Socket, String> {
     let config = WebSocketConfig::default()
         .max_message_size(Some(wire::MAX_FRAME))
         .max_frame_size(Some(wire::MAX_FRAME))
         .write_buffer_size(0)
         .max_write_buffer_size(wire::MAX_INPUT + 1024);
-    // only a server that agrees deflates: an older one answers without it.
     websocket::connect(endpoint, request, config, connector)
         .await
-        .map(|(ws, response)| {
-            let agreed = |header| response.headers().contains_key(header);
-            (
-                ws,
-                Agreement {
-                    deflate: agreed(wire::DEFLATE_HEADER),
-                    appearance: agreed(wire::APPEARANCE_HEADER),
-                },
-            )
-        })
+        .map(|(ws, _)| ws)
         .map_err(|e| format!("terminal WebSocket: {e}"))
 }
 /// Writes queued input in order, the newest revision the viewer took, and
@@ -491,6 +470,40 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn terminal_compression_depends_on_address_not_discovery() {
+        let discovered = crate::machine_client(
+            &serde_json::from_value(serde_json::json!({
+                "name": "discovered", "url": "http://100.70.24.49:7448"
+            }))
+            .unwrap(),
+            "test",
+        )
+        .unwrap();
+        for (endpoint, compressed) in [
+            (discovered.endpoint, true),
+            (Endpoint::Tcp("tailnet.example:7448".into()), true),
+            (Endpoint::Tcp("[fd7a:115c:a1e0::1]:7448".into()), true),
+            (Endpoint::Tcp("[::1]:7448".into()), false),
+            (Endpoint::Tcp("[::ffff:127.0.0.1]:7448".into()), false),
+            (Endpoint::Tcp("127.0.0.2:7448".into()), false),
+            (Endpoint::Tcp("localhost:7448".into()), false),
+            (
+                Client::remote("https://127.0.0.1:7448", "secret", "test")
+                    .unwrap()
+                    .endpoint,
+                false,
+            ),
+        ] {
+            let r = request(&endpoint, "test", "0123", wire::Appearance::Light).unwrap();
+            assert_eq!(
+                r.headers().contains_key(wire::DEFLATE_HEADER),
+                compressed,
+                "{endpoint:?}"
+            );
+        }
+    }
+
     fn tls_fixture() -> (Arc<rustls::ServerConfig>, Arc<rustls::ClientConfig>) {
         let rcgen::CertifiedKey { cert, signing_key } =
             rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
@@ -571,7 +584,7 @@ mod tests {
                 .unwrap()
                 .block_on(connect_with(endpoint, request, connector));
             if mode == 0 {
-                let (mut ws, _) = result.unwrap();
+                let mut ws = result.unwrap();
                 let message = crate::http::runtime()
                     .unwrap()
                     .block_on(ws.next())
@@ -658,26 +671,6 @@ mod tests {
         assert!(Inflate::new(true).frame(&[0xff; 64]).is_err());
     }
     #[test]
-    fn an_appearance_change_reaches_only_a_server_that_takes_one() {
-        let (sender, mut receiver) = mpsc::channel(4);
-        let input = TerminalInput {
-            sender,
-            attachment: Arc::new(AtomicU64::new(1)),
-            sequence: Arc::default(),
-            budget: Arc::default(),
-            appearance: Arc::default(),
-            order: Arc::default(),
-        };
-        let light = Input::Appearance(wire::Appearance::Light);
-        // an older server would refuse the attachment for it.
-        input.send(light.clone()).unwrap();
-        assert!(receiver.try_recv().is_err());
-        input.appearance.store(true, Ordering::Release);
-        input.send(light.clone()).unwrap();
-        let sent = wire::Command::decode(&receiver.try_recv().unwrap().bytes).unwrap();
-        assert_eq!((sent.attachment, sent.input), (1, light));
-    }
-    #[test]
     fn input_admission_rejects_oversized_paste_before_queueing() {
         let (sender, mut receiver) = mpsc::channel(4);
         let input = TerminalInput {
@@ -685,7 +678,6 @@ mod tests {
             attachment: Arc::new(AtomicU64::new(1)),
             sequence: Arc::default(),
             budget: Arc::default(),
-            appearance: Arc::default(),
             order: Arc::default(),
         };
         assert!(

@@ -1621,11 +1621,10 @@ pub(crate) fn session_settings(
         && (args.get("provider") != settings.provider || settings.model.is_empty())
     {
         let models = client.models()?;
-        if !models.providers.is_empty()
-            && !models
-                .providers
-                .iter()
-                .any(|provider| provider.name == args.get("provider"))
+        if !models
+            .providers
+            .iter()
+            .any(|provider| provider.name == args.get("provider"))
         {
             return Err(Error::Usage("unknown provider connection".into()));
         }
@@ -2189,6 +2188,7 @@ fn follow_turn(
                     say!("{}", crate::terminal::child_activity(activity));
                 }
             }
+            TYPE_LIVE if owned => crate::turn::report_retry(&event),
             TYPE_MESSAGE | TYPE_CODEMODE_CALL | TYPE_STATUS if owned => observe(&event)?,
             TYPE_QUESTION if owned => {
                 unattended_question(client, session, event.question.as_deref(), resume)?;

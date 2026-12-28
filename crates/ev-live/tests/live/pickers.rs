@@ -65,10 +65,10 @@ fn models(hub: &Hub, machine: &str) -> Result<Arc<Models>, RequestError> {
 fn models_come_from_the_machine_and_are_asked_once_in_a_short_while() {
     let (server, hub) = rig();
     let first = models(&hub, "local").expect("the models");
-    assert_eq!(first.models, ["alpha", "beta"]);
-    assert_eq!(first.efforts, ["low", "high"]);
+    assert_eq!(first.of("codex"), ["alpha", "beta"]);
+    assert_eq!(first.efforts_for("codex", "alpha"), ["low", "high"]);
     // a second ask inside the cache's life reaches no server.
-    server.set_models(json!({"models": ["gamma"], "efforts": []}));
+    server.set_models(json!({"providers": []}));
     let second = models(&hub, "local").expect("the cached models");
     assert!(Arc::ptr_eq(&first, &second));
     assert_eq!(server.seen_where("GET", "/v1/models").len(), 1);
@@ -84,7 +84,7 @@ fn a_machine_that_is_not_known_says_so_and_a_failure_is_not_kept() {
     assert!(models(&hub, "local").is_err());
     server.set_down(false);
     let models = models(&hub, "local").expect("asked again after the failure");
-    assert_eq!(models.models, ["alpha", "beta"]);
+    assert_eq!(models.of("codex"), ["alpha", "beta"]);
     hub.shutdown();
 }
 

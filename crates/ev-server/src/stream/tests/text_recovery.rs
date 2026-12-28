@@ -290,6 +290,8 @@ async fn finish_while_retired(
         attempt: 2,
         delay: Duration::ZERO,
         error: "fixture retry".into(),
+        limit: Some(5),
+        reason: ev_protocol::RetryReason::Transport,
     }))
     .unwrap();
     let expected = "repris ✓";

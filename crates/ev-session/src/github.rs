@@ -12,7 +12,10 @@
 //! request page; otherwise the credential decides.
 use crate::{ErrorCode, Result, SessionError, hex};
 use ev_protocol::valid_github_segment as valid_segment;
-use reqwest::{Method, StatusCode, header::HeaderMap};
+use reqwest::{
+    Method, StatusCode,
+    header::{ETAG, HeaderMap, IF_NONE_MATCH, LINK},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -124,6 +127,7 @@ fn default_web() -> String {
 #[derive(Clone)]
 pub(crate) struct Access {
     settings: Settings,
+    watch: Option<Arc<Mutex<WatchCache>>>,
     pub(crate) login: String,
     /// A digest of the token, so a write is bound to the credential that
     /// submitted it without keeping the token itself.
@@ -140,7 +144,23 @@ impl Access {
     }
 }
 
+type WatchKey = (String, String, Vec<(String, String)>);
+
+/// Keep representations only for one watch, discarding pages it stops reading.
+#[derive(Default)]
+struct WatchCache {
+    answers: HashMap<WatchKey, (Answer, bool)>,
+}
+
+impl WatchCache {
+    fn next_poll(&mut self) {
+        self.answers
+            .retain(|(_, path, _), (_, used)| path == "/user" || std::mem::take(used));
+    }
+}
+
 /// An answer from GitHub.
+#[derive(Clone)]
 pub(crate) struct Answer {
     pub(crate) status: StatusCode,
     pub(crate) headers: HeaderMap,
@@ -464,7 +484,8 @@ impl Service {
         name: &str,
         settings: Settings,
     ) -> Result<Access> {
-        self.access_with_refresh(owner, name, settings, false).await
+        self.access_with_refresh(owner, name, settings, false, None)
+            .await
     }
 
     async fn access_with_refresh(
@@ -473,6 +494,7 @@ impl Service {
         name: &str,
         mut settings: Settings,
         fresh: bool,
+        watch: Option<Arc<Mutex<WatchCache>>>,
     ) -> Result<Access> {
         if !valid_segment(owner) || !valid_segment(name) {
             return Err(SessionError::invalid("a repository is owner/name"));
@@ -483,9 +505,15 @@ impl Service {
             settings.token = self.gh_token(fresh).await?;
         }
         let credential = credential(&settings);
-        let login = self.login(&settings, &credential).await?;
+        if let Some(watch) = &watch {
+            crate::lock(watch)
+                .answers
+                .retain(|(scope, _, _), _| scope == &credential);
+        }
+        let login = self.login(&settings, &credential, watch.as_deref()).await?;
         Ok(Access {
             settings,
+            watch,
             login,
             credential,
             owner: owner.into(),
@@ -493,14 +521,19 @@ impl Service {
         })
     }
 
-    async fn login(&self, settings: &Settings, credential: &str) -> Result<String> {
+    async fn login(
+        &self,
+        settings: &Settings,
+        credential: &str,
+        watch: Option<&Mutex<WatchCache>>,
+    ) -> Result<String> {
         if let Some((login, at)) = crate::lock(&self.logins).get(credential)
             && at.elapsed() < LOGIN_TTL
         {
             return Ok(login.clone());
         }
         let answer = self
-            .request(settings, Method::GET, "/user", &[], None)
+            .read_json(settings, credential, "/user", &[], watch)
             .await
             .map_err(transport_error)?;
         let answer = check(answer, "the account")?;
@@ -645,6 +678,72 @@ impl Service {
             .header("x-github-api-version", "2022-11-28")
     }
 
+    async fn read_json(
+        &self,
+        settings: &Settings,
+        credential: &str,
+        path: &str,
+        query: &[(&str, String)],
+        watch: Option<&Mutex<WatchCache>>,
+    ) -> std::result::Result<Answer, Transport> {
+        let Some(watch) = watch else {
+            return self.request(settings, Method::GET, path, query, None).await;
+        };
+        let key = (
+            credential.to_owned(),
+            path.to_owned(),
+            query
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        );
+        let previous = crate::lock(watch)
+            .answers
+            .remove(&key)
+            .map(|(answer, _)| answer);
+        let mut request = self.github_request(settings, Method::GET, path, query);
+        if let Some(etag) = previous
+            .as_ref()
+            .filter(|answer| {
+                // A new discussion page changes Link but not the full page's body or ETag.
+                !(answer.next_page().is_none()
+                    && answer.body.as_array().is_some_and(|rows| {
+                        query.iter().any(|(name, value)| {
+                            *name == "per_page" && value.parse::<usize>().ok() == Some(rows.len())
+                        })
+                    }))
+            })
+            .and_then(|answer| answer.headers.get(ETAG))
+        {
+            request = request.header(IF_NONE_MATCH, etag);
+        }
+        let (status, headers, bytes) = Self::send_github(request, None, true).await?;
+        let answer = if status == StatusCode::NOT_MODIFIED
+            && let Some(mut previous) = previous
+        {
+            // Keep pagination metadata when a 304 doesn't repeat it.
+            for name in [ETAG, LINK] {
+                if let Some(value) = headers.get(&name) {
+                    previous.headers.insert(name, value.clone());
+                }
+            }
+            previous
+        } else {
+            Answer {
+                status,
+                headers,
+                body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            }
+        };
+        if answer.status.is_success() && !answer.body.is_null() && answer.headers.contains_key(ETAG)
+        {
+            crate::lock(watch)
+                .answers
+                .insert(key, (answer.clone(), true));
+        }
+        Ok(answer)
+    }
+
     /// A read of the repository: transport failures and refusals are errors.
     pub(crate) async fn get(
         &self,
@@ -654,12 +753,12 @@ impl Service {
         what: &str,
     ) -> Result<Answer> {
         let answer = self
-            .request(
+            .read_json(
                 &access.settings,
-                Method::GET,
+                &access.credential,
                 &access.repo_path(rest),
                 query,
-                None,
+                access.watch.as_deref(),
             )
             .await
             .map_err(transport_error)?;
@@ -710,7 +809,7 @@ impl Service {
     pub async fn connection(&self) -> Result<Value> {
         let settings = self.credentialed(self.settings()?).await?;
         let credential = credential(&settings);
-        let login = self.login(&settings, &credential).await?;
+        let login = self.login(&settings, &credential, None).await?;
         Ok(json!({
             "web_url": settings.web_url,
             "login": login,
@@ -901,7 +1000,7 @@ impl Service {
 
     pub async fn refresh_issue(&self, owner: &str, name: &str, number: u64) -> Result<Value> {
         let access = self
-            .access_with_refresh(owner, name, self.settings()?, true)
+            .access_with_refresh(owner, name, self.settings()?, true, None)
             .await?;
         self.issue_detail(&access, number).await
     }
@@ -988,7 +1087,7 @@ impl Service {
 
     pub async fn refresh_pull(&self, owner: &str, name: &str, number: u64) -> Result<Value> {
         let access = self
-            .access_with_refresh(owner, name, self.settings()?, true)
+            .access_with_refresh(owner, name, self.settings()?, true, None)
             .await?;
         self.pull_detail(&access, number).await
     }

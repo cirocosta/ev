@@ -153,7 +153,7 @@ impl PreviewRaster {
                 return Err("Preview was dismissed".into());
             }
             let mut reservation = None;
-            let (overview, original) = decode::decode_with_detail(
+            let (overview, original) = decode::decode_with_detail_display(
                 &bytes,
                 &decode::Limits::default(),
                 |source, size| ctx.set_bounds(size, Some((source.width, source.height))),
@@ -170,11 +170,11 @@ impl PreviewRaster {
                     reservation.is_some()
                 },
             )?;
-            let overview = pixels_of(overview)?;
+            let overview = display_pixels(overview)?;
             if let (Some(original), Some(reservation)) = (original, reservation)
                 && let Some(target) = target.upgrade()
             {
-                let _ = target.pixels.set((pixels_of(original)?, reservation));
+                let _ = target.pixels.set((display_pixels(original)?, reservation));
             }
             if let Some((cache, (session, reference), cancel)) = &cache
                 && !cancel.is_cancelled()
@@ -272,6 +272,15 @@ impl Drop for PreviewRaster {
         if let Some(reply) = self.fetch_reply.upgrade() {
             let _ = reply.send(Err(RequestError::new("Preview was dismissed")));
         }
+    }
+}
+
+fn display_pixels(decoded: decode::DecodedRaster) -> Result<Pixels, String> {
+    let (raster, opaque) = decoded.into_parts();
+    if opaque {
+        Pixels::from_premultiplied(raster.width, raster.height, raster.rgba)
+    } else {
+        pixels_of(raster)
     }
 }
 
@@ -400,5 +409,67 @@ impl Crop {
             rgba.extend_from_slice(&pixels.data()[row * pitch + start..row * pitch + end]);
         }
         Pixels::from_premultiplied(width, height, rgba)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{DynamicImage, ImageBuffer, ImageFormat, Rgb, Rgba};
+    use std::io::Cursor;
+
+    #[test]
+    fn display_pixels_match_stock_conversion_for_opaque_and_straight_alpha() {
+        let fixtures = [
+            (
+                DynamicImage::ImageRgb8(ImageBuffer::from_pixel(2050, 4, Rgb([231, 111, 19]))),
+                [231, 111, 19, 255],
+            ),
+            (
+                DynamicImage::ImageRgba8(ImageBuffer::from_pixel(
+                    2050,
+                    4,
+                    Rgba([231, 111, 19, 128]),
+                )),
+                [116, 56, 10, 128],
+            ),
+        ];
+        for (image, expected) in fixtures {
+            let mut png = Cursor::new(Vec::new());
+            image.write_to(&mut png, ImageFormat::Png).unwrap();
+            let (overview, original) = decode::decode_with_detail_display(
+                png.get_ref(),
+                &decode::Limits::default(),
+                |_, _| {},
+                |_| true,
+            )
+            .unwrap();
+            let (stock, stock_original) = decode::decode_with_detail(
+                png.get_ref(),
+                &decode::Limits::default(),
+                |_, _| {},
+                |_| true,
+            )
+            .unwrap();
+            for (actual, stock) in [
+                (overview, stock),
+                (original.unwrap(), stock_original.unwrap()),
+            ] {
+                let actual = display_pixels(actual).unwrap();
+                let stock = pixels_of(stock).unwrap();
+                assert_eq!(
+                    (actual.width(), actual.height(), actual.data()),
+                    (stock.width(), stock.height(), stock.data())
+                );
+                assert!(
+                    actual
+                        .data()
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|px| *px == expected)
+                );
+            }
+        }
     }
 }

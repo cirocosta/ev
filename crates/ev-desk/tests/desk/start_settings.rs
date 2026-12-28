@@ -31,6 +31,7 @@ struct Ledger {
     /// Holds the models reply while set.
     hold_models: Arc<AtomicBool>,
     provider_settings: Option<Providers>,
+    shared_default_model: bool,
 }
 
 struct Server(Arc<Ledger>);
@@ -74,10 +75,15 @@ impl Source for Server {
         &self,
         machine: Arc<str>,
     ) -> ev_live::BoxFuture<'static, Result<ev_live::Info, RequestError>> {
+        let (provider, model) = if self.0.shared_default_model {
+            ("claude", "claude-sonnet-5-5")
+        } else {
+            ("codex", "gpt-a")
+        };
         let info = serde_json::from_value(serde_json::json!({
             "api": 4,
             "name": &*machine,
-            "defaults": {"provider": "codex", "model": "gpt-a", "effort": "high",
+            "defaults": {"provider": provider, "model": model, "effort": "high",
                 },
         }))
         .map_err(|e| RequestError::new(&e.to_string()));
@@ -91,17 +97,25 @@ impl Source for Server {
         let provider = |name: &str, models: &[&str]| Provider {
             name: name.into(),
             models: models.iter().map(|m| (*m).to_owned()).collect(),
-            efforts: None,
+            efforts: ["low", "medium", "high"].map(String::from).to_vec(),
             ..Default::default()
         };
-        let models = Models {
-            models: Vec::new(),
-            efforts: ["low", "medium", "high"].map(String::from).to_vec(),
-            providers: vec![
+        let providers = if self.0.shared_default_model {
+            let model = &["claude-sonnet-5-5"];
+            vec![
+                Provider {
+                    efforts: vec!["minimal".into()],
+                    ..provider("chat", model)
+                },
+                provider("claude", model),
+            ]
+        } else {
+            vec![
                 provider("codex", &["gpt-a", "gpt-b"]),
                 provider("claude", &["opus"]),
-            ],
+            ]
         };
+        let models = Models { providers };
         let hold = Arc::clone(&self.0.hold_models);
         Box::pin(async move {
             while hold.load(Ordering::SeqCst) {
@@ -226,6 +240,25 @@ fn the_pickers_rest_on_the_servers_defaults_and_start_sends_the_picks() {
     let (_, create) = created(&ledger).remove(0);
     assert_eq!((&*create.provider, &*create.model), ("codex", "gpt-b"));
     assert_eq!(create.effort, "", "an effort not picked is the server's");
+}
+
+#[test]
+fn home_efforts_follow_the_default_provider_when_models_share_a_name() {
+    let (mut rig, ledger) = rig_with(Ledger {
+        shared_default_model: true,
+        ..Ledger::default()
+    });
+    rig.click_label("high");
+    assert!(rig.center_of("minimal").is_none(), "a chat-only effort");
+    rig.click_label("medium");
+    rig.type_text("fix the build");
+    rig.click_label("Start");
+    rig.settle("the session is asked for", |_| !created(&ledger).is_empty());
+    let (_, create) = created(&ledger).remove(0);
+    assert_eq!(
+        (&*create.provider, &*create.model, &*create.effort),
+        ("", "", "medium")
+    );
 }
 
 #[test]

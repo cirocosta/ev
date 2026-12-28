@@ -240,7 +240,7 @@ fn a_terminal_the_server_lost_is_said_in_the_tab_and_never_replaced() {
 }
 
 #[test]
-fn startup_does_not_rewrite_placement_and_a_later_change_preserves_future_topology() {
+fn startup_leaves_placement_alone_until_the_window_changes_it() {
     let dir = tempfile::tempdir().unwrap();
     let records = Records::new(dir.path());
     let source = SyntheticTerminals::new();
@@ -281,7 +281,7 @@ fn startup_does_not_rewrite_placement_and_a_later_change_preserves_future_topolo
     let file = workbench(&records);
     let bench = &file["content"]["state"]["workbench"];
     assert_eq!(bench["columns"].as_array().unwrap().len(), 2);
-    assert_eq!(bench["pane_topology"], future);
+    assert!(bench.get("pane_topology").is_none());
 }
 
 #[test]

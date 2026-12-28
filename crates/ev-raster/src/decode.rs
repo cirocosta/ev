@@ -218,7 +218,8 @@ pub fn decode_with_bounds(
     let decoder = reader(bytes, format, limits)
         .into_decoder()
         .map_err(|e| unreadable(&e))?;
-    decode_from(decoder, format, limits, target, on_size, |_| false).map(|(raster, _)| raster)
+    decode_from(decoder, format, limits, target, on_size, |_| false)
+        .map(|(decoded, _)| decoded.raster)
 }
 
 /// Makes an overview and, when admitted by the oriented header, also keeps
@@ -229,6 +230,31 @@ pub fn decode_with_detail(
     on_size: impl FnOnce(Probe, (u32, u32)),
     admit: impl FnOnce(Probe) -> bool,
 ) -> Result<(Raster, Option<Raster>), String> {
+    decode_with_detail_display(bytes, limits, on_size, admit)
+        .map(|(overview, original)| (overview.raster, original.map(|decoded| decoded.raster)))
+}
+
+/// A straight raster with opacity proven by the decoder's final color type.
+/// The flag is conservative: an alpha-bearing image may still be opaque.
+pub struct DecodedRaster {
+    raster: Raster,
+    opaque: bool,
+}
+
+impl DecodedRaster {
+    /// Consume the straight raster and the proof that every alpha byte is 255.
+    pub fn into_parts(self) -> (Raster, bool) {
+        (self.raster, self.opaque)
+    }
+}
+
+/// Like [`decode_with_detail`], retaining the decoder's opacity proof for display.
+pub fn decode_with_detail_display(
+    bytes: &[u8],
+    limits: &Limits,
+    on_size: impl FnOnce(Probe, (u32, u32)),
+    admit: impl FnOnce(Probe) -> bool,
+) -> Result<(DecodedRaster, Option<DecodedRaster>), String> {
     let format = format_of(bytes, limits)?;
     let decoder = reader(bytes, format, limits)
         .into_decoder()
@@ -265,7 +291,7 @@ pub fn decode_still(
         }
         _ => Err("Only still PNG and JPEG images can be replaced".into()),
     }
-    .map(|(raster, _)| raster)
+    .map(|(decoded, _)| decoded.raster)
 }
 
 fn decode_from(
@@ -275,7 +301,7 @@ fn decode_from(
     target: Target,
     on_size: impl FnOnce(Probe, (u32, u32)),
     admit: impl FnOnce(Probe) -> bool,
-) -> Result<(Raster, Option<Raster>), String> {
+) -> Result<(DecodedRaster, Option<DecodedRaster>), String> {
     let probe = probed(&mut decoder, format, limits)?;
     let orientation = decoder
         .orientation()
@@ -295,13 +321,19 @@ fn decode_from(
     Ok((raster(overview), keep.then(|| raster(picture))))
 }
 
-fn raster(picture: DynamicImage) -> Raster {
+fn raster(picture: DynamicImage) -> DecodedRaster {
+    // Check the final color type after orientation and resizing. Converting
+    // a color without an alpha channel fills alpha with 255.
+    let opaque = !picture.color().has_alpha();
     let rgba = picture.into_rgba8();
-    Raster {
-        width: rgba.width(),
-        height: rgba.height(),
-        rgba: rgba.into_raw(),
-        premultiplied: false,
+    DecodedRaster {
+        raster: Raster {
+            width: rgba.width(),
+            height: rgba.height(),
+            rgba: rgba.into_raw(),
+            premultiplied: false,
+        },
+        opaque,
     }
 }
 
@@ -472,6 +504,131 @@ mod tests {
         assert_eq!((original.width, original.height), (64, 3000));
         assert!(near(pixel(&original, 4, 100), [0, 0, 255, 255], 40));
         assert!(near(pixel(&original, 60, 100), [255, 0, 0, 255], 40));
+
+        // Both the rotated source and its downscaled result carry the proof.
+        // Declining the original changes neither the overview nor its bounds.
+        for keep in [false, true] {
+            let (display, detail) = decode_with_detail_display(
+                &jpeg,
+                &Limits::default(),
+                |source, output| {
+                    assert_eq!((source.width, source.height), (64, 3000));
+                    assert_eq!(output, (44, 2048));
+                },
+                |source| {
+                    assert_eq!((source.width, source.height), (64, 3000));
+                    keep
+                },
+            )
+            .unwrap();
+            assert_eq!(display.into_parts(), (overview.clone(), true));
+            assert_eq!(
+                detail.map(DecodedRaster::into_parts),
+                keep.then(|| (original.clone(), true))
+            );
+        }
+    }
+
+    #[test]
+    fn display_opacity_is_proven_by_final_color_type_not_file_format() {
+        use image::{GrayImage, ImageBuffer, Luma, LumaA, Rgb, RgbImage};
+
+        let (w, h) = (2050, 4);
+        let fixtures = [
+            (
+                DynamicImage::ImageRgb8(RgbImage::from_pixel(w, h, Rgb([231, 111, 19]))),
+                true,
+                [231, 111, 19, 255],
+            ),
+            (
+                DynamicImage::ImageLuma8(GrayImage::from_pixel(w, h, Luma([73]))),
+                true,
+                [73, 73, 73, 255],
+            ),
+            (
+                DynamicImage::ImageRgba8(RgbaImage::from_pixel(w, h, Rgba([231, 111, 19, 255]))),
+                false,
+                [231, 111, 19, 255],
+            ),
+            (
+                DynamicImage::ImageRgba8(RgbaImage::from_pixel(w, h, Rgba([231, 111, 19, 128]))),
+                false,
+                [231, 111, 19, 128],
+            ),
+            (
+                DynamicImage::ImageRgb16(ImageBuffer::from_pixel(w, h, Rgb([65535, 32768, 0]))),
+                true,
+                [255, 128, 0, 255],
+            ),
+            (
+                DynamicImage::ImageRgba16(ImageBuffer::from_pixel(
+                    w,
+                    h,
+                    Rgba([65535, 32768, 0, 32768]),
+                )),
+                false,
+                [255, 128, 0, 128],
+            ),
+            (
+                DynamicImage::ImageLumaA8(ImageBuffer::from_pixel(w, h, LumaA([73, 128]))),
+                false,
+                [73, 73, 73, 128],
+            ),
+            (
+                DynamicImage::ImageLumaA16(ImageBuffer::from_pixel(w, h, LumaA([32768, 65535]))),
+                false,
+                [128, 128, 128, 255],
+            ),
+        ];
+        for (image, opaque, expected) in fixtures {
+            let mut bytes = Cursor::new(Vec::new());
+            image.write_to(&mut bytes, ImageFormat::Png).unwrap();
+            let bytes = bytes.into_inner();
+            let (overview, original) =
+                decode_with_detail(&bytes, &Limits::default(), |_, _| {}, |_| true).unwrap();
+            let (display, detail) =
+                decode_with_detail_display(&bytes, &Limits::default(), |_, _| {}, |_| true)
+                    .unwrap();
+            for (old, new) in [
+                (overview.clone(), display),
+                (original.unwrap(), detail.unwrap()),
+            ] {
+                let (raster, proven) = new.into_parts();
+                assert_eq!(raster, old);
+                assert!(!raster.premultiplied);
+                assert_eq!(proven, opaque);
+                assert!(
+                    raster
+                        .rgba
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|px| *px == expected)
+                );
+            }
+            // The still image path used by canvas export stays straight.
+            let canvas =
+                decode_still(&bytes, &Limits::default(), Target::default(), |_, _| {}).unwrap();
+            assert_eq!(canvas, overview);
+        }
+    }
+
+    #[test]
+    fn png_transparency_chunk_is_not_mistaken_for_opaque_rgb() {
+        // Two truecolor RGB pixels (red, blue); a tRNS chunk makes red transparent.
+        #[rustfmt::skip]
+        let png = [
+            137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,2,0,0,0,1,8,2,0,0,0,123,64,232,221,
+            0,0,0,6,116,82,78,83,0,255,0,0,0,0,164,194,192,29,0,0,0,13,73,68,65,84,120,156,99,248,
+            207,0,4,255,1,7,0,1,255,226,35,158,89,0,0,0,0,73,69,78,68,174,66,96,130,
+        ];
+        let (decoded, original) =
+            decode_with_detail_display(&png, &Limits::default(), |_, _| {}, |_| true).unwrap();
+        let (raster, opaque) = decoded.into_parts();
+        assert!(!opaque);
+        assert!(original.is_none());
+        assert!(!raster.premultiplied);
+        assert_eq!(raster.rgba, [255, 0, 0, 0, 0, 0, 255, 255]);
     }
 
     /// A TIFF-in-EXIF block holding only an orientation, spliced after the

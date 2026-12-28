@@ -78,7 +78,7 @@ reconnect.
 | `build` | The server's build string. |
 | `name` | The machine's name on the tailnet; empty when the tailnet listener is not up. |
 | `defaults` | The settings a new session gets: `provider`, `model` and `effort`. |
-| `capabilities` | A list of strings. `"session-page-v1"` and `"session-inputs-v3"` advertise [session paging and guarded input](http-api-routes.md#session-pages-and-input-recovery). `"assistant-v1"` advertises the [assistant](http-api-routes.md#assistant). `"jira-browse-v1"` requires configured [Jira](http-api-routes.md#jira). `"goals-v2"` requires [goal tools](http-api-routes.md#goal-tools). |
+| `capabilities` | A list of strings. `"session-inputs-v3"` advertises [guarded input](http-api-routes.md#session-pages-and-input-recovery). `"assistant-v1"` advertises the [assistant](http-api-routes.md#assistant). `"jira-browse-v1"` requires configured [Jira](http-api-routes.md#jira). `"goals-v2"` requires [goal tools](http-api-routes.md#goal-tools). |
 | `sessions_directory` | The directory that holds the session logs. |
 | `owner_domain` | `server_id` and `account_id`: 32 hexadecimal characters each, stable for this installation and account. |
 | `service_providers`, `service_defaults` | The configured providers and the effective role assignments; see [provider configuration source](../crates/ev-server/src/providers.rs). |

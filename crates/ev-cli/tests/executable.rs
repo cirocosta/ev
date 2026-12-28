@@ -1413,8 +1413,13 @@ fn fixture_chat(
             assert_eq!(body["model"], "fixture-model");
             let delta = reply(&body);
             if delta.get("error").is_some() {
+                let status = if delta["error"]["code"] == "rate_limit_exceeded" {
+                    "429 Too Many Requests"
+                } else {
+                    "400 Bad Request"
+                };
                 let refusal = delta.to_string();
-                write!(socket, "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{refusal}", refusal.len()).unwrap();
+                write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{refusal}", refusal.len()).unwrap();
                 continue;
             }
             let finish = if delta.get("tool_calls").is_some() {
@@ -3229,6 +3234,61 @@ fn spawn_waiter(root: &Path, client: &ev_client::Client, before: &ev_client::Ses
         child.try_wait().unwrap().is_some() || listed(client, &before.id).watchers > before.watchers
     });
     child
+}
+
+#[test]
+fn ask_and_wait_report_provider_retry_on_stderr() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let (started, running) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let mut first = true;
+    let provider = fixture_chat(root, 2, move |_| {
+        if std::mem::take(&mut first) {
+            started.send(()).unwrap();
+            held.recv_timeout(Duration::from_secs(15)).unwrap();
+            json!({"error":{"code":"rate_limit_exceeded","message":"private provider body fixture-secret"}})
+        } else {
+            json!({"role":"assistant","content":"the answer"})
+        }
+    });
+    let mut ask = RunningAsk::spawn(root, &["--json", "test prompt"]);
+    running.recv_timeout(Duration::from_secs(15)).unwrap();
+    let before = listed(&ask.server.0, &ask.session);
+    let waiter = spawn_waiter(root, &ask.server.0, &before);
+    release.send(()).unwrap();
+    let (status, stderr) = ask.finish();
+    assert!(status.success(), "{stderr}");
+    let mut stdout = Vec::new();
+    ask.child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut stdout)
+        .unwrap();
+    let output = checked(waiter.wait_with_output().unwrap());
+    assert_eq!(json_result(&stdout), json_result(&output.stdout));
+    assert_eq!(json_result(&stdout)["answer"], "the answer");
+    for stderr in [stderr, String::from_utf8(output.stderr).unwrap()] {
+        let lines: Vec<_> = stderr
+            .lines()
+            .filter(|line| line.contains("provider retry"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{stderr}");
+        assert!(lines[0].starts_with("ev: provider retry 2 of "), "{stderr}");
+        assert!(lines[0].ends_with(" in 2 s: 429 rate limited"), "{stderr}");
+        assert!(!stderr.contains("private provider body"), "{stderr}");
+        assert!(!stderr.contains("fixture-secret"), "{stderr}");
+    }
+    let events = journal_events(root, &ask.session);
+    let call = events
+        .iter()
+        .find_map(|event| event["message"].get("call"))
+        .expect("model call recorded in the journal");
+    assert_eq!(call["retries"], 1, "{call}");
+    assert!(call["retry_wait_ms"].as_u64().unwrap() >= 2_000, "{call}");
+    provider.join().unwrap();
 }
 
 #[test]

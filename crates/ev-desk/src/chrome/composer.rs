@@ -1841,15 +1841,6 @@ impl Composer {
                 Some((command, None))
             }
             Pick::Run(command) => Some((command, None)),
-            Pick::With(Slashed::Model, model) => {
-                let (provider, ..) = self.picked();
-                self.clear_box();
-                self.apply_pick(picker::Out {
-                    model: Some((provider, model)),
-                    ..picker::Out::default()
-                });
-                None
-            }
             Pick::With(Slashed::Effort, effort) => {
                 self.clear_box();
                 self.apply_pick(picker::Out {
@@ -3761,7 +3752,6 @@ mod tests {
                     models: (0..1000).map(|n| format!("model-{n}")).collect(),
                     ..Default::default()
                 }],
-                ..Default::default()
             })),
             ..Composer::default()
         };
@@ -3795,7 +3785,6 @@ mod tests {
                     models: names.iter().map(|&name| name.into()).collect(),
                     ..Default::default()
                 }],
-                ..Default::default()
             }))
         };
         let mut c = Composer {

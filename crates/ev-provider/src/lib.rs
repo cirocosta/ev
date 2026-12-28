@@ -111,6 +111,8 @@ pub enum Progress {
         attempt: usize,
         delay: Duration,
         error: String,
+        limit: Option<usize>,
+        reason: ev_protocol::RetryReason,
     },
 }
 #[derive(Debug, Clone, Default)]
@@ -662,6 +664,9 @@ impl Retries {
             attempt: self.sent + self.unsent + 1,
             delay,
             error: error.to_string(),
+            // Connection failures have a time budget, not an attempt cap.
+            limit: (self.unsent == 0).then(|| self.sent_limit(&error)),
+            reason: retry_reason(&error),
         });
         stats.retry_wait += wait_retry(delay, cancel).await?;
         stats.retries += 1;
@@ -681,18 +686,37 @@ impl Retries {
         // this attempt connected, so any outage is over.
         self.started = None;
         self.sent += 1;
-        let timed_out = matches!(error, Error::Transport(m) if m.starts_with(TRANSPORT_TIMED_OUT));
-        let limit = if timed_out {
-            self.limit.min(TIMED_OUT_ATTEMPTS)
-        } else {
-            self.limit
-        };
-        if self.sent >= limit {
+        if self.sent >= self.sent_limit(error) {
             return None;
         }
         (self.delay)(self.sent, error)
     }
+
+    fn sent_limit(&self, error: &Error) -> usize {
+        if matches!(error, Error::Transport(m) if m.starts_with(TRANSPORT_TIMED_OUT)) {
+            self.limit.min(TIMED_OUT_ATTEMPTS)
+        } else {
+            self.limit
+        }
+    }
 }
+
+fn retry_reason(error: &Error) -> ev_protocol::RetryReason {
+    use ev_protocol::RetryReason;
+    match error {
+        Error::Provider { status, code, .. } => match (*status, code.as_str()) {
+            (429, _) => RetryReason::Http(429),
+            (_, "429" | "rate_limit_exceeded" | "rate_limit_error") => RetryReason::RateLimited,
+            (529, _) | (_, "server_is_overloaded" | "overloaded_error") => RetryReason::Overloaded,
+            (100..=599, _) => RetryReason::Http(*status),
+            _ => RetryReason::Provider,
+        },
+        Error::Connect(_) => RetryReason::Connection,
+        Error::Transport(_) => RetryReason::Transport,
+        _ => RetryReason::Provider,
+    }
+}
+
 pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
     if let Error::Transport(_) | Error::Connect(_) = error {
         return Some(Duration::from_millis(200 << (attempt - 1).min(8)).min(TRANSPORT_MAX_DELAY));

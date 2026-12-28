@@ -2799,7 +2799,9 @@ impl Desk {
         self.defaults_taken = slot.generation();
         let defaults = slot.load();
         let settings = start.lists_for.as_deref().and_then(|m| defaults.of(m));
-        let (model, effort) = settings.map_or(("", ""), |s| (s.model.as_str(), s.effort.as_str()));
+        let (provider, model, effort) = settings.map_or(("", "", ""), |s| {
+            (s.provider.as_str(), s.model.as_str(), s.effort.as_str())
+        });
         // what Start sends is what shows: unchecked restored picks wait
         // behind the server's defaults until the machine's models confirm
         let unchecked = picker::Staged::default();
@@ -2810,6 +2812,7 @@ impl Desk {
             } else {
                 &start.staged
             },
+            provider,
             model,
             effort,
             blocked: &start.blocked,

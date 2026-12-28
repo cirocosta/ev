@@ -1,16 +1,17 @@
 //! Native session tools over the server's GitHub service.
-use super::{Access, Kind, OperationRequest, Service, writes};
+use super::{Access, Kind, OperationRequest, Service, WatchCache, writes};
 use ev_mcp::{Builtin, Error, Result, ToolDefinition, ToolResult, nearest, tool_name};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::{Arc, Mutex, atomic::AtomicBool};
 use std::time::{Duration, Instant};
 
 const SERVER: &str = "ev_github";
-/// How often a watch looks again. Each look is about ten requests, of the
-/// 5000 an hour GitHub allows an account.
+/// How often a watch looks again. A single-page poll makes seven repository
+/// reads, plus an account lookup if the login cache is cold. Pagination can
+/// add requests. Unchanged tagged reads usually return 304.
 const WATCH_POLL: Duration = if cfg!(test) {
     Duration::from_millis(50)
 } else {
@@ -264,9 +265,19 @@ impl GithubMcp {
                 if a.seen.is_none() {
                     self.pause(deadline).await;
                 }
+                let cache = Arc::new(Mutex::new(WatchCache::default()));
                 loop {
+                    crate::lock(&cache).next_poll();
                     let read = async {
-                        let access = service.access(owner, repo).await?;
+                        let access = service
+                            .access_with_refresh(
+                                owner,
+                                repo,
+                                service.settings()?,
+                                false,
+                                Some(cache.clone()),
+                            )
+                            .await?;
                         self.watch(&access, number, a).await
                     };
                     let read = tokio::select! {
@@ -453,13 +464,21 @@ fn discussion_rows(body: Value) -> crate::Result<Vec<Value>> {
 }
 
 async fn recent_page(service: &Service, access: &Access, path: &str) -> crate::Result<RecentPage> {
-    let first = fetch_discussion_page(service, access, path, 1).await?;
-    let page = first.last_page().filter(|&page| page > 1).unwrap_or(1);
-    let answer = if page == 1 {
-        first
-    } else {
-        fetch_discussion_page(service, access, path, page).await?
-    };
+    let mut page = 1;
+    let mut answer = fetch_discussion_page(service, access, path, page).await?;
+    // Page one's cached last link can lag when the previous last page fills.
+    // Follow the destination's fresh link too, if it points farther ahead.
+    for _ in 0..2 {
+        let Some(later) = answer
+            .last_page()
+            .or_else(|| answer.next_page())
+            .filter(|&p| p > page)
+        else {
+            break;
+        };
+        page = later;
+        answer = fetch_discussion_page(service, access, path, page).await?;
+    }
     let next = answer.next_page().filter(|&next| next > page);
     let rows = discussion_rows(answer.body)?;
     Ok(RecentPage { page, next, rows })

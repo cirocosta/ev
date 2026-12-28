@@ -5,18 +5,14 @@ use serde::{Deserialize, Serialize};
 pub const VERSION: u8 = 1;
 pub const MAX_FRAME: usize = 8 << 20;
 pub const MAX_INPUT: usize = 64 << 10;
-/// The attachment header by which a viewer asks, and the server agrees, to
-/// send every frame through one raw deflate stream, flushed at each frame.
+/// The attachment request header that selects one raw deflate stream,
+/// flushed at each frame.
 /// A frame repeats most of the one before it, so the shared stream is what
 /// makes the frames of a slow link small.
 pub const DEFLATE_HEADER: &str = "x-ev-terminal-deflate";
 /// The query parameter by which a viewer names its [`Appearance`] when it
-/// creates or attaches to a terminal. An older server ignores it.
+/// creates or attaches to a terminal.
 pub const APPEARANCE_QUERY: &str = "appearance";
-/// The attachment response header by which a server says it takes
-/// [`Input::Appearance`]. A viewer sends that input only when it is present,
-/// since an older server refuses a command it cannot decode.
-pub const APPEARANCE_HEADER: &str = "x-ev-terminal-appearance";
 pub const MAX_ROWS: usize = 5000;
 pub const MAX_COLS: u16 = 500;
 pub const MAX_LINES: u16 = 200;
@@ -102,8 +98,7 @@ pub enum Input {
     /// The viewer has taken the state of this revision. The owner paces
     /// what it sends by these reports, not by what a socket buffer accepts.
     Seen(u64),
-    /// The controller's appearance changed. Sent only to a server that
-    /// answered the attachment with [`APPEARANCE_HEADER`].
+    /// The controller's appearance changed.
     Appearance(Appearance),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]

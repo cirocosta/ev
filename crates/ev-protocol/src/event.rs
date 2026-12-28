@@ -1729,6 +1729,9 @@ pub struct TurnEnd {
     pub connection: String,
     #[serde(default)]
     pub usage: Usage,
+    /// Longest gap between progress events within a provider call this turn.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub provider_silence_ms: u64,
 }
 
 /// Why a turn ended in a way that needs its own recovery; reasons from
@@ -1804,6 +1807,29 @@ pub struct Status {
     pub compaction: Option<Box<CompactionProgress>>,
     #[serde(default)]
     pub activity: String,
+    /// A retry announced by a live frame, not replayed from the journal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_retry: Option<Box<ProviderRetry>>,
+}
+
+/// Safe retry details: no provider-controlled strings.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ProviderRetry {
+    pub attempt: usize,
+    pub limit: Option<usize>,
+    pub delay_ms: u64,
+    pub reason: RetryReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetryReason {
+    RateLimited,
+    Overloaded,
+    Connection,
+    Transport,
+    Http(u16),
+    Provider,
 }
 
 /// Transient progress restored by the authoritative live frame.

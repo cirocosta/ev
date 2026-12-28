@@ -215,24 +215,43 @@ async fn until_colors(connection: &ev_client::TerminalConnection) -> wire::State
     .unwrap()
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_creator_and_the_controller_choose_the_colors_and_an_old_client_gets_dark() {
+async fn the_creator_and_the_controller_choose_the_colors() {
     use wire::Appearance::{Dark, Light};
-    // the shell asks for its background before any viewer attaches, and
-    // prints the 24-byte answer without its escapes.
+    // the shell publishes its complete answer before any viewer attaches.
     let (root, app) = fixture_with(
-        "stty raw -echo; printf '\\033]11;?\\007'; r=$(dd bs=1 count=24 2>/dev/null | tr -d '\\033\\007'); printf 'GOT:%s\\r\\n' \"$r\"; exec sleep 600",
+        "stty raw -echo; printf '\\033]11;?\\007'; dd bs=1 count=24 2>/dev/null > palette.tmp; mv palette.tmp palette; exec sleep 600",
     );
-    let light = "a".repeat(32);
-    let (client, server) = served(&root, &app, create(&light)).await;
+    let first = "a".repeat(32);
+    let (client, server) = served(&root, &app, create(&first)).await;
+    let reply = root.path().join("palette");
     // the same creation naming another appearance is the same terminal:
     // the appearance is not part of its identity.
     let c = client.clone();
-    let request = create(&light);
+    let request = create(&first);
     tokio::task::spawn_blocking(move || c.create_terminal(&request, Light))
         .await
         .unwrap()
         .unwrap();
     assert_eq!(app.terminals.registry.lock().unwrap().resources.len(), 1);
+
+    let read_reply = || async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match std::fs::read(&reply) {
+                    Ok(bytes) => break bytes,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                    }
+                    Err(err) => panic!("read shell palette: {err}"),
+                }
+            }
+        })
+        .await
+        .expect("shell received its palette before attachment")
+    };
+    // clear the first shell's reply before the second shell writes its own.
+    assert_eq!(read_reply().await, b"\x1b]11;rgb:1818/1919/1c1c\x07");
+    std::fs::remove_file(&reply).unwrap();
 
     let id = "b".repeat(32);
     let c = client.clone();
@@ -241,14 +260,11 @@ async fn the_creator_and_the_controller_choose_the_colors_and_an_old_client_gets
         .await
         .unwrap()
         .unwrap();
-    // the shell asked before anything could change the appearance.
-    let viewer = client.attach_terminal(&id, Light).unwrap();
-    until_text(&viewer, "GOT:]11;rgb:fafa/fbfb/fcfc").await;
-    drop(viewer);
+    assert_eq!(read_reply().await, b"\x1b]11;rgb:fafa/fbfb/fcfc\x07");
     let viewer = client.attach_terminal(&id, Light).unwrap();
     let colors = until_colors(&viewer).await.colors;
     assert_eq!(colors[..3], [0x0024_262d, 0x00fa_fbfc, 0x0097_5f17]);
-    // a live change through the server's agreement reaches the owner.
+    // a live change reaches the owner.
     viewer.input.send(Input::Appearance(Dark)).unwrap();
     let change = until_colors(&viewer).await;
     assert_eq!(change.colors[..3], [0x00ee_eef1, 0x0018_191c, 0x00dc_a55c]);
@@ -258,19 +274,6 @@ async fn the_creator_and_the_controller_choose_the_colors_and_an_old_client_gets
     assert_eq!(until_colors(&taken).await.colors[1], 0x00fa_fbfc);
     drop((viewer, taken));
 
-    // an older client names no appearance.
-    let old = "c".repeat(32);
-    let c = client.clone();
-    let body = serde_json::to_value(create(&old)).unwrap();
-    tokio::task::spawn_blocking(move || {
-        c.request_json_with_timeout("POST", "/v1/terminals", Some(&body), Duration::from_secs(5))
-    })
-    .await
-    .unwrap()
-    .unwrap();
-    let viewer = client.attach_terminal(&old, Dark).unwrap();
-    until_text(&viewer, "GOT:]11;rgb:1818/1919/1c1c").await;
-    drop(viewer);
     stop(app, [server]).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
