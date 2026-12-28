@@ -4692,6 +4692,63 @@ fn show(root: &Path, args: &[&str]) -> Output {
     run(root, &[&["show"], args].concat())
 }
 
+#[test]
+fn show_refuses_input_status_from_a_replacement_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let id = "0123456789abcdef0123456789abcdef";
+    let input = "f".repeat(32);
+    let (listener, info, sessions) = fixture_server(root, id);
+    let row = serde_json::from_str::<Vec<Value>>(&sessions)
+        .unwrap()
+        .remove(0);
+    let route = format!("GET /v1/sessions/{id}");
+    let replies = vec![
+        (route.clone(), "200 OK", row),
+        (
+            format!("{route}/inputs/{input}"),
+            "200 OK",
+            json!({"id":input, "seq":5, "status":"queued", "incarnation":"other", "lineage":"new"}),
+        ),
+    ];
+    let server = close_fixture(listener, info, replies, None);
+    let seen = show(root, &["--input-status", &input, id]);
+    drop(std::os::unix::net::UnixStream::connect(root.join("state/ev.sock")).unwrap());
+    assert_eq!(server.join().unwrap(), 0);
+    assert_eq!(seen.status.code(), Some(1));
+    assert_eq!(seen.stdout, b"");
+    assert!(String::from_utf8_lossy(&seen.stderr).contains("incarnation changed"));
+}
+
+#[test]
+fn show_reads_an_input_receipt_even_after_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let provider = fixture_provider(root, "done", 1);
+    let server = guard(root);
+    let asked = json_result(&checked(run(root, &["ask", "--json", "test prompt"])).stdout);
+    provider.join().unwrap();
+    let id = asked["session"].as_str().unwrap();
+    let input = asked["turn"].as_str().unwrap();
+    let receipt = server.0.input_status(id, input).unwrap();
+    for closed in [false, true] {
+        if closed {
+            checked(run(root, &["close", id]));
+        }
+        let before = journal(root, id);
+        let seen = checked(show(root, &["--input-status", input, "--json", id]));
+        assert_eq!(json_result(&seen.stdout), json!(receipt));
+        assert_eq!(journal(root, id), before);
+    }
+    let unknown = show(root, &["--input-status", &"0".repeat(32), id]);
+    assert_eq!(unknown.status.code(), Some(1));
+    assert_eq!(unknown.stdout, b"");
+    let error = String::from_utf8_lossy(&unknown.stderr);
+    assert!(error.contains("no such input"), "{error}");
+}
+
 /// A session's answer is read back as the ask that ran it wrote it: the
 /// text on stdout, and with `--json` the object, byte for byte.
 #[test]
@@ -5504,6 +5561,11 @@ fn show_rejects_invalid_views_and_turn_limits_before_contacting_the_server() {
             "--last requires --transcript",
         ),
         (&[id, "--answer", "--transcript", "--last=2"], "two views"),
+        (&[id, "--input-status", "abc"], "32 lowercase"),
+        (&[id, "--input-status", id, "--answer"], "one view"),
+        (&[id, "--input-status", id, "--transcript"], "one view"),
+        (&[id, "--input-status", id, "--plain"], "--plain requires"),
+        (&[id, "--input-status", id, "--last=1"], "--last requires"),
         (&[id, "--transcript", "--last"], "--last requires a value"),
         (&["--transcript", "--last=1"], "show requires one session"),
     ] {
@@ -5785,6 +5847,13 @@ fn show_and_steer_select_the_named_remote() {
     let shown = checked(show(root, &["--remote", "r1", &id[..8]]));
     assert_eq!(String::from_utf8_lossy(&shown.stdout), "fixture answer\n");
     assert_eq!(shown.stdout, asked.stdout);
+    let turns = turn_ends(root, &id);
+    let input = turns[0]["id"].as_str().unwrap();
+    let seen = checked(show(
+        root,
+        &["--remote", "r1", "--input-status", input, &id],
+    ));
+    assert_eq!(json_result(&seen.stdout)["turn"], input);
     let idle = run(root, &["steer", "--remote", "r1", &id, "next step"]);
     assert_eq!(idle.status.code(), Some(1));
     let advice = String::from_utf8_lossy(&idle.stderr);
