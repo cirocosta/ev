@@ -126,7 +126,7 @@ fn expanded_activity_obeys_the_grid() {
             panic!("a folded plan shows only its title and progress");
         };
         assert_eq!(title.lines.lines.len(), 1);
-        assert_eq!(count.shaped.source(), Some("1/3"));
+        assert_eq!(count.shaped.source(), Some("2/3"));
         assert!(title.origin.x + title.lines.size.w + 7.5 <= count.origin.x);
         assert_eq!(title.shaped.source().unwrap().ends_with('…'), width == 390);
         click_fold(&mut window, group);
@@ -190,7 +190,8 @@ fn check_grid(window: &mut Window, narrow: bool) -> (u64, u64) {
     };
     let (group, head) = text("Ran a command,");
     let (plan, title) = text("Use the existing archive worker");
-    let (_, count) = text("1/3");
+    // A successful turn finishes the active step but leaves the last one pending.
+    let (_, count) = text("2/3");
     let (_, path) = text("settings.rs");
     let (thinking, thought) = text("Thought for 2s");
     let (note, commentary) = text("I’ll check whether");
@@ -199,13 +200,13 @@ fn check_grid(window: &mut Window, narrow: bool) -> (u64, u64) {
     let (second_thinking, _) = text("Thought");
     let (_, pending) = text("Document the startup");
     let (_, completed) = text("Find the default config");
-    let (_, active) = text("Verify the worker reads");
+    let (_, verified) = text("Verify the worker reads");
     let (_, goal) = text("Keep the current");
     let (failed, failure) = text("Ran");
     let _ = text("exit 1");
     let style = |t: &ev_draw::chunk::PlacedText| *t.shaped.style(t.shaped.glyphs()[0].run);
     let verb_style = style(verb);
-    for t in [verb, thought, commentary, pending, completed, active, goal] {
+    for t in [verb, thought, commentary, pending, completed, verified, goal] {
         near(style(t).size, 13.0);
         near(style(t).line_height, 18.0);
         assert_eq!(style(t).font, verb_style.font);
@@ -217,10 +218,10 @@ fn check_grid(window: &mut Window, narrow: bool) -> (u64, u64) {
     assert_ne!(style(head).font, verb_style.font);
     assert_ne!(style(path).font, verb_style.font);
     assert!(style(count).size < verb_style.size);
-    for t in [thought, completed, goal, path] {
+    for t in [thought, completed, verified, goal, path] {
         assert_eq!(style(t).paint, Paint::indexed(slot::TEXT_DIM));
     }
-    for t in [head, title, commentary, verb, pending, active] {
+    for t in [head, title, commentary, verb, pending] {
         assert_eq!(style(t).paint, Paint::indexed(slot::TEXT));
     }
     assert_eq!(style(failure).paint, Paint::indexed(slots::FAILED));
@@ -230,7 +231,7 @@ fn check_grid(window: &mut Window, narrow: bool) -> (u64, u64) {
     for t in [verb, failure] {
         near(t.origin.x - commentary.origin.x, 24.0);
     }
-    for t in [completed, active, pending] {
+    for t in [completed, verified, pending] {
         near(t.origin.x - title.origin.x, 24.0);
         for line in &t.lines.lines {
             near(line.left, 0.0);
@@ -259,7 +260,7 @@ fn check_grid(window: &mut Window, narrow: bool) -> (u64, u64) {
     near(second_thinking.rect.y, plan.rect.y + plan.rect.h);
     assert!(title.origin.x + title.lines.size.w + 7.5 <= count.origin.x);
     if narrow {
-        assert!(active.lines.lines.len() > 1);
+        assert!(verified.lines.lines.len() > 1);
         assert!(title.lines.lines.len() > 1);
     }
     assert!(
