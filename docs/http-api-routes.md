@@ -160,6 +160,9 @@ See [the CLI example](scripting.md#reply-to-a-card) and the
 
 ## Schedules
 
+See [Inspect a scheduled turn](schedules.md) for pagination and
+delivery states.
+
 | Method and path | Access | Purpose |
 | --- | --- | --- |
 | `GET /v1/schedules` | client | Page through stored schedules in ID order. Follow `next_after`. |

@@ -148,8 +148,8 @@ After a conflict or lost reply, read the catalog again and compare
 the stored fields with your edit. A changed revision can mean someone
 else saved changes. Review them before sending another update.
 
-Named assistants cannot own schedules. For the default assistant,
-`ev schedules target` reads the open session ID and incarnation without
-creating a chapter.
+Named assistants cannot own [schedules](schedules.md). For the default
+assistant, `ev schedules target` reads the open session ID and incarnation
+without creating a chapter.
 
 [API](http-api.md) | [Tools](tools.md) | [Documentation](README.md)
