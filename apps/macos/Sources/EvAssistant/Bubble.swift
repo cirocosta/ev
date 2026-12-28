@@ -211,7 +211,8 @@ struct Prose: View {
     var body: some View {
         switch block {
         case let .heading(level, text):
-            Inline(text).font(.system(size: level == 1 ? 19 : 16, weight: .semibold))
+            Inline(text, heading: AccessibilityHeadingLevel(rawValue: UInt(clamping: level)))
+                .font(.system(size: level == 1 ? 19 : 16, weight: .semibold))
         case let .paragraph(text):
             Inline(text)
         case let .quote(text):
@@ -266,20 +267,34 @@ struct Prose: View {
 /// thousands of messages that the person will never scroll back to.
 private struct Inline: View {
     let source: String
+    let heading: AccessibilityHeadingLevel?
     @State private var rendered: AttributedString?
 
-    init(_ text: String) {
+    init(_ text: String, heading: AccessibilityHeadingLevel? = nil) {
         source = text
+        self.heading = heading
     }
 
     var body: some View {
-        Text(rendered ?? AttributedString(source))
-            .task(id: source) {
-                let result = await Self.parse(source)
-                if !Task.isCancelled {
-                    rendered = result
-                }
+        let text = Text(rendered ?? AttributedString(source))
+        Group {
+            if let heading {
+                // On macOS the selectable text keeps its own links.
+                // The container can carry both the speaker and the heading.
+                text
+                    .accessibilityElement(children: .contain)
+                    .accessibilityValue(text)
+                    .accessibilityHeading(heading)
+            } else {
+                text
             }
+        }
+        .task(id: source) {
+            let result = await Self.parse(source)
+            if !Task.isCancelled {
+                rendered = result
+            }
+        }
     }
 
     @concurrent private nonisolated static func parse(_ source: String) async -> AttributedString? {
