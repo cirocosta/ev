@@ -1,6 +1,7 @@
 //! Provider-neutral conversation values retained in the durable event log.
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
 
 /// A trusted Codex configuration update projected from the session journal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,8 +142,9 @@ pub struct ToolSpec {
     pub name: String,
     #[serde(default, deserialize_with = "deserialize_default")]
     pub description: String,
+    /// Shared, since every model call sends every tool's schema.
     #[serde(default, deserialize_with = "deserialize_default")]
-    pub parameters: Value,
+    pub parameters: Arc<Value>,
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

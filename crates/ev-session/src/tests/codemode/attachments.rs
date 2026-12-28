@@ -8,7 +8,7 @@ impl ev_tools::ToolExtension for Camera {
         vec![ev_protocol::model::ToolSpec {
             name: "snap".into(),
             description: "Owned attachment fixture.".into(),
-            parameters: json!({"type":"object","properties":{"name":{"type":"string"}}}),
+            parameters: json!({"type":"object","properties":{"name":{"type":"string"}}}).into(),
         }]
     }
     fn effect(&self, call: &ToolCall) -> Option<ev_tools::Result<Option<String>>> {

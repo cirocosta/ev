@@ -2654,7 +2654,7 @@ fn prompt_capture_keeps_idle_rejection_and_same_turn_publication() {
         tools: vec![ev_protocol::model::ToolSpec {
             name: "read_fixture".into(),
             description: "read fixture".into(),
-            parameters: json!({"type":"object","properties":{}}),
+            parameters: json!({"type":"object","properties":{}}).into(),
         }],
         ..Request::default()
     };
@@ -2729,7 +2729,7 @@ fn prompt_capture_preserves_numeric_schemas_and_opaque_historical_tools() {
         tools: vec![ev_protocol::model::ToolSpec {
             name: "numeric_fixture".into(),
             description: "correctness-only schema".into(),
-            parameters: schema,
+            parameters: schema.into(),
         }],
         ..Request::default()
     };
@@ -2757,7 +2757,8 @@ fn prompt_capture_preserves_numeric_schemas_and_opaque_historical_tools() {
     // admission retains integer -0 as written, so the same request is
     // captured once.
     let mut integer_zero = request.clone();
-    integer_zero.tools[0].parameters["integer_negative_zero"] = serde_json::from_str("-0").unwrap();
+    Arc::make_mut(&mut integer_zero.tools[0].parameters)["integer_negative_zero"] =
+        serde_json::from_str("-0").unwrap();
     session.capture_prompt(&integer_zero, "system").unwrap();
     {
         let owner = lock(&session.inner);

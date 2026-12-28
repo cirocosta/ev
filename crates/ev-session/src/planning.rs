@@ -16,7 +16,7 @@ pub(crate) fn spec() -> ToolSpec {
     ToolSpec {
         name: "present_plan".into(),
         description: "Present the session's saved Plan draft as ready for the user to review. Call only after resolving material decisions and saving a complete proposal. This does not approve or implement it. Direct-only; no arguments.".into(),
-        parameters: json!({"type":"object","properties":{},"additionalProperties":false}),
+        parameters: json!({"type":"object","properties":{},"additionalProperties":false}).into(),
     }
 }
 

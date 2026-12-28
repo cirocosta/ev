@@ -318,7 +318,7 @@ impl ToolExtension for Extension {
         vec![ev_protocol::model::ToolSpec {
             name: "custom".into(),
             description: "fixture".into(),
-            parameters: json!({"type":"object"}),
+            parameters: json!({"type":"object"}).into(),
         }]
     }
     fn effect(&self, call: &ToolCall) -> Option<Result<Option<String>>> {

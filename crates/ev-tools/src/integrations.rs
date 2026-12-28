@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Read;
-use std::sync::{Arc, Mutex, atomic::AtomicBool};
+use std::sync::{Arc, LazyLock, Mutex, atomic::AtomicBool};
 
 /// The session owns blob persistence and returns the resulting durable reference.
 pub type BlobStore = Arc<dyn Fn(&[u8]) -> Result<Attachment> + Send + Sync>;
@@ -125,12 +125,15 @@ impl ToolExtension for ComputerTools {
             .map_or(true, |computer| computer.is_open())
     }
     fn specs(&self) -> Vec<ToolSpec> {
-        vec![spec(
-            "computer",
-            include_str!("../prompts/computer.md").trim_ascii_end(),
-            ev_computer::desktop::Request::schema(),
-            &["action"],
-        )]
+        static SPEC: LazyLock<ToolSpec> = LazyLock::new(|| {
+            spec(
+                "computer",
+                include_str!("../prompts/computer.md").trim_ascii_end(),
+                ev_computer::desktop::Request::schema(),
+                &["action"],
+            )
+        });
+        vec![SPEC.clone()]
     }
     fn effect(&self, call: &ToolCall) -> Option<Result<Option<String>>> {
         (call.name == "computer").then(|| {
@@ -508,7 +511,7 @@ impl ToolExtension for McpTools {
             .map(|tool| ToolSpec {
                 name: tool.name,
                 description: tool.description,
-                parameters: tool.parameters,
+                parameters: tool.parameters.into(),
             })
             .collect()
     }

@@ -144,7 +144,7 @@ impl ev_tools::ToolExtension for ReadGate {
         vec![ev_protocol::model::ToolSpec {
             name: "fixture_read".into(),
             description: "blocking read fixture".into(),
-            parameters: json!({"type":"object"}),
+            parameters: json!({"type":"object"}).into(),
         }]
     }
     fn effect(&self, call: &ToolCall) -> Option<ev_tools::Result<Option<String>>> {

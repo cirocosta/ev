@@ -1,8 +1,13 @@
 //! What the model is told about the core tools.
 use ev_protocol::model::ToolSpec as Tool;
 use serde_json::{Value, json};
+use std::sync::LazyLock;
 
 pub(crate) fn core() -> Vec<Tool> {
+    static CORE: LazyLock<Vec<Tool>> = LazyLock::new(build_core);
+    CORE.clone()
+}
+fn build_core() -> Vec<Tool> {
     vec![
         spec(
             "shell",
@@ -68,6 +73,6 @@ pub(crate) fn spec(name: &str, description: &str, properties: Value, required: &
     Tool {
         name: name.into(),
         description: description.into(),
-        parameters,
+        parameters: parameters.into(),
     }
 }

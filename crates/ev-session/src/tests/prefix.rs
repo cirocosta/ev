@@ -71,7 +71,7 @@ impl ev_tools::ToolExtension for Camera {
             .map(|name| ev_protocol::model::ToolSpec {
                 name: name.into(),
                 description: "Take a picture.".into(),
-                parameters: json!({"type":"object","properties":{}}),
+                parameters: json!({"type":"object","properties":{}}).into(),
             })
             .to_vec()
     }

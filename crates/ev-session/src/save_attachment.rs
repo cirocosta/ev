@@ -187,7 +187,7 @@ impl ToolExtension for SaveAttachment {
             parameters: json!({"type":"object","properties":{
                 "ref":{"type":"string","pattern":"^[0-9a-f]{64}$"},
                 "path":{"type":"string","description":"Workspace-relative destination; the file extension is set by MIME."}
-            },"required":["ref","path"],"additionalProperties":false}),
+            },"required":["ref","path"],"additionalProperties":false}).into(),
         }]
     }
 

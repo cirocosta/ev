@@ -8,6 +8,7 @@ use ev_protocol::peer::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::LazyLock;
 
 mod answer;
 mod archive;
@@ -466,6 +467,10 @@ pub fn parse_update(value: &Value) -> Result<Update> {
 
 /// The session tools offered to native sessions.
 pub fn definitions() -> Vec<ToolSpec> {
+    static DEFINITIONS: LazyLock<Vec<ToolSpec>> = LazyLock::new(build_definitions);
+    DEFINITIONS.clone()
+}
+fn build_definitions() -> Vec<ToolSpec> {
     let target = json!({"type":"string","maxLength":MAX_MACHINE,"description":"executing machine route; omit for this machine"});
     let session =
         json!({"type":"string","minLength":32,"maxLength":32,"description":"full session ID"});

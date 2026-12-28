@@ -30,7 +30,7 @@ impl ev_tools::ToolExtension for ChordTool {
             // reach this fake if it shared the name.
             name: "held-input".into(),
             description: "fake held-input tool that mirrors the ledger".into(),
-            parameters: json!({"type":"object"}),
+            parameters: json!({"type":"object"}).into(),
         }]
     }
     fn effect(
