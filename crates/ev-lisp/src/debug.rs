@@ -350,6 +350,7 @@ impl<'a> Debugger<'a> {
             Err(failure) => self.with_left(failure),
         };
         let (message, op) = failure;
+        let message = self.machine.with_caller(message);
         let error = match op {
             Some(op) => {
                 // the op that failed did not run, so the position is before

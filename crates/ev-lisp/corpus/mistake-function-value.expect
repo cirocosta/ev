@@ -1,0 +1,1 @@
+error: line 2, column 14: double is a function, not a value; call it, as in (double x)

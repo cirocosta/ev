@@ -228,6 +228,7 @@ pub fn compile_scoped(source: &str, limits: &Limits, names: &[&str]) -> Result<P
         max_ops: limits.instructions,
         functions: Vec::new(),
         named: HashMap::new(),
+        body: None,
         entry: 0,
         source: source.as_bytes(),
         names,
@@ -664,6 +665,7 @@ struct Compiler<'a> {
     /// Each function's index by its name. A program with no function never
     /// hashes a name: a lookup in an empty map returns at once.
     named: HashMap<Box<str>, u32>,
+    body: Option<usize>,
     /// Where the main expression starts.
     entry: u32,
     source: &'a [u8],
@@ -695,6 +697,7 @@ impl Compiler<'_> {
             for i in 0..self.functions[index].params.len() {
                 self.open(self.functions[index].params[i].clone());
             }
+            self.body = Some(index);
             self.expr(body)?;
             self.span_end = body.end;
             self.emit(Op::Return, body.at)?;
@@ -707,6 +710,7 @@ impl Compiler<'_> {
             function.end = end;
             function.slots = self.slots;
         }
+        self.body = None;
         self.entry = self.here();
         self.slots = 0;
         for name in self.names {
@@ -880,12 +884,30 @@ impl Compiler<'_> {
         compiled
     }
 
+    fn unknown(&self, name: &str) -> String {
+        if let Some(&index) = self.named.get(name) {
+            let params = &self.functions[index as usize].params;
+            let shape = std::iter::once(name)
+                .chain(params.iter().map(|param| &**param))
+                .collect::<Vec<_>>()
+                .join(" ");
+            return format!("{name} is a function, not a value; call it, as in ({shape})");
+        }
+        if let Some(index) = self.body {
+            let function = &self.functions[index].name;
+            return format!(
+                "unknown variable {name}; {function} sees only its parameters, so add {name} to them and pass it in"
+            );
+        }
+        format!("unknown variable {name}")
+    }
+
     fn node(&mut self, e: &Spanned) -> Result<(), Fail> {
         match &e.node {
             Node::Const(c) => self.constant(c.clone(), e.at),
             Node::Name(name) => {
                 let Some(slot) = self.lookup(name) else {
-                    return Err((format!("unknown variable {name}"), e.at));
+                    return Err((self.unknown(name), e.at));
                 };
                 self.emit(Op::Load(slot), e.at).map(drop)
             }
