@@ -533,7 +533,7 @@ impl Manager {
                 phase: ShellPhase::StopRequested { force },
             })?;
         }
-        process.stop(force);
+        process.stop_on_cancel(force, Some(cancelled));
         let mut result = process.observe(Duration::ZERO, cancelled, self.complete_output);
         id.clone_into(&mut result.id);
         Ok(result)
@@ -1340,6 +1340,45 @@ mod construction_tests {
                 .any(|e| matches!(e.phase, ShellPhase::Exited { exit_code, .. } if exit_code < 0))
         );
     }
+    #[test]
+    fn explicit_stop_honors_cancellation_during_term_grace() {
+        fn wait_for(path: &Path) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !path.exists() {
+                assert!(Instant::now() < deadline, "waiting for {path:?}");
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        for should_cancel in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let manager = tracked(|_| Ok(()));
+            let cancel = AtomicBool::new(false);
+            let id = manager
+                .run(
+                    "trap 'touch stopping; sleep 1; touch late; exit 0' TERM; \
+                     touch ready; while :; do sleep 0.01; done",
+                    dir.path(),
+                    Duration::ZERO,
+                    &cancel,
+                )
+                .unwrap()
+                .id;
+            wait_for(&dir.path().join("ready"));
+            thread::scope(|scope| {
+                if should_cancel {
+                    scope.spawn(|| {
+                        wait_for(&dir.path().join("stopping"));
+                        cancel.store(true, Ordering::Release);
+                        manager.wake();
+                    });
+                }
+                manager.stop(&id, false, &cancel).unwrap();
+            });
+            assert_eq!(dir.path().join("late").exists(), !should_cancel);
+        }
+    }
+
     #[test]
     fn lifecycle_sink_failure_can_reenter_wake_without_deadlocking_cleanup() {
         let manager: Arc<Manager> = Arc::new_cyclic(|weak: &std::sync::Weak<Manager>| {
