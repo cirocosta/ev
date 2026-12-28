@@ -1,7 +1,7 @@
 import EvKit
 import Foundation
 
-package struct DaemonInfo: Decodable, Sendable {
+package struct DaemonInfo: Decodable, Equatable, Sendable {
     package let api: Int
     package let build: String
     package let capabilities: [String]
@@ -118,15 +118,17 @@ package struct Profile: Identifiable, Decodable, Hashable, Sendable {
     package let revision: String
 }
 
-package struct CatalogEntry: Decodable, Sendable {
+package struct CatalogEntry: Decodable, Equatable, Sendable {
     package let config: Profile
     package let current: Chapter?
 }
 
-package struct Catalog: Sendable {
+package struct Catalog: Equatable, Sendable {
     package let host: DaemonInfo
     package let primary: Chapter?
     package let named: [CatalogEntry]
+    fileprivate let socket: String
+    fileprivate let sessionsTag: String?
 
     package func chapter(for id: AssistantID) -> Chapter? {
         switch id {
@@ -193,12 +195,25 @@ package struct Daemon: Sendable {
     }
 
     /// Listing is passive. Only an explicit open can create or roll a chapter.
-    package func catalog() async throws -> Catalog {
+    package func catalog(reusing previous: Catalog? = nil) async throws -> Catalog {
         let info = try await host()
-        async let rows: [SessionRow] = read("/v1/sessions")
+        // Only the default chapter comes from the session list. A named
+        // assistant can change without a single session row changing.
+        let prior = previous?.host == info && previous?.socket == socket ? previous : nil
+        async let listing = http.sessions(ifNoneMatch: prior?.sessionsTag)
         async let named = profiles()
-        let primary = try await rows.compactMap(\.chapter).max { $0.number < $1.number }
-        return try await Catalog(host: info, primary: primary, named: named)
+        let (data, tag) = try await listing
+        let primary: Chapter?
+        if let data {
+            let rows = try JSONDecoder().decode([SessionRow].self, from: data)
+            primary = rows.compactMap(\.chapter).max { $0.number < $1.number }
+        } else {
+            guard let prior, let tag, prior.sessionsTag == tag else {
+                throw DaemonError.invalid("The session list response did not match the request.")
+            }
+            primary = prior.primary
+        }
+        return try await Catalog(host: info, primary: primary, named: named, socket: socket, sessionsTag: tag)
     }
 
     private struct SessionRow: Decodable {

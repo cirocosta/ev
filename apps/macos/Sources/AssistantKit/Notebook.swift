@@ -161,7 +161,7 @@ package final class Notebook {
             }
         }
         do {
-            let new = try await daemon.catalog()
+            let new = try await daemon.catalog(reusing: catalog)
             guard !Task.isCancelled, token == generation else { return }
             if let old = catalog?.host.owner, old != new.host.owner, !acceptChange {
                 suspended = true
@@ -171,22 +171,28 @@ package final class Notebook {
             }
             await restore(new.host.owner, token: token)
             guard !Task.isCancelled, token == generation else { return }
-            if catalog?.host.owner != new.host.owner {
-                chapters.removeAll()
-                selection = .primary
-                page = nil
-            }
-            suspended = false
-            catalog = new
-            notice = nil
-            if page == nil, let chapter = latest {
-                show(chapter)
-            }
+            apply(new)
         } catch is CancellationError {
             return
         } catch {
             guard token == generation else { return }
             notice = error.localizedDescription
+        }
+    }
+
+    private func apply(_ new: Catalog) {
+        if catalog?.host.owner != new.host.owner {
+            chapters.removeAll()
+            selection = .primary
+            page = nil
+        }
+        suspended = false
+        if catalog != new {
+            catalog = new
+        }
+        notice = nil
+        if page == nil, let chapter = latest {
+            show(chapter)
         }
     }
 
