@@ -24,6 +24,10 @@ impl Fixture {
     }
 
     fn with_calls(calls: &Value) -> Self {
+        Self::with_budget(calls, crate::ReadBudget::new(2, 3))
+    }
+
+    fn with_budget(calls: &Value, budget: crate::ReadBudget) -> Self {
         let root = std::env::temp_dir().join(format!("ev-read-owner-{}", new_id()));
         std::fs::create_dir(&root).unwrap();
         for index in 0..3 {
@@ -42,8 +46,22 @@ impl Fixture {
             version: "test".into(),
             environment: std::collections::BTreeMap::default(),
         });
-        config.read_budget = Arc::new(crate::ReadBudget::new(2, 3));
+        config.read_budget = Arc::new(budget);
         let manager = Manager::open(config).unwrap();
+        let (session, cancel) = Self::start_turn(&manager, &root, calls);
+        Self {
+            root,
+            manager,
+            session,
+            cancel,
+        }
+    }
+
+    fn start_turn(
+        manager: &Manager,
+        root: &std::path::Path,
+        calls: &Value,
+    ) -> (Arc<Session>, Arc<AtomicBool>) {
         let session = manager
             .create(
                 &new_id(),
@@ -77,20 +95,21 @@ impl Fixture {
             }
             owner.cancel = Some(cancel.clone());
         }
-        Self {
-            root,
-            manager,
-            session,
-            cancel,
-        }
+        (session, cancel)
     }
 
     fn finish(self) {
+        Self::finish_turn(&self.session);
+        self.manager.shutdown().unwrap();
+        std::fs::remove_dir_all(self.root).unwrap();
+    }
+
+    fn finish_turn(session: &Session) {
         {
-            let mut owner = lock(&self.session.inner);
+            let mut owner = lock(&session.inner);
             owner.cancel = None;
             if owner.state.turn.is_some() {
-                self.session
+                session
                     .end_turn(
                         &mut owner,
                         ev_protocol::model::Usage::default(),
@@ -100,8 +119,6 @@ impl Fixture {
                     .unwrap();
             }
         }
-        self.manager.shutdown().unwrap();
-        std::fs::remove_dir_all(self.root).unwrap();
     }
 }
 
@@ -807,4 +824,56 @@ fn assert_cancelled_reads(fixture: &Fixture, expected: usize) {
         assert!(result["run"].is_object());
         assert_eq!(result["execution"]["state"], "finished");
     }
+}
+
+#[test]
+fn held_github_batches_do_not_block_local_reads_in_another_session() {
+    let calls = json!([{"id":"outer","name":"codemode","arguments":{"source":"1"}}]);
+    let fixture = Fixture::with_budget(&calls, crate::ReadBudget::new(3, 3));
+    let (tools, open) = github_tools(&fixture.root);
+    // Two batches fill the shared fixture budget (3 active, 3 outstanding).
+    let batch = r#"(resolve [(defer "mcp__ev_github__get_issue" {"id":"a"}) (defer "mcp__ev_github__get_issue" {"id":"b"})])"#;
+    thread::scope(|scope| {
+        let mut held = Vec::new();
+        let mut workers = Vec::new();
+        for source in [
+            batch,
+            r#"(resolve (defer "mcp__ev_github__get_issue" {"id":"c"}))"#,
+        ] {
+            let (session, cancel) = Fixture::start_turn(&fixture.manager, &fixture.root, &calls);
+            let tools = tools.clone();
+            let outer = ToolCall {
+                id: "outer".into(),
+                name: "codemode".into(),
+                arguments: json!({"source":source}),
+            };
+            workers.push((
+                session.clone(),
+                cancel.clone(),
+                scope.spawn(move || session.program(&tools, &outer, &tools.specs(), &cancel)),
+            ));
+            if held.is_empty() {
+                held.extend(two_open(&open));
+            } else {
+                let (id, release) = open.recv_timeout(WATCHDOG).unwrap();
+                assert_eq!(id, "c");
+                held.push(release);
+            }
+        }
+        let local = start_program(
+            &fixture,
+            tools,
+            r#"(get (resolve (defer "read_file" {"path":"read-0"})) "data" "content")"#,
+        )
+        .join()
+        .unwrap();
+        for (session, cancel, worker) in workers {
+            cancel.store(true, Ordering::Release);
+            worker.join().unwrap().unwrap();
+            Fixture::finish_turn(&session);
+        }
+        assert!(!local.failed, "{}", local.text);
+        assert_eq!(local.text, r#""observed-0""#);
+    });
+    fixture.finish();
 }

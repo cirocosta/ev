@@ -449,7 +449,16 @@ impl<'a> Host<'a> {
         requests: Vec<coordinator::Request>,
         demand: coordinator::Demand,
     ) -> std::result::Result<Vec<ResolvedReply>, String> {
-        let budget = self.session.config.read_budget.clone();
+        // Remote latency must not consume another session's filesystem slots.
+        let config = &self.session.config;
+        let budget = if requests
+            .iter()
+            .any(|request| !ev_protocol::READ_ONLY_TOOLS.contains(&request.call.name.as_str()))
+        {
+            config.remote_read_budget.clone()
+        } else {
+            config.read_budget.clone()
+        };
         self.stage += 1;
         let result = coordinator::run(self, &budget, requests, demand);
         if self.fatal.is_some() {
