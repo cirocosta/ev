@@ -1,6 +1,19 @@
 import EvKit
 import Foundation
 
+/// All copies of a Daemon share the socket client ID and its claims.
+actor Control {
+    private(set) var held: Set<Target> = []
+
+    func update(_ target: Target, held: Bool) {
+        if held {
+            self.held.insert(target)
+        } else {
+            self.held.remove(target)
+        }
+    }
+}
+
 /// A draft becomes a specific input when the person presses Send.
 /// Selection changes, lost responses and retries must preserve that identity.
 package struct Submission: Identifiable, Sendable {
@@ -59,6 +72,9 @@ package extension Daemon {
             guard let durable = receipt.input, let high = receipt.seq,
                   durable.id == input.id, durable.seq > 0, durable.seq <= high, receipt.lineage == input.lineage
             else { return .uncertain }
+            if takeControl {
+                await control.update(input.target, held: true)
+            }
             return .accepted
         } catch DaemonError.refused(409, "not_controller", _, _) where !takeControl {
             return .needsControl
@@ -89,6 +105,9 @@ package extension Daemon {
             Command.interrupt(turn: turn, takeControl: takeControl, expectedIncarnation: view.target.incarnation),
             to: view.target,
         )
+        if takeControl {
+            await control.update(view.target, held: true)
+        }
     }
 
     /// The question guard binds the answer to both turn and incarnation.
@@ -115,10 +134,23 @@ package extension Daemon {
     /// A claim is a separate user action. Never retry a refused answer here.
     func claim(_ target: Target) async throws {
         try await send(Command.claimControlGuarded(expectedIncarnation: target.incarnation), to: target)
+        await control.update(target, held: true)
     }
 
     func release(_ target: Target) async throws {
         try await send(["type": "control.release", "expected_incarnation": target.incarnation], to: target)
+        await control.update(target, held: false)
+    }
+
+    /// A release is guarded by the incarnation. The owner ignores it if
+    /// someone else has taken control in the meantime.
+    func releaseControls() async {
+        let held = await control.held
+        await withTaskGroup(of: Void.self) { group in
+            for target in held {
+                group.addTask { try? await release(target) }
+            }
+        }
     }
 
     private func send(_ command: some Encodable & Sendable, to target: Target) async throws {

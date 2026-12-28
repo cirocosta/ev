@@ -150,3 +150,25 @@ private func object(_ body: Data) throws -> [String: Any] {
     #expect(after[2]["guard"] as? [String: String] == ["turn": "active", "expected_incarnation": s.life])
     #expect(after[2]["take_control"] == nil)
 }
+
+@Test func `quit releases only the chapters this client still controls`() async throws {
+    let s = SampleChapter()
+    let first = try s.view().target
+    let other = try Target(domain: s.domain, chapter: SampleChapter().chapter())
+    let receipt = Data(#"{"seq":3}"#.utf8)
+    let script = ScriptedHTTP(on: s.domain, Array(repeating: .success(receipt), count: 4))
+    let daemon = Daemon(http: script)
+    await daemon.releaseControls()
+    #expect(await script.calls.isEmpty)
+    try await daemon.claim(first)
+    try await daemon.claim(other)
+    try await daemon.release(first)
+    let copy = daemon
+    await copy.releaseControls()
+    await daemon.releaseControls()
+    let calls = await script.calls
+    try #require(calls.count == 4)
+    #expect(calls.last == "POST \(other.path)/commands")
+    let command = try await object(script.bodies[3])
+    #expect(command as? [String: String] == ["type": "control.release", "expected_incarnation": other.incarnation])
+}

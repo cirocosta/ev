@@ -156,6 +156,7 @@ package func newID() -> String {
 
 package struct Daemon: Sendable {
     let http: any LocalTransport
+    let control = Control()
     package var socket: String {
         http.socket
     }
