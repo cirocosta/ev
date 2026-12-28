@@ -282,7 +282,7 @@ fn parse_command(line: &[u8]) -> Command {
     match line {
         b"finish" => Command::Finish,
         b"cancel" => Command::Cancel,
-        _ => Command::Error("invalid dictation control; restart ev-view"),
+        _ => Command::Error("invalid dictation control, expected finish or cancel"),
     }
 }
 fn commands(input: impl Read + Send + 'static) -> Controls {
@@ -294,9 +294,7 @@ fn commands(input: impl Read + Send + 'static) -> Controls {
             let read = input.by_ref().take(65).read_until(b'\n', &mut line);
             let command = match read {
                 Ok(0) => Command::Cancel,
-                Ok(_) if line.len() > 64 => {
-                    Command::Error("dictation control pipe failed; restart ev-view")
-                }
+                Ok(_) if line.len() > 64 => Command::Error("dictation control exceeds 64 bytes"),
                 Ok(_) => {
                     if line.last() == Some(&b'\n') {
                         line.pop();
@@ -306,7 +304,7 @@ fn commands(input: impl Read + Send + 'static) -> Controls {
                     }
                     parse_command(&line)
                 }
-                Err(_) => Command::Error("dictation control pipe failed; restart ev-view"),
+                Err(_) => Command::Error("could not read dictation control from stdin"),
             };
             let terminal = command != Command::Finish;
             tx.send(command);
@@ -449,7 +447,7 @@ fn run(config: Config, controls: Controls, out: &mut impl Output) -> Result<(), 
                 "try again",
                 "codex login",
                 "System Settings",
-                "restart ev-view",
+                "restart the client",
             ]
             .iter()
             .any(|step| text.contains(step))
@@ -751,8 +749,25 @@ mod tests {
         assert_eq!(parse_command(b"finish"), Command::Finish);
         assert_eq!(parse_command(b"cancel"), Command::Cancel);
         for line in [b"".as_slice(), b" finish", b"finish ", b"FINISH"] {
-            assert!(matches!(parse_command(line), Command::Error(_)));
+            let Command::Error(error) = parse_command(line) else {
+                panic!("accepted invalid control {line:?}");
+            };
+            assert!(
+                error.contains("finish") && error.contains("cancel"),
+                "{error}"
+            );
         }
+    }
+    #[tokio::test]
+    async fn long_control_lines_report_the_limit() {
+        let controls = commands(std::io::Cursor::new([b'x'; 65]));
+        tokio::time::timeout(Duration::from_secs(1), controls.state.changed.notified())
+            .await
+            .unwrap();
+        let Command::Error(error) = controls.try_recv().unwrap() else {
+            panic!("accepted oversized control");
+        };
+        assert!(error.contains("64 bytes"), "{error}");
     }
     #[test]
     fn events_keep_viewer_wire_fields() {

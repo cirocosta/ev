@@ -5,7 +5,10 @@ use crate::Error;
 pub const SAMPLE_RATE: u32 = 24_000;
 pub const FRAME_BYTES: usize = 960;
 pub const MAX_INPUT_BYTES: usize = 48 << 20;
+#[cfg(target_os = "macos")]
 const WAV_FORMAT: &str = "voice input must be a WAV file of PCM16 mono at 24 kHz; convert one with: afconvert -f WAVE -d LEI16@24000 -c 1 IN OUT.wav";
+#[cfg(not(target_os = "macos"))]
+const WAV_FORMAT: &str = "voice input must be a WAV file of PCM16 mono at 24 kHz; convert one with: ffmpeg -i IN -ac 1 -ar 24000 -c:a pcm_s16le OUT.wav";
 
 pub fn parse_wav(data: &[u8]) -> Result<Vec<u8>, Error> {
     if data.len() > MAX_INPUT_BYTES {
