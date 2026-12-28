@@ -24,6 +24,8 @@ targets:
       - path: EvMobile
     dependencies:
       - package: EvKit
+      - package: EvKit
+        product: EvVoice
       - target: EvWidget
       - target: EvShare
     settings:
