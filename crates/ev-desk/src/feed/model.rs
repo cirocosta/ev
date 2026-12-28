@@ -25,7 +25,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ev_live::row::NoteKind;
-use ev_live::row::model::{BlockKind, DiffChunk, DiffKind, OutputKind, Role, ToolState};
+use ev_live::row::model::{
+    BlockKind, DiffChunk, DiffKind, GroupHead, OutputKind, Role, TextBlock, ToolState,
+};
 use ev_live::{Change as LiveChange, Fold, Row as LiveRow, RowBody, Tree};
 use ev_ui::surface::{Change, Row, RowList};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -233,8 +235,10 @@ pub struct FeedRow {
     /// shows it after the path.
     edit_line: Option<u32>,
     pub(super) agent_names: Option<Arc<AgentNames>>,
-    /// the preceding heading already shows this plain note in full.
+    /// the preceding heading already shows this note in full.
     lead: bool,
+    /// the formatted paragraph this heading paints in place of its child.
+    commentary: Option<LiveRow>,
 }
 
 impl FeedRow {
@@ -255,6 +259,13 @@ impl FeedRow {
 
     pub(super) fn hidden_lead(&self) -> bool {
         self.lead && self.found.is_none()
+    }
+
+    pub(super) fn commentary(&self) -> Option<&TextBlock> {
+        match &*self.commentary.as_ref()?.body {
+            RowBody::Text(block) => Some(block),
+            _ => None,
+        }
     }
 
     /// The row is open: its default, unless the reader chose.
@@ -370,6 +381,7 @@ impl FeedRow {
             inline: false,
             edit_line: None,
             lead: false,
+            commentary: None,
             agent_names: None,
         }
     }
@@ -581,6 +593,10 @@ impl Row for FeedRow {
             ^ (u32::from(self.inline) << 8)
             ^ (u32::from(self.pointed) << 9);
         let rev = rev ^ (u32::from(self.lead) << 10);
+        let rev = match &self.commentary {
+            Some(row) => rev.wrapping_mul(0x9E37_79B1) ^ row.rev,
+            None => rev,
+        };
         let rev = match &self.found {
             Some(found) => rev.wrapping_mul(0xC2B2_AE35) ^ found.print(),
             None => rev,
@@ -910,6 +926,7 @@ impl FeedList {
         if matches!(&clip, Some(c) if matches!(c.kind, ClipKind::Cut { .. })) && !open {
             next = Next::Other;
         }
+        let commentary = after.filter(|child| formatted_commentary(row, child));
         Some(FeedRow {
             open,
             default,
@@ -939,6 +956,7 @@ impl FeedList {
                 _ => None,
             },
             lead: false,
+            commentary: commentary.cloned(),
             row: row.clone(),
         })
     }
@@ -1049,23 +1067,49 @@ impl RowList for FeedList {
     }
 
     fn get_at(&self, index: usize, above: Option<usize>) -> Option<FeedRow> {
-        use ev_live::row::model::{BlockKind, Role};
-
         let mut row = self.with_above(self.feed_row(index)?, above);
-        if let RowBody::Text(block) = row.body()
-            && block.role == Role::Note
-            && block.kind == BlockKind::Paragraph
-            && block.spans.is_empty()
+        if matches!(row.body(), RowBody::Text(block) if block.opens && block.role == Role::Note)
             && let Some(previous) = index.checked_sub(1).and_then(|i| self.read(i))
-            && previous.depth + 1 == row.nesting()
-            && let RowBody::Group(head) = &*previous.body
-            && head.full_lead_intent
-            && head.title() == &*block.text
+            && let Some((head, block)) = commentary_pair(previous, &row.row)
         {
-            row.lead = true;
+            row.lead = if block.spans.is_empty() {
+                head.full_lead_intent && head.title() == &*block.text
+            } else {
+                formatted_lead(block)
+            };
         }
         Some(row)
     }
+}
+
+fn commentary_pair<'a>(
+    head: &'a LiveRow,
+    child: &'a LiveRow,
+) -> Option<(&'a GroupHead, &'a TextBlock)> {
+    if child.depth != head.depth + 1 {
+        return None;
+    }
+    let (RowBody::Group(head), RowBody::Text(block)) = (&*head.body, &*child.body) else {
+        return None;
+    };
+    (head.compact_on == head.compact_off
+        && head.intent.is_some()
+        && block.role == Role::Note
+        && block.opens
+        && block.kind == BlockKind::Paragraph)
+        .then_some((head, block))
+}
+
+fn formatted_commentary(head: &LiveRow, child: &LiveRow) -> bool {
+    commentary_pair(head, child).is_some_and(|(_, block)| formatted_lead(block))
+}
+
+fn formatted_lead(block: &TextBlock) -> bool {
+    // link targets and interrupted notes still need their original row.
+    !block.spans.is_empty()
+        && !block.interrupted
+        && block.spans.iter().all(|span| span.link.is_none())
+        && block.text.chars().take(161).count() <= 160
 }
 
 /// The regions of `live` as changes for `Surface::set_rows`, in `out`,

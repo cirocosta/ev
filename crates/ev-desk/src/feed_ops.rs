@@ -305,6 +305,12 @@ fn pointer_menu(
     }
     let row = data.row(hit.index).filter(|row| row.id.0 == hit.id)?;
     let mut actions = Vec::new();
+    let index = match &*row.body {
+        RowBody::Group(_) if hit.hit.and_then(Hit::decode) == Some(Hit::Fold) => {
+            data.commentary_origin(hit.index)?
+        }
+        _ => hit.index,
+    };
     let chunk = data
         .view()
         .surface()
@@ -312,6 +318,7 @@ fn pointer_menu(
         .find(|r| r.id == hit.id)?
         .chunk?;
     match &*row.body {
+        RowBody::Group(_) if index != hit.index => {}
         RowBody::Text(_) | RowBody::Attachments(_) => {
             // Use the chunk that supplied this hit. A surface row extends
             // into both gutters and is not itself a message hit region.
@@ -366,7 +373,7 @@ fn pointer_menu(
         }
         _ => return None,
     }
-    let mut menu = message_menu(data, serial, hit.index, at, back, actions)?;
+    let mut menu = message_menu(data, serial, index, at, back, actions)?;
     // Keep selection and composer shortcuts with the pointer's original focus.
     menu.focus_first = false;
     menu.keyboard = false;

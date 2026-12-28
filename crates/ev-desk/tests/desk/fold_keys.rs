@@ -301,6 +301,67 @@ fn commentary_titles_the_group_both_open_and_closed() {
 }
 
 #[test]
+fn inline_code_commentary_appears_once_in_the_heading() {
+    let title = "I’ll check how defer, resolve, and GitHub batching actually schedule calls.";
+    let mut rig = commentary_rig(
+        "I’ll check how `defer`, `resolve`, and GitHub batching actually schedule calls.\n\nThen compare the remote.",
+    );
+    rig.resize(1280.0, 800.0);
+    let (_, header) = group(&mut rig);
+    for open in [true, false, true] {
+        let shown = screen::shown(&mut rig);
+        let displayed = if open {
+            title
+        } else {
+            "I’ll check how defer, resolve,"
+        };
+        assert_eq!(
+            shown.iter().filter(|row| row.has(displayed)).count(),
+            1,
+            "open={open}: {shown:?}"
+        );
+        assert!(screen::painted(&mut rig, header).has(displayed));
+        assert_eq!(
+            shown.iter().any(|row| row.has("Then compare the remote.")),
+            open
+        );
+        assert_eq!(shown.iter().any(|row| row.has("git status --short")), open);
+        screen::click_on(&mut rig, header, ev_desk::feed::hit::Hit::Fold);
+    }
+}
+
+#[test]
+fn selection_copies_formatted_commentary_once_across_rows() {
+    let mut rig = commentary_rig("Check the `checkout`.\n\nThen compare the remote.");
+    let (_, header) = group(&mut rig);
+    let continuation = screen::shown(&mut rig)
+        .into_iter()
+        .find(|row| row.has("Then compare the remote."))
+        .expect("painted continuation")
+        .id;
+    let (start, word_end, end) = {
+        let surface = rig.desk().feed().unwrap().view().surface();
+        let point = |id, byte| {
+            let row = surface.shown_rows().find(|row| row.id == id).unwrap();
+            common::text_point(&row, byte)
+        };
+        (
+            point(header, 10),
+            point(header, 18),
+            point(continuation, 24),
+        )
+    };
+    for (end, expected) in [
+        (word_end, "checkout"),
+        (end, "checkout.\nThen compare the remote."),
+    ] {
+        rig.drag_text(start, end);
+        rig.cmd('c', code::C);
+        assert_eq!(rig.script.host().clipboard.as_deref(), Some(expected));
+    }
+}
+
+#[test]
 fn an_expanded_plain_note_wraps_once_and_folds_to_a_preview() {
     use ev_desk::feed::hit::Hit;
     let title = "Check the checkout and compare it with the remote before making any changes.";
@@ -327,10 +388,7 @@ fn an_expanded_plain_note_wraps_once_and_folds_to_a_preview() {
 #[test]
 fn expanded_commentary_opens_its_own_recorded_message() {
     let mut rig = commentary_rig("Check the **checkout**.");
-    let (_, id) = rows_where(
-        &mut rig,
-        |b| matches!(b, RowBody::Text(t) if t.role == ev_live::row::model::Role::Note),
-    )[0];
+    let (_, id) = group(&mut rig);
     rig.message_menu(id);
     rig.click_label("Show in Transcript");
     rig.settle("journal loaded", |d| d.transcript_loaded());
@@ -365,7 +423,7 @@ fn expansion_keeps_notes_the_title_cannot_show_in_full() {
     for (note, ending, width, copied) in [
         (long.as_str(), "final detail", 1000.0, long.as_str()),
         (
-            "Check the **checkout**.",
+            "Check the [checkout](https://example.com).",
             "checkout",
             1000.0,
             "Check the checkout.",

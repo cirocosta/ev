@@ -32,7 +32,7 @@ use std::sync::Arc;
 use ev_draw::color::Paint;
 use ev_live::row::model::Role;
 use ev_live::{Hub, RowBody, RowId, SessionKey, SessionSnap, Slot, Status};
-use ev_ui::surface::{Anchor, Change, Surface};
+use ev_ui::surface::{Anchor, Change, RowList, Surface};
 use ev_ui::{Context, FrameRequest, Id, SurfaceView, Ui};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -1341,7 +1341,18 @@ impl FeedTab {
             else {
                 continue;
             };
+            let mut action_index = shown.index;
             let (head, label) = match &*row.body {
+                RowBody::Group(_) => {
+                    let Some(at) = self.commentary_origin(shown.index) else {
+                        continue;
+                    };
+                    let Some(head) = self.list.rows().get(at) else {
+                        continue;
+                    };
+                    action_index = at;
+                    (head, "Commentary actions")
+                }
                 RowBody::Text(b) => {
                     let Some((_, head)) = self.message_opening(shown.index, row, b) else {
                         continue;
@@ -1371,7 +1382,7 @@ impl FeedTab {
             rect.y = rect.y.min((viewport.y + viewport.h - 16.0).max(viewport.y));
             rect.h = 16.0;
             let stop = ActionStop {
-                index: shown.index,
+                index: action_index,
                 id,
                 rect,
                 label,
@@ -1388,6 +1399,13 @@ impl FeedTab {
         changed |= count != self.action_stops.len();
         self.action_stops.truncate(count);
         changed
+    }
+
+    /// The recorded message whose formatted paragraph appears in an open heading.
+    pub(crate) fn commentary_origin(&self, index: usize) -> Option<usize> {
+        let row = self.list.get(index)?;
+        let block = row.commentary().filter(|_| row.open())?;
+        block.journal_seq.map(|_| index + 1)
     }
 
     /// Projected message pieces are consecutive. Never borrow a journal
