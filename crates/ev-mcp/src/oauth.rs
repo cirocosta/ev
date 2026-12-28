@@ -1272,6 +1272,15 @@ mod integration_tests {
             );
         }
         if matches!(change, Change::Reject) {
+            let second = manager
+                .call(&selected.name, &json!({}), &off)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                second.contains("run ev mcp auth local; the call was not sent"),
+                "{second}"
+            );
+            assert!(manager.health()[0].error.ends_with("run ev mcp auth local"));
             assert_eq!(
                 error,
                 r#"MCP server local refused the call: JSON-RPC error -32000: HTTP 401; run ev mcp auth local: invalid token [redacted]; data: {"echo":"received [redacted]"}"#

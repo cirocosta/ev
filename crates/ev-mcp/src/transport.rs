@@ -28,7 +28,10 @@ pub(crate) enum Failure {
         reason: Error,
         retire: bool,
     },
-    Unauthorized(Error),
+    Unauthorized {
+        reason: Error,
+        recovery: Error,
+    },
     /// Discovery uses the safe status error; calls may quote the reply.
     HttpErrorReply {
         status: reqwest::StatusCode,
@@ -50,7 +53,9 @@ impl From<Failure> for Error {
         match failure {
             Failure::NotSent(error)
             | Failure::Refused(error)
-            | Failure::Unauthorized(error)
+            | Failure::Unauthorized {
+                recovery: error, ..
+            }
             | Failure::HttpErrorReply { reason: error, .. }
             | Failure::Unknown(error)
             | Failure::Expired(error)
@@ -233,14 +238,19 @@ impl Connection {
             Transport::Http(http) => http.session.clone(),
             Transport::Stdio(_) => None,
         };
-        let (mut reply, status) = match self.exchange("tools/call", params, timeout, cancel) {
-            Ok(reply) => (reply, None),
-            Err(Failure::HttpErrorReply { status, reply, .. }) => (reply, Some(status)),
-            Err(Failure::Expired(_)) => {
-                return Err(Failure::NotSent(err("the MCP session expired")));
-            }
-            Err(failure) => return Err(failure),
-        };
+        let (mut reply, status, status_reason) =
+            match self.exchange("tools/call", params, timeout, cancel) {
+                Ok(reply) => (reply, None, None),
+                Err(Failure::HttpErrorReply {
+                    status,
+                    reason,
+                    reply,
+                }) => (reply, Some(status), Some(reason)),
+                Err(Failure::Expired(_)) => {
+                    return Err(Failure::NotSent(err("the MCP session expired")));
+                }
+                Err(failure) => return Err(failure),
+            };
         let mut secrets = Vec::new();
         if let Transport::Http(http) = &self.transport {
             let header = |name: &str| {
@@ -279,7 +289,10 @@ impl Connection {
             // an unauthorized call never ran, whatever its code says.
             return Err(if unauthorized {
                 if self.binding.oauth_server().is_some() {
-                    Failure::Unauthorized(reason)
+                    Failure::Unauthorized {
+                        reason,
+                        recovery: status_reason.expect("HTTP status reason"),
+                    }
                 } else {
                     Failure::Refused(reason)
                 }
@@ -360,7 +373,7 @@ impl Connection {
                 if oauth.is_some()
                     && matches!(
                         reply,
-                        Err(Failure::Unauthorized(_)
+                        Err(Failure::Unauthorized { .. }
                             | Failure::HttpErrorReply {
                                 status: reqwest::StatusCode::UNAUTHORIZED,
                                 ..
@@ -569,7 +582,10 @@ async fn refused(
         return Failure::Expired(err("MCP HTTP status 404 for the session"));
     }
     if !auth.is_empty() {
-        Failure::Unauthorized(error)
+        Failure::Unauthorized {
+            reason: err(error.to_string()),
+            recovery: error,
+        }
     } else if status.is_client_error() {
         Failure::Refused(error)
     } else {
