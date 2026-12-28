@@ -70,6 +70,7 @@ private struct ConversationView: View {
             }
             .safeAreaBar(edge: .bottom) {
                 VStack(spacing: 8) {
+                    CaptionWarning(page: page.id)
                     if let newer = book.newer {
                         Button("Go to Chapter \(newer.number)", systemImage: "arrow.down") { book.showLatest() }
                             .buttonStyle(.glass)
@@ -107,6 +108,24 @@ private struct ConversationView: View {
                     }
                 }
             }
+    }
+
+    private struct CaptionWarning: View {
+        let page: UUID
+        @Environment(VoiceController.self) private var voice
+
+        var body: some View {
+            if voice.owner == page, let warning = voice.tail.warning {
+                HStack {
+                    Label(warning.rawValue, systemImage: "exclamationmark.circle")
+                    Spacer(minLength: 0)
+                    Button("Dismiss", systemImage: "xmark", action: voice.dismissCaptionWarning)
+                        .labelStyle(.iconOnly).buttonStyle(.borderless)
+                }
+                .font(.callout).foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+            }
+        }
     }
 
     @ViewBuilder private var pendingQuestions: some View {

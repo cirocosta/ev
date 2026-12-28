@@ -438,7 +438,7 @@ extension SessionModel {
             let published = transcript.latestNamedVoice
             if published != spoken.shownThrough {
                 let transcript = transcript
-                spoken.show(through: published) { transcript.settles($0, through: published) }
+                spoken.show(through: published) { transcript.caption($0, through: published) }
             }
             HangWatch.note("rows from=\(touched.map(String.init) ?? "all") lines=\(lines.count)")
         }
@@ -520,11 +520,15 @@ extension SessionModel {
     func hold(_ lines: [LiveRoom.Finals.Said]) {
         let transcript = transcript
         let published = spoken.shownThrough
-        spoken.hold(lines) { transcript.settles($0, through: published) }
+        spoken.hold(lines) { transcript.caption($0, through: published) }
     }
 
-    func showsSpokenRow(_ key: LiveRoom.LineKey) -> Bool {
-        transcript.settles(key, through: spoken.shownThrough)
+    func settledCaption(_ key: LiveRoom.LineKey) -> Bool {
+        transcript.caption(key, through: spoken.shownThrough) != .pending
+    }
+
+    func dismissCaptionWarning() {
+        spoken.dismissWarning()
     }
 
     /// Asks the server what it can run sessions on, once.

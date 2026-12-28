@@ -390,6 +390,7 @@ func `switching apps or chapters before permission prevents a late start`(change
     #expect(voice.captions(for: last, page: page.page).isEmpty)
     voice.published(last, page: page.page)
     #expect(voice.tail.held.isEmpty)
+    #expect(voice.tail.warning == nil)
     #expect(last.rows.count == 3)
 }
 
@@ -400,7 +401,7 @@ func `switching apps or chapters before permission prevents a late start`(change
     defer { voice.leave() }
     var context = page.context(using: sound)
     let key = LiveRoom.LineKey(room: LiveRoom.Identity(room: "r", generation: 1), id: "t1")
-    context.named = { $0 == key }
+    context.record = { $0 == key ? .recorded : .pending }
     let row = #"[{"id":"t1","role":"assistant","text":"Hello","final":true}]"#
     let lines = try JSONDecoder().decode([LiveRoom.Line].self, from: Data(row.utf8))
     sound.state.withLock { $0.lines = lines }
@@ -464,4 +465,7 @@ func `switching apps or chapters before permission prevents a late start`(change
     #expect(voice.captions(for: closed, page: page.page).isEmpty)
     voice.published(closed, page: page.page)
     #expect(voice.tail.held.isEmpty)
+    #expect(voice.tail.warning == .missing)
+    voice.dismissCaptionWarning()
+    #expect(voice.tail.warning == nil)
 }

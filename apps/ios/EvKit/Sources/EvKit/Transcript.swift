@@ -437,13 +437,14 @@ public extension Transcript {
         roomEnds.keys
     }
 
-    /// The server drains pending writes before recording the room end.
-    /// A preview still waiting at that point has no more rows to wait for.
-    func settles(_ key: LiveRoom.LineKey, through published: UInt64) -> Bool {
-        if let end = roomEnds[key.room], end <= published {
-            return true
+    func caption(_ key: LiveRoom.LineKey, through published: UInt64) -> LiveRoom.CaptionRecord {
+        if records(key, through: published) {
+            return .recorded
         }
-        return records(key, through: published)
+        if let end = roomEnds[key.room], end <= published {
+            return .missing
+        }
+        return .pending
     }
 
     /// Whether the named line's row was installed by this publication.

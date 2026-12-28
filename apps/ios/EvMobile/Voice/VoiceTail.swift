@@ -9,14 +9,12 @@ import SwiftUI
 struct VoiceTail: View {
     let model: SessionModel
     let live: LiveVoice
-    /// The person's lines whose rows have not published yet.
-    @State private var mine: [LiveVoice.Spoken] = []
 
     var body: some View {
         let before = model.lines.last.map(Space.kind(of:))
         // what the person said comes before what the voice answered.
-        let said = LiveVoice.speaking(held: mine, said: live.said, named: model.showsSpokenRow)
-        let lines = LiveVoice.arriving(live.said, tail: model.spoken, named: model.showsSpokenRow)
+        let said = LiveVoice.speaking(tail: model.spoken, said: live.said, named: model.settledCaption)
+        let lines = LiveVoice.arriving(live.said, tail: model.spoken, named: model.settledCaption)
         ForEach(said, id: \.key) { line in
             SpokenRow(line: SpokenItem(mine: true, text: line.text))
                 .padding(.top, Space.between(line.key == said.first?.key ? before : .prose, .prose))
@@ -27,9 +25,15 @@ struct VoiceTail: View {
                 .padding(.top, Space.between(line.id == lines.first?.id && said.isEmpty ? before : .prose, .prose))
                 .transition(.opacity)
         }
-        // the room forgets an exchange a moment after it settles; the
-        // person's line stays held here until its own row publishes.
-        .onChange(of: live.said) { mine = LiveVoice.holding(mine, said: live.said, named: model.showsSpokenRow) }
-        .onChange(of: model.lines.count) { mine = mine.filter { !model.showsSpokenRow($0.key) } }
+        if let warning = model.spoken.warning {
+            HStack {
+                Label(warning.rawValue, systemImage: "exclamationmark.circle")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Dismiss", systemImage: "xmark", action: model.dismissCaptionWarning)
+                    .labelStyle(.iconOnly).hitTarget().buttonStyle(.plain)
+            }
+            .font(.meta).foregroundStyle(Theme.inkDim)
+            .padding(.top, Space.block)
+        }
     }
 }
