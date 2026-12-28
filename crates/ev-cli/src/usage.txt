@@ -4,7 +4,7 @@ Usage:
   ev [flags] [PROMPT]  Without a terminal, quote a multi-word prompt, use ev ask, or put -- before its first word.
   ev ask [--detach] [--json] [--stdin] [--plan] [flags] [PROMPT]  --detach returns after submission with the session ID (session and turn with --json). Otherwise --json returns session, turn, status, answer, and usage. --plan enters Plan mode before submitting.
   ev ask --id ID|PREFIX|last [--detach] [flags] [PROMPT]  Continues that idle session, taking control to submit the prompt.
-  ev steer [--json] [--stdin] ID|PREFIX|last [PROMPT]  Takes control and sends a message to the running turn, without waiting for its answer. --stdin appends piped text; --json prints session and turn.
+  ev steer [--remote NAME] [--json] [--stdin] ID|PREFIX|last [PROMPT]  Takes control and sends a message to the running turn, without waiting for its answer. --stdin appends piped text. --json prints session and turn.
   ev wait [--remote NAME] [--turn TURN] [--timeout SECONDS] [--json] ID|PREFIX|last  Read the running or last ended turn without taking control; --turn selects an exact turn, including one not yet started. Outputs like ev ask. Exits 4 for a waiting question, 5 on timeout.
   ev interrupt [--remote NAME] [--json] ID|PREFIX|last  Takes control without prompting, interrupts the running turn, and waits for its end. Succeeds if no turn is running.
   ev decide [flags] QUESTION  Jev's answer as JSON; exits 0 yes, 1 no or uncertain, 3 failed
