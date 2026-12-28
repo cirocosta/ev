@@ -44,6 +44,8 @@ package struct Conversation: Sendable {
     package let planning: Bool
     package let waiting: Int
     package let children: [LinkedChild]
+    package let goal: Goal?
+    package let checklist: Checklist?
     package let closed: Bool
 }
 
@@ -126,7 +128,8 @@ struct Journal {
             target: target, lineage: name, cursor: cursor, rows: rows, text: transcript.streamed.text,
             question: transcript.pendingQuestion, turn: transcript.runningTurn, endedTurns: transcript.endedTurns,
             activity: transcript.activity, controller: transcript.controller, planning: transcript.planningSelected,
-            waiting: transcript.waiting, children: transcript.linked.rows, closed: closed,
+            waiting: transcript.waiting, children: transcript.linked.rows,
+            goal: transcript.goal, checklist: transcript.checklist, closed: closed,
         )
     }
 
