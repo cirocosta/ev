@@ -362,6 +362,36 @@ fn selection_copies_formatted_commentary_once_across_rows() {
 }
 
 #[test]
+fn selection_copies_plain_commentary_once_across_rows() {
+    let mut rig = commentary_rig("Check the checkout.");
+    rig.resize(1280.0, 900.0);
+    let prompt = rows_where(
+        &mut rig,
+        |body| matches!(body, RowBody::Text(block) if &*block.text == "go"),
+    )[0]
+    .1;
+    let answer = rows_where(
+        &mut rig,
+        |body| matches!(body, RowBody::Text(block) if &*block.text == "The final answer."),
+    )[0]
+    .1;
+    let (start, end) = {
+        let surface = rig.desk().feed().unwrap().view().surface();
+        let point = |id, byte| {
+            let row = surface.shown_rows().find(|row| row.id == id).unwrap();
+            common::text_point(&row, byte)
+        };
+        (point(prompt, 0), point(answer, 17))
+    };
+    rig.drag_text(start, end);
+    rig.cmd('c', code::C);
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some("go\nCheck the checkout.\nThe final answer.")
+    );
+}
+
+#[test]
 fn an_expanded_plain_note_wraps_once_and_folds_to_a_preview() {
     use ev_desk::feed::hit::Hit;
     let title = "Check the checkout and compare it with the remote before making any changes.";
