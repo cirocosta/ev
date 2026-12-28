@@ -459,18 +459,11 @@ impl<'a> Host<'a> {
         requests: Vec<coordinator::Request>,
         demand: coordinator::Demand,
     ) -> std::result::Result<Vec<ResolvedReply>, String> {
-        // Remote latency must not consume another session's filesystem slots.
         let config = &self.session.config;
-        let budget = if requests
-            .iter()
-            .any(|request| !ev_protocol::READ_ONLY_TOOLS.contains(&request.call.name.as_str()))
-        {
-            config.remote_read_budget.clone()
-        } else {
-            config.read_budget.clone()
-        };
+        let local = config.read_budget.clone();
+        let remote = config.remote_read_budget.clone();
         self.stage += 1;
-        let result = coordinator::run(self, &budget, requests, demand);
+        let result = coordinator::run(self, [&local, &remote], requests, demand);
         if self.fatal.is_some() {
             // disk headroom may accept compact finalization even if a normal
             // result was refused; a broken journal remains explicitly open.

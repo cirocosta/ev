@@ -91,11 +91,15 @@ struct Completion {
     index: usize,
     notify: mpsc::Sender<usize>,
     wake: Arc<ReadBudget>,
+    also_wake: Option<Arc<ReadBudget>>,
 }
 impl Drop for Completion {
     fn drop(&mut self) {
         let _ = self.notify.send(self.index);
         self.wake.notify();
+        if let Some(budget) = &self.also_wake {
+            budget.notify();
+        }
     }
 }
 
@@ -198,13 +202,17 @@ impl Demand {
     }
 }
 
+fn budget_kind(request: &Request) -> usize {
+    usize::from(!ev_protocol::READ_ONLY_TOOLS.contains(&request.call.name.as_str()))
+}
+
 pub(super) fn run(
     owner: &mut impl Owner,
-    budget: &Arc<ReadBudget>,
+    budgets: [&Arc<ReadBudget>; 2],
     requests: Vec<Request>,
     demand: Demand,
 ) -> Result<Vec<ResolvedReply>, String> {
-    run_with(owner, budget, requests, demand, 4, |task| {
+    run_with(owner, budgets, requests, demand, 4, |task| {
         thread::Builder::new().name("ev-read".into()).spawn(task)
     })
 }
@@ -215,7 +223,7 @@ pub(super) fn run(
 )]
 fn run_with(
     owner: &mut impl Owner,
-    budget: &Arc<ReadBudget>,
+    budgets: [&Arc<ReadBudget>; 2],
     requests: Vec<Request>,
     demand: Demand,
     per_program: usize,
@@ -234,34 +242,47 @@ fn run_with(
     if requests.is_empty() {
         return Ok(Vec::new());
     }
-    let mut reservations = (!from_calls)
-        .then(|| budget.reserve(requests.len()))
-        .transpose()?;
+    let mut counts = [0; 2];
+    for request in &requests {
+        counts[budget_kind(request)] += 1;
+    }
+    let mut reservations = [None, None];
+    for (kind, count) in counts.into_iter().enumerate() {
+        if !from_calls && count != 0 {
+            reservations[kind] = Some(budgets[kind].reserve(count)?);
+        }
+    }
+    let mixed = counts[0] != 0 && counts[1] != 0;
+    let primary = usize::from(counts[0] == 0);
     let (send, receive) = mpsc::channel();
     let mut jobs = Jobs {
         cancel: Arc::new(AtomicBool::new(false)),
         jobs: Vec::with_capacity(requests.len()),
     };
-    let mut pending = requests.into_iter();
-    let mut admissions: Vec<Admission> = Vec::with_capacity(pending.len());
+    let mut pending = requests;
+    let mut admissions = Vec::with_capacity(pending.len());
     let mut active = 0;
-    let mut exhausted = pending.len() == 0;
     let mut stop: Option<String> = None;
     let mut failure: Option<(u32, String)> = None;
     let mut replies = Vec::with_capacity(pending.len());
     let mut seen = Vec::new();
     let mut captured = 0;
-    let max_reply_bytes = max_reply_bytes.min(8 << 20);
+    let max_reply_bytes = if from_calls {
+        max_reply_bytes
+    } else {
+        max_reply_bytes.min(ev_tools::codemode::MAX_RESOLVED_BYTES)
+    };
     loop {
-        // snapshot before inspecting notifications, avoiding a lost completion wake.
+        // Wait on pending capacity, or on a completion if all reads are admitted.
+        let budget = budgets[pending.first().map_or(primary, budget_kind)];
         let generation = budget.generation();
         while let Ok(index) = receive.try_recv() {
             let mut observation = jobs.join(index);
             active -= 1;
-            if let Some(reservations) = &mut reservations {
-                reservations.complete();
+            let (admission, kind): &(Admission, usize) = &admissions[index];
+            if let Some(reservation) = &mut reservations[*kind] {
+                reservation.complete();
             }
-            let admission = &admissions[index];
             if observation.result.failed && !observation.result.cancelled {
                 let message = format!(
                     "{} failed: {}",
@@ -285,7 +306,13 @@ fn run_with(
                     text: observation.result.text,
                     data: observation.data,
                 };
-                match reply.retained_bytes(max_reply_bytes.saturating_sub(captured)) {
+                let room = max_reply_bytes.saturating_sub(captured);
+                let bytes = if from_calls {
+                    reply.call_payload_bytes(room)
+                } else {
+                    reply.retained_bytes(room)
+                };
+                match bytes {
                     Ok(bytes) => {
                         captured += bytes;
                         replies.push(ResolvedReply {
@@ -314,78 +341,78 @@ fn run_with(
             if active == 0 {
                 break;
             }
-        } else if !exhausted
-            && active < per_program
-            && let Some(permit) = budget.try_start()
+        } else if active < per_program
+            && let Some((position, kind, permit)) =
+                pending.iter().enumerate().find_map(|(i, request)| {
+                    let kind = budget_kind(request);
+                    budgets[kind].try_start().map(|permit| (i, kind, permit))
+                })
         {
-            if let Some(request) = pending.next() {
-                exhausted = pending.len() == 0;
-                let Request { recipe, call, work } = request;
-                let admission = Admission {
+            let Request { recipe, call, work } = pending.remove(position);
+            let admission = Admission {
+                recipe,
+                call,
+                deferred: DeferredRead {
                     recipe,
-                    call,
-                    deferred: DeferredRead {
-                        recipe,
-                        stage,
-                        demanded_at,
-                    },
-                };
-                if let Err(error) = owner.admit(&admission) {
-                    stop = Some(error);
-                    jobs.cancel.store(true, Ordering::Release);
-                    drop(permit);
-                    continue;
-                }
-                let index = admissions.len();
-                admissions.push(admission);
-                let cancel = jobs.cancel.clone();
-                let wake = budget.clone();
-                let notify = send.clone();
-                let task: Task = Box::new(move || {
-                    // notify even if unexpected observation code panics.
-                    let _completion = Completion {
-                        index,
-                        notify,
-                        wake,
-                    };
-                    execute(work, &cancel, demanded)
-                });
-                match spawn(task) {
-                    Ok(handle) => {
-                        jobs.jobs.push(Some(Job { handle, permit }));
-                        active += 1;
-                    }
-                    Err(error) => {
-                        jobs.jobs.push(None);
-                        drop(permit);
-                        if let Some(reservations) = &mut reservations {
-                            reservations.complete();
-                        }
-                        let mut observation = Observation::not_started(format!(
-                            "could not start read worker: {error}"
-                        ));
-                        let admission = &admissions[index];
-                        let message = format!(
-                            "{} failed: {}",
-                            admission.call.name,
-                            ev_tools::cap_at(&observation.result.text, 2048)
-                        );
-                        failure = Some((admission.recipe, message));
-                        jobs.cancel.store(true, Ordering::Release);
-                        if let Err(error) = owner.complete(admission, &mut observation) {
-                            stop.get_or_insert(error);
-                        }
-                    }
-                }
-                // Recheck completions before replenishing another slot.
+                    stage,
+                    demanded_at,
+                },
+            };
+            if let Err(error) = owner.admit(&admission) {
+                stop = Some(error);
+                jobs.cancel.store(true, Ordering::Release);
+                drop(permit);
                 continue;
             }
-            exhausted = true;
-            drop(permit);
+            let index = admissions.len();
+            admissions.push((admission, kind));
+            let cancel = jobs.cancel.clone();
+            let wake = budgets[kind].clone();
+            let also_wake = mixed.then(|| budgets[1 - kind].clone());
+            let notify = send.clone();
+            let task: Task = Box::new(move || {
+                // notify even if unexpected observation code panics.
+                let _completion = Completion {
+                    index,
+                    notify,
+                    wake,
+                    also_wake,
+                };
+                execute(work, &cancel, demanded)
+            });
+            match spawn(task) {
+                Ok(handle) => {
+                    jobs.jobs.push(Some(Job { handle, permit }));
+                    active += 1;
+                }
+                Err(error) => {
+                    jobs.jobs.push(None);
+                    drop(permit);
+                    if let Some(reservation) = &mut reservations[kind] {
+                        reservation.complete();
+                    }
+                    let mut observation =
+                        Observation::not_started(format!("could not start read worker: {error}"));
+                    let admission = &admissions[index].0;
+                    let message = format!(
+                        "{} failed: {}",
+                        admission.call.name,
+                        ev_tools::cap_at(&observation.result.text, 2048)
+                    );
+                    failure = Some((admission.recipe, message));
+                    jobs.cancel.store(true, Ordering::Release);
+                    if let Err(error) = owner.complete(admission, &mut observation) {
+                        stop.get_or_insert(error);
+                    }
+                }
+            }
+            // Recheck completions before replenishing another slot.
+            continue;
         }
-        if exhausted && active == 0 {
+        if pending.is_empty() && active == 0 {
             break;
         }
+        // The existing timed wait also rechecks the other pool for mixed demands.
         budget.wait(generation);
     }
     if let Some((_, error)) = failure {
@@ -558,7 +585,7 @@ mod tests {
             let mut index = 0;
             run_with(
                 &mut owner,
-                &budget,
+                [&budget, &budget],
                 vec![a, b],
                 Demand::new(0, 1024),
                 2,
@@ -631,7 +658,7 @@ mod tests {
                 thread::spawn(move || {
                     run_with(
                         &mut owner,
-                        &budget,
+                        [&budget, &budget],
                         batch,
                         Demand::new(0, 4096),
                         2,
@@ -692,7 +719,7 @@ mod tests {
         let handle = thread::spawn(move || {
             run_with(
                 &mut owner,
-                &budget,
+                [&budget, &budget],
                 vec![a, b, c],
                 Demand::new(0, 1024),
                 2,
@@ -731,7 +758,7 @@ mod tests {
         let handle = thread::spawn(move || {
             run_with(
                 &mut owner,
-                &budget,
+                [&budget, &budget],
                 vec![a, b, c],
                 Demand::new(0, 100),
                 2,
@@ -768,7 +795,7 @@ mod tests {
         let handle = thread::spawn(move || {
             run_with(
                 &mut owner,
-                &budget,
+                [&budget, &budget],
                 vec![a, b],
                 Demand::new(0, 1024),
                 2,
@@ -807,7 +834,7 @@ mod tests {
             let (read, _release) = request(0, &send, false, 1);
             let result = run_with(
                 &mut owner,
-                &budget,
+                [&budget, &budget],
                 vec![read],
                 Demand::new(0, 1024),
                 1,
@@ -840,7 +867,7 @@ mod tests {
             ready.send(()).unwrap();
             run_with(
                 &mut owner,
-                &wrapped_budget,
+                [&wrapped_budget, &wrapped_budget],
                 vec![read],
                 Demand::new(0, 1024),
                 1,
@@ -884,5 +911,57 @@ mod tests {
         assert!(unwind.is_err());
         observed.recv_timeout(WATCHDOG).unwrap();
         assert!(budget.try_start().is_some());
+    }
+}
+
+#[cfg(test)]
+mod call_reply_tests {
+    use super::*;
+
+    struct Sink;
+    impl Owner for Sink {
+        fn check(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn admit(&mut self, _: &Admission) -> Result<(), String> {
+            Ok(())
+        }
+        fn complete(&mut self, _: &Admission, _: &mut Observation) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn automatic_replies_spend_the_supplied_data_budget() {
+        for (limit, succeeds) in [(10 << 20, true), (8 << 20, false)] {
+            let requests = (0..32)
+                .map(|recipe| Request {
+                    recipe,
+                    call: ToolCall {
+                        id: format!("read-{recipe}"),
+                        name: "read_file".into(),
+                        arguments: serde_json::json!({}),
+                    },
+                    work: Box::new(|_| {
+                        (
+                            ToolResult {
+                                text: "x".repeat(300 << 10),
+                                ..Default::default()
+                            },
+                            Data::FromText,
+                            None,
+                        )
+                    }),
+                })
+                .collect();
+            let budget = Arc::new(ReadBudget::new(4, 4));
+            let result = run(
+                &mut Sink,
+                [&budget, &budget],
+                requests,
+                Demand::new(0, limit).with_call_origin(true),
+            );
+            assert_eq!(result.is_ok(), succeeds, "{result:?}");
+        }
     }
 }

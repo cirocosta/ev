@@ -1046,3 +1046,36 @@ fn automatic_map_keeps_the_plain_file_read_limit() {
     assert_eq!(result.text, "[1100000]");
     fixture.finish();
 }
+
+#[test]
+fn mixed_reads_reserve_capacity_per_tool_kind() {
+    let fixture = Fixture::new();
+    let _remote_queue = fixture
+        .session
+        .config
+        .remote_read_budget
+        .reserve(63)
+        .unwrap();
+    let (tools, _open) = github_tools(&fixture.root);
+    let offered = tools.specs();
+    let mut host = Host::new(&fixture.session, &tools, "outer", &offered, &fixture.cancel);
+    let requests = ["read_file", READ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| coordinator::Request {
+            recipe: u32::try_from(index).unwrap(),
+            call: ToolCall {
+                id: format!("mixed-{index}"),
+                name: name.into(),
+                arguments: json!({}),
+            },
+            work: Box::new(|_| (ToolResult::default(), Data::FromText, None)),
+        })
+        .collect();
+    assert_eq!(
+        host.resolve_prepared(requests, coordinator::Demand::new(0, 1024))
+            .unwrap()
+            .len(),
+        2
+    );
+}
