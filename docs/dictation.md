@@ -5,8 +5,9 @@ line to stdout. A client can show previews, then insert the final
 text into a draft. This command runs on the client machine. It does
 not start a session or submit the text to a model as a prompt.
 
-Use a [Live Voice room](voice-room-protocol.md) for a two-way call
-in a session.
+For on-device speech recognition in ev Assistant, use
+[Mac dictation](macos.md#dictate-a-draft). Use a
+[Live Voice room](voice-room-protocol.md) for a two-way call.
 
 ## Test the reader without audio
 
