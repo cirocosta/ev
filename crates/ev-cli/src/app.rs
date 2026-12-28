@@ -1041,12 +1041,12 @@ impl App {
                 "sessions delete requires one session ID or unique prefix".into(),
             ));
         };
-        if reference == "last" {
-            return Err(Error::Usage(
-                "sessions delete takes a session ID or unique prefix, not last".into(),
-            ));
+        if matches!(reference.as_str(), "last" | ASSISTANT) {
+            return Err(Error::Usage(format!(
+                "sessions delete takes a session ID or unique prefix, not {reference}"
+            )));
         }
-        let (client, session, machine) = app.locate(&args, reference)?;
+        let (client, session, machine) = app.locate_to_read(&args, reference)?;
         // locate stops at a local match; a prefix that deletes must be
         // unique on every machine it could reach.
         if args.get("remote").is_empty() && *reference != session.id {
@@ -1076,6 +1076,9 @@ impl App {
         };
         let id = &session.id;
         if session.status != "closed" {
+            if session.assistant.is_some() {
+                return Err(Error::Message("the assistant stays open".into()));
+            }
             return Err(Error::Message(format!(
                 "session {id} on {place} is open; ev close it first"
             )));
@@ -1110,8 +1113,18 @@ impl App {
         if args.words.len() != 1 {
             return Err(Error::Usage("close requires one session ID".into()));
         }
+        // resolving the alias for writing can create or roll a chapter.
+        let stays_open = || Error::Message("the assistant stays open".into());
+        if args.words[0] == ASSISTANT {
+            return Err(stays_open());
+        }
         let app = Self::find()?;
-        let (client, session, _) = app.locate(&args, &args.words[0])?;
+        // looking up a chapter by ID must also leave the running daemon
+        // and its controllers in place.
+        let (client, session, _) = app.locate_to_read(&args, &args.words[0])?;
+        if session.assistant.is_some() && session.status != ev_client::SESSION_CLOSED {
+            return Err(stays_open());
+        }
         let expected = session_incarnation(&session)?;
         let read_archive = || client.session_with_timeout(&session.id, Duration::from_secs(2));
         let replay = session.status == ev_client::SESSION_CLOSED

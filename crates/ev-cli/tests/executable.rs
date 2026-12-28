@@ -1842,6 +1842,53 @@ fn listing_named_assistants_never_opens_a_chapter_or_prints_instructions() {
 }
 
 #[test]
+fn closing_the_assistant_never_opens_a_chapter() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let server = guard(root);
+    checked(run(root, &["sessions"]));
+    let refused = run(root, &["close", "assistant"]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("the assistant stays open"));
+    assert_eq!(server.0.list().unwrap(), [] as [ev_client::SessionInfo; 0]);
+}
+
+#[test]
+fn closing_an_assistant_chapter_leaves_the_controller_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let server = guard(root);
+    checked(run(root, &["sessions"]));
+    let default = server.0.assistant().unwrap();
+    let id = ev_client::new_assistant_id();
+    server
+        .0
+        .create_assistant(&ev_protocol::assistants::CreateAssistant {
+            id: id.clone(),
+            name: "Notes".into(),
+            instructions: String::new(),
+            project: None,
+        })
+        .unwrap();
+    let named = server.0.open_assistant(&id).unwrap();
+    let owner = human(root);
+    for chapter in [default, named] {
+        owner.claim(&chapter.id).unwrap();
+        let before = journal(root, &chapter.id);
+        let refused = run(root, &["close", &chapter.id]);
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("the assistant stays open"));
+        let delete = run(root, &["sessions", "delete", &chapter.id, "--yes"]);
+        assert!(!delete.status.success());
+        assert!(String::from_utf8_lossy(&delete.stderr).contains("the assistant stays open"));
+        assert_eq!(owner.session(&chapter.id).unwrap().controller, "human");
+        assert_eq!(journal(root, &chapter.id), before);
+    }
+}
+
+#[test]
 fn showing_the_assistant_does_not_create_its_first_chapter() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -4633,6 +4680,10 @@ fn sessions_delete_needs_a_closed_session_and_consent() {
     let last = run(root, &["sessions", "delete", "last", "--yes"]);
     assert!(!last.status.success());
     assert!(stderr(&last).contains("not last"), "{}", stderr(&last));
+    let assistant = run(root, &["sessions", "delete", "assistant", "--yes"]);
+    assert!(!assistant.status.success());
+    assert_eq!(client.list().unwrap(), [] as [ev_client::SessionInfo; 0]);
+    assert!(stderr(&assistant).contains("not assistant"));
 }
 
 /// `ev show ARGS` with no stdin, which must end in time.
