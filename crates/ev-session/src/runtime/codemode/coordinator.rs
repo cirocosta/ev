@@ -129,7 +129,9 @@ impl Jobs {
 
 impl Drop for Jobs {
     fn drop(&mut self) {
-        self.cancel();
+        if self.jobs.iter().any(Option::is_some) {
+            self.cancel();
+        }
         for job in &mut self.jobs {
             if let Some(Job { handle, permit }) = job.take() {
                 let _ = handle.join();
@@ -848,6 +850,22 @@ mod tests {
     }
 
     #[test]
+    fn dropping_joined_jobs_does_not_cancel() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let budget = Arc::new(ReadBudget::new(1, 1));
+        let mut jobs = Jobs {
+            cancel: cancel.clone(),
+            jobs: vec![Some(Job {
+                handle: thread::spawn(Observation::unknown),
+                permit: budget.try_start().unwrap(),
+            })],
+        };
+        jobs.join(0);
+        drop(jobs);
+        assert!(!cancel.load(Ordering::Acquire));
+    }
+
+    #[test]
     fn dropping_jobs_wakes_a_registered_read() {
         use std::future::Future as _;
         use std::task::{Context, Wake, Waker};
@@ -864,9 +882,13 @@ mod tests {
             .build()
             .unwrap();
         let _entered = runtime.enter();
+        let budget = Arc::new(ReadBudget::new(1, 1));
         let jobs = Jobs {
             cancel: Arc::new(AtomicBool::new(false)),
-            jobs: Vec::new(),
+            jobs: vec![Some(Job {
+                handle: thread::spawn(Observation::unknown),
+                permit: budget.try_start().unwrap(),
+            })],
         };
         let cancel = jobs.cancel.clone();
         let mut read = std::pin::pin!(ev_provider::cancelled(&cancel));
