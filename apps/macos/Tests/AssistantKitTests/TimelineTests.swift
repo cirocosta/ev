@@ -427,3 +427,175 @@ func `vertical scrolling over wide blocks moves the conversation`(kind: String, 
         #expect(scroll.contentView.bounds.minY < bottom)
     }
 }
+
+@MainActor @Test func `wide resizing preserves the measured row and anchor across the content cap`() throws {
+    let reader = try Reader()
+    let sample = reader.sample
+    let scroll = reader.scroll
+    let table = reader.table
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 900, height: 330),
+        styleMask: .borderless, backing: .buffered, defer: false,
+    )
+    defer { window.contentView = nil }
+    window.contentView = scroll
+    let text = (0 ..< 48).map { i in
+        "Result \(i). " + String(repeating: "A sentence with **literal** words that wrap. ", count: 1 + i % 5)
+    }.joined(separator: "\n\n")
+    let json = try #require(String(data: JSONEncoder().encode(text), encoding: .utf8))
+    let message = #"{"seq":2,"type":"message","message":{"role":"assistant","text":\#(json)}}"#
+    try reader.append([sample.start, message, sample.live].joined(separator: "\n"))
+    window.displayIfNeeded()
+    let target = 23
+    let clip = scroll.contentView
+    clip.scroll(to: CGPoint(x: 0, y: table.rect(ofRow: target).minY + 8))
+    scroll.reflectScrolledClipView(clip)
+    NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+    table.layoutSubtreeIfNeeded()
+    window.displayIfNeeded()
+    try #require(!reader.following)
+    let cell = try #require(table.view(atColumn: 0, row: target, makeIfNecessary: true))
+    let wideHeight = table.rect(ofRow: target).height
+
+    func check(width: CGFloat) throws {
+        scroll.layoutSubtreeIfNeeded()
+        table.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        #expect(table.rows(in: clip.bounds).location == target)
+        #expect(abs(clip.bounds.minY - table.rect(ofRow: target).minY - 8) <= 0.5)
+        #expect(table.view(atColumn: 0, row: target, makeIfNecessary: false) === cell)
+        #expect(table.rect(ofRow: target).height == max(1, ceil(cell.fittingSize.height)))
+        if width >= 792 {
+            #expect(table.rect(ofRow: target).height == wideHeight)
+        }
+    }
+
+    for width: CGFloat in [1100, 901, 900, 791, 792, 793, 680, 900] {
+        window.setContentSize(NSSize(width: width, height: 330))
+        try check(width: width)
+    }
+    // A view-local appearance change must not leave stale measurements.
+    scroll.appearance = NSAppearance(named: .darkAqua)
+    scroll.needsLayout = true
+    try check(width: 900)
+    scroll.appearance = NSAppearance(named: .aqua)
+    scroll.needsLayout = true
+    try check(width: 900)
+    #expect(!window.isVisible && !window.isKeyWindow)
+}
+
+@MainActor @Test func `new rows measure at a capped width and rewrap below it`() throws {
+    let reader = try Reader()
+    let sample = reader.sample
+    let scroll = reader.scroll
+    let table = reader.table
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 900, height: 420),
+        styleMask: .borderless, backing: .buffered, defer: false,
+    )
+    defer { window.contentView = nil }
+    window.contentView = scroll
+    try reader.append([
+        sample.start,
+        #"{"seq":2,"type":"message","message":{"role":"assistant","text":"Short."}}"#,
+        sample.live,
+    ].joined(separator: "\n"))
+    window.displayIfNeeded()
+    let initial = table.rect(ofRow: 0).height
+    window.setContentSize(NSSize(width: 1100, height: 420))
+    window.displayIfNeeded()
+
+    let text = String(repeating: "A new sentence that must wrap into several lines. ", count: 18)
+    let json = try #require(String(data: JSONEncoder().encode(text), encoding: .utf8))
+    try reader.append(#"{"seq":3,"type":"message","message":{"role":"assistant","text":\#(json)}}"#)
+    window.displayIfNeeded()
+    try #require(table.numberOfRows == 2)
+    let row = 1
+    let wide = table.rect(ofRow: row).height
+    #expect(wide > initial)
+    for width: CGFloat in [900, 792, 640, 1100] {
+        window.setContentSize(NSSize(width: width, height: 420))
+        scroll.layoutSubtreeIfNeeded()
+        table.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        let cell = try #require(table.view(atColumn: 0, row: row, makeIfNecessary: true))
+        #expect(table.rect(ofRow: row).height == max(1, ceil(cell.fittingSize.height)))
+        if width >= 792 {
+            #expect(table.rect(ofRow: row).height == wide)
+        } else {
+            #expect(table.rect(ofRow: row).height > wide)
+        }
+        #expect(reader.following)
+    }
+    // Detaching the view does not create a new visible measurement context.
+    window.contentView = nil
+    scroll.needsLayout = true
+    scroll.layoutSubtreeIfNeeded()
+    window.contentView = scroll
+    window.setContentSize(NSSize(width: 900, height: 420))
+    scroll.layoutSubtreeIfNeeded()
+    table.layoutSubtreeIfNeeded()
+    window.displayIfNeeded()
+    let cell = try #require(table.view(atColumn: 0, row: row, makeIfNecessary: true))
+    #expect(table.rect(ofRow: row).height == max(1, ceil(cell.fittingSize.height)))
+    #expect(table.rect(ofRow: row).height == wide)
+}
+
+@MainActor @Test func `mixed passive rows keep fresh heights across the content cap`() throws {
+    let reader = try Reader()
+    let sample = reader.sample
+    let scroll = reader.scroll
+    let table = reader.table
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 900, height: 620),
+        styleMask: .borderless, backing: .buffered, defer: false,
+    )
+    defer { window.contentView = nil }
+    window.contentView = scroll
+    let text = """
+    A paragraph with **bold** text and a [link](https://example.com).
+
+    ```swift
+    let first = 1
+    let second = 2
+    ```
+
+    | A | B | C |
+    | --- | --- | --- |
+    | one | two | three |
+    | four | five | six |
+
+    > A quote.
+
+    - Item one
+    - Item two
+    """
+    let json = try #require(String(data: JSONEncoder().encode(text), encoding: .utf8))
+    try reader.append([
+        sample.start,
+        #"{"seq":2,"type":"message","message":{"role":"assistant","text":\#(json)}}"#,
+        sample.live,
+    ].joined(separator: "\n"))
+    window.displayIfNeeded()
+    try #require(table.numberOfRows == 5)
+    var wide: [CGFloat] = []
+    for width: CGFloat in [900, 901, 1100, 791, 792, 793, 680, 900] {
+        window.setContentSize(NSSize(width: width, height: 620))
+        scroll.layoutSubtreeIfNeeded()
+        table.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        var actual: [CGFloat] = []
+        for row in 0 ..< table.numberOfRows {
+            let cell = try #require(table.view(atColumn: 0, row: row, makeIfNecessary: true))
+            let height = table.rect(ofRow: row).height
+            #expect(height == max(1, ceil(cell.fittingSize.height)))
+            actual.append(height)
+        }
+        if width >= 792 {
+            if wide.isEmpty {
+                wide = actual
+            }
+            #expect(actual == wide)
+        }
+    }
+}
