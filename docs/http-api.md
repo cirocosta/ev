@@ -69,7 +69,7 @@ api() {
 
 info=$(api "$base/info") || { printf '%s\n' "$info" >&2; exit 1; }
 printf '%s\n' "$info" | jq -e '
-    .api == 11 and (.capabilities | index("session-inputs-v3") != null)
+    .api == 12 and (.capabilities | index("session-inputs-v3") != null)
 ' >/dev/null
 
 session=$(openssl rand -hex 16)
