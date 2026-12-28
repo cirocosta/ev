@@ -160,7 +160,9 @@ command never fails for its size. `output` merges stdout and stderr.
 - `glob_files` data: `{matches: [path...], limited}`
 - `grep_files` data: `{matches: [{path, line, text}...], limited}`, plus
   `skipped`, the count of files it could not search, only when any were, so
-  check it before trusting a count; paths are relative to the search path.
+  check it before trusting a count.
+
+Paths are relative to the search path.
 
 ### Other tools
 

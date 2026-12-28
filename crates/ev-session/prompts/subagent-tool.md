@@ -20,8 +20,9 @@ child.
 
 - On a new task, `model=inherit` copies this turn’s model and any provider or
   effort not supplied explicitly.
-- `action=stop` asks an owned child to end its turn with a report, waits up to
-  30 seconds for it, then interrupts the child; `now=true` interrupts at once.
+- `action=stop` asks an owned child to end its turn with a report,
+  waits up to 30 seconds for it, then interrupts the child; `now=true`
+  interrupts at once.
   Its result says which happened.
 - `action=models` lists provider choices.
 - `owns` and `excludes`, with a new task, list up to 16 short items the child
