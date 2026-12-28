@@ -446,16 +446,12 @@ impl<'a> Machine<'a> {
                     Op::Collect => vm.collect().map_err(|e| (e, Some(pc)))?,
                     Op::Assoc(release) => {
                         // drop dead owners before deciding whether to copy the object.
-                        match release {
-                            Release::None => (),
-                            Release::Slot(slot) => release_slot::<T>(&mut window[slot as usize]),
-                            Release::Window => window.iter_mut().for_each(release_slot::<T>),
-                        }
+                        release_locals::<T>(window, release);
                         vm.cold(op, host).map_err(|e| (e, Some(pc)))?;
                     }
                     Op::Invoke(index) => break Some(index),
                     Op::InvokeStore(index, slot) => {
-                        release_slot::<T>(&mut window[slot as usize]);
+                        release_locals::<T>(window, Release::Slot(slot));
                         break Some(index);
                     }
                     Op::Return => break None,
@@ -1043,9 +1039,15 @@ fn too_deep(name: &str, depth: usize) -> String {
     )
 }
 
-#[inline]
-fn release_slot<T: Trace>(slot: &mut Value) {
-    put(slot, if T::ON { Value::Released } else { Value::Null });
+#[cold]
+#[inline(never)]
+fn release_locals<T: Trace>(window: &mut [Value], release: Release) {
+    let empty = if T::ON { Value::Released } else { Value::Null };
+    match release {
+        Release::None => (),
+        Release::Slot(slot) => put(&mut window[slot as usize], empty),
+        Release::Window => window.fill(empty),
+    }
 }
 
 /// Steps an op owes for scanning or building this value: one per 16 bytes,
