@@ -2699,7 +2699,7 @@ done
         }
     }
     #[test]
-    fn http_diagnostics_redact_short_credentials_in_keys_and_values() {
+    fn http_diagnostics_redact_credentials_in_keys_and_values() {
         let (_dir, config) = fixture();
         let address = scripted_http(|value| {
             let params = &value["params"]["arguments"];
@@ -2707,11 +2707,11 @@ done
                 return None;
             }
             let mut reply = json!({"jsonrpc":"2.0","id":value["id"]});
-            let data = json!({"nested":[{"key-k7Q":"value-k7Q"}]});
+            let data = json!({"nested":[{"key-k7Q9vP2x":"value-k7Q9vP2x"}]});
             if params["rpc"] == true {
-                reply["error"] = json!({"code":-32000,"message":"echoed k7Q","data":data});
+                reply["error"] = json!({"code":-32000,"message":"echoed k7Q9vP2x","data":data});
             } else {
-                reply["result"] = json!({"isError":true,"content":[{"type":"text","text":"echoed k7Q"}],"structuredContent":data});
+                reply["result"] = json!({"isError":true,"content":[{"type":"text","text":"echoed k7Q9vP2x"}],"structuredContent":data});
             }
             Some(http_reply("200 OK", &reply.to_string()))
         });
@@ -2728,7 +2728,7 @@ done
             .unwrap();
         let mut manager = Manager::new(
             config,
-            BTreeMap::from([("MCP_TEST_AUTH".into(), "Bearer k7Q".into())]),
+            BTreeMap::from([("MCP_TEST_AUTH".into(), "Bearer  k7Q9vP2x".into())]),
         );
         let off = AtomicBool::new(false);
         let selected = manager.select("local", "echo", &off).unwrap();
@@ -2742,10 +2742,86 @@ done
             .unwrap();
         assert!(result.failed);
         for text in [error, result.text, result.data.unwrap().to_string()] {
-            assert!(!text.contains("k7Q"), "{text}");
+            assert!(!text.contains("k7Q9vP2x"), "{text}");
             assert!(text.contains("key-[redacted]"), "{text}");
         }
         assert_eq!(manager.health()[0].error, "");
+    }
+    #[test]
+    fn http_diagnostics_preserve_short_header_values() {
+        let (_dir, config) = fixture();
+        let address = scripted_http(|value| {
+            (value["method"] == "tools/call").then(|| {
+                let body = json!({"jsonrpc":"2.0","id":value["id"],"error":{"code":-32602,"message":"bad argument","data":{"abc":123}}});
+                http_reply("400 Bad Request", &body.to_string())
+            })
+        });
+        config
+            .save(
+                "local",
+                crate::Server {
+                    transport: "http".into(),
+                    url: format!("http://{address}/mcp"),
+                    header_env: BTreeMap::from([
+                        ("x-word".into(), "WORD".into()),
+                        ("x-number".into(), "NUMBER".into()),
+                    ]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut manager = Manager::new(
+            config,
+            BTreeMap::from([("WORD".into(), "a".into()), ("NUMBER".into(), "123".into())]),
+        );
+        let off = AtomicBool::new(false);
+        let selected = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        let error = manager
+            .call(&selected.name, &json!({}), &off)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(r#"bad argument (HTTP 400); data: {"abc":123}"#),
+            "{error}"
+        );
+    }
+    #[test]
+    fn unreadable_http_error_bodies_preserve_call_uncertainty_except_on_401() {
+        for (status, uncertain) in [("400 Bad Request", true), ("401 Unauthorized", false)] {
+            for oversized in [true, false] {
+                let (_dir, config) = fixture();
+                let address = scripted_http(move |value| match value["method"].as_str() {
+                    Some("tools/list") => {
+                        let body = json!({"jsonrpc":"2.0","id":value["id"],"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"},"outputSchema":{"type":"object"}}]}});
+                        Some(http_reply("200 OK", &body.to_string()))
+                    }
+                    Some("tools/call") if oversized => {
+                        let body = json!({"jsonrpc":"2.0","id":value["id"],"error":{"code":-32602,"message":"invalid output","data":"x".repeat(64 << 10)}});
+                        Some(http_reply(status, &body.to_string()))
+                    }
+                    // A malformed chunk interrupts the read without waiting for EOF.
+                    Some("tools/call") => Some(format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\ninvalid\r\n"
+                    )),
+                    _ => None,
+                });
+                let (mut manager, name) = selected_http(address, config);
+                let error = manager
+                    .call(&name, &json!({}), &AtomicBool::new(false))
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    error.contains(&format!("MCP HTTP status {}", &status[..3])),
+                    "{error}"
+                );
+                assert_eq!(
+                    error.contains("the call may have taken effect"),
+                    uncertain,
+                    "{status}, oversized={oversized}: {error}"
+                );
+            }
+        }
     }
     #[test]
     fn rpc_error_preserves_environment_text() {
