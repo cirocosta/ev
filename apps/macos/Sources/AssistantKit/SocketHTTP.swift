@@ -84,7 +84,9 @@ private final class Transfer {
         var status = 0
         let error = body.withUnsafeBytes { bytes in
             ev_exchange(
-                http.socket, "http://localhost" + path, "X-Ev-Client: " + http.client, method,
+                http.socket, "http://localhost" + path, "X-Ev-Client: " + http.client,
+                path.hasSuffix("/blobs") ? "Content-Type: application/octet-stream" : "Content-Type: application/json",
+                method,
                 bytes.baseAddress, bytes.count, consume != nil, Unmanaged.passUnretained(self).toOpaque(),
                 { context, header, status, bytes, count in
                     let transfer = Unmanaged<Transfer>.fromOpaque(context!).takeUnretainedValue()
