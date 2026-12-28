@@ -281,10 +281,11 @@ fn guarded_submit_resolves_lost_acceptance_only_on_original_incarnation() {
 }
 
 #[test]
-fn a_lost_response_cannot_turn_a_discard_or_id_collision_into_acceptance() {
+fn a_lost_response_distinguishes_discard_handoff_and_id_collision() {
     let session = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let input = input("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "my prompt");
-    for collision in [false, true] {
+    for resolution in ["discarded", "consumed", "collision"] {
+        let collision = resolution == "collision";
         let mut status = json!({
             "id": input.id, "incarnation": "original", "lineage": "journal",
             "seq": 1, "status": "queued"
@@ -297,7 +298,7 @@ fn a_lost_response_cannot_turn_a_discard_or_id_collision_into_acceptance() {
             ));
         } else {
             replies.extend([String::new(), String::new()]);
-            status["status"] = json!("discarded");
+            status["status"] = json!(resolution);
             status["resolved_seq"] = json!(2);
         }
         replies.push(reply("200 OK", &status.to_string()));
@@ -320,7 +321,7 @@ fn a_lost_response_cannot_turn_a_discard_or_id_collision_into_acceptance() {
             assert_eq!(requests.try_iter().count(), 3);
         } else {
             assert!(
-                matches!(result, Err(Error::Turn(ref status, _)) if status == "discarded"),
+                matches!(result, Err(Error::Turn(ref status, _)) if status == resolution),
                 "{result:?}"
             );
         }

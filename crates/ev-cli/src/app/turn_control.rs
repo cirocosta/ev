@@ -6,7 +6,7 @@ use ev_client::{Client, SessionInfo, Signal};
 use ev_protocol::{Event, Question, State, TURN_DONE, TYPE_CLOSE, TYPE_LIVE};
 
 use super::{
-    App, discarded_input, release, resume_command, session_command, session_incarnation, unfinished,
+    App, release, resume_command, retired_input, session_command, session_incarnation, unfinished,
 };
 use crate::{Error, Result, args::Args, selection::single_line, terminal, turn::Outcome};
 
@@ -325,7 +325,7 @@ impl<'a> TurnWait<'a> {
         if let Some(discard) = &event.discard
             && self.target.as_deref() == Some(discard.input.as_str())
         {
-            return Err(discarded_input());
+            return Err(retired_input(&self.state, &discard.input));
         }
         // a closed journal ends the follow at close, before any live frame.
         if event.kind == TYPE_LIVE || event.kind == TYPE_CLOSE && !self.live {
@@ -373,6 +373,54 @@ impl<'a> TurnWait<'a> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_handoff_consumes_the_input_and_names_the_worker_turn() {
+        let session = serde_json::from_value(json!({
+            "id":"abc", "cwd":"/", "updated":"2026-10-31T00:00:00Z", "status":"idle"
+        }))
+        .unwrap();
+        for (source, compact, reason, expected) in [
+            (
+                "human_shell",
+                false,
+                ev_protocol::HUMAN_SHELL_CONSUMED,
+                "consumed",
+            ),
+            ("", true, ev_protocol::COMPACT_REQUESTED, "consumed"),
+            (
+                "human_shell",
+                false,
+                ev_protocol::HUMAN_SHELL_UNSTARTED,
+                "discarded",
+            ),
+            ("", false, ev_protocol::HUMAN_SHELL_CONSUMED, "discarded"),
+        ] {
+            let mut wait = TurnWait::new(&session, Some("request"), false);
+            let text = if compact { "" } else { "command" };
+            let records = [
+                json!({"type":"session","session":{"id":"abc","cwd":"/"}}),
+                json!({"type":"input","input":{"id":"request","mode":"queue",
+                    "text":text,"from":source,"compact":compact}}),
+                json!({"type":"turn.start","turn_start":{"id":"worker","human_shell":source=="human_shell"}}),
+                json!({"type":"discard","discard":{"input":"request","reason":reason}}),
+            ];
+            for (index, mut record) in records.into_iter().enumerate() {
+                record["time"] = json!("2026-10-31T00:00:00Z");
+                record["seq"] = json!(index + 1);
+                let result = wait.event(&serde_json::from_value(record).unwrap());
+                if index < 3 {
+                    assert!(result.unwrap().is_none());
+                    continue;
+                }
+                let Err(Error::Turn(status, message)) = result else {
+                    panic!("missing handoff status for {source} {reason}");
+                };
+                assert_eq!(status, expected);
+                assert_eq!(message.contains("--turn 'worker'"), expected == "consumed");
+            }
+        }
+    }
 
     #[test]
     fn a_wait_for_an_accepted_input_ignores_the_previous_turn() {
