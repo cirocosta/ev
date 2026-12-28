@@ -84,6 +84,16 @@ fn workloads() -> Vec<(&'static str, String, usize)> {
             0,
         ),
         (
+            "assoc_inline",
+            format!(r#"(len (reduce a {{}} r {ROWS} (assoc a (str (get r "id")) 1)))"#),
+            4000,
+        ),
+        (
+            "assoc_function",
+            format!(r#"(defn add (o k) (assoc o k 1)) (len (reduce a {{}} r {ROWS} (add a (str (get r "id")))))"#),
+            1200,
+        ),
+        (
             "calls",
             "(defn fib (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))) (fib 20)".into(),
             0,
