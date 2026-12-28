@@ -43,9 +43,9 @@ actor Outbox {
         self.directory = directory
     }
 
-    func load(for owner: DaemonInfo.Owner) throws -> Contents {
+    func load(for owner: DaemonInfo.Owner) async throws -> Contents {
         guard files.fileExists(atPath: directory.path) else { return Contents() }
-        return try locked {
+        return try await locked {
             var contents = Contents()
             let urls = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             for url in urls.sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
@@ -65,7 +65,7 @@ actor Outbox {
 
     /// Publish a complete private file without replacing another writer's
     /// entry. A retry may only use the still-present original payload.
-    func prepare(_ send: SavedSend, retry: Bool) throws {
+    func prepare(_ send: SavedSend, retry: Bool) async throws {
         guard send.valid else { throw DaemonError.invalid("Could not verify the outgoing message.") }
         if !retry {
             try files.createDirectory(
@@ -74,7 +74,7 @@ actor Outbox {
                 attributes: [.posixPermissions: 0o700],
             )
         }
-        try locked {
+        try await locked {
             let url = file(send)
             if retry {
                 guard !send.takingControl, try read(url) == send else {
@@ -95,8 +95,8 @@ actor Outbox {
         }
     }
 
-    func remove(_ send: SavedSend) throws {
-        try locked {
+    func remove(_ send: SavedSend) async throws {
+        try await locked {
             let url = file(send)
             guard files.fileExists(atPath: url.path) else { return }
             guard try read(url) == send else { throw DaemonError.invalid("The saved message changed.") }
@@ -124,15 +124,24 @@ actor Outbox {
 
     /// Separate launches may try to settle the same record. Lock only
     /// while accessing the files, never across a request to the daemon.
-    private func locked<T>(_ body: () throws -> T) throws -> T {
+    private func locked<T>(_ body: () throws -> T) async throws -> T {
         let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         defer { close(fd) }
         var info = stat()
-        guard fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o077 == 0,
-              flock(fd, LOCK_EX | LOCK_NB) == 0
-        else {
+        guard fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o077 == 0 else {
             throw DaemonError.invalid("The private outbox is unavailable. Check its permissions and try again.")
+        }
+        // Another launch may be syncing a file. Yield the worker while
+        // waiting, and keep recovery possible if that process stalls.
+        let deadline = ContinuousClock.now + .seconds(1)
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            let error = errno
+            guard error == EWOULDBLOCK || error == EINTR else { throw POSIXError(.init(rawValue: error) ?? .EIO) }
+            guard ContinuousClock.now < deadline else {
+                throw DaemonError.unavailable("The outbox is busy. Try again.")
+            }
+            try await Task.sleep(for: .milliseconds(20))
         }
         return try body()
     }

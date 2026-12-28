@@ -1,4 +1,5 @@
 @testable import AssistantKit
+import Darwin
 import EvKit
 import Foundation
 import Testing
@@ -76,4 +77,27 @@ final class TemporaryOutbox: Sendable {
     let recovered = try await store.load(for: view.target.domain)
     #expect(recovered.messages == [send])
     #expect(recovered.unreadable == 3)
+}
+
+@Test func `a busy outbox leaves the original safe to settle later`() async throws {
+    let temp = TemporaryOutbox()
+    defer { withExtendedLifetime(temp) {} }
+    let store = temp.store
+    let input = try Submission(SampleChapter().view(), text: "One copy")
+    let send = SavedSend(input: input, takingControl: false)
+    try await store.prepare(send, retry: false)
+    let fd = open(temp.directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    try #require(fd >= 0)
+    defer { close(fd) }
+    try #require(flock(fd, LOCK_EX | LOCK_NB) == 0)
+    do {
+        try await store.remove(send)
+        Issue.record("removed a message while another launch held the outbox")
+    } catch let DaemonError.unavailable(reason) {
+        #expect(reason.contains("busy"))
+    }
+    try #require(flock(fd, LOCK_UN) == 0)
+    #expect(try await store.load(for: input.target.domain).messages == [send])
+    try await store.remove(send)
+    #expect(try await store.load(for: input.target.domain).messages.isEmpty)
 }
