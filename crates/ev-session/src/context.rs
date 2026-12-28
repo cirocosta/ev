@@ -207,6 +207,7 @@ impl Session {
             |planning| {
                 let mut body = planning_context(&planning.path);
                 if native_planning {
+                    body.push('\n');
                     body.push_str(include_str!("../prompts/plan-implementation-choices.md"));
                 }
                 body

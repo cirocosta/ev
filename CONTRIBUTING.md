@@ -151,6 +151,8 @@ override selected prompt files on a scratch server without a rebuild.
 Keep long instructions out of Rust source: put them in descriptively
 named Markdown files in the owning crate's `prompts/` directory and
 load them with `include_str!`. Keep short tool descriptions beside their schemas.
+People curate these files too: wrap prose near 80 columns, give each topic a
+heading or a list item, and put multi-line examples in fenced blocks.
 
 Use descriptive names and small direct functions. Keep blocking work
 outside session locks and UI code. Trace the last caller and stored
