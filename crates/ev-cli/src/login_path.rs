@@ -279,19 +279,33 @@ fn end_jobs(ps: &Path, listing: Duration) {
     }
 }
 
-// joining the group pins its identity. the kernel refuses to join a group
+// A helper signalling its own group can die before the other members
+// on macOS. Keep the helper in the job with a pipe while the session
+// leader signals it from outside. The kernel refuses to join a group
 // that disappeared or whose ID now belongs to another session.
 fn kill_job(group: Pid, deadline: Instant) {
+    let own = rustix::process::getpid();
+    if group == own || rustix::process::getsid(None) != Ok(own) {
+        return;
+    }
     let Ok((done, held)) = io::pipe() else { return };
-    let helper = Command::new("/bin/kill")
-        .args(["-KILL", "0"])
+    let helper = Command::new("/bin/cat")
         .env_clear()
         .process_group(group.as_raw_pid())
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(held)
         .stderr(Stdio::null())
         .spawn();
-    if let Ok(helper) = helper {
+    if let Ok(mut helper) = helper {
+        let pid = Pid::from_child(&helper);
+        if rustix::process::getsid(Some(pid)) == Ok(own)
+            && rustix::process::getpgid(Some(pid)) == Ok(group)
+            && Instant::now() < deadline
+        {
+            let _ = kill_process_group(group, Signal::KILL);
+        }
+        // Let cat exit even if the group could not be verified.
+        drop(helper.stdin.take());
         reap_helper(helper, done, deadline);
     }
 }
