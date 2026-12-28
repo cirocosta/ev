@@ -10,12 +10,13 @@ use super::validate_history;
 
 /// Copy through the message at the inclusive, one-based source sequence.
 /// Settle open activity without transferring its authority to the fork.
-/// Return the original state at that boundary, not the rewritten branch state.
+/// Return the original state at that boundary and the source prefix used
+/// to build the branch, including any copied completion.
 pub(super) fn fork_events(
     source: &[Value],
     target: &str,
     seq: u64,
-) -> Result<(Vec<Value>, AuthoritativeState)> {
+) -> Result<(Vec<Value>, AuthoritativeState, usize)> {
     let boundary =
         usize::try_from(seq).map_err(|_| SessionError::invalid("fork boundary too large"))?;
     if boundary == 0
@@ -100,8 +101,8 @@ pub(super) fn fork_events(
         event["seq"] = json!(events.len() + 1);
         events.push(event);
     }
-    finish_fork(&mut events, &source[boundary - 1]["time"])?;
-    Ok((events, original))
+    let consumed = finish_fork(&mut events, source, boundary)?;
+    Ok((events, original, consumed))
 }
 /// Borrow the distinct attachment references carried by the retained events.
 pub(super) fn branch_blob_references(events: &[Value]) -> BTreeSet<&str> {
@@ -116,8 +117,35 @@ pub(super) fn branch_blob_references(events: &[Value]) -> BTreeSet<&str> {
     references
 }
 
-fn finish_fork(events: &mut Vec<Value>, time: &Value) -> Result<()> {
+// The last reply precedes its turn.end. Keep that result only if the
+// source finished this very turn without another message or tool result.
+// Never import intervening inputs, settings or other session state.
+fn reply_completion(source: &[Value], boundary: usize, turn: &str) -> Option<usize> {
+    let reply = &source[boundary - 1]["message"];
+    if reply["role"] != "assistant"
+        || reply["phase"] == "commentary"
+        || reply["interrupted"] == true
+    {
+        return None;
+    }
+    for (index, event) in source.iter().enumerate().skip(boundary) {
+        match text(event, "type") {
+            "message" | "codemode.result" | "turn.start" => return None,
+            "turn.end" => {
+                let end = &event["turn_end"];
+                return (end["id"] == turn && end["status"] == "done").then_some(index);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn finish_fork(events: &mut Vec<Value>, source: &[Value], boundary: usize) -> Result<usize> {
     let mut state = validate_history(events)?;
+    let copied = events.len();
+    let mut consumed = boundary;
+    let mut time = &source[boundary - 1]["time"];
     for (call, parent) in state.open_nested_calls() {
         branch_event(
             events,
@@ -139,14 +167,16 @@ fn finish_fork(events: &mut Vec<Value>, time: &Value) -> Result<()> {
         )?;
     }
     if let Some(turn) = state.turn.clone() {
-        branch_event(
-            events,
-            &mut state,
-            time,
-            "turn.end",
-            "turn_end",
-            json!({"id":turn,"status":"interrupted"}),
-        )?;
+        let end = if events.len() == copied
+            && let Some(index) = reply_completion(source, boundary, &turn)
+        {
+            consumed = index + 1;
+            time = &source[index]["time"];
+            source[index]["turn_end"].clone()
+        } else {
+            json!({"id":turn,"status":"interrupted"})
+        };
+        branch_event(events, &mut state, time, "turn.end", "turn_end", end)?;
     }
     for input in state.queue().to_vec() {
         branch_event(
@@ -158,7 +188,7 @@ fn finish_fork(events: &mut Vec<Value>, time: &Value) -> Result<()> {
             json!({"input":input.id,"reason":"discarded at fork"}),
         )?;
     }
-    Ok(())
+    Ok(consumed)
 }
 
 /// Name the origin from the latest source state, not the selected message prefix.

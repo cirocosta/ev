@@ -66,7 +66,7 @@ impl Manager {
         )?;
         let mut source_state = validate_history(&source_events)?;
         self.verify_fork_source(header, &source_state)?;
-        let (mut events, original) = fork_events(&source_events, target, seq)?;
+        let (mut events, original, consumed) = fork_events(&source_events, target, seq)?;
         let references = branch_blob_references(&events);
 
         // Without an incarnation, the in-fence path retains the existing
@@ -86,7 +86,7 @@ impl Manager {
                 return Ok(existing);
             }
             source_state =
-                self.revalidate_fork_source(source, seq, &source_events, source_state)?;
+                self.revalidate_fork_source(source, consumed, &source_events, source_state)?;
             Some(staged?)
         } else {
             None
@@ -181,17 +181,15 @@ impl Manager {
     fn revalidate_fork_source(
         &self,
         source: &str,
-        seq: u64,
+        consumed: usize,
         snapshot: &[Value],
         mut state: AuthoritativeState,
     ) -> Result<AuthoritativeState> {
         let current = self.capture_lifecycle(source)?;
         let changed = || SessionError::conflict("fork source changed during attachment staging");
         // Exact prefix equality covers the incarnation and all inputs to
-        // branch construction, including its attachment references.
-        let boundary =
-            usize::try_from(seq).map_err(|_| SessionError::invalid("fork boundary too large"))?;
-        if !current.starts_with(&snapshot[..boundary]) {
+        // branch construction, including attachments and a copied turn.end.
+        if !current.starts_with(&snapshot[..consumed]) {
             return Err(changed());
         }
         if current.starts_with(snapshot) {
