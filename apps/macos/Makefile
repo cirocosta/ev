@@ -1,7 +1,8 @@
 CONFIGURATION ?= release
+SWIFTFORMAT ?= swiftformat
 APP := build/ev Assistant.app
 
-.PHONY: app run test
+.PHONY: app run test lint
 app:
 	swift build -c $(CONFIGURATION) --product EvAssistant
 	mkdir -p "$(APP)/Contents/MacOS"
@@ -14,3 +15,7 @@ run: app
 
 test:
 	swift test
+
+lint:
+	"$(SWIFTFORMAT)" . --config .swiftformat --cache ignore --lint
+	swiftlint lint --strict --quiet --config ../ios/.swiftlint.yml $(shell find Sources Tests -name '*.swift')
