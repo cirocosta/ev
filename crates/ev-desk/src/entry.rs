@@ -191,7 +191,11 @@ fn run_window(owner: Owner, env: &Env, launch: Launch, isolated: bool) -> u8 {
     if dictation {
         setup.dictation = Some(crate::dictation::Host::native());
     }
-    crate::window::run(setup, None, None)
+    #[cfg(feature = "perf")]
+    let script = crate::scroll_run::script();
+    #[cfg(not(feature = "perf"))]
+    let script = None;
+    crate::window::run(setup, script, None)
 }
 
 #[cfg(not(target_os = "macos"))]

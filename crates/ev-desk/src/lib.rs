@@ -94,6 +94,8 @@ mod resize_run;
 mod review;
 mod row_ops;
 #[cfg(all(target_os = "macos", feature = "perf"))]
+mod scroll_run;
+#[cfg(all(target_os = "macos", feature = "perf"))]
 mod selection_run;
 pub mod sessions;
 pub mod settings;

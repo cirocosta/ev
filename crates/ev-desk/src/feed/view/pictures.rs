@@ -236,6 +236,12 @@ impl FeedTab {
         matches!(store.peek(draw.key), ev_draw::image::ImageState::Ready(_)).then_some(draw.key)
     }
 
+    /// Whether the row `id` shows its fence's text instead of its drawing.
+    #[cfg(all(target_os = "macos", feature = "perf"))]
+    pub(crate) fn source_shown(&self, id: u64) -> bool {
+        self.list.sources().contains(&id)
+    }
+
     /// Switches the diagram at `index` between its drawing and its source.
     pub fn toggle_source(&mut self, index: usize) {
         let Some(row) = self.list.rows().get(index) else {
