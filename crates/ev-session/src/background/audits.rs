@@ -21,6 +21,7 @@ impl Background {
             if info["parent"].is_object()
                 || text(info, "status") != "idle"
                 || text(&info["ended"], "status") != "done"
+                || info["ended"]["inherited"] == true
             {
                 continue;
             }
@@ -129,7 +130,10 @@ fn audit_target(session: &crate::Session) -> Option<AuditTarget> {
     let Some(ended) = &state.ended else {
         return None;
     };
-    if text(ended, "status") != "done" || ended["human_shell"] == true || ended["goal"].is_string()
+    if text(ended, "status") != "done"
+        || ended["inherited"] == true
+        || ended["human_shell"] == true
+        || ended["goal"].is_string()
     {
         return None;
     }

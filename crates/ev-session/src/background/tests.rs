@@ -529,6 +529,40 @@ fn record_turn(session: &Session, turn: &str, prompt: &str) {
         .unwrap();
 }
 #[test]
+fn audits_skip_copied_replies_until_the_fork_finishes_its_own_turn() {
+    let (root, manager, background, auditor) = audit_fixture(false);
+    let session = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec![],
+            Settings::default(),
+            None,
+        )
+        .unwrap();
+    record_turn(&session, "first", "Source request");
+    let boundary = lock(&session.inner).state.last_seq - 1;
+    let target = new_id();
+    let fork = manager.fork(&session.id(), &target, boundary).unwrap();
+    let cancel = AtomicBool::new(false);
+    assert_eq!(fork.info()["ended"]["status"], "done");
+    background.tick(&cancel).unwrap();
+    assert_eq!(lock(&auditor.requests).len(), 1);
+    assert_eq!(lock(&auditor.requests)[0].0.objective, "Source request");
+    fork.shutdown().unwrap();
+    lock(&manager.sessions).remove(&target);
+    drop(fork);
+    background.tick(&cancel).unwrap();
+    assert!(!lock(&manager.sessions).contains_key(&target));
+    let fork = manager.get(&target).unwrap();
+    record_turn(&fork, "next", "Fork request");
+    background.tick(&cancel).unwrap();
+    assert_eq!(lock(&auditor.requests).len(), 2);
+    assert_eq!(lock(&auditor.requests)[1].0.objective, "Fork request");
+    cleanup(root, manager, background);
+}
+
+#[test]
 fn ordinary_audit_uses_latest_turn_request_instead_of_first_session_input() {
     let (root, manager, background, auditor) = audit_fixture(false);
     let session = manager

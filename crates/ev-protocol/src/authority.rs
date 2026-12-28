@@ -1541,7 +1541,15 @@ impl AuthoritativeState {
                 self.workspace.as_mut().expect("validated managed intent")["error"] =
                     raw["workspace_error"].clone();
             }
-            "fork.origin" => self.pending_fork = e.fork_origin.as_deref().cloned(),
+            "fork.origin" => {
+                self.pending_fork = e.fork_origin.as_deref().cloned();
+                // the fork did not run this turn. keep its result visible
+                // without treating it as fresh work. the next turn.end
+                // replaces the entire summary.
+                if let Some(end) = &mut self.ended {
+                    end["inherited"] = json!(true);
+                }
+            }
             "turn.start" => {
                 let settings = &self.view.session.settings;
                 if !self.view.queue().first().is_some_and(|input| input.compact)
