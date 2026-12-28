@@ -73,6 +73,8 @@ session that is. In scripts, keep the returned session and turn IDs.
 
 For an interactive session, run `ev` in a terminal. Use `ev resume last`
 to return, or `ev resume --observe last` to follow without taking control.
+Read [Workspaces](workspaces.md) before trying `--input`. Closing a
+session that owns its workspace deletes the copy.
 
 ## Stop the test server
 
