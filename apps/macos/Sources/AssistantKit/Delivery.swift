@@ -16,8 +16,8 @@ actor Control {
 
 /// A draft becomes a specific input when the person presses Send.
 /// Selection changes, lost responses and retries must preserve that identity.
-package struct Submission: Identifiable, Sendable {
-    package let id = newID()
+package struct Submission: Identifiable, Codable, Equatable, Sendable {
+    package let id: String
     package let target: Target
     package let lineage: String
     package let planning: Bool
@@ -31,6 +31,10 @@ package struct Submission: Identifiable, Sendable {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else {
             throw DaemonError.invalid("Write a message or add an image.")
         }
+        guard text.utf8.count <= 1 << 20 else {
+            throw DaemonError.invalid("Keep the message under 1 MiB.")
+        }
+        id = newID()
         target = view.target
         lineage = view.lineage
         planning = view.planning
