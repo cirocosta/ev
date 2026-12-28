@@ -1,6 +1,6 @@
 //! Executes bytecode with run-local state. Errors carry the failing op.
 
-use super::compile::{Iter, Op};
+use super::compile::{Iter, Op, Release};
 use super::recipe::Recipes;
 use super::value::{self, Array, Value};
 use super::{Budget, Host, MAX_CALL_ARGUMENTS, Program, json};
@@ -51,6 +51,8 @@ struct Vm<'a> {
 /// hook compiles away and the loop is the same code as without one.
 pub(crate) trait Trace {
     const ON: bool;
+    /// Only debugger expressions can read a released slot.
+    const INSPECT: bool = false;
     /// Called before the op at `pc` runs; true pauses the machine there.
     fn before(&mut self, pc: usize) -> bool;
 }
@@ -202,7 +204,7 @@ impl<'a> Machine<'a> {
         if let Some(call) = self.calls.first() {
             let program = self.vm.program;
             let at = call.resume as usize - 1;
-            if let Op::Invoke(index) = program.ops[at]
+            if let Some(index) = program.ops[at].invoked()
                 && let Some((line, column)) =
                     super::Error::at(String::new(), &program.lines, program.marks[at].at).at
             {
@@ -305,7 +307,16 @@ impl<'a> Machine<'a> {
                 let stack = &mut vm.stack;
                 match op {
                     Op::Const(i) => stack.push(consts[i as usize].clone()),
-                    Op::Load(slot) => stack.push(window[slot as usize].clone()),
+                    Op::Load(slot) => {
+                        let value = &window[slot as usize];
+                        if T::INSPECT && matches!(value, Value::Released) {
+                            return Err((
+                                "variable was released before this stop".into(),
+                                Some(pc),
+                            ));
+                        }
+                        stack.push(value.clone());
+                    }
                     Op::Store(slot) => put(&mut window[slot as usize], pop(stack)),
                     Op::Clear(slot) => put(&mut window[slot as usize], Value::Null),
                     Op::Pop => discard(stack),
@@ -433,15 +444,20 @@ impl<'a> Machine<'a> {
                         }
                     }
                     Op::Collect => vm.collect().map_err(|e| (e, Some(pc)))?,
-                    Op::Assoc => {
-                        // a slot about to be overwritten lets go first, so an accumulator
-                        // is updated in place, not copied on every pass.
-                        if let Some(slot) = overwritten(ops, pc + 1) {
-                            put(&mut window[slot as usize], Value::Null);
+                    Op::Assoc(release) => {
+                        // drop dead owners before deciding whether to copy the object.
+                        match release {
+                            Release::None => (),
+                            Release::Slot(slot) => release_slot::<T>(&mut window[slot as usize]),
+                            Release::Window => window.iter_mut().for_each(release_slot::<T>),
                         }
                         vm.cold(op, host).map_err(|e| (e, Some(pc)))?;
                     }
                     Op::Invoke(index) => break Some(index),
+                    Op::InvokeStore(index, slot) => {
+                        release_slot::<T>(&mut window[slot as usize]);
+                        break Some(index);
+                    }
                     Op::Return => break None,
                     op => vm.cold(op, host).map_err(|e| (e, Some(pc)))?,
                 }
@@ -580,7 +596,7 @@ impl Vm<'_> {
             | Op::DeferCall
             | Op::TryCall
             | Op::Defer => 2,
-            Op::Assoc => 3,
+            Op::Assoc(_) => 3,
             Op::Concat(n) | Op::Num(n) => n as usize,
             _ => 0,
         };
@@ -803,7 +819,7 @@ impl Vm<'_> {
                 }
                 stack.push(Value::array(out)?);
             }
-            Op::Assoc => {
+            Op::Assoc(_) => {
                 let item = pop(stack);
                 let key = pop(stack);
                 let (Value::Obj(object), Value::Str(key)) = (pop(stack), key) else {
@@ -1034,18 +1050,9 @@ fn too_deep(name: &str, depth: usize) -> String {
     )
 }
 
-/// The slot that receives the value on top of the stack at `pc`, when nothing
-/// can read a slot before that store.
-fn overwritten(ops: &[Op], mut pc: usize) -> Option<u32> {
-    loop {
-        match *ops.get(pc)? {
-            Op::Store(slot) => return Some(slot),
-            Op::Clear(_) => pc += 1,
-            // the compiler only jumps forward; back edges are `Op::Loop`.
-            Op::Jump(target) => pc = target as usize,
-            _ => return None,
-        }
-    }
+#[inline]
+fn release_slot<T: Trace>(slot: &mut Value) {
+    put(slot, if T::ON { Value::Released } else { Value::Null });
 }
 
 /// Steps an op owes for scanning or building this value: one per 16 bytes,

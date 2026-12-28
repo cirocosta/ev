@@ -21,6 +21,8 @@ pub enum Value {
     Arr(Rc<Array>),
     Obj(Rc<Object>),
     Recipe(u32),
+    /// A dead local marked during debugging, never an operand.
+    Released,
 }
 
 #[derive(Debug, Default)]
@@ -72,6 +74,7 @@ impl Value {
             Value::Arr(_) => "array",
             Value::Obj(_) => "object",
             Value::Recipe(_) => "unresolved recipe",
+            Value::Released => "released variable",
         }
     }
     pub fn unresolved(&self) -> bool {
@@ -135,7 +138,7 @@ impl Value {
 /// their memory; the bound keeps a short program from exhausting memory.
 pub fn encode_within(value: &Value, out: &mut String, limit: usize) -> Result<(), ()> {
     match value {
-        Value::Recipe(_) => return Err(()),
+        Value::Recipe(_) | Value::Released => return Err(()),
         Value::Null => out.push_str("null"),
         Value::Bool(true) => out.push_str("true"),
         Value::Bool(false) => out.push_str("false"),
@@ -170,6 +173,9 @@ pub fn encode_within(value: &Value, out: &mut String, limit: usize) -> Result<()
 
 /// A value as compact JSON for a person, cut after about `limit` bytes.
 pub fn show(value: &Value, limit: usize) -> String {
+    if matches!(value, Value::Released) {
+        return "<released>".into();
+    }
     if value.unresolved() {
         return match value {
             Value::Recipe(id) => format!("<unresolved recipe {id}>"),

@@ -223,6 +223,37 @@ fn print_reads_values_without_reaching_the_host() {
     assert!(out.contains("calls 1 of 32"), "{out}");
 }
 
+#[test]
+fn early_release_is_not_reported_as_null() {
+    let source = r#"(defn add (o k) (assoc o k 1)) (reduce a {} k ["x"] (add a k))"#;
+    let program = Program::compile(source, &limits()).unwrap();
+    let mut debugger = Debugger::new(source, &program, recorded(source, &mut Ledger));
+    while program.ops[debugger.machine.pc] != Op::Return {
+        debugger.command("si").unwrap();
+    }
+    assert_eq!(
+        debugger.command("info locals").unwrap(),
+        "o = <released>\nk = <released>"
+    );
+    assert_eq!(
+        debugger.command("p (len o)").unwrap(),
+        "variable was released before this stop"
+    );
+    assert_eq!(debugger.command("p (if true null o)").unwrap(), "null");
+    debugger.command("rsi").unwrap();
+    assert_eq!(debugger.command("p o").unwrap(), "{}");
+    debugger.command("si").unwrap(); // return is next
+    debugger.command("si").unwrap(); // store in the caller is next
+    assert!(
+        debugger
+            .command("info locals")
+            .unwrap()
+            .contains("a = <released>")
+    );
+    debugger.command("si").unwrap();
+    assert_eq!(debugger.command("p a").unwrap(), r#"{"x":1}"#);
+}
+
 /// Programs with loops, calls, recursion, tries that succeed and fail,
 /// deferred reads, and a failure.
 const PROGRAMS: &[&str] = &[

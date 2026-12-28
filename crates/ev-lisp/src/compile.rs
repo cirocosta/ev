@@ -67,7 +67,7 @@ pub enum Op {
     Contains,
     Slice,
     Str,
-    Assoc,
+    Assoc(Release),
     GetOr,
     Reverse,
     Flatten,
@@ -88,8 +88,26 @@ pub enum Op {
     /// Calls a function: its arguments leave the stack for a new window of
     /// locals, and the op charges the steps of one pass through its body.
     Invoke(u32),
+    /// Like `Invoke`, but its result immediately overwrites a caller slot.
+    InvokeStore(u32, u32),
     /// Drops the window and resumes the caller, the result on the stack.
     Return,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Release {
+    None,
+    Slot(u32),
+    Window,
+}
+
+impl Op {
+    pub fn invoked(self) -> Option<u32> {
+        match self {
+            Self::Invoke(index) | Self::InvokeStore(index, _) => Some(index),
+            _ => None,
+        }
+    }
 }
 
 /// A named function. Its ops come before the main expression's.
@@ -263,6 +281,7 @@ pub fn compile_scoped(source: &str, limits: &Limits, names: &[&str]) -> Result<P
         c.program(definitions, main)
             .map_err(|(m, at)| fail(m, at))?;
     }
+    mark_releases(&mut c.ops);
     Ok(Program {
         ops: c.ops,
         marks: c.marks,
@@ -275,6 +294,33 @@ pub fn compile_scoped(source: &str, limits: &Limits, names: &[&str]) -> Result<P
         lines,
         limits: limits.clone(),
     })
+}
+
+/// Mark slots that cannot be read before a result is stored or returned.
+/// No ops are added: step budgets, jump targets and debug stops stay put.
+fn mark_releases(ops: &mut [Op]) {
+    for at in 0..ops.len() {
+        let op = ops[at];
+        if !matches!(op, Op::Assoc(_) | Op::Invoke(_)) {
+            continue;
+        }
+        let mut next = at + 1;
+        let release = loop {
+            match ops.get(next) {
+                Some(Op::Store(slot)) => break Release::Slot(*slot),
+                Some(Op::Return) => break Release::Window,
+                Some(Op::Clear(_)) => next += 1,
+                // Jump only goes forward; back edges are Loop.
+                Some(Op::Jump(target)) => next = *target as usize,
+                _ => break Release::None,
+            }
+        };
+        ops[at] = match (op, release) {
+            (Op::Assoc(_), _) => Op::Assoc(release),
+            (Op::Invoke(index), Release::Slot(slot)) => Op::InvokeStore(index, slot),
+            _ => op,
+        };
+    }
 }
 
 fn to_u32(n: usize) -> u32 {
@@ -1432,7 +1478,7 @@ impl Compiler<'_> {
             "str" => (Op::Str, Some((1, "value"))),
             "reverse" => (Op::Reverse, Some((1, "array"))),
             "flatten" => (Op::Flatten, Some((1, "array"))),
-            "assoc" => (Op::Assoc, Some((3, "object \"key\" value"))),
+            "assoc" => (Op::Assoc(Release::None), Some((3, "object \"key\" value"))),
             "get-or" => (Op::GetOr, Some((3, "container key default"))),
             "round" => {
                 arity(n == 1 || n == 2, "number [decimals]")?;
