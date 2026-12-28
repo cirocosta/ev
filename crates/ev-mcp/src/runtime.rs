@@ -78,6 +78,16 @@ struct Peer {
     last: Option<String>,
     tools: Option<Catalog>,
 }
+impl Peer {
+    fn list(&mut self, cancel: &AtomicBool) -> Result<Catalog> {
+        let connection = self.connection.as_mut().expect("ready connection");
+        catalog(connection, &self.entry, cancel).inspect_err(|error| {
+            if connection.auth_rejected {
+                self.failure = Some(error.to_string());
+            }
+        })
+    }
+}
 pub(crate) struct Catalog {
     tools: BTreeMap<String, ToolDefinition>,
     checks_output: BTreeSet<String>,
@@ -253,7 +263,7 @@ impl Manager {
             connection.dirty = false;
             // a failed listing leaves no list the server said is stale.
             peer.tools = None;
-            peer.tools = Some(catalog(connection, &peer.entry, cancel)?);
+            peer.tools = Some(peer.list(cancel)?);
         }
         peer.last = None;
         Ok(listing)
@@ -509,7 +519,6 @@ impl Manager {
             .map_err(|e| err(format!("{e}; the call was not sent")))?;
         self.config.revalidate(entry)?;
         let peer = self.peers.get_mut(server).expect("selected peer");
-        let connection = peer.connection.as_mut().expect("ready connection");
         let offers = |tools: &Option<Catalog>| {
             tools.as_ref().and_then(|c| c.tools.get(&selected.remote)) == Some(&selected.spec)
         };
@@ -518,7 +527,8 @@ impl Manager {
         // sure. an HTTP server has no channel here to say so, and its
         // calls list first as before.
         if !listed && (peer.entry.transport == "http" || !offers(&peer.tools)) {
-            let listed = catalog(connection, &peer.entry, cancel)
+            let listed = peer
+                .list(cancel)
                 .map_err(|e| err(format!("MCP server {server}: {e}; the call was not sent")))?;
             peer.tools = Some(listed);
         }
@@ -529,6 +539,7 @@ impl Manager {
         }
         check_arguments(&selected.spec, args)?;
         self.config.revalidate(entry)?;
+        let connection = peer.connection.as_mut().expect("ready connection");
         let failure = match connection.call(
             json!({"name":selected.remote,"arguments":args}),
             peer.tools
@@ -541,13 +552,18 @@ impl Manager {
             Err(failure) => failure,
         };
         let warning = "the call may have taken effect; check its outcome before repeating it";
+        let mut recovery = None;
         let message = match failure {
             Failure::Refused(reason) => {
                 return Err(err(format!(
                     "MCP server {server} refused the call: {reason}"
                 )));
             }
-            Failure::Unauthorized(reason) => {
+            Failure::Unauthorized {
+                reason,
+                recovery: safe,
+            } => {
+                recovery = Some(safe);
                 format!("MCP server {server} refused the call: {reason}")
             }
             Failure::Reported { reason, retire } => {
@@ -555,6 +571,11 @@ impl Manager {
                 if !retire {
                     return Err(err(message));
                 }
+                message
+            }
+            Failure::NotSent(reason) if connection.auth_rejected => {
+                let message = format!("MCP server {server}: {reason}; the call was not sent");
+                recovery = Some(reason);
                 message
             }
             Failure::NotSent(reason) | Failure::Expired(reason) => {
@@ -567,9 +588,12 @@ impl Manager {
         if let Some(closed) = peer.connection.take() {
             self.pool.retire(self.id, closed);
         }
-        peer.failure = Some(format!(
-            "MCP server {server}: connection closed after an earlier call failed; ev connects again next turn"
-        ));
+        peer.failure = Some(match recovery {
+            Some(reason) => format!("MCP server {server}: {reason}"),
+            None => format!(
+                "MCP server {server}: connection closed after an earlier call failed; ev connects again next turn"
+            ),
+        });
         Err(err(message))
     }
     pub fn health(&self) -> Vec<Health> {
