@@ -118,7 +118,7 @@ contained the following records.
 | 1 | `session` | Directory, settings and incarnation. |
 | 2 | `input` | The queue accepted the input. |
 | 3 | `turn.start` | The server started a turn. |
-| 4 | `message` | The user message consumed that input. |
+| 4 | `message` | The server delivered the input to the turn. |
 | 5 | `prompt` | Instructions and tools selected for the model. |
 | 6 | `message` | The assistant's answer. |
 | 7 | `turn.end` | The turn's ID, status and usage. |
