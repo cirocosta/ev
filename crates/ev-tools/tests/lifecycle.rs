@@ -229,15 +229,22 @@ fn missing_path_hints_sample_names_without_contents_and_bound_ancestors() {
 fn non_utf8_shell_facts_count_original_bytes() {
     let directory = tempfile::tempdir().unwrap();
     let tools = tools(directory.path());
-    let result = tools.execute(
-        &call(
-            "shell",
-            json!({"action":"run","command":"printf '\\377'","yield_ms":1000}),
-        ),
-        &AtomicBool::new(false),
-    );
-    assert!(!result.failed, "{}", result.text);
-    assert_eq!(result.facts.unwrap().shell.unwrap().output_bytes, 1);
+    let observe = |args| {
+        let result = tools.execute(&call("shell", args), &AtomicBool::new(false));
+        assert!(!result.failed, "{}", result.text);
+        result.facts.unwrap().shell.unwrap()
+    };
+    // Each observation counts only the bytes since the previous one.
+    let mut facts = observe(json!({"command":"printf '\\377'","yield_ms":0}));
+    let mut bytes = facts.output_bytes;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while facts.background {
+        assert!(Instant::now() < deadline, "printf did not exit");
+        facts = observe(json!({"action":"poll","id":facts.id,"yield_ms":1000}));
+        bytes += facts.output_bytes;
+    }
+    assert_eq!(facts.exit_code, Some(0));
+    assert_eq!(bytes, 1);
 }
 #[test]
 fn stop_retains_final_process_output() {
