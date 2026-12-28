@@ -519,7 +519,11 @@ pub(crate) async fn body(route: &Route, body: Body) -> Result<(Bytes, Option<Bod
         Limit::Read(limit) => (limit, 0),
         Limit::Image(limit) => {
             let declared = http_body::Body::size_hint(&body).exact().unwrap_or(0);
-            (limit, declared.min(limit as u64) >> 16)
+            // one that is too long gets no more time, but is still read:
+            // answered at once, its sender would often fail to write the
+            // rest and never see the 413.
+            let fits = declared <= limit as u64;
+            (limit, if fits { declared >> 16 } else { 0 })
         }
     };
     let bytes = tokio::time::timeout(
@@ -554,24 +558,26 @@ mod tests {
     use super::*;
 
     /// A body of `left` parts of 64 KiB, one every `pace`, that declares
-    /// the length `declared`.
+    /// the length `declared` and fails at its end if it was `cut` short.
     struct Slow {
         left: u64,
         pace: Duration,
         declared: Option<u64>,
+        cut: bool,
         next: Pin<Box<tokio::time::Sleep>>,
     }
 
     impl http_body::Body for Slow {
         type Data = Bytes;
-        type Error = std::convert::Infallible;
+        type Error = std::io::Error;
 
         fn poll_frame(
             mut self: Pin<&mut Self>,
             cx: &mut std::task::Context<'_>,
         ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
             if self.left == 0 {
-                return std::task::Poll::Ready(None);
+                let error = std::io::ErrorKind::UnexpectedEof.into();
+                return std::task::Poll::Ready(self.cut.then_some(Err(error)));
             }
             std::task::ready!(self.next.as_mut().poll(cx));
             self.left -= 1;
@@ -592,61 +598,22 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn only_a_declared_image_gets_more_than_30_seconds() {
         const IMAGE: &str = "/v1/sessions/s/incarnations/i/blobs";
-        const MIB: u64 = 1 << 20;
-        let ok = StatusCode::OK;
-        let timeout = StatusCode::REQUEST_TIMEOUT;
-        let too_large = StatusCode::PAYLOAD_TOO_LARGE;
+        const JSON: &str = "/v1/sessions";
+        // MiB sent, ms for each 64 KiB, MiB declared; status and seconds.
         for (case, path, sent, pace, declared, expected, seconds) in [
-            ("slow image", IMAGE, 5 * MIB, 500, Some(5 * MIB), ok, 40),
-            (
-                "stalled image",
-                IMAGE,
-                5 * MIB,
-                9000,
-                Some(5 * MIB),
-                timeout,
-                110,
-            ),
-            ("no length", IMAGE, 5 * MIB, 500, None, timeout, 30),
-            // the length a body claims buys no more than the largest image.
-            (
-                "claims too much",
-                IMAGE,
-                5 * MIB,
-                9000,
-                Some(1 << 40),
-                timeout,
-                286,
-            ),
-            (
-                "too large",
-                IMAGE,
-                17 * MIB,
-                10,
-                Some(17 * MIB),
-                too_large,
-                2,
-            ),
-            (
-                "too large, no length",
-                IMAGE,
-                17 * MIB,
-                10,
-                None,
-                too_large,
-                2,
-            ),
-            (
-                "slow JSON",
-                "/v1/sessions",
-                MIB,
-                2500,
-                Some(MIB),
-                timeout,
-                30,
-            ),
-            ("JSON in time", "/v1/sessions", MIB, 1500, Some(MIB), ok, 24),
+            ("slow image", IMAGE, 5, 500, Some(5), 200, 40),
+            ("stalled image", IMAGE, 5, 9000, Some(5), 408, 110),
+            ("largest image", IMAGE, 16, 9000, Some(16), 408, 286),
+            ("no length", IMAGE, 5, 500, None, 408, 30),
+            ("cut short", IMAGE, 1, 500, Some(5), 400, 8),
+            ("too large", IMAGE, 17, 10, Some(17), 413, 2),
+            ("too large, no length", IMAGE, 17, 10, None, 413, 2),
+            ("too large and slow", IMAGE, 17, 500, Some(17), 408, 30),
+            ("slow JSON", JSON, 1, 2500, Some(1), 408, 30),
+            ("JSON in time", JSON, 1, 1500, Some(1), 200, 24),
+            ("large JSON", JSON, 3, 10, Some(3), 413, 0),
         ] {
+            let (sent, declared) = (sent << 20, declared.map(|size: u64| size << 20));
             let (route, _) = find(&Method::POST, path).unwrap();
             let pace = Duration::from_millis(pace);
             let start = tokio::time::Instant::now();
@@ -654,14 +621,15 @@ mod tests {
                 left: sent >> 16,
                 pace,
                 declared,
+                cut: declared.is_some_and(|declared| declared != sent),
                 next: Box::pin(tokio::time::sleep(pace)),
             });
             let status = match body(route, slow).await {
                 Ok((bytes, _)) => {
                     assert_eq!(bytes.len() as u64, sent, "{case}");
-                    ok
+                    200
                 }
-                Err(error) => error.into_response().status(),
+                Err(error) => error.into_response().status().as_u16(),
             };
             assert_eq!(status, expected, "{case}");
             assert_eq!(start.elapsed().as_secs(), seconds, "{case}");
