@@ -380,7 +380,7 @@ impl Connection {
                             })
                     )
                 {
-                    self.auth_rejected = true;
+                    return Err(self.oauth_rejection(reply.err().expect("OAuth rejection"), cancel));
                 }
                 Ok(reply?.ok_or_else(|| err("MCP request returned no response"))?)
             }
@@ -399,8 +399,15 @@ impl Connection {
         match &mut self.transport {
             Transport::Stdio(process) => process.send(&message, Instant::now() + timeout, cancel),
             Transport::Http(http) => {
-                http.send(&message, None, timeout, cancel, self.binding.oauth_server())?;
-                Ok(())
+                match http.send(&message, None, timeout, cancel, self.binding.oauth_server()) {
+                    Err(failure @ Failure::Unauthorized { .. }) => {
+                        Err(self.oauth_rejection(failure, cancel).into())
+                    }
+                    result => {
+                        result?;
+                        Ok(())
+                    }
+                }
             }
         }
     }
@@ -436,6 +443,55 @@ impl Connection {
             }
         }
         Ok(())
+    }
+    fn oauth_rejection(&mut self, failure: Failure, cancel: &AtomicBool) -> Failure {
+        self.auth_rejected = true;
+        let Transport::Http(http) = &self.transport else {
+            return failure;
+        };
+        let guidance = http
+            .headers
+            .get(reqwest::header::AUTHORIZATION)
+            .and_then(|header| header.to_str().ok()?.strip_prefix("Bearer "))
+            .and_then(|token| {
+                Auth {
+                    config: self.binding.config.clone(),
+                    environment: self.binding.environment.clone(),
+                }
+                .rejection_guidance(
+                    &self.binding.entry,
+                    self.binding.login_id.as_deref(),
+                    token,
+                    cancel,
+                )
+                .ok()
+            })
+            .unwrap_or("ev connects again next turn");
+        let guidance = if guidance.is_empty() {
+            format!("run ev mcp auth {}", self.binding.entry.name)
+        } else {
+            guidance.into()
+        };
+        let recovery = err(format!("MCP HTTP status 401; {guidance}"));
+        match failure {
+            Failure::HttpErrorReply {
+                status, mut reply, ..
+            } => {
+                let message = reply["error"]["message"]
+                    .as_str()
+                    .unwrap_or("no reason given");
+                reply["error"]["message"] = format!("HTTP 401; {guidance}: {message}").into();
+                Failure::HttpErrorReply {
+                    status,
+                    reason: recovery,
+                    reply,
+                }
+            }
+            _ => Failure::Unauthorized {
+                reason: err(recovery.to_string()),
+                recovery,
+            },
+        }
     }
     fn authorize(&mut self, cancel: &AtomicBool) -> Result<()> {
         check_cancel(cancel)?;
@@ -553,21 +609,14 @@ async fn refused(
     named: bool,
     oauth_server: Option<&str>,
 ) -> Failure {
-    let auth = oauth_server
-        .filter(|_| status == reqwest::StatusCode::UNAUTHORIZED)
-        .map_or_else(String::new, |name| format!("; run ev mcp auth {name}"));
-    let error = err(format!("MCP HTTP status {}{auth}", status.as_u16()));
+    let oauth_rejection = oauth_server.is_some() && status == reqwest::StatusCode::UNAUTHORIZED;
+    let error = err(format!("MCP HTTP status {}", status.as_u16()));
     if (status.is_client_error() || status.is_server_error())
         && let Some(id) = id
         && let Some(mut reply) = read_http_error_body(status, response, id).await
     {
         // keep the status beside the reason: a 401 is about access.
-        if !auth.is_empty() {
-            let message = reply["error"]["message"]
-                .as_str()
-                .unwrap_or("no reason given");
-            reply["error"]["message"] = format!("HTTP {}{auth}: {message}", status.as_u16()).into();
-        } else if let Some(message) = reply["error"]["message"].as_str() {
+        if !oauth_rejection && let Some(message) = reply["error"]["message"].as_str() {
             reply["error"]["message"] = format!("{message} (HTTP {})", status.as_u16()).into();
         }
         return Failure::HttpErrorReply {
@@ -581,7 +630,7 @@ async fn refused(
     if named && status == reqwest::StatusCode::NOT_FOUND {
         return Failure::Expired(err("MCP HTTP status 404 for the session"));
     }
-    if !auth.is_empty() {
+    if oauth_rejection {
         Failure::Unauthorized {
             reason: err(error.to_string()),
             recovery: error,
