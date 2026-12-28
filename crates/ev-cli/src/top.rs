@@ -375,7 +375,8 @@ fn render(old: &Timing, new: &Timing, elapsed: Duration) -> String {
         .collect();
     // the busiest first.
     busy.sort_by(|a, b| sum(&b.1).cmp(&sum(&a.1)).then(a.0.cmp(b.0)));
-    let elapsed = if elapsed.as_secs() == 0 {
+    // keep the default one-second interval in seconds despite jitter.
+    let elapsed = if elapsed < Duration::from_millis(100) {
         duration(u64::from(elapsed.subsec_nanos()))
     } else {
         format!("{:.1}s", elapsed.as_secs_f64())
@@ -533,6 +534,18 @@ mod tests {
             view.lines().next(),
             Some("ev top: 0 busy sessions over 12ms")
         );
+    }
+
+    #[test]
+    fn jitter_around_one_second_keeps_the_header_in_seconds() {
+        let timing = Timing::default();
+        for (ms, display) in [(810, "0.8s"), (999, "1.0s"), (1_100, "1.1s")] {
+            let view = render(&timing, &timing, Duration::from_millis(ms));
+            assert!(
+                view.starts_with(&format!("ev top: 0 busy sessions over {display}\n")),
+                "{view}"
+            );
+        }
     }
 
     #[test]
