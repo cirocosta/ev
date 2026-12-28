@@ -441,3 +441,43 @@ func `dictation keeps the composer anchored until the text is accepted`(width: D
     #expect(ui.draft.text == words.trimmingCharacters(in: .whitespaces))
     #expect(ui.draft.pending == nil)
 }
+
+@Test @MainActor func `releasing outside the button only finishes the recording the press started`() async throws {
+    let speech = Recognition()
+    let voice = VoiceController(allow: { true }, make: { _ in speech })
+    let ui = try DraftWindow(width: 510, voice: voice)
+    defer {
+        voice.leave()
+        ui.window.contentView = nil
+    }
+    let mic = MicButton.Press(frame: NSRect(x: 100, y: 180, width: 30, height: 30))
+    mic.voice = voice
+    mic.start = {
+        voice.dictate(.init(
+            page: UUID(), draft: ui.draft, link: CallFixture(), check: {},
+            insert: { _ in true }, valid: { true },
+        ))
+    }
+    func mouse(_ type: NSEvent.EventType, _ x: CGFloat) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(
+            with: type, location: NSPoint(x: x, y: 195), modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: ui.window.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 1, pressure: 1,
+        ))
+    }
+    try mic.mouseDown(with: mouse(.leftMouseDown, 115))
+    try await waitForAudio { voice.stage == .recording }
+    try mic.mouseUp(with: mouse(.leftMouseUp, 34))
+    #expect(voice.stage == .finishing)
+    #expect(speech.finished == 1)
+    voice.stop()
+
+    try mic.mouseDown(with: mouse(.leftMouseDown, 115))
+    try await waitForAudio { voice.stage == .recording }
+    voice.deactivate()
+    mic.toggle()
+    try await waitForAudio { voice.stage == .recording }
+    try mic.mouseUp(with: mouse(.leftMouseUp, 34))
+    #expect(voice.stage == .recording)
+    #expect(speech.finished == 1)
+}

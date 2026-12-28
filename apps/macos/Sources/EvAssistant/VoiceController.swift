@@ -75,6 +75,10 @@ final class VoiceController: NSObject {
         stage == .preparing || stage == .recording || stage == .finishing
     }
 
+    var dictationID: Int? {
+        dictating ? ticket : nil
+    }
+
     private func begin(_ next: Stage, context: Context) -> Int? {
         guard !busy, context.valid() else { return nil }
         if owner != context.page {
