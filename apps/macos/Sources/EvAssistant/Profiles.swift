@@ -167,8 +167,22 @@ struct ProfileForm: View {
     @State private var choosingFolder = false
     @State private var saving = false
     @State private var issue: String?
-    @State private var needsReview = false
+    @State private var pending: ProfileWrite?
+    @State private var review: ProfileWrite.Review?
+    @State private var reviewed: Profile?
     @Environment(\.dismiss) private var dismiss
+
+    init(change: ProfileEdit, owner: DaemonInfo.Owner, book: Notebook) {
+        self.change = change
+        self.owner = owner
+        self.book = book
+        _name = State(initialValue: change.profile?.name ?? "")
+        _instructions = State(initialValue: change.profile?.instructions ?? "")
+    }
+
+    private var base: Profile? {
+        reviewed ?? change.profile
+    }
 
     private var trimmed: String {
         name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -181,59 +195,29 @@ struct ProfileForm: View {
     private var changed: Bool {
         switch change {
         case .create: true
-        case let .rename(profile): trimmed != profile.name
-        case let .instructions(profile): instructions != profile.instructions
+        case .rename: trimmed != base?.name
+        case .instructions: instructions != base?.instructions
         }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(change.title).font(.title2.bold())
-            if let profile = change.profile {
+            if let profile = base {
                 Text("\(profile.name) · \(profile.id.prefix(8))")
                     .foregroundStyle(.secondary).textSelection(.enabled)
             }
-            if case .instructions = change {} else {
-                TextField("Name", text: $name)
-                if !name.isEmpty,
-                   !nameOK
-                {
-                    Text("Use 1 to 128 bytes without control characters.").foregroundStyle(.red)
-                }
+            if case .changed = review {
+                Text("Your draft").font(.headline)
             }
-            if case .rename = change {} else {
-                Text("Instructions").fontWeight(.medium)
-                TextEditor(text: $instructions)
-                    .font(.body).padding(5).scrollContentBackground(.hidden)
-                    .background(.background, in: .rect(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(.quaternary))
-                    .frame(height: 150)
-                if instructions.utf8.count > 65536 {
-                    Text("Keep instructions within 65,536 bytes.").foregroundStyle(.red)
-                }
-            }
-            if change == .create {
-                HStack {
-                    Button("Choose Folder…") { choosingFolder = true }
-                    Text(directory?.path ?? "Use the assistant’s own folder").lineLimit(1).truncationMode(.middle)
-                    if directory != nil {
-                        Button("Remove", systemImage: "xmark.circle") { directory = nil }.labelStyle(.iconOnly)
-                    }
-                }
-                Text("This is the working directory. Tools run with your server account’s access.")
-                    .font(.callout).foregroundStyle(.secondary)
+            fields.disabled(pending != nil)
+            if let pending {
+                recovery(pending)
             }
             if let issue {
                 Text(issue).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
-            HStack {
-                Spacer()
-                Button(needsReview ? "Close" : "Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button(change == .create ? "Create" : "Save") { Task { await save() } }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!changed || !nameOK || instructions.utf8.count > 65536 || needsReview)
-            }
+            actions
         }
         .disabled(saving)
         .interactiveDismissDisabled(saving)
@@ -243,39 +227,170 @@ struct ProfileForm: View {
                 directory = folder
             }
         }
-        .onAppear {
-            name = change.profile?.name ?? ""
-            instructions = change.profile?.instructions ?? ""
+    }
+
+    @ViewBuilder
+    private var fields: some View {
+        if case .instructions = change {} else {
+            TextField("Name", text: $name)
+            if !name.isEmpty,
+               !nameOK
+            {
+                Text("Use 1 to 128 bytes without control characters.").foregroundStyle(.red)
+            }
+        }
+        if case .rename = change {} else {
+            Text("Instructions").fontWeight(.medium)
+            TextEditor(text: $instructions)
+                .font(.body).padding(5).scrollContentBackground(.hidden)
+                .background(.background, in: .rect(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(.quaternary))
+                .frame(height: 150)
+            if instructions.utf8.count > 65536 {
+                Text("Keep instructions within 65,536 bytes.").foregroundStyle(.red)
+            }
+        }
+        if change == .create {
+            HStack {
+                Button("Choose Folder…") { choosingFolder = true }
+                Text(directory?.path ?? "Use the assistant’s own folder").lineLimit(1).truncationMode(.middle)
+                if directory != nil {
+                    Button("Remove", systemImage: "xmark.circle") { directory = nil }.labelStyle(.iconOnly)
+                }
+            }
+            Text("This is the working directory. Tools run with your server account’s access.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
+    @ViewBuilder
+    private func recovery(_ write: ProfileWrite) -> some View {
+        switch review {
+        case let .changed(latest):
+            Text("On the server").font(.headline)
+            let value = serverValue(latest)
+            ScrollView {
+                Text(value.isEmpty ? "No instructions" : value)
+                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: 115)
+            Text("Choose a version to edit. Only Save changes the server copy.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        case let .present(latest):
+            Text(change == .create
+                ? "The server already lists \(latest.name) with this ID."
+                : "The server has your changes.")
+        case .retry:
+            Text("The server has not confirmed the save. Retry uses the same request.")
+        case nil:
+            Text(saving ? "Checking assistant \(write.id.prefix(8))…" :
+                "Could not check assistant \(write.id.prefix(8)).")
+        }
+    }
+
+    private var actions: some View {
+        HStack {
+            if let pending, review == nil || review == .retry {
+                Button("Check Again") { Task { await checkAgain(pending) } }
+            }
+            Spacer()
+            if case let .present(latest) = review {
+                Button("Done") { done(latest) }.keyboardShortcut(.defaultAction)
+            } else {
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                if case let .changed(latest) = review {
+                    Button("Use Server Version") { edit(latest, keepDraft: false) }
+                    Button("Keep My Draft") { edit(latest, keepDraft: true) }
+                } else if review == .retry {
+                    Button("Retry") { Task { await save() } }
+                } else if pending == nil {
+                    Button(change == .create ? "Create" : "Save") { Task { await save() } }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!changed || !nameOK || instructions.utf8.count > 65536)
+                }
+            }
+        }
+    }
+
+    private func serverValue(_ profile: Profile) -> String {
+        if case .rename = change {
+            return profile.name
+        }
+        return profile.instructions
+    }
+
+    private func edit(_ latest: Profile, keepDraft: Bool) {
+        if !keepDraft {
+            name = latest.name
+            instructions = latest.instructions
+        }
+        reviewed = latest
+        pending = nil
+        review = nil
+        issue = nil
+    }
+
     private func save() async {
-        guard !saving, !needsReview, owner == book.catalog?.host.owner, !book.suspended else { return }
+        guard !saving, owner == book.catalog?.host.owner, !book.suspended else { return }
+        let write: ProfileWrite
+        if let pending {
+            guard review == .retry else { return }
+            write = pending
+        } else {
+            switch change {
+            case .create:
+                write = .create(NewAssistant(name: trimmed, project: directory?.path, instructions: instructions))
+            case let .rename(old):
+                write = .rename(reviewed ?? old, trimmed)
+            case let .instructions(old):
+                write = .instructions(reviewed ?? old, instructions)
+            }
+        }
         saving = true
         defer { saving = false }
         do {
-            let profile: Profile
-            switch change {
-            case .create:
-                let new = NewAssistant(name: trimmed, project: directory?.path, instructions: instructions)
-                profile = try await book.daemon.create(new, on: owner)
-            case let .rename(old):
-                profile = try await book.daemon.rename(old, to: trimmed, on: owner)
-            case let .instructions(old):
-                profile = try await book.daemon.save(old, instructions: instructions, on: owner)
-            }
-            await book.refresh()
-            guard owner == book.catalog?.host.owner, !book.suspended else { return }
-            if change == .create {
-                book.select(.named(profile.id))
-            }
-            dismiss()
-        } catch let DaemonError.refused(400, _, _, message) {
+            let result = try await write.submit(via: book.daemon, on: owner)
+            await finish(result)
+        } catch let DaemonError.refused(status, _, reason, message)
+            where (400 ..< 500).contains(status) && reason != "assistant_revision_mismatch" && pending == nil
+        {
             issue = message
         } catch {
-            needsReview = true
-            issue = "\(error.localizedDescription) Copy your changes here, then check the assistant list."
-            await book.refresh()
+            pending = write
+            await check(write)
         }
+    }
+
+    private func checkAgain(_ write: ProfileWrite) async {
+        guard !saving else { return }
+        saving = true
+        defer { saving = false }
+        await check(write)
+    }
+
+    private func check(_ write: ProfileWrite) async {
+        guard owner == book.catalog?.host.owner, !book.suspended else { return }
+        issue = nil
+        review = nil
+        do {
+            review = try await write.check(via: book.daemon, on: owner)
+            if case .present = review {
+                await book.refresh()
+            }
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+
+    private func finish(_ profile: Profile) async {
+        await book.refresh()
+        done(profile)
+    }
+
+    private func done(_ profile: Profile) {
+        guard owner == book.catalog?.host.owner, !book.suspended else { return }
+        if change == .create {
+            book.select(.named(profile.id))
+        }
+        dismiss()
     }
 }
