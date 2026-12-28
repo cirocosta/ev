@@ -178,18 +178,7 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             measure(around: anchor)
         } else {
             table.reloadData()
-            seed(0 ..< next.count)
             measure(around: nil)
-        }
-    }
-
-    /// AppKit extrapolates the height of untouched groups of rows from
-    /// nearby measured rows. Entering a new group can then move the clip
-    /// before the bounds notification. Give the table our constant
-    /// estimates up front. No hosting view or text layout is needed.
-    private func seed(_ rows: Range<Int>) {
-        for index in rows {
-            _ = table.rect(ofRow: index)
         }
     }
 
@@ -210,7 +199,6 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             table.insertRows(at: IndexSet(integersIn: added))
             table.endUpdates()
         }
-        seed(added)
     }
 
     override func layout() {
@@ -281,6 +269,13 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             last += 1
             after += height(last, changes: &changes)
         }
+
+        // AppKit revises its estimate in groups of rows. Ask for a
+        // position ahead of the reader in each direction while we can
+        // still restore the anchor. This asks for no text or cell views.
+        let lookahead = 64
+        _ = table.rect(ofRow: max(0, first - lookahead))
+        _ = table.rect(ofRow: min(count - 1, last + lookahead))
         if !changes.isEmpty {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0
