@@ -124,8 +124,13 @@ struct Journal {
             }
             firstChange = nil
         }
+        return snapshot
+    }
+
+    var snapshot: Conversation? {
+        guard let lineage, live || closed else { return nil }
         return Conversation(
-            target: target, lineage: name, cursor: cursor, rows: rows, text: transcript.streamed.text,
+            target: target, lineage: lineage, cursor: cursor, rows: rows, text: transcript.streamed.text,
             question: transcript.pendingQuestion, turn: transcript.runningTurn, endedTurns: transcript.endedTurns,
             activity: transcript.activity, controller: transcript.controller, planning: transcript.planningSelected,
             waiting: transcript.waiting, children: transcript.linked.rows,

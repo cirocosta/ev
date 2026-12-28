@@ -27,10 +27,8 @@ package final class Page: Identifiable {
             for try await update in daemon.follow(domain: target.domain, chapter: chapter) {
                 try Task.checkCancellation()
                 switch update {
-                case .reset:
-                    view = nil
-                    connected = false
-                case .reconnecting:
+                case let .reconnecting(lastLive):
+                    view = lastLive
                     reconnecting = true
                     connected = false
                 case let .conversation(current):

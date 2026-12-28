@@ -4,8 +4,7 @@ import Synchronization
 
 package enum FollowUpdate: Sendable {
     case conversation(Conversation)
-    case reconnecting
-    case reset
+    case reconnecting(Conversation?)
 }
 
 package extension Daemon {
@@ -37,6 +36,7 @@ package extension Daemon {
         let journal = Mutex(Journal(domain: domain, chapter: chapter))
         var delay = 400
         var resets = 0
+        var lastLive: Conversation?
         while !Task.isCancelled {
             let cursor = journal.withLock { $0.reconnect() }
             do {
@@ -56,16 +56,21 @@ package extension Daemon {
                 guard resets < 2 else { throw DaemonError.invalid("The session history is inconsistent.") }
                 resets += 1
                 journal.withLock { $0 = Journal(domain: domain, chapter: chapter) }
-                output.yield(.reset)
+                lastLive = nil
+                output.yield(.reconnecting(nil))
                 continue
-            } catch DaemonError.unavailable {
+            } catch DaemonError.unavailable, DaemonError.refused(410, _, _, _),
+                DaemonError.refused(500 ... 599, _, _, _)
+            {
                 // Keep the last applied sequence. Do not replay commands.
             }
-            if journal.withLock({ $0.live }) {
+            if let view = journal.withLock({ $0.snapshot }) {
+                lastLive = view
                 delay = 400
                 resets = 0
             }
-            output.yield(.reconnecting)
+            // The newest update may replace a frame the UI has not read yet.
+            output.yield(.reconnecting(lastLive))
             try await Task.sleep(for: .milliseconds(Int.random(in: (delay / 2) ... delay)))
             delay = min(5000, 2 * delay)
         }
