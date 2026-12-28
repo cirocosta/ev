@@ -557,6 +557,50 @@ fn plans_fold_to_the_latest_successful_call() {
 }
 
 #[test]
+fn a_done_turn_finishes_only_its_own_in_progress_plan_step() {
+    for status in ["done", "interrupted"] {
+        let mut records = load("plan");
+        records.drain(13..16);
+        let end = records.last_mut().unwrap();
+        end.seq = 14;
+        end.turn_end.as_mut().unwrap().status = status.into();
+        records[11]
+            .message
+            .as_mut()
+            .unwrap()
+            .facts
+            .as_mut()
+            .unwrap()
+            .plan
+            .as_mut()
+            .unwrap()
+            .steps[1]
+            .status = "pending".into();
+        let transcript = Transcript::from_events(&records);
+        let plan = only_turn(&transcript).plan().unwrap();
+        assert_eq!(Some(plan), transcript.state.plan.as_ref());
+        assert_eq!(plan.steps[1].status, "pending");
+        assert_eq!(
+            plan.steps[2].status,
+            if status == "done" {
+                "done"
+            } else {
+                "in_progress"
+            }
+        );
+        if status == "interrupted" {
+            records.extend(events(&[
+                r#"{"seq":15,"time":"2026-10-18T22:01:00+02:00","type":"turn.start","turn_start":{"id":"t2"}}"#,
+                r#"{"seq":16,"time":"2026-10-18T22:01:01+02:00","type":"turn.end","turn_end":{"id":"t2","status":"done"}}"#,
+            ]));
+            let later = Transcript::from_events(&records);
+            assert_eq!(later.state.plan.as_ref(), Some(plan));
+            assert!(later.turns().last().unwrap().plan().is_none());
+        }
+    }
+}
+
+#[test]
 fn a_plan_names_its_current_step() {
     let mut plan = ev_protocol::Plan::default();
     for (text, status) in [("a", "done"), ("b", "pending"), ("c", "in_progress")] {

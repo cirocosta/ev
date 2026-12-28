@@ -71,6 +71,7 @@ pub struct State {
     pub companion_usage: crate::CompanionUsage,
     /// What the last successful `plan` call wrote.
     pub plan: Option<Plan>,
+    plan_written_this_turn: bool,
     /// Accepted companion publications own generated sidebar state.
     pub label: Option<crate::Label>,
     pub observation: Option<crate::Observation>,
@@ -917,6 +918,7 @@ impl State {
             && let Some(plan) = message.facts.as_ref().and_then(|f| f.plan.as_ref())
         {
             self.plan = Some(plan.clone());
+            self.plan_written_this_turn = self.turn.is_some();
         }
         // a folded delegation always names its child, so most messages skip this.
         if !message.delegation.is_empty()
@@ -1013,6 +1015,12 @@ impl State {
         self.check_turn_end_event(e)?;
         let end = e.turn_end.as_ref().expect("validated turn end");
         self.end_async_turn(end.status == "done");
+        if std::mem::take(&mut self.plan_written_this_turn)
+            && end.status == "done"
+            && let Some(plan) = &mut self.plan
+        {
+            plan.finish_in_progress();
+        }
         if end.status != "done" {
             self.clear_proposal();
         }
