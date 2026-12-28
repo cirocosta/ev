@@ -32,6 +32,12 @@ pub struct Server {
 /// socket of an `ssh:` worker, which has no URL.
 pub fn machine_client(machine: &Machine, id: impl Into<String>) -> Result<Client, Error> {
     if machine.unix.is_empty() {
+        if machine.url.is_empty() && !machine.diagnostic.is_empty() {
+            return Err(Error::Invalid(format!(
+                "{}: {}",
+                machine.name, machine.diagnostic
+            )));
+        }
         return Client::from_url(&machine.url, id);
     }
     if !machine.name.starts_with("ssh:")

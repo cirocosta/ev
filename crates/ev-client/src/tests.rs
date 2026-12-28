@@ -91,14 +91,25 @@ fn an_api_mismatch_says_which_side_needs_updating() {
 
 #[test]
 fn api_eleven_is_rejected_before_using_the_server() {
-    let info = decode_info(br#"{"api":11,"build":"old"}"#).unwrap();
+    let (client, server) = serve_discovery(vec![("/v1/info", 200, r#"{"api":11,"build":"old"}"#)]);
     assert_eq!(
-        discovery::check_api(&info).unwrap_err().to_string(),
+        discovery::discover_fresh(&client).unwrap_err().to_string(),
         "the ev server (build old) speaks API 11, and this client speaks API 12; update the ev server"
     );
+    server.join().unwrap();
+}
+
+#[test]
+fn selecting_an_incompatible_machine_shows_its_diagnostic() {
+    let machine = serde_json::from_str::<Machine>(
+        r#"{"name":"peer","diagnostic":"Update ev on the remote machine."}"#,
+    )
+    .unwrap();
     assert_eq!(
-        crate::api_mismatch(13, "new").to_string(),
-        "the ev server (build new) speaks API 13, and this client speaks API 12; update this client"
+        discovery::machine_client(&machine, "test")
+            .unwrap_err()
+            .to_string(),
+        "peer: Update ev on the remote machine."
     );
 }
 

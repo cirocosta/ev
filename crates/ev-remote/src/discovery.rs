@@ -435,16 +435,25 @@ fn discover_machine(machine: &Machine, last: Option<&str>, ports: &[u16]) -> Ser
             .is_ok_and(|address| machine.addrs.contains(&address.ip()))
         && let Ok(info) = probe_tcp(address, Duration::from_millis(800))
     {
-        server.url = last.into();
-        server.answered(&info);
-        return server;
+        if let Some(error) = api_mismatch(&info) {
+            server.diagnostic = error.0;
+        } else {
+            server.url = last.into();
+            server.answered(&info);
+            return server;
+        }
     }
     let until = started + Duration::from_millis(800);
-    if Instant::now() < until
-        && let Some((url, info)) = scan_ports(ip, last, until, ports)
-    {
-        server.url = url;
-        server.answered(&info);
+    if Instant::now() < until {
+        match scan_ports(ip, last, until, ports) {
+            Some(Ok((url, info))) => {
+                server.diagnostic.clear();
+                server.url = url;
+                server.answered(&info);
+            }
+            Some(Err(error)) if server.diagnostic.is_empty() => server.diagnostic = error.0,
+            _ => {}
+        }
     }
     server
 }
@@ -457,7 +466,7 @@ fn scan_ports(
     last: Option<&str>,
     until: Instant,
     ports: &[u16],
-) -> Option<(String, Value)> {
+) -> Option<Result<(String, Value), Error>> {
     let (cancelled, cancel) = UnixStream::pair().ok()?;
     // HTTP uses blocking I/O; keep a handle to shut it down. Taking the
     // array prevents a just-connected probe from starting HTTP after cancel.
@@ -507,15 +516,21 @@ fn scan_ports(
                         sockets[rank] = None;
                     }
                     let (status, bytes) = result.ok()?;
-                    compatible_info(status, &bytes)
-                        .ok()
-                        .map(|info| (address, info))
+                    read_info(status, &bytes).ok().map(|info| (address, info))
                 }))
             })
             .collect::<Vec<_>>()
             .into_iter();
         // Joining in rank order proves that no higher port can still win.
-        let winner = tasks.find_map(|task| task.join().ok().flatten());
+        let mut mismatch = None;
+        let winner = tasks.find_map(|task| {
+            let (address, info) = task.join().ok().flatten()?;
+            if let Some(error) = api_mismatch(&info) {
+                mismatch.get_or_insert(error);
+                return None;
+            }
+            Some((address, info))
+        });
         if winner.is_some() {
             let sockets = active.lock().unwrap().take().unwrap();
             drop(cancel); // wakes every pending connect
@@ -526,7 +541,9 @@ fn scan_ports(
         for task in tasks {
             let _ = task.join();
         }
-        winner.map(|(address, info)| (format!("http://{address}"), info))
+        winner
+            .map(|(address, info)| Ok((format!("http://{address}"), info)))
+            .or_else(|| mismatch.map(Err))
     })
 }
 
@@ -563,18 +580,34 @@ fn probe_tcp(address: &str, timeout: Duration) -> Result<Value, Error> {
         INFO_LIMIT,
         timeout,
     )?;
-    compatible_info(status, &bytes)
+    read_info(status, &bytes)
 }
 
-fn compatible_info(status: u16, bytes: &[u8]) -> Result<Value, Error> {
+pub(crate) fn read_info(status: u16, bytes: &[u8]) -> Result<Value, Error> {
     if status != 200 {
         return Err(Error("peer did not admit this machine".into()));
     }
     let info: Value = serde_json::from_slice(bytes)?;
-    if info.get("api").and_then(Value::as_u64) != Some(ev_protocol::API.into()) {
-        return Err(Error("peer uses incompatible API".into()));
+    if info.get("api").and_then(Value::as_u64).is_none() {
+        return Err(Error("peer did not report an ev API version".into()));
     }
     Ok(info)
+}
+
+pub(crate) fn api_mismatch(info: &Value) -> Option<Error> {
+    let api = info.get("api")?.as_u64()?;
+    let ours = u64::from(ev_protocol::API);
+    if api == ours {
+        return None;
+    }
+    let update = if api < ours {
+        "the remote machine"
+    } else {
+        "this machine"
+    };
+    Some(Error(format!(
+        "the remote ev server speaks API {api}; this machine speaks API {ours}. Update ev on {update}."
+    )))
 }
 
 /// An owner-bound listener. Explicit TCP listeners must use bearer admission;
@@ -880,6 +913,36 @@ mod tests {
             body.len()
         )
         .unwrap();
+    }
+
+    #[test]
+    fn incompatible_peer_reports_which_ev_to_update() {
+        let ours = u64::from(ev_protocol::API);
+        for (api, update) in [(ours - 1, "the remote machine"), (ours + 1, "this machine")] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let machine = Machine {
+                name: "peer".into(),
+                online: true,
+                addrs: vec!["127.0.0.1".parse().unwrap()],
+                dns: "peer.example.".into(),
+                os: "linux".into(),
+                user: 42,
+                self_: false,
+            };
+            let peer = std::thread::scope(|scope| {
+                scope.spawn(|| reply(&info_request(&listener), 200, api));
+                discover_machine(&machine, None, &[port])
+            });
+            assert_eq!(peer.url, "");
+            assert_eq!(
+                peer.diagnostic,
+                format!(
+                    "the remote ev server speaks API {api}; this machine speaks API {ours}. Update ev on {update}."
+                )
+            );
+        }
     }
 
     fn scoped_peers() -> (TcpListener, TcpListener, u16) {

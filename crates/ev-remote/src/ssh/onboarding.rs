@@ -1,4 +1,5 @@
 use super::process;
+use super::tunnel::ConnectError;
 use super::tunnel::{Worker, master_args};
 use super::{Tunnel, literal_alias, shell_quote, validate_path};
 use crate::{Error, bundle};
@@ -445,13 +446,14 @@ fn work(
     );
     let mut discovery = discover(request, cancel, deadline)?;
     bind_discovery(inner, request, &discovery)?;
-    if let Ok(tunnel) = Tunnel::connect(
+    match Tunnel::connect_checked(
         &request.worker(&discovery.socket),
         cancel,
         remaining(deadline, Duration::from_secs(4)),
     ) {
-        drop(tunnel);
-        return Ok(ready(&discovery));
+        Ok(_) => return Ok(ready(&discovery)),
+        Err(ConnectError::Mismatch(error)) => return Err(error),
+        Err(ConnectError::Retry(_)) => {}
     }
     if request.action == "check" || discovery.endpoint != "absent" {
         return Ok(setup_needed(&discovery));
@@ -516,13 +518,14 @@ fn work(
         "Waiting for the compatible Ev API",
     );
     while !cancel.load(Ordering::Acquire) && Instant::now() < deadline {
-        if let Ok(tunnel) = Tunnel::connect(
+        match Tunnel::connect_checked(
             &request.worker(&discovery.socket),
             cancel,
             remaining(deadline, Duration::from_secs(4)),
         ) {
-            drop(tunnel);
-            return Ok(ready(&discovery));
+            Ok(_) => return Ok(ready(&discovery)),
+            Err(ConnectError::Mismatch(error)) => return Err(error),
+            Err(ConnectError::Retry(_)) => {}
         }
         thread::sleep(Duration::from_millis(300));
     }
