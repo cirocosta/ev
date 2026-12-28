@@ -83,13 +83,10 @@ pub fn preview(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     };
     // SAFETY: the preview is dispatched at process entry, before any SDL or Xlib use.
     #[allow(unsafe_code)]
-    let graphics = unsafe { GraphicsWorker::start_x11_with_title(graphics, c"ev", notify) }
+    let mut graphics = unsafe { GraphicsWorker::start_x11_with_title(graphics, c"ev", notify) }
         .map_err(std::io::Error::other)?;
-    let mut backend = presenter::Preview::new(graphics);
-    let signal = backend
-        .graphics
-        .native_events()
-        .map_err(std::io::Error::other)?;
+    let signal = graphics.native_events().map_err(std::io::Error::other)?;
+    let backend = presenter::Preview::new(graphics);
     let shaper: Arc<dyn Shaper> = Arc::new(LinuxShaper::new());
     let mut script = Script::with_wake_signal(Arc::new(move || signal.signal()), |waker| {
         let _ = wake.set(waker.clone());

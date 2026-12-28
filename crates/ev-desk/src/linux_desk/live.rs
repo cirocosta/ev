@@ -45,12 +45,7 @@ pub(super) fn run(script: &mut PreviewScript, window: WindowId) -> io::Result<()
         // service one event, then check timers and frames even during an input burst.
         let remaining = wake_at.saturating_duration_since(Instant::now());
         let timeout = remaining.as_nanos().div_ceil(1_000_000).min(300_000) as i32;
-        let native = script
-            .handler()
-            .presenter()
-            .graphics
-            .window_event(timeout)
-            .map_err(io::Error::other)?;
+        let native = script.handler().presenter().window_event(timeout)?;
         let now = Instant::now();
         script.advance(now - last);
         last = now;
@@ -60,20 +55,20 @@ pub(super) fn run(script: &mut PreviewScript, window: WindowId) -> io::Result<()
                 SdlEvent::Reveal => {
                     visible = true;
                     script.send(window, Event::Visibility(true));
-                    let size = script.handler().presenter().graphics.native_dimensions();
+                    let size = script.handler().presenter().dimensions();
                     configure(script, window, size, true)?;
                 }
                 SdlEvent::Hide => {
                     visible = false;
-                    script
-                        .handler_mut()
-                        .presenter_mut()
-                        .graphics
-                        .native_configure(None)
-                        .map_err(io::Error::other)?;
+                    script.handler_mut().presenter_mut().configure(None)?;
                     script.send(window, Event::Visibility(false));
                 }
                 SdlEvent::Resize(size) if visible => configure(script, window, size, false)?,
+                // the window lost pixels, so draw even an unchanged frame.
+                SdlEvent::Expose if visible => {
+                    script.handler_mut().force_present();
+                    request_frame(script, window);
+                }
                 event => {
                     let stamped = script.host().now();
                     if let Some(event) = input(
@@ -89,7 +84,8 @@ pub(super) fn run(script: &mut PreviewScript, window: WindowId) -> io::Result<()
             }
         }
         script.wake_pending();
-        if script.handler_mut().presenter_mut().reap()? && visible {
+        if script.handler().presenter().reap()? && visible {
+            script.handler_mut().force_present();
             request_frame(script, window);
         }
         let built = visible
@@ -107,7 +103,7 @@ pub(super) fn run(script: &mut PreviewScript, window: WindowId) -> io::Result<()
             if writes != copied {
                 copied = writes;
                 if let Some(text) = &host.clipboard
-                    && let Err(error) = script.handler().presenter().graphics.publish_copy(text)
+                    && let Err(error) = script.handler().presenter().publish_copy(text)
                 {
                     eprintln!("Linux clipboard copy failed: {error}");
                 }
@@ -115,7 +111,7 @@ pub(super) fn run(script: &mut PreviewScript, window: WindowId) -> io::Result<()
             next_frame = next_demand(next_frame, now);
         }
     }
-    script.handler_mut().presenter_mut().reap()?;
+    script.handler().presenter().reap()?;
     Ok(())
 }
 
@@ -251,12 +247,7 @@ fn configure(
     }
     let (w, h) = size.pixels;
     let pixels = (w > 0 && h > 0).then_some(size.pixels);
-    let changed = script
-        .handler_mut()
-        .presenter_mut()
-        .graphics
-        .native_configure(pixels)
-        .map_err(io::Error::other)?;
+    let changed = script.handler_mut().presenter_mut().configure(pixels)?;
     if pixels.is_some() {
         if changed {
             script.send(
