@@ -31,7 +31,7 @@ struct MicButton: NSViewRepresentable {
     final class Press: NSButton {
         weak var voice: VoiceController?
         var start: () -> Void = {}
-        private var held = false
+        private var held: Int?
 
         @objc func toggle() {
             guard isEnabled, let voice else { return }
@@ -54,23 +54,30 @@ struct MicButton: NSViewRepresentable {
                 rightMouseDown(with: event)
                 return
             }
-            held = !voice.dictating
-            toggle()
+            if voice.dictating {
+                voice.finishDictating()
+            } else {
+                start()
+                held = voice.dictationID
+            }
         }
 
         override func mouseUp(with _: NSEvent) {
-            if held {
-                held = false
-                voice?.finishDictating()
-            }
+            release()?.finishDictating()
         }
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
-            if newWindow == nil, held {
-                held = false
-                voice?.stop()
+            if newWindow == nil {
+                release()?.stop()
             }
             super.viewWillMove(toWindow: newWindow)
+        }
+
+        /// A shortcut or app switch can end the press before mouse-up.
+        private func release() -> VoiceController? {
+            defer { held = nil }
+            guard let held, held == voice?.dictationID else { return nil }
+            return voice
         }
 
         override func rightMouseDown(with event: NSEvent) {
