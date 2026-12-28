@@ -9,19 +9,32 @@ package final class Draft {
     package let target: Target
     package var text = ""
     package var attachments: [Attachment] = []
-    package private(set) var pending: Submission?
+    private let outbox: Outbox
+    private var outbound: SavedSend?
+    package var pending: Submission? {
+        outbound?.input
+    }
+
     package private(set) var busy = false
     package private(set) var needsControl = false
     package private(set) var canRetry = false
-    private var attemptedTransfer = false
     package var notice: String?
 
     package var hasContent: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
     }
 
-    package init(target: Target) {
+    init(target: Target, outbox: Outbox) {
         self.target = target
+        self.outbox = outbox
+    }
+
+    convenience init(restoring saved: SavedSend, outbox: Outbox) {
+        self.init(target: saved.input.target, outbox: outbox)
+        outbound = saved
+        text = saved.input.text
+        attachments = saved.input.attachments
+        notice = "Delivery is unconfirmed. Check the status before sending again."
     }
 
     package func attach(_ file: URL, via daemon: Daemon) async {
@@ -40,8 +53,6 @@ package final class Draft {
         guard view.target == target, pending == nil, !busy else { return }
         do {
             let input = try Submission(view, text: text, attachments: attachments)
-            pending = input
-            attemptedTransfer = false
             await deliver(input, via: daemon, takingControl: false)
         } catch {
             notice = error.localizedDescription
@@ -58,20 +69,33 @@ package final class Draft {
 
     private func deliver(_ input: Submission, via daemon: Daemon, takingControl: Bool) async {
         let retry = canRetry
-        attemptedTransfer = takingControl
         busy = true
         needsControl = false
         canRetry = false
         notice = nil
         defer { busy = false }
+        let saved = SavedSend(input: input, takingControl: takingControl)
+        outbound = saved
+        do {
+            try await outbox.prepare(saved, retry: retry)
+        } catch {
+            if !retry {
+                outbound = nil
+            }
+            notice = "Could not save the message. No request sent. \(error.localizedDescription)"
+            return
+        }
         let result = await daemon.submit(input, takeControl: takingControl)
         switch result {
         case .accepted:
+            guard await remove(saved) else { return }
             finish(input)
         case .needsControl where !retry:
+            guard await remove(saved) else { return }
             needsControl = true
         case let .refused(detail) where !retry:
-            pending = nil
+            guard await remove(saved) else { return }
+            outbound = nil
             notice = detail
         case .needsControl:
             notice = "Another client has control. The original delivery is still unconfirmed."
@@ -83,29 +107,41 @@ package final class Draft {
         }
     }
 
+    private func remove(_ saved: SavedSend) async -> Bool {
+        do {
+            try await outbox.remove(saved)
+            return true
+        } catch {
+            notice = "Could not remove the saved copy. \(error.localizedDescription)"
+            return false
+        }
+    }
+
     private func finish(_ input: Submission) {
         if input.text == text, input.attachments == attachments {
             text = ""
             attachments.removeAll()
         }
-        pending = nil
+        outbound = nil
         needsControl = false
         canRetry = false
         notice = nil
     }
 
     package func check(via daemon: Daemon) async {
-        guard let input = pending, !busy, !needsControl else { return }
+        guard let saved = outbound, !busy, !needsControl else { return }
         busy = true
         canRetry = false
         defer { busy = false }
         do {
-            switch try await daemon.status(of: input) {
+            let status = try await daemon.status(of: saved.input)
+            guard await remove(saved) else { return }
+            switch status {
             case .discarded:
-                pending = nil
+                outbound = nil
                 notice = "The server discarded this message. Your draft is still here."
             case .queued, .delivered, .consumed:
-                finish(input)
+                finish(saved.input)
             }
         } catch DaemonError.refused(404, _, _, _) {
             await missingReceipt(via: daemon)
@@ -117,7 +153,7 @@ package final class Draft {
     private func missingReceipt(via daemon: Daemon) async {
         // A missing session and a missing input both return 404. A
         // transfer must never be repeated or downgraded to a normal send.
-        guard !attemptedTransfer else {
+        guard outbound?.takingControl == false else {
             notice = "No receipt yet. Check the conversation before sending again."
             return
         }
@@ -136,9 +172,14 @@ package final class Draft {
 
     /// Return a refused send to the editor. For an unknown outcome the UI
     /// asks for confirmation before it lets go of the original input ID.
-    package func edit() {
-        guard !busy else { return }
-        pending = nil
+    package func edit() async {
+        guard let saved = outbound, !busy else { return }
+        busy = true
+        defer { busy = false }
+        if !needsControl {
+            guard await remove(saved) else { return }
+        }
+        outbound = nil
         needsControl = false
         canRetry = false
         notice = nil

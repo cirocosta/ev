@@ -5,7 +5,7 @@ import Testing
 /// A real catalog shape plus one suspended command. The other assistant
 /// has the same display name as the first one.
 private actor CatalogHTTP: LocalTransport {
-    let socket = "fixture"
+    let socket: String
     let client = "test"
     let primary = SampleChapter()
     let other = newID()
@@ -15,6 +15,10 @@ private actor CatalogHTTP: LocalTransport {
     private(set) var writes: [String] = []
     private var started: CheckedContinuation<Void, Never>?
     private var resume: CheckedContinuation<Data, Never>?
+
+    init(root: URL) {
+        socket = root.appending(path: "ev.sock").path
+    }
 
     func replace() {
         owner = SampleChapter().domain
@@ -58,7 +62,9 @@ private actor CatalogHTTP: LocalTransport {
 }
 
 @Test @MainActor func `switching assistants while a send is pending leaves the new draft alone`() async throws {
-    let script = CatalogHTTP()
+    let temp = TemporaryOutbox()
+    defer { withExtendedLifetime(temp) {} }
+    let script = CatalogHTTP(root: temp.directory)
     let book = Notebook(daemon: Daemon(http: script))
     await book.refresh()
     let first = try #require(book.page?.draft)
@@ -67,6 +73,9 @@ private actor CatalogHTTP: LocalTransport {
     let send = Task { await first.send(view, via: book.daemon) }
     await script.waitForPost()
     let input = try #require(first.pending)
+    let saved = Outbox(directory: temp.directory.appending(path: "assistant-outbox"))
+    let stored = try await saved.load(for: input.target.domain)
+    #expect(stored.messages == [SavedSend(input: input, takingControl: false)])
     #expect(input.target.assistant == .primary)
     book.select(.named(script.profile))
     let next = try #require(book.page?.draft)
@@ -74,6 +83,7 @@ private actor CatalogHTTP: LocalTransport {
     await next.send(view, via: book.daemon)
     await script.finish(input)
     await send.value
+    #expect(try await saved.load(for: input.target.domain).messages.isEmpty)
     #expect(book.selection == .named(script.profile))
     #expect(next.text == "Second")
     #expect(first.text.isEmpty)
@@ -86,7 +96,9 @@ private actor CatalogHTTP: LocalTransport {
 }
 
 @Test @MainActor func `a changed account suspends the page and isolates its draft`() async throws {
-    let script = CatalogHTTP()
+    let temp = TemporaryOutbox()
+    defer { withExtendedLifetime(temp) {} }
+    let script = CatalogHTTP(root: temp.directory)
     let book = Notebook(daemon: Daemon(http: script))
     await book.refresh()
     let old = try #require(book.page?.draft)
@@ -105,6 +117,8 @@ private actor CatalogHTTP: LocalTransport {
 }
 
 @Test @MainActor func `an uncertain retry cannot become a takeover`() async throws {
+    let temp = TemporaryOutbox()
+    defer { withExtendedLifetime(temp) {} }
     let sample = SampleChapter()
     let view = try sample.view()
     let script = ScriptedHTTP(on: view.target.domain, [
@@ -114,10 +128,13 @@ private actor CatalogHTTP: LocalTransport {
         .failure(.refused(status: 409, code: "not_controller", reason: nil, message: "Controlled")),
     ])
     let client = Daemon(http: script)
-    let draft = Draft(target: view.target)
-    draft.text = "Original"
-    await draft.send(view, via: client)
-    let id = try #require(draft.pending?.id)
+    let first = Draft(target: view.target, outbox: temp.store)
+    first.text = "Original"
+    await first.send(view, via: client)
+    let id = try #require(first.pending?.id)
+    let saved = try #require(try await temp.store.load(for: sample.domain).messages.first)
+    let draft = Draft(restoring: saved, outbox: temp.store)
+    await draft.confirm(view, via: client)
     await draft.send(view, via: client)
     #expect(await script.calls.count == 1)
     await draft.check(via: client)
@@ -129,10 +146,15 @@ private actor CatalogHTTP: LocalTransport {
     #expect(draft.text == "Original")
     let bodies = await script.bodies
     try #require(bodies.count == 4)
-    let first = try JSONSerialization.jsonObject(with: bodies[0]) as? NSDictionary
+    let original = try JSONSerialization.jsonObject(with: bodies[0]) as? NSDictionary
     let retry = try JSONSerialization.jsonObject(with: bodies[3]) as? NSDictionary
-    #expect(first == retry)
+    #expect(original == retry)
     #expect(draft.notice?.contains("control") == true)
+    #expect(try await temp.store.load(for: sample.domain).messages == [saved])
+    await draft.edit()
+    #expect(draft.pending == nil)
+    #expect(draft.text == "Original")
+    #expect(try await temp.store.load(for: sample.domain).messages.isEmpty)
 }
 
 @Test @MainActor func `a missing receipt cannot authorize a retry in a missing or replaced chapter`() async throws {
@@ -148,9 +170,11 @@ private actor CatalogHTTP: LocalTransport {
         .success(Data(wrongOwner.utf8)),
     ]
     for reply in replies {
+        let temp = TemporaryOutbox()
+        defer { withExtendedLifetime(temp) {} }
         let script = ScriptedHTTP(on: s.domain, [.failure(.unavailable("Lost")), .failure(missing), reply])
         let client = Daemon(http: script)
-        let draft = Draft(target: view.target)
+        let draft = Draft(target: view.target, outbox: temp.store)
         draft.text = "Preserve this"
         await draft.send(view, via: client)
         await draft.check(via: client)
@@ -162,6 +186,8 @@ private actor CatalogHTTP: LocalTransport {
 }
 
 @Test @MainActor func `an uncertain transfer cannot be replayed or downgraded`() async throws {
+    let temp = TemporaryOutbox()
+    defer { withExtendedLifetime(temp) {} }
     let view = try SampleChapter().view()
     let script = ScriptedHTTP(on: view.target.domain, [
         .failure(.refused(status: 409, code: "not_controller", reason: nil, message: "Controlled")),
@@ -169,14 +195,57 @@ private actor CatalogHTTP: LocalTransport {
         .failure(.refused(status: 404, code: "not_found", reason: nil, message: "No receipt")),
     ])
     let client = Daemon(http: script)
-    let draft = Draft(target: view.target)
-    draft.text = "Original"
-    await draft.send(view, via: client)
-    #expect(draft.needsControl)
-    await draft.confirm(view, via: client)
+    let first = Draft(target: view.target, outbox: temp.store)
+    first.text = "Original"
+    await first.send(view, via: client)
+    #expect(first.needsControl)
+    #expect(try await temp.store.load(for: view.target.domain).messages.isEmpty)
+    await first.confirm(view, via: client)
+    let saved = try #require(try await temp.store.load(for: view.target.domain).messages.first)
+    #expect(saved.takingControl)
+    let draft = Draft(restoring: saved, outbox: temp.store)
     await draft.check(via: client)
+    await draft.confirm(view, via: client)
+    #expect(await script.calls.count == 3)
     #expect(!draft.needsControl)
     #expect(!draft.canRetry)
     #expect(draft.pending != nil)
     #expect(draft.text == "Original")
+}
+
+@Test @MainActor func `do not send if the message cannot be saved`() async throws {
+    let temp = TemporaryOutbox()
+    defer { withExtendedLifetime(temp) {} }
+    try Data("occupied".utf8).write(to: temp.directory)
+    let view = try SampleChapter().view()
+    let script = ScriptedHTTP(on: view.target.domain)
+    let draft = Draft(target: view.target, outbox: temp.store)
+    draft.text = "Keep this"
+    await draft.send(view, via: Daemon(http: script))
+    #expect(await script.calls.isEmpty)
+    #expect(draft.text == "Keep this")
+    #expect(draft.pending == nil)
+    #expect(draft.notice?.contains("No request sent") == true)
+}
+
+@Test @MainActor func `a different launch settled the send before Retry`() async throws {
+    let temp = TemporaryOutbox()
+    defer { withExtendedLifetime(temp) {} }
+    let s = SampleChapter()
+    let view = try s.view()
+    let saved = try SavedSend(input: Submission(view, text: "Original"), takingControl: false)
+    try await temp.store.prepare(saved, retry: false)
+    let script = ScriptedHTTP(on: s.domain, [
+        .failure(.refused(status: 404, code: "not_found", reason: nil, message: "No receipt")),
+        .success(Data("{\(s.identity),\"status\":\"idle\"}".utf8)),
+    ])
+    let draft = Draft(restoring: saved, outbox: temp.store)
+    let client = Daemon(http: script)
+    await draft.check(via: client)
+    #expect(draft.canRetry)
+    try await temp.store.remove(saved)
+    await draft.confirm(view, via: client)
+    #expect(!draft.canRetry)
+    #expect(draft.pending == saved.input)
+    #expect(await script.calls.allSatisfy { $0.hasPrefix("GET") })
 }
