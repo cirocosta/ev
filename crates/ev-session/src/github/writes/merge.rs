@@ -116,7 +116,7 @@ impl Service {
         let head = record.request.commit_id.as_deref().unwrap_or_default();
         let number = record.request.number.unwrap_or_default();
         let checks = self
-            .checks_for_head(access, number, head, false, false)
+            .checks_for_head(access, number, head, false, None)
             .await?;
         let summary = text(&checks, "summary");
         if summary == "passed" {
