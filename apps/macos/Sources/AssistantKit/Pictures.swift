@@ -8,6 +8,8 @@ private func digest(_ data: Data) -> String {
 }
 
 package enum ImageSource: Sendable {
+    static let pasteLimit = 64 << 20
+
     case file(URL)
     case screenshot(Data)
 }
@@ -82,7 +84,7 @@ struct PasteImage {
     let resized: Bool
 
     init(_ data: Data) throws {
-        guard data.count <= 64 << 20 else { throw DaemonError.invalid("Paste an image up to 64 MiB.") }
+        guard data.count <= ImageSource.pasteLimit else { throw DaemonError.invalid("Paste an image up to 64 MiB.") }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let type = CGImageSourceGetType(source) as String?,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],

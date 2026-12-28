@@ -2,15 +2,27 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// AppKit supplies a whole image at a time. Check the destination and
+/// the item count before asking another application to render anything.
+struct ImagePaste {
+    static let types: [NSPasteboard.PasteboardType] = [
+        .png, .init(UTType.jpeg.identifier), .init(UTType.gif.identifier), .tiff,
+    ]
+    let items: [NSPasteboardItem]
+
+    func data(at index: Int) -> Data? {
+        let item = items[index]
+        guard let format = item.availableType(from: Self.types) else { return nil }
+        return item.data(forType: format)
+    }
+}
+
 /// Preserve the text system's editing, selection, undo and plain text
 /// paste. Only image data takes the attachment path.
 final class DraftText: NSTextView {
-    private static let pictures: [NSPasteboard.PasteboardType] = [
-        .png, .init(UTType.jpeg.identifier), .init(UTType.gif.identifier), .tiff,
-    ]
     private let history = UndoManager()
     private var replacing = false
-    var attach: ([Data]) -> Void = { _ in }
+    var attach: (ImagePaste) -> Void = { _ in }
     var changed: (String) -> Void = { _ in }
     var submit: () -> Void = {}
 
@@ -20,18 +32,14 @@ final class DraftText: NSTextView {
 
     override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
         // A spreadsheet selection can come with a rendered preview.
-        super.readablePasteboardTypes + Self.pictures
+        super.readablePasteboardTypes + ImagePaste.types
     }
 
     override func readSelection(from board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
-        guard Self.pictures.contains(type) else { return super.readSelection(from: board, type: type) }
         guard isEditable else { return false }
-        let data = (board.pasteboardItems ?? []).compactMap { item -> Data? in
-            guard let format = item.availableType(from: Self.pictures) else { return nil }
-            return item.data(forType: format)
-        }
-        guard !data.isEmpty else { return false }
-        attach(data)
+        guard ImagePaste.types.contains(type) else { return super.readSelection(from: board, type: type) }
+        guard let items = board.pasteboardItems, !items.isEmpty else { return false }
+        attach(ImagePaste(items: items))
         return true
     }
 
@@ -71,7 +79,7 @@ final class DraftText: NSTextView {
 struct DraftEditor: NSViewRepresentable {
     @Binding var text: String
     let title: String
-    let attach: ([Data]) -> Void
+    let attach: (ImagePaste) -> Void
     let submit: () -> Void
 
     func makeNSView(context _: Context) -> NSScrollView {

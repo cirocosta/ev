@@ -248,12 +248,12 @@ struct Composer: View {
         }
     }
 
-    private func paste(_ images: [Data]) {
+    private func paste(_ images: ImagePaste) {
         guard writable else {
             draft.notice = "Reconnect to the current chapter before attaching a screenshot."
             return
         }
-        draft.attach(images.map(ImageSource.screenshot), via: book.daemon)
+        draft.paste(count: images.items.count, via: book.daemon, read: images.data)
     }
 
     private func send() {
