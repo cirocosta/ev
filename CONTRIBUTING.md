@@ -132,12 +132,13 @@ links the fixture and live-device workflows.
 
 ## Maintain docs and contracts with the code
 
-Keep product behavior and technical references in `docs/`. README is
-only the project description and local dev build; this file is for
-repeated development workflows. Update the page that owns a change,
-not a parallel reference. `make docs-check` uses uv and a pinned
-Markdown parser; it checks local targets and anchors without fetching
-external links.
+Keep the project overview, short usage examples and local build in
+`README.md`. Put setup, walkthroughs and technical references in
+`docs/`. Keep repeated development workflows in this file.
+
+Update the page that owns a change. `make docs-check` uses uv and a
+pinned Markdown parser. It checks local targets and anchors without
+fetching external links.
 
 Update the [route reference](docs/http-api-routes.md) if access,
 payloads, receipts, or metrics change. The dispatcher and timing tests
