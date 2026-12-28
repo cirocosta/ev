@@ -17,6 +17,29 @@ struct ImagePaste {
     }
 }
 
+/// Keep the current insertion point in AppKit, including across a resize.
+@MainActor final class DraftInsertion {
+    weak var field: DraftText?
+
+    func insert(_ words: String, into draft: String) -> Bool {
+        guard let field, field.window != nil, field.isEditable, !field.hasMarkedText(),
+              field.string == draft, let range = Range(field.selectedRange(), in: draft) else { return false }
+        let before = draft[..<range.lowerBound].last
+        let after = draft[range.upperBound...].first
+        var text = words
+        if let before, !before.isWhitespace, !"([{".contains(before), words.first?.isPunctuation != true {
+            text = " " + text
+        }
+        if let after, !after.isWhitespace, !after.isPunctuation {
+            text += " "
+        }
+        field.breakUndoCoalescing()
+        field.insertText(text, replacementRange: field.selectedRange())
+        field.breakUndoCoalescing()
+        return true
+    }
+}
+
 /// Preserve the text system's editing, selection, undo and plain text
 /// paste. Only image data takes the attachment path.
 final class DraftText: NSTextView {
@@ -45,6 +68,18 @@ final class DraftText: NSTextView {
 
     override func didChangeText() {
         super.didChangeText()
+        syncDraft()
+    }
+
+    /// TextKit can undo an insertion directly in storage, without
+    /// calling didChangeText. Keep the draft in sync before the next send.
+    func observeHistory() {
+        for event: Notification.Name in [.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+            NotificationCenter.default.addObserver(self, selector: #selector(syncDraft), name: event, object: history)
+        }
+    }
+
+    @objc private func syncDraft() {
         if !replacing {
             changed(string)
         }
@@ -79,6 +114,7 @@ final class DraftText: NSTextView {
 struct DraftEditor: NSViewRepresentable {
     @Binding var text: String
     let title: String
+    let insertion: DraftInsertion
     let attach: (ImagePaste) -> Void
     let submit: () -> Void
 
@@ -87,6 +123,7 @@ struct DraftEditor: NSViewRepresentable {
         field.isRichText = false
         field.importsGraphics = false
         field.allowsUndo = true
+        field.observeHistory()
         field.isAutomaticQuoteSubstitutionEnabled = false
         field.isAutomaticDashSubstitutionEnabled = false
         field.drawsBackground = false
@@ -110,6 +147,7 @@ struct DraftEditor: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let field = scroll.documentView as? DraftText else { return }
+        insertion.field = field
         field.setAccessibilityLabel("Message \(title)")
         field.isEditable = context.environment.isEnabled
         field.changed = { text = $0 }
