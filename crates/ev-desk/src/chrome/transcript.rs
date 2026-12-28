@@ -749,15 +749,7 @@ impl Page {
             .request
             .filter(|_| absent.is_none() && self.detail.mark == Some(Mark::Sent))
             .map_or(0, |at| {
-                self.journal
-                    .items(at)
-                    .iter()
-                    .filter(|item| {
-                        item.seq == line.seq && picked.1.is_none_or(|part| part == item.part)
-                    })
-                    .filter_map(|item| line.parts.get(item.part))
-                    .map(|part| u64::from(part.bytes))
-                    .sum()
+                self.journal.display_sent_bytes(at, line.seq, picked.1)
             });
         let mut facts = vec![crate::zone::local(line.time, "%H:%M:%S").clone()];
         if sent > 0 {

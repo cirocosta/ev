@@ -347,6 +347,47 @@ impl Journal {
         items
     }
 
+    /// The sent-byte total shown for a selected line or part in Transcript.
+    /// The three item sources can overlap, so count each admission rather
+    /// than treating it as one boolean. This does not construct a request.
+    pub fn display_sent_bytes(&self, at: usize, seq: u64, selected: Option<usize>) -> u64 {
+        let (Some(request), Some(line)) = (self.requests.get(at), self.line(seq)) else {
+            return 0;
+        };
+        // After a refused fold the raw display rows can be out of order.
+        // Keep the previous list-based count for these uncertain journals.
+        if self.unsure.is_some() {
+            return self
+                .items(at)
+                .iter()
+                .filter(|item| item.seq == seq && selected.is_none_or(|part| part == item.part))
+                .filter_map(|item| line.parts.get(item.part))
+                .map(|part| u64::from(part.bytes))
+                .sum();
+        }
+        let prompt = request.prompt == Some(seq);
+        let checkpoint = request.checkpoint == Some(seq);
+        let message = seq < request.reply
+            && matches!(line.role, Role::Record | Role::Effort(_))
+            && self.mark(line, request) == Mark::Sent;
+        line.parts
+            .iter()
+            .enumerate()
+            .filter_map(|(part, it)| {
+                if selected.is_some_and(|selected| selected != part)
+                    || (&*it.label == REASONING
+                        && line.reasoner.as_deref() != Some(&*request.model))
+                {
+                    return None;
+                }
+                let admissions = u64::from(checkpoint)
+                    + u64::from(message)
+                    + u64::from(prompt && matches!(it.group, Group::Instructions | Group::Tools));
+                Some(u64::from(it.bytes) * admissions)
+            })
+            .sum()
+    }
+
     /// What request `at` could have had and did not.
     pub fn absent(&self, at: usize) -> Vec<Absent> {
         let Some(request) = self.requests.get(at) else {
