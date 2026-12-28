@@ -99,7 +99,7 @@ Use the returned path. The MIME type can determine the extension.
 | Show progress | `plan` records a checklist. |
 | Ask for review in Plan mode | `present_plan` presents the proposal. |
 | Wait for a decision | `ask` pauses the turn for a reply. |
-| Keep working while the person decides | `ask_async` posts a durable question card. |
+| Keep working while the person decides | `ask_async` posts a [question card](scripting.md#reply-to-a-card). |
 | Give a worker a bounded task | `subagent` starts or follows a child session. |
 
 When a turn ends with `done`, ev finishes the active step in the

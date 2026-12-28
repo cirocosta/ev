@@ -116,7 +116,7 @@ ev show --transcript --last 2 --json "$sid" |
 
 `ev show --answer` reads the last **ended** turn. A newer one can
 still be running. Use `ev wait --turn TURN ID` to read a specific
-result.
+result. See [Scripting](scripting.md) for exit codes and question replies.
 
 When finished with the original example, archive it by its full ID.
 This stops work without prompting. It leaves the directory you made

@@ -69,7 +69,8 @@ ev show --transcript --last 2 last
 
 Here `last` selects the most recently updated open top-level session
 in this directory. It skips assistants. Other clients can change which
-session that is. In scripts, keep the returned session and turn IDs.
+session that is. In [scripts](scripting.md), keep the returned
+session and turn IDs.
 
 For an [interactive session](sessions.md), run `ev` in a terminal. Use `ev resume last`
 to return, or `ev resume --observe last` to follow without taking control.
