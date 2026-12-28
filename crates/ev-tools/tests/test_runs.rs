@@ -249,6 +249,21 @@ fn pytest_failures_keep_their_own_names_and_output() {
     }
 }
 
+/// Pytest goes on with the marks of a long file on a line without its name.
+#[test]
+fn a_pytest_file_that_reports_on_several_lines_is_counted_whole() {
+    let facts = parse("pytest", &fixture("pytest-wrapped")).expect("facts");
+    let files: Vec<_> = facts.files.iter().map(|f| (&*f.file, f.tests)).collect();
+    assert_eq!(files, [("test_cart.py", 150), ("test_user.py", 1)]);
+    assert_eq!((facts.totals.passed, facts.totals.failed), (150, 1));
+    let found = failures("pytest", "pytest-wrapped");
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        found[0][..3],
+        ["test_cart.py", "test_total[100]", "test_cart.py:6"]
+    );
+}
+
 /// A short traceback starts with the location that ends a long one.
 #[test]
 fn a_short_pytest_traceback_keeps_its_message() {
