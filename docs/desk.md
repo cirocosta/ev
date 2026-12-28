@@ -114,6 +114,11 @@ Type `/` for suggestions or `/help` for the list. Try `/model` and
 from the last message. `/changes` opens a diff. `/compact` frees model
 context. **Toggle Compact** in the palette changes the display.
 
+`/voice on` starts [Live Voice](voice-room-protocol.md). The session
+server forwards your microphone audio to Codex and saves final lines in
+the session. Use `/voice mute` to silence the microphone, `/voice unmute`
+to resume, `/voice cut` to interrupt playback and `/voice off` to end.
+
 ### Draft and review
 
 Choose `/plan` and enter a request such as `Plan how to split the CSV

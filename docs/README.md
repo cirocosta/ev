@@ -11,6 +11,7 @@
 | Keep a checkout, copy inputs or archive a session | [Workspaces](workspaces.md) |
 | Follow live output, find a message or preview a file | [Desk](desk.md) and [file previews](desk.md#edit-and-preview-files) |
 | Pair a phone or reproduce a lost send | [iOS](ios.md) |
+| Test a Live Voice room without a microphone | [Room protocol](voice-room-protocol.md) |
 | Read files, run commands and connect MCP servers | [Session tools](tools.md) |
 | Trace a failed job or check a lost comment | [GitHub](github.md) |
 | Combine reads, record a program and step backward | [ev Lisp](lisp.md) |

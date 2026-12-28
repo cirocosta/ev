@@ -240,6 +240,9 @@ See [the CLI example](scripting.md#reply-to-a-card) and the
 
 ## Session voice rooms
 
+See the [room protocol](voice-room-protocol.md) for admission, media
+packets, epochs and release after a lost reply.
+
 | Method and path | Access | Purpose |
 | --- | --- | --- |
 | `GET /v1/sessions/{id}/voice/rooms` | client | Check room configuration. This does not reserve a room. |
