@@ -58,6 +58,37 @@ final class TemporaryOutbox: Sendable {
     #expect(try await second.load(for: owner).messages == [transfer])
 }
 
+@Test func `saved question actions survive a relaunch and never transfer control`() async throws {
+    let temp = TemporaryOutbox()
+    defer { withExtendedLifetime(temp) {} }
+    let q = SampleQuestion()
+    let send = try await q.prepare(.reply([Reply(options: [1])]))
+    let owner = q.sample.domain
+    let first = temp.store
+    try await first.prepare(send, retry: false)
+    let second = temp.store
+    let loaded = try await second.load(for: owner)
+    #expect(loaded.messages.isEmpty)
+    #expect(loaded.questions == [send])
+    #expect(try await second.load(for: SampleChapter().domain).questions.isEmpty)
+    try await second.prepare(send, retry: true)
+    try await first.remove(send)
+    await #expect(throws: (any Error).self) { try await second.prepare(send, retry: true) }
+
+    let file = temp.directory.appending(path: send.filename)
+    let data = try JSONEncoder().encode(send)
+    var json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let request = try #require(json["request"] as? [String: Any])
+    for change in [["take_control": true] as [String: Any], ["action": ["action": "reply"]]] {
+        json["request"] = request.merging(change) { _, new in new }
+        try JSONSerialization.data(withJSONObject: json).write(to: file)
+        let checked = try await second.load(for: owner)
+        #expect(checked.questions.isEmpty)
+        #expect(checked.unreadable == 1)
+        await #expect(throws: (any Error).self) { try await second.prepare(send, retry: true) }
+    }
+}
+
 @Test func `unreadable records cannot become a new message or a retry`() async throws {
     let temp = TemporaryOutbox()
     defer { withExtendedLifetime(temp) {} }

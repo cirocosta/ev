@@ -2,11 +2,25 @@ import Darwin
 import EvKit
 import Foundation
 
+protocol OutboxEntry: Codable, Sendable, Equatable {
+    var filename: String { get }
+    var valid: Bool { get }
+    var allowsRetry: Bool { get }
+}
+
 /// A saved send may already be on the server. Reading it is never a
 /// request to deliver it again, especially if control may have changed.
-struct SavedSend: Codable, Sendable, Equatable {
+struct SavedSend: OutboxEntry {
     let input: Submission
     let takingControl: Bool
+
+    var filename: String {
+        input.id + ".json"
+    }
+
+    var allowsRetry: Bool {
+        !takingControl
+    }
 
     var valid: Bool {
         let target = input.target
@@ -33,6 +47,7 @@ struct SavedSend: Codable, Sendable, Equatable {
 actor Outbox {
     struct Contents: Sendable {
         var messages: [SavedSend] = []
+        var questions: [QuestionSend] = []
         var unreadable = 0
     }
 
@@ -48,15 +63,23 @@ actor Outbox {
         return try await locked {
             var contents = Contents()
             let urls = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            for url in urls.sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
-                where url.pathExtension == "json"
-            {
-                guard let saved = try? read(url) else {
+            for url in urls.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                do {
+                    switch url.pathExtension {
+                    case "json":
+                        let send = try read(SavedSend.self, from: url)
+                        if send.input.target.domain == owner {
+                            contents.messages.append(send)
+                        }
+                    case "card":
+                        let send = try read(QuestionSend.self, from: url)
+                        if send.target.domain == owner {
+                            contents.questions.append(send)
+                        }
+                    default: continue
+                    }
+                } catch {
                     contents.unreadable += 1
-                    continue
-                }
-                if saved.input.target.domain == owner {
-                    contents.messages.append(saved)
                 }
             }
             return contents
@@ -65,7 +88,7 @@ actor Outbox {
 
     /// Publish a complete private file without replacing another writer's
     /// entry. A retry may only use the still-present original payload.
-    func prepare(_ send: SavedSend, retry: Bool) async throws {
+    func prepare<Entry: OutboxEntry>(_ send: Entry, retry: Bool) async throws {
         guard send.valid else { throw DaemonError.invalid("Could not verify the outgoing message.") }
         if !retry {
             try files.createDirectory(
@@ -75,9 +98,9 @@ actor Outbox {
             )
         }
         try await locked {
-            let url = file(send)
+            let url = directory.appending(path: send.filename)
             if retry {
-                guard !send.takingControl, try read(url) == send else {
+                guard send.allowsRetry, try read(Entry.self, from: url) == send else {
                     throw DaemonError.invalid("The saved message changed. Check the conversation.")
                 }
                 return
@@ -95,28 +118,26 @@ actor Outbox {
         }
     }
 
-    func remove(_ send: SavedSend) async throws {
+    func remove<Entry: OutboxEntry>(_ send: Entry) async throws {
+        guard send.valid else { throw DaemonError.invalid("Invalid saved message.") }
         try await locked {
-            let url = file(send)
+            let url = directory.appending(path: send.filename)
             guard files.fileExists(atPath: url.path) else { return }
-            guard try read(url) == send else { throw DaemonError.invalid("The saved message changed.") }
+            guard try read(Entry.self, from: url) == send
+            else { throw DaemonError.invalid("The saved message changed.") }
             try files.removeItem(at: url)
         }
     }
 
-    private func file(_ send: SavedSend) -> URL {
-        directory.appending(path: send.input.id + ".json")
-    }
-
-    private func read(_ url: URL) throws -> SavedSend {
+    private func read<Entry: OutboxEntry>(_ type: Entry.Type, from url: URL) throws -> Entry {
         let attributes = try files.attributesOfItem(atPath: url.path)
         guard attributes[.type] as? FileAttributeType == .typeRegular,
               let size = attributes[.size] as? Int, size <= 8 << 20
         else {
             throw DaemonError.invalid("Invalid saved message file.")
         }
-        let send = try JSONDecoder().decode(SavedSend.self, from: Data(contentsOf: url))
-        guard send.valid, url.lastPathComponent == file(send).lastPathComponent else {
+        let send = try JSONDecoder().decode(type, from: Data(contentsOf: url))
+        guard send.valid, url.lastPathComponent == send.filename else {
             throw DaemonError.invalid("Invalid saved message.")
         }
         return send
