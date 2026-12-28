@@ -214,14 +214,18 @@ impl ListedSession<'_> {
 
     fn json(&self) -> serde_json::Value {
         let session = &self.session;
-        serde_json::json!({
+        let mut row = serde_json::json!({
             "id": session.id, "machine": self.machine, "parent": session.parent,
             "status": session.status, "updated": session.updated, "cwd": session.cwd,
             "title": session.display_title(),
             "turn": session.turn, "started": session.started, "activity": session.activity,
             "last_seq": session.last_seq, "question": session.question,
             "waiting_question": session.waiting_question,
-        })
+        });
+        if let Some(chapter) = &session.assistant {
+            row["assistant"] = serde_json::json!(chapter);
+        }
+        row
     }
 
     fn write(

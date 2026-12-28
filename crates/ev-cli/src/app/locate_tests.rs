@@ -87,6 +87,21 @@ fn locate(replies: Vec<Reply>, remote: &str, reference: &str) -> Result<Located>
 }
 
 #[test]
+fn listed_chapters_keep_the_owner_and_previous_session() {
+    let mut entry = row(ID);
+    let header = json!({"chapter": 3, "owner": "b".repeat(32), "previous": OTHER});
+    entry["assistant"] = header.clone();
+    let (_, session, _) = locate(vec![exact("200 OK", &entry)], "", ID).unwrap();
+    let mut listed = ListedSession {
+        machine: "local",
+        session,
+    };
+    assert_eq!(listed.json()["assistant"], header);
+    listed.session.assistant = None;
+    assert!(listed.json().get("assistant").is_none());
+}
+
+#[test]
 fn exact_uses_one_row_including_closed_child_sessions() {
     let mut child = row(ID);
     child["status"] = json!("closed");
