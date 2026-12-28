@@ -1858,7 +1858,7 @@ fn assoc_keeps_exact_collection_depth() {
 fn assoc_preserves_and_clears_unresolved_recipes() {
     let inserted = r#"(assoc {} "a" [(defer "read_file" {})])"#;
     let one_left = format!(r#"(assoc (assoc {inserted} "b" (defer "read_file" {{}})) "a" 0)"#);
-    for form in [&inserted, one_left.as_str()] {
+    for form in [inserted, one_left.as_str()] {
         assert!(err(form).contains("unresolved recipe"));
     }
     assert_eq!(
