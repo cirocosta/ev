@@ -67,7 +67,7 @@ pub(super) fn print(args: &[String]) -> Result<()> {
         }
         Some("top") => "  ev top --once",
         Some("lisp") => {
-            "  ev lisp run -e '(map x [1 2 3] (* x x))'\n  ev lisp check -f program.lisp\n  ev lisp debug -e '(+ 20 22)' -ex continue -ex reverse-step"
+            "  ev lisp run -e '(map x [1 2 3] (* x x))'\n  ev lisp tools read_file\n  ev lisp check -f program.lisp\n  ev lisp debug -e '(+ 20 22)' -ex continue -ex reverse-step"
         }
         _ => return Ok(()),
     };
