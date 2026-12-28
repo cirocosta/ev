@@ -3,7 +3,7 @@ use crate::cut;
 use ev_protocol::{TestCase, TestFacts, TestFile, TestTotals};
 use regex::Regex;
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -315,6 +315,55 @@ struct GoEvent {
     #[serde(rename = "Output", default)]
     output: String,
 }
+/// How far a test of `go test -v` got since its last `=== RUN`.
+enum GoRun {
+    Running,
+    /// Its result, at this index, came inside a line. That may be the test's
+    /// own words, so a later one replaces it.
+    Inside(usize),
+    Ended,
+}
+/// The results of one package's tests.
+#[derive(Default)]
+struct GoCases {
+    cases: Vec<TestCase>,
+    runs: BTreeMap<String, GoRun>,
+}
+impl GoCases {
+    fn run(&mut self, name: &str) {
+        self.runs.insert(name.into(), GoRun::Running);
+    }
+
+    /// Whether a result inside a line can be that of the test `name`.
+    fn awaits(&self, name: &str) -> bool {
+        matches!(self.runs.get(name), Some(GoRun::Running | GoRun::Inside(_)))
+    }
+
+    /// None if nothing tells which of a run's results is real and which was
+    /// printed. `current` is the test that ev saw start or go on last.
+    fn end(&mut self, case: TestCase, inside: bool, current: &str) -> Option<()> {
+        let name = case.name.clone();
+        let own = current.split('/').next() == name.split('/').next();
+        let at = match self.runs.get(&name) {
+            Some(GoRun::Inside(at)) if own || self.cases[*at].status == case.status => {
+                self.cases[*at] = case;
+                *at
+            }
+            Some(GoRun::Inside(_) | GoRun::Ended) => return None,
+            Some(GoRun::Running) | None => {
+                self.cases.push(case);
+                self.cases.len() - 1
+            }
+        };
+        let run = if inside {
+            GoRun::Inside(at)
+        } else {
+            GoRun::Ended
+        };
+        self.runs.insert(name, run);
+        Some(())
+    }
+}
 fn parse_go(output: &str) -> Option<TestFacts> {
     let frame = cached_re!(r"^=== (RUN|CONT|NAME|PAUSE)\s+(\S+)");
     let result = cached_re!(r"^\s*--- (PASS|FAIL|SKIP): (\S+) \((\d+(?:\.\d+)?)s\)");
@@ -358,44 +407,41 @@ fn parse_go(output: &str) -> Option<TestFacts> {
         }
         return facts("go", files, None);
     }
-    let (mut current, mut cases, mut panicked, mut framed) = (
+    let (mut current, mut go, mut panicked, mut framed) = (
         String::new(),
-        Vec::<TestCase>::new(),
+        GoCases::default(),
         Vec::<String>::new(),
         false,
     );
-    let mut running = BTreeSet::<String>::new();
     for line in output.lines() {
         if let Some(m) = frame.captures(line) {
             framed = true;
             current = m[2].into();
             if &m[1] == "RUN" {
-                running.insert(current.clone());
+                go.run(&current);
             }
             continue;
         }
-        if let Some(m) = result
-            .captures(line)
-            .or_else(|| glued.captures(line).filter(|m| running.contains(&m[2])))
-        {
-            running.remove(&m[2]);
-            cases.push(go_case(
-                &m[2],
-                &m[1],
-                m[3].parse().unwrap_or(0.0),
-                logs.get(&m[2]).map_or(&[], Vec::as_slice),
-            ));
-            current.clear();
-            continue;
+        let whole = result.captures(line);
+        let inside = whole.is_none();
+        if let Some(m) = whole.or_else(|| glued.captures(line).filter(|m| go.awaits(&m[2]))) {
+            let log = logs.get(&m[2]).map(Vec::as_slice).unwrap_or_default();
+            let seconds = m[3].parse().unwrap_or(0.0);
+            go.end(go_case(&m[2], &m[1], seconds, log), inside, &current)?;
+            // a test may go on after words that look like its result.
+            if !inside {
+                current.clear();
+                continue;
+            }
         }
         if let Some(m) = package.captures(line) {
             if !panicked.is_empty() {
-                let failed = cases.iter_mut().rev().find(|c| c.status == "fail")?;
+                let failed = go.cases.iter_mut().rev().find(|c| c.status == "fail")?;
                 let described = go_case(&failed.name, "fail", 0.0, &panicked);
                 failed.message = described.message;
                 failed.location = described.location;
             }
-            let cases = leaves(&std::mem::take(&mut cases));
+            let cases = leaves(&std::mem::take(&mut go).cases);
             if &m[1] == "FAIL" && !cases.iter().any(|c| c.status == "fail") {
                 return None;
             }
@@ -404,7 +450,6 @@ fn parse_go(output: &str) -> Option<TestFacts> {
             current.clear();
             panicked.clear();
             logs.clear();
-            running.clear();
             continue;
         }
         if line.starts_with("panic: ") || !panicked.is_empty() {
@@ -413,7 +458,7 @@ fn parse_go(output: &str) -> Option<TestFacts> {
             logs.entry(current.clone()).or_default().push(line.into());
         }
     }
-    if !framed || !cases.is_empty() || !current.is_empty() {
+    if !framed || !go.cases.is_empty() || !current.is_empty() {
         return None;
     }
     facts("go", files, None)

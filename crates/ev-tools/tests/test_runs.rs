@@ -239,10 +239,53 @@ fn a_go_result_after_unfinished_output_is_counted() {
         places,
         [["TestParse", "c_test.go:8"], ["TestSend", "c_test.go:13"]]
     );
-    // the same words from a test that is not running are only output.
-    let output = "=== RUN   TestA\nsaw --- FAIL: TestB (0.00s)\n--- PASS: TestA (0.00s)\nPASS\nok  \tshop\t0.002s\n";
-    let totals = parse("go test -v", output).expect("facts").totals;
-    assert_eq!((totals.tests, totals.failed), (1, 0));
+}
+
+/// A test may print what looks like a result, its own included.
+#[test]
+fn go_output_that_looks_like_a_result_is_not_counted_twice() {
+    let counts = |body: &str| {
+        let output = format!("{body}FAIL\nFAIL\tshop\t0.002s\n");
+        parse("go test -v", &output).map(|facts| (facts.totals.tests, facts.totals.failed))
+    };
+    let failed = "=== RUN   TestZ\n--- FAIL: TestZ (0.00s)\n";
+    for (body, expected) in [
+        // its own, then the real one on a line of its own or after text.
+        (
+            "=== RUN   TestA\nsaw --- PASS: TestA (0.00s)\n--- PASS: TestA (0.00s)\n",
+            Some((2, 1)),
+        ),
+        (
+            "=== RUN   TestA\nsaw --- PASS: TestA (0.00s)\nend--- FAIL: TestA (0.00s)\n",
+            Some((2, 2)),
+        ),
+        // of a test that has not started, or has ended.
+        (
+            "=== RUN   TestA\nsaw --- FAIL: TestB (0.00s)\n--- PASS: TestA (0.00s)\n",
+            Some((2, 1)),
+        ),
+        (
+            "=== RUN   TestB\n--- PASS: TestB (0.00s)\n=== RUN   TestA\nsaw --- FAIL: TestB (0.00s)\n--- PASS: TestA (0.00s)\n",
+            Some((3, 1)),
+        ),
+        // each run of a repeated test counts.
+        (
+            "=== RUN   TestA\nend--- PASS: TestA (0.00s)\n=== RUN   TestA\nend--- PASS: TestA (0.00s)\n",
+            Some((3, 1)),
+        ),
+        // of a test that ended inside a line: nothing tells which one is real.
+        (
+            "=== RUN   TestB\nend--- PASS: TestB (0.00s)\n=== RUN   TestA\nsaw --- FAIL: TestB (0.00s)\n--- PASS: TestA (0.00s)\n",
+            None,
+        ),
+        // on a line of its own nothing tells which one is real.
+        (
+            "=== RUN   TestA\n--- FAIL: TestA (0.00s)\n--- PASS: TestA (0.00s)\n",
+            None,
+        ),
+    ] {
+        assert_eq!(counts(&format!("{failed}{body}")), expected, "{body}");
+    }
 }
 
 /// Two files have a `test_total`, and one test's name holds " - ", which
