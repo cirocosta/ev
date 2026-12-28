@@ -177,10 +177,11 @@ impl FailureOutput {
         // on a line, such as a search over sources, are not a panic.
         const THREAD: &[u8] = b"thread '";
         const PANIC: &[u8] = b"panicked at";
-        for &byte in chunk {
-            if self.seen {
-                return;
-            }
+        let mut rest = chunk;
+        while let Some((&byte, after)) = rest.split_first()
+            && !self.seen
+        {
+            rest = after;
             if byte == b'\n' {
                 self.prefix.clear();
                 self.past_prefix = false;
@@ -193,16 +194,26 @@ impl FailureOutput {
                         usize::from(byte == PANIC[0])
                     };
                     self.seen = self.panic_at == PANIC.len();
+                } else {
+                    // nothing later on this line can match.
+                    let end = memchr::memchr(b'\n', rest).unwrap_or(rest.len());
+                    rest = &rest[end..];
                 }
             } else {
-                if self.prefix.is_empty() && byte.is_ascii_whitespace() {
+                let at = self.prefix.len();
+                if at == 0 && byte.is_ascii_whitespace() {
+                    continue;
+                }
+                // most lines differ from every prefix in their first byte.
+                let extends =
+                    |known: &[u8]| known.get(at) == Some(&byte) && known.starts_with(&self.prefix);
+                if !extends(THREAD) && !PREFIXES.iter().any(|prefix| extends(prefix)) {
+                    self.past_prefix = true;
                     continue;
                 }
                 self.prefix.push(byte);
                 self.seen = PREFIXES.contains(&self.prefix.as_slice());
-                self.past_prefix = self.prefix == THREAD
-                    || !(THREAD.starts_with(&self.prefix)
-                        || PREFIXES.iter().any(|p| p.starts_with(&self.prefix)));
+                self.past_prefix = self.prefix == THREAD;
             }
         }
     }
@@ -1194,6 +1205,7 @@ mod construction_tests {
             "Traceback (most recent call last):\n",
             "thread 'expected' panicked at fixture.rs:1\n",
             "error: could not compile `x` (lib) due to 1 previous error\n",
+            "noise: error[E0308]\nerr\nerrors\nerror[E0308]: mismatch\n",
         ] {
             for split in 0..=text.len() {
                 let mut diagnostic = FailureOutput::default();
