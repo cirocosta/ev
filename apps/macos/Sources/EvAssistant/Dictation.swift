@@ -11,6 +11,38 @@ protocol Dictating: AnyObject {
     func cancel()
 }
 
+#if DEBUG
+    /// The room replay must never ask for a real microphone, even if
+    /// someone presses Dictate while comparing the two controls.
+    @MainActor final class DictationDemo: Dictating {
+        private var words = ""
+        private var result: Update?
+        private var task: Task<Void, Never>?
+
+        func start(_ update: @escaping Update) async throws {
+            result = update
+            task = Task {
+                for word in "Read the two failing tests and explain what changed.".split(separator: " ") {
+                    do { try await Task.sleep(for: .milliseconds(430)) } catch { return }
+                    words += (words.isEmpty ? "" : " ") + word
+                    Loudness.shared.feed(0.65)
+                    update(words, false, nil)
+                }
+            }
+        }
+
+        func finish() {
+            task?.cancel()
+            result?(words, true, nil)
+        }
+
+        func cancel() {
+            task?.cancel()
+            result = nil
+        }
+    }
+#endif
+
 @MainActor
 final class Dictation: Dictating {
     private let graph: AudioGraph

@@ -14,7 +14,7 @@ typealias LiveCall = VoiceCall<VoiceEndpoint>
 /// One owner for the window. Permission prompts, recognition results and
 /// room admission can finish after the user leaves a chapter.
 @MainActor @Observable
-final class VoiceController {
+final class VoiceController: NSObject {
     enum Stage {
         case idle, preparing, recording, finishing, joining
     }
@@ -62,6 +62,14 @@ final class VoiceController {
         stage != .idle || call.isOn
     }
 
+    var live: Bool {
+        stage == .joining || call.isOn
+    }
+
+    var connected: Bool {
+        call.phase == .listening || call.phase == .speaking
+    }
+
     var dictating: Bool {
         stage == .preparing || stage == .recording || stage == .finishing
     }
@@ -102,8 +110,7 @@ final class VoiceController {
     func dictate(_ context: Context) {
         guard let id = begin(.preparing, context: context) else { return }
         pending = Task { [weak self] in
-            guard let self, await permitted(id) else { return }
-            let speech = make(selected)
+            guard let self, let speech = await recognizer(id) else { return }
             self.speech = speech
             do {
                 try await speech.start { [weak self] text, final, problem in
@@ -123,6 +130,16 @@ final class VoiceController {
                 notice = error.localizedDescription
             }
         }
+    }
+
+    private func recognizer(_ id: Int) async -> (any Dictating)? {
+        #if DEBUG
+            if RoomDemo.isOn {
+                return current(id) ? DictationDemo() : nil
+            }
+        #endif
+        guard await permitted(id) else { return nil }
+        return make(selected)
     }
 
     func finishDictating() {

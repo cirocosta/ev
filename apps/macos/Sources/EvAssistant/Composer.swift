@@ -1,5 +1,6 @@
 import AssistantKit
 import EvKit
+import EvVoice
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -28,7 +29,10 @@ struct Composer: View {
     @Bindable var draft: Draft
     @FocusState.Binding var focus: ConversationField?
     @Environment(\.appearsActive) private var active
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(VoiceController.self) private var voice
     @State private var insertion = DraftInsertion()
+    @State private var hoveringMic = false
     @State private var choosingImage = false
     @State private var editingUnconfirmed = false
     @State private var confirmStop = false
@@ -40,12 +44,47 @@ struct Composer: View {
     }
 
     private var canSend: Bool {
-        writable && page.view?.question == nil && draft.pending == nil
+        writable && !voice.busy && page.view?.question == nil && draft.pending == nil
             && !draft.busy && !draft.uploading && draft.hasContent
     }
 
     private var canStop: Bool {
-        writable && !stopping && !draft.busy && view.turn != nil && page.view?.turn == view.turn
+        writable && !voice.busy && !stopping && !draft.busy && view.turn != nil && page.view?.turn == view.turn
+    }
+
+    private var canDictate: Bool {
+        writable && !voice.busy && !view.closed && !draft.busy && draft.pending == nil
+    }
+
+    private var canJoin: Bool {
+        canDictate && !draft.hasContent && !draft.uploading && view.turn == nil && view.question == nil
+    }
+
+    private var voiceContext: VoiceController.Context {
+        let room = LocalRoom(daemon: book.daemon, target: page.target)
+        #if DEBUG
+            let playback = RoomDemo.isOn
+        #else
+            let playback = false
+        #endif
+        return .init(
+            page: page.id, draft: draft, link: room, check: { try await room.check() },
+            insert: { [draft, insertion] in insertion.insert($0, into: draft.text) },
+            valid: { [book, page, expected = view.lineage] in
+                (NSApp.isActive || playback) && book.page === page && book.writable && page.view?.lineage == expected
+                    && page.view?.closed == false && !page.draft.busy && page.draft.pending == nil
+            },
+        )
+    }
+
+    private func join() {
+        guard canJoin else { return }
+        voice.join(voiceContext)
+    }
+
+    private func dictate() {
+        guard canDictate else { return }
+        voice.dictate(voiceContext)
     }
 
     private var stopCommand: StopTurn? {
@@ -85,7 +124,7 @@ struct Composer: View {
                 Text("Press Return to go to the question. Your draft stays here.")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            field
+            input
         }
         .padding(.horizontal, 13).padding(.vertical, 10)
         .background {
@@ -95,6 +134,7 @@ struct Composer: View {
                 .overlay(surface.strokeBorder(.separator.opacity(0.65)))
         }
         .focusedSceneValue(\.stopTurn, stopCommand)
+        .focusedSceneValue(\.voiceActions, voiceActions)
         .fileImporter(
             isPresented: $choosingImage, allowedContentTypes: [.jpeg, .png, .gif], allowsMultipleSelection: true,
         ) { result in
@@ -117,6 +157,40 @@ struct Composer: View {
             }
         } message: { Text("Stop this turn only if it is still running.") }
     }
+}
+
+extension Composer {
+    private var voiceActions: VoiceActions {
+        VoiceActions(voice: voice, canDictate: canDictate, canJoin: canJoin, dictate: dictate, join: join)
+    }
+
+    @ViewBuilder private var input: some View {
+        if let notice = voice.notice {
+            HStack {
+                Text(notice).textSelection(.enabled)
+                Spacer(minLength: 0)
+                Button("Dismiss", systemImage: "xmark") { voice.notice = nil }
+                    .labelStyle(.iconOnly)
+            }.font(.callout)
+        }
+        if voice.dictating {
+            DictationBar(voice: voice)
+        }
+        ZStack {
+            if voice.live {
+                VoiceBar(voice: voice).transition(.opacity)
+            } else {
+                field.transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: reduce ? 0.1 : voice.live ? 0.18 : 0.14), value: voice.live)
+        .onChange(of: voice.live) { previous, live in
+            if previous, !live, active, view.question == nil {
+                focus = .message
+                AccessibilityNotification.Announcement(voice.notice ?? "Live Voice ended").post()
+            }
+        }
+    }
 
     private var field: some View {
         ComposerLayout {
@@ -125,7 +199,7 @@ struct Composer: View {
                 .frame(width: 24, height: 30)
                 .keyboardShortcut("u")
                 .help("Attach a PNG, JPEG or GIF to this chapter")
-                .disabled(!writable || draft.pending != nil || draft.busy || draft.availableSlots == 0)
+                .disabled(!writable || voice.busy || draft.pending != nil || draft.busy || draft.availableSlots == 0)
             // Match NSTextView's five-point line fragment padding. The
             // zero-width space gives a trailing newline its own line.
             Text(draft.text + "\u{200B}")
@@ -161,10 +235,15 @@ struct Composer: View {
     }
 
     private var actions: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             if draft.busy {
                 ProgressView().controlSize(.small).frame(width: 30, height: 30)
             } else {
+                MicButton(voice: voice, start: dictate)
+                    .frame(width: 30, height: 30)
+                    .background(.primary.opacity(hoveringMic ? 0.07 : 0), in: .rect(cornerRadius: 9))
+                    .onHover { hoveringMic = $0 }
+                    .disabled(!canDictate && !voice.dictating)
                 if view.turn != nil {
                     Button { stop(takeControl: false) } label: {
                         Image(systemName: "stop.fill").font(.system(size: 12)).frame(width: 30, height: 30)
@@ -177,19 +256,29 @@ struct Composer: View {
                     ProgressView().controlSize(.small).frame(width: 30, height: 30)
                         .accessibilityLabel("Attaching images")
                 } else if view.question == nil, view.turn == nil || draft.hasContent {
-                    Button(action: send) {
-                        Image(systemName: "arrow.up").font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(Color(nsColor: .textBackgroundColor))
-                            .frame(width: 30, height: 30)
-                            .background(Color(nsColor: .labelColor), in: .rect(cornerRadius: 9))
+                    if !draft.hasContent, draft.pending == nil {
+                        Button(action: join) { actionIcon("waveform") }
+                            .accessibilityLabel("Start Live Voice")
+                            .buttonStyle(.plain).disabled(!canJoin)
+                            .help("Start Live Voice (⌃⌘V)")
+                    } else {
+                        Button(action: send) { actionIcon("arrow.up") }
+                            .accessibilityLabel(view.turn == nil ? "Send" : "Queue")
+                            .buttonStyle(.plain).disabled(!canSend)
+                            .keyboardShortcut(.return, modifiers: .command)
+                            .help(view.turn == nil ? "Send (Return)" : "Queue after this turn")
                     }
-                    .accessibilityLabel(view.turn == nil ? "Send" : "Queue")
-                    .buttonStyle(.plain).disabled(!canSend)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .help(view.turn == nil ? "Send (Return)" : "Queue after this turn")
                 }
             }
         }
+    }
+
+    private func actionIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(Color(nsColor: .textBackgroundColor))
+            .frame(width: 30, height: 30)
+            .background(Color(nsColor: .labelColor), in: .rect(cornerRadius: 9))
     }
 
     private var attachments: some View {

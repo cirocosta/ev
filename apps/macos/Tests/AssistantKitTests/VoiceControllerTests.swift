@@ -145,3 +145,106 @@ private func waitForAudio(_ ready: () -> Bool) async throws {
     await Task.yield()
     #expect(!voice.busy && mic.updates.isEmpty)
 }
+
+@MainActor private func withSound(_ sound: CallFixture) -> VoiceController {
+    VoiceController(allow: { true }, rooms: { endpoint, session, muted in
+        CodexRoom(
+            link: endpoint.link, session: session, sound: sound, every: .milliseconds(10),
+            muted: muted, trace: nil, allowed: { true },
+        )
+    })
+}
+
+@Test @MainActor func `live voice has an explicit microphone lifecycle and cut-in`() async throws {
+    let page = try PageAudio()
+    let sound = CallFixture()
+    let voice = withSound(sound)
+    defer { voice.leave() }
+    let context = page.context(using: sound)
+    #expect(!voice.busy && sound.current.opens == 0 && sound.current.starts == 0)
+    voice.join(context)
+    voice.join(context)
+    try await waitForAudio { voice.connected && sound.captureEpoch != nil && sound.current.starts == 1 }
+    #expect(sound.current.opens == 1)
+    voice.call.toggleMute()
+    #expect(voice.call.muted && sound.captureEpoch == nil)
+    try await waitForAudio { sound.current.muted }
+    voice.call.toggleMute()
+    try await waitForAudio { sound.captureEpoch != nil }
+    sound.state.withLock { $0.speaking = true }
+    try await waitForAudio { voice.call.phase == .speaking }
+    voice.call.interrupt()
+    try await waitForAudio { sound.current.cuts == 1 && voice.call.phase == .listening }
+    voice.stop()
+    #expect(sound.captureEpoch == nil && sound.current.stops == 1)
+    try await waitForAudio { sound.current.ends == 1 }
+    #expect(!voice.busy && page.draft.text.isEmpty && page.draft.pending == nil)
+}
+
+@Test @MainActor func `switching applications stops audio and never resumes by itself`() async throws {
+    let page = try PageAudio()
+    let sound = CallFixture()
+    let voice = withSound(sound)
+    defer { voice.leave() }
+    voice.join(page.context(using: sound))
+    try await waitForAudio { sound.captureEpoch != nil }
+    voice.deactivate()
+    #expect(sound.captureEpoch == nil && !voice.busy)
+    try await waitForAudio { sound.current.ends == 1 }
+    #expect(voice.notice?.contains("stopped") == true)
+    voice.deactivate()
+    #expect(voice.notice != nil && sound.current.opens == 1 && sound.current.stops == 1)
+}
+
+@Test @MainActor func `a lost connection silences the device and requires an explicit rejoin`() async throws {
+    let page = try PageAudio()
+    let sound = CallFixture()
+    let voice = withSound(sound)
+    defer { voice.leave() }
+    voice.join(page.context(using: sound))
+    try await waitForAudio { sound.captureEpoch != nil }
+    sound.close()
+    try await waitForAudio { voice.call.phase == .interrupted }
+    #expect(sound.captureEpoch == nil && sound.current.stops == 1)
+    #expect(sound.current.opens == 1)
+    voice.leave()
+    try await waitForAudio { sound.current.ends == 1 }
+    #expect(!voice.busy && voice.owner == nil && sound.current.opens == 1)
+}
+
+@Test @MainActor func `permission arriving after a chapter change cannot admit the old room`() async throws {
+    let page = try PageAudio()
+    let sound = CallFixture()
+    let prompt = AsyncStream<Bool>.makeStream()
+    let requested = OSAllocatedUnfairLock(initialState: false)
+    let voice = VoiceController(allow: {
+        requested.withLock { $0 = true }
+        for await decision in prompt.stream {
+            return decision
+        }
+        return false
+    }, rooms: { endpoint, session, muted in
+        CodexRoom(link: endpoint.link, session: session, sound: sound, muted: muted, trace: nil, allowed: { true })
+    })
+    voice.join(page.context(using: sound))
+    try await waitForAudio { requested.withLock { $0 } }
+    page.visible = false
+    prompt.continuation.yield(true)
+    prompt.continuation.finish()
+    try await waitForAudio { !voice.busy }
+    #expect(sound.current.opens == 0 && sound.current.starts == 0 && voice.owner == nil)
+}
+
+@Test func `the level history scrolls at the same speed at 60 and 120 Hz`() {
+    func replay(_ rate: Int) -> [Double] {
+        var history = LevelHistory()
+        for frame in 0 ..< rate {
+            let time = Double(frame) / Double(rate)
+            history.append(time >= 0.5 && time < 0.6 ? 1 : 0, at: time)
+        }
+        history.append(0, at: 1)
+        return (0 ..< 22).map(history.sample)
+    }
+    #expect(replay(60) == replay(120))
+    #expect(replay(120).filter { $0 > 0 }.count == 3)
+}
