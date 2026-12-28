@@ -317,7 +317,7 @@ live_session() { # KIND (approval|question) -> prints the session id
     approval) prompt="Clean up the staging stack, then rerun the race tests for the ledger package." ;;
     question) prompt="Before you change anything, ask me which retry policy the import job should keep." ;;
     esac
-    api -d "{\"id\":\"$id\",\"cwd\":\"$W/work/atlas\",\"permissions\":\"ask\",\"provider\":\"local\",\"model\":\"mock\"}" \
+    api -d "{\"id\":\"$id\",\"cwd\":\"$W/work/atlas\",\"provider\":\"local\",\"model\":\"mock\"}" \
         http://localhost/v1/sessions >/dev/null
     api -d '{"type":"control.claim"}' "http://localhost/v1/sessions/$id/commands" >/dev/null
     api -d "{\"type\":\"input.submit\",\"id\":\"$(openssl rand -hex 16)\",\"mode\":\"queue\",\"text\":\"$prompt\"}" \

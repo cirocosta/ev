@@ -88,6 +88,12 @@ without this field.
 | `GET /v1/sessions/{id}/changes/file?path=PATH` | client | Inspect the recorded change for a path. |
 | `POST /v1/sessions/{id}/coordination` | client | Exchange delegation updates between servers. |
 
+For `POST /v1/sessions`, put `provider`, `model` and `effort` at the top
+level. For `POST /v1/volume-sessions`, put them in `settings`. Both routes
+return HTTP 400 for unknown fields or retired `project_id` or `permissions`
+fields. Even `"permissions":"full-access"` prevents the session from
+starting. Use `labels` to organize sessions.
+
 A [fork](sessions.md#fork-a-conversation) selects a recorded message
 by sequence. Keep the target `id`, source incarnation and sequence for
 retries. A successful final reply can carry its turn result into the
