@@ -1,0 +1,217 @@
+import EvKit
+import Foundation
+import Observation
+
+@MainActor @Observable
+package final class Page: Identifiable {
+    package let chapter: Chapter
+    package let draft: Draft
+    package let id = UUID()
+    package var target: Target {
+        draft.target
+    }
+
+    package private(set) var view: Conversation?
+    package private(set) var connected = false
+    package private(set) var reconnecting = false
+    package private(set) var failure: String?
+
+    init(chapter: Chapter, draft: Draft) {
+        self.chapter = chapter
+        self.draft = draft
+    }
+
+    package func read(from daemon: Daemon) async {
+        defer { connected = false }
+        do {
+            for try await update in daemon.follow(domain: target.domain, chapter: chapter) {
+                try Task.checkCancellation()
+                switch update {
+                case .reset:
+                    view = nil
+                    connected = false
+                case .reconnecting:
+                    reconnecting = true
+                    connected = false
+                case let .conversation(current):
+                    guard current.target == target else { throw DaemonError.invalid("Different chapter.") }
+                    view = current
+                    reconnecting = false
+                    connected = !current.closed
+                }
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+}
+
+@MainActor @Observable
+package final class Notebook {
+    package let daemon: Daemon
+    package private(set) var catalog: Catalog?
+    package private(set) var selection: AssistantID = .primary
+    package private(set) var page: Page?
+    package private(set) var opening = false
+    package private(set) var loading = false
+    package private(set) var suspended = false
+    package var notice: String?
+
+    @ObservationIgnored private var drafts: [Target: Draft] = [:]
+    @ObservationIgnored private var chapters: [AssistantID: Chapter] = [:]
+    @ObservationIgnored private var generation = 0
+
+    package init(daemon: Daemon = Daemon()) {
+        self.daemon = daemon
+    }
+
+    package var title: String {
+        switch selection {
+        case .primary: "ev"
+        case .named: profile?.name ?? "Assistant unavailable"
+        }
+    }
+
+    package var profile: Profile? {
+        guard case let .named(id) = selection else { return nil }
+        return catalog?.named.first { $0.config.id == id }?.config
+    }
+
+    package var latest: Chapter? {
+        catalog?.chapter(for: selection)
+    }
+
+    package var newer: Chapter? {
+        guard let current = page?.chapter, let latest, latest.id != current.id else { return nil }
+        return latest
+    }
+
+    package var unavailable: Bool {
+        if case .named = selection, profile == nil {
+            return true
+        }
+        return false
+    }
+
+    package var writable: Bool {
+        guard !suspended, !unavailable, let page, page.connected, let latest else { return false }
+        return page.target.assistant == selection && page.target.session == latest.id &&
+            page.target.incarnation == latest.incarnation && page.target.domain == catalog?.host.owner
+    }
+
+    /// Periodic discovery only reads the catalog. Never follow a replacement
+    /// host or change the target of an open draft as a side effect.
+    package func refresh(acceptChange: Bool = false) async {
+        guard !suspended || acceptChange else { return }
+        generation += 1
+        let token = generation
+        loading = true
+        defer {
+            if token == generation {
+                loading = false
+            }
+        }
+        do {
+            let new = try await daemon.catalog()
+            guard !Task.isCancelled, token == generation else { return }
+            if let old = catalog?.host.owner, old != new.host.owner {
+                guard acceptChange else {
+                    suspended = true
+                    page = nil
+                    notice = "The server or account changed. Reconnect to see its assistants."
+                    return
+                }
+                chapters.removeAll()
+                selection = .primary
+                page = nil
+            }
+            suspended = false
+            catalog = new
+            notice = nil
+            if page == nil, let chapter = latest {
+                show(chapter)
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard token == generation else { return }
+            notice = error.localizedDescription
+        }
+    }
+
+    package func select(_ id: AssistantID) {
+        guard !suspended, let catalog, selection != id else { return }
+        if case let .named(key) = id, !catalog.named.contains(where: { $0.config.id == key }) {
+            return
+        }
+        selection = id
+        notice = nil
+        page = nil
+        if let chapter = chapters[id] ?? latest {
+            show(chapter)
+        }
+    }
+
+    package func showLatest() {
+        if let latest {
+            show(latest)
+        }
+    }
+
+    package func reload() {
+        if let chapter = page?.chapter {
+            show(chapter)
+        }
+    }
+
+    private func show(_ chapter: Chapter) {
+        guard !suspended, chapter.owner == selection, let domain = catalog?.host.owner else { return }
+        let target = Target(domain: domain, chapter: chapter)
+        let draft = drafts[target] ?? Draft(target: target)
+        drafts[target] = draft
+        chapters[selection] = chapter
+        page = Page(chapter: chapter, draft: draft)
+        notice = nil
+    }
+
+    package func open() async {
+        guard let domain = catalog?.host.owner, !opening, !suspended, !unavailable else { return }
+        let selected = selection
+        let original = page?.id
+        opening = true
+        defer { opening = false }
+        do {
+            let chapter = try await daemon.open(selected, on: domain)
+            await refresh()
+            guard selection == selected, domain == catalog?.host.owner, original == page?.id,
+                  latest?.id == chapter.id, latest?.incarnation == chapter.incarnation else { return }
+            show(chapter)
+        } catch {
+            if selection == selected, domain == catalog?.host.owner, original == page?.id {
+                notice = "Could not confirm the open. Reload the list. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    package func previous() async {
+        guard let page, let id = page.chapter.previous, !opening, !suspended else { return }
+        opening = true
+        defer { opening = false }
+        do {
+            try await daemon.verify(page.target.domain)
+            let chapter: Chapter = try await daemon.read("/v1/sessions/\(id)")
+            guard chapter.id == id, chapter.owner == page.target.assistant,
+                  chapter.number < page.chapter.number, chapter.status == "closed"
+            else { throw DaemonError.invalid("The earlier chapter could not be verified.") }
+            if page === self.page {
+                show(chapter)
+            }
+        } catch {
+            if page === self.page {
+                notice = error.localizedDescription
+            }
+        }
+    }
+}
