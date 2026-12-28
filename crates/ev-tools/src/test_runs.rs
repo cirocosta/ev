@@ -3,7 +3,7 @@ use crate::cut;
 use ev_protocol::{TestCase, TestFacts, TestFile, TestTotals};
 use regex::Regex;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -318,6 +318,8 @@ struct GoEvent {
 fn parse_go(output: &str) -> Option<TestFacts> {
     let frame = cached_re!(r"^=== (RUN|CONT|NAME|PAUSE)\s+(\S+)");
     let result = cached_re!(r"^\s*--- (PASS|FAIL|SKIP): (\S+) \((\d+(?:\.\d+)?)s\)");
+    // a test that prints no last line end has its result on the same line.
+    let glued = cached_re!(r"--- (PASS|FAIL|SKIP): (\S+) \((\d+(?:\.\d+)?)s\)$");
     let package = cached_re!(r"^(ok|FAIL)\s+(\S+)\s");
     let mut files = Vec::<TestFile>::new();
     let mut logs = BTreeMap::<String, Vec<String>>::new();
@@ -362,13 +364,21 @@ fn parse_go(output: &str) -> Option<TestFacts> {
         Vec::<String>::new(),
         false,
     );
+    let mut running = BTreeSet::<String>::new();
     for line in output.lines() {
         if let Some(m) = frame.captures(line) {
             framed = true;
             current = m[2].into();
+            if &m[1] == "RUN" {
+                running.insert(current.clone());
+            }
             continue;
         }
-        if let Some(m) = result.captures(line) {
+        if let Some(m) = result
+            .captures(line)
+            .or_else(|| glued.captures(line).filter(|m| running.contains(&m[2])))
+        {
+            running.remove(&m[2]);
             cases.push(go_case(
                 &m[2],
                 &m[1],
@@ -394,6 +404,7 @@ fn parse_go(output: &str) -> Option<TestFacts> {
             current.clear();
             panicked.clear();
             logs.clear();
+            running.clear();
             continue;
         }
         if line.starts_with("panic: ") || !panicked.is_empty() {

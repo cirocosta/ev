@@ -227,6 +227,24 @@ fn a_failed_should_panic_test_says_why() {
     );
 }
 
+/// Go puts a test's result after the text it left without a line end.
+#[test]
+fn a_go_result_after_unfinished_output_is_counted() {
+    let facts = parse("go test -v ./...", &fixture("go-unfinished-line")).expect("facts");
+    let totals = facts.totals;
+    assert_eq!((totals.tests, totals.passed, totals.failed), (3, 1, 2));
+    let found = failures("go test -v ./...", "go-unfinished-line");
+    let places: Vec<_> = found.iter().map(|f| [&*f[1], &*f[2]]).collect();
+    assert_eq!(
+        places,
+        [["TestParse", "c_test.go:8"], ["TestSend", "c_test.go:13"]]
+    );
+    // the same words from a test that is not running are only output.
+    let output = "=== RUN   TestA\nsaw --- FAIL: TestB (0.00s)\n--- PASS: TestA (0.00s)\nPASS\nok  \tshop\t0.002s\n";
+    let totals = parse("go test -v", output).expect("facts").totals;
+    assert_eq!((totals.tests, totals.failed), (1, 0));
+}
+
 /// Two files have a `test_total`, and one test's name holds " - ", which
 /// also parts a name from its reason in pytest's summary.
 #[test]
