@@ -19,6 +19,7 @@ extension Message {
 
         var edit: Edit?
         var proposal: Proposal?
+        var plan: JSONValue?
         var subagent: Subagent?
         /// How a shell call went: see `ToolStatus`.
         var shell: ToolStatus?

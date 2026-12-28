@@ -1,0 +1,11 @@
+{"seq":1,"time":"2026-10-18T22:00:00+02:00","type":"session","session":{"id":"5f0c0e2b6d1a4c3e9b8a7f6e5d4c3b2a","cwd":"/tmp/w","settings":{"model":"m","permissions":"full-access"}}}
+{"seq":2,"time":"2026-10-18T22:00:01+02:00","type":"input","input":{"id":"i1","text":"make a module","mode":"queue"}}
+{"seq":3,"time":"2026-10-18T22:00:02+02:00","type":"turn.start","turn_start":{"id":"t1"}}
+{"seq":4,"time":"2026-10-18T22:00:03+02:00","type":"message","message":{"role":"user","text":"make a module","input":"i1"}}
+{"seq":5,"time":"2026-10-18T22:00:04+02:00","type":"message","message":{"role":"assistant","tool_calls":[{"id":"p1","name":"plan","arguments":{}}]}}
+{"seq":6,"time":"2026-10-18T22:00:05+02:00","type":"message","message":{"role":"tool","text":"Plan recorded: 0 of 3 done. Current step: write module","tool_call_id":"p1","facts":{"plan":{"title":"Go module","steps":[{"text":"write module","status":"in_progress"},{"text":"write test","status":"pending"},{"text":"run test","status":"pending"}],"goal":"go test passes"}}}}
+{"seq":7,"time":"2026-10-18T22:00:06+02:00","type":"message","message":{"role":"assistant","tool_calls":[{"id":"w1","name":"write_file","arguments":{"path":"a.go","content":"package a\n"}}]}}
+{"seq":8,"time":"2026-10-18T22:00:07+02:00","type":"message","message":{"role":"tool","text":"wrote 10 bytes","tool_call_id":"w1","facts":{"edit":{"path":"/tmp/w/a.go","added":1,"removed":0,"created":true}}}}
+{"seq":9,"time":"2026-10-18T22:00:08+02:00","type":"message","message":{"role":"assistant","tool_calls":[{"id":"p2","name":"plan","arguments":{"title":"Go module","steps":[{"text":"x","status":"in_progress"},{"text":"y","status":"in_progress"}]}}]}}
+{"seq":10,"time":"2026-10-18T22:00:09+02:00","type":"message","message":{"role":"tool","text":"at most one step can be in_progress","tool_call_id":"p2","failed":true}}
+{"seq":11,"time":"2026-10-18T22:00:16+02:00","type":"turn.end","turn_end":{"id":"t1","status":"done","usage":{"input_tokens":10,"output_tokens":5}}}

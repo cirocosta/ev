@@ -536,6 +536,25 @@ fn tests_facts_decode_tolerantly() {
 }
 
 #[test]
+fn failed_update_keeps_the_last_successful_plan() {
+    let t = Transcript::from_events(&load("plan-failed-update"));
+    let plan = only_turn(&t).plan().unwrap();
+    assert_eq!(Some(plan), t.state.plan.as_ref());
+    assert_eq!(plan.title, "Go module");
+    assert_eq!(
+        plan.steps
+            .iter()
+            .map(|step| (step.text.as_str(), step.status.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("write module", "done"),
+            ("write test", "pending"),
+            ("run test", "pending")
+        ]
+    );
+}
+
+#[test]
 fn plans_fold_to_the_latest_successful_call() {
     let t = Transcript::from_events(&load("plan"));
     let turn = only_turn(&t);
