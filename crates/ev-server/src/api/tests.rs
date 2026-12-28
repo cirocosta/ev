@@ -3005,20 +3005,20 @@ async fn identity_is_shared_and_not_client_attribution() {
     app.sessions.shutdown().unwrap();
 }
 
-#[tokio::test]
-async fn identity_owner_device_uses_the_same_domain() {
+/// A fake Tailscale daemon that gives each response once, in order, and
+/// the admission of a tailnet listener bound to it.
+fn tailnet_admission(
+    responses: Vec<Value>,
+) -> (
+    std::sync::Arc<ev_remote::discovery::Admission>,
+    std::thread::JoinHandle<()>,
+) {
     use std::io::{BufRead, Write};
-    let (_root, mut app) = fixture(false);
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("ts.sock");
     let unix = std::os::unix::net::UnixListener::bind(&path).unwrap();
     unix.set_nonblocking(true).unwrap();
     let server = std::thread::spawn(move || {
-        let responses = [
-            json!({"Self":{"DNSName":"self.example.","UserID":42,"TailscaleIPs":["127.0.0.1"]},"Peer":{}}),
-            json!({"Node":{"DNSName":"foreign.example."},"UserProfile":{"ID":7}}),
-            json!({"Node":{"DNSName":"owner.example."},"UserProfile":{"ID":42}}),
-        ];
         for response in responses {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             let mut stream = loop {
@@ -3061,7 +3061,23 @@ async fn identity_owner_device_uses_the_same_domain() {
     });
     let daemon = std::sync::Arc::new(ev_remote::tailnet::Daemon::at_socket(path));
     let listener = ev_remote::discovery::Listener::bind(daemon).unwrap();
-    app.admission = Some(std::sync::Arc::new(listener.admission));
+    // the daemon's socket is opened by path for each request.
+    let server = std::thread::spawn(move || {
+        server.join().unwrap();
+        drop(root);
+    });
+    (std::sync::Arc::new(listener.admission), server)
+}
+
+#[tokio::test]
+async fn identity_owner_device_uses_the_same_domain() {
+    let (_root, mut app) = fixture(false);
+    let (admission, server) = tailnet_admission(vec![
+        json!({"Self":{"DNSName":"self.example.","UserID":42,"TailscaleIPs":["127.0.0.1"]},"Peer":{}}),
+        json!({"Node":{"DNSName":"foreign.example."},"UserProfile":{"ID":7}}),
+        json!({"Node":{"DNSName":"owner.example."},"UserProfile":{"ID":42}}),
+    ]);
+    app.admission = Some(admission);
     let remote = "127.0.0.2:12345".parse::<std::net::SocketAddr>().unwrap();
     let mut headers = HeaderMap::new();
     headers.insert("Authorization", HeaderValue::from_static("Bearer secret"));
@@ -3086,6 +3102,30 @@ async fn identity_owner_device_uses_the_same_domain() {
     assert_eq!(
         value(crate::router(app.clone()).oneshot(req).await.unwrap()).await["owner_domain"],
         serde_json::to_value(&app.owner_domain).unwrap()
+    );
+    server.join().unwrap();
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn a_tagged_server_admits_only_its_token_on_the_tailnet() {
+    let (_root, mut app) = fixture(false);
+    let (admission, server) = tailnet_admission(vec![
+        json!({"Self":{"DNSName":"self.example.","UserID":42,"Tags":["tag:server"],"TailscaleIPs":["127.0.0.1"]},"Peer":{}}),
+        json!({"Node":{"DNSName":"laptop.example."},"UserProfile":{"ID":42}}),
+        json!({"Node":{"DNSName":"ci.example.","Tags":["tag:ci"]},"UserProfile":{"ID":42}}),
+    ]);
+    app.admission = Some(admission);
+    let remote = "127.0.0.2:12345".parse::<std::net::SocketAddr>().unwrap();
+    for _ in ["laptop", "ci"] {
+        let refused = authenticate(&app, &HeaderMap::new(), Some(remote)).await;
+        assert_eq!(refused.unwrap_err().status, StatusCode::UNAUTHORIZED);
+    }
+    let mut headers = HeaderMap::new();
+    headers.insert("Authorization", HeaderValue::from_static("Bearer secret"));
+    assert_eq!(
+        authenticate(&app, &headers, Some(remote)).await.unwrap(),
+        Admission::Bearer
     );
     server.join().unwrap();
     app.sessions.shutdown().unwrap();

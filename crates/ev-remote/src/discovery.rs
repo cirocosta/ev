@@ -595,8 +595,7 @@ impl Listener {
             .ok_or_else(|| Error("tailscale reported no self machine".into()))?;
         let ip = machine
             .addr()
-            .filter(|_| machine.user != 0)
-            .ok_or_else(|| Error("this machine has no Tailscale address or owner".into()))?;
+            .ok_or_else(|| Error("this machine has no Tailscale address".into()))?;
         let mut last_error = None;
         for port in PORTS {
             match TcpListener::bind(SocketAddr::new(ip, port)) {
@@ -622,8 +621,12 @@ impl Listener {
     }
 }
 
+/// Admits the devices of the user who owns this machine. A machine without
+/// an owner, as a tagged one, admits none; its listener still takes the
+/// server's token.
 pub struct Admission {
     daemon: Arc<Daemon>,
+    /// Read once, when the listener binds.
     owner: i64,
     seen: Mutex<HashMap<IpAddr, Instant>>,
 }
@@ -644,7 +647,8 @@ impl Admission {
     }
 
     /// Whether `remote` was admitted within the last minute: answered
-    /// from memory, without asking the daemon.
+    /// from memory, without asking the daemon. So a device that is tagged or
+    /// changes owner keeps its access for up to that minute.
     pub fn admitted(&self, remote: SocketAddr) -> bool {
         self.seen.lock().is_ok_and(|seen| {
             seen.get(&remote.ip())
@@ -673,6 +677,9 @@ impl Admission {
 }
 
 fn online_phones(machines: &[Machine], owner: i64, local: IpAddr) -> Vec<IpAddr> {
+    if owner == 0 {
+        return Vec::new();
+    }
     let mut phones: Vec<_> = machines
         .iter()
         .filter(|machine| {
@@ -1449,21 +1456,88 @@ mod tests {
     }
 
     #[test]
-    fn admission_denies_a_tagged_device_with_the_owners_id() {
+    fn admission_needs_an_untagged_owner_on_both_sides() {
+        let local = |id: Value, tags: Value| serde_json::json!({"DNSName":"server.example.","TailscaleIPs":["127.0.0.1"],"UserID":id,"Tags":tags});
+        let who = |id: i64, tags: Value| serde_json::json!({"Node":{"DNSName":"caller.example.","Tags":tags},"UserProfile":{"ID":id}});
+        let tag = || serde_json::json!(["tag:ci"]);
+        let null = || Value::Null;
+        let mine = || local(42.into(), null());
+        let no_profile = serde_json::json!({"Node":{"DNSName":"caller.example."}});
+        for (case, local, caller, admitted) in [
+            ("same owner", mine(), who(42, null()), true),
+            ("no tags left", mine(), who(42, serde_json::json!([])), true),
+            ("other owner", mine(), who(7, null()), false),
+            ("tagged caller", mine(), who(42, tag()), false),
+            (
+                "tagged server",
+                local(42.into(), tag()),
+                who(42, null()),
+                false,
+            ),
+            (
+                "both tagged",
+                local(42.into(), tag()),
+                who(42, tag()),
+                false,
+            ),
+            ("no owners", local(0.into(), null()), who(0, null()), false),
+            ("no profile", mine(), no_profile, false),
+            ("tags not a list", mine(), who(42, "tag:ci".into()), false),
+            (
+                "tag not a name",
+                mine(),
+                who(42, serde_json::json!([7])),
+                false,
+            ),
+        ] {
+            let phone = serde_json::json!({"OS":"iOS","Online":true,"UserID":local["UserID"],"TailscaleIPs":["100.1.2.3"]});
+            let status = serde_json::json!({"Self":local,"Peer":{"phone":phone}});
+            let owned = status["Self"]["UserID"] == 42 && status["Self"]["Tags"].is_null();
+            let (_temporary, daemon, server) = fixture(vec![(200, status), (200, caller)]);
+            let listener = Listener::bind(daemon).unwrap();
+            assert_eq!(listener.online_phones.len(), usize::from(owned), "{case}");
+            let address = "100.64.0.1:54321".parse().unwrap();
+            let checked = listener.admission.check(address);
+            assert_eq!(checked.is_ok(), admitted, "{case}: {checked:?}");
+            assert_eq!(listener.admission.admitted(address), admitted, "{case}");
+            server.join().unwrap();
+        }
+        // a server that cannot read its own tags does not listen.
+        let status = serde_json::json!({"Self":local(42.into(), "tag:server".into())});
+        let (_temporary, daemon, server) = fixture(vec![(200, status)]);
+        assert!(Listener::bind(daemon).is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_device_tagged_after_its_admission_is_refused_within_a_minute() {
         let who = |tags: Value| serde_json::json!({"Node":{"DNSName":"caller.example.","Tags":tags},"UserProfile":{"ID":42}});
         let (_temporary, daemon, server) = fixture(vec![
-            (200, who(serde_json::json!(["tag:ci"]))),
             (200, who(Value::Null)),
+            (200, who(serde_json::json!(["tag:ci"]))),
         ]);
         let admission = Admission {
             daemon,
             owner: 42,
             seen: Mutex::new(HashMap::new()),
         };
-        let address = "100.64.0.1:54321".parse().unwrap();
-        assert!(admission.check(address).is_err());
-        assert!(!admission.admitted(address));
+        let address: SocketAddr = "100.64.0.1:54321".parse().unwrap();
+        let age = |seconds| {
+            let at = Instant::now().checked_sub(Duration::from_secs(seconds));
+            *admission
+                .seen
+                .lock()
+                .unwrap()
+                .get_mut(&address.ip())
+                .unwrap() = at.unwrap();
+        };
         admission.check(address).unwrap();
+        // the daemon is not asked again until the minute is over.
+        age(55);
+        admission.check(address).unwrap();
+        age(60);
+        assert!(!admission.admitted(address));
+        assert!(admission.check(address).is_err());
         server.join().unwrap();
     }
 
