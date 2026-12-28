@@ -95,6 +95,8 @@ public struct ToolItem: Sendable {
     public var skipped = false
     /// The approval an old log holds for this call, by its id.
     public var approval: String?
+    /// A historical approval whose original call was not folded.
+    var approvalEffect: String?
     /// The decision on `approval`; nil when the log has none.
     public var approved: Bool?
     /// How a shell call went, as the server recorded it with the result.

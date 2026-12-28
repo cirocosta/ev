@@ -279,6 +279,10 @@ public struct ToolCall: Decodable, Hashable, Sendable {
         arguments = c.lenient(.arguments, .null)
     }
 
+    init(id: String, name: String) {
+        (self.id, self.name, arguments) = (id, name, .null)
+    }
+
     enum CodingKeys: String, CodingKey { case id, name, arguments }
 }
 
@@ -346,6 +350,8 @@ public struct Message: Decodable, Sendable {
 public struct Approval: Decodable, Hashable, Sendable {
     public var id: String
     public var callID: String
+    var tool: String
+    var effect: String
     /// The subagent whose call it was about, empty for the session's own.
     public var delegation: String
 
@@ -354,10 +360,12 @@ public struct Approval: Decodable, Hashable, Sendable {
         id = c.lenient(.id, "")
         callID = c.lenient(.callID, "")
         delegation = c.lenient(.delegation, "")
+        tool = c.lenient(.tool, "")
+        effect = c.lenient(.effect, "")
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, delegation
+        case id, delegation, tool, effect
         case callID = "call_id"
     }
 }

@@ -83,6 +83,22 @@ struct OldApprovalTests {
         #expect(try Self.calls(transcript).map { ToolPresentation($0).verb } == verbs)
     }
 
+    // swiftlint:disable line_length
+    @Test func aNestedCodemodeApprovalKeepsItsHistory() throws {
+        let transcript = try Self.folded([
+            #"{"seq":13,"type":"codemode.call","codemode_call":{"parent":"code","call":{"id":"nested","name":"write_file","arguments":{}}}}"#,
+            #"{"seq":14,"type":"approval","approval":{"id":"ap-nested","call_id":"nested","tool":"write_file","effect":"Write notes.txt"}}"#,
+            #"{"seq":15,"type":"decision","decision":{"approval":"ap-nested","approved":false}}"#,
+        ])
+        let call = try #require(try Self.calls(transcript).first { $0.call.id == "nested" })
+        #expect(call.call.name == "write_file")
+        #expect(ToolPresentation(call).subject == "Write notes.txt")
+        #expect(!call.isRunning)
+        #expect(ToolPresentation(call).verb.hasPrefix("Denied:"))
+    }
+
+    // swiftlint:enable line_length
+
     /// An approval relayed for a subagent's call names a call of the
     /// child's feed. The parent's own feed gets no row for it.
     @Test func aRelayedApprovalAddsNoRow() throws {
@@ -103,12 +119,13 @@ struct OldApprovalTests {
         for line in [
             #"{"seq":1,"type":"message","message":{"role":"assistant","tool_calls":[\#(made)]}}"#,
             #"{"seq":2,"type":"approval","approval":{"id":"ap","call_id":"a","tool":"subagent"}}"#,
+            #"{"seq":3,"type":"decision","decision":{"approval":"ap","approved":false}}"#,
         ] {
             try transcript.apply(JSONDecoder().decode(Event.self, from: Data(line.utf8)))
         }
         let call = try #require(Self.calls(transcript).first)
         #expect(SubagentCall(call) == nil)
-        #expect(ToolPresentation(call).verb.hasPrefix("Did not"))
+        #expect(ToolPresentation(call).verb == "Denied: schedule agent")
     }
 
     /// A server still lists a session left waiting on an approval as

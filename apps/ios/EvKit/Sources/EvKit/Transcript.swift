@@ -49,6 +49,7 @@ public struct Transcript: Sendable {
     public private(set) var linked = LinkedChildren()
 
     private var toolIndex: [String: Int] = [:]
+    private var approvalIndex: [String: Int] = [:]
     /// A preamble of this turn without calls, and its item: see `prose`.
     private var preamble: (text: String, item: Int)?
     private var inputIndex: [String: Int] = [:]
@@ -153,7 +154,7 @@ public struct Transcript: Sendable {
                 )
             }
         case let .message(m): message(e, m)
-        case let .approval(a): asked(a)
+        case let .approval(a): asked(e, a)
         case let .decision(d): decide(d)
         case let .question(q): ask(e, q)
         case let .answer(a): answer(a)
@@ -264,14 +265,26 @@ public struct Transcript: Sendable {
 
     /// Notes an old log's approval on the call it was about. One relayed
     /// for a subagent's call belongs to the child's feed.
-    private mutating func asked(_ a: Approval) {
+    private mutating func asked(_ e: Event, _ a: Approval) {
         guard a.delegation.isEmpty else { return }
-        updateTool(a.callID) { $0.approval = a.id }
+        if let index = toolIndex[a.callID] {
+            approvalIndex[a.id] = index
+            updateTool(a.callID) { $0.approval = a.id }
+        } else {
+            // Nested code-mode calls aren't folded as tool rows. An approval
+            // alone is not evidence that the call ever started or finished.
+            var tool = ToolItem(call: ToolCall(id: a.callID, name: a.tool))
+            tool.approval = a.id
+            tool.approvalEffect = a.effect
+            tool.interrupted = true
+            toolIndex[a.callID] = items.count
+            approvalIndex[a.id] = items.count
+            append(e, id: "call-\(a.callID)", .tool(tool))
+        }
     }
 
     private mutating func decide(_ d: Decision) {
-        if let (i, found) = toolFor(approval: d.approval) {
-            var tool = found
+        if let i = approvalIndex.removeValue(forKey: d.approval), case var .tool(tool) = items[i].kind {
             tool.approved = d.approved
             touch(i)
             items[i].kind = .tool(tool)
@@ -386,15 +399,6 @@ extension Transcript {
             touch(i)
             items[i].kind = .tool(tool)
         }
-    }
-
-    private func toolFor(approval id: String) -> (Int, ToolItem)? {
-        for i in items.indices.reversed() {
-            if case let .tool(t) = items[i].kind, t.approval == id {
-                return (i, t)
-            }
-        }
-        return nil
     }
 
     private mutating func append(_ e: Event, id: String, _ kind: FeedItem.Kind) {
