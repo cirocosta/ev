@@ -1,6 +1,7 @@
 import AppKit
 @testable import AssistantKit
 @testable import EvAssistant
+import EvKit
 import SwiftUI
 import Testing
 
@@ -156,4 +157,73 @@ func `the composer expands as a line wraps`(width: Double) throws {
     #expect(ui.draft.text == "Keep this text\n")
     try press(.option)
     #expect(ui.draft.text == "Keep this text\n\n")
+}
+
+@MainActor @Test func `a screenshot paste keeps the selected draft text`() throws {
+    let ui = try DraftWindow(width: 600)
+    defer { ui.window.contentView = nil }
+    ui.type("Keep me")
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let image = try #require(Data(
+        base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    ))
+    let editor = try #require(ui.editor as? DraftText)
+    var paste: [Data] = []
+    editor.attach = { paste += $0 }
+    let range = NSRange(location: 0, length: 4)
+    editor.setSelectedRange(range)
+    try #require(board.setData(image, forType: .png))
+    #expect(editor.readSelection(from: board))
+    #expect(paste == [image])
+    #expect(ui.draft.text == "Keep me")
+    #expect(editor.selectedRange() == range)
+    board.clearContents()
+    try #require(board.setString("Text for", forType: .string))
+    #expect(editor.readSelection(from: board))
+    #expect(ui.draft.text == "Text for me")
+    #expect(paste == [image])
+}
+
+@MainActor @Test func `the last attachment can disappear while SwiftUI still holds the row`() throws {
+    let ui = try DraftWindow(width: 600)
+    defer { ui.window.contentView = nil }
+    ui.type("Keep the draft")
+    let draft = ui.draft
+    let first = Attachment(ref: "duplicate", name: "Screenshot 1.png")
+    let second = Attachment(ref: "duplicate", name: "Screenshot 2.png")
+    draft.attachments = [first, second]
+    ui.settle()
+    draft.remove(first, at: 0)
+    ui.settle()
+    draft.remove(first, at: 0)
+    #expect(draft.attachments == [second])
+    draft.remove(second, at: 0)
+    ui.settle()
+    draft.remove(second, at: 0)
+    #expect(draft.attachments.isEmpty)
+    #expect(ui.editor.string == "Keep the draft")
+}
+
+@MainActor @Test func `a TIFF screenshot becomes PNG without a temporary file`() throws {
+    let pixel = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: 2,
+        pixelsHigh: 3,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0,
+    )
+    let tiff = try #require(pixel?.tiffRepresentation)
+    let png = try PasteImage(tiff)
+    #expect(png.suffix == "png")
+    #expect(png.bytes.starts(with: [137, 80, 78, 71]))
+    let result = try #require(NSBitmapImageRep(data: png.bytes))
+    #expect(result.pixelsWide == 2)
+    #expect(result.pixelsHigh == 3)
+    #expect(throws: DaemonError.self) { try PasteImage(Data("wrong".utf8)) }
 }
