@@ -164,6 +164,34 @@ Run `help` at the debugger prompt. Use `next` to step over a call,
 to see remaining resources. `print` evaluates in the current scope
 without running tools.
 
+## Overlap reads in a session
+
+Use `defer` and `resolve` for independent file reads in the server's
+`codemode` tool. A plain `map` over `read_file` runs one call at a time.
+Each `resolve` can run up to four reads at once. Keep each reply
+within 2 MiB after JSON escaping and the combined replies within
+8 MiB. A failed `resolve` returns no partial list.
+
+For a [built-in GitHub read](tools.md#built-in-github-tools), the
+server can overlap calls in a plain `map`. Have the model select
+`get_issue`, then run the program on the next model request.
+Substitute your repository and issue numbers to get a list of titles.
+
+```lisp
+(let repo "owner/repo"
+     (map n [7 12]
+       (get (call "mcp__ev_github__get_issue" {"repository":repo "number":n})
+            "data" "item" "title")))
+```
+
+Use one unconditional `call` per item. Write the tool name as a string
+literal. Build arguments from the item and bindings outside the loop.
+Keep `try-call` out of the body and `defer` and `resolve` out of the
+program. Results stay in input order, but later calls can start
+before an earlier one fails.
+
+`ev lisp run` has no GitHub tools and runs local reads in order.
+
 ## Handle failures
 
 A failed `call` stops the program. For a missing optional file use
