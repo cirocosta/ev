@@ -3,7 +3,7 @@ import Foundation
 
 /// Each operation belongs to the card the person saw. A retry must
 /// name the same operation, including the attempt being resumed.
-package struct QuestionSend: Identifiable, Codable, Sendable, Equatable {
+package struct QuestionSend: Identifiable, OutboxEntry {
     package let target: Target
     package let request: AsyncRequest
     package let summary: String
@@ -11,14 +11,26 @@ package struct QuestionSend: Identifiable, Codable, Sendable, Equatable {
         request.operationID
     }
 
+    var filename: String {
+        id + ".card"
+    }
+
+    var allowsRetry: Bool {
+        !request.takeControl
+    }
+
     var valid: Bool {
         let card = request.target
-        guard !request.takeControl, card.matches(target),
+        if case let .named(id) = target.assistant, !LinkedStatusRequest.validID(id) {
+            return false
+        }
+        guard !target.domain.server.isEmpty, !target.domain.account.isEmpty,
+              !request.takeControl, card.matches(target),
               [id, card.question, target.incarnation, target.session].allSatisfy(LinkedStatusRequest.validID)
         else { return false }
         switch request.action {
         case let .resume(attempt): return LinkedStatusRequest.validID(attempt)
-        case let .reply(answers): return (1 ... 4).contains(answers.count)
+        case let .reply(answers): return Self.valid(answers, for: nil)
         case .close: return true
         }
     }
@@ -31,9 +43,7 @@ package struct QuestionSend: Identifiable, Codable, Sendable, Equatable {
         let questions = card.post.questions
         switch action {
         case let .reply(replies):
-            guard card.status == .open, replies.count == questions.count, !questions.isEmpty,
-                  zip(questions, replies).allSatisfy(Self.validAnswer),
-                  try JSONEncoder().encode(replies).count <= 16 << 10
+            guard card.status == .open, Self.valid(replies, for: questions)
             else { throw DaemonError.invalid("Choose an option or write a short answer for each question.") }
             summary = zip(questions, replies).map { query, answer in
                 query.question + "\n" + query.describe(answer)
@@ -51,14 +61,21 @@ package struct QuestionSend: Identifiable, Codable, Sendable, Equatable {
         guard valid else { throw DaemonError.invalid("Could not verify this question.") }
     }
 
-    private static func validAnswer(_ query: Query, _ answer: Reply) -> Bool {
-        let choices = answer.options
-        if choices.isEmpty {
-            return !answer.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-                answer.text.unicodeScalars.count <= 4000
+    private static func valid(_ answers: [Reply], for questions: [Query]?) -> Bool {
+        guard (1 ... 4).contains(answers.count), questions == nil || questions?.count == answers.count,
+              let data = try? JSONEncoder().encode(answers), data.count <= 16 << 10
+        else { return false }
+        return answers.enumerated().allSatisfy { index, answer in
+            let choices = answer.options
+            if choices.isEmpty {
+                return !answer.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                    answer.text.unicodeScalars.count <= 4000
+            }
+            let query = questions?[index]
+            let count = query?.options.count ?? 5
+            return answer.text.isEmpty && (query?.multiple != false || choices.count == 1) &&
+                choices.allSatisfy { (0 ..< count).contains($0) } && Set(choices).count == choices.count
         }
-        return answer.text.isEmpty && (query.multiple || choices.count == 1) &&
-            choices.allSatisfy(query.options.indices.contains) && Set(choices).count == choices.count
     }
 }
 
