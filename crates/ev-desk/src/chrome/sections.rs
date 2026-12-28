@@ -10,6 +10,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use ev_draw::text::TextStyle;
 use ev_host::Waker;
 use ev_live::summary::Touch;
 use ev_live::{Hub, SessionKey, SessionSnap};
@@ -371,6 +372,8 @@ struct Rows {
     wanted: Vec<Wanted>,
     files_count: String,
     files: Vec<FileRow>,
+    /// Held identity of the formatted Files rows, changed only on rebuild.
+    files_revision: Option<Arc<()>>,
     children_count: String,
     children: Vec<ChildRow>,
     /// The linked sessions' titles are to be read again.
@@ -530,6 +533,7 @@ impl Rows {
                     }
                 })
                 .collect();
+            self.files_revision = (!self.files.is_empty()).then(|| Arc::new(()));
         }
         if summary_part(|o, n| !Arc::ptr_eq(&o.children, &n.children)) {
             any = true;
@@ -1415,8 +1419,65 @@ fn call_rows(ui: &mut Ui, look: &Look, tool: &ToolRow, calls: &mut CallsState) {
     });
 }
 
+/// Per-view witness of the static range; the held token is never a cache
+/// key or dereferenced. It prevents another rebuild from reusing the same
+/// allocation identity while this view still knows the old rows.
+struct FilesCache {
+    revision: Arc<()>,
+    styles: [TextStyle; 3],
+    epoch: u64,
+}
+
+impl FilesCache {
+    fn key(
+        cache: &mut Option<Self>,
+        revision: &Arc<()>,
+        styles: [TextStyle; 3],
+        frame: u64,
+    ) -> u64 {
+        if let Some(prior) = cache.as_ref()
+            && Arc::ptr_eq(&prior.revision, revision)
+            && prior.styles == styles
+        {
+            return prior.epoch;
+        }
+        // The witness and range are each visited once in this view's scope.
+        // The previous range cannot outlive an untouched witness. Avoid a
+        // key collision even if the frame counter wraps to an old epoch.
+        let epoch = if cache.as_ref().is_some_and(|prior| prior.epoch == frame) {
+            frame.wrapping_add(1)
+        } else {
+            frame
+        };
+        *cache = Some(Self {
+            revision: Arc::clone(revision),
+            styles,
+            epoch,
+        });
+        epoch
+    }
+}
+
 /// The files the session touched: where, and what was done.
 fn files(ui: &mut Ui, look: &Look, rows: &Rows) {
+    let Some(revision) = &rows.files_revision else {
+        files_body(ui, look, rows);
+        return;
+    };
+    let frame = ui.stats().frames;
+    let styles = [look.muted, look.text, look.small];
+    let key = FilesCache::key(
+        ui.state::<Option<FilesCache>>(Id::new("files-cache-state")),
+        revision,
+        styles,
+        frame,
+    );
+    ui.cached(Id::new("files-static-body"), key, |ui| {
+        files_body(ui, look, rows)
+    });
+}
+
+fn files_body(ui: &mut Ui, look: &Look, rows: &Rows) {
     for (at, file) in rows.files.iter().enumerate() {
         let row = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
@@ -1555,6 +1616,7 @@ mod tests {
         assert!(rows.update(&snap, place, calls));
         assert_eq!(rows.files.len(), 1);
         let built = rows.files.as_ptr();
+        let token = Arc::clone(rows.files_revision.as_ref().unwrap());
 
         // new facts and a new summary that hold the same lists change
         // nothing: no part is built again
@@ -1562,6 +1624,7 @@ mod tests {
         snap.summary = Arc::new((*snap.summary).clone());
         assert!(!rows.update(&snap, place, calls));
         assert_eq!(rows.files.as_ptr(), built);
+        assert!(Arc::ptr_eq(&token, rows.files_revision.as_ref().unwrap()));
 
         // a file that was touched is a change of the files and of nothing
         // else
@@ -1572,11 +1635,47 @@ mod tests {
         assert_eq!(rows.files[1].name, "b.rs");
         assert_eq!(rows.files[1].dir, "./");
         assert_eq!(rows.tools.as_ptr(), tools);
+        assert!(!Arc::ptr_eq(&token, rows.files_revision.as_ref().unwrap()));
+        let token = Arc::clone(rows.files_revision.as_ref().unwrap());
 
         // the directory the files are written from changed too
         let moved = ("/other", 2, &machine);
         assert!(rows.update(&snap, moved, calls));
         assert_eq!(rows.files[1].dir, "/w/");
+        assert!(!Arc::ptr_eq(&token, rows.files_revision.as_ref().unwrap()));
+    }
+
+    #[test]
+    fn files_cache_witness_is_view_local_and_invalidates_exactly() {
+        let look = Look::new(&Styles::new(&ev_draw::text::FixedShaper));
+        let styles = [look.muted, look.text, look.small];
+        let mut restyled = styles;
+        restyled[1].size += 1.0;
+        let old = Arc::new(());
+        let new = Arc::new(());
+        let (mut first, mut second) = (None, None);
+        assert_eq!(FilesCache::key(&mut first, &old, styles, 0), 0);
+        assert_eq!(FilesCache::key(&mut second, &old, styles, 0), 0);
+        assert_eq!(Arc::strong_count(&old), 3);
+        assert_eq!(FilesCache::key(&mut first, &old, styles, 1), 0);
+        // Different views of one shared row model keep their own witness.
+        assert_eq!(FilesCache::key(&mut first, &new, styles, 1), 1);
+        assert_eq!(FilesCache::key(&mut second, &old, styles, 1), 0);
+        assert_eq!(FilesCache::key(&mut second, &new, restyled, 1), 1);
+        assert_eq!(Arc::strong_count(&old), 1);
+        // A changed input must not reuse the old epoch, even on rollover.
+        assert_eq!(FilesCache::key(&mut first, &new, restyled, 1), 2);
+        assert_eq!(FilesCache::key(&mut first, &new, restyled, u64::MAX), 2);
+        assert_eq!(FilesCache::key(&mut first, &old, styles, 2), 3);
+        let mut wrapped = None;
+        assert_eq!(
+            FilesCache::key(&mut wrapped, &old, styles, u64::MAX),
+            u64::MAX
+        );
+        assert_eq!(FilesCache::key(&mut wrapped, &new, styles, u64::MAX), 0);
+        drop(wrapped);
+        drop(second);
+        assert_eq!(Arc::strong_count(&new), 1);
     }
 
     #[test]
