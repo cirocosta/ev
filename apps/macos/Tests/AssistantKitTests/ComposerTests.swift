@@ -8,6 +8,7 @@ import Testing
 
 private struct DraftSurface: View {
     let book: Notebook
+    private let voice = VoiceController()
     let page: Page
     let view: Conversation
     @FocusState private var focus: ConversationField?
@@ -16,6 +17,7 @@ private struct DraftSurface: View {
         Color.clear
             .safeAreaBar(edge: .bottom) {
                 Composer(book: book, page: page, view: view, draft: page.draft, focus: $focus)
+                    .environment(voice)
                     .frame(maxWidth: 750)
                     .padding(.horizontal, 18).padding(.bottom, 17).padding(.top, 5)
             }
@@ -69,6 +71,33 @@ private struct DraftSurface: View {
         editor.insertText(text, replacementRange: editor.selectedRange())
         settle()
     }
+}
+
+@MainActor @Test func `dictation replaces the current selection as one undoable edit`() throws {
+    let ui = try DraftWindow(width: 440)
+    defer { ui.window.contentView = nil }
+    let insertion = DraftInsertion()
+    insertion.field = try #require(ui.editor as? DraftText)
+    let initial = "Review the café from last week."
+    let editor = ui.editor
+    let undo = try #require(editor.undoManager)
+    ui.draft.text = initial
+    ui.settle()
+    editor.setSelectedRange((initial as NSString).range(of: "café"))
+    #expect(insertion.insert("report", into: ui.draft.text))
+    ui.settle()
+    #expect(ui.draft.text == "Review the report from last week.")
+    undo.undo()
+    ui.settle()
+    #expect(editor.string == initial)
+    #expect(ui.draft.text == initial)
+    undo.redo()
+    #expect(ui.draft.text == "Review the report from last week.")
+    undo.undo()
+    editor.setSelectedRange(NSRange(location: initial.utf16.count - 1, length: 0))
+    #expect(insertion.insert("again", into: ui.draft.text))
+    #expect(ui.draft.text == "Review the café from last week again.")
+    #expect(!insertion.insert("stale", into: initial))
 }
 
 @MainActor @Test(arguments: [320.0, 750.0])

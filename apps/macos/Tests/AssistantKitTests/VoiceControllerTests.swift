@@ -42,7 +42,10 @@ private final class PageAudio {
     func context(
         using room: (any RoomLink)? = nil, check: @escaping () async throws -> Void = {},
     ) -> VoiceController.Context {
-        VoiceController.Context(page: page, draft: draft, link: room ?? link, check: check) { self.visible }
+        VoiceController.Context(page: page, draft: draft, link: room ?? link, check: check, insert: { [draft] words in
+            draft.text += (draft.text.isEmpty ? "" : " ") + words
+            return true
+        }, valid: { self.visible })
     }
 }
 

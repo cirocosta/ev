@@ -28,6 +28,7 @@ struct Composer: View {
     @Bindable var draft: Draft
     @FocusState.Binding var focus: ConversationField?
     @Environment(\.appearsActive) private var active
+    @State private var insertion = DraftInsertion()
     @State private var choosingImage = false
     @State private var editingUnconfirmed = false
     @State private var confirmStop = false
@@ -134,7 +135,7 @@ struct Composer: View {
                 .padding(.horizontal, 5)
                 .hidden()
                 .overlay {
-                    DraftEditor(text: $draft.text, title: book.title, attach: paste) {
+                    DraftEditor(text: $draft.text, title: book.title, insertion: insertion, attach: paste) {
                         if writable, view.question != nil {
                             focus = .answer(0)
                         } else {

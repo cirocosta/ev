@@ -25,6 +25,7 @@ final class VoiceController {
         let draft: Draft
         let link: any RoomLink
         let check: () async throws -> Void
+        let insert: (String) -> Bool
         let valid: () -> Bool
     }
 
@@ -126,7 +127,9 @@ final class VoiceController {
 
     func finishDictating() {
         if stage == .preparing {
-            return stop()
+            stop()
+            notice = "Press and hold the microphone, then speak when Dictating appears."
+            return
         }
         guard stage == .recording else { return }
         let id = ticket
@@ -142,11 +145,13 @@ final class VoiceController {
 
     private func complete(_ problem: String?) {
         let words = partial.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let draft = context?.draft, !words.isEmpty, !draft.busy, draft.pending == nil {
-            if draft.text.last?.isWhitespace == false {
-                draft.text += " "
+        if let context, !words.isEmpty {
+            let draft = context.draft
+            if draft.busy || draft.pending != nil || !context.insert(words) {
+                stop()
+                notice = "The draft changed. Copy your dictation to keep it.\n\(words)"
+                return
             }
-            draft.text += words
         }
         stop()
         notice = problem ?? (words.isEmpty ? "No speech detected." : nil)
@@ -213,5 +218,12 @@ final class VoiceController {
         tail = LiveRoom.Tail()
         owner = nil
         notice = nil
+    }
+
+    func deactivate() {
+        guard busy else { return }
+        let wasDictating = dictating
+        stop()
+        notice = wasDictating ? "Dictation stopped when you left ev." : "Live Voice stopped when you left ev."
     }
 }
