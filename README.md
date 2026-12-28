@@ -60,9 +60,9 @@ ev show --remote build --transcript --last 1 assistant
 ## Build locally
 
 Install Git, CMake, a C/C++ compiler and [rustup](https://rustup.rs/).
-On macOS, install the Xcode command line tools. Cargo needs Git access
-to the private [ev-ui](https://github.com/cirocosta/ev-ui) repository.
-The checkout pins the Rust toolchain and the toolkit revision.
+On macOS, install the Xcode command line tools. Cargo fetches the
+pinned Git revision of [ev-ui](https://github.com/cirocosta/ev-ui) over
+HTTPS. The checkout also pins the Rust toolchain.
 
 Run these commands at the repository root.
 
