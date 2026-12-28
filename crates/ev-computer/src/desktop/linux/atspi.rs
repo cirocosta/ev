@@ -8,6 +8,8 @@ use zbus::{
     zvariant::{OwnedObjectPath, OwnedValue, Type},
 };
 type Object = (String, OwnedObjectPath);
+/// The path of the reference that stands for no object.
+const NULL: &str = "/org/a11y/atspi/null";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 #[derive(Clone, PartialEq)]
 struct Identity {
@@ -426,7 +428,9 @@ impl Atspi {
                     return Err(Failure::new("LIMIT_EXCEEDED", "too many windows"));
                 }
                 match self.window(&app, index) {
-                    Ok(node) => windows.push(node),
+                    Ok(Some(node)) => windows.push(node),
+                    // the app says it has no window there any more.
+                    Ok(None) => {}
                     Err(e) => {
                         let busy = e.code == "TIMEOUT";
                         self.unread(&app, e, &mut unread)?;
@@ -439,9 +443,12 @@ impl Atspi {
         }
         Ok(json!({"windows":windows,"unread":unread}))
     }
-    fn window(&mut self, app: &Object, index: usize) -> Result<Node> {
+    fn window(&mut self, app: &Object, index: usize) -> Result<Option<Node>> {
         let index = i32::try_from(index).map_err(error)?;
         let object: Object = self.call(app, ACCESSIBLE, "GetChildAtIndex", &(index,))?;
+        if object.1.as_str() == NULL {
+            return Ok(None);
+        }
         let object = self.owner(&object)?;
         let id = self.remember(&object, &object)?;
         let mut node = self.node(&id)?;
@@ -449,17 +456,14 @@ impl Atspi {
         // requires to equal the client's _NET_WM_PID.
         node.pid = self.refs.get(&id).map(|identity| identity.pid);
         node.app_path = node.pid.and_then(executable);
-        Ok(node)
+        Ok(Some(node))
     }
-    /// Go on without a window that `app` could not give. A stale one has
-    /// closed. Otherwise the pid of a running app goes in `unread`, since
-    /// this listing may lack windows that it has.
+    /// Go on without a window that `app` could not give. If the app has
+    /// exited it has none. Otherwise its pid goes in `unread`, since this
+    /// listing may lack windows that it has.
     fn unread(&self, app: &Object, failure: Failure, unread: &mut Vec<u32>) -> Result<()> {
         if failure.code == "LIMIT_EXCEEDED" || failure.reset && failure.code != "TIMEOUT" {
             return Err(failure);
-        }
-        if failure.code == "STALE_REF" {
-            return Ok(());
         }
         match self.pid(app) {
             Ok(pid) if !unread.contains(&pid) => unread.push(pid),
@@ -898,6 +902,8 @@ mod tests {
         Hangs,
         /// Its window closed: the bus gives a null object.
         Closes,
+        /// Its window goes between two calls that ask about it.
+        Vanishes,
         Exits,
         /// Another object took its window's place.
         Changes,
@@ -936,10 +942,13 @@ mod tests {
                 bus.reply(&header, &object(app, ROOT))
             }
             "GetChildAtIndex" if to == "test.app2" && second == Second::Closes => {
-                bus.reply(&header, &object("", "/org/a11y/atspi/null"))
+                bus.reply(&header, &object("", NULL))
             }
             "GetChildAtIndex" => bus.reply(&header, &object(&to, "/window")),
             "GetApplication" => bus.reply(&header, &object(&to, ROOT)),
+            "GetRoleName" if to == "test.app2" && second == Second::Vanishes => {
+                bus.reply_error(&header, "org.freedesktop.DBus.Error.UnknownObject", &"")
+            }
             "GetRoleName" if to == "test.app2" && second == Second::Changes => {
                 bus.reply(&header, &"dialog")
             }
@@ -1014,6 +1023,7 @@ mod tests {
                 (Second::Hangs, &["test.app1", "test.app3"], vec![pid]),
                 (Second::Closes, &["test.app1", "test.app3"], vec![]),
                 (Second::Exits, &["test.app1", "test.app3"], vec![]),
+                (Second::Vanishes, &["test.app1", "test.app3"], vec![pid]),
             ] {
                 *second.lock().unwrap() = now;
                 let (windows, missed) = listed(apps);
@@ -1034,6 +1044,7 @@ mod tests {
             for (now, code) in [
                 (Second::Hangs, "TIMEOUT"),
                 (Second::Exits, "STALE_REF"),
+                (Second::Vanishes, "STALE_REF"),
                 (Second::Changes, "STALE_REF"),
             ] {
                 *second.lock().unwrap() = now;
