@@ -181,9 +181,11 @@ wait_for_reply "$reply/receipt"
 * `queued` means the server accepted the input. Repeat the lookup.
 * `delivered` means it entered the conversation. A turn can still
   fail. Wait only when the record supplies a turn ID.
-* `consumed` covers a shell or compaction request handled outside the
-  normal conversation. `discarded` means the input left the queue
-  without delivery.
+* `consumed` means a separate turn took a shell or compaction request.
+  If you pass that input ID to `ev wait --turn`, it exits 1 and names
+  the turn in the diagnostic. Wait with the reported turn ID. Do not
+  run the command again.
+* `discarded` means the input left the queue without delivery.
 
 ## Resume an interrupted delivery
 

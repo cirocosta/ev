@@ -2140,9 +2140,8 @@ fn submit_until(
             }
             return match status.state {
                 command::InputState::Queued | command::InputState::Delivered { .. } => Ok(()),
-                command::InputState::Discarded { .. } | command::InputState::Consumed { .. } => {
-                    Err(discarded_input())
-                }
+                command::InputState::Consumed { .. } => Err(consumed_input(None)),
+                command::InputState::Discarded { .. } => Err(discarded_input()),
             };
         }
         let finish = |error| {
@@ -2162,6 +2161,26 @@ fn submit_until(
             return Err(finish(error.into()));
         }
     }
+}
+
+fn retired_input(state: &ev_protocol::State, input: &str) -> Error {
+    // shell and compaction handoffs use a discard record. the fold
+    // checks the original input as well as the reason for removing it.
+    match state.input_status(input) {
+        Some((_, command::InputState::Consumed { .. })) => consumed_input(state.turn.as_deref()),
+        _ => discarded_input(),
+    }
+}
+
+fn consumed_input(turn: Option<&str>) -> Error {
+    let message = match turn {
+        Some(id) => format!(
+            "a separate turn consumed this input. Wait with --turn {}",
+            ev_remote::ssh::shell_quote(&single_line(id))
+        ),
+        None => "a separate turn consumed this input".into(),
+    };
+    Error::Turn("consumed".into(), message)
 }
 
 fn discarded_input() -> Error {
@@ -2266,7 +2285,7 @@ fn follow_turn(
                     .as_ref()
                     .is_some_and(|discard| discard.input == input.id) =>
             {
-                return Err(discarded_input());
+                return Err(retired_input(&state, &input.id));
             }
             TYPE_TURN_END if owned => {
                 observe(&event)?;
