@@ -105,6 +105,42 @@ fn rate_limited_watches_stop_at_the_deadline_without_polling_again() {
 }
 
 #[test]
+fn cancellation_ends_two_concurrent_watches_during_backoff() {
+    let fixture = Fixture::start(|world, request, url| {
+        if request.path == PULL {
+            return Reply::Headers(429, "Retry-After: 60\r\n".into(), json!({}));
+        }
+        github(world, request, url)
+    });
+    let home = home();
+    let mcp = tools(&fixture, &home);
+    let cancel = AtomicBool::new(false);
+    let args = json!({"repository": "o/r", "number": 3, "seen": "prior", "wait_seconds": 5});
+    std::thread::scope(|scope| {
+        let start = || mcp.call("watch_pull_request", &args, &cancel);
+        let first = scope.spawn(start);
+        let second = scope.spawn(start);
+        let started = Instant::now();
+        while fixture.count("GET", PULL) < 2 {
+            assert!(started.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Three normal poll intervals, while neither watch may retry.
+        std::thread::sleep(Duration::from_millis(150));
+        cancel.store(true, Ordering::Release);
+        ev_provider::wake_cancelled();
+        for watch in [first, second] {
+            assert!(matches!(
+                watch.join().unwrap(),
+                Err(ev_mcp::Error::Cancelled(_))
+            ));
+        }
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(fixture.count("GET", PULL), 2);
+    });
+}
+
+#[test]
 fn rate_limit_on_a_check_prevents_the_closing_pull_read() {
     fn limited(world: &mut World, request: &Request, url: &str) -> Reply {
         if request.path.ends_with("/status") {
@@ -316,6 +352,58 @@ fn a_failed_check_read_does_not_wake_the_watch() {
     assert_eq!(same["changed"], false);
     assert_eq!(same["version"], first["version"]);
     assert!(fixture.count("GET", PULL) > 6);
+}
+
+#[test]
+fn watch_etags_stay_in_scope_and_a_denial_discards_the_answer() {
+    fn scoped(world: &mut World, request: &Request, _: &str) -> Reply {
+        if request.path == "/user" {
+            return Reply::Json(200, json!({"login": request.authorization}));
+        }
+        assert_eq!(request.method, "GET");
+        let expected = world.extra["etag"].as_str();
+        assert_eq!(request.etag.as_deref(), expected);
+        if world.extra["denied"] == true {
+            Reply::Json(403, json!({"message": "access revoked"}))
+        } else {
+            Reply::Headers(200, "ETag: \"scope\"\r\n".into(), json!({"id": 3}))
+        }
+    }
+    let fixture = Fixture::start(scoped);
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    let cache = Arc::new(Mutex::new(WatchCache::default()));
+    run(async {
+        let access = |repo| {
+            service.access_with_refresh(
+                "o",
+                repo,
+                service.settings().unwrap(),
+                false,
+                Some(cache.clone()),
+            )
+        };
+        let pull = |access| service.get(access, "/pulls/3", &[], "the pull request");
+        let first = access("r").await.unwrap();
+        pull(&first).await.unwrap();
+        fixture.world.lock().unwrap().extra = json!({"etag": "\"scope\"", "denied": true});
+        assert_eq!(
+            pull(&first).await.err().unwrap().code,
+            crate::ErrorCode::Forbidden
+        );
+        fixture.world.lock().unwrap().extra = json!({});
+        pull(&first).await.unwrap();
+        configure(home.path(), &fixture.url, "t1", &["o/r", "o/s"]);
+        let other_repo = access("s").await.unwrap();
+        pull(&other_repo).await.unwrap();
+        configure(home.path(), &fixture.url, "t2", &["o/r"]);
+        let other_account = access("r").await.unwrap();
+        pull(&other_account).await.unwrap();
+        let before = fixture.count("GET", PULL);
+        configure(home.path(), &fixture.url, "t2", &["o/s"]);
+        assert!(access("r").await.is_err());
+        assert_eq!(fixture.count("GET", PULL), before);
+    });
 }
 
 #[test]
