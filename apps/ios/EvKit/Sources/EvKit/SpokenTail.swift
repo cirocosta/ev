@@ -12,6 +12,10 @@ public extension LiveRoom {
             for line in lines where !named(line.key) {
                 held.append(line)
             }
+            // Keep at most the server's transcript window during a stalled replay.
+            if held.count > 64 {
+                held.removeFirst(held.count - 64)
+            }
         }
 
         /// Retires lines in the same update that installs their rows.

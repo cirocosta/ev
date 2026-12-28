@@ -191,3 +191,15 @@ private func spoken(_ t: Transcript) -> [String] {
     let answer = try both.note(window(true), room: room, bothSides: true)
     #expect(answer == finished)
 }
+
+@Test func aStalledJournalHoldsOnlyOneCaptionWindow() {
+    let room = LiveRoom.Identity(room: "r", generation: 1)
+    var tail = LiveRoom.Tail()
+    for index in 1 ... 70 {
+        let key = LiveRoom.LineKey(room: room, id: "t\(index)")
+        tail.hold([.init(key: key, text: "unpublished")]) { _ in false }
+    }
+    #expect(tail.held.count == 64)
+    #expect(tail.held.first?.key.id == "t7")
+    #expect(tail.held.last?.key.id == "t70")
+}

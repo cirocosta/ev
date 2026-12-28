@@ -28,6 +28,7 @@ import Testing
             cursor: UInt64(rows.count),
             rows: rows,
             voiceKeys: [:].keys,
+            endedRooms: [:].keys,
             reply: nil,
             question: nil,
             cards: [],

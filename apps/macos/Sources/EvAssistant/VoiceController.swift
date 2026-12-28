@@ -217,7 +217,7 @@ final class VoiceController: NSObject {
 
     func published(_ view: Conversation, page: UUID) {
         if owner == page, !tail.held.isEmpty {
-            tail.show(through: view.cursor, named: view.voiceKeys.contains)
+            tail.show(through: view.cursor, named: view.settles)
         }
     }
 

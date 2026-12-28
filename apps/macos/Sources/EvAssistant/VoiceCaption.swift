@@ -11,8 +11,8 @@ extension VoiceController {
     /// even before onChange has retired their copies from the tail.
     func captions(for view: Conversation, page: UUID) -> [VoiceCaption] {
         guard owner == page else { return [] }
-        var lines = tail.held.filter { !view.voiceKeys.contains($0.key) }
-        for line in call.partials where !view.voiceKeys.contains(line.key) {
+        var lines = tail.held.filter { !view.settles($0.key) }
+        for line in call.partials where !view.settles(line.key) {
             if !lines.contains(where: { $0.key == line.key }) {
                 lines.append(line)
             }
