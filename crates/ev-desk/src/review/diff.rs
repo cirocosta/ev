@@ -266,6 +266,18 @@ impl RowList for Rows {
         let file = self.file_at(at)?;
         self.files.get(file)?.get(at - self.starts[file])
     }
+
+    fn walk(&self, range: Range<usize>) -> impl Iterator<Item = Item> {
+        let from = self.file_at(range.start).unwrap_or(self.files.len());
+        let to = self.starts.partition_point(|&start| start < range.end);
+        let to = to.clamp(from, self.files.len());
+        let files = (from..to).zip(self.files.range(from..to));
+        files.flat_map(move |(at, file)| {
+            let span = self.span(at);
+            let rows = span.start.max(range.start)..span.end.min(range.end);
+            rows.filter_map(move |row| file.get(row - span.start))
+        })
+    }
 }
 
 pub(super) struct Draw(Arc<ShapeCache>);
@@ -1652,6 +1664,46 @@ mod tests {
             },
             ..Patch::default()
         })
+    }
+
+    #[test]
+    fn a_walk_yields_the_rows_that_get_yields() {
+        let patch = Arc::new(rows_of(vec![
+            hunk(1, 2, "", &[" a", "-b", "+c"]),
+            hunk(9, 2, "", &["-x", "-y", "+z"]),
+        ]));
+        let file = |at: u64, notes: usize, patch: Option<&Arc<PreparedPatch>>| FileRows {
+            title: Arc::new(FileTitle {
+                path: "a.py".into(),
+                added: 1,
+                removed: 1,
+                ruled: false,
+            }),
+            heading: at * 100,
+            rev: 1,
+            first: at * 100 + 1,
+            notes: vec!["note".into(); notes],
+            patch: patch.cloned(),
+            split: at.is_multiple_of(2),
+            ready: true,
+        };
+        let rows = Rows::new(vec![
+            file(1, 0, None),
+            file(2, 0, Some(&patch)),
+            file(3, 1, None),
+            file(4, 2, Some(&patch)),
+            file(5, 0, None),
+        ]);
+        let ids = |items: Vec<Item>| items.iter().map(Item::id).collect::<Vec<_>>();
+        for rows in [&rows, &Rows::default()] {
+            for start in 0..rows.len() + 2 {
+                for end in start..rows.len() + 3 {
+                    let walked = ids(rows.walk(start..end).collect());
+                    let got = ids((start..end).filter_map(|at| rows.get(at)).collect());
+                    assert_eq!(walked, got, "{start}..{end}");
+                }
+            }
+        }
     }
 
     #[test]
