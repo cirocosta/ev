@@ -27,6 +27,7 @@ struct Composer: View {
     let view: Conversation
     @Bindable var draft: Draft
     @FocusState.Binding var focus: ConversationField?
+    @Environment(\.appearsActive) private var active
     @State private var choosingImage = false
     @State private var editingUnconfirmed = false
     @State private var confirmStop = false
@@ -39,6 +40,18 @@ struct Composer: View {
 
     private var canSend: Bool {
         writable && page.view?.question == nil && draft.pending == nil && !draft.busy && draft.hasContent
+    }
+
+    private var canStop: Bool {
+        writable && !stopping && !draft.busy && view.turn != nil && page.view?.turn == view.turn
+    }
+
+    private var stopCommand: StopTurn? {
+        guard active, canStop, !confirmStop, let turn = view.turn else { return nil }
+        return StopTurn(page: page.id, turn: turn) {
+            guard NSApp.keyWindow?.isSheet == false else { return }
+            stop(takeControl: false)
+        }
     }
 
     var body: some View {
@@ -74,6 +87,7 @@ struct Composer: View {
         }
         .padding(.horizontal, 13).padding(.vertical, 10)
         .glassEffect(.regular, in: .rect(cornerRadius: 23))
+        .focusedSceneValue(\.stopTurn, stopCommand)
         .fileImporter(isPresented: $choosingImage, allowedContentTypes: [.jpeg, .png, .gif]) { result in
             guard writable else { return }
             switch result {
@@ -123,8 +137,8 @@ struct Composer: View {
                         Image(systemName: "stop.fill").font(.system(size: 12)).frame(width: 30, height: 30)
                             .background(.quaternary, in: .circle)
                     }
-                    .buttonStyle(.plain).disabled(stopping || !writable)
-                    .accessibilityLabel("Stop turn").help("Stop this turn")
+                    .buttonStyle(.plain).disabled(!canStop)
+                    .accessibilityLabel("Stop turn").help("Stop this turn (Command-Period)")
                 }
                 if view.question == nil, view.turn == nil || draft.hasContent {
                     Button(action: send) {
@@ -207,7 +221,7 @@ struct Composer: View {
     }
 
     private func stop(takeControl: Bool) {
-        guard writable, !stopping, view.turn != nil, page.view?.turn == view.turn else { return }
+        guard canStop else { return }
         stopping = true
         Task {
             defer { stopping = false }

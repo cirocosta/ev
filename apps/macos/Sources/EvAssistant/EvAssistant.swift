@@ -54,6 +54,7 @@ struct EvAssistant: App {
                     .keyboardShortcut("n")
                     .disabled(book.catalog == nil || book.suspended)
             }
+            TurnCommands()
             CommandGroup(after: .sidebar) {
                 Button(tasks ? "Hide Tasks" : "Show Tasks") { tasks.toggle() }
                     .keyboardShortcut("t", modifiers: [.option, .command])
@@ -62,6 +63,32 @@ struct EvAssistant: App {
                 }
                 .keyboardShortcut("r")
             }
+        }
+    }
+}
+
+struct StopTurn: Equatable {
+    let page: UUID
+    let turn: String
+    let run: @MainActor () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.page == rhs.page && lhs.turn == rhs.turn
+    }
+}
+
+extension FocusedValues {
+    @Entry var stopTurn: StopTurn?
+}
+
+private struct TurnCommands: Commands {
+    @FocusedValue(\.stopTurn) private var stop
+
+    var body: some Commands {
+        CommandGroup(after: .newItem) {
+            Button("Stop Turn") { stop?.run() }
+                .keyboardShortcut(".")
+                .disabled(stop == nil)
         }
     }
 }
