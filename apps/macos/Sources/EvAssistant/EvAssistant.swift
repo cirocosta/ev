@@ -4,11 +4,17 @@ import SwiftUI
 @MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate {
     let book = Notebook()
+    let voice = VoiceController()
     private var quitting = false
+
+    func applicationWillResignActive(_: Notification) {
+        voice.deactivate()
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !quitting else { return .terminateLater }
         quitting = true
+        voice.leave()
         let release = Task {
             await book.daemon.releaseControls()
             finish(sender)
@@ -43,6 +49,7 @@ struct EvAssistant: App {
     var body: some Scene {
         Window("ev Assistant", id: "assistant") {
             Home(book: book, editor: $editor, sidebar: $sidebar, tasks: $tasks)
+                .environment(delegate.voice)
                 .frame(minWidth: 510, minHeight: 480)
         }
         .defaultSize(width: 780, height: 820)
@@ -59,6 +66,7 @@ struct EvAssistant: App {
                     .disabled(book.catalog == nil || book.suspended)
             }
             TurnCommands()
+            VoiceCommands()
             CommandGroup(after: .sidebar) {
                 Button(tasks ? "Hide Tasks" : "Show Tasks") { tasks.toggle() }
                     .keyboardShortcut("t", modifiers: [.option, .command])
@@ -99,6 +107,7 @@ private struct TurnCommands: Commands {
 
 struct Home: View {
     let book: Notebook
+    @Environment(VoiceController.self) private var voice
     @Binding var editor: ProfileEdit?
     @Binding var sidebar: Bool
     @Binding var tasks: Bool
@@ -238,6 +247,23 @@ struct Home: View {
             }
         }
         .onChange(of: book.selection) { details = false }
+        .onChange(of: book.page?.id) { _, current in
+            if voice.owner != current {
+                voice.leave()
+            }
+        }
+        .onChange(of: book.writable && book.page?.view?.closed == false) { _, ready in
+            if !ready, voice.busy {
+                voice.stop()
+                voice.notice = "Voice stopped. The chapter is no longer connected."
+            }
+        }
+        .onChange(of: book.page?.view?.lineage) { old, new in
+            if old != nil, old != new {
+                voice.leave()
+            }
+        }
+        .onDisappear { voice.leave() }
     }
 
     @ViewBuilder private var content: some View {
@@ -307,8 +333,16 @@ struct Banner: View {
 }
 
 struct Mark: View {
-    private static let waves: NSImage = Bundle.main.url(forResource: "ev", withExtension: "icns")
-        .flatMap { NSImage(contentsOf: $0) } ?? NSApplication.shared.applicationIconImage
+    private static let waves: NSImage = {
+        if let url = Bundle.main.url(forResource: "ev", withExtension: "icns"), let icon = NSImage(contentsOf: url) {
+            return icon
+        }
+        // Xcode and swift run can launch the executable outside the bundle.
+        let source = URL(filePath: #filePath).deletingLastPathComponent()
+        let file = source.appending(path: "../../../../packaging/macos/ev.icns").standardizedFileURL
+        return NSImage(contentsOf: file) ?? NSApplication.shared.applicationIconImage
+    }()
+
     var size: CGFloat
 
     var body: some View {
