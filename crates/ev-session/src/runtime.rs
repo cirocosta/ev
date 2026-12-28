@@ -1664,6 +1664,7 @@ impl Session {
                     delay_ms: delay.as_millis().try_into().unwrap_or(u64::MAX),
                     reason,
                 };
+                owner.provider_retry = Some((retry.clone(), Instant::now()));
                 let live = frame(
                     "live",
                     "live",
@@ -1681,6 +1682,7 @@ impl Session {
                     self.latch_thinking_error(&mut owner, error);
                     return;
                 }
+                owner.provider_retry = None;
                 let offset = owner.partial.len();
                 owner.partial.push_str(&delta);
                 if lock(&self.subscribers).senders.is_empty() {
@@ -1862,6 +1864,7 @@ impl Session {
     pub(crate) fn activity(&self, activity: &str) {
         let mut owner = lock(&self.inner);
         owner.activity = activity.into();
+        owner.provider_retry = None;
         self.summary_changed();
         self.broadcast(
             &mut owner,
@@ -1935,6 +1938,7 @@ impl Session {
             "done"
         };
         owner.activity.clear();
+        owner.provider_retry = None;
         self.summary_changed();
         if interrupted && owner.state.view.delegations().iter().any(|d| !d.paused) {
             self.append(
@@ -2523,10 +2527,20 @@ mod compaction_tests {
                 .unwrap()
                 .contains("attempt 2,")
         );
+        let late = session.subscribe(0).unwrap();
+        let retry = &late.live["live"]["status"]["provider_retry"];
+        assert_eq!(retry["attempt"], 2);
+        assert_eq!(retry["reason"], "overloaded");
+        assert!(
+            retry["delay_ms"]
+                .as_u64()
+                .is_some_and(|delay| delay > 0 && delay <= 2000)
+        );
         let events = session.events();
         assert!(events.iter().any(|e| e["thinking"]["interrupted"] == true));
         session.progress(Progress::Text("replacement".into()));
         assert_eq!(lock(&session.inner).partial, "replacement");
+        assert!(session.subscribe(0).unwrap().live["live"]["status"]["provider_retry"].is_null());
         // a full subscriber must reconnect rather than miss the offset reset.
         for _ in 0..1024 {
             session.broadcast(
