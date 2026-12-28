@@ -82,13 +82,13 @@ impl Paths {
     }
 
     pub fn restart(&self, client: &Client, force: bool) -> Result<()> {
-        match client.info() {
-            Ok(_) if !force && !Self::replaceable(client)? => {
+        match shutdown_probe(client) {
+            Ok(()) if !force && !Self::replaceable(client)? => {
                 return Err(Error::Message(
                     "the local server has active work; finish it or use ev restart --force".into(),
                 ));
             }
-            Ok(_) => self.stop(client)?,
+            Ok(()) => self.stop(client)?,
             Err(error) if absent(&error) => {}
             Err(error) => return Err(error.into()),
         }
@@ -119,18 +119,12 @@ impl Paths {
         let child = detached.0.as_mut().expect("owned detached child");
         let until = Instant::now() + Duration::from_secs(15);
         loop {
-            if let Ok(info) = client.info() {
-                if info.api == ev_protocol::API {
-                    return Ok(());
-                }
-                return Err(Error::Message(format!(
-                    "server started with incompatible API {}",
-                    info.api
-                )));
+            if startup_ready(client)? {
+                return Ok(());
             }
             if let Some(status) = child.try_wait()? {
                 // a concurrent launcher may have acquired the daemon lock first.
-                if client.info().is_ok() {
+                if startup_ready(client)? {
                     return Ok(());
                 }
                 return Err(Error::Message(format!(
@@ -161,7 +155,7 @@ impl Paths {
     }
 
     pub fn stop(&self, client: &Client) -> Result<()> {
-        match client.info() {
+        match shutdown_probe(client) {
             Err(error) if absent(&error) => return Ok(()),
             result => {
                 result?;
@@ -175,7 +169,7 @@ impl Paths {
         }
         let until = Instant::now() + Duration::from_secs(15);
         while Instant::now() < until {
-            match client.info() {
+            match shutdown_probe(client) {
                 Err(ev_client::Error::Io(error)) if gone(&error) => {
                     if self.daemon_released()? {
                         return Ok(());
@@ -183,7 +177,7 @@ impl Paths {
                     std::thread::sleep(Duration::from_millis(40));
                 }
                 Err(error) => return Err(error.into()),
-                Ok(_) => std::thread::sleep(Duration::from_millis(40)),
+                Ok(()) => std::thread::sleep(Duration::from_millis(40)),
             }
         }
         Err(Error::Message(format!(
@@ -208,6 +202,30 @@ impl Paths {
             Err(rustix::io::Errno::WOULDBLOCK) => Ok(false),
             Err(error) => Err(std::io::Error::from(error).into()),
         }
+    }
+}
+
+fn startup_ready(client: &Client) -> Result<bool> {
+    match client.info() {
+        Ok(info) if info.api == ev_protocol::API => Ok(true),
+        Ok(info) => Err(Error::Message(format!(
+            "server started with incompatible API {}",
+            info.api
+        ))),
+        Err(error) if error.reason() == Some("provider_settings") => Err(Error::Message(format!(
+            "{}. The server is running. Use ev stop and correct the provider settings.",
+            Error::from(error)
+        ))),
+        Err(_) => Ok(false),
+    }
+}
+
+// /v1/info also reads model defaults. a failure there still proves
+// the daemon is listening, including while it drains a shutdown.
+fn shutdown_probe(client: &Client) -> std::result::Result<(), ev_client::Error> {
+    match client.info() {
+        Err(error) if error.reason() == Some("provider_settings") => Ok(()),
+        result => result.map(|_| ()),
     }
 }
 
@@ -452,6 +470,40 @@ mod tests {
             fixture.join().unwrap();
             stop.join().unwrap();
         }
+    }
+
+    #[test]
+    fn shutdown_polls_through_a_provider_read_error_only() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = in_dir(root.path());
+        let listener = UnixListener::bind(root.path().join("ev.sock")).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let fixture = std::thread::spawn(move || {
+            let broken =
+                r#"{"code":"unavailable","reason":"provider_settings","error":"cannot read"}"#;
+            for (request, status, body) in [
+                (
+                    "GET /v1/info",
+                    400,
+                    r#"{"code":"invalid","error":"another problem"}"#,
+                ),
+                ("GET /v1/info", 503, broken),
+                ("POST /v1/shutdown", 200, "{}"),
+                ("GET /v1/info", 503, broken),
+            ] {
+                write!(
+                    accept(&listener, request).get_mut(),
+                    "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let client = paths.client("shutdown-test");
+        let error = paths.stop(&client).unwrap_err().to_string();
+        assert!(error.contains("another problem"), "{error}");
+        paths.stop(&client).unwrap();
+        fixture.join().unwrap();
     }
 
     #[test]
