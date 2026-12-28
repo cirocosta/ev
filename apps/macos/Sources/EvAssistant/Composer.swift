@@ -86,7 +86,12 @@ struct Composer: View {
             field
         }
         .padding(.horizontal, 13).padding(.vertical, 10)
-        .glassEffect(.regular, in: .rect(cornerRadius: 23))
+        .background {
+            let surface = RoundedRectangle(cornerRadius: 15)
+            surface.fill(.background)
+                .shadow(color: .black.opacity(0.065), radius: 13, y: 3)
+                .overlay(surface.strokeBorder(.separator.opacity(0.65)))
+        }
         .focusedSceneValue(\.stopTurn, stopCommand)
         .fileImporter(isPresented: $choosingImage, allowedContentTypes: [.jpeg, .png, .gif]) { result in
             guard writable else { return }
@@ -110,25 +115,52 @@ struct Composer: View {
     }
 
     private var field: some View {
-        HStack(alignment: .bottom, spacing: 10) {
+        ComposerLayout {
             Button("Attach Image", systemImage: "plus") { choosingImage = true }
                 .buttonStyle(.plain).labelStyle(.iconOnly).font(.system(size: 18))
                 .frame(width: 24, height: 30)
                 .help("Attach a PNG, JPEG or GIF to this chapter")
                 .disabled(!writable || draft.pending != nil || draft.busy || draft.attachments.count >= 8)
-            TextField("Message \(book.title)", text: $draft.text, axis: .vertical)
-                .textFieldStyle(.plain).font(.system(size: 15))
-                .lineLimit(1 ... 10).padding(.vertical, 6)
-                .accessibilityIdentifier("composer")
-                .focused($focus, equals: .message)
-                .disabled(draft.pending != nil || draft.busy || view.closed)
-                .onSendReturn {
-                    if writable, view.question != nil {
-                        focus = .answer(0)
-                    } else {
-                        send()
+            // Match TextEditor's five-point line fragment padding. The
+            // zero-width space gives a trailing newline its own line.
+            Text(draft.text + "\u{200B}")
+                .lineLimit(1 ... 10)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 5)
+                .hidden()
+                .overlay {
+                    TextEditor(text: $draft.text)
+                        .scrollContentBackground(.hidden)
+                        .accessibilityLabel("Message \(book.title)")
+                        .accessibilityIdentifier("composer")
+                        .focused($focus, equals: .message)
+                        .disabled(draft.pending != nil || draft.busy || view.closed)
+                        .onSendReturn {
+                            if writable, view.question != nil {
+                                focus = .answer(0)
+                            } else {
+                                send()
+                            }
+                        }
+                }
+                .overlay(alignment: .leading) {
+                    if draft.text.isEmpty {
+                        Text("Message \(book.title)").foregroundStyle(.placeholder)
+                            .padding(.leading, 5)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                     }
                 }
+                .font(.system(size: 15))
+                .lineSpacing(3)
+            actions
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var actions: some View {
+        HStack(spacing: 10) {
             if draft.busy {
                 ProgressView().controlSize(.small).frame(width: 30, height: 30)
             } else {
@@ -145,7 +177,7 @@ struct Composer: View {
                         Image(systemName: "arrow.up").font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(Color(nsColor: .textBackgroundColor))
                             .frame(width: 30, height: 30)
-                            .background(Color(nsColor: .labelColor), in: .circle)
+                            .background(Color(nsColor: .labelColor), in: .rect(cornerRadius: 9))
                     }
                     .accessibilityLabel(view.turn == nil ? "Send" : "Queue")
                     .buttonStyle(.plain).disabled(!canSend)
@@ -236,5 +268,51 @@ struct Composer: View {
                 draft.notice = "Check this turn. \(error.localizedDescription)"
             }
         }
+    }
+}
+
+/// Move the controls, keeping the same field editor and selection.
+/// Always test wrapping at the compact width. The full-width draft can
+/// fit on one line again after the buttons move out of its way.
+private struct ComposerLayout: Layout {
+    private let gap: CGFloat = 10
+
+    private struct Placement {
+        let field: CGRect
+        let height: CGFloat
+    }
+
+    private func placement(width: CGFloat, views: Subviews) -> Placement {
+        let leading = views[0].sizeThatFits(.unspecified)
+        let trailing = views[2].sizeThatFits(.unspecified)
+        let controls = max(leading.height, trailing.height)
+        let compact = max(1, width - leading.width - trailing.width - 2 * gap)
+        let line = views[1].sizeThatFits(.init(width: compact, height: nil))
+        if line.height <= controls {
+            let field = CGRect(
+                x: leading.width + gap, y: (controls - line.height) / 2,
+                width: compact, height: line.height,
+            )
+            return Placement(field: field, height: controls)
+        }
+        let available = max(1, width - 6)
+        let expanded = views[1].sizeThatFits(.init(width: available, height: nil))
+        let field = CGRect(x: 3, y: 3, width: available, height: expanded.height)
+        return Placement(field: field, height: field.maxY + gap + controls)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 750
+        return CGSize(width: width, height: placement(width: width, views: subviews).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        let rect = placement(width: bounds.width, views: subviews).field
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.maxY), anchor: .bottomLeading, proposal: .unspecified)
+        subviews[1].place(
+            at: CGPoint(x: bounds.minX + rect.minX, y: bounds.minY + rect.minY),
+            proposal: .init(rect.size),
+        )
+        subviews[2].place(at: CGPoint(x: bounds.maxX, y: bounds.maxY), anchor: .bottomTrailing, proposal: .unspecified)
     }
 }
