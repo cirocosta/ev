@@ -51,6 +51,9 @@ cmp "$work/copy/color" "$lab/saved"
 
 ## Close a session
 
+Use the full session ID. `ev close last` acts immediately on the latest
+open session in the directory. Another client can change that selection.
+
 Wait for writers to stop. Save any work you need, including untracked
 files and local Git commits. Push commits you want to keep to a remote
 you control, or copy them out. A commit in the volume alone is lost
