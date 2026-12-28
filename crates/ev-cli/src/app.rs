@@ -740,6 +740,7 @@ impl App {
                 },
             )
             .map_err(|failure| failure.error)?;
+        release(&client, &session);
         let mut out = std::io::stdout().lock();
         if args.flag("json") {
             writeln!(
