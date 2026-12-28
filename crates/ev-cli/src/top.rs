@@ -375,16 +375,20 @@ fn render(old: &Timing, new: &Timing, elapsed: Duration) -> String {
         .collect();
     // the busiest first.
     busy.sort_by(|a, b| sum(&b.1).cmp(&sum(&a.1)).then(a.0.cmp(b.0)));
+    let elapsed = if elapsed.as_secs() == 0 {
+        duration(u64::from(elapsed.subsec_nanos()))
+    } else {
+        format!("{:.1}s", elapsed.as_secs_f64())
+    };
     let _ = writeln!(
         out,
-        "ev top: {} busy {} over {:.1}s",
+        "ev top: {} busy {} over {elapsed}",
         busy.len(),
         if busy.len() == 1 {
             "session"
         } else {
             "sessions"
         },
-        elapsed.as_secs_f64()
     );
     // from the rows, not `turn`: the server-wide total leaves out each
     // session's open regime.
@@ -519,6 +523,16 @@ mod tests {
             .map(|cell| cell.trim().parse().unwrap())
             .collect();
         Some((shares, line[ID + 2 + 6 * 8..].trim()))
+    }
+
+    #[test]
+    fn a_short_sample_does_not_round_down_to_zero_seconds() {
+        let timing = Timing::default();
+        let view = render(&timing, &timing, Duration::from_millis(12));
+        assert_eq!(
+            view.lines().next(),
+            Some("ev top: 0 busy sessions over 12ms")
+        );
     }
 
     #[test]
