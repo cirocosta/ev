@@ -27,6 +27,11 @@ struct Timeline: NSViewRepresentable {
         start + view.parts + captions.count + (extra ? 1 : 0)
     }
 
+    fileprivate func caption(at row: Int) -> VoiceCaption? {
+        let offset = row - start - view.parts
+        return captions.indices.contains(offset) ? captions[offset] : nil
+    }
+
     func edits(from old: Timeline) -> (removed: Range<Int>, added: Range<Int>) {
         let stable = view.unchangedRows(from: old.view)
         var first = start + stable
@@ -91,8 +96,7 @@ struct Timeline: NSViewRepresentable {
             let part = index - view.rows.count
             Prose(block: reply.blocks[part], streaming: true)
                 .reply(first: part == 0, last: part == reply.blocks.count - 1)
-        } else if index < view.parts + captions.count {
-            let caption = captions[index - view.parts]
+        } else if let caption = caption(at: number) {
             SpokenBubble(text: caption.text, mine: caption.mine)
         } else if work {
             HStack(spacing: 8) {
@@ -138,9 +142,9 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     }
 
     /// A stale height remains useful as an estimate until the row
-    /// comes into view. Keep the old height until the row wraps.
+    /// comes into view. Clear just the key when its text changes.
     private struct RowHeight {
-        let key: Measurement
+        var key: Measurement?
         let height: CGFloat
         let attached: Bool
     }
@@ -206,13 +210,27 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             }
             let anchor = pinned ? nil : top()
             let bounce = jump ? 0 : stretch
-            if !removed.isEmpty || !added.isEmpty {
+            if added.count == 1, added == removed,
+               let caption = next.caption(at: added.lowerBound),
+               old.caption(at: added.lowerBound)?.key == caption.key
+            {
+                reviseCaption(added.lowerBound, next)
+            } else if !removed.isEmpty || !added.isEmpty {
                 replace(removed, with: added, previousCount: old.count)
             }
             measure(around: anchor, bounce: bounce)
         } else {
             table.reloadData()
             measure(around: nil)
+        }
+    }
+
+    /// Changing words within one line does not require a table edit.
+    /// Keep the prior height for comparison so only a wrap moves rows.
+    private func reviseCaption(_ row: Int, _ next: Timeline) {
+        heights[row]?.key = nil
+        if let cell = prepared[row] ?? table.view(atColumn: 0, row: row, makeIfNecessary: false) {
+            rewrap(cell, content: next.row(row, width: width))
         }
     }
 
