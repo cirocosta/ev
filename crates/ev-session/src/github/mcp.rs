@@ -385,11 +385,16 @@ impl GithubMcp {
         )?;
         let changed = args.seen.as_ref().map(|seen| *seen != version);
         if changed == Some(false) {
-            return Ok(json!({
+            let mut same = json!({
                 "repository": access.repository(), "number": number, "changed": false,
                 "version": version, "head_sha": pins.0, "base_sha": pins.1,
                 "checks": checks["summary"], "observed_at": crate::now(),
-            }));
+            });
+            // `partial` alone does not say which source could not be read.
+            if checks["missing"].as_array().is_some_and(|m| !m.is_empty()) {
+                same["checks_missing"] = checks["missing"].clone();
+            }
+            return Ok(same);
         }
         let mut item = super::summary(&pull.body, Kind::Pull);
         item["body"] = json!(super::strip_marker(super::text(&pull.body, "body")));
