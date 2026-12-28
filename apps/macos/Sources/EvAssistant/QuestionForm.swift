@@ -6,10 +6,21 @@ struct QuestionForm: View {
     let view: Conversation
     let question: Question
     let page: Page
-    let daemon: Daemon
+    let book: Notebook
     @State private var replies: [Int: Reply] = [:]
     @State private var sending = false
     @State private var issue: String?
+    @State private var refused = false
+    @State private var confirmControl = false
+
+    private var needsControl: Bool {
+        refused || !view.controller.isEmpty && view.controller != book.daemon.client
+    }
+
+    private var current: Bool {
+        book.page === page && book.writable && page.view?.question?.id == question.id
+            && page.view?.turn == view.turn && page.view?.lineage == view.lineage
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -24,12 +35,27 @@ struct QuestionForm: View {
                 Text(issue).font(.callout).foregroundStyle(.secondary)
             }
             HStack {
-                Spacer()
-                Button("Decline") { submit(nil) }
-                Button("Answer") { submit(question.questions.indices.compactMap { replies[$0] }) }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!ready)
+                if needsControl {
+                    Text("Another client has control.").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Take Control…") { confirmControl = true }
+                        .confirmationDialog("Take control of this chapter?", isPresented: $confirmControl) {
+                            Button("Take Control") { claim() }
+                        } message: {
+                            Text("The other client will lose control. You can review your answer before sending it.")
+                        }
+                } else {
+                    Spacer()
+                    Button("Decline") { submit(nil) }
+                    Button("Answer") { submit(question.questions.indices.compactMap { replies[$0] }) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!ready)
+                }
             }
+        }
+        .onChange(of: view.controller) { _, _ in
+            refused = false
+            confirmControl = false
         }
         .disabled(sending)
         .padding(14)
@@ -59,7 +85,7 @@ struct QuestionForm: View {
                     } else {
                         chosen.append(i)
                     }
-                    replies[index] = Reply(options: chosen.sorted())
+                    replies[index, default: Reply()].options = chosen.sorted()
                 } label: {
                     HStack(alignment: .firstTextBaseline) {
                         let shape = query.multiple ? "square" : "circle"
@@ -76,17 +102,36 @@ struct QuestionForm: View {
                 .accessibilityValue(selected ? "Selected" : "Not selected")
             }
             TextField("Your answer", text: Binding(get: { replies[index]?.text ?? "" }, set: { value in
-                replies[index] = Reply(text: value)
+                replies[index, default: Reply()].text = value
             }), axis: .vertical)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func submit(_ answers: [Reply]?) {
-        guard !sending, page.connected, page.view?.question?.id == question.id else { return }
+    private func claim() {
+        guard !sending, current, needsControl, page.view?.controller == view.controller else { return }
         sending = true
+        issue = nil
         Task {
-            do { try await daemon.answer(view, replies: answers) }
-            catch {
+            defer { sending = false }
+            do {
+                try await book.daemon.claim(view.target)
+                refused = false
+            } catch {
+                issue = "Check who has control. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func submit(_ answers: [Reply]?) {
+        guard !sending, current, !needsControl else { return }
+        sending = true
+        issue = nil
+        Task {
+            do { try await book.daemon.answer(view, replies: answers) }
+            catch DaemonError.refused(409, "not_controller", _, _) {
+                refused = true
+                sending = false
+            } catch {
                 issue = "Check the question before trying again. \(error.localizedDescription)"
                 sending = false
             }

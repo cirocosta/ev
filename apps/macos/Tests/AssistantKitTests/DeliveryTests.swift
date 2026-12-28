@@ -126,3 +126,27 @@ private func object(_ body: Data) throws -> [String: Any] {
     #expect(bodies[2]["reason"] as? String == "The user declined to answer.")
     #expect(bodies[2]["answers"] == nil)
 }
+
+@Test func `taking control never answers a pending question`() async throws {
+    let s = SampleChapter()
+    let view = try s.view([
+        #"{"seq":2,"type":"turn.start","turn_start":{"id":"active"}}"#,
+        #"{"seq":3,"type":"question","question":{"id":"q","questions":[{"question":"Which?"}]}}"#,
+    ])
+    let held = DaemonError.refused(status: 409, code: "not_controller", reason: nil, message: "Held")
+    let receipt = Data(#"{"seq":3}"#.utf8)
+    let script = ScriptedHTTP(on: s.domain, [.failure(held), .success(receipt), .success(receipt)])
+    let daemon = Daemon(http: script)
+    let reply = [Reply(text: "Yes")]
+    await #expect(throws: held) { try await daemon.answer(view, replies: reply) }
+    #expect(await script.calls.count == 1)
+    try await daemon.claim(view.target)
+    let claims = try await script.bodies.map(object)
+    try #require(claims.count == 2)
+    #expect(claims[1] as? [String: String] == ["type": "control.claim", "expected_incarnation": s.life])
+    try await daemon.answer(view, replies: reply)
+    let after = try await script.bodies.map(object)
+    try #require(after.count == 3)
+    #expect(after[2]["guard"] as? [String: String] == ["turn": "active", "expected_incarnation": s.life])
+    #expect(after[2]["take_control"] == nil)
+}

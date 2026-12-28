@@ -71,15 +71,16 @@ func `catalog and revision guards`() async throws {
     #expect(final.controller == initial.controller)
 
     let other = Daemon(socket: testSocket)
-    let claim = Command.claimControlGuarded(expectedIncarnation: chapter.incarnation)
-    let _: EvClient.CommandReceipt = try await other.read(
-        target.path + "/commands", method: "POST", body: JSONEncoder().encode(claim),
-    )
+    try await other.claim(target)
     let input = try Submission(current, text: "Reply only with ready. Use no tools.")
     #expect(await daemon.submit(input) == .needsControl)
     let controlled: Status = try await daemon.read(target.path)
     #expect(controlled.controller == other.client)
+    try await daemon.claim(target)
     try await other.release(target)
+    let transferred: Status = try await daemon.read(target.path)
+    #expect(transferred.controller == daemon.client)
+    try await daemon.release(target)
     let released: Status = try await daemon.read(target.path)
     #expect(released.controller.isEmpty)
 
