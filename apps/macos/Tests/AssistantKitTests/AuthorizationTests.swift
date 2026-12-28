@@ -1,4 +1,5 @@
 @testable import AssistantKit
+import EvKit
 import Foundation
 import Testing
 
@@ -7,12 +8,14 @@ actor ScriptedHTTP: LocalTransport {
     let client = "test"
     let socket = "unused"
     let domain: DaemonInfo.Owner
+    let api: Int
     var replies: [Result<Data, DaemonError>]
     private(set) var calls: [String] = []
     private(set) var bodies: [Data] = []
 
-    init(on domain: DaemonInfo.Owner, _ replies: [Result<Data, DaemonError>] = []) {
+    init(on domain: DaemonInfo.Owner, _ replies: [Result<Data, DaemonError>] = [], api: Int = evAPIVersion) {
         self.domain = domain
+        self.api = api
         self.replies = replies
     }
 
@@ -21,7 +24,7 @@ actor ScriptedHTTP: LocalTransport {
     ) async throws -> Data {
         if method == "GET", path == "/v1/info" {
             let info = """
-            {"api":11,"build":"test","capabilities":["assistant-v1","session-inputs-v3"],
+            {"api":\(api),"build":"test","capabilities":["assistant-v1","session-inputs-v3"],
              "owner_domain":{"server_id":"\(domain.server)","account_id":"\(domain.account)"}}
             """
             return Data(info.utf8)
@@ -37,6 +40,14 @@ actor ScriptedHTTP: LocalTransport {
 }
 
 private let profile = Profile(id: newID(), name: "Testing", instructions: "Before", project: nil, revision: "v1")
+
+@Test func `a mismatched server stops discovery before the catalog requests`() async {
+    let server = evAPIVersion + 1
+    let script = ScriptedHTTP(on: SampleChapter().domain, api: server)
+    let issue = DaemonError.invalid("The server uses API \(server). This app needs API \(evAPIVersion).")
+    await #expect(throws: issue) { try await Daemon(http: script).catalog() }
+    #expect(await script.calls.isEmpty)
+}
 
 @Test func `viewing the catalog never opens an assistant`() async throws {
     let script = ScriptedHTTP(on: SampleChapter().domain, [.success(Data("[]".utf8)), .success(Data("[]".utf8))])

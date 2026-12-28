@@ -179,10 +179,15 @@ package struct Daemon: Sendable {
 
     package func host() async throws -> DaemonInfo {
         let info: DaemonInfo = try await read("/v1/info")
+        guard info.api == evAPIVersion else {
+            throw DaemonError.invalid("The server uses API \(info.api). This app needs API \(evAPIVersion).")
+        }
         guard !info.owner.server.isEmpty, !info.owner.account.isEmpty,
-              info.api == 11, info.capabilities.contains("assistant-v1"),
+              info.capabilities.contains("assistant-v1"),
               info.capabilities.contains("session-inputs-v3")
-        else { throw DaemonError.invalid("Use an ev server with API 11 and assistant support.") }
+        else {
+            throw DaemonError.invalid("The server must identify its owner and support assistants and input receipts.")
+        }
         return info
     }
 
