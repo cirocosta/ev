@@ -33,7 +33,10 @@ Usage:
   ev lisp tools [NAME]  Lists local tools or prints the JSON argument schema for NAME. Runs no tools.
   ev lisp debug (-f FILE | -e SOURCE) [--replay FILE | --record FILE] [--cwd DIR] [-ex COMMAND]...  Steps through a program forward and backward with gdb's commands; help lists them. Without --replay the program first runs once against the tools, so going backward never repeats an effect. Commands come from each -ex, then from standard input.
   ev top [--remote NAME] [--interval SECONDS] [--once]  Busy sessions' time by regime and worst sync, and the server's sync and request tails
-  ev view [open ID | review [DIRECTORY] | DIR [--resume ID]]
+  ev view [open ID | review [DIRECTORY] | DIR [--resume ID] | settings]  Opens Desk. A directory starts a local session unless you give --resume.
+  ev view sessions  Lists sessions from the viewer's machines without opening a window.
+  ev view dump [--full] (FILE | --live ID)  Prints unredacted text. --full preserves multiline messages.
+  ev view showcase [--feed]  Opens Desk with sample data and no server.
   ev open [--] [PATH]  Open a local file or directory in Desk
   ev view monitor --root DIR --repo OWNER/NAME --number N [--machine NAME]  One pull request in its own window
   ev view --linux-preview [--demo | --socket ABSOLUTE_PATH]  Experimental Linux X11 viewer
