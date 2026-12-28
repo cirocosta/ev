@@ -310,6 +310,7 @@ public struct Message: Decodable, Sendable {
     /// The saved revision of the plan a `present_plan` result presented
     /// for review; empty on any other message.
     public var proposal: String
+    var recordedPlan: Checklist?
     /// How a shell call went, as the server recorded it with the result;
     /// nil on any other message, and from a server that records none.
     public var shell: ToolStatus?
@@ -334,6 +335,7 @@ public struct Message: Decodable, Sendable {
         let facts = c.lenient(.facts, Facts())
         editedPath = facts.edit?.path ?? ""
         proposal = facts.proposal?.version ?? ""
+        recordedPlan = facts.plan.flatMap(Checklist.init)
         shell = facts.shell
         subagentChild = facts.subagent?.child ?? ""
     }
