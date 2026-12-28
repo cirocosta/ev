@@ -7,8 +7,9 @@ for conversation, task and recovery examples.
 ## Build
 
 Use macOS 26 or later and Xcode 26 or later with Swift 6.2. Select
-the full Xcode installation. The app uses the macOS SDK, libcurl,
-SwiftPM and `actool` to compile the [layered icon](https://developer.apple.com/icon-composer/).
+the full Xcode installation. The app uses SwiftPM, the macOS SDK
+and libcurl. It shares [the wave icon](../../packaging/macos/ev.svg)
+with Desk.
 
 Run these commands from the repository root.
 

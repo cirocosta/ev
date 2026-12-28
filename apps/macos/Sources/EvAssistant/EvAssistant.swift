@@ -296,29 +296,14 @@ struct Banner: View {
     }
 }
 
-/// Two ink strokes form the e and the v inside the assistant's mark.
 struct Mark: View {
     var size: CGFloat
 
     var body: some View {
-        Canvas { context, canvas in
-            context.scaleBy(x: canvas.width / 40, y: canvas.height / 40)
-            let disk = Path(ellipseIn: CGRect(x: 3, y: 3, width: 34, height: 34))
-            context.fill(disk, with: .color(Color(red: 0.99, green: 0.48, blue: 0.28)))
-            var ink = Path()
-            ink.move(to: CGPoint(x: 2, y: 22))
-            ink.addCurve(to: CGPoint(x: 17, y: 16), control1: CGPoint(x: 10, y: 25), control2: CGPoint(x: 17, y: 20))
-            ink.addCurve(to: CGPoint(x: 10, y: 22), control1: CGPoint(x: 17, y: 11), control2: CGPoint(x: 8, y: 15))
-            ink.addCurve(to: CGPoint(x: 21, y: 17), control1: CGPoint(x: 12, y: 29), control2: CGPoint(x: 19, y: 23))
-            ink.addCurve(to: CGPoint(x: 31, y: 16), control1: CGPoint(x: 23, y: 29), control2: CGPoint(x: 26, y: 27))
-            ink.addCurve(to: CGPoint(x: 38, y: 17), control1: CGPoint(x: 32, y: 19), control2: CGPoint(x: 35, y: 20))
-            context.stroke(
-                ink,
-                with: .color(.black),
-                style: StrokeStyle(lineWidth: 3.2, lineCap: .round, lineJoin: .round),
-            )
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
+        Image(nsImage: NSApplication.shared.applicationIconImage)
+            .renderingMode(.original)
+            .resizable()
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
     }
 }
