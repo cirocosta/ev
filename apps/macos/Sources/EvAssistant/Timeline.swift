@@ -104,6 +104,12 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     private var width: CGFloat = 0
     private var pendingLayout = false
 
+    /// Code and tables pan sideways. Let the conversation handle the
+    /// vertical part of a gesture that starts over either one.
+    override func wantsForwardedScrollEvents(for axis: NSEvent.GestureAxis) -> Bool {
+        axis == .vertical
+    }
+
     func configure() {
         drawsBackground = false
         hasVerticalScroller = true

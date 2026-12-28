@@ -110,3 +110,53 @@ import Testing
     let tall = try height(800)
     #expect(tall > wide + 100)
 }
+
+@MainActor @Test(arguments: ["code", "table"], [true, false])
+func `vertical scrolling over wide blocks moves the conversation`(kind: String, horizontal: Bool) throws {
+    let reader = try Reader()
+    let sample = reader.sample
+    let scroll = reader.scroll
+    let window = NSWindow(contentRect: scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    defer { window.contentView = nil }
+    window.contentView = scroll
+
+    let line = String(repeating: "long line ", count: 12)
+    let rows = (1 ... 20).map { "| \($0) | \(line) |" }.joined(separator: #"\n"#)
+    let block = kind == "code" ? "```swift\\n\(rows)\\n```" : "| # | Note |\\n| --- | --- |\\n\(rows)"
+    let message = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"\#(block)"}}"#
+    try reader.append([sample.start, message, sample.live].joined(separator: "\n"))
+    let host = try #require(reader.table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+    host.layoutSubtreeIfNeeded()
+    window.displayIfNeeded()
+    let point = CGPoint(x: scroll.bounds.midX, y: scroll.bounds.midY)
+    let view = try #require(scroll.hitTest(point))
+    let inner = try #require(view.enclosingScrollView)
+    try #require(inner !== scroll)
+
+    let bottom = scroll.contentView.bounds.minY
+    try #require(bottom > 0)
+    let event = try #require(CGEvent(
+        scrollWheelEvent2Source: nil,
+        units: .pixel, wheelCount: 2, wheel1: horizontal ? 0 : 6, wheel2: horizontal ? -6 : 0, wheel3: 0,
+    ))
+    event.location = point
+    try view.scrollWheel(with: #require(NSEvent(cgEvent: event)))
+
+    // AppKit can apply the wheel delta on the next display update.
+    for _ in 0 ..< 100 {
+        if inner.contentView.bounds.minX > 0 || scroll.contentView.bounds.minY < bottom {
+            break
+        }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
+    if horizontal {
+        #expect(inner.contentView.bounds.minX > 0)
+        #expect(scroll.contentView.bounds.minY == bottom)
+    } else {
+        #expect(scroll.contentView.bounds.minY < bottom)
+        #expect(inner.contentView.bounds.minX == 0)
+        #expect(!reader.following)
+        try reader.append(#"{"seq":3,"type":"message","message":{"role":"assistant","text":"Result."}}"#)
+        #expect(scroll.contentView.bounds.minY < bottom)
+    }
+}
