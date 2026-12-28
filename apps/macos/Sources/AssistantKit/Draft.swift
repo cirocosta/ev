@@ -73,6 +73,10 @@ package final class Draft {
         case let .refused(detail) where !retry:
             pending = nil
             notice = detail
+        case .needsControl:
+            notice = "Another client has control. The original delivery is still unconfirmed."
+        case let .refused(detail):
+            notice = "Delivery is unconfirmed. \(detail)"
         default:
             // A refusal on retry cannot settle the earlier send.
             notice = "Delivery is unconfirmed. Check the original message before sending again."
@@ -104,13 +108,29 @@ package final class Draft {
                 finish(input)
             }
         } catch DaemonError.refused(404, _, _, _) {
-            // Never repeat a transfer or silently turn it into an ordinary send.
-            canRetry = !attemptedTransfer
-            notice = attemptedTransfer
-                ? "No receipt yet. Check the conversation before sending again."
-                : "The server has no receipt yet. Retry uses the same message ID."
+            await missingReceipt(via: daemon)
         } catch {
             notice = "Could not confirm delivery. \(error.localizedDescription)"
+        }
+    }
+
+    private func missingReceipt(via daemon: Daemon) async {
+        // A missing session and a missing input both return 404. A
+        // transfer must never be repeated or downgraded to a normal send.
+        guard !attemptedTransfer else {
+            notice = "No receipt yet. Check the conversation before sending again."
+            return
+        }
+        do {
+            let chapter = try await daemon.chapter(for: target)
+            guard chapter.status != "closed" else {
+                notice = "This chapter has closed. Check the conversation before sending again."
+                return
+            }
+            canRetry = true
+            notice = "The server has no receipt yet. Retry uses the same message ID."
+        } catch {
+            notice = "Could not verify the original chapter. \(error.localizedDescription)"
         }
     }
 

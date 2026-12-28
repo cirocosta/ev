@@ -244,6 +244,15 @@ package struct Daemon: Sendable {
         return chapter
     }
 
+    func chapter(for target: Target) async throws -> Chapter {
+        try await verify(target.domain)
+        let chapter: Chapter = try await read(target.path)
+        guard Target(domain: target.domain, chapter: chapter) == target else {
+            throw DaemonError.invalid("The original chapter has changed.")
+        }
+        return chapter
+    }
+
     package func create(_ request: NewAssistant, on domain: DaemonInfo.Owner) async throws -> Profile {
         try await verify(domain)
         let profile: Profile = try await read("/v1/assistants", method: "POST", body: JSONEncoder().encode(request))

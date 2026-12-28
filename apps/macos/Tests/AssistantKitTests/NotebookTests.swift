@@ -105,10 +105,12 @@ private actor CatalogHTTP: LocalTransport {
 }
 
 @Test @MainActor func `an uncertain retry cannot become a takeover`() async throws {
-    let view = try SampleChapter().view()
+    let sample = SampleChapter()
+    let view = try sample.view()
     let script = ScriptedHTTP(on: view.target.domain, [
         .failure(.unavailable("connection lost")),
         .failure(.refused(status: 404, code: "not_found", reason: nil, message: "Not found")),
+        .success(Data("{\(sample.identity),\"status\":\"idle\"}".utf8)),
         .failure(.refused(status: 409, code: "not_controller", reason: nil, message: "Controlled")),
     ])
     let client = Daemon(http: script)
@@ -126,10 +128,37 @@ private actor CatalogHTTP: LocalTransport {
     #expect(draft.pending?.id == id)
     #expect(draft.text == "Original")
     let bodies = await script.bodies
-    #expect(bodies.count == 3)
+    try #require(bodies.count == 4)
     let first = try JSONSerialization.jsonObject(with: bodies[0]) as? NSDictionary
-    let retry = try JSONSerialization.jsonObject(with: bodies[2]) as? NSDictionary
+    let retry = try JSONSerialization.jsonObject(with: bodies[3]) as? NSDictionary
     #expect(first == retry)
+    #expect(draft.notice?.contains("control") == true)
+}
+
+@Test @MainActor func `a missing receipt cannot authorize a retry in a missing or replaced chapter`() async throws {
+    let s = SampleChapter()
+    let view = try s.view()
+    let missing = DaemonError.refused(status: 404, code: "not_found", reason: nil, message: "Not found")
+    let chapter = "{\(s.identity),\"status\":\"idle\"}"
+    let wrongOwner = chapter.replacingOccurrences(of: "\"chapter\":3", with: "\"chapter\":3,\"owner\":\"\(newID())\"")
+    let replies: [Result<Data, DaemonError>] = [
+        .failure(missing),
+        .success(Data(chapter.replacingOccurrences(of: "idle", with: "closed").utf8)),
+        .success(Data(chapter.replacingOccurrences(of: s.life, with: newID()).utf8)),
+        .success(Data(wrongOwner.utf8)),
+    ]
+    for reply in replies {
+        let script = ScriptedHTTP(on: s.domain, [.failure(.unavailable("Lost")), .failure(missing), reply])
+        let client = Daemon(http: script)
+        let draft = Draft(target: view.target)
+        draft.text = "Preserve this"
+        await draft.send(view, via: client)
+        await draft.check(via: client)
+        #expect(!draft.canRetry)
+        #expect(draft.pending != nil)
+        #expect(draft.text == "Preserve this")
+        #expect(await script.calls.last == "GET \(view.target.path)")
+    }
 }
 
 @Test @MainActor func `an uncertain transfer cannot be replayed or downgraded`() async throws {
