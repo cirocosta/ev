@@ -99,11 +99,11 @@ private struct TurnCommands: Commands {
 
     var body: some Commands {
         CommandGroup(after: .newItem) {
-            if actions?.voice.live != true {
-                Button("Stop Turn") { stop?.run() }
-                    .keyboardShortcut(".")
-                    .disabled(stop == nil)
-            }
+            // During a call Command-period cuts off speech. Stopping the
+            // work itself stays available as a separate command.
+            Button("Stop Turn") { stop?.run() }
+                .keyboardShortcut(".", modifiers: actions?.voice.live == true ? [.command, .option] : .command)
+                .disabled(stop == nil)
         }
     }
 }
