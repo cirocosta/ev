@@ -37,6 +37,7 @@ package struct Conversation: Sendable {
     package let rows: [ChatRow]
     package let text: String
     package let question: Question?
+    package let cards: [AsyncQuestionItem]
     package let turn: String?
     package let endedTurns: Int
     package let activity: String
@@ -111,27 +112,32 @@ struct Journal {
             start = newline + 1
         }
         guard changed, live || closed else { return nil }
-        if let start = firstChange {
-            // The owner can edit an earlier item (for example, delivering an
-            // input). Only the prefix before the earliest change is stable.
-            while let last = rows.last, last.index >= start {
-                rows.removeLast()
-            }
-            for index in start ..< transcript.items.count {
-                if let row = ChatRow(transcript.items[index], index: index) {
-                    rows.append(row)
-                }
-            }
-            firstChange = nil
-        }
+        updateRows()
         return snapshot
+    }
+
+    private mutating func updateRows() {
+        // Delivery and card answers can change an earlier item. Only
+        // the prefix before the earliest change is stable.
+        guard let start = firstChange else { return }
+        while let last = rows.last, last.index >= start {
+            rows.removeLast()
+        }
+        for index in start ..< transcript.items.count {
+            if let row = ChatRow(transcript.items[index], index: index) {
+                rows.append(row)
+            }
+        }
+        firstChange = nil
     }
 
     var snapshot: Conversation? {
         guard let lineage, live || closed else { return nil }
         return Conversation(
             target: target, lineage: lineage, cursor: cursor, rows: rows, text: transcript.streamed.text,
-            question: transcript.pendingQuestion, turn: transcript.runningTurn, endedTurns: transcript.endedTurns,
+            question: transcript.pendingQuestion,
+            cards: transcript.cards.waiting.compactMap { transcript.cards.card($0, in: transcript.items) },
+            turn: transcript.runningTurn, endedTurns: transcript.endedTurns,
             activity: transcript.activity, controller: transcript.controller, planning: transcript.planningSelected,
             waiting: transcript.waiting, children: transcript.linked.rows,
             goal: transcript.goal, checklist: transcript.checklist, closed: closed,

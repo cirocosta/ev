@@ -57,6 +57,18 @@ package enum Delivery: Equatable, Sendable {
     case needsControl
     case refused(String)
     case uncertain
+
+    init(_ error: any Error, takingControl: Bool = false) {
+        switch error {
+        case DaemonError.refused(409, "not_controller", _, _) where !takingControl:
+            self = .needsControl
+        case let DaemonError.refused(status, _, _, message) where (400 ..< 500).contains(status) && status != 408:
+            self = .refused(message)
+        default:
+            // The owner may have synced this input before the connection broke.
+            self = .uncertain
+        }
+    }
 }
 
 package extension Daemon {
@@ -80,13 +92,8 @@ package extension Daemon {
                 await control.update(input.target, held: true)
             }
             return .accepted
-        } catch DaemonError.refused(409, "not_controller", _, _) where !takeControl {
-            return .needsControl
-        } catch let DaemonError.refused(status, _, _, message) where (400 ..< 500).contains(status) && status != 408 {
-            return .refused(message)
         } catch {
-            // The owner may have synced this input before the connection broke.
-            return .uncertain
+            return Delivery(error, takingControl: takeControl)
         }
     }
 
