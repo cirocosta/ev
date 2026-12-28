@@ -94,6 +94,17 @@ measured. Use `make server-perf-compare BASE=main` for server hot paths
 and `make desk-perf` for Desk cases. Where relevant, count allocations,
 bytes, wakes, journal syncs, or expensive operations, not just time.
 
+Freeze the workload (fixture hash or deterministic generator and operation
+count). Measure an A/A control, then interleave matched baseline and
+candidate runs. For CPU hot paths, use
+[EV Profiler](https://github.com/cirocosta/ev-profiler/blob/main/docs/getting-started.md#capture-your-own-program)
+when sampling is available. Report its revision, capture duration and track,
+and distinguish own from total sample cost. Measure allocations independently:
+sampled CPU weights are not elapsed time or presented FPS. One machine
+suffices for platform-neutral code; verify backend-specific behavior on the
+affected platform. If recorder access is restricted, report that limitation
+rather than changing host settings.
+
 For UI interaction changes, keep parsing, blocking I/O, and large
 preparation off the UI thread. Record a short native interaction clip,
 and separately measure input to the first **presented** frame that
