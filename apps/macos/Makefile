@@ -15,7 +15,7 @@ app:
 	codesign --force --sign - "$(APP)"
 
 run: app
-	open "$(APP)"
+	open -n --env "EV_STATE=$${EV_STATE:-}" "$(APP)"
 
 test:
 	swift test
