@@ -7,6 +7,25 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     let voice = VoiceController()
     private var quitting = false
 
+    func applicationDidFinishLaunching(_: Notification) {
+        let workspace = NSWorkspace.shared.notificationCenter
+        for name in [
+            NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
+            NSWorkspace.sessionDidResignActiveNotification,
+        ] {
+            workspace.addObserver(self, selector: #selector(suspendVoice), name: name, object: nil)
+        }
+        // Locking the screen need not change users or put a display to sleep.
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(suspendVoice), name: .init("com.apple.screenIsLocked"),
+            object: nil, suspensionBehavior: .deliverImmediately,
+        )
+    }
+
+    @objc private func suspendVoice(_: Notification) {
+        voice.suspend()
+    }
+
     func applicationWillResignActive(_: Notification) {
         voice.deactivate()
     }
@@ -65,8 +84,8 @@ struct EvAssistant: App {
                     .keyboardShortcut("n")
                     .disabled(book.catalog == nil || book.suspended)
             }
-            TurnCommands()
-            VoiceCommands()
+            TurnCommands(voice: delegate.voice)
+            VoiceCommands(voice: delegate.voice)
             CommandGroup(after: .sidebar) {
                 Button(tasks ? "Hide Tasks" : "Show Tasks") { tasks.toggle() }
                     .keyboardShortcut("r")
@@ -76,6 +95,7 @@ struct EvAssistant: App {
                 .keyboardShortcut("r", modifiers: [.shift, .command])
             }
         }
+        VoiceMenuBar(voice: delegate.voice)
     }
 }
 
@@ -95,14 +115,14 @@ extension FocusedValues {
 
 private struct TurnCommands: Commands {
     @FocusedValue(\.stopTurn) private var stop
-    @FocusedValue(\.voiceActions) private var actions
+    let voice: VoiceController
 
     var body: some Commands {
         CommandGroup(after: .newItem) {
             // During a call Command-period cuts off speech. Stopping the
             // work itself stays available as a separate command.
             Button("Stop Turn") { stop?.run() }
-                .keyboardShortcut(".", modifiers: actions?.voice.live == true ? [.command, .option] : .command)
+                .keyboardShortcut(".", modifiers: voice.live ? [.command, .option] : .command)
                 .disabled(stop == nil)
         }
     }
@@ -206,8 +226,8 @@ struct Home: View {
                 ProfileForm(change: change, owner: owner, book: book)
             }
         }
-        .task(id: scene) {
-            guard scene == .active else { return }
+        .task(id: scene == .active || voice.live) {
+            guard scene == .active || voice.live else { return }
             while !Task.isCancelled {
                 await book.refresh()
                 do { try await Task.sleep(for: .seconds(20)) } catch { return }

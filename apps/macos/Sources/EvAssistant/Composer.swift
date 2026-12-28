@@ -60,7 +60,7 @@ struct Composer: View {
         canDictate && !draft.hasContent && !draft.uploading && view.turn == nil && view.question == nil
     }
 
-    private var voiceContext: VoiceController.Context {
+    private func voiceContext(forCall: Bool) -> VoiceController.Context {
         let room = LocalRoom(daemon: book.daemon, target: page.target)
         #if DEBUG
             let playback = RoomDemo.isOn
@@ -71,7 +71,8 @@ struct Composer: View {
             page: page.id, draft: draft, link: room, check: { try await room.check() },
             insert: { [draft, insertion] in insertion.insert($0, into: draft.text) },
             valid: { [book, page, expected = view.lineage] in
-                (NSApp.isActive || playback) && book.page === page && book.writable && page.view?.lineage == expected
+                (forCall || NSApp.isActive || playback)
+                    && book.page === page && book.writable && page.view?.lineage == expected
                     && page.view?.closed == false && !page.draft.busy && page.draft.pending == nil
             },
             named: { [weak page] in page?.view?.voiceKeys.contains($0) == true },
@@ -80,12 +81,12 @@ struct Composer: View {
 
     private func join() {
         guard canJoin else { return }
-        voice.join(voiceContext)
+        voice.join(voiceContext(forCall: true))
     }
 
     private func dictate() {
         guard canDictate else { return }
-        voice.dictate(voiceContext)
+        voice.dictate(voiceContext(forCall: false))
     }
 
     private var stopCommand: StopTurn? {
@@ -162,7 +163,7 @@ struct Composer: View {
 
 extension Composer {
     private var voiceActions: VoiceActions {
-        VoiceActions(voice: voice, canDictate: canDictate, canJoin: canJoin, dictate: dictate, join: join)
+        VoiceActions(canDictate: canDictate, canJoin: canJoin, dictate: dictate, join: join)
     }
 
     @ViewBuilder private var input: some View {
