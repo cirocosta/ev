@@ -294,6 +294,32 @@ fn a_line_end_motion_stays_at_line_ends() {
 
 /// The expected values are what Vim 9.1 does.
 #[test]
+fn vertical_motion_after_an_operator_starts_from_the_cursor() {
+    let text = "abcdef\nxyzabcdef\nab";
+    for (keys, line, column) in [
+        ("$y0j", 1, 0),
+        ("$ybj", 1, 0),
+        ("j$y2hj", 2, 1),
+        ("j$ykj", 1, 5),
+        // a yank that leaves the cursor in place, and a delete.
+        ("$yyj", 1, 5),
+        ("$ylj", 1, 5),
+        ("$d0j", 1, 0),
+        ("j$dbk", 0, 0),
+        // a motion that finds nothing runs no operator.
+        ("$yfqj", 1, 8),
+        ("$dfqj", 1, 8),
+        // the same for the column that `j` keeps.
+        ("5ljjyyk", 1, 1),
+    ] {
+        let mut d = doc(text);
+        d.vim_keys(keys);
+        assert_eq!((d.line(), d.column()), (line, column), "{keys}");
+    }
+}
+
+/// The expected values are what Vim 9.1 does.
+#[test]
 fn a_block_after_a_line_end_motion_reaches_the_end_of_each_row() {
     let text = "abcdef\nabcd\nabcdefgh";
     assert_eq!(run(text, "ll<c-v>$jjd"), "ab\nab\nab");

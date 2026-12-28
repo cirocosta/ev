@@ -908,6 +908,8 @@ impl Document {
     // --- operators ---
 
     fn operate(&mut self, op: char, motion: Motion) {
+        // vertical motions aim from where the operator leaves the cursor
+        self.goal = None;
         let mut range = self.cursor.min(motion.to)..self.cursor.max(motion.to);
         let mut extent = motion.extent;
         let (first, mut last) = (self.buf.line_of(range.start), self.buf.line_of(range.end));
