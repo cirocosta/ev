@@ -29,6 +29,15 @@ import Testing
 
     func append(_ line: String, captions: [VoiceCaption] = []) throws {
         let view = try #require(try journal.receive(lineage: sample.log, bytes: sample.line(line)))
+        show(view, captions)
+    }
+
+    func speak(_ caption: VoiceCaption) throws {
+        let view = try #require(journal.snapshot)
+        show(view, [caption])
+    }
+
+    private func show(_ view: Conversation, _ captions: [VoiceCaption]) {
         let binding = Binding(
             get: { [weak self] in self?.following ?? true },
             set: { [weak self] in self?.following = $0 },
@@ -44,6 +53,36 @@ import Testing
     func cell(_ row: Int, create: Bool = false) -> ObjectIdentifier? {
         table.view(atColumn: 0, row: row, makeIfNecessary: create).map(ObjectIdentifier.init)
     }
+}
+
+@MainActor @Test func `a growing caption reuses its view and measures each wrap`() throws {
+    let reader = try Reader()
+    let window = NSWindow(contentRect: reader.scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    defer { window.contentView = nil }
+    window.contentView = reader.scroll
+    let sample = reader.sample
+    let lines = String(repeating: #"One short paragraph.\n\n"#, count: 25)
+    let message = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"\#(lines)"}}"#
+    let key = LiveRoom.LineKey(room: LiveRoom.Identity(room: "r", generation: 1), id: "t1")
+    try reader.append(
+        [sample.start, message, sample.live].joined(separator: "\n"),
+        captions: [VoiceCaption(key: key, text: "Hello")],
+    )
+    window.displayIfNeeded()
+    let row = reader.table.numberOfRows - 1
+    let cell = try #require(reader.table.view(atColumn: 0, row: row, makeIfNecessary: true))
+    let first = reader.table.rect(ofRow: row)
+    let words = "Hello. " + String(repeating: "Another bit of the transcript. ", count: 5)
+    try reader.speak(VoiceCaption(key: key, text: words))
+    window.displayIfNeeded()
+    #expect(reader.cell(row) == ObjectIdentifier(cell))
+    #expect(reader.table.rect(ofRow: row).height > first.height)
+    #expect(abs(reader.scroll.contentView.bounds.maxY - reader.table.frame.height) < 1)
+    try reader.speak(VoiceCaption(key: key, text: "Corrected."))
+    window.displayIfNeeded()
+    #expect(reader.cell(row) == ObjectIdentifier(cell))
+    #expect(reader.table.rect(ofRow: row) == first)
+    #expect(selectableText(cell)?.stringValue == "Corrected.")
 }
 
 @MainActor @Test(arguments: [true, false])
