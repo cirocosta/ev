@@ -62,6 +62,7 @@ pub(crate) struct Connection {
     transport: Transport,
     next: u64,
     pub dirty: bool,
+    pub auth_rejected: bool,
     binding: Binding,
 }
 struct Binding {
@@ -143,6 +144,7 @@ impl Connection {
             transport,
             next: 0,
             dirty: false,
+            auth_rejected: false,
             binding: Binding {
                 config: config.clone(),
                 entry: entry.clone(),
@@ -344,15 +346,23 @@ impl Connection {
                     }
                 }
             }
-            Transport::Http(http) => Ok(http
-                .send(
-                    &request,
-                    Some(id),
-                    timeout,
-                    cancel,
-                    self.binding.oauth_server(),
-                )?
-                .ok_or_else(|| err("MCP request returned no response"))?),
+            Transport::Http(http) => {
+                let oauth = self.binding.oauth_server();
+                let reply = http.send(&request, Some(id), timeout, cancel, oauth);
+                if oauth.is_some()
+                    && matches!(
+                        reply,
+                        Err(Failure::Unauthorized(_)
+                            | Failure::HttpErrorReply {
+                                status: reqwest::StatusCode::UNAUTHORIZED,
+                                ..
+                            })
+                    )
+                {
+                    self.auth_rejected = true;
+                }
+                Ok(reply?.ok_or_else(|| err("MCP request returned no response"))?)
+            }
         }
     }
     fn notify(
@@ -423,7 +433,8 @@ impl Connection {
                 &self.binding.entry,
                 self.binding.login_id.as_deref(),
                 cancel,
-            )?;
+            )
+            .inspect_err(|_| self.auth_rejected = true)?;
             self.binding.login_id = Some(credential.login_id);
             headers.insert(
                 reqwest::header::AUTHORIZATION,
