@@ -119,6 +119,7 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     private typealias Anchor = (row: Int, offset: CGFloat)
     private var width: CGFloat = 0
     private var updating = false
+    private var attachedPending = false
     private struct Measurement: Equatable {
         let width: CGFloat
         let scale: CGFloat
@@ -274,7 +275,7 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     /// Measure just the viewport and a small margin. A nil anchor means
     /// follow the last message. Correct the origin in the same layout pass
     /// that changes heights, before the new rows can move the text.
-    private func measure(around anchor: Anchor?, bounce: CGFloat = 0) {
+    private func measure(around anchor: Anchor?, bounce: CGFloat = 0, settle: Bool = true) {
         let count = table.numberOfRows
         let viewport = contentView.bounds
         guard width > 0, viewport.height > 0, count > 0, count == source?.count else { return }
@@ -329,11 +330,25 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             contentView.scroll(to: CGPoint(x: 0, y: y))
             reflectScrolledClipView(contentView)
         }
+        // Only settle newly measured prepared hosts inside the actual
+        // viewport. AppKit decides which row views to materialize.
+        if settle, hostWindow != nil {
+            if !changes.isEmpty, !prepared.isEmpty {
+                let visible = table.rows(in: contentView.bounds)
+                if visible.location != NSNotFound, prepared.keys.contains(where: { NSLocationInRange($0, visible) }) {
+                    table.layoutSubtreeIfNeeded()
+                }
+            }
+            if attachedPending {
+                attachedPending = false
+                measure(around: anchor, bounce: bounce, settle: false)
+            }
+        }
     }
 
     private func height(_ row: Int, key: Measurement, changes: inout IndexSet) -> CGFloat {
         if let cached = heights[row], cached.key == key,
-           cached.attached || table.view(atColumn: 0, row: row, makeIfNecessary: false)?.window == nil
+           cached.attached || !isAttached(table.view(atColumn: 0, row: row, makeIfNecessary: false))
         {
             return cached.height
         }
@@ -350,8 +365,13 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         if value != heights[row]?.height ?? table.rowHeight {
             changes.insert(row)
         }
-        heights[row] = (key, value, cell.window != nil)
+        heights[row] = (key, value, isAttached(cell))
         return value
+    }
+
+    private func isAttached(_ cell: NSView?) -> Bool {
+        guard let window = table.window else { return false }
+        return cell?.window === window
     }
 
     @objc private func scrolled(_: Notification) {
@@ -377,6 +397,7 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         // A prepared host can measure differently before it joins the
         // window. Revisit that provisional height once it is attached.
         if heights[row]?.attached == false {
+            attachedPending = true
             needsLayout = true
         }
     }
