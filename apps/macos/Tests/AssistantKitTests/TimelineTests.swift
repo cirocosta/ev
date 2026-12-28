@@ -124,7 +124,8 @@ import Testing
     try check()
 }
 
-@MainActor @Test func `measuring older rows preserves the wheel distance`() throws {
+@MainActor @Test(arguments: [-47.0, 47.0])
+func `measuring new rows preserves the wheel distance`(delta: CGFloat) throws {
     let reader = try Reader()
     let sample = reader.sample
     let scroll = reader.scroll
@@ -153,13 +154,13 @@ import Testing
         let row = table.row(at: CGPoint(x: clip.bounds.midX, y: clip.bounds.midY))
         let cell = try #require(table.view(atColumn: 0, row: row, makeIfNecessary: true))
         let before = cell.convert(cell.bounds, to: scroll).minY
-        clip.scroll(to: CGPoint(x: 0, y: clip.bounds.minY - 47))
+        clip.scroll(to: CGPoint(x: 0, y: clip.bounds.minY + delta))
         scroll.reflectScrolledClipView(clip)
         NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
         table.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
         let after = cell.convert(cell.bounds, to: scroll).minY
-        try #require(abs(after - before - 47) <= 0.5)
+        try #require(abs(after - before + delta) <= 0.5)
     }
 }
 
