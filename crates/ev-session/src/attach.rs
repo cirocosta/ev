@@ -354,8 +354,16 @@ impl Manager {
             Err(error) => return Err(error),
         };
         if summary["settled"] != true {
-            // Fenced history can have outstanding work, but this build must
-            // never recover it through a writer. Keep its passive replay.
+            // only a close record can carry a legacy reclaim receipt. the
+            // writer checks again under lock before repairing a changed tail.
+            if matches!(
+                summary["status"].as_str(),
+                Some("idle" | "running" | "question" | "provisioning")
+            ) {
+                return Ok(Err(Reload::Load));
+            }
+            // a fenced archive can still have outstanding work. keep it passive.
+            self.dormancy.step(id, "attach reclaim check");
             let mut state = crate::AuthoritativeState::default();
             Journal::fold(&self.path(id), |text, line| {
                 state.apply_text(text, &line)?;

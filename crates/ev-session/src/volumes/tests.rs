@@ -181,6 +181,72 @@ fn project_settings_accept_a_native_chat_fallback_without_a_model_list() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn attach_respects_a_reclaim_receipt_even_if_it_arrives_after_the_summary() {
+    for racing in [false, true] {
+        let fixture = Fixture::new();
+        let id = new_id();
+        let session = fixture.create(&id, &json!([])).unwrap();
+        let binding = durable_ready(&session)["creation_ownership"].clone();
+        assert!(binding.is_object());
+        let path = fixture.manager.path(&id);
+        drop(session);
+        fixture.manager.shutdown().unwrap();
+        let mut journal = fs::read(&path).unwrap();
+        let seq = journal.split(|b| *b == b'\n').count();
+        let time = "2026-01-01T00:00:00Z";
+        // an unfinished shell would normally require recovery on attach.
+        let shell = json!({"seq":seq,"time":time,"type":ev_protocol::TYPE_SHELL_LIFECYCLE,
+            "shell_lifecycle":{"id":"sh40","time":time,"phase":"started",
+                "call_id":"interrupted","command":"sleep 30","cwd":"/","pid":1}});
+        let close = json!({"seq":seq+1,"time":time,"type":"close",
+            "close":{"archive":{"expected_turn":"","keep_workspace":{"version":1,"binding":binding}}}});
+        journal.extend_from_slice(format!("{shell}\n").as_bytes());
+        let suffix = format!("{close}\n{{\"type\":");
+        fs::write(&path, &journal).unwrap();
+        journal.extend_from_slice(suffix.as_bytes());
+        if !racing {
+            fs::write(&path, &journal).unwrap();
+        }
+        let manager = Manager::open((*fixture.manager.config).clone()).unwrap();
+        let summary = manager.describe(&id).unwrap();
+        assert_eq!(summary["settled"], false);
+        assert_eq!(summary["status"], if racing { "idle" } else { "closed" });
+        *lock(&manager.dormancy.hook) = Some(Arc::new({
+            let path = path.clone();
+            move |_, step| {
+                if step == "managed writer open" {
+                    use std::io::Write as _;
+                    assert!(racing, "a fenced journal must stay dormant");
+                    fs::OpenOptions::new()
+                        .append(true)
+                        .open(&path)
+                        .unwrap()
+                        .write_all(suffix.as_bytes())
+                        .unwrap();
+                }
+            }
+        }));
+        let attached = manager.attach(&id, 0);
+        if racing {
+            assert_eq!(
+                attached.err().unwrap().reason,
+                Some("archive_reclaim_disabled")
+            );
+        } else {
+            assert!(matches!(attached, Ok(crate::Attached::Dormant(_))));
+        }
+        assert!(manager.loaded(&id).is_none());
+        assert_eq!(
+            fs::read(path).unwrap(),
+            journal,
+            "repaired the partial tail"
+        );
+        manager.shutdown().unwrap();
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn fenced_stored_blob_never_opens_writer_or_publishes() {
     use sha2::{Digest, Sha256};
     use std::sync::atomic::Ordering::Relaxed;

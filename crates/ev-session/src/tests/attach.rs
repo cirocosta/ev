@@ -168,6 +168,12 @@ fn an_unsettled_session_loads_and_recovers_on_attach() {
     fs::create_dir(&crashed).unwrap();
     fs::copy(manager.path(&id), crashed.join(format!("{id}.jsonl"))).unwrap();
     let restarted = Manager::open(private_config(crashed.clone())).unwrap();
+    *lock(&restarted.dormancy.hook) = Some(Arc::new(|_, step| {
+        assert_ne!(
+            step, "attach reclaim check",
+            "extra fold of an open journal"
+        );
+    }));
     let Attached::Live(live) = restarted.attach(&id, 0).unwrap() else {
         panic!("an unsettled session attached dormant");
     };
