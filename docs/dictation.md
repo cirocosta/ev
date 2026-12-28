@@ -1,0 +1,101 @@
+# Read dictation from a pipe
+
+`ev dictate` sends audio to Codex and writes one JSON object per
+line to stdout. A client can show previews, then insert the final
+text into a draft. This command runs on the client machine. It does
+not start a session or submit the text to a model as a prompt.
+
+Use a [Live Voice room](voice-room-protocol.md) for a two-way call
+in a session.
+
+## Test the reader without audio
+
+This example needs Python 3, `ev` on `PATH` and the default dictation settings.
+It deliberately passes an empty file. The WAV reader rejects it
+before the command opens a microphone or contacts a provider.
+
+```sh
+python3 - <<'PY'
+import json
+import subprocess
+
+with subprocess.Popen(
+    ["ev", "dictate", "--input", "/dev/null"],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    text=True,
+    encoding="utf-8",
+) as child:
+    for line in child.stdout:
+        event = json.loads(line)
+        if event["type"] == "error":
+            print(event["error"])
+    print("exit", child.wait())
+PY
+```
+
+The pipe keeps stdin open. With stdin closed, cancellation can
+win the race with the format check and suppress the error.
+
+Expect a WAV format error followed by `exit 0`. A client must read
+the events **and** check the process status. An option or provider
+configuration error can stop the command before the first event.
+Read stderr for that case.
+
+## Transcribe a file
+
+This step sends the recording to the configured Codex subscription.
+Use a file you have permission to send. Check `codex login status`
+and run `codex login` if needed. The `dictation` role must be enabled.
+
+Use a mono 24 kHz PCM16 WAV, at most 48 MiB. Only the first five
+minutes can be transcribed. On macOS, convert a recording with
+`afconvert -f WAVE -d LEI16@24000 -c 1 IN OUT.wav`. Run
+`afinfo OUT.wav` to see its duration.
+
+Run this in a terminal and leave stdin open.
+
+```sh
+ev dictate --stdio --input OUT.wav
+```
+
+1. Wait for `ready` with `source` set to `file`. Playback to the
+   transcriber runs in real time.
+2. When the recording's duration has passed, type `finish` without
+   spaces and press Return. Finishing early cuts the recording
+   short. At the end of the file, ev sends silence until you finish
+   or the five minutes run out.
+3. Wait for `final` or `error`. To discard a recording, type
+   `cancel` and press Return.
+
+Omit `--input OUT.wav` to capture the default microphone on macOS.
+Grant microphone access to the host application first. `--stdio` is
+optional. Both forms use the same pipes.
+
+## Connect an editor
+
+Read stdout while capturing. Write commands as lowercase text lines
+on stdin. Keep that pipe open until the last event. Piping a single
+line from `echo` closes the pipe immediately. Pressing Ctrl-D on an
+empty line in a terminal has the same effect.
+
+| Event | Action |
+| --- | --- |
+| `ready` | Check `source`, either `microphone` or `file`. Enable Finish. |
+| `level` | Update the input meter from `level`. |
+| `preview` | Replace the previous preview with `text`. |
+| `finishing` | Keep reading while transcription completes. |
+| `final` | Insert `text` once. It can be empty. |
+| `error` | Discard the preview and show `error`. |
+
+A `finish` before `ready` can stop startup without a final event.
+Sending `cancel` or closing stdin cancels the request, even while
+it is finishing. If the process exits without `final`, leave the
+original draft intact.
+
+See the [event fixture](../crates/ev-voice/tests/fixtures/stdio.ndjson)
+for escaped quotes and newlines. The [stdio loop](../crates/ev-voice/src/dictate.rs)
+handles control input and output. The [CLI](../crates/ev-cli/src/dictate.rs)
+selects the local provider.
+
+[Scripts](scripting.md) | [Documentation](README.md)

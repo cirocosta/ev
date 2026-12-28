@@ -5,6 +5,8 @@ microphone and speaker. The session server sends audio to Codex and
 records final lines in the session. The server needs a Codex subscription
 connection for the `realtime` role to carry a call.
 
+To enter text in a draft, use [dictation](dictation.md).
+
 [Room routes](http-api-routes.md#session-voice-rooms) |
 [Rust client](../crates/ev-client/src/room.rs) |
 [iOS client](../apps/ios/EvKit/Sources/EvKit/LiveRoom.swift) |
