@@ -44,6 +44,8 @@ private actor CatalogHTTP: LocalTransport {
         switch (method, path) {
         case ("GET", "/v1/sessions"):
             return Data(#"[{\#(primary.identity),"status":"idle"},{"id":"ignored","status":"idle"}]"#.utf8)
+        case ("GET", "/v1/sessions/\(primary.id)"):
+            return Data(#"{\#(primary.identity),"status":"idle"}"#.utf8)
         case ("GET", "/v1/assistants"):
             return Data("""
             [{"config":{"id":"\(profile)","name":"ev","revision":"a","instructions":""},
@@ -59,6 +61,67 @@ private actor CatalogHTTP: LocalTransport {
             throw DaemonError.invalid("Unexpected request.")
         }
     }
+}
+
+@Test @MainActor func `launch restores the message for this chapter without issuing a command`() async throws {
+    let temp = TemporaryOutbox()
+    defer { withExtendedLifetime(temp) {} }
+    let script = CatalogHTTP(root: temp.directory)
+    let store = Outbox(directory: temp.directory.appending(path: "assistant-outbox"))
+    let input = try Submission(script.primary.view(), text: "Pending")
+    let saved = SavedSend(input: input, takingControl: false)
+    let foreign = try SavedSend(input: Submission(SampleChapter().view(), text: "Other"), takingControl: false)
+    try await store.prepare(saved, retry: false)
+    try await store.prepare(foreign, retry: false)
+    let book = Notebook(daemon: Daemon(http: script))
+    await book.refresh()
+    await book.refresh()
+    let draft = try #require(book.page?.draft)
+    #expect(draft.pending == input)
+    #expect(draft.text == "Pending")
+    #expect(!draft.canRetry)
+    #expect(!draft.needsControl)
+    #expect(book.savedDrafts.count == 1)
+    #expect(try await store.load(for: input.target.domain).messages == [saved])
+    #expect(await script.writes.isEmpty)
+}
+
+@Test @MainActor func `two restored messages can share a chapter without replacing each other`() async throws {
+    let temp = TemporaryOutbox()
+    defer { withExtendedLifetime(temp) {} }
+    let script = CatalogHTTP(root: temp.directory)
+    let store = Outbox(directory: temp.directory.appending(path: "assistant-outbox"))
+    let view = try script.primary.view()
+    for text in ["One", "Two"] {
+        let saved = try SavedSend(input: Submission(view, text: text), takingControl: false)
+        try await store.prepare(saved, retry: false)
+    }
+    let book = Notebook(daemon: Daemon(http: script))
+    await book.refresh()
+    let first = try #require(book.page?.draft)
+    let other = try #require(book.savedDrafts.first { $0 !== first })
+    #expect(Set(book.savedDrafts.map(\.text)) == ["One", "Two"])
+    book.select(.named(script.profile))
+    let local = try #require(book.page?.draft)
+    local.text = "Unsent"
+    try await book.reveal(other)
+    #expect(book.selection == .primary)
+    #expect(book.page?.draft === other)
+    #expect(book.savedDrafts.count == 3)
+    await other.edit(discard: true)
+    #expect(book.savedDrafts.count == 2)
+    #expect(try await store.load(for: view.target.domain).messages.map(\.input) == [first.pending])
+    try await book.reveal(first)
+    #expect(book.page?.draft === first)
+    #expect(local.text == "Unsent")
+    await script.replace()
+    await book.refresh()
+    #expect(book.suspended)
+    #expect(book.savedDrafts.isEmpty)
+    await #expect(throws: DaemonError.self) { try await book.reveal(first) }
+    await book.refresh(acceptChange: true)
+    #expect(book.savedDrafts.isEmpty)
+    #expect(await script.writes.isEmpty)
 }
 
 @Test @MainActor func `switching assistants while a send is pending leaves the new draft alone`() async throws {
