@@ -248,3 +248,67 @@ func waitForAudio(_ ready: () -> Bool) async throws {
     #expect(replay(60) == replay(120))
     #expect(replay(120).filter { $0 > 0 }.count == 3)
 }
+
+@Test @MainActor func `voice previews yield exactly once to matching journal rows`() async throws {
+    let page = try PageAudio()
+    let sound = CallFixture()
+    let voice = withSound(sound)
+    defer { voice.leave() }
+    let chapter = SampleChapter()
+    var journal = try chapter.journal()
+    let before = try #require(try journal.receive(
+        lineage: chapter.log, bytes: chapter.line(chapter.start + "\n" + chapter.live),
+    ))
+    let user = #"{"id":"t2","role":"user","text":"Okay","final":false}"#
+    let reply = #"{"id":"t10","role":"assistant","text":"Okay","final":true}"#
+    let lines = try JSONDecoder().decode([LiveRoom.Line].self, from: Data("[\(reply),\(user)]".utf8))
+    sound.state.withLock { $0.lines = lines }
+    voice.join(page.context(using: sound))
+    try await waitForAudio { voice.call.said.mine == "Okay" && voice.tail.held.count == 1 }
+    let partials = voice.captions(for: before, page: page.page)
+    #expect(partials.map(\.key.id) == ["t2", "t10"])
+    #expect(partials.map(\.mine) == [true, false])
+    #expect(voice.captions(for: before, page: UUID()).isEmpty)
+    sound.state.withLock {
+        $0.lines[1].final = true
+        $0.revision += 1
+    }
+    try await waitForAudio { voice.tail.held.count == 2 }
+    #expect(voice.captions(for: before, page: page.page) == partials)
+    func publish(_ seq: Int, _ generation: Int, _ key: String, _ role: String) throws -> Conversation {
+        let row = """
+        {"seq":\(seq),"type":"voice","voice":{"action":"utterance","role":"\(role)","text":"Okay",
+        "room":"r","generation":\(generation),"utterance_id":"\(key)"}}
+        """.replacingOccurrences(of: "\n", with: "")
+        return try #require(try journal.receive(lineage: chapter.log, bytes: chapter.line(row)))
+    }
+    let previous = try publish(2, 2, "t2", "user")
+    #expect(voice.captions(for: previous, page: page.page) == partials)
+    let first = try publish(3, 1, "t2", "user")
+    #expect(voice.captions(for: first, page: page.page).map(\.key.id) == ["t10"])
+    voice.published(first, page: page.page)
+    #expect(voice.captions(for: first, page: page.page).map(\.key.id) == ["t10"])
+    voice.stop()
+    #expect(voice.captions(for: first, page: page.page).map(\.key.id) == ["t10"])
+    let last = try publish(4, 1, "t10", "assistant")
+    #expect(voice.captions(for: last, page: page.page).isEmpty)
+    voice.published(last, page: page.page)
+    #expect(voice.tail.held.isEmpty)
+    #expect(last.rows.count == 3)
+}
+
+@Test @MainActor func `a row published before the room result is never previewed twice`() async throws {
+    let page = try PageAudio()
+    let sound = CallFixture()
+    let voice = withSound(sound)
+    defer { voice.leave() }
+    var context = page.context(using: sound)
+    let key = LiveRoom.LineKey(room: LiveRoom.Identity(room: "r", generation: 1), id: "t1")
+    context.named = { $0 == key }
+    let row = #"[{"id":"t1","role":"assistant","text":"Hello","final":true}]"#
+    let lines = try JSONDecoder().decode([LiveRoom.Line].self, from: Data(row.utf8))
+    sound.state.withLock { $0.lines = lines }
+    voice.join(context)
+    try await waitForAudio { voice.call.said.voice == "Hello" }
+    #expect(voice.tail.held.isEmpty)
+}

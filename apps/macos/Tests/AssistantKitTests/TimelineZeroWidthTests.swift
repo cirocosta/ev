@@ -27,6 +27,7 @@ import Testing
             lineage: sample.log,
             cursor: UInt64(rows.count),
             rows: rows,
+            voiceKeys: [:].keys,
             reply: nil,
             question: nil,
             cards: [],

@@ -76,6 +76,7 @@ package struct Conversation: Sendable {
     package let lineage: String
     package let cursor: UInt64
     package let rows: [ChatRow]
+    package let voiceKeys: Dictionary<LiveRoom.LineKey, Int>.Keys
     package let reply: LiveReply?
     package var parts: Int {
         rows.count + (reply?.blocks.count ?? 0)
@@ -207,7 +208,8 @@ struct Journal {
     var snapshot: Conversation? {
         guard let lineage, live || closed else { return nil }
         return Conversation(
-            target: target, lineage: lineage, cursor: cursor, rows: rows, reply: reply,
+            target: target, lineage: lineage, cursor: cursor, rows: rows,
+            voiceKeys: transcript.voiceKeys, reply: reply,
             question: transcript.pendingQuestion,
             cards: transcript.cards.waiting.compactMap { transcript.cards.card($0, in: transcript.items) },
             turn: transcript.runningTurn, endedTurns: transcript.endedTurns,
