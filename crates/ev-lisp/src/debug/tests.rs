@@ -254,6 +254,98 @@ fn early_release_is_not_reported_as_null() {
     assert_eq!(debugger.command("p a").unwrap(), r#"{"x":1}"#);
 }
 
+/// A refusal must leave the debugger at the operation's original stop,
+/// not at its partially consumed operands or a released local.
+fn check_release_refusal(
+    source: &str,
+    limits: &Limits,
+    is_refused: impl Fn(Op) -> bool,
+    expected: &str,
+    old_local: &str,
+) {
+    let program = Program::compile(source, limits).unwrap();
+    // No tool replies: these programs use only pure local values.
+    let mut log = Vec::new();
+    let _ = Recorder::new(&mut Inert, &mut log).unwrap();
+    let recording = Replay::parse(std::str::from_utf8(&log).unwrap()).unwrap();
+    let mut debugger = Debugger::new(source, &program, recording);
+    for _ in 0..10_000 {
+        if is_refused(program.ops[debugger.machine.pc]) {
+            break;
+        }
+        let reply = debugger.command("si").unwrap();
+        assert!(matches!(debugger.state, State::Paused), "{reply}");
+    }
+    assert!(is_refused(program.ops[debugger.machine.pc]));
+    let before = ["info locals", "info budget", "bt"].map(|cmd| debugger.command(cmd).unwrap());
+    assert!(before[0].contains(old_local), "{:?}", before[0]);
+    let pc = debugger.machine.pc;
+    let tick = debugger.tick;
+    let failure = debugger.command("si").unwrap();
+    assert!(matches!(debugger.state, State::Failed(_)), "{failure}");
+    assert!(failure.contains(expected), "{failure}");
+    assert!(!failure.contains("=> "), "{failure}");
+    assert_eq!(debugger.machine.pc, pc);
+    assert_eq!(debugger.tick, tick);
+    assert_eq!(
+        ["info locals", "info budget", "bt"].map(|cmd| debugger.command(cmd).unwrap()),
+        before
+    );
+    let stopped = debugger.command("si").unwrap();
+    assert!(matches!(debugger.state, State::Failed(_)), "{stopped}");
+    assert!(!stopped.contains("=> "), "{stopped}");
+}
+
+#[test]
+fn release_refusal_restores_debugger_state_for_invalid_assoc() {
+    check_release_refusal(
+        r#"(reduce a {"a":1} k ["b"] (assoc a 0 2))"#,
+        &limits(),
+        |op| matches!(op, Op::Assoc(crate::compile::Release::Slot(_))),
+        "assoc needs an object and a string key",
+        r#"a = {"a":1}"#,
+    );
+}
+
+#[test]
+fn release_refusal_restores_debugger_state_for_assoc_depth() {
+    check_release_refusal(
+        r#"(defn nest (n) (if (= n 0) 0 [(nest (- n 1))]))
+           (defn add (o item) (assoc o "deep" item))
+           (add {"a":1} (nest 128))"#,
+        &limits(),
+        |op| matches!(op, Op::Assoc(crate::compile::Release::Window)),
+        "values nest deeper than 128 levels",
+        r#"o = {"a":1}"#,
+    );
+}
+
+#[test]
+fn release_refusal_restores_debugger_state_for_assoc_value_budget() {
+    let mut limits = limits();
+    limits.values = 2;
+    check_release_refusal(
+        r#"(defn add (o) (assoc o "b" 2)) (add {"a":1})"#,
+        &limits,
+        |op| matches!(op, Op::Assoc(crate::compile::Release::Window)),
+        "program exceeds 2 values",
+        r#"o = {"a":1}"#,
+    );
+}
+
+#[test]
+fn release_refusal_restores_debugger_state_for_call_frame_limit() {
+    let mut limits = limits();
+    limits.frames = 0;
+    check_release_refusal(
+        r#"(defn same (o) o) (reduce a {"a":1} k ["b"] (same a))"#,
+        &limits,
+        |op| matches!(op, Op::InvokeStore(..)),
+        "calls nest too deep",
+        r#"a = {"a":1}"#,
+    );
+}
+
 /// Programs with loops, calls, recursion, tries that succeed and fail,
 /// deferred reads, and a failure.
 const PROGRAMS: &[&str] = &[
