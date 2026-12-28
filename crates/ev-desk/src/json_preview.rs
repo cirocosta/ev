@@ -375,3 +375,255 @@ pub(crate) fn toggle(
     ui.container(Id::new("json-line"), &line, |_| {});
     clicked
 }
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use ev_draw::{
+        arena::{Arena, HeapBlocks},
+        atlas::Atlas,
+        geom::Rect,
+        render::NullRenderer,
+        text::FixedShaper,
+    };
+    use ev_host::{Button, Event, Pointer, PointerKind, Script, Scroll, ScrollUnit, WindowOptions};
+    use ev_ui::{App, Driver, NullPresenter, Theme};
+
+    #[derive(Debug, Default)]
+    struct Seen {
+        bounds: Option<Rect>,
+        tail: Option<Rect>,
+        visible: Vec<usize>,
+        mounted: usize,
+        first: Option<Rect>,
+        last: Option<Rect>,
+    }
+
+    struct Json {
+        view: View,
+        styles: Styles,
+        revision: Revision,
+        marks: Vec<Mark>,
+        scroll: Option<Id>,
+        seen: Seen,
+        shown: bool,
+    }
+
+    impl App for Json {
+        fn build(&mut self, ui: &mut Ui) {
+            self.marks.clear();
+            if !self.shown {
+                return;
+            }
+            toggle(ui, &self.styles, Some((&self.view, self.revision)), false);
+            self.scroll = Some(ui.scoped(Id::new("json-rows")));
+            self.view
+                .show(ui, (&self.styles, &mut self.marks), self.revision);
+        }
+
+        fn paint(&mut self, cx: &mut PaintCx) {
+            let scroll = self.scroll.unwrap();
+            let geometry = cx.geometry();
+            let cell = |i| Id::within(scroll, Id::new("json-row").with(i as u64));
+            let tail = geometry
+                .get(scroll)
+                .and_then(|root| {
+                    (root.index() + 1..geometry.len())
+                        .filter_map(|i| geometry.node(i))
+                        .filter(|node| node.parent() == Some(root.index()))
+                        .next_back()
+                })
+                .map(|node| node.rect());
+            self.seen = Seen {
+                bounds: cx.visible_rect(scroll),
+                tail,
+                visible: (0..self.view.model.rows.len())
+                    .filter(|&i| cx.visible_rect(cell(i)).is_some())
+                    .collect(),
+                mounted: (0..self.view.model.rows.len())
+                    .filter(|&i| cx.rect(cell(i)).is_some())
+                    .count(),
+                first: cx.rect(cell(0)),
+                last: cx.rect(cell(self.view.model.rows.len().saturating_sub(1))),
+            };
+            self.view.correct_viewport(cx);
+        }
+    }
+
+    type Bench = Script<Driver<Json, NullPresenter>>;
+
+    fn world(source: String, format: Format) -> Bench {
+        let revision = Revision(1, 1, 1, 1);
+        let mut view = View::default();
+        view.adopt(revision, model::prepare(source, format, false));
+        let shaper = Arc::new(FixedShaper);
+        let heap = Arc::new(HeapBlocks::new());
+        let arena = Arena::new(heap.clone(), 1 << 16);
+        let atlas = Atlas::default();
+        let renderer = NullRenderer::new(arena.clone(), heap, atlas.clone());
+        let theme = Theme::dark(&*shaper);
+        let styles = Styles::new(&*shaper);
+        Script::new(Driver::new(
+            Json {
+                view,
+                styles,
+                revision,
+                marks: Vec::new(),
+                scroll: None,
+                seen: Seen::default(),
+                shown: true,
+            },
+            NullPresenter(renderer),
+            shaper,
+            atlas,
+            arena,
+            WindowOptions {
+                size: (400.0, 300.0),
+                ..WindowOptions::default()
+            },
+            theme,
+        ))
+    }
+
+    fn settle(script: &mut Bench) -> usize {
+        let window = script.windows()[0];
+        for n in 0..8 {
+            if !script.frame(window) {
+                return n;
+            }
+        }
+        panic!("did not settle");
+    }
+
+    fn wheel(script: &mut Bench, dy: f32) {
+        let window = script.windows()[0];
+        script.send(
+            window,
+            Event::Scroll(Scroll::new((0.0, dy), ScrollUnit::Pixels).with_position((100.0, 100.0))),
+        );
+        settle(script);
+    }
+
+    fn fold(script: &mut Bench) {
+        let window = script.windows()[0];
+        let rect = script.handler().app().seen.first.unwrap();
+        let at = (rect.x + 10.0, rect.y + 12.0);
+        for kind in [PointerKind::Down, PointerKind::Up] {
+            script.send(
+                window,
+                Event::Pointer(
+                    Pointer::new(kind, at)
+                        .with_button(Button::Left)
+                        .with_clicks(1),
+                ),
+            );
+            settle(script);
+        }
+    }
+
+    fn flat_array(count: usize) -> String {
+        format!(
+            "[{}]",
+            (0..count)
+                .map(|i| i.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    }
+
+    #[test]
+    fn resize_updates_visible_rows_and_bottom_padding_then_idles() {
+        let mut script = world(flat_array(100), Format::Document);
+        let window = script.windows()[0];
+        settle(&mut script);
+        assert_eq!(script.handler().app().view.model.rows.len(), 102);
+        let small = 300.0 + 240.0 - script.handler().app().seen.bounds.unwrap().h;
+        assert!(script.resize(window, (400.0, small), 1.0));
+        settle(&mut script);
+        let before = &script.handler().app().seen;
+        assert_eq!(before.bounds.unwrap().h, 240.0);
+        assert_eq!(before.visible, (0..10).collect::<Vec<_>>());
+        assert_eq!(before.tail.unwrap().h, 216.0);
+
+        assert!(script.resize(window, (400.0, small + 240.0), 1.0));
+        assert_eq!(settle(&mut script), 1);
+        let after = &script.handler().app().seen;
+        assert_eq!(after.bounds.unwrap().h, 480.0);
+        assert_eq!(after.visible, (0..20).collect::<Vec<_>>());
+        assert_eq!(after.tail.unwrap().h, 456.0);
+        assert!(after.mounted <= 20 + 8 + 1);
+
+        // Keep the last visible row at the top, as intentional padding allows.
+        wheel(&mut script, -10000.0);
+        let before = &script.handler().app().seen;
+        assert_eq!(before.tail.unwrap().h, 456.0);
+        assert_eq!(before.visible, vec![101]);
+        assert_eq!(before.last.unwrap().y, before.bounds.unwrap().y);
+        assert!(script.resize(window, (400.0, small), 1.0));
+        assert_eq!(settle(&mut script), 1);
+        let after = &script.handler().app().seen;
+        assert_eq!(after.tail.unwrap().h, 216.0);
+        assert_eq!(after.visible, vec![101]);
+        assert_eq!(after.last.unwrap().y, after.bounds.unwrap().y);
+    }
+
+    #[test]
+    fn fold_wheel_and_width_change_do_not_need_viewport_correction() {
+        let mut script = world(flat_array(100), Format::Document);
+        let window = script.windows()[0];
+        settle(&mut script);
+        fold(&mut script);
+        assert_eq!(script.handler().app().view.visible, vec![0]);
+        fold(&mut script);
+        assert_eq!(script.handler().app().view.visible.len(), 102);
+        wheel(&mut script, -48.0);
+        assert_eq!(script.handler().app().seen.visible.first(), Some(&1));
+        // No pointer motion or artificial invalidation during this step.
+        assert!(script.resize(window, (600.0, 300.0), 1.0));
+        assert_eq!(settle(&mut script), 0);
+        assert_eq!(script.handler().app().seen.visible.first(), Some(&1));
+    }
+
+    #[test]
+    fn clipped_empty_and_short_fractional_viewports_settle() {
+        for source in ["", "true\nfalse\n"] {
+            let mut control = world(source.into(), Format::Lines);
+            let w = control.windows()[0];
+            settle(&mut control);
+            assert!(control.resize(w, (400.0, 30.0), 1.0));
+            assert_eq!(settle(&mut control), 0);
+            assert!(control.handler().app().seen.bounds.is_none());
+            assert!(control.resize(w, (400.0, 300.5), 1.5));
+            let follow = settle(&mut control);
+            assert_eq!(follow, if source.is_empty() { 0 } else { 1 });
+            let seen = &control.handler().app().seen;
+            assert_eq!(seen.visible.len(), if source.is_empty() { 0 } else { 2 });
+            if let Some(bounds) = seen.bounds {
+                assert!((seen.tail.unwrap().h - (bounds.h - HEIGHT)).abs() < 0.001);
+            }
+        }
+    }
+
+    #[test]
+    fn hidden_or_stale_revision_does_not_request_correction() {
+        let mut script = world(flat_array(100), Format::Document);
+        let window = script.windows()[0];
+        settle(&mut script);
+        script.handler_mut().app_mut().shown = false;
+        assert!(script.resize(window, (400.0, 400.0), 1.0));
+        assert_eq!(settle(&mut script), 0);
+        assert!(script.handler().app().view.viewport.is_some());
+        assert!(script.handler().app().seen.bounds.is_none());
+
+        script.handler_mut().app_mut().shown = true;
+        assert!(script.resize(window, (400.0, 400.0), 1.0));
+        assert_eq!(settle(&mut script), 1);
+        assert!(script.handler().app().seen.bounds.is_some());
+
+        script.handler_mut().app_mut().revision = Revision(1, 1, 1, 2);
+        assert!(script.resize(window, (400.0, 400.0), 1.0));
+        assert_eq!(settle(&mut script), 0);
+        assert!(script.handler().app().view.viewport.is_none());
+        assert!(script.handler().app().seen.bounds.is_none());
+    }
+}
