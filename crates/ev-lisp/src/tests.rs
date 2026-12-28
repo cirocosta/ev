@@ -1816,7 +1816,7 @@ fn released_debugger_value_cannot_be_encoded() {
     assert_eq!(show(&released, 64), "<released>");
     let mut out = String::new();
     assert!(encode_within(&released, &mut out, 64).is_err());
-    assert!(out.is_empty());
+    assert_eq!(out, "");
     let nested = Value::array(vec![released]).unwrap();
     assert!(encode_within(&nested, &mut out, 64).is_err());
 }
