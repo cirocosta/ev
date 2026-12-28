@@ -25,6 +25,18 @@ struct ThreadView: View {
 }
 
 private struct ConversationView: View {
+    private struct Layout: Equatable {
+        let content: CGSize
+        let viewport: CGSize
+        let nearBottom: Bool
+
+        init(_ geometry: ScrollGeometry) {
+            content = geometry.contentSize
+            viewport = geometry.containerSize
+            nearBottom = content.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY < 42
+        }
+    }
+
     let view: Conversation
     let book: Notebook
     let page: Page
@@ -72,12 +84,19 @@ private struct ConversationView: View {
         }
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .scrollPosition($position)
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-            geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY < 42
-        } action: { _, near in
-            nearBottom = near
-            if near || scrolling {
-                following = near
+        .onScrollGeometryChange(for: Layout.self) { geometry in
+            Layout(geometry)
+        } action: { old, new in
+            nearBottom = new.nearBottom
+            // Opening Tasks rewraps messages without appending an event.
+            // A scrollbar move can change only the offset, with no gesture.
+            if scrolling || (old.content == new.content && old.viewport == new.viewport) {
+                following = new.nearBottom
+            } else {
+                if new.nearBottom {
+                    following = true
+                }
+                scrollIfNeeded()
             }
         }
         .onScrollPhaseChange { _, phase in
