@@ -487,7 +487,16 @@ async fn recent_page(service: &Service, access: &Access, path: &str) -> crate::R
         page = later;
         answer = fetch_discussion_page(service, access, path, page).await?;
     }
-    let next = answer.next_page().filter(|&next| next > page);
+    // An unchanged first page can still point past the end after deletion.
+    let mut stepped_back = false;
+    while page > 1 && answer.body.as_array().is_some_and(Vec::is_empty) {
+        stepped_back = true;
+        page -= 1;
+        answer = fetch_discussion_page(service, access, path, page).await?;
+    }
+    let next = answer
+        .next_page()
+        .filter(|&next| !stepped_back && next > page);
     let rows = discussion_rows(answer.body)?;
     Ok(RecentPage { page, next, rows })
 }
