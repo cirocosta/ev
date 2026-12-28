@@ -172,10 +172,11 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
                 return
             }
             let anchor = pinned ? nil : top()
+            let bounce = jump ? 0 : stretch
             if !removed.isEmpty || !added.isEmpty {
                 replace(removed, with: added, previousCount: old.count)
             }
-            measure(around: anchor)
+            measure(around: anchor, bounce: bounce)
         } else {
             table.reloadData()
             measure(around: nil)
@@ -206,6 +207,7 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         updating = true
         defer { updating = false }
         let anchor = pinned ? nil : top()
+        let bounce = stretch
         super.layout()
         if contentSize.width > 0, width != contentSize.width {
             width = contentSize.width
@@ -221,7 +223,7 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
                 }
             }
         }
-        measure(around: anchor)
+        measure(around: anchor, bounce: bounce)
     }
 
     private func rewrap<Content: View>(_ host: NSView, content: Content) {
@@ -238,17 +240,26 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         return (row, bounds.minY - table.rect(ofRow: row).minY)
     }
 
+    /// AppKit owns the elastic part of a trackpad gesture. Capture it
+    /// before changing row heights. Clamping each frame of the bounce
+    /// makes the feed alternate sides of its resting position.
+    private var stretch: CGFloat {
+        let bounds = contentView.bounds
+        let end = max(0, table.frame.height - bounds.height)
+        return bounds.minY - min(end, max(0, bounds.minY))
+    }
+
     @objc private func moved(_: Notification) {
         guard !updating, let anchor = top() else { return }
         updating = true
         defer { updating = false }
-        measure(around: anchor)
+        measure(around: anchor, bounce: stretch)
     }
 
     /// Measure just the viewport and a small margin. A nil anchor means
     /// follow the last message. Correct the origin in the same layout pass
     /// that changes heights, before the new rows can move the text.
-    private func measure(around anchor: Anchor?) {
+    private func measure(around anchor: Anchor?, bounce: CGFloat = 0) {
         let count = table.numberOfRows
         let viewport = contentView.bounds
         guard width > 0, viewport.height > 0, count > 0, count == source?.count else { return }
@@ -285,7 +296,8 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         prepared = prepared.filter { (first ... last).contains($0.key) }
         let rect = table.rect(ofRow: row)
         let bottom = max(0, table.frame.height - viewport.height)
-        let y = anchor == nil ? max(0, rect.maxY - viewport.height) : min(bottom, max(0, rect.minY + offset))
+        let position = anchor == nil ? max(0, rect.maxY - viewport.height) : min(bottom, max(0, rect.minY + offset))
+        let y = position + bounce
         if abs(y - contentView.bounds.minY) > 0.5 {
             contentView.scroll(to: CGPoint(x: 0, y: y))
             reflectScrolledClipView(contentView)
