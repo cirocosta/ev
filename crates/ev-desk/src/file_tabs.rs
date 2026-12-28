@@ -1145,10 +1145,11 @@ impl Desk {
         }
         if tab.mode == FileMode::Preview
             && let Some(table) = &mut tab.table_preview
-            && command
-            && let Some(cells) = table.semantics(cx)
         {
-            self.home_semantics.grid(cells);
+            table.correct_viewport(cx);
+            if command && let Some(cells) = table.semantics(cx) {
+                self.home_semantics.grid(cells);
+            }
         }
         true
     }
