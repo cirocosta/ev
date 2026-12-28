@@ -180,6 +180,15 @@ fn command_help_shows_only_the_requested_topic_offline() {
     let volumes = String::from_utf8(run(&["volumes", "--help"])).unwrap();
     assert!(volumes.contains("ev close"), "{volumes}");
     assert!(volumes.contains("tar"), "{volumes}");
+    let view = String::from_utf8(run(&["help", "view"])).unwrap();
+    for note in [
+        "ev view sessions",
+        "ev view dump",
+        "--live",
+        "ev view showcase",
+    ] {
+        assert!(view.contains(note), "{note}: {view}");
+    }
     assert!(!dir.path().join("state").exists());
 }
 
