@@ -204,7 +204,12 @@ fn conditional(world: &mut World, request: &Request, url: &str) -> Reply {
     let page = request.query.get("page").map_or("1", String::as_str);
     let (mut body, link) = match (request.path.as_str(), change) {
         (path @ "/repos/o/r/issues/3/comments", _) if world.extra["total"].is_u64() => {
-            let total = world.extra["total"].as_u64().unwrap() + u64::from(poll >= 103);
+            let total = world.extra["total"].as_u64().unwrap();
+            let total = match (poll >= 103, change) {
+                (true, "delete") => total - 1,
+                (true, _) => total + 1,
+                _ => total,
+            };
             let page = page.parse::<u64>().unwrap();
             let last = total.div_ceil(20);
             let link = if page < last {
@@ -330,6 +335,31 @@ fn twenty_comments_can_open_a_second_page() {
 fn a_full_last_page_can_open_another_page() {
     comment_opens_new_page(39);
     comment_opens_new_page(40);
+}
+
+#[test]
+fn deleting_the_last_comment_restores_the_previous_page() {
+    let fixture = Fixture::start(conditional);
+    fixture.world.lock().unwrap().extra = json!({"total": 41, "change": "delete"});
+    let home = home();
+    let mcp = tools(&fixture, &home);
+    let first = watch(&mcp, &json!({})).unwrap();
+    assert_eq!(first["comments"][0]["id"], 41);
+    let next = watch(&mcp, &json!({"seen": first["version"], "wait_seconds": 1})).unwrap();
+    assert_eq!(next["changed"], true);
+    assert_ne!(next["version"], first["version"]);
+    assert_eq!(
+        next["discussion_upstream"]["comments"],
+        json!({"page": 2, "next": null, "prior_pages_omitted": true})
+    );
+    let mut ids: Vec<_> = next["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_u64().unwrap())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, (21..=40).collect::<Vec<_>>());
 }
 
 #[test]
