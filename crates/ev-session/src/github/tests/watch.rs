@@ -105,6 +105,22 @@ fn rate_limited_watches_stop_at_the_deadline_without_polling_again() {
 }
 
 #[test]
+fn rate_limit_on_a_check_prevents_the_closing_pull_read() {
+    fn limited(world: &mut World, request: &Request, url: &str) -> Reply {
+        if request.path.ends_with("/status") {
+            return Reply::Headers(429, "Retry-After: 60\r\n".into(), json!({}));
+        }
+        github(world, request, url)
+    }
+    let fixture = Fixture::start(limited);
+    let home = home();
+    let mcp = tools(&fixture, &home);
+    let error = watch(&mcp, &json!({"seen": "prior", "wait_seconds": 1})).unwrap_err();
+    assert!(error.to_string().contains("Wait at least"), "{error}");
+    assert_eq!(fixture.count("GET", PULL), 1);
+}
+
+#[test]
 fn a_watch_returns_when_something_changes() {
     let fixture = Fixture::start(route);
     let home = home();
