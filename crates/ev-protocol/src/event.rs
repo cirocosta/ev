@@ -1835,6 +1835,8 @@ fn an_unknown_retry_reason_keeps_the_live_status() {
 /// Safe retry details: no provider-controlled strings.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ProviderRetry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub attempt: usize,
     pub limit: Option<usize>,
     pub delay_ms: u64,
