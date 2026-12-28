@@ -1,7 +1,8 @@
 //! The real window: the Metal stack of `ev_ui::run` around a [`Desk`].
 //!
 //! macOS only. Opens the window, writes screenshots, and adjusts the
-//! frame lead while a visible transcript scrolls on a slower display.
+//! frame lead while a visible transcript or session scrolls on a slower
+//! display.
 
 use std::io::BufWriter;
 use std::path::Path;
@@ -24,9 +25,12 @@ const SCROLL_GRACE: Duration = Duration::from_millis(100);
 
 impl Desk {
     /// Leaves enough time for the drawable at 60 Hz and keeps the lead
-    /// steady across short gaps so presentation feedback isn't reset.
-    pub(crate) fn transcript_frame_lead(&self) -> Duration {
-        if self.workbench.last_transcript_scroll.is_some() {
+    /// steady across short gaps so presentation feedback isn't reset. A
+    /// feed needs it too: a code, SVG or Mermaid header in view asks for a
+    /// frame after each scrolled one, which keeps the display link running
+    /// and has the lead, not the whole refresh, bound the frame.
+    pub(crate) fn frame_lead(&self) -> Duration {
+        if self.workbench.last_scroll.is_some() {
             SCROLL_LEAD
         } else {
             DEFAULT_LEAD
@@ -34,28 +38,28 @@ impl Desk {
     }
 
     /// Ends the scroll lead when the grace period, cadence, or visibility changes.
-    pub(crate) fn expire_transcript_scroll(&mut self, frame: FrameTime) {
-        if let Some((serial, at)) = self.workbench.last_transcript_scroll
+    pub(crate) fn expire_scroll(&mut self, frame: FrameTime) {
+        if let Some((resource, at)) = self.workbench.last_scroll
             && (frame.interval < SLOW_REFRESH_NS
                 || frame.now.since(at) >= SCROLL_GRACE
-                || !self.resource_visible(crate::panes::Resource::View(serial)))
+                || !self.resource_visible(resource))
         {
-            self.workbench.last_transcript_scroll = None;
+            self.workbench.last_scroll = None;
         }
     }
 
     /// Resets the lead before input requests a frame. An already armed
     /// latch still belongs to the preceding scroll.
-    pub(crate) fn interrupt_transcript_scroll(&mut self, cx: &mut ev_ui::EventCx, event: &Event) {
+    pub(crate) fn interrupt_scroll(&mut self, cx: &mut ev_ui::EventCx, event: &Event) {
         let interrupt = matches!(event, Event::Key(_) | Event::Text(..) | Event::Focus(false))
             || matches!(event, Event::Pointer(p) if p.kind == PointerKind::Down);
         if interrupt {
             self.workbench.list_wheels.interrupt();
         }
-        if let Some((_, at)) = self.workbench.last_transcript_scroll
+        if let Some((_, at)) = self.workbench.last_scroll
             && (interrupt || cx.now().since(at) >= SCROLL_GRACE)
         {
-            self.workbench.last_transcript_scroll = None;
+            self.workbench.last_scroll = None;
             if let Some(window) = cx.native_window() {
                 window.set_frame_lead(Some(DEFAULT_LEAD));
             }

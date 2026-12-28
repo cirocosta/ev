@@ -727,6 +727,8 @@ impl Desk {
                 {
                     earlier = Some(tab.key.clone());
                 }
+                #[cfg(target_os = "macos")]
+                self.workbench.note_scroll(ui, Resource::Session(serial));
                 if keys.moved || response.selection_dragging {
                     tab.data.reader_scrolled();
                 }

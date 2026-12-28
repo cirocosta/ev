@@ -143,6 +143,8 @@ impl Desk {
                         {
                             tab.data.view().scroll_by(cx, -scroll.delta.1 * unit);
                             tab.data.reader_scrolled();
+                            #[cfg(target_os = "macos")]
+                            self.workbench.list_wheels.record(Resource::Session(serial));
                         }
                     } else if let Some(scene) = scene
                         && tab.data.pan_scene(scene.row) == Some(scene)
