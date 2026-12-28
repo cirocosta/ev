@@ -29,7 +29,8 @@ tool. Use an isolated OS account or VM for untrusted work.
 | Run Bash | `shell` | Inspect `running`, `id`, `output` and `exit_code`. |
 | Test a hypothesis | `experiment` | Supply `hypothesis`, `expected` and `command`. Compare the observation with the prediction. |
 
-Inspect the local argument schemas without executing a tool.
+Inspect the local Lisp argument schemas without executing a tool.
+The Lisp version of `read_file` has different line limits.
 
 ```sh
 ev lisp tools
@@ -41,7 +42,8 @@ The [Lisp guide](lisp.md) shows how to combine these tools in one
 program. A Lisp read defaults to the whole file and can exceed 2,000
 lines. `ev lisp` runs on the CLI machine, with no session. Inside a
 session the `codemode` tool runs on the server. Each nested call still
-passes the tool checks.
+passes the tool checks. To [overlap file reads](lisp.md#overlap-reads-in-a-session),
+use `defer` and `resolve`.
 
 ### Follow a process
 
@@ -60,13 +62,14 @@ returned handle for `sh1`.
 
 Poll until `running` is false, then check `exit_code`. Each response
 contains only new output. A running command can report zero bytes.
-To count bytes, sum `facts.shell.output_bytes` across the run and its
-polls. This counts the original bytes even if decoding replaced some
-characters.
+The [journal](http-api.md) records byte counts separately from the
+tool response. Sum `message.facts.shell.output_bytes` for the run and
+its polls to count original bytes, even if decoding replaced characters.
 
-`{"action":"list"}` lists handles. In an assistant, a handle such as
-`1:sh2` belongs to chapter 1. Keep the prefix when polling from a later
-chapter. Closing the process does not undo effects already visible
+`{"action":"list"}` lists handles. A new assistant chapter inherits
+only the handles still running at handoff. Keep the chapter prefix
+when polling one, for example `1:sh2` for a shell from chapter 1.
+Closing the process does not undo effects already visible
 outside ev.
 
 Keep test names on stdout or stderr and preserve the runner's exit
@@ -160,6 +163,24 @@ needs a new decision. Use `ev help mcp` for authentication and removal.
 In a session, `mcp_search` finds tools. `mcp_select_tool` selects one
 or several by name for the next model request. Inspect the advertised
 schema before calling them.
+
+### Built-in GitHub tools
+
+Set `server` to `ev_github` in `mcp_search` to search the built-in
+service. For example, select `get_issue` with these `mcp_select_tool`
+arguments.
+
+```json
+{"server":"ev_github","tool":"get_issue"}
+```
+
+Independent calls to `get_discussion_page`, `get_body`, `list_issues`,
+`list_pull_requests`, `search_issues`, `list_labels`, `get_issue`,
+`get_pull_request`, `list_pull_files`, `get_checks` and `get_job_log`
+can overlap. `watch_pull_request` waits separately. Writes,
+`get_operation` and external MCP calls stay out of these batches.
+Use the full name, such as `mcp__ev_github__get_issue`, in a Lisp
+[map over issue numbers](lisp.md#overlap-reads-in-a-session).
 
 ## Browser and desktop
 
