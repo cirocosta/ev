@@ -2065,6 +2065,53 @@ mod tests {
         assert!(failed.get("warning").is_none());
     }
     #[test]
+    fn a_failure_among_omitted_output_changes_no_status() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        // lines that start like a failure fill the buffer before and after.
+        let print = |line: &str| {
+            format!(
+                "fill() {{ yes 'test result: ok, thread' | head -n 60000; }}; fill; echo \"{line}\"; fill"
+            )
+        };
+        let real = "thread 'main' panicked at x.rs:1";
+        let quoted = "> thread 'main' panicked at x.rs:1";
+        for (line, end, code, warns) in [
+            (real, "true", 0, true),
+            (real, "exit 3", 3, false),
+            (quoted, "true", 0, false),
+            (quoted, "exit 3", 3, false),
+        ] {
+            let command = format!("{}; {end}", print(line));
+            let ended = observation(&run(
+                &tools,
+                "shell",
+                json!({"command":command,"yield_ms":10000}),
+            ));
+            let output = ended["output"].as_str().unwrap();
+            assert!(!output.contains("panicked"), "the line is omitted");
+            assert_eq!(ended["running"], false);
+            assert_eq!(ended["exit_code"], code, "{line}; {end}");
+            assert_eq!(ended["warning"].is_string(), warns, "{line}; {end}");
+        }
+        // stopped by a signal, not failed or finished.
+        let command = format!("{}; sleep 60", print(real));
+        let running = observation(&run(
+            &tools,
+            "shell",
+            json!({"command":command,"yield_ms":300}),
+        ));
+        assert_eq!(running["running"], true);
+        let stopped = observation(&run(
+            &tools,
+            "shell",
+            json!({"action":"stop","id":running["id"]}),
+        ));
+        assert_eq!(stopped["running"], false);
+        assert_ne!(stopped["exit_code"], 0, "{stopped}");
+        assert!(stopped.get("warning").is_none(), "{stopped}");
+    }
+    #[test]
     fn experiment_reads_yield_time_ms_and_clamps_like_the_shell() {
         let directory = tempfile::tempdir().unwrap();
         let tools = set(directory.path());
