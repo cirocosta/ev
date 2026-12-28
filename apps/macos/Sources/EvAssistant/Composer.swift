@@ -75,7 +75,7 @@ struct Composer: View {
                     && book.page === page && book.writable && page.view?.lineage == expected
                     && page.view?.closed == false && !page.draft.busy && page.draft.pending == nil
             },
-            named: { [weak page] in page?.view?.settles($0) == true },
+            record: { [weak page] in page?.view?.caption($0) ?? .pending },
         )
     }
 

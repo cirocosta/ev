@@ -14,6 +14,6 @@ extension VoiceCall where Endpoint == EvClient {
             if let other = Dictation.shared.owner {
                 Dictation.shared.cancel(owner: other)
             }
-        }, rooms: rooms)
+        }, bothSides: true, rooms: rooms)
     }
 }

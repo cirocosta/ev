@@ -176,12 +176,12 @@ private func spoken(_ t: Transcript) -> [String] {
     var tail = LiveRoom.Tail()
     try #expect(finals.note(window(false), room: room).isEmpty)
     let finished = try finals.note(window(true), room: room)
-    tail.hold(finished) { _ in false }
+    tail.hold(finished) { _ in .pending }
     #expect(tail.held.map(\.key) == [key])
     try #expect(finals.note(window(true), room: room).isEmpty)
-    tail.show(through: 6) { $0 == key }
+    tail.show(through: 6) { $0 == key ? .recorded : .pending }
     #expect(tail.shownThrough == 6 && tail.held.isEmpty)
-    tail.hold(finished) { $0 == key }
+    tail.hold(finished) { $0 == key ? .recorded : .pending }
     #expect(tail.held.isEmpty)
 
     var both = LiveRoom.Finals()
@@ -197,9 +197,32 @@ private func spoken(_ t: Transcript) -> [String] {
     var tail = LiveRoom.Tail()
     for index in 1 ... 70 {
         let key = LiveRoom.LineKey(room: room, id: "t\(index)")
-        tail.hold([.init(key: key, text: "unpublished")]) { _ in false }
+        tail.hold([.init(key: key, text: "unpublished")]) { _ in .pending }
     }
     #expect(tail.held.count == 64)
     #expect(tail.held.first?.key.id == "t7")
     #expect(tail.held.last?.key.id == "t70")
+    #expect(tail.warning == nil)
+    var complete = tail
+    complete.show(through: 71) { _ in .recorded }
+    #expect(!complete.watching && complete.warning == nil)
+    // The missing row is one of the six whose text was evicted.
+    tail.show(through: 71) { $0.id == "t2" ? .missing : .recorded }
+    #expect(tail.held.isEmpty && tail.warning == .missing)
+    tail.show(through: 72) { _ in .recorded }
+    #expect(!tail.watching && tail.warning == nil)
+}
+
+@Test func anOverflowOfUnconfirmedKeysDoesNotClaimAWriteFailed() {
+    let room = LiveRoom.Identity(room: "r", generation: 1)
+    var tail = LiveRoom.Tail()
+    for index in 1 ... 129 {
+        let key = LiveRoom.LineKey(room: room, id: "t\(index)")
+        tail.hold([.init(key: key, text: "unpublished")]) { _ in .pending }
+    }
+    #expect(tail.warning == .unverified)
+    tail.show(through: 130) { _ in .recorded }
+    #expect(!tail.watching && tail.warning == .unverified)
+    tail.dismissWarning()
+    #expect(tail.warning == nil)
 }

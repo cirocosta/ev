@@ -79,8 +79,11 @@ package struct Conversation: Sendable {
     let voiceKeys: Dictionary<LiveRoom.LineKey, Int>.Keys
     let endedRooms: Dictionary<LiveRoom.Identity, UInt64>.Keys
 
-    package func settles(_ line: LiveRoom.LineKey) -> Bool {
-        voiceKeys.contains(line) || endedRooms.contains(line.room)
+    package func caption(_ line: LiveRoom.LineKey) -> LiveRoom.CaptionRecord {
+        if voiceKeys.contains(line) {
+            return .recorded
+        }
+        return endedRooms.contains(line.room) ? .missing : .pending
     }
 
     package let reply: LiveReply?

@@ -27,7 +27,7 @@ final class VoiceController: NSObject {
         let check: () async throws -> Void
         let insert: (String) -> Bool
         let valid: () -> Bool
-        var named: (LiveRoom.LineKey) -> Bool = { _ in false }
+        var record: (LiveRoom.LineKey) -> LiveRoom.CaptionRecord = { _ in .pending }
     }
 
     let call: LiveCall
@@ -207,7 +207,7 @@ final class VoiceController: NSObject {
             valid: context.valid,
             hold: { [weak self] lines in
                 guard let self, current(id) else { return }
-                tail.hold(lines, named: context.named)
+                tail.hold(lines, record: context.record)
             },
             report: { [weak self] message in
                 guard let self, current(id) else { return }
@@ -217,9 +217,13 @@ final class VoiceController: NSObject {
     }
 
     func published(_ view: Conversation, page: UUID) {
-        if owner == page, !tail.held.isEmpty {
-            tail.show(through: view.cursor, named: view.settles)
+        if owner == page, tail.watching {
+            tail.show(through: view.cursor, record: view.caption)
         }
+    }
+
+    func dismissCaptionWarning() {
+        tail.dismissWarning()
     }
 
     /// Invalidate callbacks before stopping their source. An interrupted

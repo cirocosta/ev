@@ -77,7 +77,7 @@ private func voiceFrame(_ seq: Int, _ room: LiveRoom.Identity, _ body: String) t
     var finals = LiveRoom.Finals()
     var tail = LiveRoom.Tail()
     for (i, poll) in polls.enumerated() {
-        tail.hold(finals.note(poll, room: room)) { _ in false }
+        tail.hold(finals.note(poll, room: room)) { _ in .pending }
         var said = LiveVoice.turn(poll)
         said.identity = room
         let shown = LiveVoice.arriving(said, tail: tail) { _ in false }.map(\.text)
@@ -85,7 +85,7 @@ private func voiceFrame(_ seq: Int, _ room: LiveRoom.Identity, _ body: String) t
     }
     let said = LiveVoice.turn(polls[2])
     #expect(said.voice.isEmpty)
-    tail.show(through: 3) { $0 == key }
+    tail.show(through: 3) { $0 == key ? .recorded : .pending }
     #expect(LiveVoice.arriving(said, tail: tail) { $0 == key }.isEmpty)
 }
 
@@ -107,7 +107,7 @@ private func voiceFrame(_ seq: Int, _ room: LiveRoom.Identity, _ body: String) t
     try model.receive(voiceFrame(1, room, #""action":"start""#))
     model.receive(liveFrame())
     func previews() -> [String] {
-        LiveVoice.arriving(live.said, tail: model.spoken, named: model.showsSpokenRow).map(\.text)
+        LiveVoice.arriving(live.said, tail: model.spoken, named: model.settledCaption).map(\.text)
     }
 
     try link.captions(window(["t2 assistant:All gre"]))
@@ -119,7 +119,7 @@ private func voiceFrame(_ seq: Int, _ room: LiveRoom.Identity, _ body: String) t
     model.receive(.connected)
     try model.receive(voiceFrame(2, room, answered))
     #expect(model.transcript.records(key, through: model.transcript.latestNamedVoice))
-    #expect(!model.showsSpokenRow(key))
+    #expect(!model.settledCaption(key))
 
     try link.captions(window(["t2 assistant final:All green."]))
     await until("the first final poll is held during replay") { model.spoken.held.map(\.key) == [key] }
@@ -129,6 +129,7 @@ private func voiceFrame(_ seq: Int, _ room: LiveRoom.Identity, _ body: String) t
     model.receive(liveFrame())
     #expect(model.lines.count { $0.id == "voice-2" } == 1)
     #expect(model.spoken.held.isEmpty && previews().isEmpty)
+    #expect(model.spoken.warning == nil)
 }
 
 @MainActor
@@ -146,10 +147,47 @@ private func voiceFrame(_ seq: Int, _ room: LiveRoom.Identity, _ body: String) t
     model.receive(.connected)
     try model.receive(voiceFrame(2, room, #""action":"end""#))
     #expect(model.spoken.held == lines)
+    #expect(model.spoken.warning == nil)
     model.receive(liveFrame())
     #expect(model.spoken.held.isEmpty)
+    let key = try #require(lines.first?.key)
+    #expect(!model.transcript.records(key, through: model.spoken.shownThrough))
+    #expect(model.spoken.warning == .missing)
     model.hold(lines)
     #expect(model.spoken.held.isEmpty)
+    #expect(model.spoken.warning == .missing)
+    try model.receive(voiceFrame(
+        3,
+        room,
+        #""action":"utterance","role":"assistant","text":"Okay","utterance_id":"t1""#
+    ))
+    #expect(model.spoken.warning == nil)
+}
+
+@MainActor
+@Test func aMissingUserCaptionAlsoWarnsWithoutBecomingAReply() async throws {
+    let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
+    let model = SessionModel(client: client, id: "s", info: nil)
+    let room = LiveRoom.Identity(room: "r", generation: 1)
+    model.receive(.connected)
+    try model.receive(voiceFrame(1, room, #""action":"start""#))
+    model.receive(liveFrame())
+    let link = FakeLink()
+    let live = LiveVoice { _, session, _ in
+        CodexRoom(link: link, session: session, sound: FakeSound(), every: .milliseconds(20)) { true }
+    }
+    defer { live.end() }
+    try link.captions(window(["t1 user final:Hello"]))
+    live.start(room: client, session: "s", hold: model.hold, report: { Issue.record("\($0)") })
+    await until("the user caption is held") { model.spoken.held.first?.mine == true }
+    live.end()
+    let said = LiveVoice.speaking(tail: model.spoken, said: live.said, named: model.settledCaption)
+    #expect(said.map(\.text) == ["Hello"])
+    #expect(LiveVoice.arriving(live.said, tail: model.spoken, named: model.settledCaption).isEmpty)
+    try model.receive(voiceFrame(2, room, #""action":"end""#))
+    #expect(model.spoken.held.isEmpty && model.spoken.warning == .missing)
+    model.dismissCaptionWarning()
+    #expect(model.spoken.warning == nil)
 }
 
 /// An ended room's held caption is dropped when the journal starts over.
@@ -187,7 +225,7 @@ func aDelayedRoomCannotRetireAnotherRoomsIdenticalLine(sameRoom: Bool) throws {
     var said = LiveVoice.turn(poll)
     said.identity = new
     func previews() -> [String] {
-        LiveVoice.arriving(said, tail: model.spoken, named: model.showsSpokenRow).map(\.text)
+        LiveVoice.arriving(said, tail: model.spoken, named: model.settledCaption).map(\.text)
     }
     #expect(previews() == ["Okay"])
 
@@ -205,12 +243,12 @@ func aDelayedRoomCannotRetireAnotherRoomsIdenticalLine(sameRoom: Bool) throws {
     try model.receive(voiceFrame(5, new, answered))
     let key = LiveRoom.LineKey(room: new, id: "t1")
     #expect(model.transcript.records(key, through: model.transcript.latestNamedVoice))
-    #expect(!model.showsSpokenRow(key))
+    #expect(!model.settledCaption(key))
     #expect(!model.lines.contains { $0.id == "voice-5" })
     #expect(previews() == ["Okay"])
     model.receive(liveFrame())
     #expect(model.lines.contains { $0.id == "voice-5" })
-    #expect(model.showsSpokenRow(key))
+    #expect(model.settledCaption(key))
     #expect(previews().isEmpty)
 }
 

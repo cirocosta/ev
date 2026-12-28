@@ -110,7 +110,7 @@ public extension VoiceCall {
     nonisolated static func arriving(
         _ said: Turn, tail: LiveRoom.Tail, named: (LiveRoom.LineKey) -> Bool
     ) -> [(id: LiveRoom.LineKey, text: String)] {
-        var lines = tail.held.map { (id: $0.key, text: $0.text) }
+        var lines = tail.held.filter { !$0.mine }.map { (id: $0.key, text: $0.text) }
         if let identity = said.identity, !said.line.isEmpty, !said.voice.isEmpty {
             let key = LiveRoom.LineKey(room: identity, id: said.line)
             if !lines.contains(where: { $0.id == key }), !named(key) {
@@ -118,6 +118,13 @@ public extension VoiceCall {
             }
         }
         return lines
+    }
+
+    nonisolated static func speaking(
+        tail: LiveRoom.Tail, said: Turn, named: (LiveRoom.LineKey) -> Bool
+    ) -> [Spoken] {
+        let mine = tail.held.filter(\.mine).map { Spoken(key: $0.key, text: $0.text) }
+        return speaking(held: mine, said: said, named: named)
     }
 
     /// The person's finished lines kept for the feed until their rows
