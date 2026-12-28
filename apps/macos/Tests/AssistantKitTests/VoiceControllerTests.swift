@@ -283,6 +283,20 @@ func waitForAudio(sourceLocation: SourceLocation = #_sourceLocation, _ ready: ()
     #expect(sound.current.starts == 0 && sound.current.stops == 1)
 }
 
+@Test @MainActor func `a silent daemon stops capture even with a connected media socket`() async throws {
+    let page = try PageAudio()
+    let sound = CallFixture()
+    let voice = withSound(sound)
+    defer { voice.leave() }
+    voice.join(page.context(using: sound))
+    try await waitForAudio { sound.captureEpoch != nil }
+    voice.deactivate()
+    sound.state.withLock { $0.silent = true }
+    try await waitForAudio { voice.call.phase == .interrupted }
+    #expect(sound.captureEpoch == nil && sound.current.stops == 1)
+    #expect(sound.current.opens == 1)
+}
+
 @Test @MainActor func `a lost connection silences the device and requires an explicit rejoin`() async throws {
     let page = try PageAudio()
     let sound = CallFixture()

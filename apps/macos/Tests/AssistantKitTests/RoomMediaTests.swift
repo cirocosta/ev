@@ -68,6 +68,26 @@ private func response(_ request: String) throws -> String {
     await #expect(throws: (any Error).self) { _ = try await media.receive() }
 }
 
+@Test func `a voice status poll times out promptly on a silent local socket`() async throws {
+    // Listen, but never answer the status request.
+    let peer = try Peer()
+    defer { withExtendedLifetime(peer) {} }
+    let poll = Task { try await SocketHTTP(socket: peer.path).room(room()) }
+    let watchdog = Task {
+        try await Task.sleep(for: .seconds(4))
+        poll.cancel()
+    }
+    defer { watchdog.cancel() }
+    do {
+        _ = try await poll.value
+        Issue.record("A silent peer returned a snapshot")
+    } catch DaemonError.unavailable {
+        // The local poll has its own deadline.
+    } catch is CancellationError {
+        Issue.record("Room status still pending after four seconds")
+    }
+}
+
 /// Exercise the actual Network.framework protocol stack. A plain Unix
 /// listener can split the header and write the ping in the same packet.
 private final class Peer: Sendable {
