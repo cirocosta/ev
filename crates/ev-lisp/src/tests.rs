@@ -2028,7 +2028,10 @@ fn functions_recurse_and_call_each_other_in_any_order() {
 #[test]
 fn a_function_sees_only_its_parameters() {
     let error = eval("(defn f (a) (+ a outer)) (let outer 1 (f 2))").unwrap_err();
-    assert_eq!(error.message, "unknown variable outer");
+    assert_eq!(
+        error.message,
+        "unknown variable outer; f sees only its parameters, so add outer to them and pass it in"
+    );
     assert_eq!(error.at, Some((1, 18)));
     // a variable may share a function's name, as it may a form's.
     assert_eq!(ok("(defn f (f) (+ f 1)) (let f 2 (f f))"), "3");

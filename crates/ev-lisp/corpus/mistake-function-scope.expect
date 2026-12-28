@@ -1,0 +1,1 @@
+error: line 1, column 17: unknown variable rows; f sees only its parameters, so add rows to them and pass it in

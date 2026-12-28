@@ -190,11 +190,32 @@ fn put(slot: &mut Value, value: Value) {
 
 pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Result<String, Fail> {
     let mut machine = Machine::new(program, cancel);
-    machine.execute(host, &mut NoTrace)?;
+    machine
+        .execute(host, &mut NoTrace)
+        .map_err(|(message, op)| (machine.with_caller(message), op))?;
     machine.result()
 }
 
 impl<'a> Machine<'a> {
+    /// Adds the call in the main expression, even through recursion.
+    pub(crate) fn with_caller(&self, mut message: String) -> String {
+        if let Some(call) = self.calls.first() {
+            let program = self.vm.program;
+            let at = call.resume as usize - 1;
+            if let Op::Invoke(index) = program.ops[at]
+                && let Some((line, column)) =
+                    super::Error::at(String::new(), &program.lines, program.marks[at].at).at
+            {
+                let name = &program.functions[index as usize].name;
+                let _ = write!(
+                    message,
+                    " (while running ({name} ...) at line {line}, column {column})"
+                );
+            }
+        }
+        message
+    }
+
     pub(crate) fn new(program: &'a Program, cancel: &'a AtomicBool) -> Self {
         let limits = &program.limits;
         Self {
