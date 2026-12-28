@@ -107,7 +107,7 @@ impl Worker {
     fn send(&self, request: Request) -> Result<(), Error> {
         self.requests
             .try_send(request)
-            .map_err(|_| "microphone worker unavailable; restart ev-view")?;
+            .map_err(|_| "microphone worker unavailable; restart the client")?;
         self.thread.unpark();
         Ok(())
     }
@@ -170,7 +170,7 @@ impl Attempt {
             }
             tokio::select! {
                 ack = &mut result => {
-                    ack.map_err(|_| "microphone worker failed; restart ev-view")??;
+                    ack.map_err(|_| "microphone worker failed; restart the client")??;
                     break;
                 },
                 () = controls.changed.notified() => {},
@@ -178,7 +178,7 @@ impl Attempt {
                     active.store(false, Ordering::Release);
                     let (reply, _) = mpsc::sync_channel(1);
                     let _ = worker.send(Request::Stop(reply));
-                    return Err("microphone worker did not start; restart ev-view and try again".into());
+                    return Err("microphone worker did not start; restart the client".into());
                 },
             }
         }
@@ -191,7 +191,7 @@ impl Attempt {
         self.worker.send(Request::Stop(reply))?;
         result
             .recv_timeout(Duration::from_secs(2))
-            .map_err(|_| "microphone worker did not stop; restart ev-view")??;
+            .map_err(|_| "microphone worker did not stop; restart the client")??;
         Ok(())
     }
 }
