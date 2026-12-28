@@ -797,6 +797,7 @@ pub(crate) fn verdict(
     if info["status"] != "idle"
         || info["parent"].is_object()
         || ended["status"] != "done"
+        || ended["inherited"] == true
         || ended["goal"].is_string()
     {
         return None;
@@ -870,6 +871,20 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn inherited_turns_do_not_wait_for_an_audit() {
+        let now = chrono::Utc::now().fixed_offset();
+        let mut info = json!({"id":"fork","status":"idle",
+            "ended":{"turn":"a","status":"done","inherited":true,"time":now}});
+        assert!(verdict(&info, None, true, now).is_none());
+
+        info["ended"] = json!({"turn":"b","status":"done","time":now});
+        assert_eq!(
+            verdict(&info, None, true, now).unwrap()["verdict"],
+            "checking"
+        );
+    }
+
     #[test]
     fn shows_pending_failure_and_durable_verdict_without_requiring_current_policy() {
         let now = chrono::Utc::now().fixed_offset();
