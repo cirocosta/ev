@@ -13,7 +13,7 @@ public struct ToolPresentation: Sendable, Equatable {
     public init(_ tool: ToolItem) {
         let kind = Kind(tool.call)
         symbol = kind.symbol
-        subject = String(Self.firstLine(of: kind.subject).line)
+        subject = String(Self.firstLine(of: tool.approvalEffect ?? kind.subject).line)
         status = tool.status
         verb = Self.verb(tool, kind.words, status)
     }
@@ -21,6 +21,10 @@ public struct ToolPresentation: Sendable, Equatable {
     /// A call in a few words, without reading its result: for a glance,
     /// where the row that opens says exactly how it went.
     public static func headline(_ tool: ToolItem) -> String {
+        if tool.approvalEffect != nil {
+            let row = ToolPresentation(tool)
+            return row.subject.isEmpty ? row.verb : "\(row.verb) \(row.subject)"
+        }
         let kind = Kind(tool.call)
         let verb = refusal(tool, kind.words) ?? (tool.isRunning ? kind.words.active : kind.words.done)
         let subject = firstLine(of: kind.subject).line
