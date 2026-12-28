@@ -66,7 +66,7 @@ private struct ConversationView: View {
                 ForEach(view.rows.enumerated(), id: \.element.id) { index, row in
                     // one child per row lets the lazy stack skip offscreen dates and bubbles.
                     VStack(spacing: 10) {
-                        if let date = row.date, showDate(date, at: index) {
+                        if row.first, let date = row.date, showDate(date, at: index) {
                             Stamp(date: date)
                         }
                         Bubble(row: row, daemon: book.daemon, target: view.target) { card in
