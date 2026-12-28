@@ -1,0 +1,159 @@
+import AppKit
+@testable import AssistantKit
+@testable import EvAssistant
+import SwiftUI
+import Testing
+
+private struct DraftSurface: View {
+    let book: Notebook
+    let page: Page
+    let view: Conversation
+    @FocusState private var focus: ConversationField?
+
+    var body: some View {
+        Color.clear
+            .safeAreaBar(edge: .bottom) {
+                Composer(book: book, page: page, view: view, draft: page.draft, focus: $focus)
+                    .frame(maxWidth: 750)
+                    .padding(.horizontal, 18).padding(.bottom, 17).padding(.top, 5)
+            }
+    }
+}
+
+@MainActor private final class DraftWindow {
+    let draft: Draft
+    private let temp = TemporaryOutbox()
+    let window: NSWindow
+    let field: NSView
+    let editor: NSTextView
+
+    init(width: CGFloat) throws {
+        let sample = SampleChapter()
+        var journal = try sample.journal()
+        let view = try #require(try journal.receive(
+            lineage: sample.log,
+            bytes: sample.line(sample.start + "\n" + sample.live),
+        ))
+        let book = Notebook(daemon: Daemon(socket: temp.directory.appending(path: "ev.sock").path))
+        draft = Draft(target: journal.target, outbox: temp.store)
+        let page = try Page(chapter: sample.chapter(), draft: draft)
+        let host = NSHostingView(rootView: DraftSurface(book: book, page: page, view: view))
+        let rect = NSRect(x: 0, y: 0, width: width, height: 480)
+        window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        window.displayIfNeeded()
+        func input(_ view: NSView) -> NSTextView? {
+            if let field = view as? NSTextView, field.isEditable {
+                return field
+            }
+            for child in view.subviews {
+                if let found = input(child) {
+                    return found
+                }
+            }
+            return nil
+        }
+        editor = try #require(input(host))
+        field = try #require(editor.enclosingScrollView)
+        window.makeFirstResponder(editor)
+    }
+
+    func settle() {
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+    }
+
+    func type(_ text: String) {
+        editor.insertText(text, replacementRange: editor.selectedRange())
+        settle()
+    }
+}
+
+@MainActor @Test(arguments: [320.0, 750.0])
+func `the composer expands as a line wraps`(width: Double) throws {
+    let ui = try DraftWindow(width: width)
+    defer { ui.window.contentView = nil }
+    let initial = ui.field.frame
+    let sample = "Monday's report shows the same total twice. "
+    let short = String(repeating: sample, count: width > 500 ? 2 : 1)
+    ui.type(short)
+    for text in ["show", " me", " the", " test", " output.", "\n", "more"] {
+        ui.type(text)
+        let editor = ui.editor
+        let first = editor.firstRect(forCharacterRange: NSRange(location: 0, length: 1), actualRange: nil)
+        let last = editor.firstRect(forCharacterRange: editor.selectedRange(), actualRange: nil)
+        let field = ui.window.convertToScreen(ui.field.convert(ui.field.bounds, to: nil))
+        #expect(ui.window.firstResponder === editor)
+        #expect(first.height >= 15)
+        #expect(first.maxY <= field.maxY + 1)
+        #expect(last.minY >= field.minY - 1)
+    }
+    #expect(ui.field.frame.width > initial.width)
+}
+
+@MainActor @Test func `the composer scrolls to the insertion point and shrinks on delete`() throws {
+    let ui = try DraftWindow(width: 600)
+    defer { ui.window.contentView = nil }
+    let initial = ui.field.frame
+    let editor = ui.editor
+    let text = (1 ... 10).map { "Line \($0)" }.joined(separator: "\n")
+    ui.type(text)
+    let limit = ui.field.frame.height
+    #expect(limit >= 9 * initial.height)
+    ui.type("\n" + text + "\n\nLast line")
+    #expect(ui.field.frame.height == limit)
+    #expect(editor.visibleRect.minY > 0)
+    let caret = editor.firstRect(forCharacterRange: editor.selectedRange(), actualRange: nil)
+    let visible = ui.window.convertToScreen(ui.field.convert(ui.field.bounds, to: nil))
+    #expect(caret.minY >= visible.minY - 1)
+    #expect(caret.maxY <= visible.maxY + 1)
+    #expect(editor.selectedRange().location == editor.string.utf16.count)
+
+    editor.selectAll(nil)
+    ui.type("OK")
+    #expect(ui.field.frame.size == initial.size)
+    #expect(ui.draft.text == "OK")
+    #expect(ui.window.firstResponder === editor)
+}
+
+@MainActor @Test func `the composer keeps a selection while the sidebar changes width`() throws {
+    let ui = try DraftWindow(width: 780)
+    defer { ui.window.contentView = nil }
+    ui.type("Review the **literal** text. Keep the selection as the window gets narrower.")
+    let editor = ui.editor
+    let match = (editor.string as NSString).range(of: "**literal**")
+    try #require(match.location != NSNotFound)
+    editor.setSelectedRange(match)
+    let initial = ui.field.frame.height
+    for width: CGFloat in [372, 780] {
+        ui.window.setContentSize(NSSize(width: width, height: 480))
+        ui.settle()
+        #expect(ui.window.firstResponder === editor)
+        #expect(editor.selectedRange() == match)
+        #expect(ui.field.frame.height >= initial)
+        #expect(editor.string == ui.draft.text)
+    }
+    #expect(ui.field.frame.height == initial)
+}
+
+@MainActor @Test func `return leaves a draft intact when send is unavailable`() throws {
+    let ui = try DraftWindow(width: 600)
+    defer { ui.window.contentView = nil }
+    ui.type("Keep this text")
+    func press(_ modifiers: NSEvent.ModifierFlags) throws {
+        let event = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: ui.window.windowNumber,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+            isARepeat: false, keyCode: 36,
+        ))
+        ui.window.sendEvent(event)
+        ui.settle()
+    }
+    try press([])
+    #expect(ui.draft.text == "Keep this text")
+    try press(.shift)
+    #expect(ui.draft.text == "Keep this text\n")
+    try press(.option)
+    #expect(ui.draft.text == "Keep this text\n\n")
+}
