@@ -1732,6 +1732,10 @@ mod predicate_text_tests {
             .unwrap();
         assert!(matches!(snapshot.slice(name.byte_range()), Cow::Owned(_)));
         let mut provider = Text(&snapshot);
+        let keyword = tree.root_node().named_child(0).unwrap().child(0).unwrap();
+        let keyword_bytes = provider.text(keyword).next().unwrap();
+        assert!(matches!(keyword_bytes, Cow::Borrowed(_)));
+        assert_eq!(keyword_bytes.as_ref(), b"const");
         let mut chunks = provider.text(name);
         let bytes = chunks.next().unwrap();
         assert!(matches!(bytes, Cow::Owned(_)));
@@ -1739,5 +1743,49 @@ mod predicate_text_tests {
         assert_eq!(bytes.as_ref(), identifier.as_bytes());
         let again = provider.text(name).next().unwrap();
         assert_eq!(bytes, again);
+    }
+
+    #[test]
+    fn query_predicates_compare_full_cross_chunk_unicode_nodes() {
+        let identifier = "Alphaé".repeat(1000);
+        let text =
+            format!("const {identifier} = {identifier}; const {identifier}x = {identifier};");
+        let snapshot = Snapshot::from_text(&text);
+        let mut parser = new_parser(Language::TypeScript, false).unwrap();
+        let tree = parser.parse(&text, None).unwrap();
+        let first = tree
+            .root_node()
+            .named_child(0)
+            .unwrap()
+            .named_child(0)
+            .unwrap();
+        let name = first.child_by_field_name("name").unwrap();
+        let value = first.child_by_field_name("value").unwrap();
+        assert!(matches!(snapshot.slice(name.byte_range()), Cow::Owned(_)));
+        assert!(matches!(snapshot.slice(value.byte_range()), Cow::Owned(_)));
+        let grammar = Language::TypeScript.grammar();
+        // This range intersects the first name, but excludes most of its bytes.
+        // Query predicates must still see the complete node text, including
+        // the equal value beyond the visible range.
+        let middle = name.start_byte() + identifier.len() / 2;
+        for predicate in ["(#eq? @name @value)", r#"(#match? @name "^Alphaé.*é$")"#] {
+            let query = Query::new(
+                &grammar,
+                &format!("((variable_declarator name: (identifier) @name value: (identifier) @value) {predicate})"),
+            ).unwrap();
+            for range in [0..text.len(), middle..middle + 1] {
+                let mut cursor = QueryCursor::new();
+                cursor.set_byte_range(range);
+                let mut matches = cursor.matches(&query, tree.root_node(), Text(&snapshot));
+                let found = matches.next().unwrap();
+                assert_eq!(found.captures.len(), 2);
+                assert_eq!(found.captures[0].node.byte_range(), name.byte_range());
+                assert_eq!(found.captures[1].node.byte_range(), value.byte_range());
+                assert!(
+                    matches.next().is_none(),
+                    "unequal second identifier must not match"
+                );
+            }
+        }
     }
 }
