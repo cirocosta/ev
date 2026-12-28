@@ -292,7 +292,10 @@ impl GithubMcp {
                     let last = a.seen.is_none() || Instant::now() >= deadline;
                     match &read {
                         Ok(now) if last || now["changed"] == true => return read,
-                        Err(error) if last || writes::definitive_error(error) => return read,
+                        Err(error) if writes::definitive_error(error) => return read,
+                        Err(_) if last => {
+                            return crate::lock(&cache).wait_error().map_or(read, Err);
+                        }
                         _ => {}
                     }
                     let blocked = {
@@ -310,7 +313,7 @@ impl GithubMcp {
                         && Instant::now() >= deadline
                         && !(self.yields)()
                     {
-                        return read;
+                        return read.map_err(|error| crate::lock(&cache).wait_error().unwrap_or(error));
                     }
                 }
             }
