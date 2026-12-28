@@ -410,7 +410,7 @@ fn parse_go(output: &str) -> Option<TestFacts> {
 
 fn parse_pytest(output: &str) -> Option<TestFacts> {
     let case = cached_re!(r"^(\S+?\.py)::(\S.*?) (PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS)\b");
-    let progress = cached_re!(r"^(\S+\.py) ([.FEsxX]+)\s*(\[\s*\d+%\])?$");
+    let progress = cached_re!(r"^(?:(\S+\.py) )?([.FEsxX]+)\s*(\[\s*\d+%\])?$");
     let section = cached_re!(r"^=+ (.+?) =+$");
     let block = cached_re!(r"^_+ (.+?) _+$");
     let summary = cached_re!(r"^(FAILED|ERROR) (\S+?\.py)::(.+)$");
@@ -424,7 +424,10 @@ fn parse_pytest(output: &str) -> Option<TestFacts> {
         TestTotals::default(),
         false,
     );
+    // the file whose progress may go on: a long one takes several lines.
+    let mut reporting = None;
     for line in output.lines() {
+        let continues = reporting.take();
         if let Some(m) = section.captures(line) {
             heading = m[1].into();
             active = false;
@@ -481,8 +484,13 @@ fn parse_pytest(output: &str) -> Option<TestFacts> {
                         ..TestCase::default()
                     });
                 } else if let Some(m) = progress.captures(line) {
-                    let index = index_file(&mut files, &m[1]);
-                    files[index].tests += m[2].len() as u64;
+                    reporting = m
+                        .get(1)
+                        .map(|file| index_file(&mut files, file.as_str()))
+                        .or(continues);
+                    if let Some(index) = reporting {
+                        files[index].tests += m[2].len() as u64;
+                    }
                 }
             }
         }
