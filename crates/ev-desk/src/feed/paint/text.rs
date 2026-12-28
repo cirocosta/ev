@@ -518,7 +518,9 @@ pub(crate) fn append_selected(
     document: bool,
     out: &mut String,
 ) -> bool {
-    if row.hidden_lead() {
+    // Only formatted leads are selectable in their heading. Plain leads
+    // still supply their text from the child when copying across rows.
+    if row.hidden_lead() && matches!(row.body(), RowBody::Text(block) if !block.spans.is_empty()) {
         return false;
     }
     if let Some(previous) = previous {
