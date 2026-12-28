@@ -250,10 +250,7 @@ fn run_with(
             active -= 1;
             reservations.complete();
             let admission = &admissions[index];
-            if observation.result.failed
-                && !observation.result.cancelled
-                && !observation.interrupted
-            {
+            if observation.result.failed && !observation.result.cancelled {
                 let message = format!(
                     "{} failed: {}",
                     admission.call.name,

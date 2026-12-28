@@ -789,6 +789,11 @@ fn assert_cancelled_reads(fixture: &Fixture, expected: usize) {
     assert!(open.is_empty(), "cancelled reads left open: {open:?}");
     let path = fixture.manager.path(&fixture.session.id());
     let events = crate::Journal::snapshot(&path).unwrap();
+    let mut replay = crate::AuthoritativeState::default();
+    for event in &events {
+        replay.apply(event).unwrap();
+    }
+    assert!(replay.open_nested_calls().is_empty());
     let cancelled: Vec<_> = events
         .iter()
         .filter_map(|event| event.get("codemode_result"))
