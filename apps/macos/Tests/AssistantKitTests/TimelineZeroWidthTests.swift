@@ -172,6 +172,44 @@ import Testing
     }
 }
 
+@MainActor @Test func `a collapsed conversation keeps the reader's offset during caption updates`() throws {
+    let reader = try Reader()
+    let window = NSWindow(contentRect: reader.scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    defer { window.contentView = nil }
+    let parent = NSView(frame: reader.scroll.frame)
+    window.contentView = parent
+    let scroll = reader.scroll
+    parent.addSubview(scroll)
+    let text = (0 ..< 60).map { "Message \($0)." }.joined(separator: #"\n\n"#)
+    let message = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"\#(text)"}}"#
+    let key = LiveRoom.LineKey(room: LiveRoom.Identity(room: "r", generation: 1), id: "t1")
+    try reader.append(
+        [reader.sample.start, message, reader.sample.live].joined(separator: "\n"),
+        captions: [VoiceCaption(key: key, text: "Hello")],
+    )
+    window.displayIfNeeded()
+    let table = reader.table
+    let row = 20
+    let clip = scroll.contentView
+    clip.scroll(to: CGPoint(x: 0, y: table.rect(ofRow: row).minY + 9))
+    scroll.reflectScrolledClipView(clip)
+    NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+    window.displayIfNeeded()
+    try #require(!reader.following)
+    let cell = try #require(reader.cell(row, create: true))
+    for width: CGFloat in [0, 680, 0, 510] {
+        scroll.setFrameSize(NSSize(width: width, height: 330))
+        scroll.layoutSubtreeIfNeeded()
+        try reader.speak(VoiceCaption(key: key, text: "Width \(width)"))
+        window.displayIfNeeded()
+        #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - 9) <= 0.5)
+        if width > 0 {
+            #expect(reader.cell(row) == cell)
+        }
+        #expect(!reader.following)
+    }
+}
+
 @MainActor @Test func `rows created before the first positive width rewrap normally`() throws {
     let reference = try ZeroReader()
     defer { reference.window.contentView = nil }
