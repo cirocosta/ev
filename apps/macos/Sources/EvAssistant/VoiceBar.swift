@@ -1,5 +1,20 @@
 import SwiftUI
 
+extension VoiceController {
+    var microphoneStatus: String {
+        connected && call.muted ? "Muted" : status
+    }
+
+    var status: String {
+        switch call.phase {
+        case .interrupted: "Interrupted"
+        case .off, .connecting: "Connecting…"
+        case .speaking: "Speaking"
+        case .listening: call.muted ? "Muted" : "Listening"
+        }
+    }
+}
+
 struct VoiceBar: View {
     let voice: VoiceController
     @Environment(\.accessibilityReduceMotion) private var reduce
@@ -18,19 +33,6 @@ struct VoiceBar: View {
 
     private var connecting: Bool {
         !voice.connected && !interrupted
-    }
-
-    private var title: String {
-        if interrupted {
-            return "Interrupted"
-        }
-        if connecting {
-            return "Connecting…"
-        }
-        if speaking {
-            return "Speaking"
-        }
-        return call.muted ? "Muted" : "Listening"
     }
 
     private var display: VoiceMeter.Display {
@@ -53,7 +55,7 @@ struct VoiceBar: View {
                 VoiceMeter(display: display)
                     .frame(width: width > 380 ? 76 : width >= 258 ? 46 : 24, height: 24)
                     .accessibilityHidden(true)
-                Text(title)
+                Text(voice.status)
                     .font(.system(size: 13, weight: .medium))
                     .contentTransition(.opacity)
                     .lineLimit(1)
@@ -86,7 +88,7 @@ struct VoiceBar: View {
                     .help(interrupted ? "Return to the draft" : connecting ? "Cancel connection (Esc)" :
                         "End Live Voice (⇧⌘E)")
             }
-            .animation(.easeOut(duration: 0.14), value: title)
+            .animation(.easeOut(duration: 0.14), value: voice.status)
             .animation(.easeOut(duration: 0.13), value: call.muted)
             .frame(width: width, height: 30)
         }
@@ -121,6 +123,7 @@ struct VoiceBar: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Interrupt reply")
         .disabled(!speaking).accessibilityHidden(!speaking)
+        .allowsHitTesting(speaking)
         .opacity(speaking ? 1 : 0)
         .help("Interrupt the spoken reply (⌘.)")
     }

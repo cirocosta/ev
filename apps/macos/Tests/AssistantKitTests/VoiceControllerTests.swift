@@ -185,7 +185,44 @@ func waitForAudio(sourceLocation: SourceLocation = #_sourceLocation, _ ready: ()
     #expect(!voice.busy && page.draft.text.isEmpty && page.draft.pending == nil)
 }
 
-@Test @MainActor func `switching applications stops audio and never resumes by itself`() async throws {
+@Test @MainActor func `switching apps keeps the same call and mute state`() async throws {
+    let page = try PageAudio()
+    let sound = CallFixture()
+    let voice = withSound(sound)
+    defer { voice.leave() }
+    voice.join(page.context(using: sound))
+    try await waitForAudio { sound.captureEpoch != nil }
+    let epoch = sound.captureEpoch
+    voice.deactivate()
+    try #require(voice.connected && sound.captureEpoch == epoch)
+    voice.call.toggleMute()
+    try await waitForAudio { sound.current.muted }
+    voice.deactivate()
+    #expect(voice.connected && voice.call.muted && sound.captureEpoch == nil)
+    sound.state.withLock { $0.speaking = true }
+    try await waitForAudio { voice.call.phase == .speaking }
+    #expect(voice.status == "Speaking" && voice.microphoneStatus == "Muted")
+    #expect(voice.notice == nil && sound.current.opens == 1 && sound.current.stops == 0)
+    voice.stop()
+    try await waitForAudio { sound.current.ends == 1 }
+    #expect(!voice.busy && sound.current.stops == 1)
+}
+
+@Test @MainActor func `switching apps still discards unsent dictation`() async throws {
+    let page = try PageAudio()
+    let mic = Recognition()
+    let voice = VoiceController(allow: { true }, make: { _ in mic })
+    voice.dictate(page.context())
+    try await waitForAudio { voice.stage == .recording }
+    let update = try #require(mic.updates.first)
+    update("private", false, nil)
+    voice.deactivate()
+    update("private", true, nil)
+    #expect(!voice.busy && voice.partial.isEmpty && mic.cancelled == 1)
+    #expect(page.draft.text.isEmpty && voice.notice?.contains("stopped") == true)
+}
+
+@Test @MainActor func `locking or sleeping ends the background call without a restart`() async throws {
     let page = try PageAudio()
     let sound = CallFixture()
     let voice = withSound(sound)
@@ -193,11 +230,12 @@ func waitForAudio(sourceLocation: SourceLocation = #_sourceLocation, _ ready: ()
     voice.join(page.context(using: sound))
     try await waitForAudio { sound.captureEpoch != nil }
     voice.deactivate()
+    voice.suspend()
     #expect(sound.captureEpoch == nil && !voice.busy)
     try await waitForAudio { sound.current.ends == 1 }
+    voice.suspend()
     #expect(voice.notice?.contains("stopped") == true)
-    voice.deactivate()
-    #expect(voice.notice != nil && sound.current.opens == 1 && sound.current.stops == 1)
+    #expect(sound.current.opens == 1 && sound.current.stops == 1)
 }
 
 @Test @MainActor func `a lost connection silences the device and requires an explicit rejoin`() async throws {
@@ -216,7 +254,8 @@ func waitForAudio(sourceLocation: SourceLocation = #_sourceLocation, _ ready: ()
     #expect(!voice.busy && voice.owner == nil && sound.current.opens == 1)
 }
 
-@Test @MainActor func `permission arriving after a chapter change cannot admit the old room`() async throws {
+@Test(arguments: [true, false]) @MainActor
+func `switching apps or chapters before permission prevents a late start`(changeChapter: Bool) async throws {
     let page = try PageAudio()
     let sound = CallFixture()
     let prompt = AsyncStream<Bool>.makeStream()
@@ -230,13 +269,21 @@ func waitForAudio(sourceLocation: SourceLocation = #_sourceLocation, _ ready: ()
     }, rooms: { endpoint, session, muted in
         CodexRoom(link: endpoint.link, session: session, sound: sound, muted: muted, trace: nil, allowed: { true })
     })
+    defer { voice.leave() }
     voice.join(page.context(using: sound))
     try await waitForAudio { requested.withLock { $0 } }
-    page.visible = false
+    if changeChapter {
+        page.visible = false
+    } else {
+        voice.deactivate()
+    }
     prompt.continuation.yield(true)
     prompt.continuation.finish()
     try await waitForAudio { !voice.busy }
-    #expect(sound.current.opens == 0 && sound.current.starts == 0 && voice.owner == nil)
+    #expect(sound.current.opens == 0 && sound.current.starts == 0)
+    if changeChapter {
+        #expect(voice.owner == nil)
+    }
 }
 
 @Test func `the level history scrolls at the same speed at 60 and 120 Hz`() {

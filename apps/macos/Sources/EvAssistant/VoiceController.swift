@@ -248,9 +248,20 @@ final class VoiceController: NSObject {
     }
 
     func deactivate() {
+        // A call with microphone permission follows the user across apps.
+        // A pending permission prompt must not start a background recording.
+        guard stage != .idle else { return }
+        let wasDictating = dictating
+        stop()
+        notice = wasDictating
+            ? "Dictation stopped when you left ev."
+            : "Start Live Voice again to finish connecting."
+    }
+
+    func suspend() {
         guard busy else { return }
         let wasDictating = dictating
         stop()
-        notice = wasDictating ? "Dictation stopped when you left ev." : "Live Voice stopped when you left ev."
+        notice = wasDictating ? "Dictation stopped." : "Live Voice stopped. Start a new call to continue."
     }
 }
