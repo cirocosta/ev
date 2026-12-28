@@ -793,7 +793,8 @@ fn assert_cancelled_reads(fixture: &Fixture, expected: usize) {
     for event in &events {
         replay.apply(event).unwrap();
     }
-    assert!(replay.open_nested_calls().is_empty());
+    let open = replay.open_nested_calls();
+    assert!(open.is_empty(), "replay leaves reads open: {open:?}");
     let cancelled: Vec<_> = events
         .iter()
         .filter_map(|event| event.get("codemode_result"))
