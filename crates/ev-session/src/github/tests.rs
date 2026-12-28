@@ -1467,6 +1467,65 @@ fn concurrent_cold_log_pages_share_one_login() {
 }
 
 #[test]
+fn a_waiting_log_reader_takes_over_after_cancellation() {
+    for path in ["/user", "/download/501"] {
+        let fixture = Fixture::start(|world, request, url| {
+            if world.extra["held_path"] == request.path
+                && world
+                    .seen
+                    .iter()
+                    .filter(|(_, seen, _)| seen == &request.path)
+                    .count()
+                    == 1
+            {
+                return Reply::Hold;
+            }
+            github(world, request, url)
+        });
+        let home = home();
+        fixture.world.lock().unwrap().extra = json!({"held_path": path});
+        let service = Arc::new(service(&fixture, home.path(), "t1"));
+        run(async {
+            let reader = || {
+                let service = service.clone();
+                tokio::spawn(
+                    async move { service.job_log(OWNER, REPO, 501, Some(0), Some(8)).await },
+                )
+            };
+            let first = reader();
+            wait_for_requests(&fixture, path, 1).await;
+            let second = reader();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !(if path == "/user" {
+                    crate::lock(&service.login_gates)
+                        .values()
+                        .any(|gate| gate.strong_count() == 2)
+                } else {
+                    crate::lock(&service.log_gates)
+                        .values()
+                        .any(|gate| gate.strong_count() == 2)
+                }) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            first.abort();
+            assert!(first.await.unwrap_err().is_cancelled());
+            wait_for_requests(&fixture, path, 2).await;
+            let answer = tokio::time::timeout(Duration::from_secs(10), second)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(answer["state"], "readable", "{path}: {answer}");
+            fixture.open_gate();
+        });
+        assert_eq!(fixture.count("GET", path), 2);
+    }
+}
+
+#[test]
 fn a_kept_job_log_stays_with_its_job_and_credential() {
     let fixture = Fixture::start(github);
     let home = home();
