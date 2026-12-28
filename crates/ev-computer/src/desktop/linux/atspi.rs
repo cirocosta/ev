@@ -159,18 +159,22 @@ impl Atspi {
         )?;
         Ok((owner, object.1.clone()))
     }
-    fn identity(&self, object: &Object, window: &Object) -> Result<Identity> {
-        let object = self.owner(object)?;
+    /// The process behind an object, which the bus knows even if it is busy.
+    fn pid(&self, object: &Object) -> Result<u32> {
         let bus = (
             "org.freedesktop.DBus".into(),
             OwnedObjectPath::try_from("/org/freedesktop/DBus").map_err(error)?,
         );
-        let pid: u32 = self.call(
+        self.call(
             &bus,
             "org.freedesktop.DBus",
             "GetConnectionUnixProcessID",
             &(object.0.as_str(),),
-        )?;
+        )
+    }
+    fn identity(&self, object: &Object, window: &Object) -> Result<Identity> {
+        let object = self.owner(object)?;
+        let pid = self.pid(&object)?;
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).map_err(error)?;
         let birth = stat
             .rsplit_once(')')
@@ -399,6 +403,7 @@ impl Atspi {
             return Err(Failure::new("LIMIT_EXCEEDED", "too many accessible apps"));
         }
         let mut windows = Vec::new();
+        let mut unread = Vec::new();
         for index in 0..count {
             let app: Object = self.call(
                 &registry,
@@ -406,8 +411,12 @@ impl Atspi {
                 "GetChildAtIndex",
                 &(i32::try_from(index).map_err(error)?,),
             )?;
-            let Ok(count) = self.count(&app) else {
-                continue;
+            let count = match self.count(&app) {
+                Ok(count) => count,
+                Err(e) => {
+                    self.unread(&app, e, &mut unread)?;
+                    continue;
+                }
             };
             if count > 256 {
                 return Err(Failure::new("LIMIT_EXCEEDED", "too many app windows"));
@@ -416,29 +425,48 @@ impl Atspi {
                 if windows.len() >= 256 {
                     return Err(Failure::new("LIMIT_EXCEEDED", "too many windows"));
                 }
-                let id = match self.remember_window(&app, index) {
-                    Ok(id) => id,
-                    // the app is busy, starting or closing. the others still list.
-                    Err(e) if e.code == "TIMEOUT" => break,
-                    Err(e) if e.reset || e.code == "LIMIT_EXCEEDED" => return Err(e),
-                    Err(_) => continue,
-                };
-                if let Ok(mut node) = self.node(&id) {
-                    // the bus connection's pid, which X11 correlation also
-                    // requires to equal the client's _NET_WM_PID.
-                    node.pid = self.refs.get(&id).map(|identity| identity.pid);
-                    node.app_path = node.pid.and_then(executable);
-                    windows.push(node);
+                match self.window(&app, index) {
+                    Ok(node) => windows.push(node),
+                    Err(e) => {
+                        let busy = e.code == "TIMEOUT";
+                        self.unread(&app, e, &mut unread)?;
+                        if busy {
+                            break;
+                        }
+                    }
                 }
             }
         }
-        serde_json::to_value(windows).map_err(error)
+        Ok(json!({"windows":windows,"unread":unread}))
     }
-    fn remember_window(&mut self, app: &Object, index: usize) -> Result<String> {
+    fn window(&mut self, app: &Object, index: usize) -> Result<Node> {
         let index = i32::try_from(index).map_err(error)?;
         let object: Object = self.call(app, ACCESSIBLE, "GetChildAtIndex", &(index,))?;
         let object = self.owner(&object)?;
-        self.remember(&object, &object)
+        let id = self.remember(&object, &object)?;
+        let mut node = self.node(&id)?;
+        // the bus connection's pid, which X11 correlation also
+        // requires to equal the client's _NET_WM_PID.
+        node.pid = self.refs.get(&id).map(|identity| identity.pid);
+        node.app_path = node.pid.and_then(executable);
+        Ok(node)
+    }
+    /// Go on without a window that `app` could not give. A stale one has
+    /// closed. Otherwise the pid of a running app goes in `unread`, since
+    /// this listing may lack windows that it has.
+    fn unread(&self, app: &Object, failure: Failure, unread: &mut Vec<u32>) -> Result<()> {
+        if failure.code == "LIMIT_EXCEEDED" || failure.reset && failure.code != "TIMEOUT" {
+            return Err(failure);
+        }
+        if failure.code == "STALE_REF" {
+            return Ok(());
+        }
+        match self.pid(app) {
+            Ok(pid) if !unread.contains(&pid) => unread.push(pid),
+            Err(e) if e.code != "STALE_REF" => return Err(e),
+            _ => {}
+        }
+        Ok(())
     }
     fn semantic(&mut self, request: &Request, id: &str) -> Result<Value> {
         let identity = self.resolve(id)?;
@@ -860,33 +888,61 @@ pub(super) fn launch_info(app: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
     use zbus::zvariant::{ObjectPath, Value as Variant};
 
+    /// What `test.app2` does after it has said how many windows it has.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Second {
+        Answers,
+        Hangs,
+        /// Its window closed: the bus gives a null object.
+        Closes,
+        Exits,
+        /// Another object took its window's place.
+        Changes,
+    }
     /// Answers one accessibility call as three apps with a window each would.
-    /// The child of `test.app2` is `second`: `None` never answers.
-    fn answer(bus: &Connection, call: &zbus::Message, second: Option<&str>) -> zbus::Result<()> {
+    fn answer(bus: &Connection, call: &zbus::Message, second: Second) -> zbus::Result<()> {
         const ROOT: &str = "/org/a11y/atspi/accessible/root";
         let header = call.header();
         let to = header.destination().unwrap().to_string();
         let path = header.path().unwrap().to_string();
         let object = |name, path| (name, ObjectPath::try_from(path).unwrap());
-        match header.member().unwrap().as_str() {
-            "GetNameOwner" => match call.body().deserialize::<String>()?.as_str() {
-                "" => bus.reply_error(&header, "org.freedesktop.DBus.Error.NameHasNoOwner", &""),
-                name => bus.reply(&header, &name),
-            },
-            "GetConnectionUnixProcessID" => bus.reply(&header, &std::process::id()),
+        let gone = |name: &str| name.is_empty() || name == "test.app2" && second == Second::Exits;
+        let no_owner = "org.freedesktop.DBus.Error.NameHasNoOwner";
+        let member = header.member().unwrap();
+        let counts = path == ROOT && member.as_str() == "Get";
+        if to == "test.app2" && !counts && second == Second::Hangs {
+            return Ok(());
+        }
+        if to == "test.app2" && !counts && second == Second::Exits {
+            return bus.reply_error(&header, no_owner, &"");
+        }
+        match member.as_str() {
+            "GetNameOwner" | "GetConnectionUnixProcessID" => {
+                let name: String = call.body().deserialize()?;
+                if gone(&name) {
+                    bus.reply_error(&header, no_owner, &"")
+                } else if member.as_str() == "GetNameOwner" {
+                    bus.reply(&header, &name)
+                } else {
+                    bus.reply(&header, &std::process::id())
+                }
+            }
             "GetChildAtIndex" if to == "org.a11y.atspi.Registry" => {
                 let index: i32 = call.body().deserialize()?;
                 let app = ["test.app1", "test.app2", "test.app3"][usize::try_from(index).unwrap()];
                 bus.reply(&header, &object(app, ROOT))
             }
-            "GetChildAtIndex" if to == "test.app2" => match second {
-                Some(name) => bus.reply(&header, &object(name, "/window")),
-                None => Ok(()),
-            },
+            "GetChildAtIndex" if to == "test.app2" && second == Second::Closes => {
+                bus.reply(&header, &object("", "/org/a11y/atspi/null"))
+            }
             "GetChildAtIndex" => bus.reply(&header, &object(&to, "/window")),
             "GetApplication" => bus.reply(&header, &object(&to, ROOT)),
+            "GetRoleName" if to == "test.app2" && second == Second::Changes => {
+                bus.reply(&header, &"dialog")
+            }
             "GetRoleName" => bus.reply(&header, &"frame"),
             "GetState" => bus.reply(&header, &vec![0u32, 0]),
             "GetInterfaces" => bus.reply(&header, &Vec::<String>::new()),
@@ -904,14 +960,15 @@ mod tests {
             other => panic!("unexpected call {other}"),
         }
     }
-
-    #[test]
-    fn an_app_that_cannot_give_its_window_hides_only_its_own() {
-        let list = |second: Option<&'static str>| {
-            let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
-            let guid = zbus::Guid::generate();
-            let (listening, ready) = std::sync::mpsc::channel();
-            let apps = std::thread::spawn(move || {
+    /// Those apps on a bus of their own, for as long as `test` runs.
+    fn with_apps(test: impl FnOnce(&mut Atspi, &Mutex<Second>)) {
+        let second = Mutex::new(Second::Answers);
+        let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let guid = zbus::Guid::generate();
+        let (listening, ready) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let second = &second;
+            scope.spawn(move || {
                 let bus = Builder::async_io_unix_stream(server)
                     .server(guid)
                     .unwrap()
@@ -922,7 +979,8 @@ mod tests {
                 let calls = zbus::blocking::MessageIterator::from(&bus);
                 listening.send(()).unwrap();
                 for call in calls.map_while(std::result::Result::ok) {
-                    answer(&bus, &call, second).unwrap();
+                    let now = *second.lock().unwrap();
+                    answer(&bus, &call, now).unwrap();
                 }
             });
             let bus = Builder::async_io_unix_stream(client)
@@ -932,21 +990,60 @@ mod tests {
                 .unwrap();
             ready.recv().unwrap();
             let refs = HashMap::new();
-            let windows = Atspi { bus, refs }.windows().unwrap();
-            apps.join().unwrap();
-            let windows: Vec<Node> = serde_json::from_value(windows).unwrap();
-            windows
-                .into_iter()
-                .map(|window| window.title)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            list(Some("test.app2")),
-            ["test.app1", "test.app2", "test.app3"]
-        );
-        // busy, and closing: a null object has an empty bus name.
-        assert_eq!(list(None), ["test.app1", "test.app3"]);
-        assert_eq!(list(Some("")), ["test.app1", "test.app3"]);
+            test(&mut Atspi { bus, refs }, second);
+        });
+    }
+    fn listed(apps: &mut Atspi) -> (Vec<Node>, Vec<u32>) {
+        let mut listing = apps.windows().unwrap();
+        (
+            serde_json::from_value(listing["windows"].take()).unwrap(),
+            serde_json::from_value(listing["unread"].take()).unwrap(),
+        )
+    }
+
+    #[test]
+    fn an_app_that_cannot_give_its_window_hides_only_its_own() {
+        let pid = std::process::id();
+        with_apps(|apps, second| {
+            for (now, titles, unread) in [
+                (
+                    Second::Answers,
+                    &["test.app1", "test.app2", "test.app3"][..],
+                    vec![],
+                ),
+                (Second::Hangs, &["test.app1", "test.app3"], vec![pid]),
+                (Second::Closes, &["test.app1", "test.app3"], vec![]),
+                (Second::Exits, &["test.app1", "test.app3"], vec![]),
+            ] {
+                *second.lock().unwrap() = now;
+                let (windows, missed) = listed(apps);
+                let found: Vec<_> = windows.iter().map(|window| &window.title).collect();
+                assert_eq!(found, titles);
+                assert_eq!(missed, unread);
+            }
+        });
+    }
+
+    #[test]
+    fn a_ref_from_before_a_partial_listing_is_checked_before_use() {
+        with_apps(|apps, second| {
+            let (windows, _) = listed(apps);
+            let [first, kept, _] = &windows[..] else {
+                panic!("three windows");
+            };
+            for (now, code) in [
+                (Second::Hangs, "TIMEOUT"),
+                (Second::Exits, "STALE_REF"),
+                (Second::Changes, "STALE_REF"),
+            ] {
+                *second.lock().unwrap() = now;
+                listed(apps);
+                assert_eq!(apps.resolve(&kept.id).err().unwrap().code, code);
+                assert!(apps.resolve(&first.id).is_ok());
+            }
+            *second.lock().unwrap() = Second::Answers;
+            assert!(apps.resolve(&kept.id).is_ok());
+        });
     }
     #[test]
     fn toolkit_insert_units_are_distinct() {
