@@ -3,6 +3,11 @@
 use std::fmt::Write as _;
 use std::rc::Rc;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static OBJECT_METADATA_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Collections nest at most this deep, so encoding and dropping stay bounded.
 pub const MAX_DEPTH: u32 = 128;
 /// Integers beyond this magnitude keep their exact JSON token.
@@ -33,7 +38,7 @@ pub struct Array {
 }
 
 /// Entries sorted by key, without duplicates.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Object {
     pub depth: u32,
     pub unresolved: bool,
@@ -41,6 +46,37 @@ pub struct Object {
 }
 
 impl Object {
+    pub fn assoc(&mut self, key: Rc<str>, item: Value) -> Result<(), String> {
+        let depth = item.depth() + 1;
+        if depth > MAX_DEPTH {
+            return Err(nesting_error());
+        }
+        let unresolved = item.unresolved();
+        let replaced = match self.entries.binary_search_by(|(k, _)| (**k).cmp(&key)) {
+            Ok(i) => Some(std::mem::replace(&mut self.entries[i].1, item)),
+            Err(i) => {
+                self.entries.insert(i, (key, item));
+                None
+            }
+        };
+        // Only removing a deepest child can lower the cached depth.
+        if depth < self.depth
+            && replaced
+                .as_ref()
+                .is_some_and(|v| v.depth() + 1 == self.depth)
+        {
+            self.depth = object_depth(&self.entries);
+        } else {
+            self.depth = self.depth.max(depth);
+        }
+        // Only removing an unresolved child can clear the cached flag.
+        self.unresolved = unresolved
+            || (self.unresolved
+                && (!replaced.as_ref().is_some_and(Value::unresolved)
+                    || self.entries.iter().any(|(_, v)| v.unresolved())));
+        Ok(())
+    }
+
     pub fn get(&self, key: &str) -> Option<&Value> {
         // most tool objects are small; a linear scan beats binary search there.
         if self.entries.len() <= 8 {
@@ -117,9 +153,9 @@ impl Value {
     /// Builds an object from entries already sorted without duplicates.
     pub fn object_sorted(entries: Vec<(Rc<str>, Value)>) -> Result<Value, String> {
         debug_assert!(entries.is_sorted_by(|a, b| a.0 < b.0));
-        let depth = entries.iter().map(|(_, v)| v.depth()).max().unwrap_or(0) + 1;
+        let depth = object_depth(&entries);
         if depth > MAX_DEPTH {
-            return Err(format!("values nest deeper than {MAX_DEPTH} levels"));
+            return Err(nesting_error());
         }
         let unresolved = entries.iter().any(|(_, value)| value.unresolved());
         Ok(Value::Obj(Rc::new(Object {
@@ -131,6 +167,16 @@ impl Value {
     pub fn str(text: &str) -> Value {
         Value::Str(Rc::from(text))
     }
+}
+
+fn object_depth(entries: &[(Rc<str>, Value)]) -> u32 {
+    #[cfg(test)]
+    OBJECT_METADATA_SCANS.set(OBJECT_METADATA_SCANS.get() + 1);
+    entries.iter().map(|(_, v)| v.depth()).max().unwrap_or(0) + 1
+}
+
+fn nesting_error() -> String {
+    format!("values nest deeper than {MAX_DEPTH} levels")
 }
 
 /// Appends compact JSON, stopping once `out` exceeds `limit` bytes. Values

@@ -822,24 +822,17 @@ impl Vm<'_> {
             Op::Assoc(_) => {
                 let item = pop(stack);
                 let key = pop(stack);
-                let (Value::Obj(object), Value::Str(key)) = (pop(stack), key) else {
+                let (Value::Obj(mut object), Value::Str(key)) = (pop(stack), key) else {
                     return Err("assoc needs an object and a string key".into());
                 };
-                let mut entries = match Rc::try_unwrap(object) {
-                    Ok(object) => {
-                        budget.values(1)?;
-                        object.entries
-                    }
-                    Err(shared) => {
-                        budget.values(shared.entries.len() + 1)?;
-                        shared.entries.clone()
-                    }
+                let copied = if Rc::strong_count(&object) == 1 {
+                    0
+                } else {
+                    object.entries.len()
                 };
-                match entries.binary_search_by(|(k, _)| (**k).cmp(&key)) {
-                    Ok(i) => entries[i].1 = item,
-                    Err(i) => entries.insert(i, (key, item)),
-                }
-                stack.push(Value::object_sorted(entries)?);
+                budget.values(copied + 1)?;
+                Rc::make_mut(&mut object).assoc(key, item)?;
+                stack.push(Value::Obj(object));
             }
             Op::GetOr => {
                 let fallback = pop(stack);
