@@ -54,7 +54,8 @@ struct VoiceMeter: NSViewRepresentable {
     }
 
     final class Meter: NSView {
-        private var link: CADisplayLink?
+        private(set) var link: CADisplayLink?
+        var input = MacSound.inputLevel
         private var history = LevelHistory()
         private var mode = Display.paused
         private var quietSince: CFTimeInterval?
@@ -94,8 +95,16 @@ struct VoiceMeter: NSViewRepresentable {
         }
 
         func detach() {
+            input.remove(self)
             link?.invalidate()
             link = nil
+        }
+
+        func resumeInput() {
+            guard mode == .input, let link else { return }
+            quietSince = nil
+            link.isPaused = false
+            tick()
         }
 
         func configure(display: Display, reduce: Bool) {
@@ -106,6 +115,7 @@ struct VoiceMeter: NSViewRepresentable {
         }
 
         private func updateClock() {
+            input.remove(self)
             history = LevelHistory()
             quietSince = nil
             link?.isPaused = mode == .paused || reduce && mode == .connecting
@@ -143,16 +153,22 @@ struct VoiceMeter: NSViewRepresentable {
         }
 
         @objc private func tick() {
+            draw(at: CACurrentMediaTime())
+        }
+
+        func draw(at now: CFTimeInterval) {
             guard bounds.width > 0, bounds.height > 0 else { return }
-            let now = CACurrentMediaTime()
             let level: Double = switch mode {
             case .output: Loudness.shared.value(at: now)
-            case .input: MacSound.inputLevel.value(at: now)
+            case .input: input.value(at: now)
             default: 0
             }
             // Leave the resting shape in place after the last bar rolls off.
-            if mode != .connecting, level < 0.008 {
+            if mode != .connecting, level < InputLevel.quiet {
                 if let quietSince, now - quietSince > 0.85 {
+                    if mode == .input {
+                        input.pause(self, at: now)
+                    }
                     return
                 }
                 if quietSince == nil {

@@ -69,7 +69,7 @@ final class Dictation: Dictating {
             try graph.start { _ in
                 { buffer, _ in
                     input.request.append(buffer)
-                    MacSound.inputLevel.hear(buffer)
+                    input.level.hear(buffer)
                 }
             } lost: {
                 Task { @MainActor in update(nil, false, SoundFailure.route.localizedDescription) }
@@ -93,6 +93,7 @@ final class Dictation: Dictating {
     /// the main actor, and callbacks can arrive on a framework thread.
     private struct Sink: @unchecked Sendable {
         let request: SFSpeechAudioBufferRecognitionRequest
+        let level = MacSound.inputLevel
     }
 
     private nonisolated static func recognize(

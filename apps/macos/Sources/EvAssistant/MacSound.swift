@@ -6,7 +6,7 @@ import os
 /// RoomSound callbacks cross the tap, render, socket and main threads.
 /// Stopping closes both directions before the engine tears down.
 final class MacSound: RoomSound {
-    static let inputLevel = Loudness()
+    static let inputLevel = InputLevel()
     typealias Capture = @Sendable (UInt64, Data) -> Void
 
     private struct State: Sendable {
@@ -149,6 +149,7 @@ final class MacSound: RoomSound {
 /// Used by one tap, serially. No partial packet or resampler state
 /// survives a mute, including the buffer that straddles an unmute.
 private final class RoomInput: @unchecked Sendable {
+    private let level = MacSound.inputLevel
     private let converter: AVAudioConverter
     private var packets = Packetizer()
     private let scratch: CaptureScratch
@@ -189,7 +190,7 @@ private final class RoomInput: @unchecked Sendable {
         guard status != .error, error == nil, let pcm = output.int16ChannelData?[0] else {
             throw SoundFailure.conversion
         }
-        MacSound.inputLevel.hear(buffer)
+        level.hear(buffer)
         packets.append(UnsafeBufferPointer(start: pcm, count: Int(output.frameLength)), emit: emit)
     }
 }
