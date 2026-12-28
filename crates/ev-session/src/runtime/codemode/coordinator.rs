@@ -112,6 +112,12 @@ struct Jobs {
 }
 
 impl Jobs {
+    fn cancel(&self) {
+        if !self.cancel.swap(true, Ordering::AcqRel) {
+            ev_provider::wake_cancelled();
+        }
+    }
+
     fn join(&mut self, index: usize) -> Observation {
         let Job { handle, permit } = self.jobs[index].take().expect("one completion per job");
         let mut observation = handle.join().unwrap_or_else(|_| Observation::unknown());
@@ -123,7 +129,7 @@ impl Jobs {
 
 impl Drop for Jobs {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Release);
+        self.cancel();
         for job in &mut self.jobs {
             if let Some(Job { handle, permit }) = job.take() {
                 let _ = handle.join();
@@ -262,11 +268,11 @@ fn run_with(
                 {
                     failure = Some((admission.recipe, message));
                 }
-                jobs.cancel.store(true, Ordering::Release);
+                jobs.cancel();
             }
             if let Err(error) = owner.complete(admission, &mut observation) {
                 stop.get_or_insert(error);
-                jobs.cancel.store(true, Ordering::Release);
+                jobs.cancel();
             }
             if stop.is_none() && failure.is_none() {
                 let reply = Reply {
@@ -284,7 +290,7 @@ fn run_with(
                     }
                     Err(error) => {
                         stop = Some(error);
-                        jobs.cancel.store(true, Ordering::Release);
+                        jobs.cancel();
                     }
                 }
             }
@@ -294,7 +300,7 @@ fn run_with(
             && let Err(error) = owner.check()
         {
             stop = Some(error);
-            jobs.cancel.store(true, Ordering::Release);
+            jobs.cancel();
         }
         if stop.is_some() || failure.is_some() {
             replies.clear();
@@ -320,7 +326,7 @@ fn run_with(
                 };
                 if let Err(error) = owner.admit(&admission) {
                     stop = Some(error);
-                    jobs.cancel.store(true, Ordering::Release);
+                    jobs.cancel();
                     drop(permit);
                     continue;
                 }
@@ -357,7 +363,7 @@ fn run_with(
                             ev_tools::cap_at(&observation.result.text, 2048)
                         );
                         failure = Some((admission.recipe, message));
-                        jobs.cancel.store(true, Ordering::Release);
+                        jobs.cancel();
                         if let Err(error) = owner.complete(admission, &mut observation) {
                             stop.get_or_insert(error);
                         }
@@ -839,6 +845,41 @@ mod tests {
         assert!(handle.join().unwrap().unwrap_err().contains("cancelled"));
         assert!(events.try_recv().is_err());
         assert!(budget.reserve(2).is_ok());
+    }
+
+    #[test]
+    fn dropping_jobs_wakes_a_registered_read() {
+        use std::future::Future as _;
+        use std::task::{Context, Wake, Waker};
+
+        struct Signal(AtomicBool);
+        impl Wake for Signal {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let jobs = Jobs {
+            cancel: Arc::new(AtomicBool::new(false)),
+            jobs: Vec::new(),
+        };
+        let cancel = jobs.cancel.clone();
+        let mut read = std::pin::pin!(ev_provider::cancelled(&cancel));
+        let signal = Arc::new(Signal(AtomicBool::new(false)));
+        let waker = Waker::from(signal.clone());
+        let mut context = Context::from_waker(&waker);
+        assert!(read.as_mut().poll(&mut context).is_pending());
+        drop(jobs);
+        assert!(
+            signal.0.load(Ordering::Acquire),
+            "registered read was not woken"
+        );
+        assert!(read.as_mut().poll(&mut context).is_ready());
     }
 
     #[test]
