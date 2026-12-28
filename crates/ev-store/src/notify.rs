@@ -725,6 +725,11 @@ fn project(
     let Some(ended) = session.get("ended").filter(|value| !value.is_null()) else {
         return settled(previous);
     };
+    if ended["inherited"] == true {
+        // only the source ran this turn. settled(previous) would keep a
+        // duplicate "Finished" saved for the fork across restarts.
+        return None;
+    }
     if status == "running" || session.get("parent").is_some_and(|value| !value.is_null()) {
         return settled(previous);
     }

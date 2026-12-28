@@ -99,6 +99,8 @@ history, shares the working directory and gets its own session ID.
 Use [separate workspaces](workspaces.md) for independent edits.
 
 Fork after a completed reply to keep its result and recorded usage.
+Only the original session reports that turn as new work. The copy
+does not raise another Finished notification or start a second audit.
 The [copy stops at the selected message](../crates/ev-session/src/lifecycle/fork_history.rs).
 If you fork partway through a turn, the copy can show `turn interrupted`.
 The original keeps running. Later messages and queued work stay there.

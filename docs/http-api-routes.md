@@ -87,8 +87,8 @@ A [fork](sessions.md#fork-a-conversation) selects a recorded message
 by sequence. Keep the target `id`, source incarnation and sequence for
 retries. A successful final reply can carry its turn result into the
 copy. The session summary marks a copied result with `ended.inherited`.
-It does not trigger a second audit. A turn that ends in the new session
-replaces this summary.
+Skip the Finished notification and audit for this result. A turn
+that ends in the new session replaces this summary.
 
 ## Schedules
 

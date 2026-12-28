@@ -287,6 +287,32 @@ fn notification_projection_preserves_questions_and_stays_quiet_for_watchers() {
 }
 
 #[test]
+fn inherited_turns_stay_quiet_even_after_a_duplicate_was_saved() {
+    let directory = private_temp().unwrap();
+    let path = directory.path().join("notifications.json");
+    let mut session = json!({"id":"fork","status":"idle","ended":{"turn":"a","status":"done"}});
+    // reproduce a notification saved before the projection checked the
+    // fork marker, then replay the actual summary after a restart.
+    Center::open(&path)
+        .unwrap()
+        .refresh_session(&session, None)
+        .unwrap();
+    let center = Center::open(&path).unwrap();
+    let slot = "session/fork";
+    assert_eq!(center.get(slot).unwrap().unwrap().state, "ended:a");
+    session["ended"]["inherited"] = json!(true);
+    center.refresh_session(&session, None).unwrap();
+    assert!(center.get(slot).unwrap().is_none());
+    assert!(from_session(&session, None, None).is_none());
+
+    session["ended"] = json!({"turn":"b","status":"done"});
+    center.refresh_session(&session, None).unwrap();
+    let fresh = center.get(slot).unwrap().unwrap();
+    assert_eq!(fresh.state, "ended:b");
+    assert_eq!(fresh.kind, "finished");
+}
+
+#[test]
 fn review_regression_settled_sessions_drop_persisted_approval_notifications() {
     let previous = Notification {
         kind: "approval".into(),
