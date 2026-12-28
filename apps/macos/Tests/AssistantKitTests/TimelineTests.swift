@@ -14,7 +14,10 @@ import Testing
     private let page: Page
     private var journal: Journal
 
-    init() throws {
+    init(elastic: Bool = false) throws {
+        if elastic {
+            scroll.contentView = ElasticClip(frame: scroll.bounds)
+        }
         journal = try sample.journal()
         book = Notebook(daemon: Daemon(socket: temp.directory.appending(path: "ev.sock").path))
         let draft = Draft(target: journal.target, outbox: temp.store)
@@ -37,6 +40,58 @@ import Testing
     func cell(_ row: Int, create: Bool = false) -> ObjectIdentifier? {
         table.view(atColumn: 0, row: row, makeIfNecessary: create).map(ObjectIdentifier.init)
     }
+}
+
+/// Real trackpad input lets AppKit set offsets outside the document.
+/// Allow those same positions without sending physical input in a test.
+@MainActor private final class ElasticClip: NSClipView {
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        proposedBounds
+    }
+}
+
+@MainActor @Test(arguments: [true, false], [true, false])
+func `a trackpad bounce can settle without a scroll correction`(atBottom: Bool, grow: Bool) throws {
+    let reader = try Reader(elastic: true)
+    let sample = reader.sample
+    let scroll = reader.scroll
+    let window = NSWindow(contentRect: scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    defer { window.contentView = nil }
+    window.contentView = scroll
+    let lines = String(repeating: #"One short paragraph.\n\n"#, count: 60)
+    let message = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"\#(lines)"}}"#
+    let turn = #"{"seq":3,"type":"turn.start","turn_start":{"id":"a"}}"#
+    let live = #"{"type":"live","live":{"lineage":"\#(sample.log)","text":"Draft."}}"#
+    try reader.append([sample.start, message, turn, live].joined(separator: "\n"))
+    window.displayIfNeeded()
+    let clip = scroll.contentView
+    let bottom = reader.table.frame.height - clip.bounds.height
+    try #require(bottom > 0)
+    try #require(abs(clip.bounds.minY - bottom) <= 0.5)
+    for distance in [0, 12, 31, 23, 17, 12, 9, 6, 4, 3, 2, 1, 0] {
+        let offset = CGFloat(distance)
+        let position = atBottom ? reader.table.frame.height - clip.bounds.height + offset : -offset
+        clip.setBoundsOrigin(CGPoint(x: 0, y: position))
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        if distance == 23 {
+            try reader.append(#"{"type":"text","text":{"turn":"a","offset":6,"delta":" More."}}"#)
+        } else if distance == 9 {
+            let end = grow ? #"\n\nEnd."# : " End."
+            try reader.append(#"{"type":"text","text":{"turn":"a","offset":12,"delta":"\#(end)"}}"#)
+        }
+        scroll.needsLayout = true
+        window.displayIfNeeded()
+        let actual = clip.bounds.minY
+        let wanted = atBottom ? reader.table.frame.height - clip.bounds.height + offset : -offset
+        try #require(abs(actual - wanted) <= 0.5, "wanted \(wanted), got \(actual)")
+        #expect(reader.following == atBottom)
+    }
+    let row = reader.table.numberOfRows - 2
+    reader.table.scrollRowToVisible(row)
+    window.displayIfNeeded()
+    let cell = try #require(reader.table.view(atColumn: 0, row: row, makeIfNecessary: true))
+    let text = try #require(selectableText(cell))
+    #expect(text.stringValue == (grow ? "End." : "Draft. More. End."))
 }
 
 @MainActor private func selectableText(_ view: NSView) -> NSTextField? {
