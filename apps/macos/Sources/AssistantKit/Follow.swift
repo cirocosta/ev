@@ -10,7 +10,7 @@ package enum FollowUpdate: Sendable {
 
 package extension Daemon {
     func follow(
-        domain: Host.Owner, chapter: Chapter,
+        domain: DaemonInfo.Owner, chapter: Chapter,
     ) -> AsyncThrowingStream<FollowUpdate, Error> {
         let (stream, output) = AsyncThrowingStream<FollowUpdate, Error>
             .makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -31,7 +31,7 @@ package extension Daemon {
     }
 
     private func follow(
-        domain: Host.Owner, chapter: Chapter,
+        domain: DaemonInfo.Owner, chapter: Chapter,
         output: AsyncThrowingStream<FollowUpdate, Error>.Continuation,
     ) async throws {
         let journal = Mutex(Journal(domain: domain, chapter: chapter))
@@ -42,7 +42,7 @@ package extension Daemon {
             do {
                 try await verify(domain)
                 let path = "/v1/sessions/\(chapter.id)/events?after=\(cursor)&view=compact"
-                _ = try await http.request(path) { lineage, data in
+                _ = try await http.request(path, method: "GET", body: Data()) { lineage, data in
                     if let view = try journal.withLock({ try $0.receive(lineage: lineage, bytes: data) }) {
                         output.yield(.conversation(view))
                         if view.closed {
@@ -71,7 +71,7 @@ package extension Daemon {
         }
     }
 
-    internal func verify(_ owner: Host.Owner) async throws {
+    internal func verify(_ owner: DaemonInfo.Owner) async throws {
         guard try await host().owner == owner else {
             throw DaemonError.invalid("The local server or account changed. Reload the assistant list.")
         }
@@ -79,7 +79,7 @@ package extension Daemon {
 
     /// Poll only visible, linked local workers. The endpoint never opens a
     /// worker session. An older response cannot describe a different list.
-    func statuses(_ request: LinkedStatusRequest, on domain: Host.Owner) async throws -> LinkedStatusResponse {
+    func statuses(_ request: LinkedStatusRequest, on domain: DaemonInfo.Owner) async throws -> LinkedStatusResponse {
         try await verify(domain)
         let path = "/v1/sessions/\(request.parent)/incarnations/\(request.incarnation)/linked-status"
             + "?lineage=\(request.lineage)&children=\(request.children.joined(separator: ","))"

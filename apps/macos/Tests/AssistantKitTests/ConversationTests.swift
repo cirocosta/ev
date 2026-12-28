@@ -4,7 +4,7 @@ import Foundation
 import Testing
 
 struct SampleChapter {
-    let domain = Host.Owner(server: newID(), account: newID())
+    let domain = DaemonInfo.Owner(server: newID(), account: newID())
     let id = newID()
     let life = newID()
     let log = newID()

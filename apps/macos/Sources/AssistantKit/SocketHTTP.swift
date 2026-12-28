@@ -15,9 +15,17 @@ package enum DaemonError: LocalizedError, Equatable {
     }
 }
 
+protocol LocalTransport: Sendable {
+    var socket: String { get }
+    var client: String { get }
+    func request(
+        _ path: String, method: String, body: Data, consume: SocketHTTP.Consumer?,
+    ) async throws -> Data
+}
+
 /// One connection per request. A streaming consumer runs on the transfer
 /// thread, so a busy reader applies backpressure all the way to the socket.
-struct SocketHTTP: Sendable {
+struct SocketHTTP: LocalTransport {
     typealias Consumer = @Sendable (_ lineage: String, _ bytes: Data) throws -> Void
 
     let socket: String
