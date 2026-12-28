@@ -89,7 +89,8 @@ toolkit crates pinned to the same [ev-ui revision](https://github.com/cirocosta/
 
 ## Measure performance before calling it faster
 
-Start with [one operation](docs/performance.md) to reproduce a delay.
+Start with [one operation](docs/performance.md#reproduce-one-operation)
+to reproduce a delay.
 Compare the same baseline and candidate in Release on the same
 machine, display, and workload. Record revision, build, data size,
 sample count, and spread. Repeat noisy runs and call out what was not

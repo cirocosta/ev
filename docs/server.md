@@ -43,6 +43,9 @@ A server with broken provider settings can report `running:true` and
 `reason:"provider_settings"` with exit 3. Other errors can leave stdout
 empty. If the check fails, investigate before starting anything else.
 
+To see where a turn spends time, run [`ev top --once`](performance.md#watch-a-live-turn).
+This can start a local server if none is listening.
+
 ## Select state and settings
 
 | Variable | Default | Contents |

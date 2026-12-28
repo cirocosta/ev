@@ -1,8 +1,73 @@
-# Measure one operation
+# Find a delay
 
-Pick the case that matches the delay. Run these commands at the
-repository root. Each case generates its own data. None needs a model,
-a running server or your session history.
+## Watch a live turn
+
+Run `ev top` in a second terminal while a turn is active. It can
+start a missing local server. Use [`ev status`](server.md) first
+if you only want to check for a listener.
+
+```sh
+ev top --once
+ev top --interval 0.5
+```
+
+`--once` prints the change between two readings and exits.
+Redirecting stdout also selects one sample. In a terminal, press
+`q` or Ctrl-C to quit. The default interval is one second. Set
+`--interval` from 0.01 to 3600 seconds. The wait varies by up to
+a quarter of that value. The header shows actual elapsed time.
+
+Two rows from separate runs, with the server lines omitted,
+show where to look next.
+
+```text
+SESSION          MODEL   TOOLS  PERSON JOURNAL    LOCK    REST  WORST SYNC
+e3ea605a619c    100.0%    0.0%    0.0%    0.0%    0.0%    0.0%  112us
+8d44375a8bfd      0.0%    0.0%  100.0%    0.0%    0.0%    0.0%  45us
+```
+
+The first turn ran inside Claude Code. A full `MODEL` column is
+normal here. The hosted runtime's tool calls count under `MODEL` too.
+The second waited for two answers to an `ask` call.
+After the answers arrived and the turn ended, the row disappeared
+on the next idle sample.
+
+Use `ev resume --observe ID` to inspect the session. To
+[take control](sessions.md#continue-from-the-terminal) and answer,
+use `ev resume ID`. For a project session, the first column works
+if the prefix is unique. For a [named assistant](assistants.md#find-a-named-assistant),
+look up the full chapter ID with `ev assistants --json`.
+
+Each row divides one session's measured turn time into shares.
+These are wall times. A session can spend the entire sample waiting
+and use little CPU. The busiest sessions come first. `all sessions`
+adds their times before computing the shares.
+
+| Column | What the turn is doing |
+| --- | --- |
+| `MODEL` | Calling a provider, including retries and compaction, or running a hosted turn |
+| `TOOLS` | Running an ev tool, including waiting on a worker |
+| `PERSON` | Waiting for an answer, possibly from another session |
+| `JOURNAL` | Writing and syncing records |
+| `LOCK` | Waiting for a contended session lock |
+| `REST` | Other work, including a shell command run by the user |
+
+`WORST SYNC` is the longest sync since the server loaded that
+session. A dash means it has yet to record one. For the current
+interval, check `journal_sync` and `lock_wait` above the table.
+The p50 and p99 values give histogram bounds. Up to three slow
+routes appear if the p99 bucket starts at about 67 ms or higher.
+`fanout` counts dropped transient frames, removed subscribers and
+reattachments.
+
+The [timing endpoint](http-api.md#inspect-server-timings) stops
+the request timer when a response is ready. To investigate a
+slow redraw, measure the client too.
+
+## Reproduce one operation
+
+Run these commands at the repository root. Each test generates
+its own data. None needs a model, a running server or your history.
 
 | Symptom | Case | Timed operation |
 | --- | --- | --- |
