@@ -1519,6 +1519,14 @@ fn close_retries_owned_cleanup_from_a_fresh_client_without_restarting() {
     let id = &owner.id;
     let workspace = Path::new(&owner.cwd);
     fs::write(workspace.join("notes"), "discard").unwrap();
+    // closing the session would destroy the export source.
+    let handle = &owner.volume.as_ref().unwrap().handle;
+    let export = run(root, &["volumes", "export", handle]);
+    assert!(!export.status.success());
+    assert!(export.stdout.is_empty());
+    let warning = String::from_utf8_lossy(&export.stderr);
+    assert!(warning.contains(id), "{warning}");
+    assert!(warning.contains("ev close discards"), "{warning}");
     let dependent = client
         .create(&ev_client::Create {
             id: ev_client::new_input_id(),

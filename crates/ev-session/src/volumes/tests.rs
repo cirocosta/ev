@@ -991,7 +991,7 @@ fn a_default_branch_is_fetched_only_when_its_tip_is_new() {
 }
 
 #[test]
-fn outputs_become_inputs_once_their_session_closes() {
+fn volumes_retained_by_historical_archives_are_inputs() {
     let fixture = Fixture::new();
     let producer = fixture
         .create(
@@ -1007,7 +1007,7 @@ fn outputs_become_inputs_once_their_session_closes() {
     let Err(error) = fixture.create(&new_id(), &input) else {
         panic!("a running session's volume is not an input");
     };
-    assert!(error.to_string().contains("close session"), "{error}");
+    assert!(error.to_string().contains("ev close discards"), "{error}");
 
     fixture.close(&producer);
     let id = new_id();
@@ -1022,7 +1022,7 @@ fn outputs_become_inputs_once_their_session_closes() {
     assert!(cwd(&consumer).join("api/README").is_file());
     assert!(!cwd(&consumer).join("previous/api").exists());
 
-    // the output stays after close; export and import carry it elsewhere.
+    // this fixture retains the workspace, unlike a new public archive.
     let mut archive = Vec::new();
     fixture
         .manager

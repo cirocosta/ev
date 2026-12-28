@@ -713,7 +713,8 @@ impl Manager {
             match self.capture_lifecycle_state(owner) {
                 Ok(state) if !state.closed => {
                     return Err(SessionError::conflict(format!(
-                        "close session {owner} before using its volume"
+                        "session {owner} is open. Save files outside its volume first. \
+                         ev close discards the volume"
                     )));
                 }
                 Ok(_) => {}
