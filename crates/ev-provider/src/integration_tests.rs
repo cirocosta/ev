@@ -364,6 +364,120 @@ fn cancellation_aborts_http_response_wait() {
     assert!(start.elapsed() < Duration::from_secs(1));
     handle.join().unwrap();
 }
+/// A question, an answer with its reasoning and an image, each naming `secret`.
+fn ask(secret: &str) -> Request {
+    let text = |role: &str, text: String| Message {
+        role: role.into(),
+        text,
+        ..Message::default()
+    };
+    let image = crate::Attachment {
+        r#ref: "0".repeat(64),
+        name: format!("{secret}-image"),
+        mime: "image/png".into(),
+        size: 1,
+        ..crate::Attachment::default()
+    };
+    let pixels = format!("{secret}-pixels").into_bytes();
+    Request {
+        instructions: format!("{secret}-instructions"),
+        messages: [
+            text("user", format!("{secret}-question")),
+            Message {
+                replay: Some(ev_protocol::model::Replay {
+                    provider: "fixture".into(),
+                    model: "m".into(),
+                    items: vec![json!({"reasoning":format!("{secret}-reasoning")})],
+                    ..Default::default()
+                }),
+                ..text("assistant", format!("{secret}-answer"))
+            },
+            Message {
+                attachments: vec![image],
+                ..text("user", format!("{secret}-caption"))
+            },
+        ]
+        .map(Arc::new)
+        .into(),
+        blobs: Some(Arc::new(move |_: &str| Ok(pixels.clone()))),
+        ..Request::default()
+    }
+}
+/// What a chat provider keeps of its messages never reaches a request that
+/// lacks them, also after a call failed, and goes with the provider.
+#[test]
+fn a_chat_provider_sends_and_keeps_only_the_messages_it_is_given() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&cancel);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/chat", listener.local_addr().unwrap());
+    let handle = std::thread::spawn(move || {
+        [400, 0, 200, 200].map(|status| {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_request(&mut stream);
+            match status {
+                // the caller cancels while it waits, and hangs up.
+                0 => {
+                    flag.store(true, Ordering::Release);
+                    let _ = stream.read(&mut [0]);
+                }
+                200 => reply(&mut stream, status, &finish()),
+                _ => reply(&mut stream, status, "{\"error\":{\"message\":\"no\"}}"),
+            }
+            request
+        })
+    });
+    let mut config = chat::Config::new(
+        "fixture".into(),
+        "m".into(),
+        address,
+        Arc::new(|| Ok("fixture-key".into())),
+    );
+    config.vision = Some(true);
+    let provider = chat::Chat::new(config).unwrap();
+    let call = |request: &Request| provider.complete(request, &cancel, &mut |_| {});
+    let [refused, cancelled, unrelated] = ["refused", "cancelled", "unrelated"].map(ask);
+    assert!(call(&refused).is_err());
+    assert!(matches!(call(&cancelled), Err(Error::Cancelled)));
+    // a request that fails before it is sent.
+    cancel.store(false, Ordering::Release);
+    let mut invalid = ask("invalid");
+    invalid.max_output_tokens = Some(0);
+    assert!(call(&invalid).is_err());
+    call(&unrelated).unwrap();
+    // fewer messages than the call before, one of them the same.
+    let mut fewer = unrelated.clone();
+    fewer.messages.truncate(1);
+    call(&fewer).unwrap();
+
+    let sent = handle.join().unwrap();
+    let body = |index: usize| {
+        let request: &Vec<u8> = &sent[index];
+        let start = request.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        String::from_utf8(request[start..].to_vec()).unwrap()
+    };
+    for (index, request) in [&refused, &cancelled, &unrelated, &fewer]
+        .into_iter()
+        .enumerate()
+    {
+        let own = request.instructions.split('-').next().unwrap();
+        for secret in ["refused", "cancelled", "invalid", "unrelated"] {
+            let found = body(index).matches(&format!("{secret}-")).count();
+            assert_eq!(found > 0, secret == own, "{secret} in request {index}");
+        }
+        let first: Value = provider.body(request).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&body(index)).unwrap(), first);
+    }
+    // of the last call it holds the messages, and of the others nothing.
+    let held = |request: &Request| request.messages.iter().map(Arc::strong_count).max();
+    for request in [refused, cancelled, invalid] {
+        assert_eq!(held(&request), Some(1));
+    }
+    drop(unrelated);
+    assert_eq!(held(&fewer), Some(2));
+    drop(provider);
+    assert_eq!(held(&fewer), Some(1));
+}
 /// A status whose body ends early still decides the error, without a retry.
 #[test]
 fn a_refusal_with_a_cut_body_keeps_its_status() {
