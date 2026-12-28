@@ -70,21 +70,16 @@ impl RowMenu {
     }
 }
 
-/// What the archive item says: "Archive" for a session that is not
-/// archived, "Retry archive cleanup" for an archived one whose
-/// workspace is still to be cleaned up, and nothing for one that is
-/// done. Archiving a
-/// closed session would write a review it never had. An assistant that is
-/// open is not archived: it does not end.
+/// The menu archives immediately. Name the workspace loss before the click.
 pub fn archive_label(summary: &ev_live::Summary) -> Option<&'static str> {
     let closed = summary.status == ev_live::SessionStatus::Closed;
-    let pending = summary
-        .extra
-        .as_ref()
+    let extra = summary.extra.as_ref();
+    let pending = extra
         .and_then(|e| e.archive.as_ref())
         .is_some_and(|a| a.cleanup_pending);
     match (closed, pending) {
         (false, _) if summary.is_assistant() => None,
+        (false, _) if extra.is_some_and(|e| e.owns_volume) => Some("Archive and delete workspace"),
         (false, _) => Some("Archive"),
         (true, true) => Some("Retry archive cleanup"),
         (true, false) => None,
@@ -222,5 +217,20 @@ mod tests {
         assert_eq!(archive_label(&pending), Some("Retry archive cleanup"));
         let done = summary(SessionStatus::Closed, false);
         assert_eq!(archive_label(&done), None);
+    }
+
+    #[test]
+    fn archive_names_the_discard_before_the_click() {
+        let mut info = serde_json::from_str::<ev_client::SessionInfo>(
+            r#"{"id":"s","status":"idle","cwd":"/work","updated":"2026-01-01T00:00:00Z","volume":{"handle":"v"}}"#,
+        )
+        .unwrap();
+        let mut strings = ev_live::Interner::default();
+        let machine = Arc::from("local");
+        let owner = Summary::from_info(&machine, &info, &mut strings);
+        assert_eq!(archive_label(&owner), Some("Archive and delete workspace"));
+        info.volume = None;
+        let other = Summary::from_info(&machine, &info, &mut strings);
+        assert_eq!(archive_label(&other), Some("Archive"));
     }
 }
