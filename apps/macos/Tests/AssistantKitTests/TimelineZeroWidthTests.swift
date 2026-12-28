@@ -21,15 +21,7 @@ import Testing
         target = Target(domain: sample.domain, chapter: chapter)
         book = Notebook(daemon: Daemon(socket: temp.directory.appending(path: "unused.sock").path))
         page = Page(chapter: chapter, draft: Draft(target: target, outbox: temp.store))
-        var rows: [ChatRow] = []
-        for i in 0 ..< 60 {
-            let text = "- Review **ready** item \(i) " + String(repeating: "a wrapped sentence. ", count: 6) + "\n  - Nested [notes](https://example.com/notes)."
-            ChatRow.append(
-                FeedItem(id: "row-\(i)", seq: UInt64(i + 1), time: "", kind: .assistant(text)),
-                index: i,
-                to: &rows,
-            )
-        }
+        let rows = Self.messages()
         snapshot = Conversation(
             target: target,
             lineage: sample.log,
@@ -72,6 +64,21 @@ import Testing
         settle()
     }
 
+    private static func messages() -> [ChatRow] {
+        var rows: [ChatRow] = []
+        for i in 0 ..< 60 {
+            let text = "- Review **ready** item \(i) "
+                + String(repeating: "a wrapped sentence. ", count: 6)
+                + "\n  - Nested [notes](https://example.com/notes)."
+            ChatRow.append(
+                FeedItem(id: "row-\(i)", seq: UInt64(i + 1), time: "", kind: .assistant(text)),
+                index: i,
+                to: &rows,
+            )
+        }
+        return rows
+    }
+
     func settle() {
         scroll.layoutSubtreeIfNeeded(); table.layoutSubtreeIfNeeded(); window.displayIfNeeded()
     }
@@ -88,19 +95,19 @@ import Testing
         scroll.setFrameSize(NSSize(width: width, height: 420)); settle()
     }
 
-    func field(_ root: NSView, containing text: String) -> NSView? {
-        if root.accessibilityRole() == .staticText, let value = root.accessibilityValue() as? String,
-           value.contains(text)
-        {
-            return root
-        }
-        return root.subviews.lazy.compactMap { self.field($0, containing: text) }.first
+    struct Layout: Equatable {
+        let height: CGFloat
+        let frame: CGRect
+        let text: String
     }
 
-    func record(_ row: Int, _ host: NSView) throws -> (CGFloat, CGRect, String) {
-        let field = try #require(field(host, containing: "item \(row)"))
-        let height = table.rect(ofRow: row).height
-        return try (height, field.convert(field.bounds, to: scroll), #require(field.accessibilityValue() as? String))
+    func record(_ row: Int, _ host: NSView) throws -> Layout {
+        let field = try #require(selectableText(host, containing: "item \(row)"))
+        return Layout(
+            height: table.rect(ofRow: row).height,
+            frame: field.view.convert(field.view.bounds, to: scroll),
+            text: field.stringValue,
+        )
     }
 }
 
@@ -116,8 +123,10 @@ import Testing
     reader.show(0)
     let visible = try #require(reader.table.view(atColumn: 0, row: 0, makeIfNecessary: true))
     reader.resize(0); try #require(reader.scroll.contentSize.width == 0)
+    #expect(reader.scroll.contentView.bounds.minY == 0)
     let prepared = try #require(reader.table.view(atColumn: 0, row: 30, makeIfNecessary: true))
     reader.resize(CGFloat(restore))
+    #expect(reader.scroll.contentView.bounds.minY == 0)
     // Revisit the formerly visible row before visiting the offscreen row.
     reader.show(0)
     try #require(reader.table.view(atColumn: 0, row: 0, makeIfNecessary: true) === visible)
@@ -125,22 +134,40 @@ import Testing
     let actual = try #require(reader.table.view(atColumn: 0, row: 30, makeIfNecessary: true))
     let got = try reader.record(30, actual)
     try #require(actual === prepared)
-    #expect(got.0 == expected.0)
-    #expect(got.1 == expected.1)
-    #expect(got.2 == expected.2)
-    #expect(got.0 == ceil(actual.fittingSize.height))
-    let field = try #require(reader.field(actual, containing: "item 30"))
-    let range = (got.2 as NSString).range(of: "ready")
-    field.setAccessibilitySelectedTextRange(range)
-    try #require(field.accessibilitySelectedText() == "ready")
+    #expect(got == expected)
+    #expect(got.height == ceil(actual.fittingSize.height))
+    let field = try #require(selectableText(actual, containing: "item 30"))
+    let checkSelection = try field.select("ready")
+    try checkSelection()
     for _ in 0 ..< 10 {
         reader.scroll.needsLayout = true; reader.settle()
         #expect(reader.table.view(atColumn: 0, row: 30, makeIfNecessary: false) === actual)
-        #expect(field.accessibilitySelectedText() == "ready")
-        #expect(reader.table.rect(ofRow: 30).height == got.0)
+        try checkSelection()
+        #expect(reader.table.rect(ofRow: 30).height == got.height)
     }
     #expect(!reader.scroll.needsLayout)
     #expect(!reader.table.needsLayout)
+}
+
+@MainActor @Test func `collapsing the feed holds its row and offset`() throws {
+    let reader = try ZeroReader()
+    defer { reader.window.contentView = nil }
+    reader.show(20)
+    let table = reader.table
+    let clip = reader.scroll.contentView
+    clip.scroll(to: CGPoint(x: 0, y: table.rect(ofRow: 20).minY + 9))
+    reader.scroll.reflectScrolledClipView(clip)
+    reader.settle()
+    let offset = clip.bounds.minY - table.rect(ofRow: 20).minY
+    try #require(offset > 0 && offset < table.rect(ofRow: 20).height)
+    let host = try #require(table.view(atColumn: 0, row: 20, makeIfNecessary: true))
+    for width: CGFloat in [0, 680, 0, 900] {
+        reader.resize(width)
+        #expect(abs(clip.bounds.minY - table.rect(ofRow: 20).minY - offset) <= 0.5)
+        if width > 0 {
+            #expect(table.view(atColumn: 0, row: 20, makeIfNecessary: false) === host)
+        }
+    }
 }
 
 @MainActor @Test func `rows created before the first positive width rewrap normally`() throws {
@@ -157,9 +184,7 @@ import Testing
     let actual = try #require(reader.table.view(atColumn: 0, row: 30, makeIfNecessary: true))
     try #require(actual === prepared)
     let got = try reader.record(30, actual)
-    #expect(got.0 == expected.0)
-    #expect(got.1 == expected.1)
-    #expect(got.2 == expected.2)
+    #expect(got == expected)
 }
 
 @MainActor @Test(arguments: [
@@ -191,15 +216,12 @@ import Testing
     let actual = try #require(reader.table.view(atColumn: 0, row: 30, makeIfNecessary: true))
     try #require(actual === prepared)
     let got = try reader.record(30, actual)
-    #expect(got.0 == expected.0)
-    #expect(got.1 == expected.1)
-    #expect(got.2 == expected.2)
+    #expect(got == expected)
 
     // A positive resize that does complete must still rewrap the same host.
-    let field = try #require(reader.field(actual, containing: "item 30"))
-    let range = (got.2 as NSString).range(of: "ready")
-    field.setAccessibilitySelectedTextRange(range)
-    try #require(field.accessibilitySelectedText() == "ready")
+    let field = try #require(selectableText(actual, containing: "item 30"))
+    let checkSelection = try field.select("ready")
+    try checkSelection()
     reference.resize(680)
     reference.show(30)
     let narrow = try reference.record(30, #require(reference.table.view(atColumn: 0, row: 30, makeIfNecessary: true)))
@@ -208,11 +230,8 @@ import Testing
     #expect(reader.table.rows(in: reader.scroll.contentView.bounds).location == 30)
     #expect(abs(reader.scroll.contentView.bounds.minY - reader.table.rect(ofRow: 30).minY) <= 0.5)
     let resized = try reader.record(30, actual)
-    #expect(resized.0 == narrow.0)
-    #expect(resized.1 == narrow.1)
-    #expect(resized.2 == narrow.2)
-    #expect(field.accessibilitySelectedText() == "ready")
-    #expect(field.accessibilitySelectedTextRange() == range)
+    #expect(resized == narrow)
+    try checkSelection()
     #expect(!reader.scroll.needsLayout)
     #expect(!reader.table.needsLayout)
 }

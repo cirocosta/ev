@@ -126,10 +126,16 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         let appearance: NSAppearance.Name
     }
 
+    /// A stale height remains useful as an estimate until the row
+    /// comes into view. Keep the old height until the row wraps.
+    private struct RowHeight {
+        let key: Measurement
+        let height: CGFloat
+        let attached: Bool
+    }
+
     private var measurement: Measurement?
-    // Unseen rows keep estimates. On resize a previous measurement is
-    // still useful until the reader gets close enough to rewrap the row.
-    private var heights: [Int: (key: Measurement, height: CGFloat, attached: Bool)] = [:]
+    private var heights: [Int: RowHeight] = [:]
     private var prepared: [Int: NSView] = [:]
 
     /// Code and tables pan sideways. Let the conversation handle the
@@ -247,7 +253,10 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     }
 
     private func top() -> Anchor? {
-        let bounds = contentView.bounds
+        // An empty rect returns no rows, which would tell measure to
+        // follow the end. Keep looking up the same y while collapsed.
+        var bounds = contentView.bounds
+        bounds.size.width = max(1, bounds.width)
         let rows = table.rows(in: bounds)
         guard rows.location != NSNotFound, rows.length > 0 else { return nil }
         // During an upward fling the first row can still have an estimated
@@ -272,6 +281,19 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         measure(around: anchor, bounce: stretch)
     }
 
+    private func measurementKey(in hostWindow: NSWindow?) -> Measurement {
+        let appearance = if hostWindow == nil, let measurement {
+            measurement.appearance
+        } else {
+            effectiveAppearance.name
+        }
+        return Measurement(
+            width: Timeline.measurementWidth(width),
+            scale: hostWindow?.backingScaleFactor ?? measurement?.scale ?? 1,
+            appearance: appearance,
+        )
+    }
+
     /// Measure just the viewport and a small margin. A nil anchor means
     /// follow the last message. Correct the origin in the same layout pass
     /// that changes heights, before the new rows can move the text.
@@ -280,16 +302,7 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         let viewport = contentView.bounds
         guard width > 0, viewport.height > 0, count > 0, count == source?.count else { return }
         let hostWindow = window
-        let appearance = if hostWindow == nil, let measurement {
-            measurement.appearance
-        } else {
-            effectiveAppearance.name
-        }
-        let key = Measurement(
-            width: Timeline.measurementWidth(width),
-            scale: hostWindow?.backingScaleFactor ?? measurement?.scale ?? 1,
-            appearance: appearance,
-        )
+        let key = measurementKey(in: hostWindow)
         measurement = key
         var changes = IndexSet()
         let row = min(anchor?.row ?? count - 1, count - 1)
@@ -330,19 +343,24 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             contentView.scroll(to: CGPoint(x: 0, y: y))
             reflectScrolledClipView(contentView)
         }
-        // Only settle newly measured prepared hosts inside the actual
-        // viewport. AppKit decides which row views to materialize.
         if settle, hostWindow != nil {
-            if !changes.isEmpty, !prepared.isEmpty {
-                let visible = table.rows(in: contentView.bounds)
-                if visible.location != NSNotFound, prepared.keys.contains(where: { NSLocationInRange($0, visible) }) {
-                    table.layoutSubtreeIfNeeded()
-                }
+            if !changes.isEmpty {
+                attachVisibleRows()
             }
             if attachedPending {
                 attachedPending = false
                 measure(around: anchor, bounce: bounce, settle: false)
             }
+        }
+    }
+
+    /// Only settle prepared hosts inside the actual viewport. AppKit
+    /// decides which row views to materialize.
+    private func attachVisibleRows() {
+        guard !prepared.isEmpty else { return }
+        let visible = table.rows(in: contentView.bounds)
+        if visible.location != NSNotFound, prepared.keys.contains(where: { NSLocationInRange($0, visible) }) {
+            table.layoutSubtreeIfNeeded()
         }
     }
 
@@ -365,7 +383,7 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         if value != heights[row]?.height ?? table.rowHeight {
             changes.insert(row)
         }
-        heights[row] = (key, value, isAttached(cell))
+        heights[row] = RowHeight(key: key, height: value, attached: isAttached(cell))
         return value
     }
 
@@ -391,6 +409,14 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
 
     func tableView(_: NSTableView, shouldSelectRow _: Int) -> Bool {
         false
+    }
+
+    func tableView(_: NSTableView, didRemove view: NSTableRowView, forRow row: Int) {
+        // AppKit can evict visible hosts while the clip is zero points
+        // wide. Reuse them on restore. Ordinary edits discard stale hosts.
+        guard !updating, contentView.bounds.width == 0, row >= 0,
+              let cell = view.view(atColumn: 0) as? NSView else { return }
+        prepared[row] = cell
     }
 
     func tableView(_: NSTableView, didAdd _: NSTableRowView, forRow row: Int) {
