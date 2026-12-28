@@ -1838,20 +1838,16 @@ impl Transcript {
             .rev()
             .filter_map(|(at, entry)| Some((at, turn_of_mut(entry)?)))
         {
-            for (at, item) in turn.items.iter_mut().enumerate().rev() {
-                if let Item::Approval {
-                    approval,
-                    decision: slot,
-                    decided,
-                    ..
-                } = item
-                    && approval.id == decision.approval
-                {
-                    *slot = Some(decision.clone());
-                    *decided = Some(e.time);
-                    self.changes.mark(entry, Some(at));
-                    return;
-                }
+            if let Some(at) = turn.items.iter().rposition(|item| {
+                matches!(item, Item::Approval { approval, .. } if approval.id == decision.approval)
+            }) {
+                let Item::Approval { decision: slot, decided, .. } = &mut turn.items[at] else {
+                    unreachable!();
+                };
+                *slot = Some(decision.clone());
+                *decided = Some(e.time);
+                self.changes.mark(entry, Some(at));
+                return;
             }
         }
     }
@@ -2658,7 +2654,7 @@ mod tests {
                 // overlays the spawn before its own delegation exists.
                 json!(["delegation", {"action": "pause"}]),
                 json!(["delegation", {"action": "start", "child": child, "call": call,
-                    "task": "work", "permissions": "ask", "status": "starting"}]),
+                    "task": "work", "status": "starting"}]),
                 json!(["message", {"role": "tool", "tool_call_id": call, "text": "handle"}]),
                 json!(["delegation", {"action": "update", "child": child, "status": "running"}]),
                 json!(["delegation", {"action": "update", "child": child, "status": "running",
@@ -2687,7 +2683,7 @@ mod tests {
             // a delegation that starts before its call's row, and a row
             // that reuses the first spawn's call id.
             json!(["delegation", {"action": "start", "child": child_id("parent", "late"),
-                "call": "late", "task": "work", "permissions": "ask", "status": "starting"}]),
+                "call": "late", "task": "work", "status": "starting"}]),
             json!(["message", {"role": "assistant", "tool_calls": [
                 {"id": "late", "name": "subagent", "arguments": {"task": "work"}},
                 {"id": "spawn0", "name": "subagent", "arguments": {"task": "work"}},
@@ -2867,7 +2863,7 @@ mod tests {
                     {"id": call, "name": "subagent", "arguments": {"task": "work"}},
                 ]}]),
                 json!(["delegation", {"action": "start", "child": child, "call": call,
-                    "task": "work", "permissions": "ask", "status": "starting"}]),
+                    "task": "work", "status": "starting"}]),
                 json!(["delegation", {"action": "update", "child": child, "status": "done",
                     "text": "ok"}]),
                 json!(["message", {"role": "tool", "tool_call_id": call, "text": "handle"}]),

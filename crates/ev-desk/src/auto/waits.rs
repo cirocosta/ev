@@ -4,12 +4,12 @@ use crate::app::Desk;
 use ev_live::RowBody;
 use ev_live::row::QuestionState;
 
-pub(super) fn pose(desk: &mut Desk, questions: bool) {
+pub(super) fn pose(desk: &mut Desk) {
     if let Some(feed) = desk.feed() {
         let open: Vec<_> = feed.snapshot().rows.iter().enumerate().filter_map(|(at, row)| {
             let wanted = matches!(&*row.body, RowBody::Turn(_))
-                || (questions && matches!(&*row.body, RowBody::Question(q)
-                    if q.state == QuestionState::Answered || (q.state == QuestionState::Withdrawn && !q.reason.is_empty())));
+                || matches!(&*row.body, RowBody::Question(q)
+                    if q.state == QuestionState::Answered || (q.state == QuestionState::Withdrawn && !q.reason.is_empty()));
             wanted.then_some(at)
         }).collect();
         for at in open {
@@ -19,9 +19,6 @@ pub(super) fn pose(desk: &mut Desk, questions: bool) {
         }
     }
     align(desk);
-    if !questions {
-        desk.decide(true);
-    }
 }
 
 pub(super) fn align(desk: &mut Desk) {
@@ -45,41 +42,29 @@ pub(super) fn align(desk: &mut Desk) {
     }
 }
 
-pub(super) fn ready(desk: &mut Desk, questions: bool) -> bool {
+pub(super) fn ready(desk: &mut Desk) -> bool {
     desk.feed().is_some_and(|feed| {
-        (questions
-            || (feed.composer.decision_waits_for_journal() && feed.composer.error().is_none()))
-            && feed
-                .view()
-                .layout()
-                .is_some_and(|l| !l.needs_frame && l.placeholders == 0)
+        feed.view()
+            .layout()
+            .is_some_and(|l| !l.needs_frame && l.placeholders == 0)
     })
 }
 
-pub(super) fn check(desk: &mut Desk, questions: bool) -> Result<(), String> {
+pub(super) fn check(desk: &mut Desk) -> Result<(), String> {
     let feed = desk.feed().ok_or("wait pose has no feed")?;
     let targets: Vec<_> = feed
         .snapshot()
         .rows
         .iter()
-        .filter(|r| {
-            if questions {
-                matches!(&*r.body, RowBody::Question(_))
-            } else {
-                matches!(&*r.body, RowBody::Approval(_))
-            }
-        })
+        .filter(|r| matches!(&*r.body, RowBody::Question(_)))
         .map(|r| r.id.0)
         .collect();
-    let expected = if questions { 4 } else { 5 };
+    let expected = 4;
     if targets.len() != expected {
         return Err(format!(
             "expected {expected} wait rows, got {}",
             targets.len()
         ));
-    }
-    if !questions && !feed.composer.decision_waits_for_journal() {
-        return Err("approval was not accepted into journal wait".into());
     }
     let surface = feed.view().surface();
     let view = surface.shown_viewport();
@@ -116,6 +101,6 @@ pub(super) fn check(desk: &mut Desk, questions: bool) -> Result<(), String> {
     if seen != expected {
         return Err(format!("only {seen}/{expected} wait rows are visible"));
     }
-    eprintln!("wait pose geometry: {seen} complete rows in {view:?}; questions={questions}");
+    eprintln!("wait pose geometry: {seen} complete rows in {view:?}");
     Ok(())
 }

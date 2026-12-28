@@ -37,16 +37,10 @@ pub struct Server {
     release: AtomicBool,
     /// How many requests for the assistant fail first.
     away: std::sync::atomic::AtomicUsize,
-    /// How many requests for the capabilities fail first.
-    failing: std::sync::atomic::AtomicUsize,
     /// The listed session is an ordinary one.
     plain: AtomicBool,
-    /// The server has no assistant.
-    without: AtomicBool,
     /// Another machine, "beta", has one too.
     two: AtomicBool,
-    /// How many requests for the capabilities were answered.
-    answered: std::sync::atomic::AtomicUsize,
     uploaded: Mutex<Vec<SessionKey>>,
     sent: Mutex<Vec<(SessionKey, Command)>>,
 }
@@ -242,29 +236,6 @@ impl Source for Assisted {
         Box::pin(async move { Ok(attachment) })
     }
 
-    fn has_assistant(
-        &self,
-        _machine: Arc<str>,
-    ) -> ev_live::BoxFuture<'static, Result<bool, RequestError>> {
-        let failed = self
-            .0
-            .failing
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                left.checked_sub(1)
-            })
-            .is_ok();
-        let has = !self.0.without.load(Ordering::SeqCst);
-        let server = Arc::clone(&self.0);
-        Box::pin(async move {
-            if failed {
-                Err(RequestError::new("connection reset"))
-            } else {
-                server.answered.fetch_add(1, Ordering::SeqCst);
-                Ok(has)
-            }
-        })
-    }
-
     fn assistant(
         &self,
         machine: Arc<str>,
@@ -300,16 +271,11 @@ fn rig(server: &Arc<Server>) -> Rig {
         sessions: 0,
         ..calm()
     }));
-    let answers =
-        !server.without.load(Ordering::SeqCst) && server.failing.load(Ordering::SeqCst) == 0;
     let mut rig = Rig::with_setup(setup, firehose);
     rig.settle("the machine says it has an assistant", |desk| {
         !desk.sidebar().snapshot().machines.is_empty()
     });
-    // the row waits for a second answer, the machine's capabilities
-    if answers {
-        rig.settle_frame("the assistant has its row", has_row);
-    }
+    rig.settle_frame("the assistant has its row", has_row);
     rig
 }
 
@@ -805,12 +771,12 @@ fn a_long_title_leaves_the_state_word_on_the_sidebar() {
     let title = "Plan the migration of every billing service to the new cluster";
     let server = Arc::new(Server::default());
     *server.title.lock().unwrap() = Some(title.into());
-    *server.status.lock().unwrap() = Some(ev_live::SessionStatus::Approval);
+    *server.status.lock().unwrap() = Some(ev_live::SessionStatus::Question);
     let mut rig = rig(&server);
-    let row = format!("{title}, alpha, Approval");
+    let row = format!("{title}, alpha, Question");
     rig.settle_frame("its row shows", |rig| rig.rect_of(&row).is_some());
     let (x, _, width, _) = rig.rect_of(&row).expect("the assistant's row");
-    let (at, _, word, _) = rig.rect_of("Approval").expect("its state word");
+    let (at, _, word, _) = rig.rect_of("Question").expect("its state word");
     assert!(word > 0.0, "the word has no room");
     assert!(
         at + word <= x + width,
@@ -823,7 +789,7 @@ fn a_long_title_leaves_the_state_word_on_the_sidebar() {
 #[test]
 fn next_needing_you_goes_to_an_assistant_that_waits() {
     for status in [
-        ev_live::SessionStatus::Approval,
+        ev_live::SessionStatus::Question,
         ev_live::SessionStatus::Question,
     ] {
         let server = Arc::new(Server::default());
@@ -837,28 +803,6 @@ fn next_needing_you_goes_to_an_assistant_that_waits() {
             "{status:?}"
         );
     }
-}
-
-/// A request that failed is not the server saying it has no assistant.
-#[test]
-fn a_failed_capability_request_is_asked_again() {
-    let server = Arc::new(Server::default());
-    server.failing.store(2, Ordering::SeqCst);
-    let mut rig = rig(&server);
-    assert!(rig.rect_of("Assistant, alpha").is_none(), "no answer yet");
-    let started = std::time::Instant::now();
-    while rig.rect_of("Assistant, alpha").is_none() {
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(20),
-            "never asked again"
-        );
-        rig.pump();
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(
-        started.elapsed() >= std::time::Duration::from_secs(1),
-        "a delay"
-    );
 }
 
 /// The header's rows leave room between their fills, as the sessions' do.
@@ -878,20 +822,6 @@ fn the_headers_rows_do_not_touch() {
     let (_, archive, ..) = at("Archive");
     let (_, settings, ..) = at("Settings");
     assert!(archive > sessions && settings == archive);
-}
-
-#[test]
-fn a_server_without_the_capability_has_no_assistant_row() {
-    let server = Arc::new(Server::default());
-    server.without.store(true, Ordering::SeqCst);
-    let mut rig = rig(&server);
-    rig.settle("the server answered", |_| {
-        server.answered.load(Ordering::SeqCst) > 0
-    });
-    rig.pump();
-    assert!(rig.rect_of("New session").is_some(), "the header shows");
-    assert!(rig.rect_of("Assistant, alpha").is_none());
-    assert!(rig.rect_of("Assistants").is_none());
 }
 
 #[test]

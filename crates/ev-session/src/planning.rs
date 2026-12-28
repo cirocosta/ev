@@ -456,7 +456,7 @@ mod tests {
             let id = new_id();
             let session = manager
                 .create_raw(
-                    json!({"id":id,"cwd":root,"settings":{"provider":"codex","permissions":"ask"}}),
+                    json!({"id":id,"cwd":root,"settings":{"provider":"codex"}}),
                     Vec::new(),
                 )
                 .unwrap();
@@ -916,10 +916,6 @@ mod tests {
         assert!(!planning.enabled);
         assert!(planning.proposal.is_none());
         assert_eq!(owner.state.queue(), std::slice::from_ref(&input));
-        assert_eq!(
-            text(&owner.state.session["settings"], "permissions"),
-            "full-access"
-        );
         drop(owner);
         std::fs::remove_file(f.root.join(&f.path)).unwrap();
         f.session.submit("other-controller", input.clone()).unwrap();
@@ -975,7 +971,7 @@ mod tests {
                         let child = ev_protocol::child_id(&view.session.id, "call");
                         for change in [
                             json!({"action":"start","call":"call","child":child,
-                                "task":"test","permissions":"ask","status":"starting"}),
+                                "task":"test","status":"starting"}),
                             json!({"action":"update","child":child,"status":"done"}),
                         ] {
                             let event = serde_json::from_value(json!({"seq":view.last_seq+1,

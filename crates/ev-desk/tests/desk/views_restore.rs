@@ -134,7 +134,7 @@ fn a_kind_this_version_does_not_know_is_written_back() {
 }
 
 #[test]
-fn native_columns_keep_selections_widths_and_opaque_records_after_a_known_close() {
+fn saved_panes_keep_selections_and_widths_without_resurrecting_closed_views() {
     use ev_desk::keys::{Action, PaneAction};
     use ev_desk::record::workbench::{Loaded, Tab, WorkbenchFile};
     let dir = tempfile::tempdir().unwrap();
@@ -156,11 +156,6 @@ fn native_columns_keep_selections_widths_and_opaque_records_after_a_known_close(
     rig.desk().shutdown();
     drop(rig);
     let path = dir.path().join("view-workbench/workbench.json");
-    let mut value: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    value["content"]["state"]["workbench"]["columns"].as_array_mut().unwrap().push(serde_json::json!({"id": 81,"tabs":[{"future":"opaque"}],"active":{"future":"opaque"},"width":777,"extra-column":true}));
-    value["content"]["state"]["views"][0]["future-metadata"] = serde_json::json!(7);
-    std::fs::write(&path, value.to_string()).unwrap();
     let (mut rig, _bus): (Rig, Bus) = Rig::with_records(&journal(), dir.path());
     let actual: Vec<_> = rig
         .desk()
@@ -193,17 +188,6 @@ fn native_columns_keep_selections_widths_and_opaque_records_after_a_known_close(
     let Loaded::Ready(file) = WorkbenchFile::load(&path) else {
         panic!("saved file")
     };
-    assert_eq!(
-        file.content
-            .state
-            .workbench
-            .columns
-            .iter()
-            .find(|column| column.id == 81)
-            .unwrap()
-            .tabs,
-        [Tab::Other(serde_json::json!({"future":"opaque"}))]
-    );
     assert!(
         !file
             .content
@@ -217,97 +201,5 @@ fn native_columns_keep_selections_widths_and_opaque_records_after_a_known_close(
     );
     let (mut rig, _bus): (Rig, Bus) = Rig::with_records(&journal(), dir.path());
     assert!(rig.desk().views().is_empty());
-    rig.desk().shutdown();
-}
-
-#[test]
-fn legacy_references_do_not_steal_exact_placement() {
-    use ev_desk::panes::Resource;
-    use serde_json::json;
-
-    let dir = tempfile::tempdir().unwrap();
-    let (mut rig, _) = Rig::with_records(&journal(), dir.path());
-    rig.desk().open_file("/tmp/notes.txt", 0);
-    rig.nudge();
-    rig.desk().shutdown();
-    drop(rig);
-
-    let path = dir.path().join("view-workbench/workbench.json");
-    let mut value: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let state = &mut value["content"]["state"];
-    state["views"] = json!([{"kind": "files", "session": ["alpha", "fixture"], "root": "/w"}]);
-    let bench = &mut state["workbench"];
-    let file = bench["columns"][0]["tabs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|tab| tab.get("file").is_some())
-        .unwrap()
-        .clone();
-    let files = json!({"view": {"kind": "files", "machine": "alpha", "root": "/w", "session": ["alpha", "fixture"]}});
-    let legacy = |mut tab: serde_json::Value, kind: &str| {
-        tab[kind].as_object_mut().unwrap().remove("session");
-        tab
-    };
-    bench["columns"] = json!([
-        {"id": 1, "tabs": [["alpha", "fixture"], legacy(file.clone(), "file"), legacy(files.clone(), "view")], "width": 500},
-        {"id": 2, "tabs": [file, files], "active": file, "width": 500}
-    ]);
-    bench["focused"] = file;
-    bench["next_id"] = json!(3);
-    std::fs::write(&path, value.to_string()).unwrap();
-
-    let (mut rig, _) = Rig::with_records(&journal(), dir.path());
-    let desk = rig.desk();
-    for view in desk.views().iter() {
-        assert_eq!(
-            desk.panes()
-                .placement(Resource::View(view.serial))
-                .unwrap()
-                .serial(),
-            2
-        );
-    }
-    assert_eq!(desk.views().iter().count(), 2);
-    assert_eq!(desk.panes().command().serial(), 2);
-    rig.desk().shutdown();
-}
-
-#[test]
-fn ambiguous_legacy_file_marker_does_not_select_a_file() {
-    use ev_desk::panes::Resource;
-    let dir = tempfile::tempdir().unwrap();
-    let (mut rig, _bus): (Rig, Bus) = Rig::with_records(&journal(), dir.path());
-    rig.desk().open_file("/tmp/first.txt", 0);
-    rig.nudge();
-    rig.desk().open_file("/tmp/second.txt", 0);
-    rig.nudge();
-    rig.desk().shutdown();
-    drop(rig);
-    let path = dir.path().join("view-workbench/workbench.json");
-    let mut value: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let bench = &mut value["content"]["state"]["workbench"];
-    let owner = serde_json::json!(["alpha", "fixture"]);
-    let marker = serde_json::json!({"owner": owner});
-    bench["columns"][0]["tabs"] = serde_json::json!([owner, marker]);
-    bench["columns"][0]["active"] = marker.clone();
-    bench["focused"] = marker;
-    std::fs::write(&path, value.to_string()).unwrap();
-    let (mut rig, _bus): (Rig, Bus) = Rig::with_records(&journal(), dir.path());
-    assert_eq!(
-        rig.desk()
-            .views()
-            .iter()
-            .filter(|view| matches!(view.body, Body::File(_)))
-            .count(),
-        2
-    );
-    let panes = rig.desk().panes();
-    assert!(matches!(
-        panes.pane(panes.command()).unwrap().selected(),
-        Some(Resource::Session(_))
-    ));
     rig.desk().shutdown();
 }

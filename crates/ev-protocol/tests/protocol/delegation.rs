@@ -19,7 +19,7 @@ fn setup() -> (Transcript, String) {
     apply(
         &mut t,
         "delegation",
-        json!({"action":"start","child":child,"call":"call","task":"work","permissions":"ask","status":"starting"}),
+        json!({"action":"start","child":child,"call":"call","task":"work","status":"starting"}),
     );
     apply(
         &mut t,
@@ -83,25 +83,6 @@ fn idle_result_updates_original_spawn_without_child_connection() {
         panic!()
     };
     assert!(!tool.result.as_ref().unwrap().text.contains("paused"));
-}
-#[test]
-fn child_approval_survives_idle_and_parent_turn_end() {
-    let (mut t, child) = setup();
-    apply(
-        &mut t,
-        "approval",
-        json!({"id":"approval","call_id":"call","tool":"subagent","delegation":child}),
-    );
-    assert!(t.state.approval.is_some());
-    apply(&mut t, "turn.start", json!({"id":"next"}));
-    apply(&mut t, "turn.end", json!({"id":"next","status":"done"}));
-    assert!(t.state.approval.is_some());
-    apply(
-        &mut t,
-        "decision",
-        json!({"approval":"approval","approved":true}),
-    );
-    assert!(t.state.approval.is_none());
 }
 #[test]
 fn invalid_delivery_is_atomic_and_pause_only_affects_existing_children() {

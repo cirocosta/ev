@@ -396,7 +396,6 @@ fn session_status_reports_the_selected_place_settings_and_ended_usage() {
         provider: "fixture".into(),
         model: "small\nAccess".into(),
         effort: "high".into(),
-        ..Default::default()
     };
     ui.state.usage.input_tokens = 4200;
     ui.state.usage.output_tokens = 140;
@@ -1410,7 +1409,7 @@ fn idle_escape_with_a_running_child_never_sends_an_unconditional_interrupt() {
         json!({"seq":1, "time":stamp, "type":"session", "session":{"id":"abc","cwd":"/tmp"}}),
         json!({"seq":2, "time":stamp, "type":"delegation", "delegation":{
             "action":"start", "call":"spawn", "child":ev_protocol::child_id("abc", "spawn"),
-            "task":"run checks", "permissions":"full-access", "status":"starting"}}),
+            "task":"run checks", "status":"starting"}}),
     ] {
         ui.state
             .apply(&serde_json::from_value(event).unwrap())
@@ -1652,7 +1651,7 @@ fn staged_plan_send_keeps_its_guard_after_a_lost_reply() {
 }
 
 #[test]
-fn escape_sends_a_guarded_interrupt_only_with_confirmed_capability() {
+fn escape_sends_a_guarded_interrupt() {
     use crossterm::event::KeyCode;
     let app = test_app();
     let (_dir, listener, client) = socket_client();
@@ -1662,26 +1661,6 @@ fn escape_sends_a_guarded_interrupt_only_with_confirmed_capability() {
     ui.turn = "turn-a".into();
     let (reports, finished) = mpsc::sync_channel(8);
     ui.requests = Requests::new(reports, ui.current_generation.clone());
-    ui.input_capability_ready = false;
-    let prompt = ui.paint_prompt();
-    ui.key_read(KeyCode::Esc.into(), prompt).unwrap();
-    ui.action(Lane::Urgent, |_, _| Ok(None));
-    assert!(matches!(
-        finished
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .update,
-        Update::Finished(Completion {
-            result: Ok(None),
-            ..
-        })
-    ));
-    assert_eq!(
-        listener.accept().unwrap_err().kind(),
-        io::ErrorKind::WouldBlock
-    );
-
-    ui.input_capability_ready = true;
     let prompt = ui.paint_prompt();
     ui.key_read(KeyCode::Esc.into(), prompt).unwrap();
     let (mut request, body) = request_json(&listener, "POST /v1/sessions/abc/commands");
@@ -2237,26 +2216,16 @@ fn held_workspace_read(command: &str, route: &str, body: &str, switch: bool) -> 
 }
 
 #[test]
-fn only_an_unknown_single_file_route_reports_an_older_owner() {
-    for (reason, older) in [("unknown API route", true), ("no such session", false)] {
-        let body = serde_json::json!({"code":"not_found", "error":reason}).to_string();
-        let line = workspace_read_response(
-            "/edits --file file.rs",
-            "changes/file?path=file.rs",
-            &body,
-            false,
-            404,
-        )
-        .unwrap();
-        assert_eq!(
-            line.contains("does not support single-file"),
-            older,
-            "{line}"
-        );
-        if !older {
-            assert!(line.contains(reason), "{line}");
-        }
-    }
+fn single_file_read_reports_a_missing_session() {
+    let line = workspace_read_response(
+        "/edits --file file.rs",
+        "changes/file?path=file.rs",
+        r#"{"code":"not_found","error":"no such session"}"#,
+        false,
+        404,
+    )
+    .unwrap();
+    assert!(line.contains("no such session"), "{line}");
 }
 
 fn workspace_read_response(
@@ -3184,7 +3153,6 @@ fn an_uncertain_input_keeps_its_id_across_a_full_reset() {
         )
         .unwrap();
         ui.update(Update::Follow(Signal::Reset)).unwrap();
-        ui.update(Update::InputCapabilities(1, Ok(()))).unwrap();
         if recorded {
             accepted_input_with_id(&mut ui, &id, "notes");
         }
@@ -4512,7 +4480,9 @@ fn settings_acknowledgement_waits_for_the_journal() {
     let (client, worker) = one_command(
         "200 OK",
         r#"{"seq":2}"#,
-        Some(r#"{"models":["fixture-model"]}"#),
+        Some(
+            r#"{"providers":[{"name":"codex","models":["fixture-model"],"efforts":[],"model_efforts":{}}]}"#,
+        ),
     );
     let (sender, updates) = mpsc::sync_channel(64);
     let mut ui = Ui::new(
@@ -4653,7 +4623,6 @@ fn settings_notices_compare_the_requested_fields() {
         provider: "current-provider".into(),
         model: "current-model".into(),
         effort: "high".into(),
-        ..Default::default()
     };
     for (change, applies) in [
         (serde_json::json!({"provider":"old-provider"}), false),
@@ -4870,61 +4839,6 @@ fn a_session_without_an_incarnation_cannot_borrow_one_from_replay() {
     assert_eq!(&*ui.draft, "initial prompt");
     ui.state.session.incarnation = Some("replayed".into());
     assert!(ui.input_guard(None).is_err());
-}
-
-#[test]
-fn a_reconnected_peer_must_advertise_guarded_input_before_writes_resume() {
-    let (_dir, listener, client) = socket_client();
-    let app = test_app();
-    let (sender, updates) = mpsc::sync_channel(16);
-    let mut ui = Ui::new(
-        &app,
-        client,
-        test_session(),
-        Args::default(),
-        String::new(),
-        sender,
-    );
-    ui.live = true;
-    ui.last_message = 1;
-    ui.update(Update::Follow(Signal::Lost("cut".into())))
-        .unwrap();
-    ui.update(Update::Follow(Signal::Connected)).unwrap();
-    ui.update(Update::InputCapabilities(0, Ok(()))).unwrap();
-    assert!(!ui.input_capability_ready);
-    let mut request = crate::test_http::accept(&listener, "GET /v1/info");
-    let response = r#"{"api":11}"#;
-    respond(&mut request, "200 OK", response);
-    drop(request);
-    let failed = updates.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert!(matches!(
-        &failed.update,
-        Update::InputCapabilities(_, Err(_))
-    ));
-    ui.receive(failed).unwrap();
-    ui.go_live(None).unwrap();
-    for line in [
-        "keep me",
-        "/compact",
-        "/plan on",
-        "/model next",
-        "/fork test",
-        "/new",
-    ] {
-        ui.draft.set(line);
-        ui.send_line(line.into(), "queue").unwrap();
-        assert_eq!(&*ui.draft, line);
-    }
-    assert!(!ui.transition && ui.unconfirmed.is_empty());
-    let report = ui.reporter();
-    ui.action(Lane::Normal, move |_, _| {
-        report(Update::Print("done".into()));
-        Ok(None)
-    });
-    assert!(matches!(
-        drained(&ui, &listener, &updates).update,
-        Update::Print(_)
-    ));
 }
 
 #[test]

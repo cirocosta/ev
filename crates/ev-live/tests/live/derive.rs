@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ev_live::row::Role;
+use ev_live::row::{Decision, Role};
 use ev_live::{Folder, Row, RowBody, RowId, SessionSnap, Signal, Tree};
 use ev_protocol::{Event, child_id};
 use serde_json::{Value, json};
@@ -304,7 +304,7 @@ fn delegation_journal(first: &str, second: &str) -> Vec<Event> {
         ("message", subagent("call1")),
         (
             "delegation",
-            json!({"action":"start","child":c1,"call":"call1","task":"work","permissions":"ask","status":"starting"}),
+            json!({"action":"start","child":c1,"call":"call1","task":"work","status":"starting"}),
         ),
         (
             "message",
@@ -315,7 +315,7 @@ fn delegation_journal(first: &str, second: &str) -> Vec<Event> {
         ("message", subagent("call2")),
         (
             "delegation",
-            json!({"action":"start","child":c2,"call":"call2","task":"work","permissions":"ask","status":"starting"}),
+            json!({"action":"start","child":c2,"call":"call2","task":"work","status":"starting"}),
         ),
         (
             "message",
@@ -425,11 +425,11 @@ fn notes(rows: &Tree<Row>) -> Vec<String> {
         .collect()
 }
 
-/// The approvals of the rows as `tool decision`.
-fn approvals(rows: &Tree<Row>) -> Vec<String> {
+/// The recorded decision and effect of each approval row.
+fn approvals(rows: &Tree<Row>) -> Vec<(Decision, &str)> {
     rows.iter()
         .filter_map(|row| match &*row.body {
-            RowBody::Approval(a) => Some(format!("{} {:?}", a.tool, a.decision)),
+            RowBody::Approval(a) => Some((a.decision, &*a.effect)),
             _ => None,
         })
         .collect()
@@ -492,11 +492,11 @@ fn approval_journal() -> Vec<Event> {
 fn a_decision_updates_its_approval_row_wherever_it_is() {
     let events = approval_journal();
     let whole = same_every_way("approval", &events);
-    assert_eq!(approvals(&whole.rows), ["bash Denied"]);
+    assert_eq!(approvals(&whole.rows), [(Decision::Denied, "runs ls")]);
     let mut folder = Folder::new(Arc::from("s"));
     folder.apply(signals(&events[..events.len() - 1]));
     let before = snap(&mut folder);
-    assert_eq!(approvals(&before.rows), ["bash Pending"]);
+    assert_eq!(approvals(&before.rows), [(Decision::Pending, "runs ls")]);
     let id = before
         .rows
         .iter()
@@ -657,7 +657,7 @@ fn a_row_id_keeps_rising_across_a_reset() {
 }
 
 #[test]
-fn an_approval_names_its_call_and_what_it_allows_whole() {
+fn an_approval_does_not_change_either_tool_row() {
     let command = format!("cargo test -p ev-live -- {}", "--exact name ".repeat(40));
     let events = number(vec![
         ("session", json!({"id":"s","cwd":"/tmp"})),
@@ -683,23 +683,26 @@ fn an_approval_names_its_call_and_what_it_allows_whole() {
         .map(|r| r.id)
         .collect();
     assert_eq!(tool_rows.len(), 2);
-    let approval = shown
+    let reasons: Vec<_> = shown
         .rows
         .iter()
-        .find_map(|r| match &*r.body {
-            RowBody::Approval(a) => Some(a),
+        .filter_map(|row| match &*row.body {
+            RowBody::Tool(tool) => Some(tool.reason.as_deref()),
             _ => None,
         })
-        .expect("approval row");
-    // the second call, not "the nearest unfinished one of the same tool".
-    assert_eq!(approval.call, Some(tool_rows[1]));
-    assert_eq!(&*approval.call_id, "c1");
-    assert_eq!(&*approval.subject, command, "the command is not cut");
-    assert_eq!(&*approval.effect, "runs a long command");
+        .collect();
+    assert_eq!(reasons, [None, None]);
+    assert!(
+        shown
+            .rows
+            .iter()
+            .any(|row| matches!(&*row.body, RowBody::Approval(a)
+        if &*a.effect == "runs a long command"))
+    );
 }
 
 #[test]
-fn an_approval_of_a_call_with_no_row_names_none() {
+fn an_approval_of_a_call_with_no_row_keeps_its_history() {
     let events = number(vec![
         ("session", json!({"id":"s","cwd":"/tmp"})),
         ("turn.start", json!({"id":"t1"})),
@@ -719,9 +722,8 @@ fn an_approval_of_a_call_with_no_row_names_none() {
     else {
         panic!("approval row");
     };
-    assert_eq!(approval.call, None);
-    assert_eq!(&*approval.call_id, "elsewhere");
-    assert!(approval.subject.is_empty());
+    assert_eq!(&*approval.tool, "shell");
+    assert_eq!(&*approval.effect, "runs ls");
 }
 
 #[test]

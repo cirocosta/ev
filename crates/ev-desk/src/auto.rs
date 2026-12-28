@@ -48,7 +48,6 @@ mod home_directory_capture;
 mod inline_mermaid_capture;
 #[cfg(all(test, target_os = "macos"))]
 mod json_capture;
-mod mcp;
 #[cfg(all(test, target_os = "macos"))]
 mod offscreen;
 #[cfg(all(test, target_os = "macos"))]
@@ -90,7 +89,6 @@ struct World {
     replay: usize,
     /// Live events are paused: only the replay arrives.
     paused: bool,
-    approval_every: u32,
     question_every: u32,
     /// A hand-made world instead of the firehose's sessions.
     staged: Staging,
@@ -109,12 +107,6 @@ enum Staging {
     Inbox,
     /// The sidebar's marks, and an inbox with nothing in it.
     InboxEmpty,
-    /// An approval for a long shell command.
-    AskCommand,
-    /// An approval for an edit of a file with a long path.
-    AskEdit,
-    /// An approval of a long command that the reader approved.
-    AskApproved,
     /// A shell process followed over turns: one merged surface.
     Shell,
     /// Messages with image attachments and a file chip.
@@ -163,7 +155,6 @@ impl World {
             summary_changes_per_sec: self.summary,
             replay_events: self.replay,
             events_per_sec: self.events,
-            approval_every: self.approval_every,
             question_every: self.question_every,
             client: "firehose".into(),
             rich: true,
@@ -182,13 +173,6 @@ impl World {
             return match self.staged {
                 Staging::Messages => {
                     let (source, key) = crate::staged::messages();
-                    (Arc::new(source), idle, vec![key])
-                }
-                Staging::AskCommand | Staging::AskEdit | Staging::AskApproved => {
-                    let (source, key) = crate::staged::approval(
-                        self.staged == Staging::AskEdit,
-                        self.staged == Staging::AskApproved,
-                    );
                     (Arc::new(source), idle, vec![key])
                 }
                 Staging::Shell => one(crate::staged::shell(), idle),
@@ -253,7 +237,6 @@ const STILL: World = World {
     events: 2000.0,
     replay: 20_000,
     paused: true,
-    approval_every: 0,
     question_every: 0,
     staged: Staging::No,
 };
@@ -307,21 +290,6 @@ const MESSAGES: World = World {
     replay: 0,
     staged: Staging::Messages,
     ..STILL
-};
-/// A session that waits for an approval of a long command.
-const ASK_COMMAND: World = World {
-    staged: Staging::AskCommand,
-    ..MESSAGES
-};
-/// A session that waits for an approval of an edit of a long path.
-const ASK_EDIT: World = World {
-    staged: Staging::AskEdit,
-    ..MESSAGES
-};
-/// A session whose approval of a long command was approved.
-const ASK_APPROVED: World = World {
-    staged: Staging::AskApproved,
-    ..MESSAGES
 };
 /// Two finished turns of a session for the Timeline.
 const TIMED: World = World {
@@ -431,17 +399,8 @@ const FEED_CREDENTIALS: World = World {
     staged: Staging::Feed(crate::staged_feed::FeedWorld::Credentials),
     ..MESSAGES
 };
-const FEED_APPROVALS: World = World {
-    staged: Staging::Feed(crate::staged_feed::FeedWorld::Approvals),
-    ..MESSAGES
-};
 const FEED_QUESTIONS: World = World {
     staged: Staging::Feed(crate::staged_feed::FeedWorld::Questions),
-    ..MESSAGES
-};
-/// synthetic MCP approval labels with all commands refused.
-const FEED_MCP: World = World {
-    staged: Staging::Feed(crate::staged_feed::FeedWorld::McpApprovals),
     ..MESSAGES
 };
 /// An answer with tables.
@@ -674,16 +633,10 @@ enum Pose {
     Diff,
     /// Scrolled up from the end, so the jump button shows.
     ScrolledUp,
-    /// The approval that waits.
-    Approval,
     /// The question that waits.
     Question,
-    /// synthetic history and an accepted approval awaiting its journal.
-    FeedApprovals,
     /// synthetic completed disclosures and historical read-only waiting.
     FeedQuestions,
-    /// synthetic MCP labels, a long pending header and relayed fallback.
-    FeedMcp,
     /// The sidebar hidden.
     NoSidebar,
     /// The notification panel open.
@@ -971,18 +924,6 @@ static SHOTS: &[Shot] = &[
     shot("06-tool-group-dark", CALM, true, Pose::Group),
     shot("07-diff-light", CALM, false, Pose::Diff),
     shot("08-diff-dark", CALM, true, Pose::Diff),
-    shot(
-        "09-approval-command-light",
-        ASK_COMMAND,
-        false,
-        Pose::Approval,
-    ),
-    shot(
-        "10-approval-command-dark",
-        ASK_COMMAND,
-        true,
-        Pose::Approval,
-    ),
     shot("11-question-light", QUESTIONING, false, Pose::Question),
     shot("12-question-dark", QUESTIONING, true, Pose::Question),
     shot("13-scrolled-up-dark", CALM, true, Pose::ScrolledUp),
@@ -1006,8 +947,6 @@ static SHOTS: &[Shot] = &[
     shot("26-compact-on-dark", CALM, true, Pose::Compact),
     shot("27-sidebar-marks-dark", ROSTER, true, Pose::Plain),
     shot("28-sidebar-marks-light", ROSTER, false, Pose::Plain),
-    shot("29-approval-edit-light", ASK_EDIT, false, Pose::Approval),
-    shot("30-approval-edit-dark", ASK_EDIT, true, Pose::Approval),
     shot("31-shell-folded-light", SHELL, false, Pose::Top),
     shot("32-shell-folded-dark", SHELL, true, Pose::Top),
     shot("33-shell-open-light", SHELL, false, Pose::ShellOpen),
@@ -1259,8 +1198,6 @@ static SHOTS: &[Shot] = &[
         true,
         Pose::PlanMissing,
     ),
-    shot("127-approved-light", ASK_APPROVED, false, Pose::Plain),
-    shot("128-approved-dark", ASK_APPROVED, true, Pose::Plain),
     shot(
         "129-sidebar-search-focus-light",
         MESSAGES,
@@ -1856,20 +1793,6 @@ static SHOTS: &[Shot] = &[
         Pose::Timeline(TimelinePose::DenseZoom),
     ),
     sized(
-        "379-feed-approvals-light",
-        FEED_APPROVALS,
-        false,
-        Pose::FeedApprovals,
-        (640.0, 1000.0),
-    ),
-    sized(
-        "380-feed-approvals-dark",
-        FEED_APPROVALS,
-        true,
-        Pose::FeedApprovals,
-        (640.0, 1000.0),
-    ),
-    sized(
         "381-feed-questions-light",
         FEED_QUESTIONS,
         false,
@@ -1883,8 +1806,6 @@ static SHOTS: &[Shot] = &[
         Pose::FeedQuestions,
         (640.0, 1000.0),
     ),
-    sized("383-feed-mcp-light", FEED_MCP, false, Pose::FeedMcp, NARROW),
-    sized("384-feed-mcp-dark", FEED_MCP, true, Pose::FeedMcp, NARROW),
     sized(
         "353-preview-expanded-light",
         DETAILED,
@@ -2217,9 +2138,6 @@ impl Auto {
         }
         let snap = feed.snapshot();
         let asked = match pose {
-            Some(Pose::Approval) => snap.approval.is_some(),
-            Some(Pose::FeedMcp) => snap.approval.as_ref().is_some_and(|a| a.id == "mcp-search"),
-            Some(Pose::FeedApprovals) => snap.approval.as_ref().is_some_and(|a| a.id == "pending"),
             Some(Pose::FeedQuestions) => {
                 snap.question.is_none()
                     && snap
@@ -2428,9 +2346,7 @@ impl Auto {
     fn pose(desk: &mut Desk, pose: Pose) {
         match pose {
             Pose::Plain | Pose::Waiting | Pose::InboxBell => {}
-            Pose::FeedMcp => mcp::pose(desk),
-            Pose::FeedApprovals => waits::pose(desk, false),
-            Pose::FeedQuestions => waits::pose(desk, true),
+            Pose::FeedQuestions => waits::pose(desk),
             Pose::Terminal(scene) => match scene {
                 Scene::Gone => desk.attach_terminal("0123456789abcdef0123456789abcdef"),
                 Scene::Two => {
@@ -2666,15 +2582,12 @@ impl Auto {
                     crate::chrome::picker::Which::Effort
                 });
             }
-            Pose::Approval | Pose::Question => Self::show(desk, |rows| {
+            Pose::Question => Self::show(desk, |rows| {
                 // the request that waits, a few rows below the top
                 (0..rows.len())
                     .rev()
                     .find(|&i| {
                         rows.get(i).is_some_and(|r| match &*r.body {
-                            RowBody::Approval(a) => {
-                                a.decision == ev_live::row::model::Decision::Pending
-                            }
                             RowBody::Question(q) => {
                                 q.state == ev_live::row::model::QuestionState::Pending
                             }
@@ -3317,16 +3230,10 @@ impl Script for Auto {
                 }
                 // align the overview once the accepted action / disclosure
                 // has reached its final prepared height.
-                if matches!(
-                    shot.pose,
-                    Pose::FeedApprovals | Pose::FeedQuestions | Pose::FeedMcp
-                ) && let Some(frames) = posed
+                if matches!(shot.pose, Pose::FeedQuestions)
+                    && let Some(frames) = posed
                     && self.late.is_none()
-                    && if matches!(shot.pose, Pose::FeedMcp) {
-                        mcp::ready(desk)
-                    } else {
-                        waits::ready(desk, matches!(shot.pose, Pose::FeedQuestions))
-                    }
+                    && waits::ready(desk)
                 {
                     waits::align(desk);
                     self.late = Some(frames);
@@ -3375,16 +3282,8 @@ impl Script for Auto {
                         }),
                     Pose::Timeline(_) => desk.timeline_drawn(),
                     Pose::SettingsTab(..) => desk.settings_ready(),
-                    Pose::FeedMcp => {
-                        self.late.is_some_and(|at| posed >= Some(at + 8)) && mcp::ready(desk)
-                    }
-                    Pose::FeedApprovals => {
-                        self.late.is_some_and(|at| posed >= Some(at + 8))
-                            && waits::ready(desk, false)
-                    }
                     Pose::FeedQuestions => {
-                        self.late.is_some_and(|at| posed >= Some(at + 8))
-                            && waits::ready(desk, true)
+                        self.late.is_some_and(|at| posed >= Some(at + 8)) && waits::ready(desk)
                     }
                     _ => true,
                 };
@@ -3394,14 +3293,9 @@ impl Script for Auto {
                     && read
                     && (desk.pictures_pending() == 0 || posed >= Some(240));
                 if settled {
-                    if matches!(
-                        shot.pose,
-                        Pose::FeedApprovals | Pose::FeedQuestions | Pose::FeedMcp
-                    ) && let Err(error) = if matches!(shot.pose, Pose::FeedMcp) {
-                        mcp::check(desk)
-                    } else {
-                        waits::check(desk, matches!(shot.pose, Pose::FeedQuestions))
-                    } {
+                    if matches!(shot.pose, Pose::FeedQuestions)
+                        && let Err(error) = waits::check(desk)
+                    {
                         self.failures.push(format!("{}: {error}", shot.name));
                         self.late = None;
                         self.stage = Stage::ShotWorld(n + 1);
@@ -3421,13 +3315,7 @@ impl Script for Auto {
                     self.stage = Stage::ShotWorld(n + 1);
                 } else if ft.now.since(self.started) > SETTLE
                     && (posed.is_none()
-                        || matches!(
-                            shot.pose,
-                            Pose::FeedApprovals
-                                | Pose::FeedQuestions
-                                | Pose::FeedMcp
-                                | Pose::DetailsTitleEdit(_)
-                        ))
+                        || matches!(shot.pose, Pose::FeedQuestions | Pose::DetailsTitleEdit(_)))
                 {
                     self.failures.push(format!("{} never settled", shot.name));
                     self.late = None;

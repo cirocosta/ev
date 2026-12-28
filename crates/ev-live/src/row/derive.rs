@@ -90,7 +90,7 @@ pub(crate) struct EntryIndex {
 
 impl EntryIndex {
     /// exact root wait targets, validated against the final protocol state.
-    pub(crate) fn wait_rows(&self, state: &ev_protocol::State) -> (Option<RowId>, Option<RowId>) {
+    pub(crate) fn wait_rows(&self, state: &ev_protocol::State) -> Option<RowId> {
         self.waits.targets(state)
     }
 
@@ -620,7 +620,6 @@ impl Deriver<'_> {
                 Some(item) => {
                     self.sync_items(touch.entry);
                     self.rebuild_item(touch.entry, item);
-                    self.rebuild_approved_call(touch.entry, item);
                     self.note_report(touch.entry, item);
                     // a plan call updates the plan row at the turn's first
                     // plan call, which also takes the row when this call

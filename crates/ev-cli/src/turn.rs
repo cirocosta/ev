@@ -87,6 +87,36 @@ pub fn final_text(event: &Event) -> Option<Cow<'_, str>> {
     )
 }
 
+fn retry_line(event: &Event) -> Option<String> {
+    use ev_protocol::RetryReason;
+    let retry = event.live.as_ref()?.status.provider_retry.as_ref()?;
+    let reason = match retry.reason {
+        RetryReason::RateLimited => "rate limited",
+        RetryReason::Http(429) => "429 rate limited",
+        RetryReason::Overloaded => "provider overloaded",
+        RetryReason::Connection => "could not connect to provider",
+        RetryReason::Transport => "provider connection interrupted",
+        RetryReason::Http(status) => return Some(format_retry(retry, &format!("HTTP {status}"))),
+        RetryReason::Provider => "provider error",
+    };
+    Some(format_retry(retry, reason))
+}
+
+fn format_retry(retry: &ev_protocol::ProviderRetry, reason: &str) -> String {
+    let attempt = retry.attempt;
+    let limit = retry
+        .limit
+        .map_or_else(String::new, |limit| format!(" of {limit}"));
+    let seconds = std::time::Duration::from_millis(retry.delay_ms).as_secs_f64();
+    format!("ev: provider retry {attempt}{limit} in {seconds} s: {reason}")
+}
+
+pub fn report_retry(event: &Event) {
+    if let Some(line) = retry_line(event) {
+        say!("{line}");
+    }
+}
+
 /// One input's result. A field ev does not know is left out, not empty.
 #[derive(Debug, Serialize)]
 pub struct Outcome {
@@ -187,6 +217,19 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    #[test]
+    fn retry_line_only_uses_structured_details() {
+        let event: Event = serde_json::from_value(json!({
+            "type": "live", "time": "2026-10-31T00:00:00Z",
+            "live": {"status": {"activity": "fixture secret\nmessage body",
+                "provider_retry": {"attempt": 2, "limit": 5, "delay_ms": 8000, "reason": "rate_limited"}}}
+        })).unwrap();
+        assert_eq!(
+            retry_line(&event).as_deref(),
+            Some("ev: provider retry 2 of 5 in 8 s: rate limited")
+        );
+    }
 
     #[test]
     fn replay_requires_the_same_submitted_span_and_incarnation() {

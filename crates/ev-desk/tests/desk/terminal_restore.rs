@@ -240,7 +240,7 @@ fn a_terminal_the_server_lost_is_said_in_the_tab_and_never_replaced() {
 }
 
 #[test]
-fn startup_does_not_rewrite_placement_and_a_later_change_preserves_future_topology() {
+fn startup_leaves_placement_alone_until_the_window_changes_it() {
     let dir = tempfile::tempdir().unwrap();
     let records = Records::new(dir.path());
     let source = SyntheticTerminals::new();
@@ -281,7 +281,7 @@ fn startup_does_not_rewrite_placement_and_a_later_change_preserves_future_topolo
     let file = workbench(&records);
     let bench = &file["content"]["state"]["workbench"];
     assert_eq!(bench["columns"].as_array().unwrap().len(), 2);
-    assert_eq!(bench["pane_topology"], future);
+    assert!(bench.get("pane_topology").is_none());
 }
 
 #[test]
@@ -319,7 +319,7 @@ fn the_workbench_keeps_the_old_shape_and_the_fields_it_does_not_know() {
     assert_eq!(file["future"], json!(7));
     let column = &file["content"]["state"]["workbench"]["columns"][0];
     assert_eq!(column["pane"], json!({"split": 2}));
-    assert!(file["content"]["state"]["surfaces"].is_array());
+    assert!(file["content"]["state"].get("surfaces").is_none());
     let machine = owner.machine.to_string();
     let session = owner.id.to_string();
     let tabs = tabs_of(&file);

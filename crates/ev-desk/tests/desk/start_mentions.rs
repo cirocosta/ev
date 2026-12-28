@@ -242,7 +242,7 @@ fn the_line_says_where_a_session_runs_and_new_carries_the_sidebar_filters() {
     // the sidebar filters to beta: the line follows the machine
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     rig.click_label("Filter sessions");
-    rig.click_label("beta");
+    rig.click_control("beta");
     rig.click_label("New session");
     assert_eq!(rig.desk().start_page(), Some("home"));
     assert_eq!(line(&mut rig), ["Runs on beta", "+ directory"]);
@@ -584,9 +584,11 @@ fn a_footer_menu_puts_the_mention_picker_away() {
     let (mut rig, _) = rig();
     rig.type_text("fix @");
     assert!(rig.desk().start_picker().is_some());
-    rig.click_label("Default permissions");
+    let model = rig
+        .center_of("Server default model")
+        .expect("model trigger");
+    rig.click(model.x, model.y);
     rig.pump();
-    assert!(rig.center_of("Read-only").is_some(), "the menu is open");
     assert!(rows(&mut rig).is_empty(), "one menu at a time");
     assert_eq!(rig.desk().start_message(), Some("fix @"), "the text stays");
 }

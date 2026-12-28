@@ -87,9 +87,7 @@ pub struct PullActions {
 pub struct PullWrite {
     pub id: String,
     pub number: u64,
-    /// The GitHub account the reader saw when asking for this write. Left
-    /// out for a server without [`crate::PULL_WRITE_VIEWER_CAPABILITY`],
-    /// which refuses a field it does not know.
+    /// The GitHub account the reader saw when asking for this write.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_login: Option<String>,
     #[serde(flatten)]

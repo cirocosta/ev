@@ -1263,19 +1263,8 @@ fn nested_rows_indent_one_level_and_carry_no_guide() {
 }
 
 #[test]
-fn approvals_and_questions_show_the_request_and_then_the_outcome() {
+fn questions_show_the_request_and_then_the_outcome() {
     let bench = Bench::new();
-    let approval = find(|r| matches!(r.body(), RowBody::Approval(_)));
-    let painted = bench.paint(&approval, 780.0, 1.0);
-    let RowBody::Approval(a) = approval.body() else {
-        unreachable!()
-    };
-    assert!(painted.has_text(&a.tool));
-    assert!(
-        painted.has_text("Approved")
-            || painted.has_text("Denied")
-            || painted.has_text("Requested approval")
-    );
     let (list, at) = fixtures()
         .into_iter()
         .find_map(|(_, list)| {
@@ -1611,16 +1600,7 @@ fn a_search_match_gets_a_run_background_and_the_current_one_changes_the_revision
     assert_ne!(on_first.rev(), on_second.rev());
 }
 
-fn approval_row(effect: &str, subject: &str, decision: ev_live::row::model::Decision) -> FeedRow {
-    approval_open(effect, subject, decision, false)
-}
-
-fn approval_open(
-    effect: &str,
-    subject: &str,
-    decision: ev_live::row::model::Decision,
-    open: bool,
-) -> FeedRow {
+fn approval_row(effect: &str, decision: ev_live::row::model::Decision) -> FeedRow {
     FeedRow::standalone(
         ev_live::Row {
             id: ev_live::RowId(1),
@@ -1630,121 +1610,14 @@ fn approval_open(
             body: Arc::new(RowBody::Approval(ev_live::row::model::ApprovalRow {
                 tool: "shell".into(),
                 effect: effect.into(),
-                call_id: "c1".into(),
-                call: None,
-                subject: subject.into(),
-                required: false,
                 decision,
                 reason: "".into(),
             })),
         },
-        open,
+        false,
         false,
         ev_desk::feed::model::Next::Other,
     )
-}
-
-impl Painted {
-    /// Where the first text that holds `needle` starts.
-    fn origin_of(&self, needle: &str) -> Option<Point> {
-        self.chunk
-            .texts()
-            .iter()
-            .find(|t| {
-                let text: String = t
-                    .shaped
-                    .glyphs()
-                    .iter()
-                    .filter_map(|g| char::from_u32(g.glyph))
-                    .collect();
-                text.contains(needle)
-            })
-            .map(|t| t.origin)
-    }
-
-    /// How many placed texts hold `needle`.
-    fn count_of(&self, needle: &str) -> usize {
-        self.texts().iter().filter(|t| t.contains(needle)).count()
-    }
-}
-
-#[test]
-fn a_waiting_approval_is_a_line_the_effect_and_two_buttons_approve_first() {
-    use ev_live::row::model::Decision;
-    let bench = Bench::new();
-    let row = approval_row("run make test in /w", "make test", Decision::Pending);
-    let painted = bench.paint(&row, 780.0, 1.0);
-    // not a card: nothing is framed with a border
-    assert!(
-        painted.back.iter().all(|i| i.border_width() == 0.0),
-        "no boxed card"
-    );
-    // the command shows once: the effect says it, so the subject does not
-    // repeat it
-    assert_eq!(painted.count_of("make test"), 1, "{:?}", painted.texts());
-    assert!(painted.has_text("Requested approval"));
-    let (approve, deny) = (
-        painted.origin_of("Approve").expect("Approve"),
-        painted.origin_of("Deny").expect("Deny"),
-    );
-    assert!(approve.x < deny.x && (approve.y - deny.y).abs() < 0.5);
-    assert!(painted.can_hit(Hit::Decide(true)) && painted.can_hit(Hit::Decide(false)));
-    // 18 for the line, 4 and 18 for the effect, 8, and a 28-point button
-    // row (the control height every button has)
-    assert!(
-        (content(&row, &painted) - 76.0).abs() < 0.5,
-        "{}",
-        content(&row, &painted)
-    );
-    assert!(painted.height <= bench.estimate(&row, 780.0) + 20.0);
-}
-
-#[test]
-fn a_subject_the_effect_does_not_say_follows_it_once() {
-    use ev_live::row::model::Decision;
-    let bench = Bench::new();
-    let row = approval_row(
-        "runs a command in the workspace",
-        "cargo test -p ev-desk",
-        Decision::Pending,
-    );
-    let painted = bench.paint(&row, 780.0, 1.0);
-    assert_eq!(painted.count_of("cargo test -p ev-desk"), 1);
-    assert_eq!(painted.count_of("runs a command"), 1);
-}
-
-#[test]
-fn a_long_effect_shows_four_lines_and_a_link_for_the_rest() {
-    use ev_live::row::model::Decision;
-    let bench = Bench::new();
-    let effect = (1..=20)
-        .map(|n| format!("echo line {n}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let row = approval_row(&effect, "", Decision::Pending);
-    let folded = bench.paint(&row, 780.0, 1.0);
-    assert!(
-        folded.has_text("Show all (16 more lines)"),
-        "{:?}",
-        folded.texts()
-    );
-    assert!(folded.has_text("echo line 4") && !folded.has_text("echo line 5"));
-    assert!(folded.can_hit(Hit::Fold));
-    let open = approval_open(&effect, "", Decision::Pending, true);
-    let all = bench.paint(&open, 780.0, 1.0);
-    assert!(all.has_text("echo line 20") && all.has_text("Show less"));
-    assert!(all.has_text("Approve"), "the buttons stay under it");
-}
-
-#[test]
-fn a_note_under_the_buttons_says_what_answering_asks() {
-    use ev_live::row::model::Decision;
-    let bench = Bench::new();
-    let row = approval_row("run ls in /w", "ls", Decision::Pending)
-        .with_note("Answering takes control from another viewer\nSending");
-    let painted = bench.paint(&row, 780.0, 1.0);
-    assert!(painted.has_text("Answering takes control from another viewer"));
-    assert!(painted.has_text("Sending"));
 }
 
 #[test]
@@ -1755,7 +1628,7 @@ fn a_decided_approval_is_one_18_point_line() {
         (Decision::Approved, "Approved"),
         (Decision::Denied, "Denied"),
     ] {
-        let row = approval_row("run ls in /w\nand more", "ls", decision);
+        let row = approval_row("run ls in /w\nand more", decision);
         let painted = bench.paint(&row, 780.0, 1.0);
         assert!((content(&row, &painted) - 18.0).abs() < 0.5);
         assert!(painted.has_text(word));
@@ -1764,7 +1637,6 @@ fn a_decided_approval_is_one_18_point_line() {
             "{:?}",
             painted.texts()
         );
-        assert!(!painted.can_hit(Hit::Decide(true)));
     }
 }
 
@@ -3119,8 +2991,6 @@ fn the_gaps_of_a_turn_are_4_8_16_24_and_32() {
     check(&diff, Before::Call, 8.0, "a diff under its call");
     let end = find(|r| matches!(r.body(), RowBody::TurnEnd(_)));
     check(&end, Before::Block, 8.0, "the meta line after the answer");
-    let approval = find(|r| matches!(r.body(), RowBody::Approval(_)));
-    check(&approval, Before::Block, 24.0, "a card after prose");
 }
 
 /// What the surface of a feed tab shows `list` as: the folds mirrored
@@ -3451,30 +3321,6 @@ fn another_clients_save_reads_edited_outside_the_session() {
             .any(|t| t == "Edited outside the session: ./calc.py"),
         "{texts:?}"
     );
-}
-
-#[test]
-fn the_approval_cards_buttons_are_the_components_at_rest() {
-    use ev_desk::chrome::controls::{Kind, State, look};
-    use ev_desk::theme::{height, radius};
-    use ev_draw::color::Paint;
-    use ev_live::row::model::Decision;
-    let bench = Bench::new();
-    let row = approval_row("run make test in /w", "make test", Decision::Pending);
-    let painted = bench.paint(&row, 780.0, 1.0);
-    // the two 28-point quads of the card, left to right
-    let mut buttons: Vec<_> = painted
-        .back
-        .iter()
-        .filter(|q| (q.rect().h - height::CONTROL).abs() < 0.01)
-        .collect();
-    buttons.sort_by(|a, b| a.rect().x.total_cmp(&b.rect().x));
-    assert_eq!(buttons.len(), 2, "Approve and Deny");
-    for (quad, kind) in buttons.iter().zip([Kind::Attention, Kind::Secondary]) {
-        let slot = look(kind, State::Rest).fill.expect("a filled kind");
-        assert_eq!(quad.fill_paint(), Paint::indexed(slot), "{kind:?} at rest");
-        assert!((quad.corner_radius() - radius::CONTROL).abs() < 0.01);
-    }
 }
 
 #[test]

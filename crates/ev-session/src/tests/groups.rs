@@ -430,19 +430,6 @@ fn archive_retries_failed_unread_steer_withdrawal() {
 }
 
 #[test]
-fn archive_retries_failed_turn_decision() {
-    retry_close_finalization(
-        "stranded",
-        "decision",
-        (
-            "approval",
-            "approval",
-            json!({"id":"a","call_id":"tool","tool":"fixture"}),
-        ),
-    );
-}
-
-#[test]
 fn archive_retries_failed_turn_answer() {
     retry_close_finalization(
         "stranded",
@@ -713,7 +700,7 @@ fn a_repaired_refused_opening_does_not_run_its_turn() {
                 )
                 .unwrap();
             session
-                .append(&mut owner, "delegation", "delegation", json!({"action":"start","child":child,"call":"call_d","task":"look","permissions":"full-access","status":"starting"}), AppendClass::Normal)
+                .append(&mut owner, "delegation", "delegation", json!({"action":"start","child":child,"call":"call_d","task":"look","status":"starting"}), AppendClass::Normal)
                 .unwrap();
             session
                 .append(&mut owner, "delegation", "delegation", json!({"action":"update","child":child,"status":"done","text":"answer".repeat(1024)}), AppendClass::Normal)
@@ -908,7 +895,6 @@ fn the_changed_callback_runs_once_per_record_after_the_group_is_published() {
             Settings {
                 provider: "test".into(),
                 model: "test-model".into(),
-                permissions: "full-access".into(),
                 ..Settings::default()
             },
             None,
@@ -1038,7 +1024,7 @@ fn a_crash_inside_a_turn_opening_recovers_each_prefix() {
         }
         let child = ev_protocol::child_id(&id, "call_d");
         session
-            .append(&mut owner, "delegation", "delegation", json!({"action":"start","child":child,"call":"call_d","task":"look","permissions":"full-access","status":"starting"}), AppendClass::Normal)
+            .append(&mut owner, "delegation", "delegation", json!({"action":"start","child":child,"call":"call_d","task":"look","status":"starting"}), AppendClass::Normal)
             .unwrap();
         session
             .append(&mut owner, "delegation", "delegation", json!({"action":"update","child":child,"status":"done","text":"the child's answer"}), AppendClass::Normal)

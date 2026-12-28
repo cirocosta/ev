@@ -81,7 +81,7 @@ impl Desk {
         }
     }
 
-    /// Projects only the command selection for legacy command/API readers.
+    /// Updates the command target and the focused view.
     pub(crate) fn derive_selection(&mut self) {
         let selected = self.command_resource();
         self.named_assistants
@@ -140,7 +140,6 @@ impl Desk {
                 .find(|resource| self.resource_owner(*resource) == Some(&view.owner))
         });
         self.panes.insert_after(pane, resource, after);
-        self.claim_resource(resource);
     }
 
     /// Places a new companion beside its conversation, or beside the origin
@@ -153,9 +152,7 @@ impl Desk {
             .and_then(|at| self.tabs.get(at))
             .and_then(|tab| self.panes.placement(Resource::Session(tab.serial)))
             .unwrap_or(origin);
-        if self.panes.beside(conversation, resource).is_some() {
-            self.claim_resource(resource);
-        }
+        self.panes.beside(conversation, resource);
     }
 
     /// Registry removals have already passed their close guards.

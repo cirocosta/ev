@@ -770,18 +770,7 @@ pub struct Edited {
     pub time: Option<Time>,
 }
 
-/// The permission mode that refuses every call with an effect outside the
-/// session's own journal, and asks no one.
-pub const PERMISSIONS_READ_ONLY: &str = "read-only";
-
-/// Whether `mode` names a permission mode. A session keeps the mode it
-/// starts with.
-pub fn valid_permissions(mode: &str) -> bool {
-    matches!(mode, "ask" | "full-access" | PERMISSIONS_READ_ONLY)
-}
-
-/// Who runs a session's turns, with which model, and how tools are
-/// approved. An empty provider is codex, ev's own loop.
+/// Who runs a session's turns, and with which model.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -791,8 +780,6 @@ pub struct Settings {
     pub model: String,
     #[serde(default)]
     pub effort: String,
-    #[serde(default)]
-    pub permissions: String,
 }
 
 /// Text a client submitted, with the id the client chose for it.
@@ -1742,6 +1729,9 @@ pub struct TurnEnd {
     pub connection: String,
     #[serde(default)]
     pub usage: Usage,
+    /// Longest gap between progress events within a provider call this turn.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub provider_silence_ms: u64,
 }
 
 /// Why a turn ended in a way that needs its own recovery; reasons from
@@ -1817,6 +1807,29 @@ pub struct Status {
     pub compaction: Option<Box<CompactionProgress>>,
     #[serde(default)]
     pub activity: String,
+    /// A retry announced by a live frame, not replayed from the journal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_retry: Option<Box<ProviderRetry>>,
+}
+
+/// Safe retry details: no provider-controlled strings.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ProviderRetry {
+    pub attempt: usize,
+    pub limit: Option<usize>,
+    pub delay_ms: u64,
+    pub reason: RetryReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetryReason {
+    RateLimited,
+    Overloaded,
+    Connection,
+    Transport,
+    Http(u16),
+    Provider,
 }
 
 /// Transient progress restored by the authoritative live frame.
@@ -1940,7 +1953,6 @@ pub struct DelegationChange {
     pub machine: String,
     pub task: String,
     pub cwd: String,
-    pub permissions: String,
     pub status: String,
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1996,7 +2008,6 @@ pub struct DelegationState {
     pub machine: String,
     pub task: String,
     pub cwd: String,
-    pub permissions: String,
     pub status: String,
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

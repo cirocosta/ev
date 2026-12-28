@@ -173,7 +173,7 @@ impl Source for Starter {
             }
             serde_json::from_value(serde_json::json!({
                 "api": 4, "name": &*machine,
-                "defaults": {"model": "base-model", "effort": "medium", "permissions": "ask"}
+                "defaults": {"model": "base-model", "effort": "medium"}
             }))
             .map_err(|e| RequestError::new(&e.to_string()))
         })
@@ -191,10 +191,9 @@ impl Source for Starter {
                 providers: vec![ev_live::Provider {
                     name: "codex".into(),
                     models: vec!["test-model".into()],
+                    efforts: vec!["low".into(), "medium".into(), "high".into()],
                     ..Default::default()
                 }],
-                efforts: vec!["low".into(), "medium".into(), "high".into()],
-                ..Default::default()
             })
         })
     }
@@ -957,7 +956,7 @@ fn uncertain_start_can_only_retry_the_original_request_after_edits_and_filter_ch
     rig.cmd('l', code::L);
     rig.type_text(" @https://acme.atlassian.net/browse/APP-42 updated message");
     rig.click_label("Filter sessions");
-    rig.click_label("beta");
+    rig.click_control("beta");
     assert!(rig.center_of("Start").is_none());
     rig.click_label("Retry");
     rig.settle("the original session opens", |desk| {
@@ -1793,8 +1792,6 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
     rig.click_label("test-model");
     rig.click_label("medium");
     rig.click_label("high");
-    rig.click_label("Permissions: ask");
-    rig.click_label("Read-only");
     ledger
         .failures
         .lock()
@@ -1837,7 +1834,6 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
             provider: "codex".into(),
             model: "test-model".into(),
             effort: "high".into(),
-            permissions: "read-only".into(),
         }
     );
     assert!(serde_json::to_value(request).unwrap().get("pod").is_none());
@@ -2049,7 +2045,7 @@ fn the_directory_page_checks_the_path_picks_the_machine_and_starts_there() {
     let (mut rig, ledger) = rig();
     cmd_shift(&mut rig, 'n', code::N);
     assert_eq!(page(&mut rig), Some("directory"));
-    rig.click_label("beta");
+    rig.click_control("beta");
     rig.type_text("relative/path");
     rig.click_label("Start in directory");
     assert!(
@@ -2132,7 +2128,7 @@ fn a_directory_session_being_prepared_owns_its_composer_notice() {
 fn a_new_session_runs_on_the_machine_the_sidebar_filters_to() {
     let (mut rig, ledger) = rig();
     rig.click_label("Filter sessions");
-    rig.click_label("beta");
+    rig.click_control("beta");
     rig.cmd('n', code::N);
     rig.type_text("go");
     rig.enter(false);
@@ -3290,7 +3286,7 @@ fn recovered_items_publish_their_clipped_buttons_even_when_only_context_scrolls(
         }
     };
     check(&rig);
-    rig.resize(640., 420.);
+    rig.resize(640., 390.);
     check(&rig);
     let button = rig
         .script
@@ -3575,20 +3571,6 @@ fn a_refused_first_message_returns_every_message_to_the_box() {
         rig.desk().feed().unwrap().composer.field.text(),
         "app review it\nthen run the tests\nnot entered"
     );
-}
-
-#[test]
-fn escape_on_home_closes_an_open_menu_before_the_page() {
-    let (mut rig, _ledger) = rig();
-    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
-    rig.click_label("New session");
-    rig.click_label("Default permissions");
-    // Cmd-N on Home puts the keyboard back in the box, the menu still up
-    rig.cmd('n', code::N);
-    assert!(rig.center_of("Read-only").is_some(), "the menu is open");
-    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
-    assert!(rig.center_of("Read-only").is_none(), "the menu closed");
-    assert_eq!(page(&mut rig), Some("home"), "and the page stays");
 }
 
 #[test]

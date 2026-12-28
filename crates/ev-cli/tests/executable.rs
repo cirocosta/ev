@@ -1413,8 +1413,13 @@ fn fixture_chat(
             assert_eq!(body["model"], "fixture-model");
             let delta = reply(&body);
             if delta.get("error").is_some() {
+                let status = if delta["error"]["code"] == "rate_limit_exceeded" {
+                    "429 Too Many Requests"
+                } else {
+                    "400 Bad Request"
+                };
                 let refusal = delta.to_string();
-                write!(socket, "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{refusal}", refusal.len()).unwrap();
+                write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{refusal}", refusal.len()).unwrap();
                 continue;
             }
             let finish = if delta.get("tool_calls").is_some() {
@@ -1509,7 +1514,6 @@ fn close_retries_owned_cleanup_from_a_fresh_client_without_restarting() {
         .create(&ev_client::Create {
             id: ev_client::new_input_id(),
             cwd: owner.cwd.clone(),
-            permissions: "ask".into(),
             ..Default::default()
         })
         .unwrap();
@@ -2219,7 +2223,6 @@ fn human_session(root: &Path) -> String {
         .create(&ev_client::Create {
             id: ev_client::new_input_id(),
             cwd: root.canonicalize().unwrap().display().to_string(),
-            permissions: "ask".into(),
             ..ev_client::Create::default()
         })
         .unwrap();
@@ -3234,6 +3237,61 @@ fn spawn_waiter(root: &Path, client: &ev_client::Client, before: &ev_client::Ses
 }
 
 #[test]
+fn ask_and_wait_report_provider_retry_on_stderr() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let (started, running) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let mut first = true;
+    let provider = fixture_chat(root, 2, move |_| {
+        if std::mem::take(&mut first) {
+            started.send(()).unwrap();
+            held.recv_timeout(Duration::from_secs(15)).unwrap();
+            json!({"error":{"code":"rate_limit_exceeded","message":"private provider body fixture-secret"}})
+        } else {
+            json!({"role":"assistant","content":"the answer"})
+        }
+    });
+    let mut ask = RunningAsk::spawn(root, &["--json", "test prompt"]);
+    running.recv_timeout(Duration::from_secs(15)).unwrap();
+    let before = listed(&ask.server.0, &ask.session);
+    let waiter = spawn_waiter(root, &ask.server.0, &before);
+    release.send(()).unwrap();
+    let (status, stderr) = ask.finish();
+    assert!(status.success(), "{stderr}");
+    let mut stdout = Vec::new();
+    ask.child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut stdout)
+        .unwrap();
+    let output = checked(waiter.wait_with_output().unwrap());
+    assert_eq!(json_result(&stdout), json_result(&output.stdout));
+    assert_eq!(json_result(&stdout)["answer"], "the answer");
+    for stderr in [stderr, String::from_utf8(output.stderr).unwrap()] {
+        let lines: Vec<_> = stderr
+            .lines()
+            .filter(|line| line.contains("provider retry"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{stderr}");
+        assert!(lines[0].starts_with("ev: provider retry 2 of "), "{stderr}");
+        assert!(lines[0].ends_with(" in 2 s: 429 rate limited"), "{stderr}");
+        assert!(!stderr.contains("private provider body"), "{stderr}");
+        assert!(!stderr.contains("fixture-secret"), "{stderr}");
+    }
+    let events = journal_events(root, &ask.session);
+    let call = events
+        .iter()
+        .find_map(|event| event["message"].get("call"))
+        .expect("model call recorded in the journal");
+    assert_eq!(call["retries"], 1, "{call}");
+    assert!(call["retry_wait_ms"].as_u64().unwrap() >= 2_000, "{call}");
+    provider.join().unwrap();
+}
+
+#[test]
 fn steer_takes_control_without_ending_the_waiting_ask() {
     for json in [false, true] {
         let dir = tempfile::tempdir().unwrap();
@@ -3584,7 +3642,7 @@ fn fixture_server(
     let info = json!({"api": ev_protocol::API, "build": build, "capabilities":[ev_protocol::SESSION_INPUTS_CAPABILITY]}).to_string();
     let sessions = json!([{
         "id": session, "cwd": "/", "status": "idle", "updated": "2026-11-13T00:00:00Z",
-        "permissions": "full-access", "incarnation": "selected",
+        "incarnation": "selected",
     }])
     .to_string();
     (listener, info, sessions)
@@ -4827,8 +4885,6 @@ fn serve_short_pages(
             let (status, body) = match path.as_str() {
                 "/v1/info" => ("200 OK", info.clone()),
                 "/v1/machines" => ("200 OK", machines.clone()),
-                "/v1/session-page?limit=2" if target && case == "upgrade" =>
-                    ("404 Not Found", r#"{"code":"missing","error":"a different message"}"#.into()),
                 "/v1/session-page?limit=2" if target => {
                     first_count += 1;
                     let id = if case == "changed" && first_count == 1 { "old" } else { "first" };
@@ -4862,14 +4918,7 @@ fn serve_short_pages(
 fn sessions_last_follows_short_pages() {
     use std::os::unix::net::UnixListener;
     for cross in [false, true] {
-        for case in [
-            "stable",
-            "changed",
-            "oversized",
-            "repeat",
-            "other_error",
-            "upgrade",
-        ] {
+        for case in ["stable", "changed", "oversized", "repeat", "other_error"] {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
             let (local, info, _) = fixture_server(root, "unused");
@@ -4892,7 +4941,7 @@ fn sessions_last_follows_short_pages() {
             let stdout = String::from_utf8(output.stdout).unwrap();
             let stderr = String::from_utf8(output.stderr).unwrap();
             let exit = output.status.code();
-            let failure = matches!(case, "repeat" | "other_error" | "upgrade");
+            let failure = matches!(case, "repeat" | "other_error");
             assert_eq!(
                 exit,
                 Some(i32::from(failure && !cross)),
@@ -4904,8 +4953,8 @@ fn sessions_last_follows_short_pages() {
                 .map(|line| line.split('\t').next().unwrap())
                 .collect();
             let expected = match (case, cross) {
-                ("repeat" | "other_error" | "upgrade", false) => vec![],
-                ("repeat" | "other_error" | "upgrade", true) => vec!["local"],
+                ("repeat" | "other_error", false) => vec![],
+                ("repeat" | "other_error", true) => vec!["local"],
                 ("oversized", false) => vec!["first"],
                 (_, true) => vec!["first", "local"],
                 _ => vec!["first", "second"],
@@ -4918,11 +4967,6 @@ fn sessions_last_follows_short_pages() {
                     "{stderr}"
                 );
             } else if failure {
-                if case == "upgrade" {
-                    assert!(stderr.contains("update the ev server"), "{stderr}");
-                    assert!(!cross || stderr.contains("ssh:peer"), "{stderr}");
-                    continue;
-                }
                 let message = if case == "repeat" {
                     "session listing changed; restart paging"
                 } else {

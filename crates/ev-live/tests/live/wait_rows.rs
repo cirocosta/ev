@@ -35,11 +35,6 @@ impl Feed {
 
     fn waits(&mut self, suffix: &str) {
         self.push(
-            "approval",
-            json!({"id": format!("a{suffix}"), "call_id": "shared",
-            "tool": "shell", "effect": format!("effect {suffix}"), "required": true}),
-        );
-        self.push(
             "question",
             json!({"id": format!("q{suffix}"), "call_id": "shared",
             "questions": [{"question": format!("query {suffix}"), "options": [{"title": "yes"}]}]}),
@@ -51,17 +46,12 @@ impl Feed {
     }
 }
 
-fn targets(snap: &SessionSnap) -> (RowId, RowId) {
-    let a = snap.approval_row.expect("exact approval row");
+fn targets(snap: &SessionSnap) -> RowId {
     let q = snap.question_row.expect("exact question row");
-    let approval = snap.approval.as_ref().expect("pending approval");
     let question = snap.question.as_ref().expect("pending question");
-    assert!(snap.rows.iter().any(|r| r.id == a
-        && matches!(&*r.body, RowBody::Approval(row)
-        if row.call_id.as_ref() == approval.call_id && row.effect.as_ref() == approval.effect)));
     assert!(snap.rows.iter().any(|r| r.id == q && matches!(&*r.body, RowBody::Question(row)
         if row.call_id.as_ref() == question.call_id && row.queries[0].question.as_ref() == question.questions[0].question)));
-    (a, q)
+    q
 }
 
 #[test]
@@ -72,7 +62,7 @@ fn full_replay_and_appended_waits_publish_their_actual_rows() {
     targets(&initial);
     let mut append = Feed::new("s");
     let before = append.snap();
-    assert!(before.approval_row.is_none() && before.question_row.is_none());
+    assert!(before.question_row.is_none());
     append.waits("one");
     let appended = append.snap();
     assert_eq!(targets(&initial), targets(&appended));
@@ -86,31 +76,25 @@ fn item_rebuild_settles_targets_and_a_replacement_with_equal_call_ids_is_exact()
     feed.waits("one");
     let old = targets(&feed.snap());
     // the server settles the old waits and publishes replacements in
-    // the same batch, reusing both protocol call ids.
-    feed.push("decision", json!({"approval": "aone", "approved": false}));
+    // the same batch, reusing the protocol call id.
     feed.push("answer", json!({"question": "qone", "answers": []}));
     feed.waits("two");
     let next = targets(&feed.snap());
-    assert_ne!(old.0, next.0);
-    assert_ne!(old.1, next.1);
-    feed.push("decision", json!({"approval": "atwo", "approved": true}));
+    assert_ne!(old, next);
     feed.push(
         "answer",
         json!({"question": "qtwo", "answers": [{"options": [0], "text": "confirmed"}]}),
     );
     let done = feed.snap();
-    assert!(done.approval_row.is_none() && done.question_row.is_none());
-    assert!(done.rows.iter().any(|r| r.id == next.0
-        && matches!(&*r.body, RowBody::Approval(a)
-        if a.decision == ev_live::row::Decision::Approved)));
-    assert!(done.rows.iter().any(|r| r.id == next.1
+    assert!(done.question_row.is_none());
+    assert!(done.rows.iter().any(|r| r.id == next
         && matches!(&*r.body, RowBody::Question(q)
         if q.state == ev_live::row::QuestionState::Answered)));
     feed.waits("three");
     targets(&feed.snap());
     feed.push("close", json!({}));
     let closed = feed.snap();
-    assert!(closed.closed && closed.approval_row.is_none() && closed.question_row.is_none());
+    assert!(closed.closed && closed.question_row.is_none());
 }
 
 #[test]
@@ -148,17 +132,16 @@ fn reset_retained_rows_have_no_targets_until_the_replay_derives_current_waits() 
     feed.folder.apply([Signal::Reset]);
     let retained = feed.snap();
     assert_eq!(retained.rows.len(), before.rows.len());
-    assert!(retained.rows.iter().any(|r| r.id == previous.0));
-    assert!(retained.approval_row.is_none() && retained.question_row.is_none());
+    assert!(retained.rows.iter().any(|r| r.id == previous));
+    assert!(retained.question_row.is_none());
     feed.seq = 0;
     feed.push("session", json!({"id": "s", "cwd": "/new"}));
     let empty = feed.snap();
-    assert!(empty.approval_row.is_none() && empty.question_row.is_none());
+    assert!(empty.question_row.is_none());
     feed.push("turn.start", json!({"id": "replayed"}));
     feed.waits("new");
     let current = targets(&feed.snap());
-    assert_ne!(current.0, previous.0);
-    assert_ne!(current.1, previous.1);
+    assert_ne!(current, previous);
 }
 
 #[test]
@@ -173,7 +156,7 @@ fn inline_children_cannot_replace_root_targets_even_with_identical_protocol_obje
     parent.push(
         "delegation",
         json!({"action": "start", "child": child, "call": "spawn",
-        "task": "work", "permissions": "ask", "status": "running"}),
+        "task": "work", "status": "running"}),
     );
     parent.push(
         "message",
@@ -192,7 +175,6 @@ fn inline_children_cannot_replace_root_targets_even_with_identical_protocol_obje
     child_feed.waits("same");
     let child_snap = Arc::new(child_feed.snap());
     targets(&child_snap);
-    assert_eq!(before.approval, child_snap.approval);
     assert_eq!(before.question, child_snap.question);
     let key = SessionKey::new("m", &child);
     parent.folder.inline_child(anchor, true);
@@ -202,28 +184,26 @@ fn inline_children_cannot_replace_root_targets_even_with_identical_protocol_obje
     for row in child_snap
         .rows
         .iter()
-        .filter(|r| matches!(&*r.body, RowBody::Approval(_) | RowBody::Question(_)))
+        .filter(|r| matches!(&*r.body, RowBody::Question(_)))
     {
         let shown = combined
             .rows
             .iter()
             .find(|r| Arc::ptr_eq(&r.body, &row.body))
             .expect("inlined row");
-        assert_ne!(shown.id, root.0);
-        assert_ne!(shown.id, root.1);
+        assert_ne!(shown.id, root);
     }
-    parent.push("decision", json!({"approval": "asame", "approved": false}));
     parent.push("answer", json!({"question": "qsame", "answers": []}));
     let settled = parent.snap();
-    assert!(settled.approval_row.is_none() && settled.question_row.is_none());
+    assert!(settled.question_row.is_none());
     assert!(settled.rows.iter().any(|r| {
         Arc::ptr_eq(
             &r.body,
             &child_snap
                 .rows
                 .iter()
-                .find(|r| matches!(&*r.body, RowBody::Approval(_)))
-                .expect("child approval")
+                .find(|r| matches!(&*r.body, RowBody::Question(_)))
+                .expect("child question")
                 .body,
         )
     }));

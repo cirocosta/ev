@@ -108,6 +108,29 @@ impl Natural {
     }
 }
 
+/// Measures a cell and its longest word. `width` must return the same
+/// measurement for an identical range, even if its cache state changes.
+/// If the whole cell is the word, both requests cover the same bytes and
+/// style runs.
+fn measure_text(text: &str, mut width: impl FnMut(Range<usize>) -> f32) -> Natural {
+    let line = width(0..text.len());
+    let word = text
+        .split_whitespace()
+        .map(|w| {
+            if w.len() == text.len() {
+                return line;
+            }
+            let start = w.as_ptr().addr() - text.as_ptr().addr();
+            width(start..start + w.len())
+        })
+        .fold(0.0, f32::max);
+    Natural {
+        line,
+        word,
+        growth: 0.0,
+    }
+}
+
 /// The natural sizes of the columns of `shape`: each the larger of its
 /// widest body candidate and its header, which `measure` sizes (given the
 /// text, its spans, and `true` for a header, which is set in a heavier
@@ -277,17 +300,7 @@ pub fn row(
             c.shape(piece, &runs(&c.st, style, text, &spans[..last], range))
                 .width()
         };
-        Natural {
-            line: width(0..text.len()),
-            word: text
-                .split_whitespace()
-                .map(|w| {
-                    let start = w.as_ptr().addr() - text.as_ptr().addr();
-                    width(start..start + w.len())
-                })
-                .fold(0.0, f32::max),
-            growth: 0.0,
-        }
+        measure_text(text, width)
     });
     let widths = fit(&sizes, room, width);
     let count = widths.len();
@@ -580,6 +593,91 @@ mod tests {
         let s = parsed("| **iiiiiiiiiiii** |\n|--|\n| x |\n");
         let sizes = natural(&s, styled);
         assert_eq!(sizes[0].line, (72.0f32 * 1.02 + 2.0).ceil());
+    }
+
+    // The original separate full-cell and word measurements are the oracle.
+    fn separate_measure(text: &str, mut width: impl FnMut(Range<usize>) -> f32) -> Natural {
+        Natural {
+            line: width(0..text.len()),
+            word: text
+                .split_whitespace()
+                .map(|w| {
+                    let start = w.as_ptr().addr() - text.as_ptr().addr();
+                    width(start..start + w.len())
+                })
+                .fold(0.0, f32::max),
+            growth: 0.0,
+        }
+    }
+
+    #[test]
+    fn measuring_a_whole_word_reuses_only_the_identical_range() {
+        for (text, expected_saved) in [
+            ("", 0),
+            (" ", 0),
+            ("\u{2003}\u{a0}", 0),
+            ("alpha", 1),
+            ("東京", 1),
+            ("e\u{301}👩‍👩‍👧", 1),
+            ("العربية", 1),
+            ("word\u{200b}", 1),
+            (" alpha", 0),
+            ("alpha\u{2003}", 0),
+            ("a\u{a0}b", 0),
+            ("one two", 0),
+            ("a\tb", 0),
+        ] {
+            let widths = |range: Range<usize>| {
+                // Different byte ranges may have equal glyph counts but
+                // different widths. Weight by position and UTF-8 length.
+                (range.start * 7 + text[range].len() * 3) as f32
+            };
+            let mut old = Vec::new();
+            let a = separate_measure(text, |r| {
+                old.push(r.clone());
+                widths(r)
+            });
+            let mut new = Vec::new();
+            let b = measure_text(text, |r| {
+                new.push(r.clone());
+                widths(r)
+            });
+            assert_eq!(a, b, "{text:?}");
+            assert_eq!(old.len() - new.len(), expected_saved, "{text:?}");
+            if expected_saved == 1 {
+                assert_eq!(old, [0..text.len(), 0..text.len()]);
+                assert_eq!(new, old[..1]);
+            } else {
+                assert_eq!(old, new);
+            }
+        }
+    }
+
+    #[test]
+    fn measured_table_sizes_and_fitted_columns_match_the_separate_measurements() {
+        let s = parsed(
+            "| **Market** | `State` | Count | Note |\n|---|---|---:|---|\n| 東京 | `row_1` | 12 | a b |\n| e\u{301}👩‍👩‍👧 | `x y` | 4 |  |\n",
+        );
+        let width = |text: &str, spans: &[Span], head: bool, range: Range<usize>| {
+            let marked: usize = spans
+                .iter()
+                .filter(|s| s.style.has(SpanStyle::CODE) || s.style.has(SpanStyle::BOLD))
+                .map(|s| {
+                    (s.range.end as usize)
+                        .min(range.end)
+                        .saturating_sub((s.range.start as usize).max(range.start))
+                })
+                .sum();
+            text[range].chars().count() as f32 * if head { 7.0 } else { 6.0 } + marked as f32 * 2.0
+        };
+        let a = natural(&s, |t, spans, h| {
+            separate_measure(t, |r| width(t, spans, h, r))
+        });
+        let b = natural(&s, |t, spans, h| measure_text(t, |r| width(t, spans, h, r)));
+        assert_eq!(a, b);
+        for room in [160.0, 320.0, 640.0, 860.0] {
+            assert_eq!(fit(&a, room, room), fit(&b, room, room));
+        }
     }
 
     #[test]

@@ -154,25 +154,8 @@ pub struct App {
     pub client_id: String,
 }
 
-/// The server's assistant. Only a server that has one is asked, so that an
-/// older one is named as the reason.
 fn assistant(client: &Client) -> Result<SessionInfo> {
-    require_assistant(client)?;
     Ok(client.assistant()?)
-}
-
-fn require_assistant(client: &Client) -> Result<()> {
-    let info = client.info()?;
-    if !info
-        .capabilities
-        .iter()
-        .any(|capability| capability == ev_protocol::ASSISTANT_CAPABILITY)
-    {
-        return Err(Error::Message(
-            "that server has no assistant; upgrade ev there and restart it".into(),
-        ));
-    }
-    Ok(())
 }
 
 fn open_assistant(client: &Client) -> Result<SessionInfo> {
@@ -183,7 +166,6 @@ fn open_assistant(client: &Client) -> Result<SessionInfo> {
     {
         return Ok(session);
     }
-    require_assistant(client)?;
     Err(Error::Message(
         "no open assistant chapter on the selected server".into(),
     ))
@@ -544,7 +526,6 @@ impl App {
     }
 
     pub fn create(&self, client: &Client, args: &Args) -> Result<SessionInfo> {
-        require_session_inputs(client)?;
         if args.has("input") {
             return crate::volumes::create(client, args, self.local_client(client));
         }
@@ -735,7 +716,6 @@ impl App {
             }
             _ => {}
         }
-        require_session_inputs(&client)?;
         let input = Input {
             id: ev_client::new_input_id(),
             text: prompt,
@@ -1231,9 +1211,6 @@ impl App {
                 args.words.first().map_or("last", String::as_str)
             };
             let (client, mut session, machine) = app.locate(&args, reference)?;
-            if !args.flag("observe") {
-                require_session_inputs(&client)?;
-            }
             if let Some(change) = settings_change(&args) {
                 configure(&client, &session.id, change, session_incarnation(&session)?)?;
                 let updated = client.session(&session.id)?;
@@ -1597,10 +1574,6 @@ fn run_turn(
         mode: "queue".into(),
         ..Input::default()
     };
-    // New sessions were checked before creation. A lookup can select a different peer.
-    if args.continues() {
-        require_session_inputs(client).map_err(|error| with_outcome(error, false, &resume))?;
-    }
     let expected =
         session_incarnation(session).map_err(|error| with_outcome(error, false, &resume))?;
     if args.continues()
@@ -1621,9 +1594,6 @@ fn run_turn(
         guard: &SUBMIT,
         expected,
     };
-    if detach {
-        turn_control::require_detach(client, args, session)?;
-    }
     let result = follow_turn(client, &session.id, submission, &resume, bound, observe);
     // the signal's watcher owns the exit; this bound outlives only its death.
     if STOPPING.load(Ordering::Acquire) {
@@ -1634,12 +1604,6 @@ fn run_turn(
     if detach {
         turn_control::detached(args, &session.id, &input.id)?;
     }
-    Ok(())
-}
-
-/// API 11 remains readable. Writing input also needs guarded setup and receipts.
-pub(crate) fn require_session_inputs(client: &Client) -> Result<()> {
-    client.info()?.require_session_inputs()?;
     Ok(())
 }
 
@@ -1659,11 +1623,10 @@ pub(crate) fn session_settings(
         && (args.get("provider") != settings.provider || settings.model.is_empty())
     {
         let models = client.models()?;
-        if !models.providers.is_empty()
-            && !models
-                .providers
-                .iter()
-                .any(|provider| provider.name == args.get("provider"))
+        if !models
+            .providers
+            .iter()
+            .any(|provider| provider.name == args.get("provider"))
         {
             return Err(Error::Usage("unknown provider connection".into()));
         }
@@ -2200,7 +2163,7 @@ fn follow_turn(
         // Earlier turns inform admission but can never be this prompt's answer.
         if !submitted {
             if event.kind == TYPE_LIVE {
-                submission.start(client, session, &state, outage, bound, resume)?;
+                submission.start(client, session, &state, bound, resume)?;
                 history.submitted(submission.expected, state.last_seq);
                 submitted = true;
                 if submission.detach {
@@ -2227,6 +2190,7 @@ fn follow_turn(
                     say!("{}", crate::terminal::child_activity(activity));
                 }
             }
+            TYPE_LIVE if owned => crate::turn::report_retry(&event),
             TYPE_MESSAGE | TYPE_CODEMODE_CALL | TYPE_STATUS if owned => observe(&event)?,
             TYPE_QUESTION if owned => {
                 unattended_question(client, session, event.question.as_deref(), resume)?;
@@ -2267,7 +2231,6 @@ impl TurnSubmission<'_> {
         client: &Client,
         session: &str,
         state: &ev_protocol::State,
-        reconnected: bool,
         bound: Option<Duration>,
         resume: &str,
     ) -> Result<()> {
@@ -2289,9 +2252,6 @@ impl TurnSubmission<'_> {
                 "other work reached the session first; ev ask --id needs it idle; {resume} shows it"
             );
             return Err(Error::Turn("busy".into(), why));
-        }
-        if reconnected {
-            require_session_inputs(client).map_err(not_sent)?;
         }
         let mut sent = Ok(());
         self.guard.call_once(|| {

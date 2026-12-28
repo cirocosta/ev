@@ -54,7 +54,7 @@ impl Journal {
     /// A session in `/w`; `extra` is merged into its payload.
     pub fn new(extra: Value) -> Self {
         let mut session = json!({"id": "0123456789abcdef0123456789abcdef", "cwd": "/w",
-            "settings": {"model": "m", "permissions": "ask"}});
+            "settings": {"model": "m"}});
         if let (Some(into), Value::Object(from)) = (session.as_object_mut(), extra) {
             into.extend(from);
         }
@@ -139,12 +139,8 @@ pub enum FeedWorld {
     Groups,
     /// Missing credentials on a prompt and a compaction request.
     Credentials,
-    /// synthetic approval history and a current journal-waiting decision.
-    Approvals,
     /// synthetic completed disclosures and a historical waiting question.
     Questions,
-    /// synthetic MCP display labels and a colliding relayed approval.
-    McpApprovals,
 }
 
 /// The id of every staged feed's session.
@@ -160,9 +156,7 @@ pub fn journal(world: FeedWorld) -> Journal {
         FeedWorld::ShellActivity => shell_activity(),
         FeedWorld::Groups => groups(),
         FeedWorld::Credentials => credentials(),
-        FeedWorld::Approvals => approvals(),
         FeedWorld::Questions => questions(),
-        FeedWorld::McpApprovals => mcp_approvals(),
     }
 }
 
@@ -177,22 +171,18 @@ pub fn staged(world: FeedWorld) -> (Staged, SessionKey) {
         FeedWorld::ShellActivity => ("Shell activity (synthetic)", SessionStatus::Idle),
         FeedWorld::Groups => ("Activity groups", SessionStatus::Running),
         FeedWorld::Credentials => ("Connection key recovery", SessionStatus::Idle),
-        FeedWorld::Approvals => ("Approval states (synthetic)", SessionStatus::Running),
         FeedWorld::Questions => ("Question states (synthetic)", SessionStatus::Idle),
-        FeedWorld::McpApprovals => ("Remote approvals (synthetic)", SessionStatus::Running),
     };
     let (staged, key) = crate::staged::single(crate::staged::read(&text), title, status);
     match world {
         FeedWorld::Answers => (staged.streaming(STREAMING), key),
-        FeedWorld::Approvals => (staged.controlled_by("terminal").accepting_approvals(), key),
         FeedWorld::Turns
         | FeedWorld::Tools
         | FeedWorld::Shell
         | FeedWorld::ShellActivity
         | FeedWorld::Groups
         | FeedWorld::Credentials
-        | FeedWorld::Questions
-        | FeedWorld::McpApprovals => (staged, key),
+        | FeedWorld::Questions => (staged, key),
     }
 }
 
@@ -595,68 +585,7 @@ fn groups() -> Journal {
     j
 }
 
-/// known synthetic history; no command is executed by this source.
-fn approvals() -> Journal {
-    let mut j = Journal::new(json!({"title":"Approval states (synthetic)"}));
-    j.push(0, "turn.start", json!({"id":"old"}));
-    j.push(
-        0,
-        "message",
-        json!({"role":"user", "text":"Earlier approval."}),
-    );
-    j.call(
-        1,
-        "old-call",
-        "shell",
-        json!({"action":"run", "command":"echo old"}),
-        Value::Null,
-    );
-    j.push(
-        2,
-        "approval",
-        json!({"id":"old", "call_id":"old-call", "tool":"shell", "effect":"echo old in /w"}),
-    );
-    j.push(3, "turn.end", json!({"id":"old", "status":"interrupted"}));
-    j.push(4, "turn.start", json!({"id":"current"}));
-    j.push(
-        4,
-        "message",
-        json!({"role":"user", "text":"Review pending work."}),
-    );
-    for (n, approved, reason) in [(0, true, ""), (1, false, ""), (2, false, "policy denied")] {
-        let call = format!("finished-{n}");
-        let command = format!("echo check-{n}");
-        j.call(
-            5 + n * 4,
-            &call,
-            "shell",
-            json!({"action":"run", "command":command}),
-            Value::Null,
-        );
-        j.push(
-            6 + n * 4,
-            "approval",
-            json!({"id":call, "call_id":call, "tool":"shell", "effect":format!("{command} in /w")}),
-        );
-        j.push(
-            7 + n * 4,
-            "decision",
-            json!({"approval":call, "approved":approved, "reason":reason}),
-        );
-        j.push(8 + n * 4, "message", json!({"role":"tool", "tool_call_id":call, "text":if approved { "done" } else { "not run" }, "skipped":!approved}));
-    }
-    j.call(
-        18,
-        "pending-call",
-        "shell",
-        json!({"action":"run", "command":"cargo test -p ev-desk"}),
-        Value::Null,
-    );
-    j.push(19, "approval", json!({"id":"pending", "call_id":"pending-call", "tool":"shell",
-        "effect":"cargo test -p ev-desk in /w\ncheck the composer behavior\ncheck stale approval targets\ncheck question disclosures\ninspect the resulting changes\nwait for review before publication"}));
-    j
-}
-
+/// synthetic question history; no command is executed by this source.
 fn questions() -> Journal {
     let mut j = Journal::new(json!({"title":"Question states (synthetic)"}));
     j.push(0, "turn.start", json!({"id":"old"}));
@@ -732,52 +661,5 @@ fn questions() -> Journal {
         );
     }
     j.push(18, "turn.end", json!({"id":"current", "status":"done"}));
-    j
-}
-
-/// all commands remain refused; the last approval is genuinely pending.
-fn mcp_approvals() -> Journal {
-    let mut j = Journal::new(json!({"title":"Remote approvals (synthetic)"}));
-    j.push(0, "turn.start", json!({"id":"old-mcp"}));
-    j.call(
-        1,
-        "encoded",
-        "mcp__warehouse__lookup",
-        json!({}),
-        Value::Null,
-    );
-    j.push(2, "approval", json!({"id":"encoded","call_id":"encoded","tool":"mcp__warehouse__lookup","effect":"MCP call"}));
-    j.push(
-        3,
-        "turn.end",
-        json!({"id":"old-mcp","status":"interrupted"}),
-    );
-    j.push(4, "turn.start", json!({"id":"current-mcp"}));
-    j.call(
-        5,
-        "X",
-        "mcp_select_tool",
-        json!({"tool":"lookup","server":"warehouse"}),
-        Value::Null,
-    );
-    j.push(
-        6,
-        "approval",
-        json!({"id":"selection","call_id":"X","tool":"mcp_select_tool","effect":"MCP call"}),
-    );
-    j.push(
-        7,
-        "decision",
-        json!({"approval":"selection","approved":true}),
-    );
-    j.push(
-        8,
-        "message",
-        json!({"role":"tool","tool_call_id":"X","text":"selected"}),
-    );
-    j.push(9, "approval", json!({"id":"relay","delegation":"child","call_id":"X","tool":"mcp_select_tool","effect":"child MCP call"}));
-    j.push(10, "decision", json!({"approval":"relay","approved":false}));
-    j.call(11, "search", "mcp_search", json!({"query":"Find a remote tool that reviews every release regression and keeps the complete catalog search query available for inspection"}), Value::Null);
-    j.push(12, "approval", json!({"id":"mcp-search","call_id":"search","tool":"mcp_search","effect":"MCP call: search the remote catalog"}));
     j
 }

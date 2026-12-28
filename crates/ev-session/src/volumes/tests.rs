@@ -40,7 +40,7 @@ impl Fixture {
 
     fn create(&self, id: &str, inputs: &Value) -> Result<Arc<Session>> {
         self.manager.create_volumes(
-            json!({"id":id,"inputs":inputs,"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
+            json!({"id":id,"inputs":inputs,"settings":{"provider":"codex","model":"test-model"}}),
             Vec::new(),
             &CancellationToken::new(),
             &|_| {},
@@ -526,10 +526,14 @@ fn creation_ownership_is_not_recovered_after_interrupted_publication() {
     config.bugs = None;
     fixture.manager.shutdown().unwrap();
     let reopened = Manager::open(config).unwrap();
-    let session = reopened.create_volumes(
-        json!({"id":id,"inputs":inputs,"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
-        Vec::new(), &CancellationToken::new(), &|_| {},
-    ).unwrap();
+    let session = reopened
+        .create_volumes(
+            json!({"id":id,"inputs":inputs,"settings":{"provider":"codex","model":"test-model"}}),
+            Vec::new(),
+            &CancellationToken::new(),
+            &|_| {},
+        )
+        .unwrap();
     assert!(lock(&session.inner).state.workspace_ready());
     assert!(!reopened.confirms_volume_creation(&session));
     reopened.shutdown().unwrap();
@@ -591,10 +595,14 @@ fn creation_ownership_denied_by_filesystem_still_replays_and_reuses() {
     fixture.manager.shutdown().unwrap();
     let reopened = Manager::open(config).unwrap();
     check(&reopened, &reopened.get(&id).unwrap());
-    let session = reopened.create_volumes(
-        json!({"id":id,"inputs":inputs,"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
-        Vec::new(), &CancellationToken::new(), &|_| {},
-    ).unwrap();
+    let session = reopened
+        .create_volumes(
+            json!({"id":id,"inputs":inputs,"settings":{"provider":"codex","model":"test-model"}}),
+            Vec::new(),
+            &CancellationToken::new(),
+            &|_| {},
+        )
+        .unwrap();
     check(&reopened, &session);
     reopened.shutdown().unwrap();
 }
@@ -641,7 +649,7 @@ fn new_root_inputs_are_refused_before_any_acquisition() {
         let error = fixture
             .manager
             .create_volumes(
-                json!({"id":id,"inputs":[input],"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
+                json!({"id":id,"inputs":[input],"settings":{"provider":"codex","model":"test-model"}}),
                 Vec::new(), &CancellationToken::new(),
                 &|_| panic!("invalid input must not compose"),
             )
@@ -705,7 +713,8 @@ fn historical_root_requests_finish_and_retry_without_resetting_files() {
         resolved[0].name = ".".into();
         input["name"] = json!(".");
         let id = new_id();
-        let raw = json!({"id":id,"inputs":[input],"settings":{"provider":"codex","model":"test-model","permissions":"ask"}});
+        let raw =
+            json!({"id":id,"inputs":[input],"settings":{"provider":"codex","model":"test-model"}});
         let request: Request = serde_json::from_value(raw.clone()).unwrap();
         let handle = Volumes::new_handle().unwrap();
         let path = fixture.manager.volume_store().unwrap().path(&handle);
@@ -1258,7 +1267,6 @@ fn archive_cleanup_retries_unrecorded_retirement_with_missing_disjoint_cwd() {
             crate::Settings {
                 provider: "codex".into(),
                 model: "test-model".into(),
-                permissions: "ask".into(),
                 ..Default::default()
             },
             None,
@@ -1329,7 +1337,6 @@ fn absent_workspace_still_blocks_known_consumer() {
             crate::Settings {
                 provider: "codex".into(),
                 model: "test-model".into(),
-                permissions: "ask".into(),
                 ..Default::default()
             },
             None,
@@ -1413,7 +1420,6 @@ fn archive_reclaims_with_missing_disjoint_in_place_cwd() {
             crate::Settings {
                 provider: "codex".into(),
                 model: "test-model".into(),
-                permissions: "ask".into(),
                 ..Default::default()
             },
             None,
@@ -1466,7 +1472,6 @@ fn archive_reclamation_waits_for_other_session_using_the_workspace() {
             crate::Settings {
                 provider: "codex".into(),
                 model: "test-model".into(),
-                permissions: "ask".into(),
                 ..Default::default()
             },
             None,
@@ -1658,7 +1663,6 @@ fn archive_physical_removal_does_not_hold_session_admission_fence() {
             crate::Settings {
                 provider: "codex".into(),
                 model: "test-model".into(),
-                permissions: "ask".into(),
                 ..Default::default()
             },
             None,
@@ -1737,7 +1741,6 @@ fn busy_session_volume(delete: bool) {
             crate::Settings {
                 provider: "codex".into(),
                 model: "test-model".into(),
-                permissions: "ask".into(),
                 ..Default::default()
             },
             None,
@@ -2146,7 +2149,7 @@ fn a_recorded_pull_request_input_finishes_without_github() {
         .resolve_inputs(&named, &CancellationToken::new(), &|_| {})
         .unwrap();
     let id = new_id();
-    let raw = json!({"id": id, "inputs": raw_inputs, "settings": {"provider": "codex", "model": "test-model", "permissions": "ask"}});
+    let raw = json!({"id": id, "inputs": raw_inputs, "settings": {"provider": "codex", "model": "test-model"}});
     let request: Request = serde_json::from_value(raw.clone()).unwrap();
     let handle = Volumes::new_handle().unwrap();
     let path = fixture.manager.volume_store().unwrap().path(&handle);
@@ -2215,7 +2218,6 @@ fn bench_owned_volume_archive() {
                 crate::Settings {
                     provider: "codex".into(),
                     model: "test-model".into(),
-                    permissions: "ask".into(),
                     ..Default::default()
                 },
                 None,
@@ -2247,7 +2249,6 @@ fn bench_owned_volume_archive() {
                         crate::Settings {
                             provider: "codex".into(),
                             model: "test-model".into(),
-                            permissions: "ask".into(),
                             ..Default::default()
                         },
                         None,

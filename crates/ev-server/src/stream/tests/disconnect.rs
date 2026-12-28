@@ -84,7 +84,6 @@ async fn check_disconnect(control: Control) {
             Settings {
                 provider: "codex".into(),
                 model: "gpt-5.5".into(),
-                permissions: "full-access".into(),
                 ..Settings::default()
             },
             None,

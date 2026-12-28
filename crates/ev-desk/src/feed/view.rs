@@ -103,10 +103,7 @@ fn same_turn(a: &SessionSnap, b: &SessionSnap) -> bool {
 }
 
 fn same_shell_state(a: &SessionSnap, b: &SessionSnap) -> bool {
-    a.closed == b.closed
-        && a.running == b.running
-        && a.pending.is_empty() == b.pending.is_empty()
-        && a.facts.permissions == b.facts.permissions
+    a.closed == b.closed && a.running == b.running && a.pending.is_empty() == b.pending.is_empty()
 }
 
 fn same_plan(a: &SessionSnap, b: &SessionSnap) -> bool {
@@ -312,15 +309,6 @@ pub struct Hovered {
 }
 
 impl FeedTab {
-    /// While the composer shows a decision, follows its request's fate and
-    /// the session's snapshot.
-    pub(crate) fn observe_decision(&mut self, hub: &Hub, requests: &ev_live::Requests) {
-        if self.composer.is_deciding() {
-            self.composer
-                .observe_decision(hub, requests, &self.key, &self.slot);
-        }
-    }
-
     /// Opens the session's follow and builds its surface; `restore` says
     /// where to put the reader.
     #[allow(clippy::too_many_lines)] // one literal of the tab's fields
@@ -876,8 +864,7 @@ impl FeedTab {
                     || !Arc::ptr_eq(&next.effort, &shown.effort)
                     || !Arc::ptr_eq(&next.title, &shown.title)
                     || !Arc::ptr_eq(&next.activity, &shown.activity)
-                    || next.question.is_some() != shown.question.is_some()
-                    || next.approval.is_some() != shown.approval.is_some()))
+                    || next.question.is_some() != shown.question.is_some()))
     }
 
     /// Puts the reader at the recorded anchor once its row exists, and

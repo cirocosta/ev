@@ -190,26 +190,6 @@ fn an_open_menu_panel_or_picker_rests() {
     assert_rests(&mut rig, "the find bar open");
     escape(&mut rig);
 
-    rig.cmd('n', code::N);
-    rig.type_text("@");
-    pointer_away(&mut rig);
-    assert!(rig.desk().start_picker().is_some(), "Home's picker is open");
-    assert_rests(&mut rig, "Home's picker open");
-    escape(&mut rig);
-    // this source says nothing of its defaults: the modes need no list
-    let modes = rig
-        .rect_of("Default permissions")
-        .expect("the permission picker");
-    rig.click(modes.0 + 4.0, modes.1 + modes.3 / 2.0);
-    pointer_away(&mut rig);
-    assert!(
-        rig.center_of("Full access").is_some(),
-        "Home's modes are open"
-    );
-    assert_rests(&mut rig, "Home's permission picker open");
-    escape(&mut rig);
-    escape(&mut rig);
-
     rig.cmd('l', code::L);
     rig.type_text("/effort ");
     rig.settle("the lists arrived", |desk| {
@@ -221,6 +201,13 @@ fn an_open_menu_panel_or_picker_rests() {
         "the effort choices are open"
     );
     assert_rests(&mut rig, "the effort choices open");
+    escape(&mut rig);
+
+    rig.cmd('n', code::N);
+    rig.type_text("@");
+    pointer_away(&mut rig);
+    assert!(rig.desk().start_picker().is_some(), "Home's picker is open");
+    assert_rests(&mut rig, "Home's picker open");
     escape(&mut rig);
 }
 

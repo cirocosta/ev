@@ -211,10 +211,10 @@ impl FakeServer {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 api: ev_protocol::API,
-                capabilities: vec![ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY.into()],
+                capabilities: Vec::new(),
                 name: name.into(),
                 machines: Vec::new(),
-                models: json!({"models": ["alpha", "beta"], "efforts": ["low", "high"]}),
+                models: json!({"providers": [{"name":"codex", "models": ["alpha", "beta"], "efforts": ["low", "high"], "model_efforts": {}}]}),
                 labels: HashMap::new(),
                 routes: HashMap::new(),
                 defaults: json!({}),
@@ -1226,9 +1226,8 @@ async fn file_route(
             }
             Some((content, version)) => {
                 let mut body = json!({"path": wanted, "content": content, "version": version});
-                if known.is_some() {
+                if query.split('&').any(|part| part == "git_head=defer") {
                     body["head_version"] = json!(version);
-                    body["conditional"] = json!(true);
                 }
                 respond(stream, 200, &json_type, body.to_string().as_bytes()).await
             }

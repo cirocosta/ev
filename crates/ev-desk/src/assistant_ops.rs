@@ -1,8 +1,7 @@
 //! The assistants in the sidebar's header: one lasting conversation for
-//! each machine whose server keeps one.
+//! each machine.
 //!
-//! A server says it has an assistant in its capabilities, which are asked
-//! for when the machine connects. The conversation itself exists once
+//! The conversation itself exists once
 //! somebody opened it: until then its row asks the server for it. The
 //! server goes on in a new session when a conversation grows long, but only
 //! when it is asked. Check after a visible turn as well as on leaving.
@@ -22,10 +21,8 @@ use crate::wiring::Mail;
 /// What the window knows of the machines' assistants.
 #[derive(Default)]
 pub(crate) struct Assistants {
-    /// The machines that answered that they have one, by name.
+    /// The machines that have connected, by name.
     machines: Vec<Arc<str>>,
-    /// The connected machines that were asked.
-    asked: Vec<Asked>,
     /// Numbers the requests: an answer to an earlier one is dropped.
     asks: u64,
     /// The machines whose assistant was clicked and is on its way.
@@ -86,22 +83,8 @@ pub enum Ask {
     Closed,
 }
 
-/// One machine's request for its capabilities.
-struct Asked {
-    machine: Arc<str>,
-    ask: u64,
-    /// The requests that failed so far.
-    failed: u32,
-    /// It answered that it has none.
-    none: bool,
-}
-
-/// The wait before asking again doubles from here.
+/// The wait before trying to reopen an assistant.
 const FIRST_AGAIN: Duration = Duration::from_secs(1);
-
-/// Past this many failures the machine is left alone until it connects
-/// again: over eight minutes, and no wakeups after it.
-const GIVE_UP: u32 = 10;
 
 /// The name of the machine the window runs on.
 pub(crate) const LOCAL: &str = "local";
@@ -109,7 +92,6 @@ pub(crate) const LOCAL: &str = "local";
 /// What a row says of its session, in the words of the sessions' rows.
 fn state(status: SessionStatus) -> Option<(&'static str, u8)> {
     match status {
-        SessionStatus::Approval => Some(("Approval", role::ACCENT)),
         SessionStatus::Question => Some(("Question", role::QUESTION)),
         SessionStatus::Running => Some(("Working", role::TEXT_2)),
         SessionStatus::Idle | SessionStatus::Closed => None,
@@ -125,7 +107,7 @@ impl Desk {
         let changed = self.assistants.taken != generation;
         if changed {
             self.assistants.taken = generation;
-            self.ask_for_assistants(&snap.machines);
+            self.sync_assistant_machines(&snap.machines);
             let running: Vec<SessionKey> = snap
                 .assistants
                 .iter()
@@ -238,27 +220,9 @@ impl Desk {
                 "It is tried again on its own.",
             ));
         }
-        let asked = self
-            .assistants
-            .asked
-            .iter()
-            .find(|a| &*a.machine == LOCAL)?;
-        if asked.none {
-            return Some(("This server has no assistant", "A newer ev has one."));
-        }
         let waits = self.assistants.opening.iter().any(|name| &**name == LOCAL);
-        (asked.failed >= GIVE_UP || (self.has_own_assistant() && !waits))
+        (self.has_own_assistant() && !waits)
             .then_some(("The assistant did not open", "Its server did not answer."))
-    }
-
-    /// Asks this machine's server again.
-    pub(crate) fn ask_for_own_assistant(&mut self) {
-        let snap = self.wiring.directory().load();
-        self.assistants
-            .asked
-            .retain(|asked| &*asked.machine != LOCAL);
-        self.ask_for_assistants(&snap.machines);
-        self.again = true;
     }
 
     /// Whether the session's page is on screen.
@@ -390,74 +354,15 @@ impl Desk {
         Some(SessionKey::new(&key.machine, earlier))
     }
 
-    /// Asks each machine that connected whether it has an assistant. One
-    /// that was away is asked again: its server may be another version.
-    fn ask_for_assistants(&mut self, machines: &[ev_live::MachineSnap]) {
-        let connected = |name: &Arc<str>| {
-            machines
-                .iter()
-                .any(|m| m.name == *name && m.status == MachineStatus::Connected)
-        };
-        self.assistants
-            .asked
-            .retain(|asked| connected(&asked.machine));
-        self.assistants
-            .machines
-            .retain(|name| machines.iter().any(|m| m.name == *name));
+    fn sync_assistant_machines(&mut self, machines: &[ev_live::MachineSnap]) {
+        let known = &mut self.assistants.machines;
+        known.retain(|name| machines.iter().any(|m| m.name == *name));
         for machine in machines {
-            let mut asked = self.assistants.asked.iter();
-            if !connected(&machine.name) || asked.any(|a| a.machine == machine.name) {
-                continue;
+            if machine.status == MachineStatus::Connected && !known.contains(&machine.name) {
+                known.push(Arc::clone(&machine.name));
             }
-            self.assistants.asks += 1;
-            let ask = self.assistants.asks;
-            self.assistants.asked.push(Asked {
-                machine: Arc::clone(&machine.name),
-                ask,
-                failed: 0,
-                none: false,
-            });
-            self.ask_capability(&machine.name, ask, Duration::ZERO);
         }
-    }
-
-    fn ask_capability(&self, machine: &Arc<str>, ask: u64, after: Duration) {
-        let (inbox, waker) = (self.inbox.clone(), self.cx.waker.clone());
-        let name = Arc::clone(machine);
-        self.wiring.hub().has_assistant(machine, after, move |has| {
-            inbox.push(Mail::HasAssistant(name, ask, has), &waker);
-        });
-    }
-
-    pub(crate) fn has_assistant(
-        &mut self,
-        machine: &Arc<str>,
-        ask: u64,
-        has: Result<bool, RequestError>,
-    ) {
-        let Some(asked) = self.assistants.asked.iter_mut().find(|a| a.ask == ask) else {
-            return;
-        };
-        let Some(has) = has.ok() else {
-            asked.failed += 1;
-            if asked.failed < GIVE_UP {
-                let after = FIRST_AGAIN * (1 << (asked.failed - 1));
-                self.ask_capability(machine, ask, after);
-            }
-            return;
-        };
-        asked.none = !has;
-        self.assistants.machines.retain(|name| name != machine);
-        if has {
-            // this machine's first, then by name, as the menus list them
-            let place = |name: &Arc<str>| (&**name != LOCAL, Arc::clone(name));
-            let at = self
-                .assistants
-                .machines
-                .partition_point(|name| place(name) < place(machine));
-            self.assistants.machines.insert(at, Arc::clone(machine));
-        }
-        self.again = true;
+        known.sort_unstable_by(|a, b| (&**a != LOCAL, a).cmp(&(&**b != LOCAL, b)));
     }
 
     /// Opens the assistant of the row at `at`.

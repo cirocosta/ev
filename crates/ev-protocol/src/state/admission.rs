@@ -1,8 +1,8 @@
 //! Read-only transition checks shared by viewer folding and durable admission.
 use super::{
-    Event, FoldError, Input, QUEUE, STEER, State, TYPE_ANSWER, TYPE_APPROVAL, TYPE_COMPACT,
-    TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT, TYPE_MESSAGE, TYPE_META, TYPE_QUESTION, TYPE_SESSION,
-    TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START, check_file_edit, valid_id,
+    Event, FoldError, Input, QUEUE, STEER, State, TYPE_ANSWER, TYPE_COMPACT, TYPE_DISCARD,
+    TYPE_INPUT, TYPE_MESSAGE, TYPE_META, TYPE_QUESTION, TYPE_SESSION, TYPE_SETTINGS, TYPE_TURN_END,
+    TYPE_TURN_START, check_file_edit, valid_id,
 };
 
 impl State {
@@ -51,8 +51,6 @@ impl State {
             TYPE_MESSAGE => self.check_message_event(e),
             crate::TYPE_THINKING => self.check_thinking(e),
             crate::TYPE_PROMPT => self.check_prompt_event(e),
-            TYPE_APPROVAL => self.check_approval_event(e),
-            TYPE_DECISION => self.check_decision_event(e),
             TYPE_QUESTION => self.check_question_event(e),
             TYPE_ANSWER => self.check_answer_event(e),
             TYPE_TURN_END => self.check_turn_end_event(e),
@@ -249,26 +247,6 @@ impl State {
         }
         Ok(())
     }
-    pub(super) fn check_approval_event(&self, e: &Event) -> Result<(), String> {
-        if e.approval.as_ref().is_some_and(|approval| {
-            self.approval.is_none() && (self.turn.is_some() || !approval.delegation.is_empty())
-        }) {
-            Ok(())
-        } else {
-            Err("approval outside a turn or while another waits".into())
-        }
-    }
-    pub(super) fn check_decision_event(&self, e: &Event) -> Result<(), String> {
-        if e.decision.as_ref().is_some_and(|decision| {
-            self.approval
-                .as_ref()
-                .is_some_and(|approval| approval.id == decision.approval)
-        }) {
-            Ok(())
-        } else {
-            Err("decision for an approval that does not wait".into())
-        }
-    }
     pub(super) fn check_question_event(&self, e: &Event) -> Result<(), String> {
         if e.question.is_some() && self.turn.is_some() && self.question.is_none() {
             Ok(())
@@ -347,7 +325,6 @@ impl State {
             "pause" => Ok(()),
             "start" => {
                 if change.child != crate::child_id(&self.session.id, &change.call)
-                    || !crate::valid_permissions(&change.permissions)
                     || change.call.is_empty()
                     || change.task.is_empty()
                     || change.status != crate::DELEGATION_STARTING

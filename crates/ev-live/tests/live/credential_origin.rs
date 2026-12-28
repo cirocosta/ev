@@ -23,7 +23,7 @@ fn journal(id: &str, child: Option<(&str, &str)>, reason: &str, connection: &str
     };
     push(
         "session",
-        json!({"id":id,"cwd":"/w","settings":{"model":"m","permissions":"ask"}}),
+        json!({"id":id,"cwd":"/w","settings":{"model":"m"}}),
     );
     push("turn.start", json!({"id":"turn"}));
     push(
@@ -37,7 +37,7 @@ fn journal(id: &str, child: Option<(&str, &str)>, reason: &str, connection: &str
         );
         push(
             "delegation",
-            json!({"action":"start","child":child,"call":"child-call","machine":machine,"task":"inspect","permissions":"ask","status":"starting"}),
+            json!({"action":"start","child":child,"call":"child-call","machine":machine,"task":"inspect","status":"starting"}),
         );
         push(
             "message",

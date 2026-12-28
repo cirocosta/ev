@@ -14,14 +14,14 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ev_protocol::command::{self, Command};
-use ev_protocol::{Answer, Decision, Input};
+use ev_protocol::{Answer, Input};
 use tokio::sync::Semaphore;
 
 use crate::raw_follow::network_error;
 use crate::{
     Client, Endpoint, Error, HEAD_TIMEOUT, Info, LABEL_TIMEOUT, Label, Listed, Machine, SESSIONS,
-    Server, SessionInfo, SubmitError, commands, decide, discovery, encode, escape,
-    guarded_interrupt, guarded_upload_path, interrupt, refusal,
+    Server, SessionInfo, SubmitError, commands, discovery, encode, escape, guarded_interrupt,
+    guarded_upload_path, interrupt, refusal,
 };
 
 /// The most a listing may hold; the blocking client's 16 MiB would refuse
@@ -534,11 +534,6 @@ impl Transport {
         self.retry_command_io(session, body).await
     }
 
-    /// Answers an approval, once: a lost answer is reported, not resent.
-    pub async fn decide(&self, session: &str, decision: &Decision) -> Result<(), Error> {
-        self.post(session, encode(&decide(decision))?.into()).await
-    }
-
     /// Answers a question, once.
     pub async fn answer(&self, session: &str, answer: &Answer) -> Result<(), Error> {
         let answer = command::AnswerCommand {
@@ -877,9 +872,7 @@ impl Transport {
         session: &str,
         working: &crate::WorkingFile,
     ) -> Result<Option<String>, Error> {
-        let Some(version) = &working.head_version else {
-            return Ok(working.file.git_head.clone());
-        };
+        let version = &working.head_version;
         self.file_head_for(session, &working.file.path, version)
             .await
     }

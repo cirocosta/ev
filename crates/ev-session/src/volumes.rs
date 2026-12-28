@@ -41,14 +41,13 @@ struct Request {
 }
 
 #[derive(Serialize, Deserialize, Default)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 struct RequestSettings {
     #[serde(skip_serializing_if = "String::is_empty")]
     provider: String,
     model: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     effort: String,
-    permissions: String,
 }
 
 /// What a volume session request asks for, hashed as its retry identity.
@@ -209,16 +208,12 @@ impl Manager {
             self.config.provider.codex_home.clone(),
             self.config.provider.environment.clone(),
         );
-        let mut settings = provider
+        provider
             .volume_session_settings(&requested.provider, &requested.model, &requested.effort)
             .map_err(|error| match error {
                 ev_provider::Error::Io(_) => SessionError::unavailable(error.to_string()),
                 _ => SessionError::invalid(error.to_string()),
-            })?;
-        if !requested.permissions.is_empty() {
-            settings.permissions.clone_from(&requested.permissions);
-        }
-        Ok(settings)
+            })
     }
 
     /// Canonical typed intent for matching observers of an in-flight start.

@@ -1350,7 +1350,6 @@ impl Desk {
                 !covered && workbench.is_visible(crate::panes::Resource::Session(tab.serial));
             let facts = !covered && crate::pane_ops::facts_visible(workbench, &tab.key);
             let details_shown = !covered && crate::pane_ops::details_visible(workbench, &tab.key);
-            tab.data.observe_decision(hub, &self.requests);
             if feed {
                 tab.data.sync(hub, ui);
                 let opened = tab.data.frame_search(ui);
@@ -1433,7 +1432,6 @@ impl Desk {
         let hub = self.wiring.hub();
         for tab in self.tabs.iter_mut() {
             tab.data.composer.observe(hub, &self.requests, &tab.key);
-            tab.data.observe_decision(hub, &self.requests);
         }
         self.observe_question_fates();
     }
@@ -1520,10 +1518,6 @@ impl Desk {
             persist.arrangement(self.saved_arrangement());
             persist.files(&self.open_files());
             persist.views(&self.open_views());
-            persist.terminals(
-                self.views.term_ids().map(|(key, id)| (key, &**id)),
-                self.terms().shown_index(),
-            );
             self.tabs_dirty = false;
         }
         anchors_saved
@@ -1587,38 +1581,6 @@ impl Desk {
                 self.tabs.iter().map(|tab| (&tab.key, &tab.data)),
             );
         }
-    }
-
-    /// Sends the decision of the approval that waits.
-    // used by the macOS viewer only
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub(crate) fn decide(&mut self, approved: bool) {
-        let Some(tab_index) = self.tabs.active() else {
-            return;
-        };
-        self.decide_at(tab_index, approved);
-    }
-
-    pub(crate) fn decide_at(&mut self, tab_index: usize, approved: bool) {
-        let Some(tab) = self.tabs.get_mut(tab_index) else {
-            return;
-        };
-        let shown = tab.data.snapshot();
-        let Some(row) = shown.approval_row else {
-            return;
-        };
-        let Some(target) = crate::chrome::composer::decision::Target::displayed(shown, row) else {
-            return;
-        };
-        let slot = tab.data.slot().clone();
-        tab.data.composer.begin_decision(
-            self.wiring.hub(),
-            &self.requests,
-            &tab.key,
-            &slot,
-            target,
-            approved,
-        );
     }
 
     /// The id of the sidebar's row for the active session, or for the one

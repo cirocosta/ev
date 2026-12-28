@@ -521,7 +521,7 @@ mod tests {
         [
             json!({"action": "start", "child": "c"}),
             json!({"action": "start", "child": child, "call": "call_d", "task": "t",
-                "permissions": "ask", "status": crate::DELEGATION_STARTING}),
+                "status": crate::DELEGATION_STARTING}),
             json!({"action": "pause", "child": "c"}),
         ]
     }

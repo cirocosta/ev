@@ -909,7 +909,7 @@ impl Session {
                 });
                 return (usage, Some(error.to_string()));
             }
-            // approvals and tools that follow do not wait for the model.
+            // tools that follow do not wait for the model.
             self.activity("");
             if let Err(error) = &response {
                 usage.add(error.usage());
@@ -1645,6 +1645,8 @@ impl Session {
                 attempt,
                 delay,
                 error,
+                limit,
+                reason,
             } => {
                 let mut owner = lock(&self.inner);
                 if let Err(error) = self.finish_thinking_locked(&mut owner, true) {
@@ -1656,10 +1658,16 @@ impl Session {
                     "Retrying (attempt {attempt}, {:.1}s backoff): {error}",
                     delay.as_secs_f64()
                 );
+                let retry = ev_protocol::ProviderRetry {
+                    attempt,
+                    limit,
+                    delay_ms: delay.as_millis().try_into().unwrap_or(u64::MAX),
+                    reason,
+                };
                 let live = frame(
                     "live",
                     "live",
-                    json!({"lineage":owner.journal.lineage,"controller":owner.controller,"status":{"activity":owner.activity},"text":""}),
+                    json!({"lineage":owner.journal.lineage,"controller":owner.controller,"status":{"activity":owner.activity,"provider_retry":retry},"text":""}),
                 );
                 self.broadcast(&mut owner, live);
                 self.summary_changed();
@@ -1909,14 +1917,6 @@ impl Session {
         if !owner.partial.is_empty() {
             let partial = std::mem::take(&mut owner.partial);
             self.append(owner,"message","message",json!({"role":"assistant","text":ev_tools::cap_at(&partial,64<<10),"interrupted":true}),AppendClass::Finalization)?;
-        }
-        if let Some(approval) = owner
-            .state
-            .approval
-            .clone()
-            .filter(|approval| text(approval, "delegation").is_empty())
-        {
-            self.append(owner,"decision","decision",json!({"approval":approval["id"],"approved":false,"reason":"the turn ended before a decision"}),AppendClass::ArchiveReplayableFinalization)?;
         }
         if let Some(question) = owner.state.question.clone() {
             self.append(
@@ -2388,7 +2388,7 @@ mod compaction_tests {
         ] {
             let root = std::env::temp_dir().join(format!("ev-thinking-exact-{}", new_id()));
             let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
-            let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+            let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}), Vec::new()).unwrap();
             session
                 .append(
                     &mut lock(&session.inner),
@@ -2428,7 +2428,12 @@ mod compaction_tests {
     fn alternating_thinking_is_bounded_without_stopping_work() {
         let root = std::env::temp_dir().join(format!("ev-thinking-turn-{}", new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
-        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        let session = manager
+            .create_raw(
+                json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+                Vec::new(),
+            )
+            .unwrap();
         session
             .append(
                 &mut lock(&session.inner),
@@ -2469,7 +2474,12 @@ mod compaction_tests {
     fn retry_resets_partial_text_and_interrupts_reasoning() {
         let root = std::env::temp_dir().join(format!("ev-retry-{}", new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
-        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        let session = manager
+            .create_raw(
+                json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+                Vec::new(),
+            )
+            .unwrap();
         session
             .append(
                 &mut lock(&session.inner),
@@ -2486,6 +2496,8 @@ mod compaction_tests {
             attempt: 2,
             delay: std::time::Duration::from_secs(2),
             error: "provider overloaded [request ID: req-123]".into(),
+            limit: Some(5),
+            reason: ev_protocol::RetryReason::Overloaded,
         });
         assert_eq!(lock(&session.inner).partial, "");
         assert!(lock(&session.inner).state.view.thinking.is_none());
@@ -2495,6 +2507,12 @@ mod compaction_tests {
             .find(|e| e["type"] == "live")
             .unwrap();
         assert_eq!(reset["live"]["text"], "");
+        assert_eq!(
+            reset["live"]["status"]["provider_retry"],
+            json!({
+                "attempt": 2, "limit": 5, "delay_ms": 2000, "reason": "overloaded"
+            })
+        );
         assert_eq!(
             reset["live"]["lineage"],
             subscription.live["live"]["lineage"]
@@ -2520,6 +2538,8 @@ mod compaction_tests {
             attempt: 3,
             delay: std::time::Duration::from_secs(4),
             error: "overloaded".into(),
+            limit: Some(5),
+            reason: ev_protocol::RetryReason::Overloaded,
         });
         assert!(lock(&session.subscribers).senders.is_empty());
         let reattached = session.subscribe(0).unwrap();
@@ -2534,7 +2554,12 @@ mod compaction_tests {
         let id = new_id();
         let config = crate::Config::new(root.join("sessions"));
         let manager = crate::Manager::open(config.clone()).unwrap();
-        let session = manager.create_raw(json!({"id":id,"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        let session = manager
+            .create_raw(
+                json!({"id":id,"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+                Vec::new(),
+            )
+            .unwrap();
         session
             .append(
                 &mut lock(&session.inner),
@@ -2575,7 +2600,12 @@ mod compaction_tests {
     fn thinking_end_uses_finalization_headroom_without_runtime_clock() {
         let root = std::env::temp_dir().join(format!("ev-thinking-headroom-{}", new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
-        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        let session = manager
+            .create_raw(
+                json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+                Vec::new(),
+            )
+            .unwrap();
         session
             .append(
                 &mut lock(&session.inner),
@@ -2604,7 +2634,12 @@ mod compaction_tests {
     fn failed_thinking_end_retains_identity_for_storage_repair() {
         let root = std::env::temp_dir().join(format!("ev-thinking-repair-{}", new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
-        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        let session = manager
+            .create_raw(
+                json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+                Vec::new(),
+            )
+            .unwrap();
         session
             .append(
                 &mut lock(&session.inner),
@@ -2644,7 +2679,12 @@ mod compaction_tests {
     fn thinking_lifecycle_is_durable_bounded_and_excluded_from_context() {
         let root = std::env::temp_dir().join(format!("ev-thinking-{}", new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
-        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        let session = manager
+            .create_raw(
+                json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+                Vec::new(),
+            )
+            .unwrap();
         {
             let mut owner = lock(&session.inner);
             session
@@ -2707,7 +2747,12 @@ mod compaction_tests {
         let root = std::env::temp_dir().join(format!("ev-thinking-reopen-{}", new_id()));
         let id = new_id();
         let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
-        let session = manager.create_raw(json!({"id":id,"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"ask"}}), Vec::new()).unwrap();
+        let session = manager
+            .create_raw(
+                json!({"id":id,"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+                Vec::new(),
+            )
+            .unwrap();
         {
             let mut owner = lock(&session.inner);
             session
@@ -2750,7 +2795,12 @@ mod compaction_tests {
     fn thinking_append_failure_latches_and_fences_recording() {
         let root = std::env::temp_dir().join(format!("ev-thinking-error-{}", new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
-        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        let session = manager
+            .create_raw(
+                json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+                Vec::new(),
+            )
+            .unwrap();
         let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut owner = lock(&session.inner);
@@ -2790,7 +2840,6 @@ mod compaction_tests {
                 root.to_str().unwrap(),
                 vec![],
                 Settings {
-                    permissions: "full-access".into(),
                     ..Default::default()
                 },
                 None,
@@ -2876,7 +2925,6 @@ mod compaction_tests {
                 root.to_str().unwrap(),
                 vec![],
                 Settings {
-                    permissions: "full-access".into(),
                     ..Default::default()
                 },
                 None,
@@ -2939,6 +2987,8 @@ mod compaction_tests {
                 attempt: 2,
                 delay: Duration::from_secs(1),
                 error: "503".into(),
+                limit: Some(5),
+                reason: ev_protocol::RetryReason::Http(503),
             });
             if self.output {
                 progress(Progress::Text("part of the summary".into()));

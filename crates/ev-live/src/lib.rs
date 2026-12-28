@@ -39,14 +39,13 @@ pub use archive_ops::{
 };
 pub use archives::{ArchiveRecord, ArchiveSnap, ArchiveState};
 pub use ev_client::AssistantCatalogEntry;
-/// `None` if the server does not advertise named assistants; `Some([])` if supported but empty.
-pub type AssistantCatalog = Option<Vec<AssistantCatalogEntry>>;
+pub type AssistantCatalog = Vec<AssistantCatalogEntry>;
 pub type AssistantReply<T> = tokio::sync::oneshot::Receiver<Result<T, RequestError>>;
 pub use defaults::ServerDefaults;
 pub use directory::{
-    ApprovalLine, ArchiveLine, Attention, Descendants, Directory, DirectorySnap, DirectoryUpdate,
-    Extra, Filter, Interner, LabelFilter, LabelLine, LastTurn, MachineSnap, MachineStatus,
-    PlanLine, SessionKey, SessionStatus, SidebarRow, Summary, SummaryChange, TurnEnd,
+    ArchiveLine, Attention, Descendants, Directory, DirectorySnap, DirectoryUpdate, Extra, Filter,
+    Interner, LabelFilter, LabelLine, LastTurn, MachineSnap, MachineStatus, PlanLine, SessionKey,
+    SessionStatus, SidebarRow, Summary, SummaryChange, TurnEnd,
 };
 pub use facts::{Described, EndedTurn, SessionFacts, SkillCatalog};
 pub use file::{

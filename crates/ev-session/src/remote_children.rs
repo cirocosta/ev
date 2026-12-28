@@ -5,7 +5,7 @@ use crate::delegation::task::Task;
 use crate::{Result, SessionError, lock, valid_id};
 use ev_client::{Client, Endpoint};
 use ev_protocol::peer::{Mail, MailReceipt, PeerList, PeerPage};
-use ev_protocol::{Decision, Event, Input, State};
+use ev_protocol::{Event, Input, State};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -181,7 +181,6 @@ pub trait RemoteChildren: Send + Sync {
     fn report(&self, _handle: &RemoteHandle, _cancel: &AtomicBool) -> Result<Option<String>> {
         Err(peers_unavailable())
     }
-    fn decide(&self, handle: &RemoteHandle, decision: Decision, cancel: &AtomicBool) -> Result<()>;
     /// Bind the durable Stop target and return any replay displaced by the binding.
     #[doc(hidden)]
     fn bind_stop_task(
@@ -360,14 +359,13 @@ impl Observation {
             };
         }
     }
-    fn snapshot(&mut self, handle: &RemoteHandle) -> Value {
+    fn snapshot(&mut self) -> Value {
         let state = self;
         let task_running = state.ended.is_null()
             && state.task_turn.is_some()
             && state.task_turn == state.state.turn;
-        let controls = state.controller.is_empty() || state.controller == handle.client;
         let activities = std::mem::take(&mut state.activities);
-        json!({"id":state.state.session.id,"cwd":state.state.session.cwd,"parent":state.state.session.parent,"status":if state.state.closed{"closed"}else if task_running{"running"}else{"idle"},"closed":state.state.closed,"turn":if task_running{state.task_turn.clone()}else{None},"current_turn":state.state.turn,"ended":state.ended,"approval":if task_running && controls{state.state.approval.clone()}else{None},"text":state.text,"updated":state.updated,"seq":state.state.last_seq,"controller":state.controller,"activities":activities})
+        json!({"id":state.state.session.id,"cwd":state.state.session.cwd,"parent":state.state.session.parent,"status":if state.state.closed{"closed"}else if task_running{"running"}else{"idle"},"closed":state.state.closed,"turn":if task_running{state.task_turn.clone()}else{None},"current_turn":state.state.turn,"ended":state.ended,"text":state.text,"updated":state.updated,"seq":state.state.last_seq,"controller":state.controller,"activities":activities})
     }
     fn apply(&mut self, handle: &RemoteHandle, events: Vec<Value>) -> Result<()> {
         // validate the complete batch before advancing the reconnect cursor.
@@ -763,7 +761,7 @@ impl RemotePool {
             let mut candidate = base.clone();
             candidate.bind_endpoint(client.endpoint());
             candidate.apply(handle, events)?;
-            let snapshot = complete.then(|| candidate.snapshot(handle));
+            let snapshot = complete.then(|| candidate.snapshot());
             Ok::<_, SessionError>((candidate, snapshot))
         })();
         let mut retired = None;
@@ -1035,13 +1033,6 @@ impl RemoteChildren for RemotePool {
                 ));
             }
         }
-    }
-    fn decide(&self, handle: &RemoteHandle, decision: Decision, cancel: &AtomicBool) -> Result<()> {
-        let client = self.client(handle, cancel)?;
-        client
-            .child_decide(&handle.session, &decision, CALL_TIMEOUT)
-            .map_err(|error| remote_error(&error))?;
-        check(cancel)
     }
     fn bind_stop_task(
         &self,
@@ -1360,7 +1351,7 @@ pub(crate) mod tests {
                 1,
                 "session",
                 "session",
-                json!({"id":id,"cwd":"/tmp","parent":parent,"settings":{"model":"fixture","permissions":"ask"}}),
+                json!({"id":id,"cwd":"/tmp","parent":parent,"settings":{"model":"fixture"}}),
             ),
             event(
                 2,
@@ -1565,19 +1556,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn outbound_child_supervision_resumes_cursor_and_forwards_approval() {
+    fn outbound_child_supervision_resumes_cursor() {
         let id = "a".repeat(32);
         let parent = "b".repeat(32);
         let input = "c".repeat(32);
         let remote_parent = json!({"session":parent,"call":"delegate-call","machine":"local-host"});
-        let description = json!({"id":id,"cwd":"/tmp","parent":remote_parent,"provider":"codex","model":"fixture","permissions":"ask"});
+        let description = json!({"id":id,"cwd":"/tmp","parent":remote_parent,"provider":"codex","model":"fixture"});
         let events = awaiting_events(&id, &remote_parent, &input);
         let completed = completed_events();
         let replies = vec![
             json!({"id":id,"parent":remote_parent}).to_string(),
             input_acceptance(&input, 2),
             stream(events),
-            "{}".into(),
             stream(completed),
             stream(vec![]),
         ];
@@ -1621,19 +1611,8 @@ pub(crate) mod tests {
             .unwrap();
         let pending = pool.observe(&handle, &cancel).unwrap();
         assert_eq!(pending["status"], "running");
-        assert_eq!(pending["approval"]["id"], "approval");
         assert_eq!(pending["activities"].as_array().unwrap().len(), 1);
         assert_eq!(pending["activities"][0]["tool"], "shell");
-        pool.decide(
-            &handle,
-            Decision {
-                approval: "approval".into(),
-                approved: true,
-                ..Decision::default()
-            },
-            &cancel,
-        )
-        .unwrap();
         let done = pool.observe(&handle, &cancel).unwrap();
         assert_eq!(done["status"], "idle");
         assert_eq!(done["text"], "finished");
@@ -1641,8 +1620,8 @@ pub(crate) mod tests {
         assert_eq!(done["activities"].as_array().unwrap().len(), 1);
         pool.stop(&handle, &cancel).unwrap();
         let requests = server.join().unwrap();
-        assert!(requests[4].0.contains("events?after=6"));
-        assert!(requests[5].0.contains("events?after=10"));
+        assert!(requests[3].0.contains("events?after=6"));
+        assert!(requests[4].0.contains("events?after=10"));
         assert!(
             requests
                 .iter()
@@ -1670,7 +1649,7 @@ pub(crate) mod tests {
             1,
             "session",
             "session",
-            json!({"id":id,"cwd":"/tmp","parent":parent,"settings":{"model":"fixture","permissions":"ask"}}),
+            json!({"id":id,"cwd":"/tmp","parent":parent,"settings":{"model":"fixture"}}),
         );
         let accepted = event(
             2,
@@ -1712,7 +1691,7 @@ pub(crate) mod tests {
         let handle = pool
             .launch(
                 "worker",
-                json!({"id":id,"cwd":"/tmp","parent":parent,"permissions":"ask"}),
+                json!({"id":id,"cwd":"/tmp","parent":parent}),
                 Input {
                     id: input_id,
                     text: "task".into(),
@@ -2175,14 +2154,14 @@ pub(crate) mod tests {
             json!({"role":"assistant","text":"human answer"}),
         ));
         observation.apply(&handle, later).unwrap();
-        let info = observation.snapshot(&handle);
+        let info = observation.snapshot();
         assert_eq!(info["ended"]["id"], "turn");
         assert_eq!(info["text"], "finished");
         assert!(info["turn"].is_null());
         assert!(info["approval"].is_null());
         assert_eq!(info["current_turn"], "human-turn");
         assert_eq!(info["activities"].as_array().unwrap().len(), 2);
-        assert_eq!(observation.snapshot(&handle)["activities"], json!([]));
+        assert_eq!(observation.snapshot()["activities"], json!([]));
         observation
             .apply(
                 &handle,
@@ -2194,7 +2173,7 @@ pub(crate) mod tests {
                 )],
             )
             .unwrap();
-        let info = observation.snapshot(&handle);
+        let info = observation.snapshot();
         assert!(info["current_turn"].is_null());
         assert_eq!(info["ended"]["id"], "turn");
         assert_eq!(info["text"], "finished");
@@ -2213,7 +2192,7 @@ pub(crate) mod tests {
             json!({"input":input,"reason":"server restarted"}),
         ));
         observation.apply(&handle, events).unwrap();
-        let info = observation.snapshot(&handle);
+        let info = observation.snapshot();
         assert_eq!(info["ended"]["status"], "interrupted");
         assert_eq!(
             info["ended"]["error"],
@@ -2256,7 +2235,6 @@ pub(crate) mod tests {
                 vec![],
                 Settings {
                     provider: "test".into(),
-                    permissions: "full-access".into(),
                     ..Settings::default()
                 },
                 None,
@@ -2301,19 +2279,18 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn human_control_withdraws_remote_task_approval_without_claiming_it() {
+    fn remote_child_observation_keeps_the_human_controller() {
         let mut observation = Observation::default();
         let handle = fixture_handle();
         let mut events = awaiting_events(&handle.session, &Value::Null, &task_id(&handle.session));
         events.push(json!({"type":"live","live":{"controller":"human"}}));
         observation.apply(&handle, events).unwrap();
-        let info = observation.snapshot(&handle);
-        assert!(info["approval"].is_null());
+        let info = observation.snapshot();
         assert_eq!(info["controller"], "human");
         assert_eq!(info["turn"], "turn");
     }
     #[test]
-    fn large_replay_advances_cursor_without_exposing_partial_approvals() {
+    fn large_replay_advances_cursor_without_exposing_partial_results() {
         let (handle, mut events) = running_child();
         let parent = events[0]["session"]["parent"].clone();
         for seq in 7..=260 {
@@ -2362,7 +2339,6 @@ pub(crate) mod tests {
         assert_eq!(partial.code, ErrorCode::Unavailable);
         let live = pool.observe(&handle, &cancel).unwrap();
         assert_eq!(live["seq"], 260);
-        assert_eq!(live["approval"]["id"], "approval");
         let requests = server.join().unwrap();
         assert!(requests[1].contains("events?after=256"));
     }

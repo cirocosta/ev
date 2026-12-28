@@ -4,7 +4,7 @@
 v [turn] Turn 1  done  10:00:00  "first"
     [user p] first
   > [tool] Ran make test  4 lines  [Completed]
-    [approval] shell: runs make test  approved  call c1 (row)  subject make test
+    [approval] shell: runs make test  approved
     [ans p] Tests pass.
     [end] done  Worked for 32s  100 in / 10 out
 v [turn] Turn 2  done  10:06:32  "second"

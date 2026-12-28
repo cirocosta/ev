@@ -6,7 +6,7 @@
 //! ```text
 //!  New directory session
 //!  Machine                      [local] [build]
-//!  The session runs there, with that server's model and permission defaults.
+//!  The session runs there, with that server's model defaults.
 //!  Without a project            [Start without a project]
 //!  Or use an existing directory [ ~/work/repo ]  [Start in directory] [Clear]
 //! ```
@@ -20,8 +20,7 @@ use super::side::Choice;
 use crate::theme::{Styles, scale, slots};
 
 /// The words under the machine chips.
-pub const MACHINE_NOTE: &str =
-    "The session runs there, with that server's model and permission defaults.";
+pub const MACHINE_NOTE: &str = "The session runs there, with that server's model defaults.";
 /// The words under "Without a project".
 pub const GENERAL_NOTE: &str =
     "Each chat gets its own persistent folder on the selected machine. No setup needed.";

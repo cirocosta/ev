@@ -12,28 +12,11 @@ pub const API: u32 = 11;
 /// targeted interrupts and control transfer on fresh input admission.
 pub const SESSION_INPUTS_CAPABILITY: &str = "session-inputs-v3";
 
-/// An ordinary queued input reserves its opening turn ID.
-pub const QUEUED_TURN_ID_CAPABILITY: &str = "queued-turn-id-v1";
-
-/// Blocking question answers can name the expected incarnation and turn.
-pub const GUARDED_ANSWER_CAPABILITY: &str = "guarded-answer-v1";
-
-/// Bounded, newest-first session pages.
-pub const SESSION_PAGE_CAPABILITY: &str = "session-page-v1";
 pub const DEFAULT_SESSION_PAGE_SIZE: usize = 50;
 pub const MAX_SESSION_PAGE_SIZE: usize = 100;
 
-/// The server supports conditional reads for saved-file watches.
-pub const CONDITIONAL_FILE_READ_CAPABILITY: &str = "conditional-file-read-v1";
-
-/// A pull request write can name the account it was asked for, and one can
-/// be looked up without driving it.
-pub const PULL_WRITE_VIEWER_CAPABILITY: &str = "pull-write-viewer-v1";
-
 /// `PUT /v1/assistant` answers the server's one lasting conversation.
 pub const ASSISTANT_CAPABILITY: &str = "assistant-v1";
-/// Explicit discovery and manual configuration for separately named assistants.
-pub const NAMED_ASSISTANTS_CAPABILITY: &str = "named-assistants-v1";
 pub mod assistants;
 /// What the assistant is called until a person renames it.
 pub const ASSISTANT_TITLE: &str = "Assistant";
@@ -60,7 +43,7 @@ pub struct ForkSession {
 
 /// `POST /v1/sessions`: empty settings take the server's defaults.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct CreateSession {
     /// Omission permits a local child to snapshot its parent; empty overrides inheritance.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -79,8 +62,6 @@ pub struct CreateSession {
     pub model: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub effort: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub permissions: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<Parent>,
 }

@@ -294,8 +294,6 @@ pub enum FileReadError {
     },
     /// There is no such file.
     Missing(Arc<str>),
-    /// The peer cannot follow saved changes without an update.
-    UpdateRequired,
     /// The request failed: the connection, the machine, the bound on
     /// file requests, or another refusal.
     Failed(RequestError),
@@ -311,7 +309,6 @@ impl std::fmt::Display for FileReadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unsupported { message, .. } | Self::Missing(message) => f.write_str(message),
-            Self::UpdateRequired => f.write_str("Update the server to follow file changes"),
             Self::Failed(error) => error.fmt(f),
         }
     }

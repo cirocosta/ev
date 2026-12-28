@@ -66,7 +66,12 @@ impl Fixture {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!("ev-thinking-coalesce-{}", new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
-        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        let session = manager
+            .create_raw(
+                json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+                Vec::new(),
+            )
+            .unwrap();
         session
             .append(
                 &mut lock(&session.inner),
@@ -272,6 +277,8 @@ fn every_exit_journals_the_tail_first() {
             attempt: 2,
             delay: Duration::from_secs(1),
             error: "overloaded".into(),
+            limit: Some(5),
+            reason: ev_protocol::RetryReason::Overloaded,
         });
     };
     let cancel: Exit = |f| {

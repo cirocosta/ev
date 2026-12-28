@@ -10,10 +10,8 @@
 //! gives them to the debounced `Recorder`. [`Persist::flush`] writes
 //! everything now, for quitting.
 //!
-//! Compatibility with the old viewer: `view-layout.json` and the
-//! workbench keep their shapes, and fields this version does not know
-//! survive a rewrite. Native column placement is resolved after resources
-//! register. Legacy flat setters remain available for older callers.
+//! The sidebar lives in `view-layout.json`. Pane placement is resolved
+//! after resources register.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -29,8 +27,7 @@ use crate::record::Seen;
 use crate::record::layout::Compact;
 use crate::record::recorder::Receipt;
 use crate::record::workbench::{
-    self, Anchor, Column, Draft, Loaded, OpenFile, OpenView, SavedChip, SessionState, Tab,
-    WorkbenchFile,
+    self, Anchor, Draft, Loaded, OpenFile, OpenView, SavedChip, SessionState, Tab, WorkbenchFile,
 };
 use crate::record::{Layout, Recorder, Records, atomic, draft_payload};
 
@@ -299,13 +296,8 @@ struct Model {
     home_draft: Option<Arc<String>>,
     placement: Option<workbench::Workbench>,
     placement_changed: bool,
-    claimed: Vec<Tab>,
-    tabs: Vec<SessionKey>,
-    active: Option<usize>,
     files: Vec<OpenFile>,
     views: Vec<OpenView>,
-    terminals: Vec<(SessionKey, String)>,
-    terminal_active: Option<usize>,
     sessions: FxHashMap<SessionKey, PerSession>,
     dirty: bool,
     generation: u64,
@@ -490,13 +482,8 @@ impl Persist {
             home_draft: None,
             placement: None,
             placement_changed: false,
-            claimed: Vec::new(),
-            tabs: restored.tabs.clone(),
-            active: restored.active,
             files: restored.files.clone(),
             views: restored.views.clone(),
-            terminals: restored.terminals.clone(),
-            terminal_active: restored.terminal_active,
             sessions: restored
                 .sessions
                 .iter()
@@ -569,34 +556,12 @@ impl Persist {
         self.touch_seen(model);
     }
 
-    /// Remembers the open tabs and the active one.
-    pub fn tabs<'a>(&self, keys: impl Iterator<Item = &'a SessionKey>, active: Option<usize>) {
-        let mut model = lock(&self.shared.model);
-        let keys: Vec<SessionKey> = keys.cloned().collect();
-        if model.tabs != keys || model.active != active {
-            model.tabs = keys;
-            model.active = active;
-            self.touch(model);
-        }
-    }
-
     /// Remembers the open file tabs. Only what changed is written.
     pub fn files(&self, files: &[OpenFile]) {
         let mut model = lock(&self.shared.model);
         if model.files != files {
             model.files = files.to_vec();
             self.touch(model);
-        }
-    }
-
-    /// A successfully registered reference stays claimed after it closes.
-    pub(crate) fn claim(&self, tab: Tab) {
-        let mut model = lock(&self.shared.model);
-        if !model.claimed.iter().any(|one| same_placement(one, &tab)) {
-            model.claimed.push(tab);
-            if model.placement_changed {
-                self.touch(model);
-            }
         }
     }
 
@@ -621,25 +586,6 @@ impl Persist {
         let mut model = lock(&self.shared.model);
         if model.views != views {
             model.views = views.to_vec();
-            self.touch(model);
-        }
-    }
-
-    /// Remembers the terminals the workbench keeps and the one on screen
-    /// (an index into `terminals`). The ids are what a restart attaches
-    /// to; one stays here until the server answered its close.
-    pub fn terminals<'a>(
-        &self,
-        terminals: impl Iterator<Item = (&'a SessionKey, &'a str)>,
-        shown: Option<usize>,
-    ) {
-        let mut model = lock(&self.shared.model);
-        let terminals: Vec<(SessionKey, String)> = terminals
-            .map(|(key, id)| (key.clone(), id.to_owned()))
-            .collect();
-        if model.terminals != terminals || model.terminal_active != shown {
-            model.terminals = terminals;
-            model.terminal_active = shown;
             self.touch(model);
         }
     }
@@ -1162,6 +1108,7 @@ impl DraftState {
 fn merged(model: &Model) -> WorkbenchFile {
     let mut file = model.file.clone();
     let state = &mut file.content.state;
+    state.extra.remove("surfaces");
     state.files = model
         .files
         .iter()
@@ -1198,16 +1145,10 @@ fn merged(model: &Model) -> WorkbenchFile {
             view
         })
         .collect();
-    if let Some(placement) = &model.placement {
-        if model.placement_changed {
-            state.workbench = merge_placement(
-                &model.file.content.state.workbench,
-                placement,
-                &model.claimed,
-            );
-        }
-    } else {
-        merge_legacy_placement(model, &mut state.workbench);
+    if let Some(placement) = &model.placement
+        && model.placement_changed
+    {
+        state.workbench.clone_from(placement);
     }
     for (key, entry) in &model.sessions {
         let state: &mut SessionState = state.sessions.entry(&record_key(key));
@@ -1222,67 +1163,6 @@ fn merged(model: &Model) -> WorkbenchFile {
     file
 }
 
-// compatibility for callers that still submit the old flat session API.
-fn merge_legacy_placement(model: &Model, bench: &mut workbench::Workbench) {
-    let tabs: Vec<Tab> = model
-        .tabs
-        .iter()
-        .map(|key| Tab::Session(record_key(key)))
-        .collect();
-    let terminal_tab = |(owner, id): &(SessionKey, String)| Tab::Terminal {
-        owner: record_key(owner),
-        id: id.clone(),
-    };
-    let terminals: Vec<Tab> = model.terminals.iter().map(terminal_tab).collect();
-    let session_active = model
-        .active
-        .and_then(|at| model.tabs.get(at))
-        .map(|key| Tab::Session(record_key(key)));
-    // a terminal on screen is the focused tab, as the old viewer's is
-    let active = model
-        .terminal_active
-        .and_then(|at| model.terminals.get(at))
-        .map(terminal_tab)
-        .or(session_active);
-    if let Some(column) = bench.columns.first_mut() {
-        {
-            let others: Vec<Tab> = column
-                .tabs
-                .iter()
-                .filter(|t| !matches!(t, Tab::Session(_) | Tab::Terminal { .. }))
-                .cloned()
-                .collect();
-            column.tabs = tabs.into_iter().chain(terminals).chain(others).collect();
-            column.active.clone_from(&active);
-        }
-    } else {
-        {
-            bench.columns.push(Column {
-                id: 1,
-                tabs: tabs.into_iter().chain(terminals).collect(),
-                active: active.clone(),
-                width: 640.0,
-                extra: std::collections::BTreeMap::default(),
-            });
-            bench.next_id = bench.next_id.max(2);
-        }
-    }
-    // the session tabs of other columns were folded into the first
-    for column in bench.columns.iter_mut().skip(1) {
-        column
-            .tabs
-            .retain(|t| !matches!(t, Tab::Session(_) | Tab::Terminal { .. }));
-        if column
-            .active
-            .as_ref()
-            .is_some_and(|a| matches!(a, Tab::Session(_) | Tab::Terminal { .. }))
-        {
-            column.active = None;
-        }
-    }
-    bench.focused = active;
-}
-
 fn file_identity(file: &OpenFile) -> Tab {
     Tab::FileReference {
         file: workbench::FileReference {
@@ -1293,7 +1173,7 @@ fn file_identity(file: &OpenFile) -> Tab {
                 file.root.clone()
             },
             path: crate::file_tabs::normalized(&file.path),
-            session: Some(file.session.clone()),
+            session: file.session.clone(),
             extra: std::collections::BTreeMap::default(),
         },
         extra: std::collections::BTreeMap::default(),
@@ -1302,152 +1182,6 @@ fn file_identity(file: &OpenFile) -> Tab {
 
 fn view_identity(view: &OpenView) -> (&str, &str, &str, &str) {
     (&view.kind, &view.session.0, &view.session.1, &view.root)
-}
-
-// a sessionless reference can resolve to a route, but is not itself that route
-fn same_placement(a: &Tab, b: &Tab) -> bool {
-    a.route_session() == b.route_session() && a.same_resource(b)
-}
-
-fn legacy_placement<'a>(
-    tab: &Tab,
-    original: &'a workbench::Workbench,
-    live: &workbench::Workbench,
-    claimed: &[Tab],
-) -> Option<&'a Tab> {
-    tab.route_session()?;
-    let old = original
-        .columns
-        .iter()
-        .flat_map(|column| &column.tabs)
-        .find(|old| old.route_session().is_none() && old.same_resource(tab))?;
-    // a closed route still counts: the survivor must not inherit ambiguous metadata
-    let unique = live
-        .columns
-        .iter()
-        .flat_map(|column| &column.tabs)
-        .filter(|one| one.same_resource(old))
-        .take(2)
-        .count()
-        == 1
-        && !claimed.iter().any(|one| {
-            one.route_session().is_some() && one.same_resource(old) && !same_placement(one, tab)
-        });
-    unique.then_some(old)
-}
-
-fn copy_tab_extensions(tab: &mut Tab, old: &Tab) {
-    use workbench::ViewReference::{Details, Files, Review, Timeline};
-    match (tab, old) {
-        (
-            Tab::FileReference { file, extra },
-            Tab::FileReference {
-                file: old,
-                extra: outer,
-            },
-        ) => {
-            file.extra.clone_from(&old.extra);
-            extra.clone_from(outer);
-        }
-        (
-            Tab::ViewReference { view, extra },
-            Tab::ViewReference {
-                view: old,
-                extra: outer,
-            },
-        ) => {
-            extra.clone_from(outer);
-            match (view, old) {
-                (Details { extra, .. }, Details { extra: old, .. })
-                | (Timeline { extra, .. }, Timeline { extra: old, .. })
-                | (Files { extra, .. }, Files { extra: old, .. })
-                | (Review { extra, .. }, Review { extra: old, .. }) => extra.clone_from(old),
-                _ => {}
-            }
-        }
-        _ => {}
-    }
-}
-
-fn merge_placement(
-    original: &workbench::Workbench,
-    live: &workbench::Workbench,
-    claimed: &[Tab],
-) -> workbench::Workbench {
-    let mut bench = live.clone();
-    bench.extra.clone_from(&original.extra);
-    bench.groups.clone_from(&original.groups);
-    let mut migrated = Vec::new();
-    for (column, live_column) in bench.columns.iter_mut().zip(&live.columns) {
-        if let Some(old) = original.columns.iter().find(|old| old.id == column.id) {
-            column.extra.clone_from(&old.extra);
-        }
-        for (tab, live_tab) in column.tabs.iter_mut().zip(&live_column.tabs) {
-            let old = original
-                .columns
-                .iter()
-                .flat_map(|column| &column.tabs)
-                .find(|old| same_placement(old, live_tab))
-                .or_else(|| {
-                    let old = legacy_placement(live_tab, original, live, claimed)?;
-                    migrated.push((old, live_tab));
-                    Some(old)
-                });
-            if let Some(old) = old {
-                copy_tab_extensions(tab, old);
-            }
-        }
-        column.active = column
-            .active
-            .as_ref()
-            .and_then(|active| column.tabs.iter().find(|tab| same_placement(tab, active)))
-            .cloned();
-    }
-    let destination = |tab: &Tab| {
-        migrated
-            .iter()
-            .find_map(|(old, live)| std::ptr::eq(*old, tab).then_some(*live))
-            .or_else(|| {
-                live.columns
-                    .iter()
-                    .flat_map(|column| &column.tabs)
-                    .find(|one| same_placement(one, tab))
-            })
-    };
-    for (at, old) in original.columns.iter().enumerate() {
-        let opaque: Vec<_> = old
-            .tabs
-            .iter()
-            .enumerate()
-            .filter(|(_, tab)| {
-                destination(tab).is_none() && !claimed.iter().any(|one| same_placement(one, tab))
-            })
-            .map(|(at, tab)| (at, tab.clone()))
-            .collect();
-        if opaque.is_empty() {
-            continue;
-        }
-        if let Some(column) = bench.columns.iter_mut().find(|column| column.id == old.id) {
-            for (old_at, tab) in opaque {
-                let before = old.tabs[old_at + 1..].iter().find_map(|next| {
-                    let next = destination(next)?;
-                    column.tabs.iter().position(|one| same_placement(one, next))
-                });
-                column.tabs.insert(before.unwrap_or(column.tabs.len()), tab);
-            }
-        } else {
-            let mut column = old.clone();
-            column.tabs = opaque.into_iter().map(|(_, tab)| tab).collect();
-            column.active = column
-                .active
-                .filter(|active| column.tabs.iter().any(|tab| same_placement(tab, active)));
-            bench.columns.insert(at.min(bench.columns.len()), column);
-        }
-    }
-    if !original.has_unknown_topology() {
-        bench.stamp_topology(live.topology());
-    }
-    bench
 }
 
 fn save_folds(model: &mut Model, key: &SessionKey, saved: SavedFolds) -> bool {
@@ -1716,133 +1450,6 @@ mod tests {
         assert!(!restored.session_for_tab(&key).draft_unavailable);
     }
 
-    #[test]
-    fn topology_is_stamped_after_opaque_column_merge_and_rejects_legacy_rewrites() {
-        use crate::panes::SplitTree;
-        let original: workbench::Workbench = serde_json::from_value(serde_json::json!({
-            "columns": [
-                {"id": 1, "tabs": [["mac", "a"]], "width": 600},
-                {"id": 99, "tabs": [{"future": 1}], "width": 512, "color": "red"},
-                {"id": 2, "tabs": [["mac", "b"]], "width": 600},
-                {"id": 3, "tabs": [["mac", "c"]], "width": 600}
-            ], "next_id": 100, "foreign": "preserved"
-        }))
-        .unwrap();
-        assert!(original.topology().is_none());
-        let mut live = original.clone();
-        live.columns.remove(1);
-        let tree: SplitTree = serde_json::from_value(serde_json::json!({"split": {"axis": "horizontal", "children": [
-            [600, {"split": {"axis": "vertical", "children": [[260, {"leaf": 1}], [300, {"leaf": 2}]]}}],
-            [600, {"leaf": 3}]
-        ]}})).unwrap();
-        live.stamp_topology(Some(tree.clone()));
-        let merged = merge_placement(&original, &live, &[]);
-        assert_eq!(merged.columns, original.columns);
-        assert_eq!(merged.extra["foreign"], original.extra["foreign"]);
-        assert_eq!(merged.topology(), Some(tree.clone()));
-        let data = serde_json::to_string(&merged).unwrap();
-        let restored: workbench::Workbench = serde_json::from_str(&data).unwrap();
-        assert_eq!(restored.topology(), Some(tree));
-        for reordered in [false, true] {
-            let mut old_reader = restored.clone();
-            if reordered {
-                old_reader.columns.swap(0, 2);
-            } else {
-                old_reader.columns[1].width += 1.0;
-            }
-            assert!(old_reader.extra.contains_key("pane_topology"));
-            assert!(old_reader.topology().is_none());
-        }
-        let mut malformed = restored;
-        malformed.extra.get_mut("pane_topology").unwrap()["tree"]["split"]["children"][1][1]["leaf"] =
-            serde_json::json!(1);
-        assert!(malformed.topology().is_none());
-    }
-
-    #[test]
-    fn rewriting_keeps_opaque_tabs_around_surviving_known_tabs() {
-        let original: workbench::Workbench = serde_json::from_value(serde_json::json!({
-            "columns": [{"id": 1, "tabs": [{"future": "a"}, ["alpha", "s1"], {"future": "a"}, ["alpha", "s2"], {"future": "b"}],
-                         "active": ["alpha", "s1"], "width": 560}],
-            "focused": ["alpha", "s1"], "next_id": 2
-        }))
-        .unwrap();
-        let mut live = original.clone();
-        live.columns[0]
-            .tabs
-            .retain(|tab| matches!(tab, Tab::Session(_)));
-        assert_eq!(
-            merge_placement(&original, &live, &[]).columns[0].tabs,
-            original.columns[0].tabs
-        );
-    }
-
-    #[test]
-    fn rewriting_keeps_ambiguous_legacy_file_metadata_separate() {
-        assert_legacy_metadata(
-            "file",
-            serde_json::json!({
-                "file": {"machine":"alpha", "root":"/work", "path":"notes.txt"}
-            }),
-        );
-    }
-
-    #[test]
-    fn rewriting_keeps_ambiguous_legacy_files_view_metadata_separate() {
-        assert_legacy_metadata(
-            "view",
-            serde_json::json!({
-                "view": {"kind":"files", "machine":"alpha", "root":"/work"}
-            }),
-        );
-    }
-
-    fn assert_legacy_metadata(kind: &str, base: serde_json::Value) {
-        let mut legacy = base.clone();
-        legacy[kind]["future"] = serde_json::json!(7);
-        legacy["tab_color"] = serde_json::json!("blue");
-        let mut a = base.clone();
-        a[kind]["session"] = serde_json::json!(["alpha", "a"]);
-        let mut b = base;
-        b[kind]["session"] = serde_json::json!(["alpha", "b"]);
-        let mut saved_a = a.clone();
-        saved_a["tab_color"] = serde_json::json!("green");
-        let bench = |tabs: Vec<serde_json::Value>| -> workbench::Workbench {
-            serde_json::from_value(serde_json::json!({
-                "columns": [{"id": 1, "tabs": tabs, "width": 560}], "next_id": 2
-            }))
-            .unwrap()
-        };
-        let rewritten = |original, live, claimed| {
-            let live = bench(live);
-            let claimed = bench(claimed);
-            let merged = merge_placement(&bench(original), &live, &claimed.columns[0].tabs);
-            serde_json::to_value(&merged.columns[0].tabs).unwrap()
-        };
-
-        // the exact match wins, and the ambiguous record keeps its position
-        // and both extension fields even when both live tabs were claimed.
-        assert_eq!(
-            rewritten(
-                vec![legacy.clone(), saved_a.clone()],
-                vec![a.clone(), b.clone()],
-                vec![a.clone(), b.clone()],
-            ),
-            serde_json::json!([legacy, saved_a, b])
-        );
-        assert_eq!(
-            rewritten(vec![legacy.clone()], vec![a.clone()], vec![a.clone(), b]),
-            serde_json::json!([a, legacy])
-        );
-        let mut migrated = a.clone();
-        migrated[kind]["future"] = serde_json::json!(7);
-        migrated["tab_color"] = serde_json::json!("blue");
-        assert_eq!(
-            rewritten(vec![legacy], vec![a.clone()], vec![a]),
-            serde_json::json!([migrated])
-        );
-    }
-
     /// Remembers an anchor the way the window does: `anchor` answers
     /// `false` while the writer holds the model, and the caller offers
     /// the same value again with its next frame.
@@ -1850,6 +1457,27 @@ mod tests {
         while !persist.anchor(key, anchor, false) {
             std::thread::yield_now();
         }
+    }
+
+    fn arrange<'a>(
+        persist: &Persist,
+        keys: impl Iterator<Item = &'a SessionKey>,
+        active: Option<usize>,
+    ) {
+        let tabs: Vec<_> = keys.map(|key| Tab::Session(record_key(key))).collect();
+        let focused = active.map(|at| tabs[at].clone());
+        persist.arrangement(workbench::Workbench {
+            columns: vec![workbench::Column {
+                id: 1,
+                tabs,
+                active: focused.clone(),
+                width: 640.0,
+                extra: BTreeMap::new(),
+            }],
+            focused,
+            next_id: 2,
+            ..Default::default()
+        });
     }
 
     fn key(n: usize) -> SessionKey {
@@ -1887,7 +1515,7 @@ mod tests {
         quit_while_the_writer_holds_an_older_snapshot(
             &records,
             |persist| {
-                persist.tabs([key(1)].iter(), Some(0));
+                arrange(persist, [key(1)].iter(), Some(0));
                 persist.draft(&key(1), "older");
             },
             |persist| persist.draft(&key(1), "newer"),
@@ -1987,7 +1615,6 @@ mod tests {
             provider: "codex".into(),
             model: "gpt-6.2-sol".into(),
             effort: "high".into(),
-            permission: "auto".into(),
             ..Default::default()
         };
         {
@@ -2037,8 +1664,8 @@ mod tests {
         std::fs::write(records.workbench(), r#"{"version":9}"#).expect("write");
         quit_while_the_writer_holds_an_older_snapshot(
             &records,
-            |persist| persist.tabs([key(1)].iter(), Some(0)),
-            |persist| persist.tabs([key(1), key(2)].iter(), Some(1)),
+            |persist| arrange(persist, [key(1)].iter(), Some(0)),
+            |persist| arrange(persist, [key(1), key(2)].iter(), Some(1)),
         );
         let aside = records
             .workbench_directory()
@@ -2136,7 +1763,7 @@ mod tests {
         let records = Records::new(dir.path());
         let at = chrono::DateTime::parse_from_rfc3339("2026-11-02T09:30:00Z").expect("date");
         let (persist, _) = Persist::open(records.clone()).expect("open");
-        persist.tabs([key(1)].iter(), Some(0));
+        arrange(&persist, [key(1)].iter(), Some(0));
         persist.flush().expect("flush");
         std::fs::remove_file(records.workbench()).expect("the workbench");
         std::fs::remove_file(records.layout()).expect("the layout");
@@ -2180,7 +1807,7 @@ mod tests {
             assert_eq!(restored.tabs, []);
             persist.layout(333.0, false);
             let keys = [key(1), key(2), key(3)];
-            persist.tabs(keys.iter(), Some(1));
+            arrange(&persist, keys.iter(), Some(1));
             anchored(&persist, &key(2), Some((77, 12.5)));
             let folds = Folds {
                 expanded: [9u64, 4].into_iter().collect(),
@@ -2248,7 +1875,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
         let (persist, _) = Persist::open(records.clone()).expect("open");
-        persist.tabs((1..=4).map(key).collect::<Vec<_>>().iter(), Some(0));
+        arrange(
+            &persist,
+            (1..=4).map(key).collect::<Vec<_>>().iter(),
+            Some(0),
+        );
         for n in 1..=3 {
             persist.draft(&key(n), &format!("{n}{}", "\"\\\n".repeat(250_000)));
         }
@@ -2274,7 +1905,7 @@ mod tests {
         let isolated = legacy.clone().isolated();
         let key = key(1);
         let (old, _) = Persist::open(legacy.clone()).unwrap();
-        old.tabs([&key].into_iter(), Some(0));
+        arrange(&old, [&key].into_iter(), Some(0));
         old.draft(&key, "legacy café");
         old.flush().unwrap();
         let manifest = std::fs::read(legacy.workbench()).unwrap();
@@ -2288,7 +1919,7 @@ mod tests {
         let (new, restored) = Persist::open(isolated.clone()).unwrap();
         assert_eq!(restored.session(&key).draft, "");
         for (writer, records) in [(&old, &legacy), (&new, &isolated)] {
-            writer.tabs([&key].into_iter(), Some(0));
+            arrange(writer, [&key].into_iter(), Some(0));
             for draft in ["first edit", "second edit", ""] {
                 writer.draft(&key, draft);
                 writer.flush().unwrap();
@@ -2422,7 +2053,7 @@ mod tests {
                     Ok(())
                 })
                 .unwrap();
-            persist.tabs([&session].into_iter(), Some(0));
+            arrange(&persist, [&session].into_iter(), Some(0));
             persist.draft(&session, DRAFT);
             std::thread::scope(|scope| {
                 let shutdown = scope.spawn(move || drop(persist));
@@ -2497,7 +2128,7 @@ mod tests {
                     std::fs::write(records.workbench(), file.encode().unwrap()).unwrap();
                 }
                 let (persist, _) = Persist::open(records.clone()).unwrap();
-                persist.tabs([&session, &small].into_iter(), Some(0));
+                arrange(&persist, [&session, &small].into_iter(), Some(0));
                 persist.draft(&session, PRIOR_DRAFT);
                 persist.draft(&small, SMALL_DRAFT);
                 persist.flush().unwrap();
@@ -2690,7 +2321,7 @@ mod tests {
         let (persist, _) = Persist::open(records.clone()).expect("open");
         let (sent, other) = (key(1), key(2));
         let other_text = "keep this draft";
-        persist.tabs([&sent, &other].into_iter(), Some(0));
+        arrange(&persist, [&sent, &other].into_iter(), Some(0));
         persist.draft(&other, other_text);
 
         let read_manifest = || {
@@ -2773,7 +2404,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let records = Records::new(dir.path()).isolated();
         let (persist, _) = Persist::open(records.clone()).unwrap();
-        persist.tabs([key(1)].iter(), Some(0));
+        arrange(&persist, [key(1)].iter(), Some(0));
         persist.draft(&key(1), "kept");
         let handle = persist.flush_handle();
         drop(persist);
@@ -2806,7 +2437,7 @@ mod tests {
         let session = key(1);
         let name = record_key(&session).name();
         let original = "recover this exact text: café\n";
-        persist.tabs([&session].into_iter(), Some(0));
+        arrange(&persist, [&session].into_iter(), Some(0));
         persist.draft(&session, original);
         persist.flush().expect("publish original draft");
         drop(persist);
@@ -2819,7 +2450,7 @@ mod tests {
 
         let (persist, restored) = Persist::open(records.clone()).expect("open");
         assert_eq!(restored.session(&session).draft, "");
-        persist.tabs([&session].into_iter(), Some(0));
+        arrange(&persist, [&session].into_iter(), Some(0));
         persist.draft(&session, "new draft");
         persist.flush().expect("publish after set-aside");
         drop(persist);
@@ -2844,7 +2475,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
         let (persist, _) = Persist::open(records.clone()).expect("open");
-        persist.tabs([key(1), key(2)].iter(), Some(0));
+        arrange(&persist, [key(1), key(2)].iter(), Some(0));
         persist.draft(&key(1), "previous");
         persist.flush().expect("seed");
         persist.draft(&key(1), &"x".repeat(1024 * 1024 + 1));
@@ -2875,7 +2506,11 @@ mod tests {
         let plain = "abc".repeat(250_000);
         let escaped = "\"\\\n".repeat(250_000);
         assert_eq!(plain.len(), escaped.len());
-        persist.tabs((1..=4).map(key).collect::<Vec<_>>().iter(), Some(0));
+        arrange(
+            &persist,
+            (1..=4).map(key).collect::<Vec<_>>().iter(),
+            Some(0),
+        );
         let metadata = |text: &str| serde_json::json!([text, text, text]);
         lock(&persist.shared.model)
             .file
@@ -2987,7 +2622,7 @@ mod tests {
         let records = Records::new(dir.path());
         let (persist, _) = Persist::open(records.clone()).expect("open");
         std::fs::create_dir_all(records.workbench()).expect("block manifest");
-        persist.tabs([key(1)].iter(), Some(0));
+        arrange(&persist, [key(1)].iter(), Some(0));
         persist.draft(&key(1), "latest draft");
         persist.home_draft(Some("latest Home".into()));
         persist.flush().expect_err("blocked manifest");
@@ -3009,7 +2644,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
         let (persist, _) = Persist::open(records.clone()).expect("open");
-        persist.tabs([key(1), key(2)].iter(), Some(0));
+        arrange(&persist, [key(1), key(2)].iter(), Some(0));
         persist.draft(&key(1), "previous");
         persist.flush().expect("seed");
         let payload = draft_payload::save(&records, "latest").expect("seed unreferenced payload");
@@ -3039,7 +2674,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
         let (persist, _) = Persist::open(records.clone()).expect("open");
-        persist.tabs([key(1), key(2), key(3)].iter(), Some(0));
+        arrange(&persist, [key(1), key(2), key(3)].iter(), Some(0));
         persist.flush().expect("seed tabs");
         drop(persist);
         let mut file = published(&records);
@@ -3063,7 +2698,7 @@ mod tests {
         let records = Records::new(dir.path());
         let (persist, _) = Persist::open(records.clone()).expect("open");
         let started = std::time::Instant::now();
-        persist.tabs([key(1)].iter(), Some(0));
+        arrange(&persist, [key(1)].iter(), Some(0));
         while !records.workbench().exists() {
             assert!(started.elapsed() < Duration::from_secs(20), "never written");
             std::thread::sleep(Duration::from_millis(10));
@@ -3101,7 +2736,7 @@ mod tests {
         let records = Records::new(dir.path());
         {
             let (persist, _) = Persist::open(records.clone()).expect("open");
-            persist.tabs([key(1)].iter(), Some(0));
+            arrange(&persist, [key(1)].iter(), Some(0));
             anchored(&persist, &key(1), Some((5, 1.0)));
             anchored(&persist, &key(1), None);
             persist.flush().expect("flush");
@@ -3116,7 +2751,7 @@ mod tests {
         let records = Records::new(dir.path());
         {
             let (persist, _) = Persist::open(records.clone()).expect("open");
-            persist.tabs([key(1), key(2)].iter(), Some(0));
+            arrange(&persist, [key(1), key(2)].iter(), Some(0));
             // an empty feed that never followed is at its end, not following
             while !persist.anchor(&key(1), None, false) {
                 std::thread::yield_now();
@@ -3138,9 +2773,9 @@ mod tests {
         let records = Records::new(dir.path());
         {
             let (persist, _) = Persist::open(records.clone()).expect("open");
-            persist.tabs([key(1)].iter(), Some(0));
+            arrange(&persist, [key(1)].iter(), Some(0));
             anchored(&persist, &key(1), Some((5, 1.0)));
-            persist.tabs(std::iter::empty(), None);
+            arrange(&persist, std::iter::empty(), None);
             persist.flush().expect("flush");
         }
         {
@@ -3158,7 +2793,7 @@ mod tests {
         let records = Records::new(dir.path());
         {
             let (persist, _) = Persist::open(records.clone()).expect("open");
-            persist.tabs([key(1)].iter(), Some(0));
+            arrange(&persist, [key(1)].iter(), Some(0));
             anchored(&persist, &key(1), Some((5, 1.0)));
             // the writer holds the model: the tail is not taken, and the
             // anchor stays where it was until it is offered again
@@ -3183,7 +2818,7 @@ mod tests {
     }
 
     #[test]
-    fn fields_and_tabs_the_window_does_not_own_survive_a_rewrite() {
+    fn a_placement_write_replaces_the_saved_tabs() {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
         std::fs::create_dir_all(records.workbench_directory()).expect("dir");
@@ -3191,11 +2826,15 @@ mod tests {
         std::fs::write(records.workbench(), text).expect("write");
         let (persist, restored) = Persist::open(records.clone()).expect("open");
         assert_eq!(restored.tabs, vec![key(1)]);
-        persist.tabs([key(1), key(2)].iter(), Some(1));
+        assert_eq!(restored.terminals, vec![(key(1), "t1".into())]);
+        arrange(&persist, [key(1), key(2)].iter(), Some(1));
         persist.flush().expect("flush");
         let back = std::fs::read_to_string(records.workbench()).expect("read");
         assert!(back.contains("\"future\":7"), "{back}");
-        assert!(back.contains("\"t1\""), "the terminal tab stays: {back}");
+        assert!(
+            !back.contains("\"t1\""),
+            "placement must not resurrect a tab: {back}"
+        );
         assert!(back.contains("s2"));
     }
 
@@ -3207,7 +2846,7 @@ mod tests {
         std::fs::write(records.workbench(), r#"{"version":9}"#).expect("write");
         let (persist, _) = Persist::open(records.clone()).expect("open");
         persist.draft(&key(1), "recover me");
-        persist.tabs([key(1)].iter(), Some(0));
+        arrange(&persist, [key(1)].iter(), Some(0));
         std::fs::create_dir(
             records
                 .workbench_directory()
@@ -3233,7 +2872,7 @@ mod tests {
         std::fs::create_dir(&blocked_aside).expect("block backup");
         let (persist, restored) = Persist::open(records.clone()).expect("open");
         assert_eq!(restored.tabs, []);
-        persist.tabs([key(1)].iter(), Some(0));
+        arrange(&persist, [key(1)].iter(), Some(0));
         assert!(
             persist.flush().is_err(),
             "a failed backup refuses replacement"
@@ -3244,7 +2883,7 @@ mod tests {
             r#"{"version":9}"#
         );
         std::fs::remove_dir(blocked_aside).expect("unblock backup");
-        persist.tabs([key(1), key(2)].iter(), Some(1));
+        arrange(&persist, [key(1), key(2)].iter(), Some(1));
         persist.flush().expect("flush");
         let aside = records
             .workbench_directory()

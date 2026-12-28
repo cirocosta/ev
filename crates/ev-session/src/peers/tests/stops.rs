@@ -640,7 +640,6 @@ impl TwoServers {
         let settings = Settings {
             provider: "test".into(),
             model: "stopper".into(),
-            permissions: "full-access".into(),
             ..Default::default()
         };
         let parent = near
@@ -802,7 +801,7 @@ fn admitted_remote_fixture_named(parent: &Session, ready: bool, call: &str) -> S
     let child = ev_protocol::child_id(&id_of(parent), call);
     {
         let mut owner = lock(&parent.inner);
-        let mut intent = json!({"action":"start","child":child,"call":call,"task":"wait","machine":"far","source_machine":"near","tree_budget":true,"permissions":"full-access","status":"starting"});
+        let mut intent = json!({"action":"start","child":child,"call":call,"task":"wait","machine":"far","source_machine":"near","tree_budget":true,"status":"starting"});
         if ready {
             intent["remote_launch"] = json!("pending");
         }
@@ -898,7 +897,7 @@ fn blocked_launch_admission_xps() {
                 let child = ev_protocol::child_id(&id_of(&recovered), "recovered-b");
                 recovered.append(
                     &mut lock(&recovered.inner), "delegation", "delegation",
-                    json!({"action":"start","child":child,"call":"recovered-b","task":"wait","machine":"other","source_machine":"near","permissions":"full-access","remote_launch":"pending","tree_budget":true,"status":"starting"}),
+                    json!({"action":"start","child":child,"call":"recovered-b","task":"wait","machine":"other","source_machine":"near","remote_launch":"pending","tree_budget":true,"status":"starting"}),
                     AppendClass::Normal,
                 ).unwrap();
                 recovered.resume_delegations();
@@ -952,7 +951,7 @@ fn recovered_route_progresses_while_promoted_waiter_is_held() {
             let call = format!("queued-{i}");
             let child = ev_protocol::child_id(id, &call);
             parent.append(&mut lock(&parent.inner), "delegation", "delegation",
-                json!({"action":"start","child":child,"call":call,"task":"wait","machine":route,"source_machine":"near","permissions":"full-access","remote_launch":"pending","tree_budget":true,"status":"starting"}), AppendClass::Normal).unwrap();
+                json!({"action":"start","child":child,"call":call,"task":"wait","machine":route,"source_machine":"near","remote_launch":"pending","tree_budget":true,"status":"starting"}), AppendClass::Normal).unwrap();
         }
     }
     fixture.manager.shutdown().unwrap();
@@ -1014,7 +1013,7 @@ fn durable_launch_overflow_refills_after_restart() {
         let call = format!("overflow-{i}");
         let child = ev_protocol::child_id(&id, &call);
         parent.append(&mut lock(&parent.inner), "delegation", "delegation",
-            json!({"action":"start","child":child,"call":call,"task":"wait","machine":"far","source_machine":"near","permissions":"full-access","remote_launch":"pending","tree_budget":true,"status":"starting"}), AppendClass::Normal).unwrap();
+            json!({"action":"start","child":child,"call":call,"task":"wait","machine":"far","source_machine":"near","remote_launch":"pending","tree_budget":true,"status":"starting"}), AppendClass::Normal).unwrap();
         child
     }).collect();
     fixture.manager.shutdown().unwrap();

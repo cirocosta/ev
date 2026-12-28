@@ -236,11 +236,15 @@ fn retries_preserve_wire_key_lookup_usage_and_callback_order() {
         attempt,
         delay,
         error,
+        limit,
+        reason,
     } = progress.remove(0)
     else {
         panic!("the retry comes first");
     };
     assert_eq!(attempt, 2);
+    assert!(limit.is_some());
+    assert_eq!(reason, ev_protocol::RetryReason::Http(503));
     assert!(
         (Duration::from_millis(200)..=Duration::from_millis(250)).contains(&delay),
         "{delay:?}"

@@ -735,7 +735,7 @@ fn timed_steps_come_from_recorded_calls_and_runs() {
 }
 
 #[test]
-fn old_steps_are_inferred_with_approvals_as_waits() {
+fn old_steps_are_inferred_without_approval_waits() {
     let t = Transcript::from_events(&load("idle"));
     let turn = t.turns().next().unwrap();
     let steps: Vec<_> = turn
@@ -747,8 +747,7 @@ fn old_steps_are_inferred_with_approvals_as_waits() {
         steps,
         [
             (StepKind::Model, 4000, Some(1)),
-            (StepKind::Approval, 6000, Some(2)),
-            (StepKind::Tool, 20_000, Some(1)),
+            (StepKind::Tool, 26_000, Some(1)),
             (StepKind::Model, 2000, Some(3)),
         ]
     );
@@ -830,7 +829,7 @@ fn multiturn_session_delivers_steer_and_queue_where_they_ran() {
 fn answers_keep_their_marks() {
     let events = [
         event(
-            r#"{"seq":1,"time":"2026-10-19T10:00:00Z","type":"session","session":{"id":"s1","cwd":"/tmp","created":"2026-10-19T10:00:00Z","settings":{"model":"m","effort":"low","permissions":"ask"}}}"#,
+            r#"{"seq":1,"time":"2026-10-19T10:00:00Z","type":"session","session":{"id":"s1","cwd":"/tmp","created":"2026-10-19T10:00:00Z","settings":{"model":"m","effort":"low"}}}"#,
         ),
         event(
             r#"{"seq":2,"time":"2026-10-19T10:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#,
@@ -865,7 +864,7 @@ fn answers_keep_their_marks() {
 #[test]
 fn inputs_keep_their_reviews() {
     let events = events(&[
-        r#"{"seq":1,"time":"2026-10-19T00:00:00Z","type":"session","session":{"id":"s","cwd":"/w","settings":{"model":"m","permissions":"full-access"}}}"#,
+        r#"{"seq":1,"time":"2026-10-19T00:00:00Z","type":"session","session":{"id":"s","cwd":"/w","settings":{"model":"m"}}}"#,
         r#"{"seq":2,"time":"2026-10-19T00:00:01Z","type":"input","input":{"id":"a","text":"Review: 1 comment","mode":"queue","review":{"summary":"s","comments":[{"kind":"diff","anchor":"diff:c1:2-3","comment":"why","extra":1}]}}}"#,
         r#"{"seq":3,"time":"2026-10-19T00:00:02Z","type":"input","input":{"id":"b","text":"plain","mode":"queue","review":{"comments":7}}}"#,
     ]);
@@ -911,7 +910,7 @@ fn meta_edits_fold_one_field_at_a_time() {
 #[test]
 fn a_journal_of_a_build_with_a_memory_still_folds() {
     let lines = [
-        r#"{"seq":1,"time":"2026-10-19T10:00:00Z","type":"session","session":{"id":"s","cwd":"/w","settings":{"model":"m","permissions":"full-access"}}}"#,
+        r#"{"seq":1,"time":"2026-10-19T10:00:00Z","type":"session","session":{"id":"s","cwd":"/w","settings":{"model":"m"}}}"#,
         r#"{"seq":2,"time":"2026-10-19T10:00:01Z","type":"input","input":{"id":"i","text":"hi","mode":"queue"}}"#,
         r#"{"seq":3,"time":"2026-10-19T10:00:01Z","type":"turn.start","turn_start":{"id":"t"}}"#,
         r#"{"seq":4,"time":"2026-10-19T10:00:01Z","type":"message","message":{"role":"user","text":"[ev memory] Notes kept from earlier work.","memory":{"facts":[{"id":"m0123456789","level":"machine","text":"x"}]}}}"#,
@@ -1084,7 +1083,7 @@ fn a_spoken_line_waits_for_its_utterance() {
 #[test]
 fn settings_switch_the_provider() {
     let t = Transcript::from_events(&events(&[
-        r#"{"seq":1,"time":"2026-10-19T10:00:00Z","type":"session","session":{"id":"s","cwd":"/w","settings":{"model":"m","permissions":"ask"}}}"#,
+        r#"{"seq":1,"time":"2026-10-19T10:00:00Z","type":"session","session":{"id":"s","cwd":"/w","settings":{"model":"m"}}}"#,
         r#"{"seq":2,"time":"2026-10-19T10:00:01Z","type":"settings","settings":{"provider":"claude","model":"default"}}"#,
         r#"{"seq":3,"time":"2026-10-19T10:00:02Z","type":"settings","settings":{"model":"opus"}}"#,
     ]));

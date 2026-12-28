@@ -31,7 +31,7 @@ type Registry = Arc<Mutex<HashMap<String, Arc<Session>>>>;
 
 // version of the durable row and visibility projection, not the cache format.
 // Old rows can name sessions whose ownership the authority now refuses.
-const PROJECTION_VERSION: u32 = 11;
+const PROJECTION_VERSION: u32 = 12;
 
 pub(super) struct Source {
     directory: PathBuf,
@@ -345,6 +345,52 @@ mod tests {
         for (path, expected) in journals {
             assert_eq!(fs::read_to_string(path).unwrap(), expected);
         }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_v11_catalog_refolds_retired_approval_fields_without_writing_journals() {
+        let directory =
+            std::env::temp_dir().join(format!("ev-catalog-upgrade-{}", crate::new_id()));
+        fs::create_dir(&directory).unwrap();
+        let id = crate::new_id();
+        let path = directory.join(format!("{id}.jsonl"));
+        let time = "2026-01-01T00:00:00Z";
+        let header =
+            json!({"seq":1,"type":"session","time":time,"session":{"id":id,"cwd":"/work"}});
+        let bytes = format!("{header}\n");
+        fs::write(&path, &bytes).unwrap();
+        let old = Catalog::open(
+            Source {
+                directory: directory.clone(),
+                sessions: Arc::default(),
+                dormancy: Arc::default(),
+            },
+            Box::new(FsDirectory(directory.clone())),
+            Box::new(SystemClock),
+            Some(Cache {
+                directory: directory.clone(),
+                projection_version: 11,
+            }),
+        );
+        old.retired(
+            SessionId::parse(&id).unwrap(),
+            FileKey::of(&fs::metadata(&path).unwrap()),
+            Some(
+                json!({"id":id,"cwd":"/work","status":"approval","updated":time,
+                "approval":{"id":"a"},"permissions":"ask"}),
+            ),
+        );
+        old.flush().unwrap();
+        assert_eq!(old.list().unwrap()[0]["status"], "approval");
+        drop(old);
+
+        let upgraded = open(directory.clone(), Arc::default(), Arc::default());
+        let rows = upgraded.list().unwrap();
+        assert_eq!(rows[0]["status"], "idle");
+        assert!(rows[0].get("approval").is_none());
+        assert!(rows[0].get("permissions").is_none());
+        assert_eq!(fs::read_to_string(path).unwrap(), bytes);
         fs::remove_dir_all(directory).unwrap();
     }
 

@@ -309,7 +309,6 @@ fn status_bit(status: &str) -> u8 {
     match status {
         "idle" => 1 << 0,
         "running" => 1 << 1,
-        "approval" => 1 << 2,
         "question" => 1 << 3,
         "closed" => 1 << 4,
         "provisioning" => 1 << 5,
@@ -1370,7 +1369,7 @@ mod tests {
             "status=idle,future",
             "status=closed&top_level=future",
             "status=closed,idle",
-            "last=1&status=approval,future_state",
+            "last=1&status=running,future_state",
             "last=1&top_level=unknown",
             "last=0&status=closed",
             "last=65&status=closed",

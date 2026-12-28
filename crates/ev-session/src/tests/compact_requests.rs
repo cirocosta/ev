@@ -218,7 +218,7 @@ fn checkpoint_config(root: &Path) -> (Config, Arc<CheckpointFactory>) {
 fn inherited_volume(manager: &Manager, id: &str) -> Arc<Session> {
     manager
         .create_volumes(
-            json!({"id":id,"settings":{"provider":"codex","permissions":"full-access"}}),
+            json!({"id":id,"settings":{"provider":"codex"}}),
             Vec::new(),
             &tokio_util::sync::CancellationToken::new(),
             &|_| {},
@@ -1262,7 +1262,6 @@ fn a_claude_session_refuses_a_compaction_request() {
             Settings {
                 provider: "claude".into(),
                 model: "claude-sonnet-5-5".into(),
-                permissions: "full-access".into(),
                 ..Settings::default()
             },
             None,

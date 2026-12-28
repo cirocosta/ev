@@ -696,12 +696,15 @@ fn a_pointer_model_pick_restores_focus_in_its_release_frame() {
     for release_frame in [false, true] {
         let (mut rig, bus) = Rig::with_bus(&calm());
         composer(&mut rig).models = Some(Arc::new(ev_live::Models {
-            models: vec!["next".into()],
-            efforts: vec!["high".into()],
-            providers: vec![],
+            providers: vec![ev_live::Provider {
+                name: "codex".into(),
+                models: vec!["next".into()],
+                efforts: vec!["high".into()],
+                ..Default::default()
+            }],
         }));
         typed(&mut rig, "/model ");
-        let point = rig.center_of("next").expect("model choice");
+        let point = rig.center_of("codex / next").expect("model choice");
         let pointer = |kind| {
             Event::Pointer(Pointer {
                 kind,
@@ -736,8 +739,11 @@ fn a_refreshed_model_catalog_keeps_the_highlighted_model() {
     let (mut rig, _bus) = Rig::with_bus(&calm());
     let catalog = |names: &[&str]| {
         Some(Arc::new(ev_live::Models {
-            models: names.iter().map(|&name| name.to_owned()).collect(),
-            ..Default::default()
+            providers: vec![ev_live::Provider {
+                name: "codex".into(),
+                models: names.iter().map(|&name| name.to_owned()).collect(),
+                ..Default::default()
+            }],
         }))
     };
     composer(&mut rig).models = catalog(&["model-b", "model-c"]);
@@ -747,7 +753,7 @@ fn a_refreshed_model_catalog_keeps_the_highlighted_model() {
 
     composer(&mut rig).models = catalog(&["model-a", "model-b", "model-c"]);
     rig.nudge();
-    assert!(rig.center_of("model-a").is_some());
+    assert!(rig.center_of("codex / model-a").is_some());
     rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
     assert_eq!(composer(&mut rig).staged.model, "model-c");
 }
@@ -757,12 +763,10 @@ fn a_multiline_model_draft_is_a_message() {
     use std::sync::Arc;
     let (mut rig, bus) = Rig::with_bus(&calm());
     composer(&mut rig).models = Some(Arc::new(ev_live::Models {
-        models: vec![],
-        efforts: vec!["high".into()],
         providers: vec![ev_live::Provider {
             name: "codex".into(),
             models: vec!["next".into()],
-            efforts: None,
+            efforts: vec!["high".into()],
             ..Default::default()
         }],
     }));
@@ -794,13 +798,11 @@ fn duplicate_model_names_keep_the_actual_provider_when_switching() {
         .join("\n");
     let (mut rig, bus) = Rig::with_bus(&journal);
     composer(&mut rig).models = Some(Arc::new(ev_live::Models {
-        models: vec![],
-        efforts: vec!["high".into()],
         providers: ["codex", "claude"]
             .map(|name| ev_live::Provider {
                 name: name.into(),
                 models: vec!["shared".into()],
-                efforts: None,
+                efforts: vec!["high".into()],
                 ..Default::default()
             })
             .to_vec(),
@@ -852,8 +854,9 @@ fn changing_codex_model_keeps_a_supported_effort() {
         .join("\n");
     let (mut rig, bus) = Rig::with_bus(&journal);
     let models = serde_json::from_str(
-        r#"{"models":[],"efforts":["minimal","low","medium","high"],"providers":[{
+        r#"{"providers":[{
             "name":"codex","models":["gpt-6.2-astra","gpt-6.2-sol"],
+            "efforts":["minimal","low","medium","high"],
             "model_efforts":{"gpt-6.2-sol":["low","medium","high","xhigh","max"]}
         }]}"#,
     )
@@ -891,9 +894,12 @@ fn model_and_effort_picks_preserve_text_queued_in_the_same_frame() {
     ] {
         let (mut rig, bus) = Rig::with_bus(&calm());
         composer(&mut rig).models = Some(Arc::new(ev_live::Models {
-            models: vec!["next".into()],
-            efforts: vec!["high".into()],
-            providers: vec![],
+            providers: vec![ev_live::Provider {
+                name: "codex".into(),
+                models: vec!["next".into()],
+                efforts: vec!["high".into()],
+                ..Default::default()
+            }],
         }));
         typed(&mut rig, command);
         if !prefix.is_empty() {
@@ -965,16 +971,23 @@ fn long_remote_model_hints_scroll_to_the_last_name_without_moving_the_input() {
         })
         .collect();
     composer(&mut rig).models = Some(Arc::new(ev_live::Models {
-        models: names.clone(),
-        efforts: Vec::new(),
-        providers: Vec::new(),
+        providers: vec![ev_live::Provider {
+            name: "codex".into(),
+            models: names.clone(),
+            efforts: Vec::new(),
+            ..Default::default()
+        }],
     }));
     // A complete command without a trailing space lists the available names
     // in the highlighted command's description.
     typed(&mut rig, "/model");
     let detail = format!(
         "Switch the model from the next message: {}",
-        names.join(", ")
+        names
+            .iter()
+            .map(|name| format!("codex / {name}"))
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     rig.until_shown(&detail);
     let bounds = |rig: &Rig| {

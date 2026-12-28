@@ -28,7 +28,7 @@ fn two_requests() -> Vec<(&'static str, Value)> {
         (
             "session",
             json!({"id":"0123456789abcdef0123456789abcdef","cwd":"/w",
-                "settings":{"provider":"codex","model":"m","permissions":"full-access"},
+                "settings":{"provider":"codex","model":"m"},
                 "skills":[{"name":"release","path":"/s/release/SKILL.md"},{"name":"triage","path":"/s/triage/SKILL.md"}]}),
         ),
         (
@@ -401,4 +401,114 @@ fn times_the_read_of_a_long_journal() {
         assert_eq!(page.lines.len(), events.len());
         assert_eq!(page.unsure, None);
     }
+}
+
+#[test]
+fn selected_display_bytes_match_the_ordered_items() {
+    fn check(journal: &Journal) {
+        for at in 0..=journal.requests().len() {
+            let items = journal.items(at);
+            for seq in journal.lines().iter().map(|line| line.seq) {
+                // Transcript resolves the picked sequence through this same lookup.
+                let Some(line) = journal.line(seq) else {
+                    assert_eq!(journal.display_sent_bytes(at, seq, None), 0);
+                    continue;
+                };
+                for selected in std::iter::once(None)
+                    .chain((0..=line.parts.len()).map(Some))
+                    .chain(std::iter::once(Some(usize::MAX)))
+                {
+                    let expected: u64 = items
+                        .iter()
+                        .filter(|item| {
+                            item.seq == line.seq && selected.is_none_or(|part| part == item.part)
+                        })
+                        .filter_map(|item| line.parts.get(item.part))
+                        .map(|part| u64::from(part.bytes))
+                        .sum();
+                    assert_eq!(
+                        journal.display_sent_bytes(at, line.seq, selected),
+                        expected,
+                        "request {at}, line {}, part {selected:?}",
+                        line.seq
+                    );
+                }
+            }
+            assert_eq!(journal.display_sent_bytes(at, u64::MAX, None), 0);
+        }
+    }
+    check(&read(&lines(&two_requests())));
+    let mut events = two_requests();
+    events[5].1["replay"] = json!({"provider":"codex","model":"m","items":[
+        {"type":"reasoning","summary":[],"encrypted_content":"AAAAAAAA"}]});
+    let same = read(&lines(&events));
+    assert_eq!(same.unsure(), None);
+    let reasoning = same
+        .line(6)
+        .unwrap()
+        .parts
+        .iter()
+        .position(|part| &*part.label == REASONING)
+        .unwrap();
+    assert!(same.display_sent_bytes(1, 6, Some(reasoning)) > 0);
+    check(&same);
+    events[7].1["call"]["model"] = json!("another");
+    let foreign = read(&lines(&events));
+    assert_eq!(foreign.unsure(), None);
+    assert_eq!(foreign.display_sent_bytes(1, 6, Some(reasoning)), 0);
+    check(&foreign);
+    let mut events = two_requests();
+    events.insert(7, ("compact", json!({"summary":"counted","start":1})));
+    events[8].1["call"]
+        .as_object_mut()
+        .unwrap()
+        .remove("record_end");
+    let compact = read(&lines(&events));
+    assert_eq!(compact.unsure(), None);
+    assert_eq!(compact.requests()[1].checkpoint, Some(8));
+    check(&compact);
+    let mut fixtures = 0;
+    for file in std::fs::read_dir(FIXTURES).unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().is_some_and(|kind| kind == "jsonl") {
+            fixtures += 1;
+            check(&read(&std::fs::read_to_string(path).unwrap()));
+        }
+    }
+
+    assert!(fixtures > 0);
+
+    let mut effort = read(&lines(&two_requests()));
+    let at = effort.at(4).unwrap();
+    effort.lines[at].role = Role::Effort(0);
+    effort.lines[at].records = 0..0;
+    assert_eq!(
+        effort.mark(&effort.lines[at], &effort.requests()[1]),
+        Mark::Sent
+    );
+    assert!(effort.display_sent_bytes(1, 4, None) > 0);
+    check(&effort);
+
+    // The display keeps raw rows after a rejected out-of-order sequence.
+    // This is a display oracle, not a record-admission or parser change.
+    let mut uncertain = lines(&two_requests());
+    uncertain.push_str(r#"{"seq":4,"time":"2026-12-21T10:00:00Z","type":"message","message":{"role":"user","text":"duplicate display line"}}"#);
+    uncertain.push('\n');
+    uncertain.push_str(r#"{"seq":3,"time":"2026-12-21T10:00:00Z","type":"message","message":{"role":"user","text":"out of order display line"}}"#);
+    uncertain.push('\n');
+    let uncertain = read(&uncertain);
+    assert!(uncertain.unsure().is_some());
+    check(&uncertain);
+
+    // Independent sources can name the same selected line. The display
+    // sum must count repeated item admissions, just as the old list does.
+    let mut overlap = read(&lines(&two_requests()));
+    let at = overlap.at(4).unwrap();
+    overlap.lines[at].parts[0].group = Group::Instructions;
+    overlap.requests[1].prompt = Some(4);
+    overlap.requests[1].checkpoint = Some(4);
+    let bytes = u64::from(overlap.lines[at].parts[0].bytes);
+    assert!(bytes > 0);
+    assert_eq!(overlap.display_sent_bytes(1, 4, Some(0)), bytes * 3);
+    check(&overlap);
 }

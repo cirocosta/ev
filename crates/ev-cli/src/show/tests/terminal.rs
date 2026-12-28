@@ -98,7 +98,7 @@ fn concurrent_children_keep_their_own_identity_and_status() {
         events.extend([
             message(&json!({"role":"assistant","tool_calls":[{"id":call,"name":"subagent","arguments":{"task":"hidden arguments"}}]})),
             json!({"type":"delegation","delegation":{"action":"start","call":call,
-                "child":child,"machine":machine,"task":"hidden task","permissions":"full-access","status":"starting"}}),
+                "child":child,"machine":machine,"task":"hidden task","status":"starting"}}),
             result(call, ""),
             json!({"type":"delegation","delegation":{"action":"update","child":child,"status":status}}),
         ]);
@@ -358,7 +358,16 @@ fn saved_approval_metadata_does_not_split_a_process() {
     events.push(end("t", "done", ""));
     let text = history(&events).terminal(72, 1);
     assert!(text.contains("gh pr create [sh1]"), "{text}");
-    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(
+        text.lines()
+            .any(|line| line.trim() == "Tool approval: allowed"),
+        "{text}"
+    );
+    assert!(!text.contains("hidden approval"), "{text}");
+    assert_eq!(
+        text.lines().filter(|line| line.contains("[sh1]")).count(),
+        1
+    );
 }
 
 #[test]
@@ -542,4 +551,16 @@ fn terminal_keeps_each_interruption_skip_and_missing_result() {
         text.contains("skipped") && text.contains("turn interrupted"),
         "{text}"
     );
+}
+
+#[test]
+fn review_regression_shell_replay_keeps_relayed_approval_between_polls() {
+    let mut events = vec![start("t")];
+    events.extend(process("c", &json!({"command":"sleep 1"}), "sh1", None));
+    events.push(json!({"type":"approval", "approval":{"id":"a", "call_id":"c", "tool":"shell", "delegation":"child"}}));
+    events.extend(poll("p", "sh1", Some(7)));
+    events.push(end("t", "done", ""));
+    let text = history(&events).terminal(72, 1);
+    assert!(text.contains("Tool approval requested"), "{text}");
+    assert!(text.contains("exit 7"), "{text}");
 }

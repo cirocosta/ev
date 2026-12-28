@@ -43,7 +43,7 @@ projections, not another authority.
   validates an append, writes and syncs it, applies the event, then
   publishes it. It does not hold the session mutex across provider or tool work.
 - [`State`](../crates/ev-protocol/src/state.rs) is the shared fold for
-  turn, queue, pending approval/question, plan, settings and usage. It
+  turn, queue, pending question, plan, settings and usage. It
   checks known transitions and can skip an unknown newer event.
 - [`AuthoritativeState`](../crates/ev-protocol/src/authority.rs) owns
   stricter server invariants, including workspace readiness, archive and
@@ -165,7 +165,6 @@ field is `review`; for `question.async`, it is `async_question`.
 | `prompt` | The exact instructions and tool specifications of a turn |
 | `message` | One user, assistant, or tool message |
 | `thinking` | Readable reasoning from the provider, kept out of the conversation: `delta` records with the text of one or more provider deltas, then an `end` record for the segment |
-| `approval`, `decision` | A tool call waits for permission; the answer |
 | `question`, `answer` | An `ask` call waits for the reader; the answer |
 | `question.async` | A nonblocking question was posted, changed by a reader operation, or interrupted before a turn took its reply |
 | `compact.attempt`, `compact` | A compaction started or finished; the summary that replaces older messages |
@@ -289,7 +288,7 @@ process is doing it any more. After a restart, recovery appends:
 | --- | --- |
 | A shell process with no recorded end | `shell.lifecycle` with `the server restarted; process exit is unknown` |
 | A tool call with no result | A failed tool `message`: `the turn was interrupted before a result was recorded; the outcome is unknown, check the state` |
-| A pending approval or question | A `decision` that declines, or an `answer` with a reason |
+| A pending question | An `answer` with a reason |
 | An open turn | `turn.end` with status `interrupted` and the error `the server restarted during this turn` |
 | Queued input of a session recorded before its sources that has had no turn | Nothing; the input waits and preparation goes on unless it had failed |
 | Other ordinary queued input that no turn took | `discard` with `the server restarted before this input ran`. A human shell command has its own unstarted reason. |

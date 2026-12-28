@@ -1186,22 +1186,6 @@ impl Hub {
         });
     }
 
-    /// Asks whether `machine` has an assistant, once `after` has passed.
-    pub fn has_assistant(
-        &self,
-        machine: &str,
-        after: std::time::Duration,
-        done: impl FnOnce(Result<bool, RequestError>) + Send + 'static,
-    ) {
-        let asked = self.inner.source.has_assistant(machine.into());
-        self.inner.handle.spawn(async move {
-            if !after.is_zero() {
-                tokio::time::sleep(after).await;
-            }
-            done(asked.await);
-        });
-    }
-
     /// Asks `machine` for its assistant, which it creates on first use.
     pub fn assistant(
         &self,
@@ -1212,8 +1196,7 @@ impl Hub {
         self.inner.handle.spawn(async move { done(asked.await) });
     }
 
-    /// Read the named catalog without opening a chapter. An empty supported
-    /// catalog is distinct from an old server that does not support it.
+    /// Read the named catalog without opening a chapter.
     pub fn assistant_catalog(
         &self,
         machine: &str,

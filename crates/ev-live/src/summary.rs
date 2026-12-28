@@ -1775,7 +1775,7 @@ mod tests {
                 "seq": seq, "time": "2026-10-18T18:20:00Z", "type": "delegation",
                 "delegation": {"action": action, "child": ev_protocol::child_id(&parent, call),
                     "call": call, "task": "Look", "cwd": "/w",
-                    "permissions": "full-access", "status": status}
+                    "status": status}
             }))
             .unwrap();
             let got = follow.push(&e);

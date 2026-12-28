@@ -9,7 +9,6 @@
 //!     "workbench":{"columns":[{"id":1,"tabs":[["mac","0123"]],
 //!                              "active":["mac","0123"],"width":640.0}],
 //!                  "focused":["mac","0123"],"next_id":2,"groups":[]},
-//!     "surfaces":[],
 //!     "sessions":{"v":2,"items":{"mac/0123":{
 //!        "anchor":{"row":123456789,"offset":12.5},"tail":false,
 //!        "folds":{"expanded":[7],"collapsed":[9]}}}}},
@@ -22,13 +21,8 @@
 //! - A tab is untagged, as the old viewer wrote it: a session is
 //!   `["machine","id"]`; `{"owner":KEY,"id":"..."}` is a terminal.
 //!   Files use `{"file":{machine,root,path}}`, and secondary
-//!   views use `{"view":{kind,...}}`. These have no top-level `owner`, so
-//!   older ev-desk versions preserve them as opaque tabs. A shape this version
+//!   views use `{"view":{kind,...}}`. A shape this version
 //!   does not know is kept as [`Tab::Other`].
-//! - `surfaces` is the old viewer's per-session state, which keys folds
-//!   and the scroll position by index into its own rows. Indices mean
-//!   nothing to this viewer, so it never reads them; it preserves the
-//!   stored value on rewrite and writes `[]` when there is none.
 //! - `sessions` is this viewer's: folds and the scroll anchor keyed by row
 //!   id (`u64`, stable across replays), under `"v":2`. A missing `sessions`
 //!   or another `v` reads as empty and is preserved until the first change.
@@ -100,18 +94,7 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub(crate) fn route_session(&self) -> Option<&SessionKey> {
-        match self {
-            Self::FileReference { file, .. } => file.session.as_ref(),
-            Self::ViewReference {
-                view: ViewReference::Files { session, .. },
-                ..
-            } => session.as_ref(),
-            _ => None,
-        }
-    }
-
-    /// Identity excludes extension fields; older file and Files references may omit the session.
+    /// Identity excludes extension fields.
     pub(crate) fn same_resource(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Terminal { owner: a, id: ai }, Self::Terminal { owner: b, id: bi }) => {
@@ -128,7 +111,7 @@ impl Tab {
                     }
                 };
                 a.machine == b.machine
-                    && (a.session.is_none() || b.session.is_none() || a.session == b.session)
+                    && a.session == b.session
                     && root(a) == root(b)
                     && path(a) == path(b)
             }
@@ -155,7 +138,7 @@ impl Tab {
                             session: bk,
                             ..
                         },
-                    ) => a == b && ar == br && (ak.is_none() || bk.is_none() || ak == bk),
+                    ) => a == b && ar == br && ak == bk,
                     (
                         ViewReference::Review {
                             machine: a,
@@ -262,8 +245,7 @@ pub struct FileReference {
     pub machine: String,
     pub root: String,
     pub path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<SessionKey>,
+    pub session: SessionKey,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -302,8 +284,7 @@ pub enum ViewReference {
     Files {
         machine: String,
         root: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        session: Option<SessionKey>,
+        session: SessionKey,
         #[serde(flatten)]
         extra: BTreeMap<String, Value>,
     },
@@ -325,19 +306,6 @@ pub struct Column {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// A session's context dock: a preview it references without a tab.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Group {
-    /// The session.
-    pub owner: SessionKey,
-    /// The previewed file, if any.
-    #[serde(default)]
-    pub dock: Option<SessionKey>,
-    /// Fields this version does not know.
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
-}
-
 /// The arrangement of tabs.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Workbench {
@@ -347,10 +315,7 @@ pub struct Workbench {
     pub focused: Option<Tab>,
     /// The id the next column takes.
     pub next_id: u64,
-    /// The context docks.
-    #[serde(default)]
-    pub groups: Vec<Group>,
-    /// Fields this version does not know.
+    /// Opaque fields, including previously saved `groups`.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -376,12 +341,6 @@ impl Workbench {
             .collect()
     }
 
-    pub(crate) fn has_unknown_topology(&self) -> bool {
-        self.extra.get(TOPOLOGY).is_some_and(|saved| {
-            saved.get("version").and_then(Value::as_u64) != Some(u64::from(TOPOLOGY_VERSION))
-        })
-    }
-
     pub(crate) fn topology(&self) -> Option<SplitTree> {
         let saved = self.extra.get(TOPOLOGY)?;
         let topology = Topology::deserialize(saved).ok()?;
@@ -394,8 +353,7 @@ impl Workbench {
         Some(topology.tree)
     }
 
-    /// Stamp against the final columns, including opaque-only columns brought
-    /// back by compatibility merge. Those columns need not have live leaves.
+    /// Stamp the topology against the columns saved alongside it.
     pub(crate) fn stamp_topology(&mut self, tree: Option<SplitTree>) {
         self.extra.remove(TOPOLOGY);
         if let Some(tree) = tree.filter(needs_topology) {
@@ -663,14 +621,11 @@ fn open_views<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<OpenView>, D::E
 }
 
 /// What the viewer keeps of its window.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     /// Tabs and columns.
     #[serde(default)]
     pub workbench: Workbench,
-    /// The old viewer's per-session state: kept, never read.
-    #[serde(default = "empty_array")]
-    pub surfaces: Value,
     /// Folds and scroll anchors by row id.
     #[serde(default)]
     pub sessions: Sessions,
@@ -699,26 +654,7 @@ pub struct State {
     pub extra: BTreeMap<String, Value>,
 }
 
-fn empty_array() -> Value {
-    Value::Array(Vec::new())
-}
-
-impl Default for State {
-    fn default() -> Self {
-        Self {
-            workbench: Workbench::default(),
-            surfaces: empty_array(),
-            sessions: Sessions::default(),
-            activity_groups: None,
-            home: None,
-            files: Vec::new(),
-            views: Vec::new(),
-            extra: BTreeMap::new(),
-        }
-    }
-}
-
-/// The model, effort and permission mode Home last picked, and the
+/// The model and effort Home last picked, and the
 /// machine they were picked on: picks are a machine's, so another
 /// machine starts from its own defaults. An empty part is not picked.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -730,8 +666,6 @@ pub struct HomePicks {
     pub model: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub effort: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub permission: String,
     /// Sources attached on Home lately, most recent first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent: Vec<RecentSource>,

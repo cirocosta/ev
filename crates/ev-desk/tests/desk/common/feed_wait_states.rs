@@ -1,6 +1,6 @@
 //! named prepared question states for steady-frame allocation checks.
 
-use super::{Rig, approval_waits::Harness, rest::assert_rests, screen};
+use super::{Rig, question_journal::Harness, rest::assert_rests, screen};
 use ev_desk::feed::hit::Hit;
 use serde_json::json;
 

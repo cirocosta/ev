@@ -1843,13 +1843,12 @@ fn a_long_word_in_the_state_line_wraps_inside_the_column() {
         json!({"seq":2,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t"}}),
         json!({"seq":3,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"assistant",
             "tool_calls":[{"id":"c","name":"shell","arguments":{"command":word}}]}}),
-        json!({"seq":4,"time":"2026-10-18T10:00:00Z","type":"approval","approval":{"id":"a","call_id":"c",
-            "tool":"shell","effect":"run a command"}}),
+        json!({"seq":4,"time":"2026-10-18T10:00:00Z","type":"question","question":{"id":"q","call_id":"c","questions":[{"question":word}]}}),
     ];
     let journal = lines.map(|line| line.to_string()).join("\n");
     let rig = details(Rig::with_journal(&journal));
     let geometry = rig.script.handler().geometry();
-    let state = node_from(&rig, "Waiting for your approval", 0.0).expect("the state");
+    let state = node_from(&rig, "Waiting for your answer", 0.0).expect("the state");
     let detail = (0..geometry.len())
         .filter_map(|i| geometry.node(i))
         .find(|n| n.label().contains("unbreakableunbreakable") && n.rect().x > state.x)

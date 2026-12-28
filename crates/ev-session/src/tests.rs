@@ -606,6 +606,8 @@ impl Provider for RetriedReply {
             attempt: 2,
             delay: Duration::from_millis(1),
             error: "stream ended".into(),
+            limit: Some(5),
+            reason: ev_protocol::RetryReason::Transport,
         });
         self.pause(1);
         progress(Progress::Text("the answer".into()));
@@ -817,7 +819,7 @@ fn restart_closes_unknown_tool_outcomes_and_discards_queued_input() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
-fn restart_with_a_legacy_approval_withdraws_it_without_running_the_tool() {
+fn restart_with_a_legacy_approval_does_not_run_the_tool() {
     let script = Script::new(vec![Message {
         role: "assistant".into(),
         text: "continued".into(),
@@ -859,15 +861,13 @@ fn restart_with_a_legacy_approval_withdraws_it_without_running_the_tool() {
     config.runtime = Some(Arc::new(script));
     let manager = Manager::open(config).unwrap();
     let session = manager.get(&id).unwrap();
-    assert_eq!(session.info()["permissions"], "full-access");
     assert_eq!(session.info()["status"], "idle");
     assert!(!root.join("must-not-exist").exists());
     assert!(
         session
             .events()
             .iter()
-            .any(|event| event["decision"]["approval"] == "legacy-approval"
-                && event["decision"]["approved"] == false)
+            .all(|event| event["type"] != "decision")
     );
     session.claim("client").unwrap();
     session.submit("client", input("continue")).unwrap();
@@ -1745,7 +1745,6 @@ fn child_intent_is_durable_results_are_delivered_and_children_can_delegate() {
             Settings {
                 provider: "test".into(),
                 model: "parent".into(),
-                permissions: "full-access".into(),
                 ..Default::default()
             },
             None,
@@ -2117,7 +2116,6 @@ fn failed_assistant_record_recovery_is_exact_and_retains_provider_usage() {
             vec![],
             Settings {
                 provider: "test".into(),
-                permissions: "full-access".into(),
                 ..Default::default()
             },
             None,
@@ -2446,7 +2444,6 @@ fn prompt_sync_failure_prevents_provider_dispatch_and_an_unchanged_prompt_is_rec
     let (_, error) = session.run_loop(
         &Settings {
             provider: "test".into(),
-            permissions: "full-access".into(),
             ..Default::default()
         },
         &AtomicBool::new(false),
@@ -2522,7 +2519,6 @@ printf '%s\n' '{"type":"result","subtype":"success","usage":{"input_tokens":3,"o
                 provider: "claude".into(),
                 model: "claude-sonnet-5-5".into(),
                 effort: "medium".into(),
-                permissions: "full-access".into(),
             },
             None,
         )
@@ -2597,7 +2593,6 @@ fn creating_after_a_torn_empty_header_reuses_the_requested_identity() {
             vec![],
             Settings {
                 provider: "test".into(),
-                permissions: "full-access".into(),
                 ..Default::default()
             },
             None,
@@ -2938,7 +2933,6 @@ fn settings_for_test() -> Settings {
     Settings {
         provider: "test".into(),
         model: "test-model".into(),
-        permissions: "full-access".into(),
         ..Settings::default()
     }
 }
@@ -3335,7 +3329,7 @@ fn a_child_launch_refused_by_shutdown_stays_resumable() {
     let parent_id = text(&session.info(), "id").to_owned();
     let child = ev_protocol::child_id(&parent_id, "call-1");
     let intent = json!({"action":"start","machine":"","child":child,"call":"call-1",
-        "task":"check the fixture","cwd":"","permissions":"full-access","status":"starting"});
+        "task":"check the fixture","cwd":"","status":"starting"});
     {
         let mut owner = lock(&session.inner);
         session

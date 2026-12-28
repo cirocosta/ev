@@ -3,6 +3,6 @@ v [turn] Turn 1  done  17:54:42  "Use the subagent tool on machine xps with the 
   > [tool] Scheduled agent xps · Write the file /tmp/ev-relay-ok.txt containing the word relayed using write_file, then reply DON  3 lines
       [child] c3a1ab727d7818f46ffd0f3433f2227b@xps  done  Write the file /tmp/ev-relay-ok.txt containing the word relayed using write_file, then reply DON
       [out 1+3 preview] subagent c3a1ab727d78 on xps: done in 5s (ev resume c3a1ab727d78) ...
-    [approval] subagent: subagent on xps c3a1ab72: write /tmp/ev-relay-ok.txt  approved  call call_c49a4cf2b6254af385dc90c205db296e (row)  subject {"machine":"xps","task":"Write the file /tmp/ev-relay-ok.txt containing the word relayed using write_file, then reply DONE."}
+    [approval] subagent: subagent on xps c3a1ab72: write /tmp/ev-relay-ok.txt  approved
     [ans p] DONE
     [end] done  Worked for 9.8s  2.1k in / 51 out

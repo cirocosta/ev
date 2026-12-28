@@ -251,10 +251,8 @@ pub(crate) struct Start {
     pub notice: Option<&'static str>,
     /// The machine the session would run on, as the line says.
     pub target: Option<String>,
-    /// Home's settings for the session: model and effort picked, and the
-    /// permission mode (empty: the server's default).
+    /// Home's model and effort picks (empty: the server's defaults).
     pub staged: Staged,
-    pub permission: String,
     /// The picks came from the records and the machine's models have not
     /// been checked against them yet.
     pub picks_unchecked: bool,
@@ -478,11 +476,9 @@ impl Start {
 
     /// The picks Home starts from on the machine it now targets: the
     /// ones last made there, else none, so that machine's defaults apply.
-    /// A permission picked on another machine would override them in the
-    /// create. Restored picks wait for the machine's models to be checked.
+    /// Restored picks wait for the machine's models to be checked.
     pub(crate) fn take_picks(&mut self, saved: Option<&crate::record::workbench::HomePicks>) {
         self.staged = picker::Staged::default();
-        self.permission.clear();
         self.picks_unchecked = false;
         let Some(saved) = saved.filter(|s| self.target.as_deref() == Some(&*s.machine)) else {
             return;
@@ -492,7 +488,6 @@ impl Start {
             model: saved.model.clone(),
             effort: saved.effort.clone(),
         };
-        self.permission.clone_from(&saved.permission);
         self.picks_unchecked = true;
     }
 
@@ -527,7 +522,6 @@ impl Start {
             notice: None,
             target: None,
             staged: Staged::default(),
-            permission: String::new(),
             picks_unchecked: false,
             open: None,
             focus_picker: None,
@@ -1381,7 +1375,7 @@ impl Desk {
             None => format!("Starting a General session on {machine}\u{2026}"),
         };
         // restored picks the machine's models have not confirmed yet are
-        // not sent: the server's defaults apply, and the permission stays
+        // not sent: the server's defaults apply.
         let unchecked = crate::chrome::picker::Staged::default();
         let staged = if start.picks_unchecked {
             &unchecked
@@ -1396,7 +1390,6 @@ impl Desk {
             provider: staged.provider.clone(),
             model: staged.model.clone(),
             effort: staged.effort.clone(),
-            permissions: start.permission.clone(),
             ..Create::default()
         };
         let (mut create, status) = if inputs.is_empty() {
@@ -1410,7 +1403,6 @@ impl Desk {
                     provider: create.provider,
                     model: create.model,
                     effort: create.effort,
-                    permissions: create.permissions,
                 },
             };
             (
@@ -2807,8 +2799,8 @@ impl Desk {
         self.defaults_taken = slot.generation();
         let defaults = slot.load();
         let settings = start.lists_for.as_deref().and_then(|m| defaults.of(m));
-        let (model, effort, permissions) = settings.map_or(("", "", ""), |s| {
-            (s.model.as_str(), s.effort.as_str(), s.permissions.as_str())
+        let (provider, model, effort) = settings.map_or(("", "", ""), |s| {
+            (s.provider.as_str(), s.model.as_str(), s.effort.as_str())
         });
         // what Start sends is what shows: unchecked restored picks wait
         // behind the server's defaults until the machine's models confirm
@@ -2820,13 +2812,10 @@ impl Desk {
             } else {
                 &start.staged
             },
+            provider,
             model,
             effort,
             blocked: &start.blocked,
-            permission: Some(picker::Permission {
-                picked: &start.permission,
-                default: permissions,
-            }),
             // inert while the server prepares the session they went into
             disabled: locked,
             truncate: false,
@@ -3226,7 +3215,6 @@ impl Desk {
             provider: start.staged.provider.clone(),
             model: start.staged.model.clone(),
             effort: start.staged.effort.clone(),
-            permission: start.permission.clone(),
             recent: self
                 .restored
                 .home
@@ -3250,7 +3238,7 @@ impl Desk {
     ) -> bool {
         let mut changed = false;
         // a model picked from the machine's current list is checked; a
-        // permission or an effort alone leaves restored picks waiting
+        // change of effort alone leaves restored picks waiting
         if pick.model.is_some() && start.models.is_some() {
             start.picks_unchecked = false;
         }
@@ -3268,10 +3256,6 @@ impl Desk {
         }
         if let Some(effort) = &pick.effort {
             effort.clone_into(&mut start.staged.effort);
-            changed = true;
-        }
-        if let Some(mode) = &pick.permission {
-            mode.clone_into(&mut start.permission);
             changed = true;
         }
         changed
@@ -3454,20 +3438,16 @@ mod tests {
         let alpha = HomePicks {
             machine: "alpha".into(),
             model: "gpt-b".into(),
-            permission: "full-access".into(),
             ..HomePicks::default()
         };
         let mut start = Start::new(Kind::Home);
         start.target = Some("alpha".into());
         start.take_picks(Some(&alpha));
         assert_eq!(start.staged.model, "gpt-b");
-        assert_eq!(start.permission, "full-access");
         assert!(start.picks_unchecked);
-        // moving to beta drops alpha's permission too: beta's default applies
         start.target = Some("beta".into());
         start.take_picks(Some(&alpha));
         assert!(start.staged.is_empty());
-        assert_eq!(start.permission, "");
         assert!(!start.picks_unchecked);
     }
 
@@ -3482,17 +3462,12 @@ mod tests {
         let mut start = Start::new(Kind::Home);
         start.target = Some("alpha".into());
         start.take_picks(Some(&alpha));
-        let permission = Out {
-            permission: Some("ask".into()),
+        let effort = Out {
+            effort: Some("high".into()),
             ..Out::default()
         };
-        assert!(crate::app::Desk::apply_picks(
-            &mut start,
-            &permission,
-            "",
-            ""
-        ));
-        assert!(start.picks_unchecked, "a permission edit checks no model");
+        assert!(crate::app::Desk::apply_picks(&mut start, &effort, "", ""));
+        assert!(start.picks_unchecked, "an effort edit checks no model");
         // with no list yet, a model pick is not checked either
         let model = Out {
             model: Some(("codex".into(), "gpt-a".into())),

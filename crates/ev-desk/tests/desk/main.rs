@@ -19,11 +19,6 @@ mod inbox_rig;
 mod terminal_support;
 
 // tests, alphabetical
-mod approval;
-mod approval_eviction;
-mod approval_frame_diagnostic;
-mod approval_mcp;
-mod approval_waits;
 mod archives_checks;
 mod archives_page;
 mod archives_running;
@@ -77,7 +72,6 @@ mod feed_follow;
 mod feed_group_edges;
 mod feed_group_failure;
 mod feed_groups;
-mod feed_mcp_scenes;
 mod feed_names;
 mod feed_pan;
 mod feed_place_replay;
@@ -88,8 +82,6 @@ mod feed_shell;
 mod feed_shell_bounds;
 mod feed_tools;
 mod feed_turn_rows;
-mod feed_wait_context;
-mod feed_wait_scenes;
 mod file_close_button;
 mod file_conflict_keeps;
 mod file_conflict_notice;

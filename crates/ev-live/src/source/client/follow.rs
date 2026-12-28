@@ -112,16 +112,15 @@ pub(super) async fn run(
             cancel.clone(),
             |signals| {
                 let mut batch = Batch::now(signals.into_iter().map(Signal::from).collect());
-                // The first connection for another session on this route
-                // shares the existing capability check. A reconnect may be
-                // talking to a replacement server at the same address.
+                // A reconnect may reach a replacement at the same address.
+                // File watches must not reuse the old version in that case.
                 let connected = matches!(batch.signals.first(), Some(Signal::Connected));
                 let reset = matches!(batch.signals.first(), Some(Signal::Reset));
                 let lost = matches!(batch.signals.first(), Some(Signal::Lost(_)));
                 if reset || (connected_once && (connected || lost)) {
                     inner
                         .registry
-                        .reset_capabilities(&session.machine, generation);
+                        .reset_file_route(&session.machine, generation);
                 }
                 if reset || connected {
                     connected_once = connected;

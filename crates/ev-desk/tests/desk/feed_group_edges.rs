@@ -541,20 +541,12 @@ fn folding_a_group_preserves_the_call_result_opened_inside_it() {
 }
 
 #[test]
-fn approvals_questions_notes_and_user_messages_end_a_group_on_screen() {
-    for boundary in ["approval", "question", "note", "user"] {
+fn questions_notes_and_user_messages_end_a_group_on_screen() {
+    for boundary in ["question", "note", "user"] {
         let mut j = turn();
         call(&mut j, "a", json!({"text": "one"}));
         call(&mut j, "b", json!({"text": "two"}));
         match boundary {
-            "approval" => {
-                j.push(
-                    2,
-                    "approval",
-                    json!({"id": "ap", "call_id": "b", "tool": "read_file", "effect": "read b"}),
-                );
-                j.push(2, "decision", json!({"approval": "ap", "approved": true}));
-            }
             "question" => {
                 j.call(
                     2,

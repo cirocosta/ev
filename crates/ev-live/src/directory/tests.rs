@@ -51,10 +51,10 @@ fn unfiltered_visit_matches_the_sidebar_without_replacing_its_filter() {
         &m(),
         &[
             summary("parent", None, Running, 10),
-            summary("child", Some("parent"), Approval, 11),
+            summary("child", Some("parent"), Question, 11),
             summary("visible", None, Idle, 9),
             summary("closed", None, SessionStatus::Closed, 12),
-            summary("closed-child", Some("closed"), Approval, 13),
+            summary("closed-child", Some("closed"), Question, 13),
         ],
     );
     directory.set_filter(Filter {
@@ -98,7 +98,7 @@ fn pending_filter_hiding_matches_published_hiding() {
         &m(),
         &[
             parent,
-            summary("child", Some("parent"), Approval, 11),
+            summary("child", Some("parent"), Question, 11),
             summary("archived", Some("parent"), SessionStatus::Closed, 12),
             summary("other", None, Idle, 13),
         ],
@@ -289,7 +289,7 @@ fn label_choices_share_across_activity_and_unlabeled_membership_changes() {
         organization_labels: Some(Arc::from([])),
         ..Extra::default()
     }));
-    plain.status = Approval;
+    plain.status = Question;
     labeled.status = Idle;
     directory.relist(&m(), &[labeled.clone(), plain.clone()]);
     assert!(Arc::ptr_eq(&kept, &directory.snapshot().label_choices));
@@ -331,7 +331,7 @@ fn m() -> Arc<str> {
     "m".into()
 }
 
-use SessionStatus::{Approval, Idle, Question, Running};
+use SessionStatus::{Idle, Question, Running};
 
 #[test]
 fn orders_by_attention_then_running_then_recency_and_nests_children() {
@@ -343,7 +343,7 @@ fn orders_by_attention_then_running_then_recency_and_nests_children() {
             summary("new", None, Idle, 50),
             summary("run", None, Running, 20),
             summary("ask", None, Question, 1),
-            summary("app", None, Approval, 5),
+            summary("app", None, Question, 5),
             // children sort the same way among their siblings.
             summary("c-old", Some("new"), Idle, 11),
             summary("c-run", Some("new"), Running, 12),
@@ -363,7 +363,7 @@ fn orders_by_attention_then_running_then_recency_and_nests_children() {
         ("orphan", 0),
         ("old", 0),
     ];
-    // attention sorts Approval and Question together, then by recency.
+    // attention sorts questions together, then by recency.
     let got = order(&directory);
     let expected: Vec<(String, u8)> = expected
         .iter()
@@ -384,7 +384,7 @@ fn apply_matches_a_fresh_build_under_random_changes() {
         seed ^= seed << 17;
         seed % n
     };
-    let statuses = [Idle, Running, Approval, Question, SessionStatus::Closed];
+    let statuses = [Idle, Running, Question, Question, SessionStatus::Closed];
     let mut directory = Directory::new();
     let mut model: FxHashMap<String, Summary> = FxHashMap::default();
     for step in 0..6000 {
@@ -479,7 +479,7 @@ fn a_relist_of_50k_with_500_changes_shares_arcs_and_diffs_small() {
         let at = (n * 99 + 7) % 50_000;
         let s = &mut listing[at];
         s.updated_ms += 2_000_000;
-        s.status = if n % 3 == 0 { Approval } else { Running };
+        s.status = if n % 3 == 0 { Question } else { Running };
         changed.insert(s.key.clone());
     }
     directory.relist(&m(), &listing);
@@ -535,7 +535,7 @@ fn an_only_child_stays_nested_but_an_orphan_moves_among_roots() {
         ],
     );
     directory.apply(&[
-        SummaryChange::Upsert(summary("child", Some("parent"), Approval, 6)),
+        SummaryChange::Upsert(summary("child", Some("parent"), Question, 6)),
         SummaryChange::Upsert(summary("orphan", Some("missing"), Running, 5)),
     ]);
     assert_eq!(
@@ -547,7 +547,7 @@ fn an_only_child_stays_nested_but_an_orphan_moves_among_roots() {
             ("leaf".into(), 2),
         ]
     );
-    assert_eq!(directory.rows.get(2).unwrap().status, Approval);
+    assert_eq!(directory.rows.get(2).unwrap().status, Question);
 }
 
 #[test]
@@ -563,7 +563,7 @@ fn moving_a_parent_with_children_does_not_re_sort() {
     assert!(parents.len() > 100);
     for (round, &at) in parents.iter().enumerate() {
         listing[at].updated_ms += 10_000_000 + i64::try_from(round).expect("small");
-        listing[at].status = if round % 2 == 0 { Approval } else { Running };
+        listing[at].status = if round % 2 == 0 { Question } else { Running };
         directory.apply(&[SummaryChange::Upsert(listing[at].clone())]);
     }
     assert_eq!(directory.reorders(), 1, "every move was placed by search");
@@ -669,7 +669,7 @@ fn random_batches_match_a_fresh_build_after_every_batch() {
         seed ^= seed << 17;
         seed % n
     };
-    let statuses = [Idle, Running, Approval, Question, SessionStatus::Closed];
+    let statuses = [Idle, Running, Question, Question, SessionStatus::Closed];
     for names in [12u64, 40] {
         let mut directory = Directory::new();
         let mut model: FxHashMap<String, Summary> = FxHashMap::default();
@@ -827,7 +827,7 @@ fn a_parent_cycle_is_broken_at_its_smallest_key_and_updates_stay_cheap() {
             SummaryChange::Upsert(summary("b", Some("a"), Running, 100 + round)),
             SummaryChange::Upsert(summary("a", Some("c"), Idle, 1 + round)),
             SummaryChange::Upsert(summary("other", None, Idle, round)),
-            SummaryChange::Upsert(summary("leaf", Some("c"), Approval, round)),
+            SummaryChange::Upsert(summary("leaf", Some("c"), Question, round)),
         ]);
     }
     assert_eq!(directory.reorders(), sorts, "no update sorted everything");
@@ -840,7 +840,7 @@ fn a_parent_cycle_is_broken_at_its_smallest_key_and_updates_stay_cheap() {
         &[
             summary("c", Some("b"), Idle, 3),
             summary("a", Some("c"), Idle, 50),
-            summary("leaf", Some("c"), Approval, 49),
+            summary("leaf", Some("c"), Question, 49),
             summary("other", None, Idle, 49),
         ],
     );
@@ -955,7 +955,6 @@ fn a_resting_session_with_a_waiting_question_lists_as_one() {
     for (listed, shown) in [
         ("idle", SessionStatus::Question),
         ("running", SessionStatus::Running),
-        ("approval", SessionStatus::Approval),
         ("closed", SessionStatus::Closed),
     ] {
         let info: ev_client::SessionInfo = serde_json::from_value(serde_json::json!({

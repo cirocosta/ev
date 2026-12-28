@@ -33,11 +33,10 @@ const NAMES: [&str; 13] = [
 fn models() -> Models {
     let models = ["gpt-6.1-sol", "gpt-6.1-terra"];
     Models {
-        models: Vec::new(),
-        efforts: vec!["low".into(), "high".into()],
         providers: vec![Provider {
             name: "codex".into(),
             models: models.map(String::from).into(),
+            efforts: vec!["low".into(), "high".into()],
             model_efforts: models
                 .map(|model| {
                     (
@@ -264,7 +263,6 @@ impl Atlas {
                                                     "gpt-6.1-sol".into(),
                                                 )),
                                                 effort: Some("low".into()),
-                                                ..picker::Out::default()
                                             });
                                         }
                                     }

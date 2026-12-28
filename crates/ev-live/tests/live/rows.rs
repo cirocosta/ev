@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ev_live::row::{Decision, NoteKind, Role, TurnState};
+use ev_live::row::{NoteKind, Role, TurnState};
 use ev_live::{Fold, Folder, Row, RowBody, SessionSnap, Signal, ToolState, Tree};
 use ev_protocol::Event;
 use serde_json::json;
@@ -198,20 +198,8 @@ fn a_tool_call_carries_its_result() {
 }
 
 #[test]
-fn an_approval_and_a_subagent_show_as_rows() {
+fn a_subagent_tool_row_keeps_approval_history_separate() {
     let snap = fold_at_once(&load("approval"));
-    let approval = snap
-        .rows
-        .iter()
-        .find_map(|r| match &*r.body {
-            RowBody::Approval(a) => Some(a),
-            _ => None,
-        })
-        .expect("approval row");
-    assert_eq!(
-        (&*approval.tool, approval.decision),
-        ("subagent", Decision::Approved)
-    );
     let at = snap
         .rows
         .iter()
@@ -221,6 +209,12 @@ fn an_approval_and_a_subagent_show_as_rows() {
         panic!("tool");
     };
     assert_eq!((&*tool.name, tool.state), ("subagent", ToolState::Done));
+    assert!(
+        snap.rows
+            .iter()
+            .any(|row| matches!(&*row.body, RowBody::Approval(a)
+        if a.decision == ev_live::row::Decision::Approved && &*a.tool == "subagent"))
+    );
     assert!(output_of(&snap, at).contains("c3a1ab727d78"));
     let RowBody::Child(child) = &*row(&snap, at + 1).body else {
         panic!("a child row under the call");
@@ -938,4 +932,31 @@ fn an_automatic_input_is_a_line_that_opens_to_its_text() {
         };
         assert!(!turn.prompt.contains("ev schedule"), "{}", turn.prompt);
     }
+}
+
+#[test]
+fn review_regression_saved_approval_does_not_replace_edit_failure() {
+    let events: Vec<Event> = [
+        json!({"type":"session", "session":{"id":"11111111111111111111111111111111", "cwd":"/work"}}),
+        json!({"type":"input", "input":{"id":"i", "mode":"queue", "text":"edit"}}),
+        json!({"type":"turn.start", "turn_start":{"id":"t"}}),
+        json!({"type":"message", "message":{"role":"assistant", "tool_calls":[{"id":"c", "name":"edit_file", "arguments":{"path":"file"}}]}}),
+        json!({"type":"approval", "approval":{"id":"a", "call_id":"c", "tool":"edit_file"}}),
+        json!({"type":"decision", "decision":{"approval":"a", "approved":true}}),
+        json!({"type":"message", "message":{"role":"tool", "tool_call_id":"c", "failed":true, "text":"file not found"}}),
+    ].into_iter().enumerate().map(|(at, mut value)| {
+        value["seq"] = json!(at + 1);
+        value["time"] = json!("2026-10-18T12:00:00Z");
+        serde_json::from_value(value).unwrap()
+    }).collect();
+    let snap = fold_at_once(&events);
+    let tool = snap
+        .rows
+        .iter()
+        .find_map(|row| match &*row.body {
+            RowBody::Tool(tool) => Some(&tool.reason),
+            _ => None,
+        })
+        .expect("edit row");
+    assert_eq!(tool.as_deref(), Some("file not found"));
 }

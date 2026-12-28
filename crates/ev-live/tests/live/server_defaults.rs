@@ -47,7 +47,7 @@ fn a_machines_defaults_are_published_and_wake_a_watching_ui() {
     let (server, hub, woken) = rig();
     server.set_defaults(
         json!({"provider": "claude", "model": "opus", "effort": "high",
-        "permissions": "read-only"}),
+        }),
     );
     let slot = hub.server_defaults();
     assert!(slot.load().of("local").is_none(), "nothing until asked");
@@ -60,13 +60,8 @@ fn a_machines_defaults_are_published_and_wake_a_watching_ui() {
     let defaults = slot.load();
     let local = defaults.of("local").expect("local answered");
     assert_eq!(
-        (
-            &*local.provider,
-            &*local.model,
-            &*local.effort,
-            &*local.permissions
-        ),
-        ("claude", "opus", "high", "read-only")
+        (&*local.provider, &*local.model, &*local.effort),
+        ("claude", "opus", "high")
     );
     assert!(
         woken.load(Ordering::SeqCst) > before,
@@ -78,7 +73,7 @@ fn a_machines_defaults_are_published_and_wake_a_watching_ui() {
 #[test]
 fn a_machine_that_cannot_answer_says_why_and_keeps_the_others() {
     let (server, hub, _woken) = rig();
-    server.set_defaults(json!({"model": "beta", "permissions": "ask"}));
+    server.set_defaults(json!({"model": "beta"}));
     hub.ask_server_defaults("local");
     published(&hub, 0);
     let seen = hub.server_defaults().generation();

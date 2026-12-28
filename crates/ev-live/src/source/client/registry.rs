@@ -13,14 +13,13 @@ use std::time::Duration;
 use ev_client::{Client, Endpoint, Server, Transport};
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
-use tokio::sync::{Notify, OnceCell, watch};
+use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
 use super::ClientConfig;
 
 /// The name the local machine goes by until a discovery names it.
 pub(super) const LOCAL: &str = "local";
-const FILE_RETRY: Duration = Duration::from_secs(30);
 
 /// One machine of the registry.
 pub(super) struct Known {
@@ -34,11 +33,7 @@ pub(super) struct Known {
     pub(super) missing_since: Option<Instant>,
     registration: u64,
     current: Arc<AtomicBool>,
-    capabilities: Arc<OnceCell<Capabilities>>,
-    /// advances on invalidation, not on an optional-capability cache miss
-    capability_epoch: u64,
     file_current: Arc<AtomicBool>,
-    file_retry: Option<Instant>,
     client: Client,
 }
 
@@ -51,22 +46,8 @@ impl Known {
             origin: Arc::clone(&beacon.origin),
             registration: self.registration,
             current: self.current.clone(),
-            capabilities: Arc::clone(&self.capabilities),
-            capability_epoch: self.capability_epoch,
             file_current: Arc::clone(&self.file_current),
-            file_blocked: self.file_retry.is_some(),
         }
-    }
-
-    fn invalidate_capabilities(&mut self) {
-        self.capabilities = Arc::default();
-        self.capability_epoch += 1;
-    }
-
-    fn reset_capabilities(&mut self) {
-        self.invalidate_capabilities();
-        self.file_retry = None;
-        self.reset_file();
     }
 
     fn reset_file(&mut self) {
@@ -98,45 +79,10 @@ pub(super) struct Routed {
     pub(super) origin: Arc<AtomicBool>,
     registration: u64,
     pub(super) current: Arc<AtomicBool>,
-    pub(super) capabilities: Arc<OnceCell<Capabilities>>,
-    capability_epoch: u64,
     pub(super) file_current: Arc<AtomicBool>,
-    pub(super) file_blocked: bool,
-}
-
-/// Keep only the capabilities used by the data plane. The full server
-/// report can also contain a large model catalogue.
-#[derive(Debug)]
-#[allow(clippy::struct_excessive_bools)] // one flag for each capability
-pub(super) struct Capabilities {
-    pub(super) session_inputs: Result<(), ev_client::Error>,
-    pub(super) guarded_answer: bool,
-    pub(super) file_read: bool,
-    pub(super) assistant: bool,
-    pub(super) named_assistants: bool,
-    pub(super) pull_write_viewer: bool,
 }
 
 impl Routed {
-    pub(super) async fn capabilities(&self) -> Result<&Capabilities, ev_client::Error> {
-        self.capabilities
-            .get_or_try_init(|| async {
-                let info = self.transport.info().await?;
-                let has = |name: &str| {
-                    info.api == ev_protocol::API && info.capabilities.iter().any(|cap| cap == name)
-                };
-                Ok(Capabilities {
-                    session_inputs: info.require_session_inputs(),
-                    guarded_answer: has(ev_protocol::GUARDED_ANSWER_CAPABILITY),
-                    file_read: has(ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY),
-                    assistant: has(ev_protocol::ASSISTANT_CAPABILITY),
-                    named_assistants: has(ev_protocol::NAMED_ASSISTANTS_CAPABILITY),
-                    pull_write_viewer: has(ev_protocol::PULL_WRITE_VIEWER_CAPABILITY),
-                })
-            })
-            .await
-    }
-
     /// Resolves when the machine's endpoint generation may have moved;
     /// never when the registry is gone.
     pub(super) async fn moved_wake(&mut self) {
@@ -265,25 +211,6 @@ impl Registry {
         Some(known.routed(beacon))
     }
 
-    /// Recheck a refused capability on the next explicit request. Missing
-    /// optional support is not evidence that the route or its other capabilities changed.
-    pub(super) fn recheck_capabilities(&self, machine: &str, route: &Routed) {
-        let mut state = self.state.lock();
-        if let Some(known) = state.machines.get_mut(machine)
-            && Arc::ptr_eq(&known.capabilities, &route.capabilities)
-        {
-            if known
-                .capabilities
-                .get()
-                .is_some_and(|caps| caps.session_inputs.is_err())
-            {
-                known.invalidate_capabilities();
-            } else {
-                known.capabilities = Arc::default();
-            }
-        }
-    }
-
     pub(super) fn routed(&self, machine: &str) -> Option<Routed> {
         let state = self.state.lock();
         Some(
@@ -294,44 +221,8 @@ impl Registry {
         )
     }
 
-    /// A negative watch capability is retried without polling old file bodies.
-    pub(super) fn routed_file(&self, machine: &str) -> Option<Routed> {
-        {
-            let mut state = self.state.lock();
-            let known = state.machines.get_mut(machine)?;
-            if known
-                .file_retry
-                .is_some_and(|until| Instant::now() >= until)
-            {
-                known.reset_capabilities();
-            }
-        }
-        self.routed(machine)
-    }
-
-    pub(super) fn refuse_file_watch(&self, machine: &str, route: &Routed) {
-        let mut state = self.state.lock();
-        if state
-            .beacons
-            .get(machine)
-            .is_some_and(|beacon| beacon.generation == route.generation)
-            && let Some(known) = state.machines.get_mut(machine)
-            && known.registration == route.registration
-            && known.capability_epoch == route.capability_epoch
-            && Arc::ptr_eq(&known.file_current, &route.file_current)
-        {
-            if route.capabilities.get().is_some_and(|caps| caps.file_read) {
-                // Compare with the probe that admitted the watch, even after a
-                // soft refresh. The server may have changed, including input support.
-                known.invalidate_capabilities();
-            }
-            known.file_retry = Some(Instant::now() + FILE_RETRY);
-            known.reset_file();
-        }
-    }
-
     /// A reconnect can expose a new server at the same endpoint.
-    pub(super) fn reset_capabilities(&self, machine: &str, generation: u64) {
+    pub(super) fn reset_file_route(&self, machine: &str, generation: u64) {
         let mut state = self.state.lock();
         if state
             .beacons
@@ -339,7 +230,7 @@ impl Registry {
             .is_some_and(|beacon| beacon.generation == generation)
             && let Some(known) = state.machines.get_mut(machine)
         {
-            known.reset_capabilities();
+            known.reset_file();
         }
     }
 
@@ -427,21 +318,8 @@ impl Registry {
         })
     }
 
-    /// Whether capability negotiation still belongs to the same route epoch.
-    pub(super) fn holds_capabilities(&self, machine: &str, route: &Routed) -> bool {
-        let state = self.state.lock();
-        state.machines.get(machine).is_some_and(|known| {
-            known.registration == route.registration
-                && known.capability_epoch == route.capability_epoch
-                && state
-                    .beacons
-                    .get(machine)
-                    .is_some_and(|beacon| beacon.generation == route.generation)
-        })
-    }
-
-    pub(super) fn holds_file_capabilities(&self, machine: &str, route: &Routed) -> bool {
-        self.holds_capabilities(machine, route) && route.file_current.load(Ordering::Acquire)
+    pub(super) fn holds_file_route(&self, machine: &str, route: &Routed) -> bool {
+        self.holds_route(machine, route) && route.file_current.load(Ordering::Acquire)
     }
 
     /// The transport and generation of `machine` if its endpoint is not
@@ -574,7 +452,7 @@ impl Registry {
             match state.machines.get_mut(&name) {
                 Some(known) if known.client.endpoint() == server.client.endpoint() => {
                     if known.missing_since.take().is_some() {
-                        known.reset_capabilities();
+                        known.reset_file();
                         changed = true;
                     }
                 }
@@ -583,7 +461,7 @@ impl Registry {
                     if let Ok(transport) = server.client.transport() {
                         known.current.store(false, Ordering::Release);
                         known.current = Arc::new(AtomicBool::new(true));
-                        known.reset_capabilities();
+                        known.reset_file();
                         known.transport = transport;
                         known.client = server.client;
                         known.generation += 1;
@@ -609,10 +487,7 @@ impl Registry {
                                 missing_since: None,
                                 registration,
                                 current: Arc::new(AtomicBool::new(true)),
-                                capabilities: Arc::default(),
-                                capability_epoch: 0,
                                 file_current: Arc::new(AtomicBool::new(true)),
-                                file_retry: None,
                                 client: server.client,
                             },
                         );
@@ -766,54 +641,8 @@ mod tests {
         assert!(registry.transcript_route("remote", &origin).is_none());
     }
 
-    #[tokio::test]
-    async fn declining_on_an_old_server_does_not_invalidate_an_unrelated_supported_request() {
-        let registry = Registry::new();
-        registry.found(
-            vec![Server {
-                machine: "remote".into(),
-                client: Client::from_url("http://127.0.0.1:1234", "regression").unwrap(),
-                local: false,
-                host: None,
-                build: String::new(),
-            }],
-            Instant::now(),
-        );
-        let decline = registry.routed("remote").unwrap();
-        let send = registry.routed("remote").unwrap();
-        decline
-            .capabilities
-            .set(super::Capabilities {
-                session_inputs: Ok(()),
-                guarded_answer: false,
-                file_read: false,
-                assistant: false,
-                named_assistants: false,
-                pull_write_viewer: false,
-            })
-            .unwrap();
-        assert!(send.capabilities().await.unwrap().session_inputs.is_ok());
-        assert!(!decline.capabilities().await.unwrap().guarded_answer);
-
-        // Schedule the refusal between the unrelated probe and its route check.
-        registry.recheck_capabilities("remote", &decline);
-        assert!(registry.holds_route("remote", &send));
-        assert!(registry.holds_capabilities("remote", &send));
-
-        let retry = registry.routed("remote").unwrap();
-        assert!(retry.capabilities.get().is_none(), "retry must probe again");
-        registry.recheck_capabilities("remote", &decline);
-        assert!(Arc::ptr_eq(
-            &retry.capabilities,
-            &registry.routed("remote").unwrap().capabilities
-        ));
-        registry.reset_capabilities("remote", send.generation);
-        assert!(!registry.holds_capabilities("remote", &send));
-        assert!(!registry.holds_capabilities("remote", &retry));
-    }
-
     #[test]
-    fn capability_cache_expires_on_reconnect_and_route_replacement() {
+    fn file_route_expires_on_reconnect_and_route_replacement() {
         let server = |address| Server {
             machine: "remote".to_owned(),
             client: Client::from_url(address, "regression").unwrap(),
@@ -827,90 +656,26 @@ mod tests {
         let first = registry.routed("remote").unwrap();
         let file = crate::FolderRoute(Arc::clone(&first.file_current));
         let directory = registry.registered_route("remote").unwrap();
-        assert!(registry.holds_capabilities("remote", &first));
-        registry.reset_capabilities("remote", first.generation);
-        assert!(!registry.holds_capabilities("remote", &first));
+        assert!(registry.holds_route("remote", &first));
+        registry.reset_file_route("remote", first.generation);
+        assert!(!registry.holds_file_route("remote", &first));
         assert!(!file.is_current(), "a held file result must become stale");
         assert!(
             directory.is_current(),
             "the unrelated directory route stays current"
         );
         let reconnected = registry.routed("remote").unwrap();
-        assert!(registry.holds_capabilities("remote", &reconnected));
+        assert!(registry.holds_route("remote", &reconnected));
         registry.found(vec![server("http://127.0.0.1:1235")], now);
-        assert!(!registry.holds_capabilities("remote", &reconnected));
+        assert!(!registry.holds_route("remote", &reconnected));
         // A late reset from the old generation must not invalidate the replacement.
         let replacement = registry.routed("remote").unwrap();
-        registry.reset_capabilities("remote", reconnected.generation);
-        assert!(registry.holds_capabilities("remote", &replacement));
+        registry.reset_file_route("remote", reconnected.generation);
+        assert!(registry.holds_file_route("remote", &replacement));
         registry.found(Vec::new(), now);
         registry.found(vec![server("http://127.0.0.1:1235")], now);
-        assert!(!registry.holds_capabilities("remote", &replacement));
-        assert!(registry.holds_capabilities("remote", &registry.routed("remote").unwrap()));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn unsupported_file_watch_rechecks_without_repeated_file_requests() {
-        let registry = Registry::new();
-        let server = Server {
-            machine: "remote".into(),
-            client: Client::from_url("http://127.0.0.1:1234", "regression").unwrap(),
-            local: false,
-            host: None,
-            build: String::new(),
-        };
-        registry.found(vec![server], Instant::now());
-        let initial = registry.routed_file("remote").unwrap();
-        let decline = registry.routed("remote").unwrap();
-        initial
-            .capabilities
-            .set(super::Capabilities {
-                session_inputs: Ok(()),
-                guarded_answer: false,
-                file_read: true,
-                assistant: false,
-                named_assistants: false,
-                pull_write_viewer: false,
-            })
-            .unwrap();
-        assert!(initial.capabilities().await.unwrap().file_read);
-        assert!(!decline.capabilities().await.unwrap().guarded_answer);
-
-        // A refused decline rotates the probe after the watch was admitted,
-        // but before the reply contradicts its positive file capability.
-        registry.recheck_capabilities("remote", &decline);
-        let preflight = registry.routed("remote").unwrap();
-        assert!(preflight.capabilities.get().is_none());
-        assert!(registry.holds_file_capabilities("remote", &initial));
-        registry.refuse_file_watch("remote", &initial);
-        let blocked = registry.routed_file("remote").unwrap();
-        assert!(blocked.file_blocked, "the contradiction must start backoff");
-        assert!(!registry.holds_capabilities("remote", &preflight));
-        assert!(!initial.file_current.load(Ordering::Acquire));
-        tokio::time::advance(FILE_RETRY.checked_sub(Duration::from_millis(1)).unwrap()).await;
-        assert!(registry.routed_file("remote").unwrap().file_blocked);
-        tokio::time::advance(Duration::from_millis(1)).await;
-        let retried = registry.routed_file("remote").unwrap();
-        assert!(!retried.file_blocked);
-        assert!(!Arc::ptr_eq(&initial.capabilities, &retried.capabilities));
-        assert!(!blocked.file_current.load(Ordering::Acquire));
-        retried
-            .capabilities
-            .set(super::Capabilities {
-                session_inputs: Ok(()),
-                guarded_answer: true,
-                file_read: true,
-                assistant: false,
-                named_assistants: false,
-                pull_write_viewer: false,
-            })
-            .unwrap();
-        assert!(retried.capabilities().await.unwrap().file_read);
-
-        // Another reply from the original watch can't poison the fresh retry.
-        registry.refuse_file_watch("remote", &initial);
-        assert!(registry.holds_file_capabilities("remote", &retried));
-        assert!(!registry.routed_file("remote").unwrap().file_blocked);
+        assert!(!registry.holds_file_route("remote", &replacement));
+        assert!(registry.holds_route("remote", &registry.routed("remote").unwrap()));
     }
 
     #[test]

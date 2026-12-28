@@ -317,15 +317,6 @@ fn completed_upload_is_not_published_after_the_session_is_replaced() {
 }
 
 #[test]
-fn missing_input_capability_refuses_upload_without_posting() {
-    let (server, hub, key, _slot) = rig();
-    server.set_capabilities(&[]);
-    assert!(uploaded(&hub, &key, image("old.png", 3)).0.is_err());
-    assert!(server.seen_where("POST", "/v1/sessions/s1/").is_empty());
-    hub.shutdown();
-}
-
-#[test]
 fn a_session_that_is_not_open_fails_the_command_after_the_uploads() {
     let (_server, hub, key, _slot) = rig();
     let attachments = chips(&hub, &key, vec![image("big.png", 7), image("three.png", 9)]);

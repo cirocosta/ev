@@ -41,12 +41,9 @@ impl Ui<'_> {
         self.read_files(command, move |client, id| {
             match client.file_change(id, &cwd, &name) {
                 Ok(Some(file)) => Ok(Update::Patch(patch::detail(&cwd, &file, all, width))),
-                Ok(None) => Ok(Update::Print("No recorded edits for this path in this session.".into())),
-                Err(ev_client::Error::Refused { status: 404, code, text, .. })
-                    if code == "not_found" && text == "unknown API route" =>
-                {
-                    Ok(Update::Print("This server does not support single-file patches. Use /edits to list recorded changes.".into()))
-                }
+                Ok(None) => Ok(Update::Print(
+                    "No recorded edits for this path in this session.".into(),
+                )),
                 Err(error) => Err(error.into()),
             }
         })

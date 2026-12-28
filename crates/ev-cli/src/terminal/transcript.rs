@@ -93,17 +93,7 @@ impl TerminalTranscript {
                     let text = prompts(question, answer.as_ref(), turn.end.is_some());
                     self.write(out, Kind::Report, text)?;
                 }
-                Item::Approval {
-                    approval, decision, ..
-                } if approval.call_id.is_empty() => {
-                    let text = match decision {
-                        Some(decision) if decision.approved => "Tool approval: allowed",
-                        Some(decision) if decision.reason.is_empty() => "Tool approval: declined",
-                        Some(_) => "Tool approval: not granted",
-                        None => "Tool approval requested",
-                    };
-                    self.write(out, Kind::Report, text.into())?;
-                }
+                Item::Approval { decision, .. } => self.approval(out, decision.as_ref())?,
                 Item::Tool(tool) => {
                     // The card says more than a bare "ask". Keep exceptional
                     // results and calls without a matching adjacent card.
@@ -123,6 +113,7 @@ impl TerminalTranscript {
                     } else {
                         self.columns
                     };
+                    let before_polls = items.as_slice();
                     let row = compact::recorded_row(
                         tool,
                         &mut items,
@@ -132,6 +123,12 @@ impl TerminalTranscript {
                     );
                     let row = if nested { feed::nested(&row) } else { row };
                     self.write(out, Kind::Detail, row)?;
+                    // Polls can merge into the tool row; their history cannot.
+                    for item in &before_polls[..before_polls.len() - items.len()] {
+                        if let Item::Approval { decision, .. } = item {
+                            self.approval(out, decision.as_ref())?;
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -142,6 +139,20 @@ impl TerminalTranscript {
             self.write(out, Kind::Attention, outcome.error().into())?;
         }
         Ok(())
+    }
+
+    fn approval(
+        &mut self,
+        out: &mut impl Write,
+        decision: Option<&ev_protocol::Decision>,
+    ) -> io::Result<()> {
+        let text = match decision {
+            Some(decision) if decision.approved => "Tool approval: allowed",
+            Some(decision) if decision.reason.is_empty() => "Tool approval: declined",
+            Some(_) => "Tool approval: not granted",
+            None => "Tool approval requested",
+        };
+        self.write(out, Kind::Report, text.into())
     }
 }
 

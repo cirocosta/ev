@@ -499,13 +499,6 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source starts no sessions")) })
     }
 
-    /// Whether the machine's server has an assistant. An answer that did
-    /// not come is an error, not no.
-    fn has_assistant(&self, machine: Arc<str>) -> BoxFuture<'static, Result<bool, RequestError>> {
-        let _ = machine;
-        Box::pin(async { Ok(false) })
-    }
-
     /// The machine's assistant: its one lasting session, which the server
     /// creates on first use.
     fn assistant(
@@ -516,12 +509,12 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source has no assistant")) })
     }
 
-    /// Passive named catalog; `None` means the source does not support it.
+    /// Read the named catalog without opening any chapters.
     fn assistant_catalog(
         &self,
         _machine: Arc<str>,
     ) -> BoxFuture<'static, Result<crate::AssistantCatalog, RequestError>> {
-        Box::pin(async { Ok(None) })
+        Box::pin(async { Err(RequestError::new("this source has no named assistants")) })
     }
 
     fn create_assistant(

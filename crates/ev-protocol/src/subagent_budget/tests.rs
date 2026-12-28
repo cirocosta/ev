@@ -88,7 +88,7 @@ fn direct_intent(state: &mut AuthoritativeState, call: &str, marked: bool) {
         json!({
             "action":"start", "child":crate::child_id(&state.view.session.id, call),
             "call":call, "machine":"remote", "task":"old task", "cwd":"/tmp",
-            "permissions":"full-access", "status":"starting", "tree_budget":marked,
+            "status":"starting", "tree_budget":marked,
         }),
     );
     accept(state, &raw);

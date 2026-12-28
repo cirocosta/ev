@@ -101,7 +101,7 @@ fn project(lines: &[bytes::Bytes], entries: &[(usize, &Run)], status: &str, rows
             _ => {}
         }
     }
-    if !active_turn.is_empty() && matches!(status, "approval" | "question") {
+    if !active_turn.is_empty() && status == "question" {
         for index in in_turn {
             rows[index]["needs_attention"] = json!(true);
         }
@@ -142,7 +142,7 @@ mod tests {
         let mut rows = [json!({"delivery":"unknown"})];
         project(&lines[..2], entries, "idle", &mut rows);
         assert_eq!(rows[0], json!({"delivery":"queued"}));
-        project(&lines[..4], entries, "approval", &mut rows);
+        project(&lines[..4], entries, "question", &mut rows);
         assert_eq!(
             rows[0],
             json!({"delivery":"delivered","delivery_seq":4,"turn":"scheduled","needs_attention":true})

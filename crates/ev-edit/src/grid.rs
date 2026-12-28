@@ -157,7 +157,25 @@ impl LineMap {
     /// The column of byte `offset` (a position in the line): the start of
     /// the character there, or the line's width at its end.
     pub fn col_at_byte(&self, buf: &Buffer, offset: usize) -> usize {
+        self.column_at(buf, offset.clamp(self.start, self.end), None)
+    }
+
+    /// Maps successive byte offsets on this line, starting from the previous
+    /// exact column when it is nearer than the stock chunk checkpoint.
+    /// A backward request falls back to the usual lookup.
+    pub(crate) fn col_at_byte_after(
+        &self,
+        buf: &Buffer,
+        offset: usize,
+        previous: &mut Option<(usize, usize)>,
+    ) -> usize {
         let offset = offset.clamp(self.start, self.end);
+        let col = self.column_at(buf, offset, *previous);
+        *previous = Some((offset, col));
+        col
+    }
+
+    fn column_at(&self, buf: &Buffer, offset: usize, previous: Option<(usize, usize)>) -> usize {
         if offset == self.end {
             return self.cols;
         }
@@ -170,6 +188,12 @@ impl LineMap {
             let (b, c) = self.checkpoints[i - 1];
             at += b as usize;
             col = c as usize;
+        }
+        if let Some((byte, column)) = previous
+            && (at..=offset).contains(&byte)
+        {
+            at = byte;
+            col = column;
         }
         while at < offset {
             let piece = buf.chunk_piece(at, offset);
@@ -272,5 +296,40 @@ mod tests {
             "1 MiB line map: build {build:?}, two lookups {:?}",
             t.elapsed()
         );
+    }
+
+    #[test]
+    fn successive_columns_match_independent_lookup_across_chunks_and_gaps() {
+        let content = format!(
+            "{}{}{}",
+            "aé\t界e\u{301}\u{7f}".repeat(900),
+            "\u{301}".repeat(4096),
+            "x\tyé"
+        );
+        let doc = format!("header\n{content}\r\nlast");
+        let buf = Buffer::new(&doc);
+        let map = LineMap::build(&buf, 1);
+        let offsets: Vec<_> = content
+            .char_indices()
+            .map(|(i, _)| map.start + i)
+            .chain(std::iter::once(map.end))
+            .collect();
+        let mut cursor = None;
+        for &offset in offsets
+            .iter()
+            .chain(offsets.iter().rev())
+            .chain(offsets.iter().step_by(137))
+        {
+            let expected = map.col_at_byte(&buf, offset);
+            assert_eq!(map.col_at_byte_after(&buf, offset, &mut cursor), expected);
+            assert_eq!(map.col_at_byte_after(&buf, offset, &mut cursor), expected);
+        }
+        // A large gap must still start from the usual nearer checkpoint.
+        for offset in [map.start, map.end - 5, map.start + 1, map.end, map.end + 1] {
+            assert_eq!(
+                map.col_at_byte_after(&buf, offset, &mut cursor),
+                map.col_at_byte(&buf, offset)
+            );
+        }
     }
 }

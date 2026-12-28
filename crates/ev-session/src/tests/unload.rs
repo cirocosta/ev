@@ -388,7 +388,7 @@ fn each_idle_gate_keeps_a_session_loaded() {
                     o,
                     "delegation",
                     "delegation",
-                    json!({"action":"start","call":"call","task":"test","permissions":"ask",
+                    json!({"action":"start","call":"call","task":"test",
                         "child":ev_protocol::child_id(&o.state.view.session.id, "call"),"status":"starting"}),
                     AppendClass::Normal,
                 )

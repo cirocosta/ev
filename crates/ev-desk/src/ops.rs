@@ -177,9 +177,7 @@ impl Desk {
                 self.start_checks(key);
             }
         }
-        let resource = crate::panes::Resource::Session(serial);
-        self.claim_resource(resource);
-        resource
+        crate::panes::Resource::Session(serial)
     }
 
     fn admit_draft_reads(&mut self) {
@@ -741,7 +739,6 @@ impl Desk {
                 && summary.parent.is_none()
                 && seen.unread(summary);
             let rank = match mark_of(summary, &row.descendants, false, unread) {
-                Mark::Approval => 0,
                 Mark::Question => 1,
                 Mark::NewResult => 2,
                 _ => return,
@@ -753,7 +750,6 @@ impl Desk {
         // the assistants have rows of their own, in the header
         for summary in snap.assistants.iter() {
             let rank = match summary.status {
-                ev_live::SessionStatus::Approval => 0,
                 ev_live::SessionStatus::Question => 1,
                 _ => continue,
             };
@@ -1100,7 +1096,6 @@ impl Desk {
                         self.created(&id, answer);
                     }
                 }
-                Mail::HasAssistant(machine, ask, has) => self.has_assistant(&machine, ask, has),
                 Mail::Assistant(machine, ask, number, answer) => {
                     self.assistant_answer(&machine, ask, number, answer);
                 }

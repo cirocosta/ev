@@ -653,12 +653,13 @@ impl View {
                 }
                 let from = matches.partition_point(|m| m.end <= lo);
                 let y = top + row as f32 * self.lh;
+                let mut previous_col = None;
                 for (index, range) in matches.iter().enumerate().skip(from) {
                     if range.start >= hi {
                         break;
                     }
-                    let a = map.col_at_byte(buf, range.start.max(start));
-                    let b = map.col_at_byte(buf, range.end.min(end));
+                    let a = map.col_at_byte_after(buf, range.start.max(start), &mut previous_col);
+                    let b = map.col_at_byte_after(buf, range.end.min(end), &mut previous_col);
                     let rect = Rect::new(
                         x + (a - col) as f32 * self.cw,
                         y,

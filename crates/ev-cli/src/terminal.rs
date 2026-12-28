@@ -52,9 +52,7 @@ use ev_protocol::{
     TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START,
 };
 
-use crate::app::{
-    App, Located, claim, release, release_soon, require_session_inputs, session_incarnation,
-};
+use crate::app::{App, Located, claim, release, release_soon, session_incarnation};
 use crate::{Error, Result, args::Args};
 
 // the server will repeat a refusal, so retrying the same input cannot help.
@@ -65,7 +63,7 @@ fn definitive_refusal(error: &Error) -> bool {
     )
 }
 
-/// A queued command must not inherit a new connection's capabilities.
+/// A queued command must not run on a new connection.
 struct SetupFence(Arc<AtomicU64>, u64);
 
 impl SetupFence {
@@ -147,7 +145,6 @@ enum Update {
         notice: SettingsNotice,
     },
     ImplementationAttempt(Box<Input>, String),
-    InputCapabilities(u64, Result<()>),
     Closed,
     Voice(Box<ev_client::VoiceSignal>),
     WatchVoice(Client),
@@ -313,8 +310,7 @@ struct Ui<'a> {
     controller: String,
     state: ev_protocol::State,
     retry_input: Option<Input>,
-    input_capability_ready: bool,
-    input_capability_epoch: Arc<AtomicU64>,
+    setup_epoch: Arc<AtomicU64>,
     input_guards: HashMap<String, String>,
     retry_input_uncertain: bool,
     shell: Option<shell::Attempt>,
@@ -568,8 +564,7 @@ impl<'a> Ui<'a> {
             controller,
             state: ev_protocol::State::default(),
             retry_input: None,
-            input_capability_ready: !passive,
-            input_capability_epoch: Arc::default(),
+            setup_epoch: Arc::default(),
             input_guards: HashMap::new(),
             retry_input_uncertain: false,
             shell: None,
@@ -1047,8 +1042,7 @@ impl<'a> Ui<'a> {
             }
             Update::Located(target) => {
                 let (client, session, machine) = *target;
-                self.input_capability_ready = !self.passive;
-                self.input_capability_epoch.fetch_add(1, Ordering::AcqRel);
+                self.setup_epoch.fetch_add(1, Ordering::AcqRel);
                 if client.endpoint() != self.client.endpoint() {
                     self.forget_shell();
                 }
@@ -1056,14 +1050,6 @@ impl<'a> Ui<'a> {
                 self.client = client;
                 self.args.set_remote(machine);
                 self.switch(session)?;
-            }
-            Update::InputCapabilities(epoch, result) => {
-                if epoch == self.input_capability_epoch.load(Ordering::Acquire) {
-                    self.input_capability_ready = result.is_ok();
-                    if let Err(error) = result {
-                        self.print(&format!("ev: input capability check failed: {error}"))?;
-                    }
-                }
             }
             Update::ImplementationAttempt(input, guard) => {
                 if !self.input_seen(&input.id) {
@@ -1083,9 +1069,6 @@ impl<'a> Ui<'a> {
         match signal {
             Signal::Connected if self.reconnect == Reconnect::Disconnected => {
                 self.reconnect = Reconnect::Replaying;
-                if !self.passive {
-                    self.refresh_input_capabilities();
-                }
                 self.print("ev: reconnected")?;
             }
             Signal::Connected | Signal::KeepAlive => return Ok(Paint::Unchanged),
@@ -1126,8 +1109,7 @@ impl<'a> Ui<'a> {
     }
 
     fn disconnect(&mut self) {
-        self.input_capability_ready = false;
-        self.input_capability_epoch.fetch_add(1, Ordering::AcqRel);
+        self.setup_epoch.fetch_add(1, Ordering::AcqRel);
         self.reconnect = Reconnect::Disconnected;
     }
 
@@ -1279,8 +1261,8 @@ impl<'a> Ui<'a> {
 
     fn setup_fence(&self) -> SetupFence {
         SetupFence(
-            self.input_capability_epoch.clone(),
-            self.input_capability_epoch.load(Ordering::Acquire),
+            self.setup_epoch.clone(),
+            self.setup_epoch.load(Ordering::Acquire),
         )
     }
 
@@ -1299,24 +1281,9 @@ impl<'a> Ui<'a> {
                 .is_none_or(|guard| self.state.session.incarnation.as_ref() == Some(guard))
     }
 
-    fn refresh_input_capabilities(&self) {
-        let epoch = self.input_capability_epoch.load(Ordering::Acquire);
-        let report = self.reporter();
-        self.action(Lane::Normal, move |client, _| {
-            report(Update::InputCapabilities(
-                epoch,
-                require_session_inputs(&client),
-            ));
-            Ok(None)
-        });
-    }
-
     fn input_guard(&self, input: Option<&Input>) -> Result<String> {
-        if !self.input_capability_ready {
-            return Err(Error::Message(
-                "input capability is not confirmed after reconnect. Resume the session to retry"
-                    .into(),
-            ));
+        if self.passive || self.reconnect != Reconnect::None {
+            return Err(Error::Message("session is not ready for input".into()));
         }
         if let Some(guard) = input.and_then(|input| self.input_guards.get(&input.id)) {
             return Ok(guard.clone());

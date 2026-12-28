@@ -793,7 +793,6 @@ fn work_settings(config: &Config) -> Result<ev_protocol::Settings, Error> {
         provider: a.connection.clone(),
         model,
         effort: a.effort.clone(),
-        permissions: "full-access".into(),
     })
 }
 pub(crate) fn codex_model<'a>(connection: &'a Connection, model: &'a str) -> &'a str {

@@ -50,7 +50,6 @@ impl Fixture {
                 root.to_str().unwrap(),
                 Vec::new(),
                 Settings {
-                    permissions: "ask".into(),
                     ..Settings::default()
                 },
                 None,
@@ -644,7 +643,6 @@ fn start_top(
     let cancel = fixture.cancel.clone();
     thread::spawn(move || {
         let settings = Settings {
-            permissions: "full".into(),
             ..Settings::default()
         };
         session

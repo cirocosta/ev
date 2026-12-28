@@ -728,8 +728,8 @@ fn a_wait_left_open_by_a_restart_says_how_to_wait_again() {
 }
 
 #[test]
-fn children_have_full_access_locally_and_remotely_despite_legacy_parent_mode() {
-    let directory = std::env::temp_dir().join(format!("ev-read-only-children-{}", new_id()));
+fn children_execute_tools_locally_and_remotely() {
+    let directory = std::env::temp_dir().join(format!("ev-child-execution-{}", new_id()));
     fs::create_dir(&directory).unwrap();
     let router = Arc::new(Router::default());
     let machines = Arc::new(Machines::default());
@@ -754,17 +754,15 @@ fn children_have_full_access_locally_and_remotely_despite_legacy_parent_mode() {
             Settings {
                 provider: "test".into(),
                 model: "reviewer".into(),
-                permissions: "read-only".into(),
                 ..Default::default()
             },
             None,
         )
         .unwrap();
-    // a task cannot ask for more: the tool takes no permissions.
     let start = |model: &str, machine: &str| ToolCall {
         id: model.into(),
         name: "subagent".into(),
-        arguments: json!({"task":"write the file","cwd":directory,"provider":"test","model":model,"machine":machine,"permissions":"full-access"}),
+        arguments: json!({"task":"write the file","cwd":directory,"provider":"test","model":model,"machine":machine}),
     };
     script("reviewer").reply(Message {
         role: "assistant".into(),
@@ -784,16 +782,9 @@ fn children_have_full_access_locally_and_remotely_despite_legacy_parent_mode() {
         let delegations = owner.state.view.delegations();
         delegations.len() == 2 && delegations.iter().all(|d| d.delivered)
     });
-    for delegation in lock(&parent.inner).state.view.delegations() {
-        assert_eq!(delegation.permissions, "full-access");
-    }
     for (model, manager) in [("remote", &far), ("local", &near)] {
         let child = manager.get(&child_of(&parent, model)).unwrap();
         let events = child.events();
-        assert_eq!(
-            events[0]["session"]["settings"]["permissions"], "full-access",
-            "{model}"
-        );
         let written = result_of(&child, "write");
         assert_eq!(written["failed"], false, "{model}: {written}");
         assert!(!events.iter().any(|e| text(e, "type") == "approval"));
@@ -832,7 +823,6 @@ fn a_wait_names_a_remote_child_that_finishes_first() {
             Settings {
                 provider: "test".into(),
                 model: "waiter".into(),
-                permissions: "full-access".into(),
                 ..Default::default()
             },
             None,
@@ -1096,7 +1086,6 @@ fn a_scoped_task_reaches_a_child_here_and_on_another_machine_alike() {
             Settings {
                 provider: "test".into(),
                 model: "lead".into(),
-                permissions: "full-access".into(),
                 ..Default::default()
             },
             None,

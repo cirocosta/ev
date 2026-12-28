@@ -10,7 +10,7 @@ use ev_protocol::{Answer, Input, Question};
 use super::history::{Entry, GoalTarget};
 use super::requests::{Failure, Lane, PendingReply, no_session};
 use super::{Envelope, ForkAttempt, Reconnect, SettingsNotice, Ui, Update, replies, submit_input};
-use crate::app::{claim, require_session_inputs, session_incarnation};
+use crate::app::{claim, session_incarnation};
 use crate::selection::single_line;
 use crate::{Error, Result};
 
@@ -1411,7 +1411,6 @@ impl Ui<'_> {
         self.navigate(move |_, _| {
             let (client, session, machine) = app.locate_reusing_server(&args, &prefix)?;
             if !args.flag("observe") {
-                require_session_inputs(&client)?;
                 fence.check()?;
                 claim(&client, &session.id, session_incarnation(&session)?)?;
             }
@@ -1686,8 +1685,11 @@ mod tests {
     #[test]
     fn the_catalog_warning_names_a_few_and_counts_the_rest() {
         let models = ev_client::Models {
-            models: (0..400).map(|n| format!("model-{n}")).collect(),
-            ..Default::default()
+            providers: vec![ev_client::Provider {
+                name: "codex".into(),
+                models: (0..400).map(|n| format!("model-{n}")).collect(),
+                ..Default::default()
+            }],
         };
         let change = command::Configure {
             model: "typo".into(),

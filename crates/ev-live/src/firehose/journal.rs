@@ -83,10 +83,6 @@ enum Step {
     TurnStart,
     Prompt,
     Call,
-    /// The approval a call waits for.
-    Approval,
-    /// Its decision: the wait, once live.
-    Decision,
     /// The question an `ask` call puts.
     Ask,
     /// Its answer: the wait, once live.
@@ -101,13 +97,11 @@ enum Step {
 /// approval wins when both are due). Zero is never.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Waits {
-    pub(crate) approval_every: u32,
     pub(crate) question_every: u32,
 }
 
 /// What a wait was resolved with.
 enum Resolution {
-    Decision { approved: bool, reason: String },
     Reply(Vec<Reply>),
 }
 
@@ -135,7 +129,7 @@ impl Templates {
                 "session": {"id": "", "cwd": "", "instructions": "", "instruction_sources": [],
                     "skills": [], "parent": null,
                     "settings": {"provider": "codex", "model": "gpt-5.5",
-                        "permissions": "full-access", "effort": "high"}}})),
+                        "effort": "high"}}})),
             input: template(json!({"seq": 1, "time": when, "type": "input",
                 "input": {"id": "", "mode": "queue", "text": ""}})),
             turn_start: template(json!({"seq": 1, "time": when, "type": "turn.start",
@@ -202,8 +196,6 @@ pub(crate) struct Journal {
     goal: Option<ev_protocol::Goal>,
     /// The text of the turn's prompt.
     prompt: String,
-    /// The last call's approval was denied: its result says so.
-    denied: bool,
     /// The text streamed since the last assistant message.
     streamed: String,
     /// Persisted events whose turn has started, for tests.
@@ -240,7 +232,6 @@ impl Journal {
             settings: (String::new(), "synthetic".into(), String::new()),
             goal: None,
             prompt: String::new(),
-            denied: false,
             streamed: String::new(),
             turns: 0,
             calls: 0,
@@ -277,7 +268,7 @@ impl Journal {
 
     /// Whether the journal is blocked on a decision or an answer.
     pub(crate) fn waiting(&self) -> bool {
-        self.live && self.resolution.is_none() && matches!(self.step, Step::Decision | Step::Reply)
+        self.live && self.resolution.is_none() && matches!(self.step, Step::Reply)
     }
 
     /// The sequence number of the last persisted event made.
@@ -360,17 +351,6 @@ impl Journal {
         out: &mut Vec<Signal>,
     ) -> Result<(), String> {
         match command {
-            Command::Decide {
-                approval,
-                approved,
-                reason,
-            } => {
-                if !self.waiting() || self.step != Step::Decision || self.waiting_on != approval {
-                    return Err(format!("no approval waits with id {approval}"));
-                }
-                self.resolution = Some(Resolution::Decision { approved, reason });
-                self.emit_now(out);
-            }
             Command::Answer { question, answers } => {
                 if !self.waiting() || self.step != Step::Reply || self.waiting_on != question {
                     return Err(format!("no question waits with id {question}"));
@@ -408,7 +388,7 @@ impl Journal {
                 let (provider, model, effort) = &self.settings;
                 let mut event = template(json!({"seq": 1, "time": "2026-10-18T12:00:00+02:00",
                     "type": "settings", "settings": {"provider": provider, "model": model,
-                        "effort": effort, "permissions": "ask"}}));
+                        "effort": effort}}));
                 self.seq += 1;
                 self.stamp(&mut event);
                 out.push(Signal::Event(Box::new(event)));
@@ -647,11 +627,6 @@ impl Journal {
         let mut event = self.templates.result.clone();
         if let Some(message) = event.message.as_mut() {
             message.tool_call_id.clone_from(&self.call_id);
-            if std::mem::take(&mut self.denied) {
-                message.failed = true;
-                "the reader denied this call".clone_into(&mut message.text);
-                return event;
-            }
             if self.asking {
                 self.asking = false;
                 "answered".clone_into(&mut message.text);
@@ -737,51 +712,27 @@ impl Journal {
         );
     }
 
-    /// The events around a wait: the approval and its decision, the
-    /// question and its answer. Before the journal is live a decision or
-    /// an answer is made at once.
+    /// A question and its reply. Replay supplies a reply immediately.
     fn wait_event(&mut self) -> (Event, Step) {
-        match self.step {
-            Step::Approval => {
-                self.waiting_on = self.rng.hex();
-                let event = template(json!({"seq": 1, "time": "2026-10-18T12:00:00+02:00",
-                    "type": "approval", "approval": {"id": self.waiting_on,
-                        "call_id": self.call_id, "tool": "shell",
-                        "effect": "runs a command in the workspace"}}));
-                (event, Step::Decision)
-            }
-            Step::Decision => {
-                let (approved, reason) = match self.resolution.take() {
-                    Some(Resolution::Decision { approved, reason }) => (approved, reason),
-                    _ => (true, String::new()),
-                };
-                self.denied = !approved;
-                let event = template(json!({"seq": 1, "time": "2026-10-18T12:00:00+02:00",
-                    "type": "decision", "decision": {"approval": self.waiting_on,
-                        "approved": approved, "reason": reason}}));
-                (event, Step::Result)
-            }
-            Step::Ask => {
-                self.waiting_on = self.rng.hex();
-                let event = template(json!({"seq": 1, "time": "2026-10-18T12:00:00+02:00",
+        if self.step == Step::Ask {
+            self.waiting_on = self.rng.hex();
+            let event = template(json!({"seq": 1, "time": "2026-10-18T12:00:00+02:00",
                     "type": "question", "question": {"id": self.waiting_on,
                         "call_id": self.call_id, "questions": [
                             {"question": "Which way?", "options": [
                                 {"title": "one", "recommended": true}, {"title": "two"}]}]}}));
-                (event, Step::Reply)
-            }
-            _ => {
-                let answers = match self.resolution.take() {
-                    Some(Resolution::Reply(answers)) => answers,
-                    _ => vec![Reply {
-                        options: vec![0],
-                        text: String::new(),
-                    }],
-                };
-                let event = template(json!({"seq": 1, "time": "2026-10-18T12:00:00+02:00",
+            (event, Step::Reply)
+        } else {
+            let answers = match self.resolution.take() {
+                Some(Resolution::Reply(answers)) => answers,
+                _ => vec![Reply {
+                    options: vec![0],
+                    text: String::new(),
+                }],
+            };
+            let event = template(json!({"seq": 1, "time": "2026-10-18T12:00:00+02:00",
                     "type": "answer", "answer": {"question": self.waiting_on, "answers": answers}}));
-                (event, Step::Result)
-            }
+            (event, Step::Result)
         }
     }
 
@@ -825,21 +776,11 @@ impl Journal {
             Step::Call => {
                 self.rounds_made += 1;
                 let (n, waits) = (self.rounds_made, self.waits);
-                let approving =
-                    waits.approval_every > 0 && n % u64::from(waits.approval_every) == 0;
-                self.asking = !approving
-                    && waits.question_every > 0
-                    && n % u64::from(waits.question_every) == 0;
-                let next = if approving {
-                    Step::Approval
-                } else if self.asking {
-                    Step::Ask
-                } else {
-                    Step::Result
-                };
+                self.asking = waits.question_every > 0 && n % u64::from(waits.question_every) == 0;
+                let next = if self.asking { Step::Ask } else { Step::Result };
                 (self.call_event(), next)
             }
-            Step::Approval | Step::Decision | Step::Ask | Step::Reply => self.wait_event(),
+            Step::Ask | Step::Reply => self.wait_event(),
             Step::Result => {
                 let event = self.result_event();
                 self.rounds_left -= 1;
@@ -1086,17 +1027,11 @@ mod tests {
         panic!("the journal never waited");
     }
 
-    const DECIDE_EVERY: Waits = Waits {
-        approval_every: 2,
-        question_every: 0,
-    };
+    const QUESTION_EVERY: Waits = Waits { question_every: 2 };
 
     #[test]
-    fn a_replay_decides_and_answers_its_waits_at_once() {
-        let mut journal = Journal::new(3, "abc", "/w").with_waits(Waits {
-            approval_every: 3,
-            question_every: 5,
-        });
+    fn a_replay_answers_its_waits_at_once() {
+        let mut journal = Journal::new(3, "abc", "/w").with_waits(Waits { question_every: 5 });
         let mut out = Vec::new();
         while journal.seq() < 5000 || !journal.at_boundary() {
             journal.step(&mut out, false);
@@ -1104,18 +1039,6 @@ mod tests {
         let transcript = folded(out);
         no_errors(&transcript);
         let all = items(&transcript);
-        let approvals = all
-            .iter()
-            .filter(|i| {
-                matches!(
-                    i,
-                    Item::Approval {
-                        decision: Some(_),
-                        ..
-                    }
-                )
-            })
-            .count();
         let questions = all
             .iter()
             .filter(|i| {
@@ -1128,65 +1051,17 @@ mod tests {
                 )
             })
             .count();
-        assert!(approvals > 100 && questions > 50, "{approvals} {questions}");
+        assert!(questions > 50, "{questions}");
         assert!(
-            !all.iter().any(|i| matches!(
-                i,
-                Item::Approval { decision: None, .. } | Item::Question { answer: None, .. }
-            )),
+            !all.iter()
+                .any(|i| matches!(i, Item::Question { answer: None, .. })),
             "none is left waiting"
         );
     }
 
     #[test]
-    fn a_live_journal_waits_for_its_decision() {
-        let mut journal = waiting_journal(DECIDE_EVERY);
-        let mut out = Vec::new();
-        let id = until_waiting(&mut journal, &mut out);
-        let waiting_at = out.len();
-        journal.step(&mut out, true);
-        assert_eq!(out.len(), waiting_at, "a waiting journal writes nothing");
-        let wrong = journal.handle(
-            Command::Decide {
-                approval: "nope".into(),
-                approved: true,
-                reason: String::new(),
-            },
-            "me",
-            &mut out,
-        );
-        assert!(wrong.is_err() && out.len() == waiting_at);
-        journal
-            .handle(
-                Command::Decide {
-                    approval: id.clone(),
-                    approved: false,
-                    reason: "no".into(),
-                },
-                "me",
-                &mut out,
-            )
-            .expect("the decision");
-        assert_eq!(out.len(), waiting_at + 1, "the decision event, at once");
-        assert!(!journal.waiting());
-        for _ in 0..40 {
-            journal.step(&mut out, false);
-        }
-        let transcript = folded(out);
-        no_errors(&transcript);
-        assert!(items(&transcript).iter().any(|item| matches!(item,
-            Item::Approval { approval, decision: Some(d), .. } if approval.id == id && !d.approved)));
-        // the denied call's result says so.
-        assert!(items(&transcript).iter().any(|item| matches!(item,
-            Item::Tool(tool) if tool.result.as_ref().is_some_and(|r| r.failed))));
-    }
-
-    #[test]
     fn a_live_journal_waits_for_its_answer() {
-        let mut journal = waiting_journal(Waits {
-            approval_every: 0,
-            question_every: 1,
-        });
+        let mut journal = waiting_journal(Waits { question_every: 1 });
         let mut out = Vec::new();
         let id = until_waiting(&mut journal, &mut out);
         journal
@@ -1214,7 +1089,7 @@ mod tests {
 
     #[test]
     fn an_interrupt_ends_the_open_turn_and_the_journal_goes_on() {
-        let mut journal = waiting_journal(DECIDE_EVERY);
+        let mut journal = waiting_journal(QUESTION_EVERY);
         let mut out = Vec::new();
         // not while no turn runs.
         assert!(
@@ -1241,7 +1116,7 @@ mod tests {
             )
             .expect("an open turn");
         assert!(!journal.waiting());
-        // later turns would wait again at the next approval.
+        // later turns would wait again at the next question.
         journal.waits = Waits::default();
         for _ in 0..200 {
             journal.step(&mut out, false);

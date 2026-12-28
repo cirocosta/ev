@@ -74,14 +74,6 @@ fn switching_sessions_keeps_a_server_upgraded_since_attachment() {
 }
 
 #[test]
-fn a_current_api_peer_without_guarded_inputs_receives_no_session_writes() {
-    pty_script(
-        include_str!("session_pty.py"),
-        &[&ev_protocol::API.to_string(), "unsupported"],
-    );
-}
-
-#[test]
 fn passive_resume_keeps_questions_read_only() {
     pty_script(
         include_str!("session_pty.py"),
@@ -963,7 +955,6 @@ def status_freshness():
     assert session(sid)['controller'] == 'observer-qa'
     # Resume the same journal at its cursor. A different lineage resets
     # history and cannot offer the last known status during replay.
-    info = json.dumps(request('GET', '/v1/info')).encode()
     with contextlib.closing(UnixHTTP('localhost')) as stream:
         stream.request('GET', path+'/events?after=0', headers={'X-Ev-Client':'observer-qa'})
         lineage = stream.getresponse().getheader('X-Ev-Lineage')
@@ -984,12 +975,6 @@ def status_freshness():
                 self.send_error(404)
                 return
             requests.append((self.command, self.path))
-            if self.command == 'GET' and self.path == '/v1/info':
-                self.send_response(200)
-                self.send_header('Content-Length', str(len(info)))
-                self.end_headers()
-                self.wfile.write(info)
-                return
             if self.command != 'GET' or not self.path.startswith(path+'/events?after='):
                 self.send_error(404)
                 return
@@ -1017,7 +1002,6 @@ def status_freshness():
                 if phase == 'replaying':
                     headers.set()
                     wait(lambda: 'ev: reconnected' in text(mark), 'follow headers')
-                    wait(lambda: ('GET', '/v1/info') in requests, 'reconnect capability check')
                 press(keys)
                 label = 'last known status ('+phase+'); draft kept'
                 wait(lambda: label in text(mark) and '> /status' in text(mark).partition(label)[2], phase+' kept draft')
@@ -1034,7 +1018,7 @@ def status_freshness():
             wait(lambda: 'Closes this session' in text(mark), 'read help as a live observer')
             press(b'/quit\r')
             ended(process, 'quit after current status cleared the draft')
-            assert requests[0][0] == 'GET' and requests[1:] == [('GET', '/v1/info')], requests
+            assert len(requests) == 1 and requests[0][0] == 'GET', requests
         finally:
             headers.set()
             live.set()

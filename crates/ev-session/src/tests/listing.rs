@@ -286,7 +286,6 @@ fn listings_share_the_summaries_that_did_not_change() {
     let settings = Settings {
         provider: "test".into(),
         model: "test-model".into(),
-        permissions: "full-access".into(),
         ..Settings::default()
     };
     let second = manager

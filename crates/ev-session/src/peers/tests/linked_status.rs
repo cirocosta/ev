@@ -31,7 +31,7 @@ fn record(parent: &Session, child: &str, call: &str, machine: &str) {
     let mut owner = lock(&parent.inner);
     parent.append(
         &mut owner, "delegation", "delegation",
-        json!({"action":"start","child":child,"call":call,"task":"task","permissions":"full-access","status":"starting","machine":machine}),
+        json!({"action":"start","child":child,"call":call,"task":"task","status":"starting","machine":machine}),
         AppendClass::Normal,
     ).unwrap();
 }
@@ -313,7 +313,6 @@ fn linked_observation_leaves_an_abandoned_cold_turn_unloaded() {
     let settings = Settings {
         provider: "test".into(),
         model: "fixture".into(),
-        permissions: "full-access".into(),
         ..Settings::default()
     };
     {

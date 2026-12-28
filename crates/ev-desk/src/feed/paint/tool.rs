@@ -76,10 +76,7 @@ fn call_status(line: &ToolLine) -> &str {
         .reason
         .as_deref()
         .filter(|reason| !reason.trim().is_empty());
-    match line.state {
-        ToolState::Running => "Running",
-        state => reason.unwrap_or(state_word(state)),
-    }
+    reason.unwrap_or(state_word(line.state))
 }
 
 /// What sits at the right of a line, from the right edge in: the status
@@ -154,7 +151,6 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
                         | ProcessStatus::Running
                         | ProcessStatus::NotReported
                         | ProcessStatus::Awaiting
-                        | ProcessStatus::AwaitingApproval
                 )
             )));
     // the verb in muted ink (the failure color when it failed), then the

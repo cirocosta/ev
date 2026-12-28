@@ -8,14 +8,11 @@
 //! the parts that differ from the session's settings, then the
 //! `Submit`. An accepted send clears the pick; a failed one keeps it.
 //!
-//! The lists come from `Hub::models`. Sessions keep their authoritative
-//! provider with model and effort; Home may infer a provider for defaults
-//! that name only a model.
+//! The lists come from `Hub::models`. Home uses the server's default
+//! provider, model and effort until the reader stages a pick.
 //!
-//! Home uses the same pickers before a session exists, with more: a
-//! third picker for the permission mode (the composer has none: a
-//! session keeps the mode it starts with), the models of a provider that
-//! cannot run listed with why and not offered, menus that open above the
+//! Home uses the same pickers before a session exists, with the models of
+//! unavailable providers listed but disabled, menus that open above the
 //! row, and triggers that are disabled while the page waits for the server.
 
 use ev_host::{Event, Key, KeyState};
@@ -32,40 +29,6 @@ use crate::theme::{Styles, space};
 pub enum Which {
     Model,
     Effort,
-    /// Home's permission mode.
-    Permission,
-}
-
-/// The permission modes a server accepts
-/// (`ev_protocol::valid_permissions`), with the name the trigger and the
-/// menu show for each, and what its row says of it.
-pub const PERMISSIONS: [(&str, &str, &str); 3] = [
-    ("ask", "Ask first", "Asks before each effect"),
-    (
-        "full-access",
-        "Full access",
-        "Runs every tool without asking",
-    ),
-    ("read-only", "Read-only", "Refuses every effect"),
-];
-
-/// Home's permission picker: the mode picked, and the server's default.
-#[derive(Copy, Clone, Debug)]
-pub struct Permission<'a> {
-    /// Empty: not picked.
-    pub picked: &'a str,
-    /// Empty: the server has not said.
-    pub default: &'a str,
-}
-
-impl<'a> Permission<'a> {
-    fn current(self) -> &'a str {
-        if self.picked.is_empty() {
-            self.default
-        } else {
-            self.picked
-        }
-    }
 }
 
 /// What the reader picked for the next message; an empty part is not
@@ -128,18 +91,6 @@ impl Staged {
     }
 }
 
-/// The provider whose models list `model`, or Codex when the lists name
-/// none (an older server's historical empty name).
-pub fn provider_of(models: Option<&Models>, model: &str) -> String {
-    models
-        .and_then(|m| {
-            m.providers
-                .iter()
-                .find(|p| p.models.iter().any(|x| x == model))
-        })
-        .map_or_else(String::new, |p| p.name.clone())
-}
-
 /// What the next send changes: the staged parts that differ from the
 /// session's settings. A provider that differs brings its model with it.
 pub fn change(staged: &Staged, provider: &str, model: &str, effort: &str) -> Option<Command> {
@@ -181,14 +132,13 @@ pub fn provider_label(provider: &str) -> &str {
 pub struct Facts<'a> {
     pub models: Option<&'a Models>,
     pub staged: &'a Staged,
-    /// The session's own model and effort.
+    /// The server's default provider, model and effort.
+    pub provider: &'a str,
     pub model: &'a str,
     pub effort: &'a str,
     /// The providers that cannot run a turn, by name, with why: their
     /// models are listed and cannot be picked.
     pub blocked: &'a [(String, String)],
-    /// Home's permission picker, after the other two.
-    pub permission: Option<Permission<'a>>,
     /// The triggers take no input (Home while the server prepares the
     /// session its picks went into).
     pub disabled: bool,
@@ -197,6 +147,14 @@ pub struct Facts<'a> {
 }
 
 impl Facts<'_> {
+    fn current_provider(&self) -> &str {
+        if self.staged.provider.is_empty() {
+            self.provider
+        } else {
+            &self.staged.provider
+        }
+    }
+
     pub(crate) fn model_label(&self) -> &str {
         let m = if self.staged.model.is_empty() {
             self.model
@@ -218,15 +176,6 @@ impl Facts<'_> {
         };
         if e.is_empty() { "Default effort" } else { e }
     }
-
-    fn permission_label(&self) -> &'static str {
-        match self.permission.map(Permission::current) {
-            Some("ask") => "Permissions: ask",
-            Some("full-access") => "Permissions: full-access",
-            Some("read-only") => "Permissions: read-only",
-            _ => "Default permissions",
-        }
-    }
 }
 
 /// What the reader picked in a frame.
@@ -235,15 +184,12 @@ pub struct Out {
     /// A model of a provider.
     pub model: Option<(String, String)>,
     pub effort: Option<String>,
-    /// A permission mode.
-    pub permission: Option<String>,
 }
 
 pub(crate) fn trigger_id(which: Which) -> Id {
     match which {
         Which::Model => Id::new("picker-model"),
         Which::Effort => Id::new("picker-effort"),
-        Which::Permission => Id::new("picker-permission"),
     }
 }
 
@@ -261,15 +207,10 @@ pub fn show(
         *open = None;
     }
     // the ghost buttons' own padding parts the triggers
-    let shown = if facts.permission.is_some() { 3 } else { 2 };
-    for which in [Which::Model, Which::Effort, Which::Permission]
-        .into_iter()
-        .take(shown)
-    {
+    for which in [Which::Model, Which::Effort] {
         let label = match which {
             Which::Model => facts.model_label(),
             Which::Effort => facts.effort_label(),
-            Which::Permission => facts.permission_label(),
         };
         trigger(ui, styles, open, which, label, facts, marks);
         if *focus == Some(which) {
@@ -283,8 +224,8 @@ pub fn show(
 
 /// A picker's trigger, quiet in the composer's footer: its value in the
 /// second ink with a small chevron, the fill only under the pointer or
-/// while its menu is open. The effort leads with the brain; full access
-/// says so in the danger ink. The accessible name stays the whole label.
+/// while its menu is open. The effort leads with the brain. The accessible
+/// name stays the whole label.
 fn trigger(
     ui: &mut Ui,
     styles: &Styles,
@@ -298,14 +239,13 @@ fn trigger(
     let is_open = *open == Some(which);
     let id = trigger_id(which);
     let scoped = ui.scoped(id);
-    let (shown, lead, ink) = match (which, label) {
-        (Which::Permission, "Permissions: full-access") => ("Full access", None, role::DANGER),
-        (Which::Permission, "Permissions: ask") => ("Ask first", None, role::TEXT_2),
-        (Which::Permission, "Permissions: read-only") => ("Read-only", None, role::TEXT_2),
-        (Which::Effort, _) => (label, Some(Icon::Brain), role::TEXT_2),
-        _ => (label, None, role::TEXT_2),
+    let shown = label;
+    let lead = (which == Which::Effort).then_some(Icon::Brain);
+    let ink = if facts.disabled {
+        role::TEXT_3
+    } else {
+        role::TEXT_2
     };
-    let ink = if facts.disabled { role::TEXT_3 } else { ink };
     let mut look = Style::row()
         .size(Sizing::FIT, Sizing::Fixed(height::SMALL))
         .padding(Edges::xy(space::S8, 0.0))
@@ -374,14 +314,8 @@ fn menu(
         *open = None;
         return;
     }
-    // the permission modes are known without asking
-    let models = match (facts.models, which) {
-        (Some(models), _) => Some(models),
-        (None, Which::Permission) => None,
-        // no list yet (it was just asked for, or the server did not
-        // answer): the menu opens when it arrives
-        (None, _) => return,
-    };
+    // the menu opens when the server's list arrives.
+    let Some(models) = facts.models else { return };
     let panel = Popup::MENU
         .panel()
         .size(Sizing::fit(metrics::MENU_MIN, f32::INFINITY), Sizing::FIT);
@@ -396,11 +330,11 @@ fn menu(
         let list = Style::column()
             .size(Sizing::GROW, Sizing::fit(0.0, metrics::MENU_MAX))
             .clip();
-        ui.scroll(Id::new("list"), &list, |ui| match (which, models) {
-            (Which::Model, Some(models)) => chosen = model_rows(ui, styles, models, facts, out),
-            (Which::Effort, Some(models)) => chosen = effort_rows(ui, styles, models, facts, out),
-            (Which::Permission, _) => chosen = permission_rows(ui, styles, facts, out),
-            (_, None) => {}
+        ui.scroll(Id::new("list"), &list, |ui| {
+            chosen = match which {
+                Which::Model => model_rows(ui, styles, models, facts, out),
+                Which::Effort => effort_rows(ui, styles, models, facts, out),
+            };
         });
     });
     if chosen {
@@ -409,11 +343,7 @@ fn menu(
 }
 
 fn model_rows(ui: &mut Ui, styles: &Styles, models: &Models, facts: &Facts, out: &mut Out) -> bool {
-    let current_provider = if facts.staged.provider.is_empty() {
-        provider_of(Some(models), facts.model)
-    } else {
-        facts.staged.provider.clone()
-    };
+    let current_provider = facts.current_provider();
     let current_model = if facts.staged.model.is_empty() {
         facts.model
     } else {
@@ -421,17 +351,6 @@ fn model_rows(ui: &mut Ui, styles: &Styles, models: &Models, facts: &Facts, out:
     };
     let mut row = 0u64;
     let mut chosen = false;
-    if models.providers.is_empty() {
-        for model in &models.models {
-            row += 1;
-            let on = *model == current_model;
-            if item(ui, styles, row, model, on) {
-                out.model = Some((String::new(), model.clone()));
-                chosen = true;
-            }
-        }
-        return chosen;
-    }
     for provider in models.providers.iter().filter(|p| !p.models.is_empty()) {
         let head = Id::new("head").with(row);
         Popup::MENU.section(ui, styles, head, provider_label(&provider.name));
@@ -467,11 +386,7 @@ fn effort_rows(
     facts: &Facts,
     out: &mut Out,
 ) -> bool {
-    let provider = if facts.staged.provider.is_empty() {
-        provider_of(Some(models), facts.model)
-    } else {
-        facts.staged.provider.clone()
-    };
+    let provider = facts.current_provider();
     let current = if facts.staged.effort.is_empty() {
         facts.effort
     } else {
@@ -483,33 +398,9 @@ fn effort_rows(
     } else {
         &facts.staged.model
     };
-    for (at, effort) in models.efforts_for(&provider, model).iter().enumerate() {
+    for (at, effort) in models.efforts_for(provider, model).iter().enumerate() {
         if item(ui, styles, at as u64, effort, effort == current) {
             out.effort = Some(effort.clone());
-            chosen = true;
-        }
-    }
-    chosen
-}
-
-fn permission_rows(ui: &mut Ui, styles: &Styles, facts: &Facts, out: &mut Out) -> bool {
-    let current = facts.permission.map_or("", Permission::current);
-    let mut chosen = false;
-    for (at, (mode, name, what)) in PERMISSIONS.iter().enumerate() {
-        // the mode, what it allows at the right, a check on the current one
-        let row = Item {
-            aside: what,
-            checked: *mode == current,
-            ..Item::new(name)
-        };
-        if popup::item(
-            ui,
-            styles,
-            &Popup::MENU,
-            Id::new("mode").with(at as u64),
-            row,
-        ) {
-            out.permission = Some((*mode).to_owned());
             chosen = true;
         }
     }
@@ -572,24 +463,19 @@ mod tests {
 
     fn models() -> Models {
         Models {
-            models: vec![],
-            efforts: vec![
-                "minimal".into(),
-                "low".into(),
-                "medium".into(),
-                "high".into(),
-            ],
             providers: vec![
                 Provider {
                     name: "codex".into(),
                     models: vec!["gpt-a".into(), "gpt-b".into()],
-                    efforts: None,
+                    efforts: ["minimal", "low", "medium", "high"]
+                        .map(String::from)
+                        .to_vec(),
                     ..Default::default()
                 },
                 Provider {
                     name: "claude".into(),
                     models: vec!["opus".into()],
-                    efforts: Some(vec!["low".into(), "medium".into(), "high".into()]),
+                    efforts: vec!["low".into(), "medium".into(), "high".into()],
                     ..Default::default()
                 },
             ],
@@ -661,23 +547,15 @@ mod tests {
     }
 
     #[test]
-    fn the_session_provider_is_the_one_that_lists_its_model() {
-        let m = models();
-        assert_eq!(provider_of(Some(&m), "opus"), "claude");
-        assert_eq!(provider_of(Some(&m), "unknown"), "");
-        assert_eq!(provider_of(None, "opus"), "");
-    }
-
-    #[test]
     fn labels_fall_back_to_the_product_words() {
         let staged = Staged::default();
         let f = Facts {
             models: None,
             staged: &staged,
+            provider: "",
             model: "",
             effort: "",
             blocked: &[],
-            permission: None,
             disabled: false,
             truncate: false,
         };

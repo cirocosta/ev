@@ -157,7 +157,7 @@ fn projects<'a>(infos: impl Iterator<Item = &'a Value>) -> Vec<(String, usize, u
         projects[index].1 += 1;
         projects[index].2 += usize::from(matches!(
             info["status"].as_str(),
-            Some("running" | "approval" | "question")
+            Some("running" | "question")
         ));
     }
     projects
@@ -171,7 +171,7 @@ mod tests {
         let mut infos = (0..20)
             .map(|index| json!({"cwd":format!("/{:02}",20-index),"status":"idle"}))
             .collect::<Vec<_>>();
-        infos.push(json!({"cwd":"/20","status":"approval"}));
+        infos.push(json!({"cwd":"/20","status":"question"}));
         infos.push(json!({"cwd":"/19","status":"question"}));
         let result = projects(infos.iter());
         assert_eq!(result.len(), 16);

@@ -50,223 +50,49 @@ fn idle_journal(incarnation: &str) -> Vec<String> {
 }
 
 #[test]
-fn file_watch_refuses_an_old_server_on_the_same_endpoint() {
-    let server = FakeServer::start("alpha");
-    server.set_file("s1", "notes.md", "original", "v1");
-    let hub = Hub::new(
-        Arc::new(ClientSource::new(config(&server))),
-        Wakes::new(|| {}),
-        Config::default(),
-    );
-    let watch = hub.file_requests().watch_file(
-        SessionKey::new("alpha", "s1"),
-        "notes.md".into(),
-        "initial".into(),
-        None,
-        None,
-    );
-    wait_for("initial file", WAIT, || watch.slot().load().version == "v1");
-    server.set_route(
-        "GET",
-        "/v1/info",
-        200,
-        serde_json::json!({"api":ev_protocol::API,"name":"alpha"}),
-    );
-    server.set_route(
-        "GET",
-        "/v1/sessions/s1/file",
-        200,
-        serde_json::json!({"path":"notes.md","content":"legacy change","version":"v2","head_version":"v2"}),
-    );
-    wait_for("old server is detected", Duration::from_secs(3), || {
-        matches!(
-            watch.slot().load().error,
-            Some(ev_live::FileReadError::UpdateRequired)
-        )
-    });
-    assert_eq!(
-        watch.slot().load().file.as_ref().unwrap().content,
-        "original"
-    );
-    let checks = server.seen_where("GET", "/v1/sessions/s1/file").len();
-    std::thread::sleep(Duration::from_millis(900));
-    assert_eq!(
-        server.seen_where("GET", "/v1/sessions/s1/file").len(),
-        checks
-    );
-    drop(watch);
-    hub.shutdown();
-}
-
-/// A server that does not know the field refuses the whole write.
-#[test]
-fn a_pull_write_names_its_viewer_only_to_a_server_that_takes_it() {
+fn a_pull_write_names_its_viewer() {
     use ev_live::github_pulls::{Reply, Request};
     use ev_protocol::github_pulls::{PullChange, PullWrite};
 
-    for (capabilities, expected) in [
-        (vec![], serde_json::Value::Null),
-        (
-            vec![ev_protocol::PULL_WRITE_VIEWER_CAPABILITY],
-            serde_json::json!("maya"),
-        ),
-    ] {
-        let server = FakeServer::start("alpha");
-        server.set_capabilities(&capabilities);
-        server.set_git_hub_repository(serde_json::json!({
-            "kind": "git_hub_repository",
-            "value": {"web_url": "https://github.com", "owner": "example", "name": "ev"}
-        }));
-        let id = "a".repeat(32);
-        server.set_route(
-            "POST",
-            "/v1/github/repos/example/ev/operations",
-            200,
-            serde_json::json!({"id": id, "phase": "applied"}),
-        );
-        let hub = Hub::new(
-            Arc::new(ClientSource::new(config(&server))),
-            Wakes::new(|| {}),
-            Config::default(),
-        );
-        let ask = |request| {
-            let (tx, rx) = std::sync::mpsc::channel();
-            hub.github_pulls("alpha".into(), request, move |reply| {
-                let _ = tx.send(reply);
-            });
-            rx.recv_timeout(WAIT).unwrap().unwrap()
-        };
-        let resolved = ask(Request::Resolve("/srv/ev".into()));
-        let Reply::Resolved(scope) = &*resolved else {
-            panic!("the repository resolves");
-        };
-        let write = PullWrite {
-            id: id.clone(),
-            number: 42,
-            expected_login: Some("maya".into()),
-            change: PullChange::Comment { body: "hi".into() },
-        };
-        ask(Request::Write(scope.clone(), write));
-        let sent = server.seen_where("POST", "/v1/github/repos/example/ev/operations");
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].body["expected_login"], expected);
-        assert_eq!(sent[0].body["body"], "hi");
-        hub.shutdown();
-    }
-}
-
-#[test]
-fn file_watch_refuses_an_unmarked_first_read_without_a_route_token() {
     let server = FakeServer::start("alpha");
+    server.set_git_hub_repository(serde_json::json!({
+        "kind": "git_hub_repository",
+        "value": {"web_url": "https://github.com", "owner": "example", "name": "ev"}
+    }));
+    let id = "a".repeat(32);
     server.set_route(
-        "GET",
-        "/v1/sessions/s1/file",
+        "POST",
+        "/v1/github/repos/example/ev/operations",
         200,
-        serde_json::json!({"path":"notes.md","content":"legacy","version":"v2","head_version":"v2"}),
+        serde_json::json!({"id": id, "phase": "applied"}),
     );
     let hub = Hub::new(
         Arc::new(ClientSource::new(config(&server))),
         Wakes::new(|| {}),
         Config::default(),
     );
-    let watch = hub.file_requests().watch_file(
-        SessionKey::new("alpha", "s1"),
-        "notes.md".into(),
-        String::new(),
-        None,
-        None,
-    );
-    wait_for("unmarked first read", WAIT, || {
-        matches!(
-            watch.slot().load().error,
-            Some(ev_live::FileReadError::UpdateRequired)
-        )
-    });
-    assert!(watch.slot().load().file.is_none());
-    drop(watch);
-    hub.shutdown();
-}
-
-#[test]
-fn file_watch_stops_on_old_route_and_resumes_on_a_current_route() {
-    let (local, local_addr) = FakeServer::start_loopback("alpha");
-    let (first, first_addr) = FakeServer::start_loopback("beta");
-    let (old, old_addr) = FakeServer::start_loopback("beta");
-    let (last, last_addr) = FakeServer::start_loopback("beta");
-    for server in [&first, &last] {
-        server.set_route("GET", "/v1/info", 200, serde_json::json!({
-            "api": ev_protocol::API, "name": "beta", "capabilities": ["conditional-file-read-v1"]
-        }));
-    }
-    old.set_route(
-        "GET",
-        "/v1/info",
-        200,
-        serde_json::json!({"api": ev_protocol::API, "name": "beta"}),
-    );
-    first.set_file("s1", "notes.md", "first", "v1");
-    old.set_route(
-        "GET",
-        "/v1/sessions/s1/file",
-        200,
-        serde_json::json!({
-            "path": "notes.md", "content": "old", "version": "old"
-        }),
-    );
-    last.set_file("s1", "notes.md", "last", "v2");
-    let peers = |address: std::net::SocketAddr| {
-        let mut remote = machine("beta", false, None);
-        remote["url"] = serde_json::json!(format!("http://{address}"));
-        vec![machine("alpha", true, None), remote]
+    let ask = |request| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        hub.github_pulls("alpha".into(), request, move |reply| {
+            let _ = tx.send(reply);
+        });
+        rx.recv_timeout(WAIT).unwrap().unwrap()
     };
-    local.set_machines(peers(first_addr));
-    let mut config = ClientConfig::new("file-route-test");
-    config.local = ev_client::Endpoint::Tcp(local_addr.to_string());
-    config.discover_interval = Duration::from_millis(20);
-    let hub = Hub::new(
-        Arc::new(ClientSource::new(config)),
-        Wakes::new(|| {}),
-        Config::default(),
-    );
-    let watch = hub.file_requests().watch_file(
-        SessionKey::new("beta", "s1"),
-        "notes.md".into(),
-        "initial".into(),
-        None,
-        None,
-    );
-    wait_for("first file", WAIT, || {
-        watch
-            .slot()
-            .load()
-            .file
-            .as_ref()
-            .is_some_and(|file| file.content == "first")
-    });
-    local.set_machines(peers(old_addr));
-    wait_for("old route requires update", Duration::from_secs(5), || {
-        watch
-            .slot()
-            .load()
-            .error
-            .as_ref()
-            .is_some_and(|e| e.to_string().to_lowercase().contains("update"))
-    });
-    assert_eq!(watch.slot().load().file.as_ref().unwrap().content, "first");
-    std::thread::sleep(Duration::from_millis(2300));
-    assert!(old.seen_where("GET", "/v1/sessions/s1/file").is_empty());
-    assert_eq!(old.seen_where("GET", "/v1/info").len(), 1);
-    local.set_machines(peers(last_addr));
-    wait_for("current route recovers", WAIT, || {
-        watch
-            .slot()
-            .load()
-            .file
-            .as_ref()
-            .is_some_and(|file| file.content == "last")
-            && watch.slot().load().error.is_none()
-    });
-    drop(watch);
+    let resolved = ask(Request::Resolve("/srv/ev".into()));
+    let Reply::Resolved(scope) = &*resolved else {
+        panic!("the repository resolves");
+    };
+    let write = PullWrite {
+        id: id.clone(),
+        number: 42,
+        expected_login: Some("maya".into()),
+        change: PullChange::Comment { body: "hi".into() },
+    };
+    ask(Request::Write(scope.clone(), write));
+    let sent = server.seen_where("POST", "/v1/github/repos/example/ev/operations");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].body["expected_login"], "maya");
+    assert_eq!(sent[0].body["body"], "hi");
     hub.shutdown();
 }
 
@@ -1924,11 +1750,6 @@ fn commands_reach_the_server_with_their_bodies() {
             attachments: Vec::new(),
             take_control: false,
         },
-        Command::Decide {
-            approval: "a1".into(),
-            approved: true,
-            reason: "fine".into(),
-        },
         Command::Answer {
             question: "q1".into(),
             answers: vec![ev_protocol::Reply {
@@ -1947,22 +1768,14 @@ fn commands_reach_the_server_with_their_bodies() {
     let bodies = server.commands(&id(1));
     assert_eq!(
         types(&server, &id(1)),
-        [
-            "input.submit",
-            "approval.decide",
-            "question.answer",
-            "turn.interrupt"
-        ]
+        ["input.submit", "question.answer", "turn.interrupt"]
     );
     assert_eq!(bodies[0]["id"], input);
     assert_eq!(bodies[0]["text"], "hello");
     assert_eq!(bodies[0]["mode"], "steer");
-    assert_eq!(bodies[1]["approval"], "a1");
-    assert_eq!(bodies[1]["approved"], true);
-    assert_eq!(bodies[1]["reason"], "fine");
-    assert_eq!(bodies[2]["question"], "q1");
-    assert_eq!(bodies[2]["answers"][0]["text"], "yes");
-    assert_eq!(bodies[3]["expect"]["turn"], "t2");
+    assert_eq!(bodies[1]["question"], "q1");
+    assert_eq!(bodies[1]["answers"][0]["text"], "yes");
+    assert_eq!(bodies[2]["expect"]["turn"], "t2");
     assert!(rig.hub.requests().load().last_error(&key).is_none());
     // and every command was sent by this client.
     let clients: Vec<String> = server
@@ -2082,8 +1895,9 @@ fn a_claim_then_the_command_succeeds_and_only_the_claim_takes_control() {
 }
 
 #[test]
-fn hub_request_refuses_input_on_an_older_peer() {
+fn hub_request_sends_guarded_input_without_the_advertisement() {
     let server = FakeServer::start("alpha");
+    server.set_capabilities(&[]);
     server.set_journal(&id(1), idle_journal("original"));
     let rig = rig(config(&server));
     let key = key("alpha", &id(1));
@@ -2100,17 +1914,9 @@ fn hub_request_refuses_input_on_an_older_peer() {
             take_control: false,
         },
     );
-    assert_no_commands(&server, &id(1));
-    assert!(
-        rig.hub
-            .requests()
-            .load()
-            .last_error(&key)
-            .unwrap()
-            .error
-            .to_string()
-            .contains("update the ev server")
-    );
+    let commands = server.commands(&id(1));
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0]["expected_incarnation"], "original");
     rig.hub.shutdown();
 }
 
@@ -2247,18 +2053,17 @@ fn a_command_the_server_refuses_shows_in_requests_with_its_message() {
     let request = send(
         &rig,
         &key,
-        Command::Decide {
-            approval: "a1".into(),
-            approved: false,
-            reason: String::new(),
+        Command::Interrupt {
+            turn: "t".into(),
+            take_control: false,
         },
     );
     let requests = rig.hub.requests().load();
     let failure = requests.last_error(&key).expect("an error");
     assert_eq!(failure.id, request);
     assert_eq!(&*failure.error.to_string(), "scripted refusal");
-    // a refused decision is not sent again.
-    assert_eq!(types(&server, &id(1)), ["approval.decide"]);
+    // a refused interrupt is not sent again.
+    assert_eq!(types(&server, &id(1)), ["turn.interrupt"]);
     rig.hub.shutdown();
 }
 
@@ -2444,309 +2249,6 @@ fn guarded_submit_keeps_its_original_incarnation_when_retried() {
 }
 
 #[test]
-fn file_watch_and_fresh_drafts_share_one_check_until_the_route_changes() {
-    let local = FakeServer::start("alpha");
-    let remote = FakeServer::start("ssh:beta");
-    let replacement = FakeServer::start("ssh:beta");
-    let peer = machine("ssh:beta", false, Some(remote.path()));
-    local.set_machines(vec![machine("alpha", true, None), peer]);
-    let session = id(1);
-    let history = idle_journal("original");
-    remote.set_journal(&session, history.clone());
-    replacement.set_journal(&session, history);
-    remote.set_capabilities(&[
-        ev_protocol::SESSION_INPUTS_CAPABILITY,
-        ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY,
-    ]);
-    remote.set_file(&session, "notes.md", "body", "v1");
-    replacement.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
-    replacement.set_api(ev_protocol::API + 1);
-    let rig = rig(config(&local));
-    let key = key("ssh:beta", &session);
-    live(&rig.hub.open(key.clone()));
-    let before = remote.seen_where("GET", "/v1/info").len();
-    let watch = rig.hub.file_requests().watch_file(
-        key.clone(),
-        "notes.md".into(),
-        String::new(),
-        None,
-        None,
-    );
-    wait_for("saved preview", WAIT, || {
-        watch.slot().load().version == "v1"
-    });
-    drop(watch);
-    for input in [
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-    ] {
-        let binding = rig.hub.submit_binding(&key);
-        let request = rig
-            .hub
-            .request_submit(&key, submit("draft", input), binding);
-        wait_for("draft settled", WAIT, || {
-            rig.hub
-                .requests()
-                .load()
-                .outcome(&key, request)
-                .is_some_and(|o| !matches!(o, ev_live::Outcome::Pending))
-        });
-        assert_eq!(
-            rig.hub.requests().load().outcome(&key, request),
-            Some(&ev_live::Outcome::Accepted)
-        );
-    }
-    assert_eq!(remote.seen_where("GET", "/v1/info").len() - before, 1);
-    assert_eq!(remote.commands(&session).len(), 2);
-    assert!(
-        remote
-            .commands(&session)
-            .iter()
-            .all(|body| body["expected_incarnation"] == "original")
-    );
-    let replacement_peer = machine("ssh:beta", false, Some(replacement.path()));
-    local.set_machines(vec![machine("alpha", true, None), replacement_peer]);
-    local
-        .block_on(rig.source.refresh_machine("ssh:beta".into()))
-        .unwrap();
-    wait_for("replacement follow", WAIT, || {
-        !replacement
-            .seen_where("GET", &format!("/v1/sessions/{session}/events"))
-            .is_empty()
-    });
-    let slot = rig.hub.open(key.clone());
-    live(&slot);
-    let binding = rig.hub.submit_binding(&key);
-    let request = rig.hub.request_submit(&key, Command::Claim, binding);
-    wait_for("replacement refused", WAIT, || {
-        matches!(
-            rig.hub.requests().load().outcome(&key, request),
-            Some(ev_live::Outcome::Failed(_))
-        )
-    });
-    assert_eq!(replacement.seen_where("GET", "/v1/info").len(), 1);
-    assert_no_commands(&replacement, &session);
-    assert!(
-        rig.hub
-            .requests()
-            .load()
-            .last_error(&key)
-            .unwrap()
-            .error
-            .to_string()
-            .contains("upgrade the client")
-    );
-    rig.hub.shutdown();
-}
-
-#[test]
-fn same_endpoint_journal_reset_rechecks_support_before_setup() {
-    let local = FakeServer::start("alpha");
-    let server = FakeServer::start("ssh:beta");
-    local.set_machines(vec![
-        machine("alpha", true, None),
-        machine("ssh:beta", false, Some(server.path())),
-    ]);
-    server.set_journal(&id(1), idle_journal("original"));
-    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
-    let rig = rig(config(&local));
-    let key = key("ssh:beta", &id(1));
-    let slot = rig.hub.open(key.clone());
-    live(&slot);
-    let request = rig
-        .hub
-        .request_submit(&key, Command::Claim, rig.hub.submit_binding(&key));
-    wait_for("first setup", WAIT, || {
-        matches!(
-            rig.hub.requests().load().outcome(&key, request),
-            Some(ev_live::Outcome::Accepted)
-        )
-    });
-    let before = server.seen_where("GET", "/v1/info").len();
-    server.set_capabilities(&[]);
-    server.set_journal(&id(1), idle_journal("replacement")[..9].to_vec());
-    server.drop_streams();
-    wait_for("replacement journal", WAIT, || {
-        slot.load().reset_epoch > 0 && slot.load().status == Status::Live
-    });
-    let request = rig
-        .hub
-        .request_submit(&key, Command::Claim, rig.hub.submit_binding(&key));
-    wait_for("replacement setup refused", WAIT, || {
-        matches!(
-            rig.hub.requests().load().outcome(&key, request),
-            Some(ev_live::Outcome::Failed(_))
-        )
-    });
-    assert_eq!(server.seen_where("GET", "/v1/info").len(), before + 1);
-    assert_eq!(server.commands(&id(1)).len(), 1);
-    rig.hub.shutdown();
-}
-
-#[test]
-fn a_held_verification_cannot_authorize_after_journal_reset() {
-    let local = FakeServer::start("alpha");
-    let server = FakeServer::start("ssh:beta");
-    local.set_machines(vec![
-        machine("alpha", true, None),
-        machine("ssh:beta", false, Some(server.path())),
-    ]);
-    server.set_journal(&id(1), idle_journal("original"));
-    server.set_route("GET", "/v1/info", 200, serde_json::json!({"api":ev_protocol::API,"capabilities":[ev_protocol::SESSION_INPUTS_CAPABILITY]}));
-    let rig = rig(config(&local));
-    let key = key("ssh:beta", &id(1));
-    let slot = rig.hub.open(key.clone());
-    live(&slot);
-    let held = server.hold_next_route("/v1/info");
-    let request = rig
-        .hub
-        .request_submit(&key, Command::Claim, rig.hub.submit_binding(&key));
-    server.block_on(async {
-        tokio::time::timeout(WAIT, held.entered)
-            .await
-            .unwrap()
-            .unwrap();
-    });
-    server.set_journal(&id(1), idle_journal("replacement")[..9].to_vec());
-    server.drop_streams();
-    wait_for("journal reset", WAIT, || slot.load().reset_epoch > 0);
-    let _ = held.release.send(());
-    wait_for("held setup refused", WAIT, || {
-        matches!(
-            rig.hub.requests().load().outcome(&key, request),
-            Some(ev_live::Outcome::Failed(_))
-        )
-    });
-    assert_no_commands(&server, &id(1));
-    rig.hub.shutdown();
-}
-
-#[test]
-fn a_held_decline_probe_does_not_invalidate_another_sessions_submit() {
-    let local = FakeServer::start("alpha");
-    let owner = FakeServer::start("ssh:beta");
-    local.set_machines(vec![
-        machine("alpha", true, None),
-        machine("ssh:beta", false, Some(owner.path())),
-    ]);
-    owner.set_route(
-        "GET",
-        "/v1/info",
-        200,
-        serde_json::json!({"api": ev_protocol::API, "capabilities": [ev_protocol::SESSION_INPUTS_CAPABILITY]}),
-    );
-    let decline_key = key("ssh:beta", &id(1));
-    let submit_key = key("ssh:beta", &id(2));
-    owner.set_journal(&decline_key.id, idle_journal("decline-session"));
-    owner.set_journal(&submit_key.id, idle_journal("submit-session"));
-    let rig = rig(config(&local));
-    live(&rig.hub.open(decline_key.clone()));
-    live(&rig.hub.open(submit_key.clone()));
-
-    let probes = owner.seen_where("GET", "/v1/info").len();
-    let held = owner.hold_next_route("/v1/info");
-    let decline = rig.source.request_submit(
-        decline_key.clone(),
-        Command::DeclineQuestion {
-            question: "q1".into(),
-            turn: "t1".into(),
-        },
-        rig.hub.submit_binding(&decline_key),
-    );
-    let mut send = rig.source.request_submit(
-        submit_key.clone(),
-        submit("still supported", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
-        rig.hub.submit_binding(&submit_key),
-    );
-    owner.block_on(async {
-        tokio::time::timeout(WAIT, async {
-            let decline = tokio::spawn(decline);
-            held.entered.await.unwrap();
-            // Admit the submit while the probe is in flight, but don't poll it
-            // again until the decline has processed that shared reply.
-            assert!(futures_util::poll!(&mut send).is_pending());
-            held.release.send(()).unwrap();
-            let refusal = decline.await.unwrap().unwrap_err();
-            assert!(
-                refusal
-                    .to_string()
-                    .contains("Upgrade the server to decline")
-            );
-            assert_no_commands(&owner, &decline_key.id);
-            assert_no_commands(&owner, &submit_key.id);
-
-            let result = send.await;
-            assert_eq!(
-                types(&owner, &submit_key.id),
-                ["input.submit"],
-                "supported submit result: {result:?}"
-            );
-            result.unwrap();
-            assert_no_commands(&owner, &decline_key.id);
-            assert_eq!(owner.seen_where("GET", "/v1/info").len(), probes + 1);
-            assert!(local.seen_where("POST", "/v1/sessions/").is_empty());
-        })
-        .await
-        .expect("both requests settle after releasing the shared probe");
-    });
-    rig.hub.shutdown();
-}
-
-#[test]
-fn a_refused_submit_can_retry_after_an_in_place_upgrade() {
-    let server = FakeServer::start("alpha");
-    // the draft capability predates guarded uploads and Plan selection.
-    server.set_capabilities(&["session-inputs-v2"]);
-    server.set_journal(&id(1), idle_journal("legacy"));
-    let rig = rig(config(&server));
-    let key = key("alpha", &id(1));
-    live(&rig.hub.open(key.clone()));
-    let binding = rig.hub.submit_binding(&key);
-    let request = rig.hub.request_submit(
-        &key,
-        submit("legacy", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
-        binding,
-    );
-    wait_for("draft capability checked", WAIT, || {
-        rig.hub
-            .requests()
-            .load()
-            .outcome(&key, request)
-            .is_some_and(|o| !matches!(o, ev_live::Outcome::Pending))
-    });
-    assert_no_commands(&server, &id(1));
-    assert!(
-        rig.hub
-            .requests()
-            .load()
-            .last_error(&key)
-            .unwrap()
-            .error
-            .to_string()
-            .contains("update the ev server")
-    );
-    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
-    let request = rig.hub.request_submit(
-        &key,
-        submit("legacy", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
-        rig.hub.submit_binding(&key),
-    );
-    wait_for("retry settled", WAIT, || {
-        rig.hub
-            .requests()
-            .load()
-            .outcome(&key, request)
-            .is_some_and(|o| !matches!(o, ev_live::Outcome::Pending))
-    });
-    assert_eq!(
-        rig.hub.requests().load().outcome(&key, request),
-        Some(&ev_live::Outcome::Accepted)
-    );
-    assert_eq!(server.commands(&id(1)).len(), 1);
-    rig.hub.shutdown();
-}
-
-#[test]
 fn missing_incarnation_refuses_setup_before_network_work() {
     let server = FakeServer::start("alpha");
     server.set_journal(&id(1), fixture("idle"));
@@ -2766,35 +2268,6 @@ fn missing_incarnation_refuses_setup_before_network_work() {
     });
     assert_no_commands(&server, &id(1));
     assert_eq!(server.seen_where("GET", "/v1/info").len(), before);
-    rig.hub.shutdown();
-}
-
-#[test]
-fn failed_capability_discovery_does_not_send_the_input() {
-    let server = FakeServer::start("alpha");
-    server.set_journal(&id(1), idle_journal("original"));
-    let rig = rig(config(&server));
-    let key = key("alpha", &id(1));
-    live(&rig.hub.open(key.clone()));
-    let binding = rig.hub.submit_binding(&key);
-    server.set_route(
-        "GET",
-        "/v1/info",
-        503,
-        serde_json::json!({"code":"unavailable","error":"lost"}),
-    );
-    let request = rig.hub.request_submit(
-        &key,
-        submit("no downgrade", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
-        binding,
-    );
-    wait_for("lookup failed", WAIT, || {
-        matches!(
-            rig.hub.requests().load().outcome(&key, request),
-            Some(ev_live::Outcome::Failed(_))
-        )
-    });
-    assert_no_commands(&server, &id(1));
     rig.hub.shutdown();
 }
 
@@ -3062,40 +2535,6 @@ fn bound_setup_fences_the_observed_session_without_marking_input_accepted() {
             .all(|body| body["expected_incarnation"] == "original")
     );
     assert_eq!(server.controller(&id(1)), "test-client");
-    rig.hub.shutdown();
-}
-
-#[test]
-fn unsupported_server_refuses_bound_setup() {
-    let server = FakeServer::start("alpha");
-    server.set_journal(&id(1), idle_journal("original"));
-    let rig = rig(config(&server));
-    let key = key("alpha", &id(1));
-    live(&rig.hub.open(key.clone()));
-    let binding = rig.hub.submit_binding(&key);
-    for command in [
-        Command::Claim,
-        Command::Configure {
-            provider: "p".into(),
-            model: "m".into(),
-            effort: "e".into(),
-        },
-        Command::Planning { enabled: true },
-    ] {
-        let request = rig.hub.request_submit(&key, command, binding.clone());
-        wait_for("legacy setup settled", WAIT, || {
-            rig.hub
-                .requests()
-                .load()
-                .outcome(&key, request)
-                .is_some_and(|o| !matches!(o, ev_live::Outcome::Pending))
-        });
-        assert!(matches!(
-            rig.hub.requests().load().outcome(&key, request),
-            Some(ev_live::Outcome::Failed(_))
-        ));
-    }
-    assert_no_commands(&server, &id(1));
     rig.hub.shutdown();
 }
 

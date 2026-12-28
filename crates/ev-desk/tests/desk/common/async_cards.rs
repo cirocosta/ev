@@ -150,8 +150,7 @@ impl Cards {
     /// [`Cards::new`] after `turns` finished turns of a question and a
     /// few paragraphs of answer each: a long feed.
     pub fn with_history(records: &Path, turns: usize) -> Self {
-        let mut journal =
-            Journal::new(json!({"id": ID, "settings": {"model": "m", "permissions": "ask"}}));
+        let mut journal = Journal::new(json!({"id": ID, "settings": {"model": "m"}}));
         for n in 0..turns {
             let turn = format!("h{n}");
             journal.push(0, "turn.start", json!({"id": turn}));

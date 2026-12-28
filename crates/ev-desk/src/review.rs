@@ -1277,7 +1277,7 @@ impl Review {
         let answer = match answer {
             Ok(answer) => answer,
             Err(error) => {
-                self.answer_error(now, choosing, &request, &error, compare_path);
+                self.answer_error(now, choosing, &request.operation, &error);
                 return true;
             }
         };
@@ -1343,15 +1343,13 @@ impl Review {
         &mut self,
         now: Time,
         choosing: bool,
-        request: &ReviewRequest,
+        operation: &Operation,
         error: &RequestError,
-        compare_path: impl FnOnce(),
     ) {
         if choosing {
             self.picker.error = Some(error.to_string());
             return;
         }
-        let ReviewRequest { operation, stack } = request;
         if *operation == Operation::Discover && !self.initialized && self.picker.auto_prompt {
             self.picker.open();
         }
@@ -1360,33 +1358,11 @@ impl Review {
         {
             self.more = true;
         }
-        let message = error.to_string();
-        if let Operation::WorktreePatch { group, path } = operation
-            && let Some(refusal) = legacy_preview_refusal(*group, error)
-        {
-            if let Some(route) = stack
-                .as_ref()
-                .filter(|route| route.matches(&self.patch, None, path, compare_path))
-            {
-                self.accept_patch(route, Arc::new(diff::PreparedPatch::unavailable(refusal)));
-            }
-            // a stale route consumed this ticket and its refusal
-            // named a list that is no longer shown
-            return;
-        }
         if self.worktree.is_some() {
             // keep the idle roster cadence after a patch failure
             self.live_after = Some(now + self.idle_gap());
         }
-        self.error = Some(
-            if matches!(operation, Operation::WorktreePatch { .. })
-                && message.contains("unknown variant `worktree")
-            {
-                "Update the server to view uncommitted changes.".to_owned()
-            } else {
-                message
-            },
-        );
+        self.error = Some(error.to_string());
     }
 
     fn accept_patch(&mut self, route: &StackRoute, patch: Arc<diff::PreparedPatch>) {
@@ -1547,28 +1523,6 @@ fn previewable(file: &File) -> bool {
     !file.binary
         && !file.unreadable_path
         && file.status != ev_protocol::git_review::FileStatus::Conflicted
-}
-
-/// Whole-message refusals from a server older than `Patch.unavailable`.
-/// Only a worktree patch's own row becomes unavailable: routing,
-/// repository, and version failures keep stopping the whole reader.
-fn legacy_preview_refusal(group: ChangeGroup, error: &RequestError) -> Option<&str> {
-    let RequestError::Failed(message) = error else {
-        return None;
-    };
-    let file_local = matches!(
-        (&**message, group),
-        (
-            "this untracked file is too large to preview"
-                | "only regular untracked files can be previewed"
-                | "the file is no longer untracked",
-            ChangeGroup::Untracked,
-        ) | (
-            "the file did not change in this comparison",
-            ChangeGroup::Staged | ChangeGroup::Unstaged,
-        )
-    );
-    file_local.then_some(&**message)
 }
 
 fn short_id(id: &str) -> &str {
@@ -1923,7 +1877,6 @@ impl Desk {
                     self.show_view(existing);
                 }
             } else {
-                self.claim_resource(Resource::View(serial));
                 self.tabs_changed();
             }
         }

@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use ev_live::row::internals::{output_rows, verb};
 use ev_live::row::{
-    BlockKind, Decision, DiffKind, Fold, NoteKind, OutputKind, Role, RowBody, ToolState, TurnState,
+    BlockKind, DiffKind, Fold, NoteKind, OutputKind, Role, RowBody, ToolState, TurnState,
 };
 use ev_live::{Firehose, Folder, Params, Row, RowId, SessionSnap, Signal, Source, Tree, dump};
 use ev_protocol::{Event, ToolCall, ToolResult};
@@ -143,7 +143,7 @@ fn feed_targets_keep_file_arguments_and_only_exact_owned_child_routes() {
         before[1].1.is_none(),
         "predicted route is not even a binding"
     );
-    feed.push("delegation", json!({"action":"start", "child":child, "call":"call", "task":"test", "machine":"worker", "permissions":"ask", "status":"starting"}));
+    feed.push("delegation", json!({"action":"start", "child":child, "call":"call", "task":"test", "machine":"worker", "status":"starting"}));
     feed.call(
         "wait",
         "subagent",
@@ -1563,7 +1563,7 @@ fn a_run_needs_two_items_and_an_answer_or_a_message_ends_it() {
 }
 
 #[test]
-fn outgoing_and_incoming_mail_join_work_but_approvals_end_a_run() {
+fn outgoing_and_incoming_mail_join_work() {
     let mut feed = Feed::new();
     feed.shell("a1", "one");
     feed.shell("a2", "two");
@@ -1576,11 +1576,6 @@ fn outgoing_and_incoming_mail_join_work_but_approvals_end_a_run() {
     feed.shell("a3", "three");
     feed.shell("a4", "four");
     feed.call("a5", "shell", json!({"command": "five"}));
-    feed.push(
-        "approval",
-        json!({"id": "ap", "call_id": "a5", "tool": "shell", "effect": "runs five"}),
-    );
-    feed.push("decision", json!({"approval": "ap", "approved": true}));
     feed.result("a5", "ok");
     feed.shell("a6", "six");
     feed.push(
@@ -1597,27 +1592,12 @@ fn outgoing_and_incoming_mail_join_work_but_approvals_end_a_run() {
             _ => None,
         })
         .collect();
-    // [a1 a2 send a3 a4 a5] | approval | [a6 incoming-mail a7 a8]
     assert_eq!(
         labels,
-        ["Ran 5 commands, used a tool@1", "Ran 3 commands@1"],
+        ["Ran 8 commands, used a tool@1"],
         "{}",
         shape(&snap)
     );
-    let approval = rows(&snap)
-        .into_iter()
-        .find_map(|r| match &*r.body {
-            RowBody::Approval(a) => Some(a),
-            _ => None,
-        })
-        .expect("approval");
-    assert_eq!(approval.decision, Decision::Approved);
-    let mail = snap
-        .rows
-        .iter()
-        .find(|row| matches!(&*row.body, RowBody::Note(note) if note.kind == NoteKind::Mail))
-        .expect("incoming mail");
-    assert_eq!(mail.depth, 2);
 }
 
 #[test]
@@ -2100,36 +2080,8 @@ fn a_turn_ends_with_its_time_tokens_error_or_missing_key() {
 }
 
 #[test]
-fn an_approval_and_a_question_settle_in_place() {
+fn a_question_settles_in_place() {
     let mut feed = Feed::new();
-    feed.call("c1", "shell", json!({"command": "rm -rf build"}));
-    feed.push(
-        "approval",
-        json!({"id": "a1", "call_id": "c1", "tool": "shell", "effect": "removes build", "required": true}),
-    );
-    let pending = feed.snap();
-    let approval = |snap: &SessionSnap| {
-        rows(snap)
-            .into_iter()
-            .find_map(|r| match &*r.body {
-                RowBody::Approval(a) => Some((r.id, r.rev, a.decision, a.reason.to_string())),
-                _ => None,
-            })
-            .expect("an approval row")
-    };
-    let first = approval(&pending);
-    assert_eq!(first.2, Decision::Pending);
-    feed.push(
-        "decision",
-        json!({"approval": "a1", "approved": false, "reason": "too risky"}),
-    );
-    let settled = approval(&feed.snap());
-    assert_eq!(
-        (settled.0, settled.2, settled.3.as_str()),
-        (first.0, Decision::Denied, "too risky")
-    );
-    assert!(settled.1 > first.1);
-
     feed.call("q1", "ask", json!({}));
     feed.push(
         "question",

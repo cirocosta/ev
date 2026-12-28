@@ -776,68 +776,49 @@ fn unchanged_worktree_polls_recover_an_oversized_patch_and_reach_the_ninth_file(
 fn a_file_local_worktree_refusal_keeps_its_neighbour_loading() {
     use ev_protocol::git_review::{ChangeGroup, Patch, PatchUnavailable};
 
-    enum Refusal {
-        Typed(PatchUnavailable),
-        Older(&'static str),
-    }
-    for refusal in [
-        Refusal::Typed(PatchUnavailable::Unsupported),
-        Refusal::Older("only regular untracked files can be previewed"),
-    ] {
-        let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
-        let refused = open_unstaged_roster(
-            &mut rig,
-            &bus,
-            vec![untracked("link"), untracked("small.txt")],
-        );
-        assert_eq!(
-            bus.git.lock().unwrap()[refused].query.operation,
-            Operation::WorktreePatch {
-                group: ChangeGroup::Untracked,
-                path: "link".into(),
-            }
-        );
-        let note: &'static str = match &refusal {
-            Refusal::Typed(_) => "This file cannot be previewed.",
-            Refusal::Older(message) => message,
-        };
-        {
-            let mut calls = bus.git.lock().unwrap();
-            let reply = calls[refused].reply.take().unwrap();
-            match refusal {
-                Refusal::Typed(reason) => reply
-                    .send(Ok(Answer::Patch(Patch {
-                        diff: ev_protocol::DiffFacts {
-                            path: "link".into(),
-                            ..Default::default()
-                        },
-                        unavailable: Some(reason),
-                        ..Patch::default()
-                    })))
-                    .unwrap(),
-                Refusal::Older(message) => reply
-                    .send(Err(ev_live::RequestError::new(message)))
-                    .unwrap(),
-            }
+    const NOTE: &str = "This file cannot be previewed.";
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    let refused = open_unstaged_roster(
+        &mut rig,
+        &bus,
+        vec![untracked("link"), untracked("small.txt")],
+    );
+    assert_eq!(
+        bus.git.lock().unwrap()[refused].query.operation,
+        Operation::WorktreePatch {
+            group: ChangeGroup::Untracked,
+            path: "link".into(),
         }
-        rig.settle("the refusal stays on its own row", |desk| {
-            shows_patch(desk, note)
-        });
-        wait_for(&mut rig, &bus, 6);
-        assert_eq!(
-            bus.git.lock().unwrap()[5].query.operation,
-            Operation::WorktreePatch {
-                group: ChangeGroup::Untracked,
-                path: "small.txt".into(),
+    );
+    answer(
+        &bus,
+        refused,
+        Answer::Patch(Patch {
+            diff: ev_protocol::DiffFacts {
+                path: "link".into(),
+                ..Default::default()
             },
-            "the refused row does not stop the next file"
-        );
-        draw_reply(&mut rig, &bus, 5, small_patch());
-        rig.settle("the neighbouring patch still renders", |desk| {
-            shows_patch(desk, "small")
-        });
-        assert!(shows_patch(rig.desk(), note));
-    }
+            unavailable: Some(PatchUnavailable::Unsupported),
+            ..Patch::default()
+        }),
+    );
+    rig.settle("the refusal stays on its own row", |desk| {
+        shows_patch(desk, NOTE)
+    });
+    wait_for(&mut rig, &bus, 6);
+    assert_eq!(
+        bus.git.lock().unwrap()[5].query.operation,
+        Operation::WorktreePatch {
+            group: ChangeGroup::Untracked,
+            path: "small.txt".into(),
+        },
+        "the refused row does not stop the next file"
+    );
+    draw_reply(&mut rig, &bus, 5, small_patch());
+    rig.settle("the neighbouring patch still renders", |desk| {
+        shows_patch(desk, "small")
+    });
+    assert!(shows_patch(rig.desk(), NOTE));
 }
 
 #[test]

@@ -96,8 +96,5 @@ fn missing_or_wrong_named_origin_keeps_raw_label_even_with_an_equal_prior_call_i
             panic!("approval row")
         };
         assert_eq!(&*a.tool, "mcp_select_tool");
-        if missing {
-            assert!(a.call.is_none() && a.subject.is_empty());
-        }
     }
 }

@@ -716,7 +716,7 @@ mod tests {
                 incarnation: None,
                 key: key.clone(),
                 title: "approval".into(),
-                status: SessionStatus::Approval,
+                status: SessionStatus::Question,
                 updated_ms: 0,
                 parent: None,
                 depth: 0,

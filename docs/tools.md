@@ -11,7 +11,7 @@ the tool.
 | --- | --- |
 | Inspect or change workspace files | `read_file`, `glob_files`, `grep_files`, `write_file`, `edit_file`, and `save_attachment`. The text tools use UTF-8. |
 | Run and monitor commands | `shell` runs Bash. Poll, list, or stop background processes through the same tool. `experiment` records a hypothesis with its command. |
-| Plan or ask | `plan` updates the task checklist; `present_plan` asks for approval of a draft. `ask` waits; `ask_async` posts a durable card and continues. Child sessions do not ask the reader directly. |
+| Plan or ask | `plan` updates the task checklist; `present_plan` presents a draft for review. `ask` waits; `ask_async` posts a durable card and continues. Child sessions do not ask the reader directly. |
 | Coordinate sessions | `session_*` and `subagent` use the existing [session and delegation rules](sessions.md). |
 | See or act on a UI | `browser` runs private headless Chrome; `computer` uses the native desktop. `record` captures video on macOS. `view_artifact` reads a still image. |
 | Use configured integrations | `mcp_search` and `mcp_select_tool` discover and enable external tools. Decisions tools are offered only with that role configured. |
@@ -23,11 +23,9 @@ The `claude` adapter runs Claude Code's own tool loop rather than ev's.
 ## Tool access
 
 Every session runs with the server account's access. ev does not sandbox
-tools or ask for approval before running them. Configure repository and
+tools. Configure repository and
 integration access on the server, and use OS or VM isolation where needed.
-The server accepts the old `ask`, `read-only`, and `full-access` values in
-session creation requests but treats them all as `full-access`. The
-`ask` tool still asks the person a question about the task.
+The `ask` tool asks the person a question about the task.
 
 ## File and shell work
 
@@ -102,7 +100,7 @@ restart the server.
 
 `codemode` evaluates a bounded Lisp-like expression and returns its
 final value. Use it to filter a large result before sending it back to
-the model, not to bypass approval.
+the model.
 
 ```text
 (let reply (call "read_file" {"path":"rows.json"})

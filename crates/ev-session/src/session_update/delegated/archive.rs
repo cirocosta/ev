@@ -172,7 +172,6 @@ impl Session {
             || owner.saving
             || owner.preparing.is_some()
             || state.turn.is_some()
-            || state.approval.is_some()
             || state.question.is_some()
             || !state.queue().is_empty()
             // between two turns of a goal nothing runs and nothing waits,

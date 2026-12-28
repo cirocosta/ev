@@ -148,7 +148,7 @@ fn next_needing_you_skips_an_approval_on_a_lost_machine() {
         ),
         listing(
             "beta",
-            vec![summary("beta", "approval", SessionStatus::Approval, JUNE)],
+            vec![summary("beta", "approval", SessionStatus::Question, JUNE)],
         ),
     ]);
     later.lock().expect("later").push(DirectoryUpdate::Machine {
@@ -160,7 +160,7 @@ fn next_needing_you_skips_an_approval_on_a_lost_machine() {
         (0..sidebar.len()).any(|at| {
             sidebar
                 .row(at)
-                .is_some_and(|r| r.offline && r.mark() == Mark::Approval)
+                .is_some_and(|r| r.offline && r.mark() == Mark::Question)
         })
     });
     rig.cmd('j', ev_host::code::J);
@@ -200,7 +200,7 @@ fn a_finished_turn_is_a_new_result_until_the_reader_opens_the_session() {
             summary("alpha", "idle", SessionStatus::Idle, JUNE),
             summary("alpha", "old", SessionStatus::Idle, 1_700_000_000_000),
             summary("alpha", "run", SessionStatus::Running, SEPTEMBER),
-            summary("alpha", "ask", SessionStatus::Approval, SEPTEMBER),
+            summary("alpha", "ask", SessionStatus::Question, SEPTEMBER),
         ],
     )]);
     assert_eq!(mark_of(&mut rig, "idle"), Mark::NewResult);
@@ -210,7 +210,7 @@ fn a_finished_turn_is_a_new_result_until_the_reader_opens_the_session() {
         "before the record began"
     );
     assert_eq!(mark_of(&mut rig, "run"), Mark::Working);
-    assert_eq!(mark_of(&mut rig, "ask"), Mark::Approval);
+    assert_eq!(mark_of(&mut rig, "ask"), Mark::Question);
     // opening the session is looking at it
     let key = SessionKey::new("alpha", "idle");
     rig.desk().open_session(&key);
@@ -548,7 +548,7 @@ fn spans(rig: &mut Rig, index: usize) -> Vec<(String, f32, f32)> {
 #[test]
 fn a_narrow_sidebar_drops_the_machines_name_and_keeps_the_state_word() {
     let title = "A title far longer than any sidebar can hold on its one line";
-    let mut ask = summary("beta", "b1", SessionStatus::Approval, SEPTEMBER);
+    let mut ask = summary("beta", "b1", SessionStatus::Question, SEPTEMBER);
     ask.title = title.into();
     let mut here = summary("local", "a1", SessionStatus::Running, SEPTEMBER);
     here.title = title.into();
@@ -564,7 +564,7 @@ fn a_narrow_sidebar_drops_the_machines_name_and_keeps_the_state_word() {
     };
     rig.desk().set_sidebar_width(360.0);
     rig.nudge();
-    assert_eq!(words(&mut rig, 0)[..2], ["Approval", "beta"]);
+    assert_eq!(words(&mut rig, 0)[..2], ["Question", "beta"]);
     // the reader's own machine goes unnamed
     assert_eq!(words(&mut rig, 1).len(), 2, "{:?}", words(&mut rig, 1));
     rig.desk().set_sidebar_width(200.0);
@@ -572,7 +572,7 @@ fn a_narrow_sidebar_drops_the_machines_name_and_keeps_the_state_word() {
     let row = spans(&mut rig, 0);
     assert_eq!(row.len(), 2, "no machine name: {row:?}");
     let (word, title) = (&row[0], &row[1]);
-    assert_eq!(word.0, "Approval");
+    assert_eq!(word.0, "Question");
     assert!((word.2 - (200.0 - 16.0)).abs() < 0.6, "{row:?}");
     assert!(
         (title.1 - 16.0).abs() < 0.6 && title.2 <= word.1 - 7.0,
@@ -583,7 +583,7 @@ fn a_narrow_sidebar_drops_the_machines_name_and_keeps_the_state_word() {
         "{row:?}"
     );
     assert!(
-        cursor_label(&mut rig).contains(", Approval, beta, "),
+        cursor_label(&mut rig).contains(", Question, beta, "),
         "the facts stay said"
     );
 }
@@ -609,15 +609,15 @@ fn a_failed_parent_with_a_waiting_child_says_both_and_shows_the_approval() {
     let mut parent = failed_child("unused", "p");
     parent.parent = None;
     let mut ask = child_of("p", "ask", SEPTEMBER - 1);
-    ask.status = SessionStatus::Approval;
+    ask.status = SessionStatus::Question;
     let (mut rig, _) = rig(vec![listing("alpha", vec![parent, ask])]);
     let ink = sidebar_ink(&mut rig, 0);
     assert!(
-        ink.contains(&("Approval".into(), Some(ev_desk::theme::role::ACCENT))),
+        ink.contains(&("Question".into(), Some(ev_desk::theme::role::BLUE))),
         "{ink:?}"
     );
     assert!(ink.iter().all(|(text, _)| text != "Failed"), "{ink:?}");
-    assert!(cursor_label(&mut rig).starts_with("title of p, Approval, Failed, alpha, "),);
+    assert!(cursor_label(&mut rig).starts_with("title of p, Question, Failed, alpha, "),);
 }
 
 #[test]
@@ -625,7 +625,7 @@ fn a_retry_below_changes_the_parents_revision_without_changing_its_id() {
     use ev_ui::surface::Row;
     let parent = summary("alpha", "p", SessionStatus::Idle, SEPTEMBER);
     let mut ask = child_of("p", "ask", SEPTEMBER - 1);
-    ask.status = SessionStatus::Approval;
+    ask.status = SessionStatus::Question;
     let mut failed = failed_child("p", "bad");
     let other = summary("alpha", "other", SessionStatus::Idle, SEPTEMBER - 20);
     let (mut rig, later) = rig(vec![listing(
@@ -636,14 +636,14 @@ fn a_retry_below_changes_the_parents_revision_without_changing_its_id() {
     pointer(&mut rig, 100.0, 300.0);
     let before = rig.desk().sidebar().row(0).expect("parent");
     assert_eq!(before.descendants.failed, 1);
-    assert_eq!(before.mark(), Mark::Approval);
+    assert_eq!(before.mark(), Mark::Question);
     failed.last_turn.as_mut().expect("turn").end = ev_live::TurnEnd::Done;
     failed.updated_ms += 1;
     let generation = rig.desk().sidebar().snapshot().generation;
     upsert(&later, failed);
     upsert(
         &later,
-        summary("alpha", "other", SessionStatus::Approval, SEPTEMBER + 1),
+        summary("alpha", "other", SessionStatus::Question, SEPTEMBER + 1),
     );
     rig.settle("retry published with order still held", |desk| {
         let published = desk.hub().directory().load().generation;
@@ -656,11 +656,11 @@ fn a_retry_below_changes_the_parents_revision_without_changing_its_id() {
     assert_eq!(after.descendants.count, before.descendants.count);
     assert_eq!(after.descendants.strongest, before.descendants.strongest);
     assert_eq!(after.descendants.failed, 0);
-    assert_eq!(after.mark(), Mark::Approval);
+    assert_eq!(after.mark(), Mark::Question);
     assert_ne!(after.rev(), before.rev());
     let painted = sidebar_ink(&mut rig, 0);
     assert!(
-        painted.iter().any(|(text, _)| text == "Approval"),
+        painted.iter().any(|(text, _)| text == "Question"),
         "{painted:?}"
     );
 }
@@ -755,12 +755,12 @@ fn the_search_box_filters_in_the_hub_and_finds_a_parent_by_its_childs_title() {
 }
 
 #[test]
-fn next_needing_keeps_hidden_approvals_and_questions_in_its_cycle() {
+fn next_needing_keeps_hidden_questions_in_its_cycle() {
     let (mut rig, _) = rig(vec![listing(
         "alpha",
         vec![
             summary("alpha", "visible", SessionStatus::Running, SEPTEMBER),
-            summary("alpha", "approval", SessionStatus::Approval, JUNE),
+            summary("alpha", "first-question", SessionStatus::Question, NOW),
             summary("alpha", "question", SessionStatus::Question, SEPTEMBER),
         ],
     )]);
@@ -773,12 +773,12 @@ fn next_needing_keeps_hidden_approvals_and_questions_in_its_cycle() {
     rig.cmd('j', code::J);
     assert_eq!(
         rig.desk().active_key(),
-        Some(&SessionKey::new("alpha", "approval"))
+        Some(&SessionKey::new("alpha", "first-question"))
     );
     rig.settle("the selected session revealed", |desk| {
         desk.sidebar().snapshot().filter.query.is_empty()
     });
-    // Hide the active approval again: the next key must advance from it,
+    // Hide the active first-question again: the next key must advance from it,
     // not start the cycle over merely because its row is hidden.
     rig.click_label("Search sessions");
     rig.type_text("visible");
@@ -791,12 +791,12 @@ fn next_needing_keeps_hidden_approvals_and_questions_in_its_cycle() {
     rig.cmd('j', code::J);
     assert_eq!(
         rig.desk().active_key(),
-        Some(&SessionKey::new("alpha", "approval"))
+        Some(&SessionKey::new("alpha", "first-question"))
     );
     rig.settle("revealed by clearing the excluding search", |desk| {
         desk.sidebar().snapshot().filter.query.is_empty()
     });
-    assert!(ids(&mut rig).contains(&"approval".to_owned()));
+    assert!(ids(&mut rig).contains(&"first-question".to_owned()));
 }
 
 #[test]
@@ -820,7 +820,7 @@ fn next_needing_reveals_a_new_approval_while_sidebar_order_is_held() {
     let key = SessionKey::new("alpha", "approval");
     upsert(
         &later,
-        summary("alpha", "approval", SessionStatus::Approval, NOW),
+        summary("alpha", "approval", SessionStatus::Question, NOW),
     );
     rig.settle("approval published while held", |desk| {
         desk.hub().directory().generation() > held
@@ -840,7 +840,7 @@ fn next_needing_ignores_closed_branches_before_the_filter_is_published() {
     let question = summary("alpha", "question", SessionStatus::Question, JUNE);
     let (mut rig, _) = rig(vec![listing("alpha", vec![question.clone()])]);
     let mut closed_child = child_of("closed", "closed-child", NOW);
-    closed_child.status = SessionStatus::Approval;
+    closed_child.status = SessionStatus::Question;
 
     // Simulate the listing that the hub can publish before Desk's first
     // filter arrives. No UI frame or new filter request intervenes.
@@ -874,14 +874,14 @@ fn next_needing_ignores_closed_branches_before_the_filter_is_published() {
 #[test]
 fn next_needing_hidden_parent_uses_descendant_attention_and_excludes_closed_branches() {
     let mut child = child_of("parent", "waiting-child", SEPTEMBER);
-    child.status = SessionStatus::Approval;
+    child.status = SessionStatus::Question;
     let mut closed_child = child_of("closed", "closed-child", NOW);
-    closed_child.status = SessionStatus::Approval;
+    closed_child.status = SessionStatus::Question;
     let (mut rig, _) = rig(vec![listing(
         "alpha",
         vec![
             summary("alpha", "visible", SessionStatus::Running, SEPTEMBER),
-            summary("alpha", "parent", SessionStatus::Running, JUNE),
+            summary("alpha", "parent", SessionStatus::Running, NOW),
             child,
             summary("alpha", "question", SessionStatus::Question, SEPTEMBER),
             summary("alpha", "result", SessionStatus::Idle, SEPTEMBER),
@@ -1015,12 +1015,11 @@ fn a_failed_last_turn_is_a_failed_mark_until_work_runs_again() {
 }
 
 #[test]
-fn questions_are_blue_and_approvals_are_amber() {
+fn questions_are_blue() {
     use ev_desk::sidebar::mark_word;
     use ev_desk::theme::role;
 
     assert_eq!(mark_word(Mark::Question), Some(("Question", role::BLUE)));
-    assert_eq!(mark_word(Mark::Approval), Some(("Approval", role::ACCENT)));
 }
 
 #[test]

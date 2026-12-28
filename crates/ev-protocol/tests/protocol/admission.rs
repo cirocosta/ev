@@ -69,7 +69,7 @@ fn states() -> Vec<State> {
     apply(
         &mut delegated,
         "delegation",
-        json!({"action":"start","child":child_id("s","call"),"call":"call","task":"inspect","permissions":"ask","status":"starting"}),
+        json!({"action":"start","child":child_id("s","call"),"call":"call","task":"inspect","status":"starting"}),
     );
     all.push(delegated);
     all
@@ -78,7 +78,7 @@ fn states() -> Vec<State> {
 #[test]
 fn remote_reservation_proof_requires_a_pending_root_and_ends_at_dispatch() {
     let child = child_id("s", "call");
-    let start = json!({"action":"start","child":child,"call":"call","task":"inspect","machine":"far","permissions":"ask","status":"starting","tree_budget":true,"remote_launch":"pending"});
+    let start = json!({"action":"start","child":child,"call":"call","task":"inspect","machine":"far","status":"starting","tree_budget":true,"remote_launch":"pending"});
     let ready = json!({"action":"update","child":child,"status":"starting","remote_reservation_ready":true});
     let claim =
         json!({"action":"update","child":child,"status":"starting","remote_launch":"admitting"});
@@ -181,7 +181,7 @@ fn borrowed_admission_matches_fold_and_never_changes_rejected_state() {
         ("delegation", json!({"action":"pause"})),
         (
             "delegation",
-            json!({"action":"start","child":child_id("s","call"),"call":"call","task":"inspect","permissions":"ask","status":"starting"}),
+            json!({"action":"start","child":child_id("s","call"),"call":"call","task":"inspect","status":"starting"}),
         ),
         (
             "delegation",
@@ -240,7 +240,7 @@ fn prepared_prompt_retains_arbitrary_precision_parameters() {
         &state,
         "session",
         "session",
-        json!({"id":"a".repeat(32),"cwd":"/tmp","settings":{"permissions":"ask"}}),
+        json!({"id":"a".repeat(32),"cwd":"/tmp","settings":{}}),
     );
     let prepared = state.prepare(&session).unwrap();
     assert_eq!(state.last_seq, 0);
@@ -271,80 +271,6 @@ fn prepared_prompt_retains_arbitrary_precision_parameters() {
     let retained = &state.view.prompt.as_ref().unwrap().tools[0].value()["parameters"];
     for key in ["zero", "float_zero", "big", "huge", "tiny"] {
         assert_eq!(retained[key], schema[key]);
-    }
-}
-
-#[test]
-fn prepare_preserves_wrapped_decode_errors_and_strict_validation_precedence() {
-    let mut state = AuthoritativeState::default();
-    state
-        .apply(&raw(
-            &state,
-            "session",
-            "session",
-            json!({"id":"a".repeat(32),"cwd":"/tmp"}),
-        ))
-        .unwrap();
-    let malformed = raw(
-        &state,
-        "message",
-        "message",
-        json!({"role":"assistant","text":"outside","marks":true}),
-    );
-    let mut bad_seq = malformed.clone();
-    bad_seq["seq"] = json!("bad");
-    let mut bad_kind = malformed.clone();
-    bad_kind["type"] = json!(true);
-    for (record, seq, message) in [
-        (
-            bad_seq,
-            0,
-            "invalid event: invalid type: string \"bad\", expected u64",
-        ),
-        (
-            bad_kind,
-            2,
-            "invalid event: invalid type: boolean `true`, expected a string",
-        ),
-        (
-            malformed,
-            2,
-            "invalid message marks: invalid type: boolean `true`, expected a sequence",
-        ),
-    ] {
-        let before = state.clone();
-        let original = record.clone();
-        let error = state.prepare(&record).unwrap_err();
-        assert_eq!(error.seq, seq);
-        assert_eq!(error.message, message);
-        assert_eq!(error.to_string(), format!("event {seq}: {message}"));
-        assert_eq!(state, before);
-        assert_eq!(record, original);
-    }
-}
-#[test]
-fn a_delegation_start_admits_each_permission_mode_and_no_other() {
-    for (mode, admitted) in [
-        ("ask", true),
-        ("full-access", true),
-        ("read-only", true),
-        ("", false),
-        ("readonly", false),
-        ("write", false),
-    ] {
-        assert_eq!(ev_protocol::valid_permissions(mode), admitted, "{mode:?}");
-        let mut state = State::default();
-        apply(&mut state, "session", json!({"id":"s","cwd":"/tmp"}));
-        let start = event(
-            state.last_seq + 1,
-            "delegation",
-            json!({"action":"start","child":child_id("s","call"),"call":"call","task":"inspect","permissions":mode,"status":"starting"}),
-        );
-        assert_eq!(state.validate_event(&start).is_ok(), admitted, "{mode:?}");
-        assert_eq!(state.apply(&start).is_ok(), admitted, "{mode:?}");
-        if admitted {
-            assert_eq!(state.delegations()[0].permissions, "full-access");
-        }
     }
 }
 
