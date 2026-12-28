@@ -152,8 +152,17 @@ fn main() {
             })
         })
         .collect::<Result<Vec<_>>>();
+    let mut topic = None;
     let result = args.and_then(|args| match app::run(&args) {
         Err(Error::Help) => help::print(&args),
+        Err(error @ Error::Usage(_)) => {
+            // extra words after --help can become a prompt.
+            topic = args
+                .into_iter()
+                .next()
+                .filter(|name| name != "help" && app::COMMANDS.contains(&name.as_str()));
+            Err(error)
+        }
         result => result,
     });
     let code = match result {
@@ -161,7 +170,11 @@ fn main() {
         // std ignores SIGPIPE, so a closed stdout surfaces here instead.
         Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::BrokenPipe => 0,
         Err(Error::Usage(message)) => {
-            say!("ev: {message}\nrun ev --help for usage");
+            if let Some(topic) = topic {
+                say!("ev: {message}\nrun ev --help {topic} for usage");
+            } else {
+                say!("ev: {message}\nrun ev --help for usage");
+            }
             2
         }
         Err(Error::Child(code)) => code,
