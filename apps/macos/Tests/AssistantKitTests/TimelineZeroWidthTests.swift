@@ -161,3 +161,58 @@ import Testing
     #expect(got.1 == expected.1)
     #expect(got.2 == expected.2)
 }
+
+@MainActor @Test(arguments: [
+    false,
+    true,
+]) func `new rows use the width of the last completed layout`(layoutChild: Bool) throws {
+    let reference = try ZeroReader()
+    defer { reference.window.contentView = nil }
+    reference.show(30)
+    let ref = try #require(reference.table.view(atColumn: 0, row: 30, makeIfNecessary: true))
+    let expected = try reference.record(30, ref)
+
+    let reader = try ZeroReader()
+    defer { reader.window.contentView = nil }
+    reader.show(0)
+
+    // AppKit can resize the clip and column before laying out their parent.
+    // A row requested during that interval must not keep the transient width.
+    reader.scroll.setFrameSize(NSSize(width: 12, height: 420))
+    if layoutChild {
+        reader.table.layoutSubtreeIfNeeded()
+    }
+    try #require(reader.scroll.contentSize.width > 0)
+    try #require(reader.scroll.contentSize.width < 900)
+    let prepared = try #require(reader.table.view(atColumn: 0, row: 30, makeIfNecessary: true))
+    reader.scroll.setFrameSize(NSSize(width: 900, height: 420))
+    reader.settle()
+    reader.show(30)
+    let actual = try #require(reader.table.view(atColumn: 0, row: 30, makeIfNecessary: true))
+    try #require(actual === prepared)
+    let got = try reader.record(30, actual)
+    #expect(got.0 == expected.0)
+    #expect(got.1 == expected.1)
+    #expect(got.2 == expected.2)
+
+    // A positive resize that does complete must still rewrap the same host.
+    let field = try #require(reader.field(actual, containing: "item 30"))
+    let range = (got.2 as NSString).range(of: "ready")
+    field.setAccessibilitySelectedTextRange(range)
+    try #require(field.accessibilitySelectedText() == "ready")
+    reference.resize(680)
+    reference.show(30)
+    let narrow = try reference.record(30, #require(reference.table.view(atColumn: 0, row: 30, makeIfNecessary: true)))
+    reader.resize(680)
+    try #require(reader.table.view(atColumn: 0, row: 30, makeIfNecessary: false) === actual)
+    #expect(reader.table.rows(in: reader.scroll.contentView.bounds).location == 30)
+    #expect(abs(reader.scroll.contentView.bounds.minY - reader.table.rect(ofRow: 30).minY) <= 0.5)
+    let resized = try reader.record(30, actual)
+    #expect(resized.0 == narrow.0)
+    #expect(resized.1 == narrow.1)
+    #expect(resized.2 == narrow.2)
+    #expect(field.accessibilitySelectedText() == "ready")
+    #expect(field.accessibilitySelectedTextRange() == range)
+    #expect(!reader.scroll.needsLayout)
+    #expect(!reader.table.needsLayout)
+}
