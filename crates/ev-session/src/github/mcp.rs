@@ -277,7 +277,7 @@ impl GithubMcp {
                                 Some(cache.clone()),
                             )
                             .await?;
-                        self.watch(&access, number, a).await
+                        self.watch(&access, number, a, deadline).await
                     };
                     let read = tokio::select! {
                         biased;
@@ -342,7 +342,13 @@ impl GithubMcp {
             .await
     }
 
-    async fn watch(&self, access: &Access, number: u64, args: &ReadArgs) -> crate::Result<Value> {
+    async fn watch(
+        &self,
+        access: &Access,
+        number: u64,
+        args: &ReadArgs,
+        deadline: Instant,
+    ) -> crate::Result<Value> {
         let service = &self.service;
         let path = format!("/pulls/{number}");
         let pull = service.get(access, &path, &[], "the pull request").await?;
@@ -354,7 +360,13 @@ impl GithubMcp {
             recent_page(service, access, &conversations),
             recent_page(service, access, &reviews),
             recent_page(service, access, &inline),
-            service.checks_for_head(access, number, pins.0, false, args.seen.is_some()),
+            service.checks_for_head(
+                access,
+                number,
+                pins.0,
+                false,
+                args.seen.as_ref().map(|_| deadline)
+            ),
         )?;
         service
             .check_pull_pins(

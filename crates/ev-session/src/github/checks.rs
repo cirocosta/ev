@@ -5,6 +5,7 @@ use super::{Access, Service, text};
 use crate::{ErrorCode, Result, SessionError};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 /// Pages read from each source of checks.
 const CHECK_PAGES: u32 = 10;
@@ -32,7 +33,7 @@ impl Service {
                 "GitHub returned a pull request without a head commit",
             ));
         }
-        self.checks_for_head(&access, number, &head, true, false)
+        self.checks_for_head(&access, number, &head, true, None)
             .await
     }
 
@@ -42,11 +43,12 @@ impl Service {
         number: u64,
         head: &str,
         include_attempts: bool,
-        waiting: bool,
+        retry_until: Option<Instant>,
     ) -> Result<Value> {
         let (runs, statuses) =
             tokio::join!(self.check_runs(access, head), self.statuses(access, head));
-        if waiting {
+        // a wait that can still poll retries an outage; one that is over reports it.
+        if retry_until.is_some_and(|until| Instant::now() < until) {
             for (_, error) in [runs.as_ref().err(), statuses.as_ref().err()]
                 .into_iter()
                 .flatten()

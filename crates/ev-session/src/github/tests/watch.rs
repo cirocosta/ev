@@ -599,3 +599,41 @@ fn checks_count_when_one_fails_or_all_pass() {
     ]));
     assert_ne!(passed, partly);
 }
+
+#[test]
+fn a_watch_reports_a_change_while_a_check_source_stays_down() {
+    fn down(world: &mut World, request: &Request, url: &str) -> Reply {
+        if world.extra["down"]
+            .as_str()
+            .is_some_and(|source| request.path.ends_with(source))
+        {
+            std::thread::sleep(Duration::from_millis(
+                world.extra["delay_ms"].as_u64().unwrap(),
+            ));
+            return Reply::Json(502, json!({}));
+        }
+        route(world, request, url)
+    }
+    for (path, source, delay_ms) in [
+        ("/status", "statuses", 0),
+        ("/check-runs", "check_runs", 0),
+        // the first read outlasts the wait, so it is also the last.
+        ("/status", "statuses", 1100),
+    ] {
+        let fixture = Fixture::start(down);
+        let home = home();
+        let mcp = tools(&fixture, &home);
+        let first = watch(&mcp, &json!({})).unwrap();
+        let one_poll = fixture.count("GET", PULL);
+        fixture.world.lock().unwrap().extra =
+            json!({"comment_from": 3, "down": path, "delay_ms": delay_ms});
+        let next = watch(&mcp, &json!({"seen": first["version"], "wait_seconds": 1})).unwrap();
+        assert_eq!(next["changed"], true);
+        assert_eq!(next["comments"][0]["body"], "please look");
+        assert_eq!(next["checks"]["coverage"][source], "partial");
+        assert_eq!(next["checks"]["missing"][0]["source"], source);
+        if delay_ms > 0 {
+            assert_eq!(fixture.count("GET", PULL), 2 * one_poll);
+        }
+    }
+}
