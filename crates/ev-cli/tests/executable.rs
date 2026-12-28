@@ -921,6 +921,58 @@ fn the_app_server_command_starts_an_absent_server_and_reuses_a_running_one() {
 }
 
 #[test]
+fn invalid_work_defaults_report_the_setting_and_allow_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let server = guard(root);
+    let mut start = command(root);
+    start
+        .env_remove("EV_PROVIDER")
+        .env_remove("EV_MODEL")
+        .env("EV_EFFORT", "auto")
+        .stdin(Stdio::null())
+        .arg("sessions");
+    let failure = bounded(start);
+    assert!(!failure.status.success());
+    let message = String::from_utf8_lossy(&failure.stderr);
+    assert!(message.contains("effort is unsupported"), "{message}");
+    assert!(message.contains("ev stop"), "{message}");
+    assert!(server.0.info().is_err());
+
+    let mut restart = command(root);
+    restart
+        .env_remove("EV_PROVIDER")
+        .env_remove("EV_MODEL")
+        .env_remove("EV_EFFORT")
+        .arg("restart");
+    checked(bounded(restart));
+    server.0.info().unwrap();
+    checked(run(root, &["stop"]));
+}
+
+#[test]
+fn stop_still_works_but_restart_checks_for_work_with_bad_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let requests = silent_provider(root);
+    let server = guard(root);
+    checked(run(root, &["ask", "--detach", "test prompt"]));
+    requests.recv_timeout(Duration::from_secs(15)).unwrap();
+    fs::write(root.join("home/providers.json"), "{").unwrap();
+    assert_eq!(
+        server.0.info().unwrap_err().reason(),
+        Some("provider_settings")
+    );
+    let refused = run(root, &["restart"]);
+    let message = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success());
+    assert!(message.contains("active work"), "{message}");
+    checked(run(root, &["stop"]));
+    assert!(!root.join("state/ev.sock").exists());
+}
+
+#[test]
 fn prompt_text_is_never_answered_with_help() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("state"), "").unwrap();
