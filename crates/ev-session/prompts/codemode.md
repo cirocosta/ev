@@ -36,6 +36,8 @@ is much smaller than what you read.
 
 `next` is the next page number, null on the last page.
 
+### Computer workflows
+
 For computer workflows, group deterministic actions on already observed,
 unambiguous refs with serial `call` steps and compact verification; verify a UI
 effect before an action that depends on it. A computer reply's parsed envelope
@@ -45,6 +47,16 @@ refs but do not prove absence. After a failure or lost response, inspect state;
 never replay the whole program blindly.
 
 ### Writing a program
+
+Before a program, inspect an unfamiliar file's shape with an ordinary read_file
+of a few lines, and an unfamiliar reply with the smallest request; a catalog's
+shape does not establish its referenced files' shape.
+
+A local failure after calls started does not roll back effects; use the listed
+calls and read current state before deciding whether any retry is safe. Prepare
+and inspect input before a write; if its reply shape is unproven, issue the
+write separately, then read back. Keep returned results small and preserve
+ordering for writes and other effects.
 
 Before submitting, check: one enclosing let with flat pairs and exactly one
 final body, with nothing after it; get has a container followed by keys; no
@@ -70,16 +82,6 @@ For example, to total a known numeric column:
                "data" "rows")
   {"total":(sum row rows (num (get row "value" "amount")))})
 ```
-
-Before a program, inspect an unfamiliar file's shape with an ordinary read_file
-of a few lines, and an unfamiliar reply with the smallest request; a catalog's
-shape does not establish its referenced files' shape.
-
-A local failure after calls started does not roll back effects; use the listed
-calls and read current state before deciding whether any retry is safe. Prepare
-and inspect input before a write; if its reply shape is unproven, issue the
-write separately, then read back. Keep returned results small and preserve
-ordering for writes and other effects.
 
 ### Idioms
 

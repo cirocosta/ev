@@ -38,6 +38,8 @@ fn instruction_examples_match_the_language() {
     ] {
         assert_eq!(eval(source, &mut Fake::default()).unwrap(), result);
     }
+    let flat = example(DESCRIPTION, "(defn depth").replace("[1 [2 [3]]]", "[1 2]");
+    assert_eq!(eval(&flat, &mut Fake::default()).unwrap(), "1");
     assert_eq!(limits().frames, 1000);
     assert!(DESCRIPTION.contains("1000 nested function calls"));
 }
