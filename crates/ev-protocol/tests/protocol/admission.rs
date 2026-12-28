@@ -275,6 +275,55 @@ fn prepared_prompt_retains_arbitrary_precision_parameters() {
 }
 
 #[test]
+fn prepare_preserves_wrapped_decode_errors_and_strict_validation_precedence() {
+    let mut state = AuthoritativeState::default();
+    state
+        .apply(&raw(
+            &state,
+            "session",
+            "session",
+            json!({"id":"a".repeat(32),"cwd":"/tmp"}),
+        ))
+        .unwrap();
+    let malformed = raw(
+        &state,
+        "message",
+        "message",
+        json!({"role":"assistant","text":"outside","marks":true}),
+    );
+    let mut bad_seq = malformed.clone();
+    bad_seq["seq"] = json!("bad");
+    let mut bad_kind = malformed.clone();
+    bad_kind["type"] = json!(true);
+    for (record, seq, message) in [
+        (
+            bad_seq,
+            0,
+            "invalid event: invalid type: string \"bad\", expected u64",
+        ),
+        (
+            bad_kind,
+            2,
+            "invalid event: invalid type: boolean `true`, expected a string",
+        ),
+        (
+            malformed,
+            2,
+            "invalid message marks: invalid type: boolean `true`, expected a sequence",
+        ),
+    ] {
+        let before = state.clone();
+        let original = record.clone();
+        let error = state.prepare(&record).unwrap_err();
+        assert_eq!(error.seq, seq);
+        assert_eq!(error.message, message);
+        assert_eq!(error.to_string(), format!("event {seq}: {message}"));
+        assert_eq!(state, before);
+        assert_eq!(record, original);
+    }
+}
+
+#[test]
 fn input_bound_to_a_turn_steers_it_and_nothing_else() {
     let mut active = State::default();
     apply(&mut active, "session", json!({"id":"s","cwd":"/tmp"}));
