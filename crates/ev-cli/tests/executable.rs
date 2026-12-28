@@ -220,6 +220,9 @@ fn option_help_uses_the_command_parser_without_a_home_directory() {
         ("sessions", &["sessions", "--top-level", "-help"]),
         ("ask", &["ask", "--json", "-h"]),
         ("sessions", &["sessions", "delete", "--yes", "-h"]),
+        ("lisp", &["lisp", "run", "--help"]),
+        ("lisp", &["lisp", "check", "-f", "-", "-h"]),
+        ("lisp", &["lisp", "debug", "-ex", "step", "-help"]),
         ("view", &["view", "./missing", "-h"]),
     ] {
         let expected = checked(run(&["help", topic]));
@@ -243,6 +246,11 @@ fn option_help_uses_the_command_parser_without_a_home_directory() {
     assert_eq!(decision.status.code(), Some(2));
     assert_eq!(decision.stdout, b"");
     assert!(String::from_utf8_lossy(&decision.stderr).contains("decide answers a question"));
+
+    // a help flag in the file slot is still a file name.
+    let file = run(&["lisp", "check", "-f", "--help"]);
+    assert!(!file.status.success());
+    assert!(String::from_utf8_lossy(&file.stderr).contains("--help"));
 
     // These invocations reach path discovery: the help spelling was an
     // option value or a literal session reference, or no help was requested.

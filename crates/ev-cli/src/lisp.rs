@@ -39,6 +39,9 @@ fn options(input: &[String], allowed: &[&str]) -> Result<Options> {
     let mut options = Options::default();
     let mut input = input.iter();
     while let Some(word) = input.next() {
+        if crate::args::help_flag(word) {
+            return Err(Error::Help);
+        }
         let name = word.trim_start_matches('-');
         if !word.starts_with('-') || !allowed.contains(&name) {
             return Err(Error::Usage(format!("unknown argument {word}")));
