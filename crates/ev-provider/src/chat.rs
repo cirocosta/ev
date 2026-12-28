@@ -457,7 +457,7 @@ impl<'a> Stream<'a> {
     fn consume(&mut self, data: &[u8]) -> Result<bool, Error> {
         self.bytes += data.len();
         self.events += 1;
-        if self.bytes > 64 << 20 || self.events > 100_000 {
+        if self.bytes > 64 << 20 || self.events > sse::MAX_EVENTS {
             return Err(Error::Protocol("chat stream exceeds limit".into()));
         }
         if data == b"[DONE]" {
@@ -1290,6 +1290,21 @@ mod tests {
         }
         assert!(stream.consume(b"[DONE]").unwrap());
         assert_eq!(stream.into_response().unwrap().message.text, "hi");
+    }
+    #[test]
+    fn an_answer_as_long_as_ev_asks_for_may_take_an_event_per_token() {
+        let tokens = crate::default_output_tokens("router", "Smart").unwrap();
+        let mut cb = |_| {};
+        let mut stream = Stream::new("router", "Smart", &mut cb, Instant::now());
+        let token = serde_json::to_vec(&chunk(json!({"content":"a "}), Value::Null)).unwrap();
+        for _ in 0..tokens {
+            stream.consume(&token).unwrap();
+        }
+        let end = serde_json::to_vec(&chunk(json!({}), json!("stop"))).unwrap();
+        stream.consume(&end).unwrap();
+        assert!(stream.consume(b"[DONE]").unwrap());
+        let text = stream.into_response().unwrap().message.text;
+        assert_eq!(text.len(), 2 * tokens as usize);
     }
     #[test]
     fn output_after_finish_and_changing_call_identity_fail() {

@@ -1105,7 +1105,7 @@ impl<'a> Stream<'a> {
     fn consume(&mut self, data: &[u8]) -> Result<bool, Error> {
         self.bytes += data.len();
         self.events += 1;
-        if self.bytes > 64 << 20 || self.events > 100_000 {
+        if self.bytes > 64 << 20 || self.events > sse::MAX_EVENTS {
             return Err(Error::Protocol("Codex stream exceeds limit".into()));
         }
         let mut value = sse::event(data)?;
