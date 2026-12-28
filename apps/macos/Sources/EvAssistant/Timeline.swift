@@ -101,6 +101,7 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("message"))
     private var source: Timeline?
     private var pinned = true
+    private var resizing: [Int: NSView] = [:]
     private var width: CGFloat = 0
     private var pendingLayout = false
 
@@ -182,7 +183,14 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         if contentSize.width > 0, width != contentSize.width {
             width = contentSize.width
             column.width = width
+            // Invalidate the old heights without rebuilding the visible
+            // SwiftUI trees. Only a width change keeps row indexes stable.
+            table.enumerateAvailableRowViews { row, index in
+                self.resizing[index] = row.view(atColumn: 0) as? NSView
+            }
             table.reloadData()
+            table.layoutSubtreeIfNeeded()
+            resizing.removeAll(keepingCapacity: true)
             if let anchor {
                 restore(anchor)
             }
@@ -252,7 +260,15 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
 
     func tableView(_: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
         guard let source, row < source.count else { return nil }
-        let view = NSHostingView(rootView: source.row(row, width: column.width))
+        return host(content: source.row(row, width: contentSize.width), row: row)
+    }
+
+    private func host<Content: View>(content: Content, row: Int) -> NSView {
+        if let reused = resizing.removeValue(forKey: row) as? NSHostingView<Content> {
+            reused.rootView = content
+            return reused
+        }
+        let view = NSHostingView(rootView: content)
         view.sizingOptions = [.intrinsicContentSize]
         return view
     }
