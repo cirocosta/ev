@@ -70,22 +70,16 @@ pub(crate) async fn page(call: Call) -> Reply {
     .await
 }
 
-/// work projects are retired. say what replaced them, where an older
-/// client would otherwise only read of an unknown field.
-pub(crate) fn refuse_project_id(call: &Call) -> Result<(), ServerError> {
-    if call.json::<Value>()?.get("project_id").is_some() {
+/// Check retired create fields before decoding the current request.
+pub(crate) fn refuse_retired_create_fields(call: &Call) -> Result<(), ServerError> {
+    let body = call.json::<Value>()?;
+    if body.get("project_id").is_some() {
         return Err(ServerError::invalid(
             "projects are retired: remove project_id and organize sessions with labels",
         ));
     }
-    Ok(())
-}
-
-/// permission modes are retired and every session has full access. refuse
-/// a create that asks for less, rather than run it with more than it
-/// asked. `full-access` still passes: older clients always send it.
-pub(crate) fn refuse_restriction(call: &Call) -> Result<(), ServerError> {
-    let body = call.json::<Value>()?;
+    // Refuse a create that asks for less access than it would get.
+    // `full-access` still passes: older clients always send it.
     let asked = [
         body.get("permissions"),
         body.pointer("/settings/permissions"),
@@ -104,8 +98,7 @@ pub(crate) fn refuse_restriction(call: &Call) -> Result<(), ServerError> {
 
 pub(crate) fn create(call: &Call) -> Reply {
     let app = &call.app;
-    refuse_project_id(call)?;
-    refuse_restriction(call)?;
+    refuse_retired_create_fields(call)?;
     let mut request: CreateSession = call.json()?;
     if let Some(labels) = &mut request.labels {
         ev_protocol::session_labels::canonicalize(labels).map_err(ServerError::invalid)?;
