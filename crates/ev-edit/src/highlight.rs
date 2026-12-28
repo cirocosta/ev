@@ -36,6 +36,7 @@
 //! [`MAX_LINE_BYTES`] is not colored; Markdown re-spans its whole window
 //! on each edit because the inline grammar's ranges move with the blocks.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -428,11 +429,15 @@ impl Syntax {
 /// Node text for query predicates, read from the snapshot.
 struct Text<'a>(&'a Snapshot);
 
-impl TextProvider<Vec<u8>> for Text<'_> {
-    type I = std::iter::Once<Vec<u8>>;
+impl<'a> TextProvider<Cow<'a, [u8]>> for Text<'a> {
+    type I = std::iter::Once<Cow<'a, [u8]>>;
 
     fn text(&mut self, node: tree_sitter::Node) -> Self::I {
-        std::iter::once(self.0.slice(node.byte_range()).into_owned().into_bytes())
+        let snapshot: &'a Snapshot = self.0;
+        std::iter::once(match snapshot.slice(node.byte_range()) {
+            Cow::Borrowed(text) => Cow::Borrowed(text.as_bytes()),
+            Cow::Owned(text) => Cow::Owned(text.into_bytes()),
+        })
     }
 }
 
@@ -1678,5 +1683,61 @@ mod tests {
     fn text_over_the_cap_is_plain() {
         let big = "a".repeat(MAX_PARSE_BYTES + 1);
         assert!(highlight_language(Language::Rust, &big).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod predicate_text_tests {
+    use super::*;
+
+    #[test]
+    fn contiguous_predicate_text_borrows_and_remains_valid_across_nodes() {
+        let text = "const é = é; const b = 3;";
+        let snapshot = Snapshot::from_text(text);
+        let mut parser = new_parser(Language::TypeScript, false).unwrap();
+        let tree = parser.parse(text, None).unwrap();
+        let root = tree.root_node();
+        let declaration = root.named_child(0).unwrap().named_child(0).unwrap();
+        let name = declaration.child_by_field_name("name").unwrap();
+        let value = declaration.child_by_field_name("value").unwrap();
+        let second = root.named_child(1).unwrap().named_child(0).unwrap();
+        let other = second.child_by_field_name("name").unwrap();
+        let mut provider = Text(&snapshot);
+        let mut first = provider.text(name);
+        let name_bytes = first.next().unwrap();
+        assert!(matches!(name_bytes, Cow::Borrowed(_)));
+        assert!(first.next().is_none());
+        let equal_bytes = provider.text(value).next().unwrap();
+        let unequal_bytes = provider.text(other).next().unwrap();
+        assert_eq!(name_bytes.as_ref(), "é".as_bytes());
+        assert_eq!(name_bytes, equal_bytes);
+        assert_ne!(name_bytes, unequal_bytes);
+        assert_eq!(unequal_bytes.as_ref(), b"b");
+    }
+
+    #[test]
+    fn cross_chunk_unicode_predicate_text_preserves_full_node() {
+        let identifier = "Alphaé".repeat(1000);
+        let text = format!("const {identifier} = 1;");
+        let snapshot = Snapshot::from_text(&text);
+        let mut parser = new_parser(Language::TypeScript, false).unwrap();
+        let tree = parser.parse(&text, None).unwrap();
+        let name = tree
+            .root_node()
+            .named_child(0)
+            .unwrap()
+            .named_child(0)
+            .unwrap()
+            .child_by_field_name("name")
+            .unwrap();
+        assert!(matches!(snapshot.slice(name.byte_range()), Cow::Owned(_)));
+        let mut provider = Text(&snapshot);
+        let mut chunks = provider.text(name);
+        let bytes = chunks.next().unwrap();
+        assert!(matches!(bytes, Cow::Owned(_)));
+        assert!(chunks.next().is_none());
+        assert_eq!(bytes.as_ref(), identifier.as_bytes());
+        let again = provider.text(name).next().unwrap();
+        assert_eq!(bytes, again);
     }
 }
