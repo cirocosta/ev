@@ -1473,7 +1473,7 @@ fn files(ui: &mut Ui, look: &Look, rows: &Rows) {
         frame,
     );
     ui.cached(Id::new("files-static-body"), key, |ui| {
-        files_body(ui, look, rows)
+        files_body(ui, look, rows);
     });
 }
 
