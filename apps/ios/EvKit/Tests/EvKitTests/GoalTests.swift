@@ -193,6 +193,7 @@ func planSelectionWaitsForTheRunningTurnToEnd(enabled: Bool) throws {
         begun,
         goal(#""action":"set","objective":"goal A""#),
         #""type":"message","message":{"role":"assistant","text":"","tool_calls":\#(step)}"#,
+        #""type":"message","message":{"role":"tool","tool_call_id":"p1","text":"Plan recorded"}"#,
         goal(#""action":"milestone","reason":"Milestone of A""#),
         goal(#""action":"complete","reason":"done""#),
         planOn, presents("c1"), presented("c1", "v1"),
