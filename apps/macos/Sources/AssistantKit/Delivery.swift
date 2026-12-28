@@ -1,0 +1,128 @@
+import EvKit
+import Foundation
+
+/// A draft becomes a specific input when the person presses Send.
+/// Selection changes, lost responses and retries must preserve that identity.
+package struct Submission: Identifiable, Sendable {
+    package let id = newID()
+    package let target: Target
+    package let lineage: String
+    package let planning: Bool
+    package let text: String
+    package let attachments: [Attachment]
+
+    package init(_ view: Conversation, text: String, attachments: [Attachment] = []) throws {
+        guard !view.closed, !view.lineage.isEmpty else {
+            throw DaemonError.invalid("Wait for a live chapter.")
+        }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else {
+            throw DaemonError.invalid("Write a message or add an image.")
+        }
+        target = view.target
+        lineage = view.lineage
+        planning = view.planning
+        self.text = text
+        self.attachments = attachments
+    }
+
+    func body(takeControl: Bool) throws -> Data {
+        let command = Command.submitPlanGuarded(
+            id: id, text: text, mode: .queue, attachments: attachments, turn: nil,
+            lineage: lineage, expectedIncarnation: target.incarnation,
+            expectedPlanning: planning, takeControl: takeControl,
+        )
+        return try JSONEncoder().encode(command)
+    }
+}
+
+package enum Delivery: Equatable, Sendable {
+    case accepted
+    case needsControl
+    case refused(String)
+    case uncertain
+}
+
+package extension Daemon {
+    func submit(_ input: Submission, takeControl: Bool = false) async -> Delivery {
+        let body: Data
+        do {
+            body = try input.body(takeControl: takeControl)
+            try await verify(input.target.domain)
+            try Task.checkCancellation()
+        } catch {
+            return .refused(error.localizedDescription)
+        }
+        do {
+            let receipt: EvClient.CommandReceipt = try await read(
+                input.target.path + "/commands", method: "POST", body: body,
+            )
+            guard let durable = receipt.input, let high = receipt.seq,
+                  durable.id == input.id, durable.seq > 0, durable.seq <= high, receipt.lineage == input.lineage
+            else { return .uncertain }
+            return .accepted
+        } catch DaemonError.refused(409, "not_controller", _, _) where !takeControl {
+            return .needsControl
+        } catch let DaemonError.refused(status, _, _, message) where (400 ..< 500).contains(status) && status != 408 {
+            return .refused(message)
+        } catch {
+            // The owner may have synced this input before the connection broke.
+            return .uncertain
+        }
+    }
+
+    /// Look up the original ID without issuing any commands. A restart can
+    /// change the lineage while retaining the input in the same incarnation.
+    func status(of input: Submission) async throws -> SessionInput.Status {
+        try await verify(input.target.domain)
+        let row: SessionInput = try await read(input.target.path + "/inputs/" + input.id)
+        guard row.id == input.id, row.seq > 0, !row.lineage.isEmpty, row.incarnation == input.target.incarnation,
+              row.status == .queued ? row.resolvedSeq == nil : (row.resolvedSeq ?? 0) > row.seq
+        else { throw DaemonError.invalid("The server did not confirm this message.") }
+        return row.status
+    }
+
+    func stop(_ view: Conversation, takeControl: Bool = false) async throws {
+        guard !view.closed, let turn = view.turn, !turn.isEmpty else {
+            throw DaemonError.invalid("There is no running turn to stop.")
+        }
+        try await send(
+            Command.interrupt(turn: turn, takeControl: takeControl, expectedIncarnation: view.target.incarnation),
+            to: view.target,
+        )
+    }
+
+    /// The question guard binds the answer to both turn and incarnation.
+    /// The server forbids combining this guard with a control transfer.
+    func answer(_ view: Conversation, replies: [Reply]?) async throws {
+        guard !view.closed, let turn = view.turn, !turn.isEmpty, let question = view.question,
+              !question.id.isEmpty, !question.questions.isEmpty,
+              replies == nil || replies?.count == question.questions.count
+        else { throw DaemonError.invalid("Check the pending question.") }
+        struct Answer: Encodable {
+            let type = "question.answer"
+            let question: String
+            let answers: [Reply]?
+            let reason: String?
+            let `guard`: [String: String]
+        }
+        let answer = Answer(
+            question: question.id, answers: replies, reason: replies == nil ? "The user declined to answer." : nil,
+            guard: ["expected_incarnation": view.target.incarnation, "turn": turn],
+        )
+        try await send(answer, to: view.target)
+    }
+
+    func release(_ target: Target) async throws {
+        try await send(["type": "control.release", "expected_incarnation": target.incarnation], to: target)
+    }
+
+    private func send(_ command: some Encodable & Sendable, to target: Target) async throws {
+        let body = try JSONEncoder().encode(command)
+        try await verify(target.domain)
+        try Task.checkCancellation()
+        let result: EvClient.CommandReceipt = try await read(target.path + "/commands", method: "POST", body: body)
+        guard let seq = result.seq, seq > 0, result.input == nil else {
+            throw DaemonError.invalid("Could not confirm the command. Check the conversation.")
+        }
+    }
+}
