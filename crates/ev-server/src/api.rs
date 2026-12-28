@@ -196,7 +196,7 @@ pub(crate) fn info(call: &Call) -> Reply {
         host: serde_json::Value,
     }
     let app = &call.app;
-    let providers = app.providers.info()?;
+    let providers = app.providers.info().map_err(ServerError::info_settings)?;
     let mut capabilities = vec![
         ev_protocol::SESSION_INPUTS_CAPABILITY,
         ev_protocol::session_labels::CAPABILITY,
