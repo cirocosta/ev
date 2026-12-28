@@ -57,6 +57,7 @@ struct AssistantList: View {
                     Task { await book.refresh() }
                 }
                 .labelStyle(.iconOnly)
+                .help("Refresh Assistants (⇧⌘R)")
                 .disabled(book.loading || book.suspended)
             }.buttonStyle(.plain).padding(16)
         }

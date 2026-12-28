@@ -37,12 +37,15 @@ assistant in the window has no effect on the command.
 | Cmd-N | Create a named assistant |
 | Cmd-U | Choose images |
 | Cmd-V | Paste text or a screenshot into the draft |
-| Cmd-R | Refresh the list |
-| Ctrl-Cmd-S | Show or hide the assistant list |
-| Cmd-Option-T | Show or hide Tasks |
+| Cmd-B | Show or hide the assistant list on the left |
+| Cmd-R | Show or hide Tasks on the right |
+| Shift-Cmd-R | Refresh the assistant list |
 | Cmd-Period | Stop the current turn |
 | Return or Cmd-Return | Send a message or submit an answer |
 | Shift-Return or Option-Return | Insert a line break |
+
+Ctrl-Cmd-S and Cmd-Option-T also toggle the assistant list and Tasks.
+In a narrow window, Tasks opens in a popover.
 
 Sending during a turn queues the message. The composer sends plain
 text. A slash command here is a message to the assistant. Use the
