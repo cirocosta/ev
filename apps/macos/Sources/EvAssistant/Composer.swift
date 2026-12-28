@@ -49,7 +49,7 @@ struct Composer: View {
     }
 
     private var canStop: Bool {
-        writable && !voice.busy && !stopping && !draft.busy && view.turn != nil && page.view?.turn == view.turn
+        writable && !voice.dictating && !stopping && !draft.busy && view.turn != nil && page.view?.turn == view.turn
     }
 
     private var canDictate: Bool {
