@@ -30,14 +30,14 @@ static int progress(void *context, curl_off_t a, curl_off_t b, curl_off_t c, cur
 }
 
 const char *ev_exchange(const char *socket_path, const char *url, const char *client_header,
-                        const char *content_header, const char *conditional_header,
-                        const char *method, const void *body, size_t size, bool stream,
+                        const char *content_header, const char *extra_header,
+                        const char *method, const void *body, size_t size, long timeout,
                         void *context, ev_receive receive, ev_cancelled cancelled, long *status) {
     CURL *curl = curl_easy_init();
     if (!curl) return "Could not initialize HTTP";
     struct exchange x = {curl, context, receive, cancelled};
     struct curl_slist *list = NULL;
-    const char *fields[] = {client_header, content_header, conditional_header, "Expect:"};
+    const char *fields[] = {client_header, content_header, extra_header, "Expect:"};
     CURLcode code = CURLE_OUT_OF_MEMORY;
     for (size_t i = 0; i < sizeof(fields) / sizeof(*fields); i++) {
         if (!fields[i]) continue;
@@ -53,7 +53,7 @@ const char *ev_exchange(const char *socket_path, const char *url, const char *cl
     SET(URL, url);
     SET(NOSIGNAL, 1L);
     SET(CONNECTTIMEOUT, 5L);
-    SET(TIMEOUT, stream ? 0L : 30L);
+    SET(TIMEOUT, timeout);
     SET(LOW_SPEED_TIME, 45L);
     SET(LOW_SPEED_LIMIT, 1L);
     SET(HTTPHEADER, list);

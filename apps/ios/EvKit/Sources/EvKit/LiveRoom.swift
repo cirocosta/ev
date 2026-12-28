@@ -358,31 +358,14 @@ private struct RoomReply: Decodable {
     }
 }
 
-public extension EvClient {
-    private func roomRequest(
-        _ session: String, _ suffix: String, attempt: String, method: String = "GET",
-        query: [URLQueryItem] = [], body: Data? = nil
-    ) -> URLRequest {
-        var r = request("/v1/sessions/\(session)/voice/rooms\(suffix)", method: method, query: query, body: body)
-        r.setValue(attempt, forHTTPHeaderField: "X-Ev-Voice-Attempt")
-        r.cachePolicy = .reloadIgnoringLocalCacheData
-        return r
-    }
-
-    private func roomData(_ r: URLRequest) async throws -> Data {
-        // a room is on the session's own server: a redirect is refused.
-        let (data, response) = try await URLSession.shared.data(for: r, delegate: NoRedirect())
-        try Self.check(response, data)
-        return data
-    }
-
+public extension RoomTransport {
     /// Asks for a room for `session`. `attempt` is a fresh lowercase UUID
     /// for each time the person starts one.
     func openRoom(session: String, attempt: String) async throws -> (RoomKey, LiveRoom.Snapshot) {
         let body = try JSONSerialization.data(withJSONObject: [
             "attempt": attempt, "version": LiveRoom.version, "format": LiveRoom.format,
         ])
-        let data = try await roomData(roomRequest(session, "", attempt: attempt, method: "POST", body: body))
+        let data = try await roomData(RoomRequest(session, "", attempt: attempt, method: "POST", body: body))
         let snapshot = try RoomReply.read(data, attempt: attempt)
         let key = RoomKey(session: session, room: snapshot.room, generation: snapshot.generation, attempt: attempt)
         return (key, snapshot)
@@ -396,7 +379,7 @@ public extension EvClient {
             try key.check(kept)
         }
         let since = kept.map { [URLQueryItem(name: "since", value: String($0.revision))] } ?? []
-        let data = try await roomData(roomRequest(key.session, "/\(key.room)", attempt: key.attempt, query: since))
+        let data = try await roomData(RoomRequest(key.session, "/\(key.room)", attempt: key.attempt, query: since))
         if var kept, LiveRoom.isUnchanged(data) {
             kept.bytes = data.count
             return kept
@@ -411,8 +394,8 @@ public extension EvClient {
     @discardableResult
     func controlRoom(_ key: RoomKey, _ action: String) async throws -> LiveRoom.Snapshot {
         let body = try JSONSerialization.data(withJSONObject: ["generation": key.generation, "action": action])
-        var r = roomRequest(key.session, "/\(key.room)/control", attempt: key.attempt, method: "POST", body: body)
-        r.timeoutInterval = 5
+        var r = RoomRequest(key.session, "/\(key.room)/control", attempt: key.attempt, method: "POST", body: body)
+        r.timeout = 5
         let snapshot = try await RoomReply.read(roomData(r), attempt: key.attempt)
         try key.check(snapshot)
         return snapshot
@@ -420,7 +403,7 @@ public extension EvClient {
 
     func endRoom(_ key: RoomKey) async throws {
         let query = [URLQueryItem(name: "generation", value: String(key.generation))]
-        _ = try await roomData(roomRequest(
+        _ = try await roomData(RoomRequest(
             key.session,
             "/\(key.room)",
             attempt: key.attempt,
@@ -436,21 +419,8 @@ public extension EvClient {
     /// the attempt and none will be admitted for it; any other answer, a
     /// `404` or another success included, or no answer, is no receipt.
     func releaseRoom(session: String, attempt: String) async -> Bool {
-        let r = roomRequest(session, "", attempt: attempt, method: "DELETE")
-        let answer = try? await URLSession.shared.data(for: r, delegate: NoRedirect())
-        guard let (_, response) = answer else { return false }
-        return (response as? HTTPURLResponse)?.statusCode == 204
-    }
-
-    /// The request that upgrades to the room's media socket.
-    func roomMedia(_ key: RoomKey) -> URLRequest {
-        let query = [URLQueryItem(name: "generation", value: String(key.generation))]
-        var r = roomRequest(key.session, "/\(key.room)/media", attempt: key.attempt, query: query)
-        if let url = r.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-            parts.scheme = parts.scheme == "https" ? "wss" : "ws"
-            r.url = parts.url
-        }
-        return r
+        let r = RoomRequest(session, "", attempt: attempt, method: "DELETE")
+        return await (try? roomData(r)) != nil
     }
 }
 

@@ -1,3 +1,4 @@
+import EvKit
 import Foundation
 import LocalHTTP
 import Synchronization
@@ -37,7 +38,12 @@ struct SocketHTTP: LocalTransport {
     typealias Consumer = @Sendable (_ lineage: String, _ bytes: Data) throws -> Void
 
     let socket: String
-    let client = "mac-" + UUID().uuidString.lowercased()
+    let client: String
+
+    init(socket: String, client: String = "mac-" + UUID().uuidString.lowercased()) {
+        self.socket = socket
+        self.client = client
+    }
 
     static func socketPath(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
         if let state = environment["EV_STATE"], !state.isEmpty {
@@ -51,12 +57,14 @@ struct SocketHTTP: LocalTransport {
     func request(
         _ path: String, method: String = "GET", body: Data = Data(), consume: Consumer? = nil,
     ) async throws -> Data {
-        try await exchange(path, method: method, body: body, consume: consume, condition: nil).data
+        try await exchange(path, method: method, body: body, consume: consume, extra: nil).data
     }
 
     func sessions(ifNoneMatch tag: String?) async throws -> (data: Data?, tag: String?) {
         let condition = tag.flatMap(Self.condition)
-        let reply = try await exchange("/v1/sessions", method: "GET", body: Data(), consume: nil, condition: condition)
+        let reply = try await exchange(
+            "/v1/sessions", method: "GET", body: Data(), consume: nil, extra: condition.map(Extra.validator),
+        )
         let validator = reply.tag.flatMap { Self.condition($0) == nil ? nil : $0 }
         return (reply.unchanged ? nil : reply.data, validator)
     }
@@ -72,7 +80,7 @@ struct SocketHTTP: LocalTransport {
     }
 
     private func exchange(
-        _ path: String, method: String, body: Data, consume: Consumer?, condition: String?,
+        _ path: String, method: String, body: Data, consume: Consumer?, extra: Extra?,
     ) async throws -> Response {
         let cancelled = Cancellation()
         return try await withTaskCancellationHandler {
@@ -82,13 +90,54 @@ struct SocketHTTP: LocalTransport {
                 DispatchQueue.global(qos: .userInitiated).async {
                     let transfer = Transfer(consume: consume, cancelled: cancelled)
                     continuation.resume(with: Result {
-                        try transfer.run(self, path: path, method: method, body: body, condition: condition)
+                        try transfer.run(self, path: path, method: method, body: body, extra: extra)
                     })
                 }
             }
         } onCancel: {
             cancelled.flag.store(true, ordering: .relaxed)
         }
+    }
+}
+
+extension SocketHTTP: RoomTransport {
+    func roomData(_ request: RoomRequest) async throws -> Data {
+        guard UUID(uuidString: request.attempt)?.uuidString.lowercased() == request.attempt else {
+            throw DaemonError.invalid("Invalid voice attempt.")
+        }
+        var path = URLComponents()
+        path.path = request.path
+        if !request.query.isEmpty {
+            path.queryItems = request.query
+        }
+        guard let route = path.string else { throw DaemonError.invalid("Invalid voice request.") }
+        do {
+            return try await exchange(
+                route, method: request.method, body: request.body ?? Data(), consume: nil, extra: .room(request),
+            ).data
+        } catch let DaemonError.refused(status, code, reason, message) {
+            // The shared room distinguishes a refusal from a lost admission.
+            throw EvError(status: status, code: code, message: message, reason: reason)
+        }
+    }
+}
+
+private enum Extra {
+    case validator(String)
+    case room(RoomRequest)
+
+    var header: String {
+        switch self {
+        case let .validator(value): value
+        case let .room(request): "X-Ev-Voice-Attempt: " + request.attempt
+        }
+    }
+
+    var timeout: Int {
+        if case let .room(room) = self, let timeout = room.timeout {
+            return timeout
+        }
+        return 30
     }
 }
 
@@ -117,15 +166,16 @@ private final class Transfer {
         self.cancelled = cancelled
     }
 
-    func run(_ http: SocketHTTP, path: String, method: String, body: Data, condition: String?) throws -> Response {
+    func run(_ http: SocketHTTP, path: String, method: String, body: Data, extra: Extra?) throws -> Response {
         guard !cancelled.flag.load(ordering: .relaxed) else { throw CancellationError() }
         var status = 0
         let error = body.withUnsafeBytes { bytes in
             ev_exchange(
                 http.socket, "http://localhost" + path, "X-Ev-Client: " + http.client,
                 path.hasSuffix("/blobs") ? "Content-Type: application/octet-stream" : "Content-Type: application/json",
-                condition, method,
-                bytes.baseAddress, bytes.count, consume != nil, Unmanaged.passUnretained(self).toOpaque(),
+                extra?.header, method,
+                bytes.baseAddress, bytes.count, consume == nil ? (extra?.timeout ?? 30) : 0,
+                Unmanaged.passUnretained(self).toOpaque(),
                 { context, header, status, bytes, count in
                     let transfer = Unmanaged<Transfer>.fromOpaque(context!).takeUnretainedValue()
                     do {
@@ -148,10 +198,11 @@ private final class Transfer {
         if let error {
             throw DaemonError.unavailable(String(cString: error))
         }
-        if status == 304, condition != nil {
+        if status == 304, case .validator = extra {
             return Response(data: data, tag: tag, unchanged: true)
         }
-        guard status == 200 else {
+        let expected = method == "DELETE" && extra != nil ? 204 : 200
+        guard status == expected else {
             struct Refusal: Decodable {
                 var error: String
                 var code: String
