@@ -16,6 +16,7 @@
 | Connect a client and recover after a disconnect | [HTTP API](http-api.md) |
 | Look up a method, path or access rule | [Server routes](http-api-routes.md) and [integrations](http-api-integrations.md) |
 | Find the code behind a turn | [Architecture](architecture.md) |
+| Time session recovery, Find or iOS feed updates | [Performance](performance.md) |
 | Test a change | [Contributing](../CONTRIBUTING.md) |
 
 For the command synopsis, run `ev help`. Use `ev help COMMAND` for
