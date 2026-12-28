@@ -1,49 +1,76 @@
 use ev_draw::color::Palette;
 use ev_draw::frame::Frame;
-use ev_draw::linux_egl::{GraphicsWorker, SdlCursor};
+use ev_draw::linux_egl::{GraphicsWorker, SdlCursor, SdlSize, SdlStamped};
 use ev_draw::render::RenderStats;
 use ev_host::{Cursor, FrameTime, Window};
 use ev_ui::Presenter;
+use std::cell::{Cell, RefCell};
 use std::io;
 
+/// Shared access is enough to collect finished frames. `Driver::presenter_mut`
+/// makes the driver draw its next frame even if nothing changed.
 pub(super) struct Preview {
-    pub(super) graphics: GraphicsWorker,
-    newest: Option<u64>,
-    queued: usize,
-    retry: bool,
+    graphics: RefCell<GraphicsWorker>,
+    /// the last submitted frame, counted from 1
+    newest: Cell<u64>,
+    queued: Cell<usize>,
+    retry: Cell<bool>,
 }
 
 impl Preview {
     pub(super) fn new(graphics: GraphicsWorker) -> Self {
         Self {
-            graphics,
-            newest: None,
-            queued: 0,
-            retry: false,
+            graphics: RefCell::new(graphics),
+            newest: Cell::new(0),
+            queued: Cell::new(0),
+            retry: Cell::new(false),
         }
+    }
+
+    pub(super) fn window_event(&self, wait_ms: i32) -> io::Result<Option<SdlStamped>> {
+        let event = self.graphics.borrow().window_event(wait_ms);
+        event.map_err(io::Error::other)
+    }
+
+    pub(super) fn dimensions(&self) -> SdlSize {
+        self.graphics.borrow().native_dimensions()
+    }
+
+    pub(super) fn configure(&mut self, size: Option<(i32, i32)>) -> io::Result<bool> {
+        let changed = self.graphics.get_mut().native_configure(size);
+        changed.map_err(io::Error::other)
+    }
+
+    pub(super) fn publish_copy(&self, text: &str) -> Result<(), String> {
+        self.graphics.borrow().publish_copy(text)
     }
 
     // leave layout pending while both packets are in flight. The worker
     // wakes the loop on retirement, so a retry doesn't poll the GPU.
     pub(super) fn can_build(&self) -> bool {
-        self.queued < 2
+        self.queued.get() < 2
     }
 
-    pub(super) fn reap(&mut self) -> io::Result<bool> {
-        while let Some(report) = self.graphics.try_reap().map_err(io::Error::other)? {
-            self.queued -= 1;
-            if Some(report.serial) == self.newest
+    /// Collects finished frames. True if the newest frame has to be drawn
+    /// again and there is room for it.
+    pub(super) fn reap(&self) -> io::Result<bool> {
+        let mut graphics = self.graphics.borrow_mut();
+        while let Some(report) = graphics.try_reap().map_err(io::Error::other)? {
+            self.queued.set(self.queued.get() - 1);
+            if report.serial == self.newest.get()
                 && (report.discarded.is_some() || report.image_upload_pending)
             {
-                self.retry = true;
+                self.retry.set(true);
             }
         }
-        self.retry |= self.graphics.images_need_retry();
-        Ok(self.retry && self.can_build())
+        if graphics.images_need_retry() {
+            self.retry.set(true);
+        }
+        Ok(self.retry.get() && self.can_build())
     }
 
     pub(super) fn set_cursor(&self, cursor: Cursor) {
-        self.graphics.set_cursor(match cursor {
+        self.graphics.borrow().set_cursor(match cursor {
             Cursor::Arrow => SdlCursor::Arrow,
             Cursor::IBeam => SdlCursor::IBeam,
             Cursor::Crosshair => SdlCursor::Crosshair,
@@ -56,6 +83,19 @@ impl Preview {
 }
 
 impl Presenter for Preview {
+    // the window keeps its pixels between frames
+    fn retains_output(&self) -> bool {
+        true
+    }
+
+    fn reuse_frame(&mut self, frame: &mut Frame, _window: &mut dyn Window) -> bool {
+        self.graphics.get_mut().reuse_frame(frame)
+    }
+
+    fn serial(&self) -> u64 {
+        self.newest.get()
+    }
+
     fn present(
         &mut self,
         frame: &Frame,
@@ -65,15 +105,16 @@ impl Presenter for Preview {
     ) -> RenderStats {
         let submitted = self
             .graphics
+            .get_mut()
             .try_submit(frame, palette)
             .expect("submitted frame layout");
-        self.retry = submitted.is_none();
+        self.retry.set(submitted.is_none());
         if let Some(serial) = submitted {
-            self.newest = Some(serial);
-            self.queued += 1;
+            self.newest.set(serial);
+            self.queued.set(self.queued.get() + 1);
         }
         RenderStats {
-            skipped: self.retry,
+            skipped: submitted.is_none(),
             ..RenderStats::default()
         }
     }
