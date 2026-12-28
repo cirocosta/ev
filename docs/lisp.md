@@ -60,6 +60,8 @@ string keys. Negate a number to sort in descending order.
 | `(type [])` | `"array"`. Use `type` before inspecting unfamiliar data. |
 | `(len "café")` | `5`. String lengths and slices count UTF-8 bytes. |
 | `(num "05.50")` | `5.5`. Supply a second argument for a fallback. |
+| `(concat "page " (str 2) " of 10")` | `"page 2 of 10"`. Convert one value with `str`, then combine strings with `concat`. |
+| `(join ["ev" "dictate"] " ")` | `"ev dictate"`. The array comes first, then the separator. |
 | `(reduce total 0 x [1 2 3] (+ total x))` | `6`. Each result becomes the next value of `total`. |
 | `(group-by x ["aa" "b"] (str (len x)))` | `{"1":["b"],"2":["aa"]}`. Group keys are strings. |
 
@@ -68,6 +70,9 @@ for an array or object before comparing its members. Use `do` to
 sequence effects and return the last result.
 
 ## Inspect a tool before calling it
+
+List the tools, then print a tool's input schema. The last command
+uses `jq` to show just the argument names.
 
 ```sh
 ev lisp tools
