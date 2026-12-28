@@ -95,7 +95,7 @@ private func checkControl(_ daemon: Daemon, chapter: Chapter, target: Target) as
     #expect(released.controller.isEmpty)
 }
 
-private func checkPhoto(_ daemon: Daemon, target: Target) async throws {
+@MainActor private func checkPhoto(_ daemon: Daemon, target: Target) async throws {
     let image = FileManager.default.temporaryDirectory.appendingPathComponent(newID() + ".png")
     let pixel = try #require(Data(
         base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -108,4 +108,22 @@ private func checkPhoto(_ daemon: Daemon, target: Target) async throws {
     let result = try await daemon.thumbnail(attachment, in: target)
     #expect(result.width == 1)
     #expect(result.height == 1)
+
+    let temp = TemporaryOutbox()
+    defer { withExtendedLifetime(temp) {} }
+    let draft = Draft(target: target, outbox: temp.store)
+    draft.attach([.screenshot(pixel)], via: daemon)
+    draft.text = "Still typing"
+    draft.attach([.file(image), .screenshot(pixel)], via: daemon)
+    #expect(!draft.busy && draft.uploading)
+    #expect(draft.availableSlots == 5)
+    draft.attach(Array(repeating: .screenshot(pixel), count: 6), via: daemon)
+    #expect(draft.notice?.contains("eight") == true)
+    for _ in 0 ..< 500 where draft.uploading {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(!draft.uploading)
+    #expect(draft.text == "Still typing")
+    #expect(draft.attachments.map(\.name) == ["Screenshot 1.png", image.lastPathComponent, "Screenshot 2.png"])
+    #expect(draft.attachments.allSatisfy { $0.ref == attachment.ref })
 }

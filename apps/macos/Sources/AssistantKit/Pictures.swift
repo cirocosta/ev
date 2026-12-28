@@ -7,6 +7,13 @@ private func digest(_ data: Data) -> String {
     SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }
 
+package enum ImageSource: Sendable {
+    case file(URL)
+    case screenshot(Data)
+}
+
+private let blobLimit = 16 << 20
+
 package extension Daemon {
     @concurrent func upload(_ url: URL, to target: Target) async throws -> Attachment {
         let scoped = url.startAccessingSecurityScopedResource()
@@ -15,13 +22,22 @@ package extension Daemon {
                 url.stopAccessingSecurityScopedResource()
             }
         }
-        let limit = 16 << 20
         guard url.isFileURL, try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
             throw DaemonError.invalid("Choose a regular image file.")
         }
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
-        guard let bytes = try file.read(upToCount: limit + 1), !bytes.isEmpty, bytes.count <= limit,
+        let bytes = try file.read(upToCount: blobLimit + 1) ?? Data()
+        return try await upload(bytes, name: url.lastPathComponent, to: target)
+    }
+
+    @concurrent func screenshot(_ bytes: Data, number: Int, to target: Target) async throws -> Attachment {
+        let image = try PasteImage(bytes)
+        return try await upload(image.bytes, name: "Screenshot \(number)." + image.suffix, to: target)
+    }
+
+    private func upload(_ bytes: Data, name: String, to target: Target) async throws -> Attachment {
+        guard !bytes.isEmpty, bytes.count <= blobLimit,
               let source = CGImageSourceCreateWithData(bytes as CFData, nil),
               let type = CGImageSourceGetType(source) as String?,
               ["public.png", "public.jpeg", "com.compuserve.gif"].contains(type)
@@ -32,7 +48,7 @@ package extension Daemon {
         guard blob.ref == digest(bytes), blob.size == bytes.count, blob.width > 0, blob.height > 0 else {
             throw DaemonError.invalid("Could not verify the uploaded image.")
         }
-        blob.name = url.lastPathComponent
+        blob.name = name
         return blob
     }
 
@@ -52,5 +68,43 @@ package extension Daemon {
               ] as CFDictionary)
         else { throw DaemonError.invalid("Could not read the image.") }
         return image
+    }
+}
+
+/// macOS can provide a screenshot as TIFF alone. Keep original PNG,
+/// JPEG and GIF data when it fits. Bound decoded size during conversion.
+struct PasteImage {
+    let bytes: Data
+    let suffix: String
+
+    init(_ data: Data) throws {
+        guard data.count <= 64 << 20 else { throw DaemonError.invalid("Paste an image up to 64 MiB.") }
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let type = CGImageSourceGetType(source) as String?,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0
+        else { throw DaemonError.invalid("Could not read the pasted image.") }
+        if data.count <= blobLimit, max(width, height) <= 8192,
+           let ext = ["public.png": "png", "public.jpeg": "jpg", "com.compuserve.gif": "gif"][type]
+        {
+            bytes = data
+            suffix = ext
+            return
+        }
+        let png = NSMutableData()
+        guard ["public.png", "public.jpeg", "public.tiff"].contains(type),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 2048,
+              ] as CFDictionary),
+              let output = CGImageDestinationCreateWithData(png, "public.png" as CFString, 1, nil)
+        else { throw DaemonError.invalid("Could not convert the pasted image. Try a smaller screenshot.") }
+        CGImageDestinationAddImage(output, image, nil)
+        guard CGImageDestinationFinalize(output) else { throw DaemonError.invalid("Could not make a PNG.") }
+        bytes = png as Data
+        suffix = "png"
     }
 }

@@ -34,23 +34,58 @@ package final class Draft: Identifiable {
         outbound = saved
         text = saved.input.text
         attachments = saved.input.attachments
+        screenshots = attachments.count
         notice = "Delivery is unconfirmed. Check the status before sending again."
     }
 
-    package func attach(_ file: URL, via daemon: Daemon) async {
-        guard pending == nil, !busy, attachments.count < 8 else { return }
-        busy = true
-        notice = nil
-        defer { busy = false }
-        do {
-            try await attachments.append(daemon.upload(file, to: target))
-        } catch {
-            notice = error.localizedDescription
+    private var uploads: [ImageSource] = []
+    private var screenshots = 0
+    package var uploading: Bool {
+        !uploads.isEmpty
+    }
+
+    package var availableSlots: Int {
+        8 - attachments.count - uploads.count
+    }
+
+    /// Reserve space before returning to the event loop. Another paste
+    /// can arrive while the first image is still on its way to the daemon.
+    package func attach(_ sources: [ImageSource], via daemon: Daemon) {
+        guard pending == nil, !busy, !sources.isEmpty else { return }
+        guard sources.count <= availableSlots else {
+            notice = "A message can have up to eight images. No new images attached."
+            return
+        }
+        let start = !uploading
+        uploads += sources
+        guard start else { return }
+        Task {
+            while let source = uploads.first {
+                do {
+                    let image: Attachment
+                    switch source {
+                    case let .file(url):
+                        image = try await daemon.upload(url, to: target)
+                    case let .screenshot(bytes):
+                        screenshots += 1
+                        image = try await daemon.screenshot(bytes, number: screenshots, to: target)
+                    }
+                    attachments.append(image)
+                } catch {
+                    notice = "Could not attach image. \(error.localizedDescription)"
+                }
+                uploads.removeFirst()
+            }
         }
     }
 
+    package func remove(_ file: Attachment, at index: Int) {
+        guard !busy, pending == nil, attachments.indices.contains(index), attachments[index] == file else { return }
+        attachments.remove(at: index)
+    }
+
     package func send(_ view: Conversation, via daemon: Daemon) async {
-        guard view.target == target, pending == nil, !busy else { return }
+        guard view.target == target, pending == nil, !busy, !uploading else { return }
         do {
             let input = try Submission(view, text: text, attachments: attachments)
             await deliver(input, via: daemon, takingControl: false)
@@ -139,6 +174,7 @@ package final class Draft: Identifiable {
         if input.text == text, input.attachments == attachments {
             text = ""
             attachments.removeAll()
+            screenshots = 0
         }
         outbound = nil
         needsControl = false

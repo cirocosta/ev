@@ -226,8 +226,10 @@ package final class Notebook {
         let target = Target(domain: domain, chapter: chapter)
         let draft = saved ?? drafts.first { $0.target == target } ?? Draft(target: target, outbox: outbox)
         guard draft.target == target else { return }
-        // Drop only empty drafts. A late send still owns its original draft.
-        drafts.removeAll { $0 === draft || (!$0.busy && $0.pending == nil && !$0.hasContent && $0.text.isEmpty) }
+        // A late send or upload still owns its original draft.
+        drafts.removeAll {
+            $0 === draft || (!$0.busy && !$0.uploading && $0.pending == nil && !$0.hasContent && $0.text.isEmpty)
+        }
         drafts.insert(draft, at: 0)
         chapters[selection] = chapter
         page = Page(chapter: chapter, draft: draft)

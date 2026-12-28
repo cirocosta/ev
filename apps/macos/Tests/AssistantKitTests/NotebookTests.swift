@@ -323,6 +323,29 @@ private actor CatalogHTTP: LocalTransport {
     #expect(await script.calls.allSatisfy { $0.hasPrefix("GET") })
 }
 
+@Test @MainActor func `switching assistants while the first image uploads keeps its draft`() async throws {
+    let temp = TemporaryOutbox()
+    defer { withExtendedLifetime(temp) {} }
+    let script = CatalogHTTP(root: temp.directory)
+    let book = Notebook(daemon: Daemon(http: script))
+    await book.refresh()
+    let original = try #require(book.page?.draft)
+    original.attach([.screenshot(Data())], via: book.daemon)
+    #expect(original.uploading)
+    book.select(.named(script.profile))
+    let other = try #require(book.page?.draft)
+    #expect(other !== original)
+    book.select(.primary)
+    #expect(book.page?.draft === original)
+    for _ in 0 ..< 100 where original.uploading {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(!original.uploading)
+    #expect(original.notice != nil)
+    #expect(other.notice == nil)
+    #expect(await script.writes.isEmpty)
+}
+
 @Test @MainActor func `a missing receipt does not promise a retry on a changed chapter`() async throws {
     let temp = TemporaryOutbox()
     defer { withExtendedLifetime(temp) {} }
