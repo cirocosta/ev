@@ -125,7 +125,11 @@ fn schedule_terms<'a>(
     let expires = if args.has("every") || args.has("expires") || verb == "revise" {
         timestamp("expires", required("expires")?)?
     } else {
-        first_due + ev_protocol::TIMER_WAIT
+        first_due
+            .checked_add(ev_protocol::TIMER_WAIT)
+            .ok_or_else(|| {
+                Error::Usage("--first-due is too late for the default one-week wait".into())
+            })?
     };
     if first_due >= expires {
         return Err(Error::Usage("--first-due must be before --expires".into()));
@@ -295,6 +299,28 @@ mod tests {
         // a ticker has no end of its own.
         words.extend(["--every".into(), "60".into()]);
         assert!(matches!(parse(&words), Err(Error::Usage(error)) if error.contains("--expires")));
+    }
+
+    #[test]
+    fn a_timer_start_must_leave_room_for_the_default_wait() {
+        let at = |start: i64| {
+            let words = [
+                "create",
+                "--session",
+                "1234567890abcdef1234567890abcdef",
+                "--instruction",
+                "check progress",
+                "--first-due",
+                &start.to_string(),
+            ]
+            .map(str::to_owned);
+            parse(&words)
+        };
+        let (_, Command::Create(request)) = at(i64::MAX - ev_protocol::TIMER_WAIT).unwrap() else {
+            panic!("create");
+        };
+        assert_eq!(request.expires, i64::MAX);
+        assert!(matches!(at(i64::MAX), Err(Error::Usage(error)) if error.contains("--first-due")));
     }
 
     #[test]
