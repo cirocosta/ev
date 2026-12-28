@@ -430,8 +430,7 @@ mod layout_tests {
                 .and_then(|root| {
                     (root.index() + 1..geometry.len())
                         .filter_map(|i| geometry.node(i))
-                        .filter(|node| node.parent() == Some(root.index()))
-                        .next_back()
+                        .rfind(|node| node.parent() == Some(root.index()))
                 })
                 .map(|node| node.rect());
             self.seen = Seen {
@@ -595,7 +594,7 @@ mod layout_tests {
             assert!(control.handler().app().seen.bounds.is_none());
             assert!(control.resize(w, (400.0, 300.5), 1.5));
             let follow = settle(&mut control);
-            assert_eq!(follow, if source.is_empty() { 0 } else { 1 });
+            assert_eq!(follow, usize::from(!source.is_empty()));
             let seen = &control.handler().app().seen;
             assert_eq!(seen.visible.len(), if source.is_empty() { 0 } else { 2 });
             if let Some(bounds) = seen.bounds {
