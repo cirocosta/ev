@@ -18,8 +18,11 @@ make -C apps/macos app
 codesign --verify --strict 'apps/macos/build/ev Assistant.app'
 ```
 
-The result is an ad hoc signed Release build. The target installs
-nothing. Use `CONFIGURATION=debug` for a debug build.
+The target builds a Release app and installs nothing. It reuses the
+local ev signing identity when available. On a Mac without one, it
+signs ad hoc and macOS may ask for microphone access after each build.
+Use `SIGN_IDENTITY=-` to force ad hoc signing or `CONFIGURATION=debug`
+for a debug build.
 
 ## Run
 
