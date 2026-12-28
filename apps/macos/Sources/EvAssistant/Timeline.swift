@@ -225,24 +225,26 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         let bounce = stretch
         super.layout()
         if contentSize.width > 0, width != contentSize.width {
+            let previous = Timeline.measurementWidth(width)
             width = contentSize.width
             column.width = width
-            if let source {
+            let effective = Timeline.measurementWidth(width)
+            if let source, effective != previous {
                 for (index, cell) in prepared where index < source.count {
-                    rewrap(cell, content: source.row(index, width: width))
+                    rewrap(cell, content: source.row(index, width: effective), width: effective)
                 }
                 // Keep the existing hosts and the selection in this window.
                 table.enumerateAvailableRowViews { row, index in
                     guard index >= 0, index < source.count, let host = row.view(atColumn: 0) as? NSView else { return }
-                    self.rewrap(host, content: source.row(index, width: self.width))
+                    self.rewrap(host, content: source.row(index, width: effective), width: effective)
                 }
             }
         }
         measure(around: anchor, bounce: bounce)
     }
 
-    private func rewrap<Content: View>(_ host: NSView, content: Content) {
-        (host as? NSHostingView<Content>)?.rootView = content
+    private func rewrap<Content: View>(_ host: NSView, content: Content, width: CGFloat) {
+        (host as? RowHost<Content>)?.rewrap(content, width: width)
     }
 
     private func top() -> Anchor? {
@@ -339,7 +341,7 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         if let existing = table.view(atColumn: 0, row: row, makeIfNecessary: false) {
             cell = existing
         } else if let source {
-            cell = prepared[row] ?? host(source.row(row, width: width))
+            cell = prepared[row] ?? host(source.row(row, width: Timeline.measurementWidth(width)), width: Timeline.measurementWidth(width))
             prepared[row] = cell
         } else {
             return table.rowHeight
@@ -376,13 +378,45 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         if let cell = prepared.removeValue(forKey: row) {
             return cell
         }
-        return host(source.row(row, width: contentSize.width))
+        return host(source.row(row, width: Timeline.measurementWidth(contentSize.width)), width: Timeline.measurementWidth(contentSize.width))
     }
 
-    private func host(_ content: some View) -> NSView {
-        let view = NSHostingView(rootView: content)
-        view.sizingOptions = [.intrinsicContentSize]
-        view.safeAreaRegions = []
-        return view
+    private func host(_ content: some View, width: CGFloat) -> NSView {
+        RowHost(content, width: width)
+    }
+}
+
+private final class RowHost<Content: View>: NSView {
+    private let inner: NSHostingView<Content>
+    private var width: CGFloat
+
+    init(_ content: Content, width: CGFloat) {
+        self.width = width
+        inner = NSHostingView(rootView: content)
+        inner.sizingOptions = [.intrinsicContentSize]
+        inner.safeAreaRegions = []
+        super.init(frame: .zero)
+        addSubview(inner)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override var fittingSize: NSSize { inner.fittingSize }
+
+    func rewrap(_ content: Content, width: CGFloat) {
+        self.width = width
+        inner.rootView = content
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        inner.frame = NSRect(x: (bounds.width - width) / 2, y: 0, width: width, height: bounds.height)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        needsLayout = true
     }
 }
