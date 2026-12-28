@@ -75,6 +75,7 @@ struct Binding {
     entry: Entry,
     environment: BTreeMap<String, String>,
     login_id: Option<String>,
+    refresh_token: String,
 }
 impl Binding {
     fn oauth_server(&self) -> Option<&str> {
@@ -155,6 +156,7 @@ impl Connection {
                 entry: entry.clone(),
                 environment: environment.clone(),
                 login_id: None,
+                refresh_token: String::new(),
             },
         };
         connection.initialize(cancel)?;
@@ -270,8 +272,9 @@ impl Connection {
                     .keys()
                     .filter_map(|name| header(name)),
             );
+            secrets.push(&self.binding.refresh_token);
             secrets.extend(sent_session.as_deref());
-            secrets.retain(|secret| secret.len() >= 8);
+            secrets.retain(|secret| !secret.is_empty());
             secrets.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
             secrets.dedup();
         }
@@ -370,19 +373,16 @@ impl Connection {
             Transport::Http(http) => {
                 let oauth = self.binding.oauth_server();
                 let reply = http.send(&request, Some(id), timeout, cancel, oauth);
-                if oauth.is_some()
-                    && matches!(
-                        reply,
-                        Err(Failure::Unauthorized { .. }
-                            | Failure::HttpErrorReply {
-                                status: reqwest::StatusCode::UNAUTHORIZED,
-                                ..
-                            })
-                    )
-                {
-                    return Err(self.oauth_rejection(reply.err().expect("OAuth rejection"), cancel));
+                match reply {
+                    Err(
+                        failure @ (Failure::Unauthorized { .. }
+                        | Failure::HttpErrorReply {
+                            status: reqwest::StatusCode::UNAUTHORIZED,
+                            ..
+                        }),
+                    ) if oauth.is_some() => Err(self.oauth_rejection(failure, cancel)),
+                    reply => Ok(reply?.ok_or_else(|| err("MCP request returned no response"))?),
                 }
-                Ok(reply?.ok_or_else(|| err("MCP request returned no response"))?)
             }
         }
     }
@@ -513,6 +513,7 @@ impl Connection {
             )
             .inspect_err(|_| self.auth_rejected = true)?;
             self.binding.login_id = Some(credential.login_id);
+            self.binding.refresh_token = credential.refresh_token;
             headers.insert(
                 reqwest::header::AUTHORIZATION,
                 format!("Bearer {}", credential.token)
@@ -564,16 +565,30 @@ fn redact(value: &mut Value, secrets: &[&str]) {
         return;
     }
     match value {
-        Value::String(text) => {
-            for secret in secrets {
-                if text.contains(secret) {
-                    *text = text.replace(secret, "[redacted]");
-                }
+        Value::String(text) => redact_text(text, secrets),
+        Value::Array(items) => items.iter_mut().for_each(|item| redact(item, secrets)),
+        Value::Object(fields) => {
+            for (mut key, mut value) in std::mem::take(fields) {
+                redact_text(&mut key, secrets);
+                redact(&mut value, secrets);
+                fields.insert(key, value);
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(|item| redact(item, secrets)),
-        Value::Object(fields) => fields.values_mut().for_each(|value| redact(value, secrets)),
+        Value::Number(number) if secrets.contains(&number.to_string().as_str()) => {
+            *value = Value::Null;
+        }
         _ => {}
+    }
+}
+fn redact_text(text: &mut String, secrets: &[&str]) {
+    for secret in secrets {
+        if text.contains(secret) {
+            *text = text.replace(secret, "[redacted]");
+        }
+    }
+    // even the replacement text can contain a short credential.
+    if secrets.iter().any(|secret| text.contains(secret)) {
+        text.clear();
     }
 }
 fn bounded(text: &str, bytes: usize) -> String {

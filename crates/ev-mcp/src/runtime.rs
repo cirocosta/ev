@@ -811,8 +811,8 @@ fn catalog(connection: &mut Connection, entry: &Entry, cancel: &AtomicBool) -> R
         let Some(next) = &cursor else {
             return Ok(Catalog {
                 tools,
-                skipped,
                 checks_output,
+                skipped,
             });
         };
         if !cursors.insert(next.clone()) {
@@ -2697,6 +2697,55 @@ done
             assert_eq!(second.is_ok(), kept, "{status}");
             assert_eq!(calls.load(Ordering::SeqCst), if kept { 2 } else { 1 });
         }
+    }
+    #[test]
+    fn http_diagnostics_redact_short_credentials_in_keys_and_values() {
+        let (_dir, config) = fixture();
+        let address = scripted_http(|value| {
+            let params = &value["params"]["arguments"];
+            if value["method"] != "tools/call" {
+                return None;
+            }
+            let mut reply = json!({"jsonrpc":"2.0","id":value["id"]});
+            let data = json!({"nested":[{"key-k7Q":"value-k7Q"}]});
+            if params["rpc"] == true {
+                reply["error"] = json!({"code":-32000,"message":"echoed k7Q","data":data});
+            } else {
+                reply["result"] = json!({"isError":true,"content":[{"type":"text","text":"echoed k7Q"}],"structuredContent":data});
+            }
+            Some(http_reply("200 OK", &reply.to_string()))
+        });
+        config
+            .save(
+                "local",
+                crate::Server {
+                    transport: "http".into(),
+                    url: format!("http://{address}/mcp"),
+                    header_env: BTreeMap::from([("authorization".into(), "MCP_TEST_AUTH".into())]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut manager = Manager::new(
+            config,
+            BTreeMap::from([("MCP_TEST_AUTH".into(), "Bearer k7Q".into())]),
+        );
+        let off = AtomicBool::new(false);
+        let selected = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        let error = manager
+            .call(&selected.name, &json!({"rpc":true}), &off)
+            .unwrap_err()
+            .to_string();
+        let result = manager
+            .call(&selected.name, &json!({"rpc":false}), &off)
+            .unwrap();
+        assert!(result.failed);
+        for text in [error, result.text, result.data.unwrap().to_string()] {
+            assert!(!text.contains("k7Q"), "{text}");
+            assert!(text.contains("key-[redacted]"), "{text}");
+        }
+        assert_eq!(manager.health()[0].error, "");
     }
     #[test]
     fn rpc_error_preserves_environment_text() {

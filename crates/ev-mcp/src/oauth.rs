@@ -34,6 +34,7 @@ pub struct Auth {
 pub struct Credential {
     pub token: String,
     pub login_id: String,
+    pub(crate) refresh_token: String,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -177,6 +178,7 @@ impl Auth {
         Ok(Credential {
             token: record.access_token,
             login_id: record.login_id,
+            refresh_token: record.refresh_token,
         })
     }
     /// Schedule refresh only for the credential that was actually rejected.
