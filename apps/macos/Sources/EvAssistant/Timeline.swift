@@ -33,6 +33,12 @@ struct Timeline: NSViewRepresentable {
         return (first ..< old.count - footer, first ..< count - footer)
     }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView _: MessageScroll, context _: Context) -> CGSize? {
+        guard let width = proposal.width, let height = proposal.height,
+              width.isFinite, height.isFinite else { return nil }
+        return CGSize(width: width, height: height)
+    }
+
     func makeNSView(context _: Context) -> MessageScroll {
         let scroll = MessageScroll()
         scroll.configure()
@@ -102,9 +108,13 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("message"))
     private var source: Timeline?
     private var pinned = true
-    private var resizing: [Int: NSView] = [:]
+    private typealias Anchor = (row: Int, offset: CGFloat)
     private var width: CGFloat = 0
-    private var pendingLayout = false
+    private var updating = false
+    // Unseen rows keep estimates. On resize a previous measurement is
+    // still useful until the reader gets close enough to rewrap the row.
+    private var heights: [Int: (width: CGFloat, height: CGFloat)] = [:]
+    private var prepared: [Int: NSView] = [:]
 
     /// Code and tables pan sideways. Let the conversation handle the
     /// vertical part of a gesture that starts over either one.
@@ -126,7 +136,7 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         table.allowsTypeSelect = false
         table.refusesFirstResponder = true
         table.setAccessibilityLabel("Conversation")
-        table.usesAutomaticRowHeights = true
+        table.usesAutomaticRowHeights = false
         table.rowHeight = 56
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         column.resizingMask = .autoresizingMask
@@ -140,115 +150,183 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             name: NSScrollView.didLiveScrollNotification,
             object: self,
         )
-        table.postsFrameChangedNotifications = true
+        contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(resized),
-            name: NSView.frameDidChangeNotification,
-            object: table,
+            selector: #selector(moved),
+            name: NSView.boundsDidChangeNotification,
+            object: contentView,
         )
     }
 
     func apply(_ next: Timeline) {
         let old = source
-        source = next
+        let jump = next.following && !pinned
         pinned = next.following
-        let anchor = anchor()
+        source = next
+        updating = true
+        defer { updating = false }
         if let old {
             let (removed, added) = next.edits(from: old)
-            if !removed.isEmpty || !added.isEmpty {
-                // Swapping the live row invalidates its measured height.
-                // A cell reload clips the text to the previous height.
-                NSAnimationContext.runAnimationGroup { context in
-                    context.duration = 0
-                    table.beginUpdates()
-                    table.removeRows(at: IndexSet(integersIn: removed))
-                    table.insertRows(at: IndexSet(integersIn: added))
-                    table.endUpdates()
-                }
-                if let anchor {
-                    restore(anchor)
-                }
+            if removed.isEmpty, added.isEmpty, !jump {
+                return
             }
+            let anchor = pinned ? nil : top()
+            if !removed.isEmpty || !added.isEmpty {
+                replace(removed, with: added, previousCount: old.count)
+            }
+            measure(around: anchor)
         } else {
             table.reloadData()
-        }
-        if pinned {
-            pin()
+            seed(0 ..< next.count)
+            measure(around: nil)
         }
     }
 
+    /// AppKit extrapolates the height of untouched groups of rows from
+    /// nearby measured rows. Entering a new group can then move the clip
+    /// before the bounds notification. Give the table our constant
+    /// estimates up front. No hosting view or text layout is needed.
+    private func seed(_ rows: Range<Int>) {
+        for index in rows {
+            _ = table.rect(ofRow: index)
+        }
+    }
+
+    private func replace(_ removed: Range<Int>, with added: Range<Int>, previousCount: Int) {
+        // The edited suffix can leave one unchanged progress row at its end.
+        for index in removed {
+            heights[index] = nil
+            prepared[index] = nil
+        }
+        if removed.upperBound < previousCount, removed.upperBound != added.upperBound {
+            heights[added.upperBound] = heights.removeValue(forKey: removed.upperBound)
+            prepared[added.upperBound] = prepared.removeValue(forKey: removed.upperBound)
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            table.beginUpdates()
+            table.removeRows(at: IndexSet(integersIn: removed))
+            table.insertRows(at: IndexSet(integersIn: added))
+            table.endUpdates()
+        }
+        seed(added)
+    }
+
     override func layout() {
-        let anchor = anchor()
+        guard !updating else { return super.layout() }
+        updating = true
+        defer { updating = false }
+        let anchor = pinned ? nil : top()
         super.layout()
         if contentSize.width > 0, width != contentSize.width {
             width = contentSize.width
             column.width = width
-            // Invalidate the old heights without rebuilding the visible
-            // SwiftUI trees. Only a width change keeps row indexes stable.
-            table.enumerateAvailableRowViews { row, index in
-                self.resizing[index] = row.view(atColumn: 0) as? NSView
+            if let source {
+                for (index, cell) in prepared where index < source.count {
+                    rewrap(cell, content: source.row(index, width: width))
+                }
+                // Keep the existing hosts and the selection in this window.
+                table.enumerateAvailableRowViews { row, index in
+                    guard index >= 0, index < source.count, let host = row.view(atColumn: 0) as? NSView else { return }
+                    self.rewrap(host, content: source.row(index, width: self.width))
+                }
             }
-            table.reloadData()
-            table.layoutSubtreeIfNeeded()
-            resizing.removeAll(keepingCapacity: true)
-            if let anchor {
-                restore(anchor)
+        }
+        measure(around: anchor)
+    }
+
+    private func rewrap<Content: View>(_ host: NSView, content: Content) {
+        (host as? NSHostingView<Content>)?.rootView = content
+    }
+
+    private func top() -> Anchor? {
+        let bounds = contentView.bounds
+        let rows = table.rows(in: bounds)
+        guard rows.location != NSNotFound, rows.length > 0 else { return nil }
+        // During an upward fling the first row can still have an estimated
+        // height. Anchor to a measured row that was already on screen.
+        let row = (rows.location ..< NSMaxRange(rows)).first { heights[$0]?.width == width } ?? rows.location
+        return (row, bounds.minY - table.rect(ofRow: row).minY)
+    }
+
+    @objc private func moved(_: Notification) {
+        guard !updating, let anchor = top() else { return }
+        updating = true
+        defer { updating = false }
+        measure(around: anchor)
+    }
+
+    /// Measure just the viewport and a small margin. A nil anchor means
+    /// follow the last message. Correct the origin in the same layout pass
+    /// that changes heights, before the new rows can move the text.
+    private func measure(around anchor: Anchor?) {
+        let count = table.numberOfRows
+        let viewport = contentView.bounds
+        guard width > 0, viewport.height > 0, count > 0, count == source?.count else { return }
+        var changes = IndexSet()
+        let row = min(anchor?.row ?? count - 1, count - 1)
+        let current = height(row, changes: &changes)
+        let offset = min(anchor?.offset ?? current, current)
+        let margin: CGFloat = 128
+        var first = row
+        var before = offset
+        while first > 0, before < (anchor == nil ? viewport.height : 0) + margin {
+            first -= 1
+            before += height(first, changes: &changes)
+        }
+        var last = row
+        var after = current - offset
+        while last + 1 < count, after < viewport.height + margin {
+            last += 1
+            after += height(last, changes: &changes)
+        }
+        if !changes.isEmpty {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                table.noteHeightOfRows(withIndexesChanged: changes)
             }
         }
-        if pinned {
-            pin()
+        prepared = prepared.filter { (first ... last).contains($0.key) }
+        let rect = table.rect(ofRow: row)
+        let bottom = max(0, table.frame.height - viewport.height)
+        let y = anchor == nil ? max(0, rect.maxY - viewport.height) : min(bottom, max(0, rect.minY + offset))
+        if abs(y - contentView.bounds.minY) > 0.5 {
+            contentView.scroll(to: CGPoint(x: 0, y: y))
+            reflectScrolledClipView(contentView)
         }
     }
 
-    private func anchor() -> (row: Int, offset: CGFloat)? {
-        guard !pinned else { return nil }
-        let row = table.rows(in: contentView.bounds).location
-        guard row != NSNotFound, row < table.numberOfRows else { return nil }
-        return (row, contentView.bounds.minY - table.rect(ofRow: row).minY)
-    }
-
-    private func restore(_ anchor: (row: Int, offset: CGFloat)) {
-        guard !pinned, anchor.row < table.numberOfRows else { return }
-        table.layoutSubtreeIfNeeded()
-        let rect = table.rect(ofRow: anchor.row)
-        let y = rect.minY + min(anchor.offset, max(0, rect.height - 1))
-        scroll(to: y)
-    }
-
-    private func pin() {
-        guard table.numberOfRows > 0 else { return }
-        table.layoutSubtreeIfNeeded()
-        let bottom = max(0, table.rect(ofRow: table.numberOfRows - 1).maxY - contentView.bounds.height)
-        if abs(bottom - contentView.bounds.minY) > 0.5 {
-            scroll(to: bottom)
+    private func height(_ row: Int, changes: inout IndexSet) -> CGFloat {
+        if let cached = heights[row], cached.width == width {
+            return cached.height
         }
+        let cell: NSView
+        if let existing = table.view(atColumn: 0, row: row, makeIfNecessary: false) {
+            cell = existing
+        } else if let source {
+            cell = prepared[row] ?? host(source.row(row, width: width))
+            prepared[row] = cell
+        } else {
+            return table.rowHeight
+        }
+        let value = max(1, ceil(cell.fittingSize.height))
+        if value != heights[row]?.height ?? table.rowHeight {
+            changes.insert(row)
+        }
+        heights[row] = (width, value)
+        return value
     }
 
-    private func scroll(to y: CGFloat) {
-        contentView.scroll(to: CGPoint(x: 0, y: y))
-        reflectScrolledClipView(contentView)
-    }
-
-    /// Measuring a row also moves the clip view. Only a user scroll
-    /// should stop a reader from following the next reply.
     @objc private func scrolled(_: Notification) {
-        pinned = table.frame.height - contentView.bounds.maxY <= 0.5
+        let bottom = table.frame.height - contentView.bounds.maxY <= 0.5
+        guard pinned != bottom else { return }
+        pinned = bottom
         source?.following = pinned
     }
 
-    @objc private func resized(_: Notification) {
-        // AppKit can replace estimated heights during layout. Recheck
-        // the bottom once it has applied the new measurements.
-        guard pinned, !pendingLayout else { return }
-        pendingLayout = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            pendingLayout = false
-            if pinned {
-                needsLayout = true
-            }
-        }
+    func tableView(_: NSTableView, heightOfRow row: Int) -> CGFloat {
+        heights[row]?.height ?? table.rowHeight
     }
 
     func numberOfRows(in _: NSTableView) -> Int {
@@ -261,16 +339,16 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
 
     func tableView(_: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
         guard let source, row < source.count else { return nil }
-        return host(content: source.row(row, width: contentSize.width), row: row)
+        if let cell = prepared.removeValue(forKey: row) {
+            return cell
+        }
+        return host(source.row(row, width: contentSize.width))
     }
 
-    private func host<Content: View>(content: Content, row: Int) -> NSView {
-        if let reused = resizing.removeValue(forKey: row) as? NSHostingView<Content> {
-            reused.rootView = content
-            return reused
-        }
+    private func host(_ content: some View) -> NSView {
         let view = NSHostingView(rootView: content)
         view.sizingOptions = [.intrinsicContentSize]
+        view.safeAreaRegions = []
         return view
     }
 }
