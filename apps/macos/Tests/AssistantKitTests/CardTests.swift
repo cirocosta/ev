@@ -151,3 +151,60 @@ struct SampleQuestion {
     #expect(await posting.calls == [prefix + "resume", prefix + "close", prefix + "close"])
     #expect(await daemon.control.held.isEmpty)
 }
+
+@Test @MainActor func `checking an unconfirmed answer only reads and needs its exact receipt`() async throws {
+    let temp = TemporaryOutbox()
+    defer { withExtendedLifetime(temp) {} }
+    let q = SampleQuestion()
+    let send = try await q.prepare(.reply([Reply(options: [1])]))
+    let store = Outbox(directory: temp.directory.appending(path: "assistant-outbox"))
+    try await store.prepare(send, retry: false)
+    func status(_ op: String) throws -> Data {
+        let receipt = try JSONSerialization.jsonObject(with: q.receipt(send, input: q.input, operation: op))
+        let target = try JSONSerialization.jsonObject(with: JSONEncoder().encode(send.request.target))
+        return try JSONSerialization.data(withJSONObject: [
+            "target": target, "card": ["answer": receipt, "status": "journaled"],
+        ])
+    }
+    let socket = temp.directory.appending(path: "ev.sock").path
+    let script = try ScriptedHTTP(on: q.sample.domain, [
+        .success(Data("[]".utf8)), .success(Data("[]".utf8)), .success(status(newID())), .success(status(send.id)),
+    ], socket: socket)
+    let book = Notebook(daemon: Daemon(http: script))
+    await book.refresh()
+    #expect(book.savedQuestions == [send])
+    _ = try await book.check(send)
+    #expect(book.savedQuestions == [send])
+    _ = try await book.check(send)
+    #expect(book.savedQuestions.isEmpty)
+    #expect(try await store.load(for: q.sample.domain).questions.isEmpty)
+    #expect(await script.calls.allSatisfy { $0.hasPrefix("GET ") })
+    await #expect(throws: DaemonError.self) { try await book.retry(send) }
+}
+
+@Test @MainActor func `an explicit retry can repair an unreadable question and never takes control`() async throws {
+    let temp = TemporaryOutbox()
+    defer { withExtendedLifetime(temp) {} }
+    let q = SampleQuestion()
+    let send = try await q.prepare(.close)
+    let store = Outbox(directory: temp.directory.appending(path: "assistant-outbox"))
+    try await store.prepare(send, retry: false)
+    let script = ScriptedHTTP(on: q.sample.domain, [
+        .success(Data("[]".utf8)), .success(Data("[]".utf8)),
+        .failure(.unavailable("storage repair needed")),
+        .failure(.refused(status: 409, code: "not_controller", reason: nil, message: "In use")),
+        .success(q.receipt(send)),
+    ], socket: temp.directory.appending(path: "ev.sock").path)
+    let book = Notebook(daemon: Daemon(http: script))
+    await book.refresh()
+    await #expect(throws: DaemonError.self) { try await book.check(send) }
+    #expect(try await book.retry(send) == .needsControl)
+    #expect(try await store.load(for: q.sample.domain).questions == [send])
+    #expect(try await book.retry(send) == .accepted)
+    #expect(book.savedQuestions.isEmpty)
+    let calls = await script.calls.filter { $0.hasPrefix("POST ") }
+    #expect(calls == Array(repeating: "POST /v1/sessions/\(q.sample.id)/questions/\(q.id)/close", count: 2))
+    for body in await script.bodies.suffix(2) {
+        #expect(try JSONDecoder().decode(AsyncRequest.self, from: body) == send.request)
+    }
+}

@@ -56,7 +56,9 @@ package final class Page: Identifiable {
 @MainActor @Observable
 package final class Notebook {
     package let daemon: Daemon
-    private let outbox: Outbox
+    let outbox: Outbox
+    var pendingQuestions: [QuestionSend] = []
+    var questionBusy = false
     package private(set) var catalog: Catalog?
     package private(set) var selection: AssistantID = .primary
     package private(set) var page: Page?
@@ -133,6 +135,8 @@ package final class Notebook {
             for saved in contents.messages where !existing.contains(saved.input.id) {
                 drafts.append(Draft(restoring: saved, outbox: outbox))
             }
+            let saved = Set(pendingQuestions.map(\.id))
+            pendingQuestions.append(contentsOf: contents.questions.filter { !saved.contains($0.id) })
             restored = owner
             outboxNotice = contents.unreadable == 0 ? nil :
                 "Some saved messages could not be read in \(outbox.directory.path)."

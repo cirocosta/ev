@@ -6,17 +6,23 @@ import Testing
 /// No network or filesystem. Record every request after the owner check.
 actor ScriptedHTTP: LocalTransport {
     let client = "test"
-    let socket = "unused"
+    let socket: String
     let domain: DaemonInfo.Owner
     let api: Int
     var replies: [Result<Data, DaemonError>]
     private(set) var calls: [String] = []
     private(set) var bodies: [Data] = []
 
-    init(on domain: DaemonInfo.Owner, _ replies: [Result<Data, DaemonError>] = [], api: Int = evAPIVersion) {
+    init(
+        on domain: DaemonInfo.Owner,
+        _ replies: [Result<Data, DaemonError>] = [],
+        api: Int = evAPIVersion,
+        socket: String = "unused",
+    ) {
         self.domain = domain
         self.api = api
         self.replies = replies
+        self.socket = socket
     }
 
     func request(
