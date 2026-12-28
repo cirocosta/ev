@@ -22,7 +22,9 @@ curl -fsS --unix-socket "$socket" http://localhost/v1/info |
 ```
 
 Check `api` against [the protocol](../crates/ev-protocol/src/lib.rs).
-This checkout speaks **API 11**. Check each feature you need in
+This checkout speaks **API 12**. Update the CLI, Desk, Mac Assistant,
+iPhone app and all servers together. A client that sees another version
+must stop before it requests sessions. Check each feature you need in
 `capabilities`. For example, use `session-inputs-v3` for guarded input
 and `assistant-v1` for the default assistant.
 
