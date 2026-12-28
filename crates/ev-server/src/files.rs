@@ -76,6 +76,21 @@ fn target_git_head(target: &Path) -> Option<String> {
     git_head(target.parent()?.to_str()?, target.file_name()?.to_str()?)
 }
 
+/// The prefix and HEAD's commit from `rev-parse`, or no commit where HEAD
+/// resolves to none. Any other output is `None`, never a missing commit.
+fn head_place(output: &[u8]) -> Option<(&str, Option<&str>)> {
+    let place = std::str::from_utf8(output).ok()?;
+    let place = place.strip_prefix("true\n")?.strip_suffix('\n')?;
+    let object_id =
+        |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit());
+    // a folder's name can hold a newline, but the prefix ends with a slash.
+    let (prefix, head) = match place.rsplit_once('\n') {
+        Some((prefix, head)) if object_id(head) => (prefix, Some(head)),
+        _ => (place, None),
+    };
+    (prefix.is_empty() || prefix.ends_with('/')).then_some((prefix, head))
+}
+
 fn git_head(root: &str, path: &str) -> Option<String> {
     use ev_protocol::MAX_FILE_BYTES;
     let budget = Duration::from_secs(2);
@@ -104,13 +119,8 @@ fn git_head(root: &str, path: &str) -> Option<String> {
         "HEAD^{commit}",
     ])
     .ok()?;
-    let place = std::str::from_utf8(&place).ok()?.strip_prefix("true\n")?;
-    // a prefix ends with a slash, so it never reads as an object ID.
-    let resolved = place
-        .strip_suffix('\n')?
-        .rsplit_once('\n')
-        .filter(|(_, head)| head.bytes().all(|byte| byte.is_ascii_hexdigit()));
-    let Some((prefix, head)) = resolved else {
+    let (prefix, head) = head_place(&place)?;
+    let Some(head) = head else {
         // an unborn branch has no tree; failed/timeout discovery is not an
         // empty baseline unless the symbolic branch is demonstrably absent.
         let branch = run(&["symbolic-ref", "-q", "HEAD"]).ok()?;
@@ -891,7 +901,7 @@ mod tests {
     }
 
     #[test]
-    fn head_reads_reject_binary_large_and_symlink_objects_without_running_helpers() {
+    fn head_reads_reject_all_but_small_text_files_without_running_helpers() {
         let runtime = runtime();
         let _entered = runtime.enter();
         let repo = tempfile::tempdir().unwrap();
@@ -902,19 +912,91 @@ mod tests {
         )
         .unwrap();
         std::fs::write(repo.path().join("binary"), b"a\0b").unwrap();
+        std::fs::write(repo.path().join("latin1"), b"caf\xe9").unwrap();
         sh(
             repo.path(),
-            "git init -q && printf original > regular && ln -s regular link && git add . && git -c user.name=t -c user.email=t@t commit -qm init && git config core.fsmonitor 'touch helper-ran' && git config diff.bad.textconv 'touch helper-ran' && printf '* diff=bad\\n' > .gitattributes && rm link && printf safe > link && printf safe > large && printf safe > binary",
+            "git init -q && printf original > regular && ln -s regular link && mkdir folder && printf a > folder/a && git add . && git update-index --add --cacheinfo 160000,$(git hash-object regular),module && git -c user.name=t -c user.email=t@t commit -qm init && git config core.fsmonitor 'touch helper-ran' && git config diff.bad.textconv 'touch helper-ran' && printf '* diff=bad\\n' > .gitattributes && rm link && printf safe > link && printf safe > large && printf safe > binary && printf safe > latin1 && rm -r folder && printf safe > folder && printf safe > module",
         );
         let _budget = RelaxedHeadBudget::for_root(repo.path());
         assert_eq!(read(root, "regular").unwrap()["git_head"], "original");
-        for path in ["large", "binary", "link"] {
+        for path in ["large", "binary", "latin1", "link", "folder", "module"] {
             assert!(
                 read(root, path).unwrap().get("git_head").is_none(),
                 "{path}"
             );
         }
         assert!(!repo.path().join("helper-ran").exists());
+    }
+
+    #[test]
+    fn head_place_takes_only_whole_output() {
+        let sha1 = "a1".repeat(20);
+        let sha256 = "b2".repeat(32);
+        for (output, place) in [
+            (format!("true\n\n{sha1}\n"), ("", Some(&sha1))),
+            (format!("true\nin/\n{sha256}\n"), ("in/", Some(&sha256))),
+            (format!("true\na\nb/\n{sha1}\n"), ("a\nb/", Some(&sha1))),
+            ("true\n\n".into(), ("", None)),
+            ("true\nin/\n".into(), ("in/", None)),
+            ("true\na\nb/\n".into(), ("a\nb/", None)),
+        ] {
+            let place = (place.0, place.1.map(String::as_str));
+            assert_eq!(head_place(output.as_bytes()), Some(place), "{output:?}");
+            // cut short anywhere, it is never a whole commit or another place.
+            for end in 0..output.len() {
+                if let Some((prefix, head)) = head_place(&output.as_bytes()[..end]) {
+                    assert_eq!((prefix, head), (place.0, None), "{:?}", &output[..end]);
+                }
+            }
+        }
+        for output in [
+            "false\n\n".into(),
+            "true\nin/\n\n".into(),
+            format!("true\n\n{}\n", &sha1[1..]),
+            format!("true\nin/\n{sha1}0\n"),
+            format!("true\nin/\n{}\n", "g".repeat(40)),
+            format!("true\nin\n{sha1}\n"),
+        ] {
+            assert_eq!(head_place(output.as_bytes()), None, "{output:?}");
+        }
+    }
+
+    #[test]
+    fn a_head_read_that_fails_is_not_an_empty_baseline() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let lose = |object: &str| {
+            format!(
+                "id=$(git rev-parse '{object}') && rm -f .git/objects/$(echo $id | cut -c1-2)/$(echo $id | cut -c3-)"
+            )
+        };
+        for damage in [
+            lose("HEAD"),
+            lose("HEAD^{tree}"),
+            lose("HEAD:note") + " && " + &lose("HEAD:in/note"),
+            "echo nonsense > .git/$(git symbolic-ref HEAD)".into(),
+            "echo nonsense > .git/HEAD".into(),
+        ] {
+            let repo = tempfile::tempdir().unwrap();
+            sh(
+                repo.path(),
+                "git init -q && mkdir in && echo top > note && echo nested > in/note && git add . && git -c user.name=t -c user.email=t@t commit -qm init",
+            );
+            for (root, text) in [
+                (repo.path().to_owned(), "top\n"),
+                (repo.path().join("in"), "nested\n"),
+            ] {
+                let _budget = RelaxedHeadBudget::for_root(&root);
+                let root = root.to_str().unwrap();
+                assert_eq!(read(root, "note").unwrap()["git_head"], text);
+            }
+            sh(repo.path(), &damage);
+            for root in [repo.path().to_owned(), repo.path().join("in")] {
+                let _budget = RelaxedHeadBudget::for_root(&root);
+                let file = read(root.to_str().unwrap(), "note").unwrap();
+                assert!(file.get("git_head").is_none(), "{damage}: {file}");
+            }
+        }
     }
 
     /// Git runs as from the server's blocking threads.
