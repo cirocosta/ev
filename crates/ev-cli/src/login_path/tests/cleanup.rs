@@ -151,6 +151,43 @@ fn a_stale_listing_cannot_signal_another_sessions_group() {
 }
 
 #[test]
+fn a_group_from_another_session_cannot_be_joined_for_cleanup() {
+    // Exercise the final membership check even if a group was replaced
+    // after the refresh validated the listing.
+    let mut sentinel = Command::new("/bin/sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let fixture = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "login_path::tests::cleanup::foreign_group_fixture",
+            "--ignored",
+        ])
+        .env("EV_TEST_FOREIGN_GROUP", sentinel.id().to_string())
+        .output();
+    let survived = sentinel.try_wait().unwrap().is_none();
+    let _ = sentinel.kill();
+    sentinel.wait().unwrap();
+    let output = fixture.unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(survived);
+}
+
+#[test]
+#[ignore = "invoked in a private session by the foreign group test"]
+fn foreign_group_fixture() {
+    let Ok(group) = std::env::var("EV_TEST_FOREIGN_GROUP") else {
+        return;
+    };
+    let group = Pid::from_raw(group.parse().unwrap()).unwrap();
+    let own = rustix::process::setsid().unwrap();
+    assert_ne!(rustix::process::getsid(Some(group)).unwrap(), own);
+    kill_job(group, Instant::now() + Duration::from_secs(2));
+}
+
+#[test]
 fn a_profile_job_that_forks_after_the_listing_is_collected_is_stopped() {
     let dir = tempfile::tempdir().unwrap();
     let held = held(dir.path());
