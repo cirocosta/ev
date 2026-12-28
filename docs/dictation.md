@@ -46,12 +46,23 @@ Read stderr for that case.
 
 This step sends the recording to the configured Codex subscription.
 Use a file you have permission to send. Check `codex login status`
-and run `codex login` if needed. The `dictation` role must be enabled.
+and run `codex login` if needed. Check `defaults.dictation.enabled`
+in the client's [provider settings](server.md#change-the-defaults).
+It defaults to `true`.
 
 Use a mono 24 kHz PCM16 WAV, at most 48 MiB. Only the first five
-minutes can be transcribed. On macOS, convert a recording with
-`afconvert -f WAVE -d LEI16@24000 -c 1 IN OUT.wav`. Run
-`afinfo OUT.wav` to see its duration.
+minutes can be transcribed. Replace `IN` with your recording and
+choose one converter.
+
+* FFmpeg on Linux or macOS
+  ```sh
+  ffmpeg -i IN -ac 1 -ar 24000 -c:a pcm_s16le OUT.wav
+  ```
+* macOS built-in tools
+  ```sh
+  afconvert -f WAVE -d LEI16@24000 -c 1 IN OUT.wav
+  afinfo OUT.wav
+  ```
 
 Run this in a terminal and leave stdin open.
 
@@ -69,15 +80,18 @@ ev dictate --stdio --input OUT.wav
    `cancel` and press Return.
 
 Omit `--input OUT.wav` to capture the default microphone on macOS.
-Grant microphone access to the host application first. `--stdio` is
-optional. Both forms use the same pipes.
+Grant microphone access to the host application first. Linux requires
+`--input`. Without it, the command reports a microphone error on stdout
+and can exit zero. `--stdio` is optional. Both forms use the same pipes.
 
 ## Connect an editor
 
 Read stdout while capturing. Write commands as lowercase text lines
 on stdin. Keep that pipe open until the last event. Piping a single
 line from `echo` closes the pipe immediately. Pressing Ctrl-D on an
-empty line in a terminal has the same effect.
+empty line in a terminal has the same effect. An unknown command or
+a line over 64 bytes including the line ending produces `error` and
+ends the recording. Start a new process to try again.
 
 | Event | Action |
 | --- | --- |
