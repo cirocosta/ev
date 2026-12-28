@@ -108,7 +108,10 @@ fn format_retry(retry: &ev_protocol::ProviderRetry, reason: &str) -> String {
         .limit
         .map_or_else(String::new, |limit| format!(" of {limit}"));
     let seconds = std::time::Duration::from_millis(retry.delay_ms).as_secs_f64();
-    format!("ev: provider retry {attempt}{limit} in {seconds} s: {reason}")
+    if matches!(retry.reason, ev_protocol::RetryReason::Http(400 | 415)) {
+        return format!("ev: {reason}, resending in {seconds} s");
+    }
+    format!("ev: {reason}, attempt {attempt}{limit} in {seconds} s")
 }
 
 pub fn report_retry(event: &Event) {
@@ -227,7 +230,7 @@ mod tests {
         })).unwrap();
         assert_eq!(
             retry_line(&event).as_deref(),
-            Some("ev: provider retry 2 of 5 in 8 s: rate limited")
+            Some("ev: rate limited, attempt 2 of 5 in 8 s")
         );
     }
 
