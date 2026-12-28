@@ -49,6 +49,7 @@ struct Bubble: View {
                 ForEach(line.input.attachments.indices, id: \.self) { i in
                     let attachment = line.input.attachments[i]
                     Photo(attachment: attachment, target: target, daemon: daemon)
+                        .id(attachment.ref)
                 }
                 if !line.input.text.isEmpty {
                     Text(line.input.text)
@@ -88,6 +89,22 @@ private struct Photo: View {
     @State private var image: CGImage?
     @State private var failed = false
 
+    private var name: String {
+        let filename = attachment.name.split(
+            omittingEmptySubsequences: false,
+            whereSeparator: { $0 == "/" || $0 == "\\" },
+        ).last
+        let label = filename?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return label.isEmpty ? "Image" : label
+    }
+
+    private var status: String {
+        if failed {
+            return "Preview unavailable"
+        }
+        return image == nil ? "Loading preview" : "Preview loaded"
+    }
+
     var body: some View {
         VStack(alignment: .trailing) {
             if let image {
@@ -95,16 +112,17 @@ private struct Photo: View {
                     .resizable().scaledToFit().frame(maxWidth: 280, maxHeight: 190)
                     .clipShape(.rect(cornerRadius: 10))
             }
-            Label(
-                attachment.name.isEmpty ? "Image" : attachment.name,
-                systemImage: failed ? "exclamationmark.triangle" : "photo",
-            ).font(.callout)
+            Label(name, systemImage: failed ? "exclamationmark.triangle" : "photo").font(.callout)
+            if image == nil {
+                Text(status).font(.caption).foregroundStyle(.secondary)
+            }
         }
-        .task(id: attachment.ref) {
+        .accessibilityRepresentation { Text("\(name), \(status)") }
+        .task {
             guard image == nil else { return }
+            failed = false
             do {
                 image = try await daemon.thumbnail(attachment, in: target)
-                failed = false
             } catch { failed = !Task.isCancelled }
         }
     }
