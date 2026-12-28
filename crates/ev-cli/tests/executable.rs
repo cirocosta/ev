@@ -6096,7 +6096,7 @@ fn lisp_repeated_signals_stop_the_shell_without_a_late_write() {
         for signal in [libc::SIGINT, libc::SIGTERM] {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
-            let source = r#"(call "shell" {"command":"trap '' TERM; echo $$ > pid.tmp; mv pid.tmp pid; sleep 1; touch late; sleep 5" "yield_ms":10000})"#;
+            let source = r#"(call "shell" {"command":"trap '' TERM; (sleep 1; touch late) & echo $$ > pid.tmp; mv pid.tmp pid; wait" "yield_ms":10000})"#;
             let mut ev = command(root)
                 .args(["lisp", mode, "-e", source])
                 .process_group(0)
@@ -6131,7 +6131,7 @@ fn lisp_repeated_signals_stop_the_shell_without_a_late_write() {
                     let _ = libc::kill(pid, signal);
                 }
             }
-            let status = ev.wait().unwrap();
+            let status = exit_of_signalled(&mut ev);
             // SAFETY: probe the fixture shell, then clean up if the test failed.
             let alive = unsafe { libc::kill(shell, 0) == 0 };
             std::thread::sleep(Duration::from_millis(1050));
