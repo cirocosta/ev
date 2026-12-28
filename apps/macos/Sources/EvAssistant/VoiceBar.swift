@@ -185,12 +185,24 @@ struct DictationBar: View {
     }
 
     var body: some View {
+        GeometryReader { proxy in
+            controls(compact: proxy.size.width < 300)
+        }
+        .frame(height: 30)
+    }
+
+    private func controls(compact: Bool) -> some View {
         HStack(spacing: 7) {
             VoiceMeter(display: voice.stage == .recording ? .input : .connecting)
-                .frame(width: 40, height: 22).accessibilityHidden(true)
-            Text(state).fontWeight(.medium).fixedSize()
-            if !voice.partial.isEmpty {
-                Text(voice.partial).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                .frame(width: compact ? 23 : 40, height: 22).accessibilityHidden(true)
+            if compact, voice.stage == .recording, !voice.partial.isEmpty {
+                Text(voice.partial).lineLimit(1).truncationMode(.head)
+                    .accessibilityLabel("Dictating, \(voice.partial)")
+            } else {
+                Text(state).fontWeight(.medium).fixedSize()
+                if !voice.partial.isEmpty {
+                    Text(voice.partial).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                }
             }
             Spacer(minLength: 0)
             Button("Cancel dictation", systemImage: "xmark") { voice.stop() }

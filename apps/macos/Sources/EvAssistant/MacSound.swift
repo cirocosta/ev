@@ -58,7 +58,13 @@ final class MacSound: RoomSound {
     }
 
     var isSpeaking: Bool {
-        CACurrentMediaTime() - voiced.withLock { $0 } < 0.4
+        Self.speaking(lastSound: voiced.withLock { $0 }, now: CACurrentMediaTime())
+    }
+
+    /// A pause for punctuation can outlast three polls. Keep Interrupt
+    /// in place through it. A cut-in clears lastSound immediately.
+    static func speaking(lastSound: Double, now: Double) -> Bool {
+        lastSound > 0 && now - lastSound < 0.65
     }
 
     var summary: String {
@@ -96,7 +102,7 @@ final class MacSound: RoomSound {
             $0.capture = nil
             $0.interruption = nil
             $0.failure = nil
-            playout.flush()
+            flush()
         }
         graph.stop()
     }
