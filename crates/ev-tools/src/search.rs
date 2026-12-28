@@ -548,7 +548,8 @@ fn collect(
     ))
 }
 /// Walk on another thread, so the next batch of files is ready when `take`
-/// is done with one. It stops soon after `take` wants no more.
+/// is done with one. The walk's one error is its interruption, which says
+/// nothing of a search that `take` has already ended.
 fn walk_ahead(
     root: &Path,
     cancelled: &AtomicBool,
@@ -986,6 +987,51 @@ mod tests {
         cancelled.store(true, Ordering::Release);
         let error = grep(root, &args, &cancelled, Returns::Text).unwrap_err();
         assert_eq!(error.to_string(), INTERRUPTED);
+    }
+
+    #[test]
+    fn a_walk_ahead_ends_with_the_search() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        for index in 0..64 {
+            fs::write(root.join(format!("{index:02}")), "").unwrap();
+        }
+        // what ends the search during its first batch, and how that ends.
+        let run = |cancel: bool, answer: fn() -> Result<bool>, wait: u64| {
+            let cancelled = AtomicBool::new(false);
+            let mut taken = 0;
+            let result = walk_ahead(root, &cancelled, 1, |files| {
+                // the last batch holds what is left, here nothing.
+                let Some((name, _)) = files.first() else {
+                    return Ok(true);
+                };
+                assert_eq!(*name, format!("{taken:02}"));
+                taken += 1;
+                if taken > 1 {
+                    return Ok(true);
+                }
+                // one more batch fits the channel, so by then the walk
+                // waits to send the one after.
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+                cancelled.store(cancel, Ordering::Release);
+                answer()
+            });
+            (result.map_err(|error| error.to_string()), taken)
+        };
+        // the walk is still going, or blocked at the channel.
+        for wait in [0, 0, 0, 30] {
+            let interrupted = Err(INTERRUPTED.to_owned());
+            assert_eq!(run(false, || Ok(true), wait), (Ok(()), 64));
+            assert_eq!(run(false, || Ok(false), wait), (Ok(()), 1));
+            // a search that has its answer keeps it.
+            assert_eq!(run(true, || Ok(false), wait), (Ok(()), 1));
+            let refused = run(true, || Err(ToolError("refused".into())), wait);
+            assert_eq!(refused, (Err("refused".to_owned()), 1));
+            let (result, taken) = run(true, || Ok(true), wait);
+            assert_eq!(result, interrupted);
+            // cut off within the batches already walked when it was blocked.
+            assert!(wait == 0 || taken == 3, "{taken} files");
+        }
     }
 
     #[test]
