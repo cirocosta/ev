@@ -1,0 +1,79 @@
+@testable import AssistantKit
+import EvKit
+import Foundation
+import Testing
+
+final class TemporaryOutbox: Sendable {
+    let directory = FileManager.default.temporaryDirectory.appending(path: newID(), directoryHint: .isDirectory)
+    var store: Outbox {
+        Outbox(directory: directory)
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: directory)
+    }
+}
+
+@Test func `two launches cannot replace or replay a settled send`() async throws {
+    let temp = TemporaryOutbox()
+    defer { withExtendedLifetime(temp) {} }
+    let first = temp.store
+    let second = temp.store
+    let view = try SampleChapter().view()
+    let photo = Attachment(
+        ref: String(repeating: "e", count: 64),
+        name: "one.jpg",
+        mime: "image/jpeg",
+        size: 120,
+        width: 10,
+        height: 4,
+    )
+    let input = try Submission(view, text: "Describe this", attachments: [photo])
+    let send = SavedSend(input: input, takingControl: false)
+    let transfer = SavedSend(input: input, takingControl: true)
+    let other = try SavedSend(input: Submission(view, text: "Hello"), takingControl: false)
+    let owner = view.target.domain
+    #expect(try await first.load(for: owner).messages.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: temp.directory.path))
+    try await first.prepare(send, retry: false)
+    let attributes = try FileManager.default.attributesOfItem(atPath: temp.directory.path)
+    #expect(attributes[.posixPermissions] as? Int == 0o700)
+    let path = temp.directory.appending(path: input.id + ".json")
+    let record = try FileManager.default.attributesOfItem(atPath: path.path)
+    #expect(record[.posixPermissions] as? Int == 0o600)
+    #expect(try await second.load(for: owner).messages == [send])
+    #expect(try await second.load(for: SampleChapter().domain).messages.isEmpty)
+    await #expect(throws: (any Error).self) { try await second.prepare(transfer, retry: false) }
+    await #expect(throws: (any Error).self) { try await second.remove(transfer) }
+    try await second.prepare(other, retry: false)
+    try await second.prepare(send, retry: true)
+    try await first.remove(send)
+    await #expect(throws: (any Error).self) { try await second.prepare(send, retry: true) }
+    #expect(try await first.load(for: owner).messages == [other])
+    try await first.prepare(transfer, retry: false)
+    await #expect(throws: (any Error).self) { try await second.prepare(send, retry: true) }
+    await #expect(throws: (any Error).self) { try await second.prepare(transfer, retry: true) }
+    try await first.remove(other)
+    #expect(try await second.load(for: owner).messages == [transfer])
+}
+
+@Test func `unreadable records cannot become a new message or a retry`() async throws {
+    let temp = TemporaryOutbox()
+    defer { withExtendedLifetime(temp) {} }
+    let store = temp.store
+    let view = try SampleChapter().view()
+    let send = try SavedSend(input: Submission(view, text: "Intact"), takingControl: false)
+    let broken = try SavedSend(
+        input: Submission(view, text: "Hello", attachments: [Attachment(ref: "lost")]),
+        takingControl: false,
+    )
+    try await store.prepare(send, retry: false)
+    await #expect(throws: (any Error).self) { try await store.prepare(broken, retry: false) }
+    let invalid = temp.directory.appending(path: broken.input.id + ".json")
+    try JSONEncoder().encode(broken).write(to: invalid)
+    try JSONEncoder().encode(send).write(to: temp.directory.appending(path: newID() + ".json"))
+    try Data("{".utf8).write(to: temp.directory.appending(path: newID() + ".json"))
+    let recovered = try await store.load(for: view.target.domain)
+    #expect(recovered.messages == [send])
+    #expect(recovered.unreadable == 3)
+}
