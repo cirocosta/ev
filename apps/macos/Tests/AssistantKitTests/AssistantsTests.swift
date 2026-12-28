@@ -1,0 +1,56 @@
+@testable import AssistantKit
+import Foundation
+import Testing
+
+private func decodeChapter(extra: String) throws -> Chapter {
+    let source = """
+    {"id":"\(newID())","incarnation":"\(newID())","status":"idle","assistant":{"chapter":3\(extra)}}
+    """
+    return try JSONDecoder().decode(Chapter.self, from: Data(source.utf8))
+}
+
+@Test func `an omitted owner alone means default`() throws {
+    #expect(try decodeChapter(extra: "").owner == .primary)
+    let owner = newID()
+    let named = try decodeChapter(extra: #","owner":"\#(owner)""#)
+    #expect(named.owner == .named(owner))
+    #expect(named.number == 3)
+    for invalid in ["null", #""default""#, #""bad/path""#, "12"] {
+        #expect(throws: (any Error).self) {
+            try decodeChapter(extra: #","owner":\#(invalid)"#)
+        }
+    }
+}
+
+@Test func `named and default open different routes`() {
+    let id = newID()
+    #expect(AssistantID.primary.openPath == "/v1/assistant")
+    #expect(AssistantID.named(id).openPath == "/v1/assistants/\(id)/open")
+}
+
+private let testSocket = ProcessInfo.processInfo.environment["EV_MAC_TEST_SOCKET"]
+
+/// Run on a dedicated scratch server. The test creates one named assistant.
+@Test(.enabled(if: testSocket != nil))
+func `catalog and revision guards`() async throws {
+    guard let testSocket else { return }
+    let daemon = Daemon(socket: testSocket)
+    let before = try await daemon.catalog()
+    let request = NewAssistant(name: "Test assistant", project: nil, instructions: "Read only.")
+    let created = try await daemon.create(request)
+    #expect(created.id == request.id)
+    let changed = try await daemon.rename(created, to: "Test assistant 2")
+    #expect(changed.name == "Test assistant 2")
+    #expect(try await daemon.create(request) == changed)
+    do {
+        _ = try await daemon.save(created, instructions: "Stale edit")
+        Issue.record("saved stale instructions")
+    } catch DaemonError.refused(409, _, "assistant_revision_mismatch", _) {}
+    let saved = try await daemon.save(changed, instructions: "Ask me first.")
+    let chapter = try await daemon.open(.named(created.id))
+    let after = try await daemon.catalog()
+    #expect(after.primary?.id == before.primary?.id)
+    #expect(after.chapter(for: .named(created.id))?.id == chapter.id)
+    #expect(after.named.first { $0.config.id == created.id }?.config == saved)
+    #expect(chapter.owner == .named(created.id))
+}
