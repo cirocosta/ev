@@ -81,9 +81,31 @@ pub(crate) fn refuse_project_id(call: &Call) -> Result<(), ServerError> {
     Ok(())
 }
 
+/// permission modes are retired and every session has full access. refuse
+/// a create that asks for less, rather than run it with more than it
+/// asked. `full-access` still passes: older clients always send it.
+pub(crate) fn refuse_restriction(call: &Call) -> Result<(), ServerError> {
+    let body = call.json::<Value>()?;
+    let asked = [
+        body.get("permissions"),
+        body.pointer("/settings/permissions"),
+    ];
+    if asked
+        .into_iter()
+        .flatten()
+        .any(|mode| !(mode.is_null() || mode == "" || mode == "full-access"))
+    {
+        return Err(ServerError::invalid(
+            "permission modes are retired: every session has full access, so this one was not started; remove permissions to start it with full access",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn create(call: &Call) -> Reply {
     let app = &call.app;
     refuse_project_id(call)?;
+    refuse_restriction(call)?;
     let mut request: CreateSession = call.json()?;
     if let Some(labels) = &mut request.labels {
         ev_protocol::session_labels::canonicalize(labels).map_err(ServerError::invalid)?;

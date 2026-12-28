@@ -24,7 +24,7 @@ struct OldApprovalTests {
     """#
     // swiftlint:enable line_length
 
-    private static func folded(_ more: String...) throws -> Transcript {
+    private static func folded(_ more: [String] = []) throws -> Transcript {
         var transcript = Transcript()
         for line in log.split(separator: "\n").map(String.init) + more {
             try transcript.apply(JSONDecoder().decode(Event.self, from: Data(line.utf8)))
@@ -56,22 +56,41 @@ struct OldApprovalTests {
     /// The end of the turn, as a server that restarted records it, leaves
     /// the lines as they were.
     @Test func anUndecidedApprovalReadsTheSameOnceTheTurnEnded() throws {
-        let transcript = try Self.folded(
+        let transcript = try Self.folded([
             #"{"seq":13,"type":"message","message":{"role":"tool","tool_call_id":"c","interrupted":true}}"#,
-            #"{"seq":14,"type":"turn.end","turn_end":{"id":"t1","status":"interrupted"}}"#
-        )
+            #"{"seq":14,"type":"turn.end","turn_end":{"id":"t1","status":"interrupted"}}"#,
+        ])
         #expect(try Self.calls(transcript).map { ToolPresentation($0).verb } == ["Ran", "Denied: run", "Did not run"])
         #expect(!transcript.isRunning)
+    }
+
+    /// Run, denied, never decided on, and approved but stopped each read
+    /// apart, and a reconnect that repeats the records changes none.
+    @Test func theOutcomesStayApartThroughAReconnect() throws {
+        let made = #"{"id":"d","name":"shell","arguments":{"command":"make test"}}"#
+        let stopped = [
+            #"{"seq":13,"type":"message","message":{"role":"assistant","tool_calls":[\#(made)]}}"#,
+            #"{"seq":14,"type":"approval","approval":{"id":"ap-d","call_id":"d","tool":"shell"}}"#,
+            #"{"seq":15,"type":"decision","decision":{"approval":"ap-d","approved":true}}"#,
+            #"{"seq":16,"type":"message","message":{"role":"tool","tool_call_id":"d","interrupted":true}}"#,
+        ]
+        var transcript = try Self.folded(stopped)
+        let verbs = ["Ran", "Denied: run", "Did not run", "Attempted to run"]
+        #expect(try Self.calls(transcript).map { ToolPresentation($0).verb } == verbs)
+        for line in Self.log.split(separator: "\n").map(String.init) + stopped {
+            try transcript.apply(JSONDecoder().decode(Event.self, from: Data(line.utf8)))
+        }
+        #expect(try Self.calls(transcript).map { ToolPresentation($0).verb } == verbs)
     }
 
     /// An approval relayed for a subagent's call names a call of the
     /// child's feed. The parent's own feed gets no row for it.
     @Test func aRelayedApprovalAddsNoRow() throws {
         let before = try Self.folded().items.count
-        let after = try Self.folded(
+        let after = try Self.folded([
             #"{"seq":13,"type":"approval","approval":{"id":"r","call_id":"x","tool":"shell","delegation":"d1"}}"#,
-            #"{"seq":14,"type":"decision","decision":{"approval":"r","approved":true}}"#
-        )
+            #"{"seq":14,"type":"decision","decision":{"approval":"r","approved":true}}"#,
+        ])
         #expect(after.items.count == before)
         #expect(after.cursor == 14)
     }
