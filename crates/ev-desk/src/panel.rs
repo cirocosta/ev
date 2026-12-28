@@ -632,6 +632,7 @@ impl Desk {
         });
         if again && let Some(panel) = &mut self.panel {
             panel.wants = true;
+            self.again = true;
         }
     }
 

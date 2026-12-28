@@ -130,7 +130,9 @@ impl Source for Fixture {
                 ..ev_live::Extra::default()
             })),
         };
-        let sessions = if self.0 == Talk::Later {
+        let sessions = if self.0 == Talk::Without {
+            Vec::new()
+        } else if self.0 == Talk::Later {
             vec![
                 chapter("assistant", None, ev_live::SessionStatus::Closed),
                 chapter("later", Some("assistant"), ev_live::SessionStatus::Idle),
@@ -153,7 +155,11 @@ impl Source for Fixture {
         &self,
         machine: Arc<str>,
     ) -> BoxFuture<'static, Result<ev_live::CreatedSession, RequestError>> {
+        let refuses = self.0 == Talk::Without;
         Box::pin(async move {
+            if refuses {
+                return Err(RequestError::new("assistant unavailable"));
+            }
             Ok(ev_live::CreatedSession {
                 key: SessionKey::new(&machine, "assistant"),
                 incarnation: Some("life".into()),
@@ -268,6 +274,38 @@ fn asked(window: &mut Window) -> Vec<String> {
             Act::Main(None, _) => "main".to_owned(),
         })
         .collect()
+}
+
+#[test]
+fn try_again_requests_another_panel_frame() {
+    let mut window = open(Talk::Without, false);
+    let rect = window
+        .script
+        .handler()
+        .geometry()
+        .iter()
+        .find(|node| node.label() == "Try again")
+        .expect("retry button")
+        .rect();
+    let at = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    for kind in [PointerKind::Moved, PointerKind::Down] {
+        window.send(Event::Pointer(
+            Pointer::new(kind, at)
+                .with_button(Button::Left)
+                .with_clicks(1),
+        ));
+        window.draw();
+    }
+    window.send(Event::Pointer(
+        Pointer::new(PointerKind::Up, at)
+            .with_button(Button::Left)
+            .with_clicks(1),
+    ));
+    assert!(window.script.frame(window.id), "the release frame");
+    assert!(
+        window.script.frame(window.id),
+        "retry schedules a follow-up frame"
+    );
 }
 
 #[test]
