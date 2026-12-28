@@ -4,6 +4,8 @@
 <dict>
     <key>CFBundleExecutable</key>
     <string>EvAssistant</string>
+    <key>CFBundleIconFile</key>
+    <string>ev.icns</string>
     <key>CFBundleIdentifier</key>
     <string>dev.cirocosta.ev.assistant</string>
     <key>CFBundleName</key>
