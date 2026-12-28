@@ -4,25 +4,32 @@ import AppKit
 import SwiftUI
 import Testing
 
-@MainActor @Test func `a live block grows without replacing an earlier cell`() throws {
+@MainActor private final class Reader {
     let sample = SampleChapter()
-    var journal = try sample.journal()
-    let temp = TemporaryOutbox()
-    let book = Notebook(daemon: Daemon(socket: temp.directory.appending(path: "ev.sock").path))
-    let draft = Draft(target: journal.target, outbox: temp.store)
-    let page = try Page(chapter: sample.chapter(), draft: draft)
-    let scroll = MessageScroll(frame: NSRect(x: 0, y: 0, width: 540, height: 460))
-    scroll.configure()
-    let table = try #require(scroll.documentView as? NSTableView)
+    let scroll = MessageScroll(frame: NSRect(x: 0, y: 0, width: 510, height: 330))
+    let table: NSTableView
+    var following = true
+    private let temp = TemporaryOutbox()
+    private let book: Notebook
+    private let page: Page
+    private var journal: Journal
+
+    init() throws {
+        journal = try sample.journal()
+        book = Notebook(daemon: Daemon(socket: temp.directory.appending(path: "ev.sock").path))
+        let draft = Draft(target: journal.target, outbox: temp.store)
+        page = try Page(chapter: sample.chapter(), draft: draft)
+        scroll.configure()
+        table = try #require(scroll.documentView as? NSTableView)
+    }
+
     func append(_ line: String) throws {
-        let next = try #require(try journal.receive(lineage: sample.log, bytes: sample.line(line)))
-        scroll.apply(Timeline(
-            view: next,
-            book: book,
-            page: page,
-            selection: .constant(nil),
-            following: .constant(true),
-        ))
+        let view = try #require(try journal.receive(lineage: sample.log, bytes: sample.line(line)))
+        let binding = Binding(
+            get: { [weak self] in self?.following ?? true },
+            set: { [weak self] in self?.following = $0 },
+        )
+        scroll.apply(Timeline(view: view, book: book, page: page, selection: .constant(nil), following: binding))
         scroll.layoutSubtreeIfNeeded()
         table.layoutSubtreeIfNeeded()
     }
@@ -30,22 +37,53 @@ import Testing
     func cell(_ row: Int, create: Bool = false) -> ObjectIdentifier? {
         table.view(atColumn: 0, row: row, makeIfNecessary: create).map(ObjectIdentifier.init)
     }
+}
 
+@MainActor @Test func `a live block grows without replacing an earlier cell`() throws {
+    let reader = try Reader()
+    let sample = reader.sample
+    let table = reader.table
     let reply = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"First."}}"#
     let turn = #"{"seq":3,"type":"turn.start","turn_start":{"id":"a"}}"#
     let text = #"{"type":"text","text":{"turn":"a","offset":0,"delta":"Line 1"}}"#
-    try append([sample.start, reply, turn, sample.live, text].joined(separator: "\n"))
+    try reader.append([sample.start, reply, turn, sample.live, text].joined(separator: "\n"))
     #expect(table.numberOfRows == 3)
-    let first = try #require(cell(0, create: true))
-    let spinner = try #require(cell(2, create: true))
+    let first = try #require(reader.cell(0, create: true))
+    let spinner = try #require(reader.cell(2, create: true))
     let before = table.rect(ofRow: 1)
-    try append(#"{"type":"text","text":{"turn":"a","offset":6,"delta":"\nLine 2\nLine 3\nLine 4"}}"#)
-    #expect(cell(0) == first)
+    try reader.append(#"{"type":"text","text":{"turn":"a","offset":6,"delta":"\nLine 2\nLine 3\nLine 4"}}"#)
+    #expect(reader.cell(0) == first)
     #expect(table.rect(ofRow: 1).height > before.height)
-    #expect(cell(2) == spinner)
+    #expect(reader.cell(2) == spinner)
 
-    try append(#"{"seq":4,"type":"message","message":{"role":"assistant","text":"Saved.\n\nDone."}}"#)
+    try reader.append(#"{"seq":4,"type":"message","message":{"role":"assistant","text":"Saved.\n\nDone."}}"#)
     #expect(table.numberOfRows == 4)
-    #expect(cell(3) == spinner)
-    #expect(cell(0) == first)
+    #expect(reader.cell(3) == spinner)
+    #expect(reader.cell(0) == first)
+}
+
+@MainActor @Test func `a gentle scroll stops following the next message`() throws {
+    let reader = try Reader()
+    let sample = reader.sample
+    let scroll = reader.scroll
+    let table = reader.table
+    let lines = (1 ... 18).map { "Line \($0)" }.joined(separator: #"\n\n"#)
+    let message = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"\#(lines)"}}"#
+    try reader.append([sample.start, message, sample.live].joined(separator: "\n"))
+    for row in 0 ..< table.numberOfRows {
+        _ = table.view(atColumn: 0, row: row, makeIfNecessary: true)
+    }
+    table.layoutSubtreeIfNeeded()
+    let clip = scroll.contentView
+    let y = table.frame.height - clip.bounds.height - 2
+    try #require(y > 0)
+    clip.scroll(to: CGPoint(x: 0, y: y))
+    scroll.reflectScrolledClipView(clip)
+    NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+    #expect(!reader.following)
+    let row = table.row(at: CGPoint(x: clip.bounds.midX, y: clip.bounds.midY))
+    try #require(row >= 0)
+    let position = clip.bounds.minY - table.rect(ofRow: row).minY
+    try reader.append(#"{"seq":3,"type":"message","message":{"role":"assistant","text":"New answer."}}"#)
+    #expect(clip.bounds.minY - table.rect(ofRow: row).minY == position)
 }

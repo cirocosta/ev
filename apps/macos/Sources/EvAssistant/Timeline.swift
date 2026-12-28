@@ -158,7 +158,7 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
                     table.insertRows(at: IndexSet(integersIn: added))
                     table.endUpdates()
                 }
-                if let anchor, anchor.row >= removed.lowerBound {
+                if let anchor {
                     restore(anchor)
                 }
             }
@@ -218,7 +218,7 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     /// Measuring a row also moves the clip view. Only a user scroll
     /// should stop a reader from following the next reply.
     @objc private func scrolled(_: Notification) {
-        pinned = table.frame.height - contentView.bounds.maxY < 4
+        pinned = table.frame.height - contentView.bounds.maxY <= 0.5
         source?.following = pinned
     }
 
