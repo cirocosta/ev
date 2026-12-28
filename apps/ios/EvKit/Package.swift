@@ -6,9 +6,11 @@ let package = Package(
     platforms: [.iOS(.v18), .macOS(.v15)],
     products: [
         .library(name: "EvKit", targets: ["EvKit"]),
+        .library(name: "EvVoice", targets: ["EvVoice"]),
     ],
     targets: [
         .target(name: "EvKit"),
+        .target(name: "EvVoice", dependencies: ["EvKit"]),
         .testTarget(
             name: "EvKitTests",
             dependencies: ["EvKit"]
