@@ -35,6 +35,8 @@ assistant in the window has no effect on the command.
 | Keys | Action |
 | --- | --- |
 | Cmd-N | Create a named assistant |
+| Cmd-U | Choose images |
+| Cmd-V | Paste text or a screenshot into the draft |
 | Cmd-R | Refresh the list |
 | Ctrl-Cmd-S | Show or hide the assistant list |
 | Cmd-Option-T | Show or hide Tasks |
@@ -47,11 +49,27 @@ text. A slash command here is a message to the assistant. Use the
 terminal or Desk to switch models or Plan mode. The conversation shows
 replies and questions. Tool calls and thinking stay out of the chat.
 
-Click the plus button (**Attach Image**) to add a PNG, JPEG or GIF.
-The app uploads each file to the chapter as soon as you select it.
-A message can have eight images, up to 16 MiB each. A chapter can
-store 128 MiB of attachments. Removing an image from the draft does
-not undo the upload.
+The composer grows as you type. After ten lines, scroll inside it.
+
+### Send a screenshot
+
+1. Press Ctrl-Shift-Cmd-4 and drag across the part of the screen to share.
+2. Press Cmd-V in the composer. You can keep typing as the preview loads.
+   Paste another screenshot to add it to the same message.
+3. Check the previews. Click the cross on an image to remove it.
+4. Press Return when the uploads finish.
+
+Use Cmd-U or the plus button to choose one or more PNG, JPEG or GIF
+files. The app converts pasted TIFF images to PNG. If the clipboard
+contains both text and a preview of that text, it pastes the text.
+
+Each message can have eight images, up to 16 MiB and 8192 pixels per
+side. The app reports when it reduces a large screenshot to fit.
+Selecting or pasting an image uploads it to the current chapter.
+Removing the preview leaves the upload on the server. Each chapter
+can store 128 MiB of attachments.
+
+### Follow a reply
 
 Scroll up to read while a reply arrives. Click **Latest** to follow
 new output. Use the square stop button or **File > Stop Turn** to
