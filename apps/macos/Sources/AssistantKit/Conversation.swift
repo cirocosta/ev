@@ -1,0 +1,176 @@
+import EvKit
+import Foundation
+
+/// The window keeps only conversation rows. A successful turn or tool
+/// call needs no extra bubble. Delegations appear in the task inspector.
+package struct ChatRow: Identifiable, Sendable {
+    let index: Int
+    package let item: FeedItem
+    package var id: String {
+        item.id
+    }
+
+    package let date: Date?
+    package let blocks: [MarkdownBlock]
+
+    init?(_ item: FeedItem, index: Int) {
+        switch item.kind {
+        case .thinking, .tool: return nil
+        case let .turnEnd(summary) where summary.end.status == "done": return nil
+        case let .assistant(text):
+            guard !item.isPreamble else { return nil }
+            blocks = MarkdownBlock.cached(text)
+        default: blocks = []
+        }
+        self.item = item
+        self.index = index
+        date = EvTime.parse(item.time)
+    }
+}
+
+/// Each snapshot stands alone. Skipping an intermediate redraw cannot
+/// lose a record, drop a delta or apply an update to another chapter.
+package struct Conversation: Sendable {
+    package let target: Target
+    package let lineage: String
+    package let cursor: UInt64
+    package let rows: [ChatRow]
+    package let text: String
+    package let question: Question?
+    package let turn: String?
+    package let endedTurns: Int
+    package let activity: String
+    package let controller: String
+    package let planning: Bool
+    package let waiting: Int
+    package let children: [LinkedChild]
+    package let closed: Bool
+}
+
+enum StreamEnd: Error {
+    case closed, reset
+}
+
+/// Owned by one follower. Keeps partial lines between HTTP chunks and
+/// complete records between connections. Never publishes half a replay.
+struct Journal {
+    let target: Target
+    let header: ChapterHeader
+    private var partial = Data()
+    private(set) var lineage: String?
+    private(set) var live = false
+    private var closed = false
+    private var transcript = Transcript()
+    private var firstChange: Int?
+    private var rows: [ChatRow] = []
+    private var decoder = JSONDecoder()
+
+    init(domain: Host.Owner, chapter: Chapter) {
+        target = Target(domain: domain, chapter: chapter)
+        header = chapter.header
+    }
+
+    var cursor: UInt64 {
+        transcript.cursor
+    }
+
+    mutating func reconnect() -> UInt64 {
+        partial.removeAll()
+        live = false
+        return cursor
+    }
+
+    mutating func receive(lineage name: String, bytes: Data) throws -> Conversation? {
+        guard !name.isEmpty else { throw DaemonError.invalid("Missing stream lineage.") }
+        if let lineage, lineage != name {
+            throw StreamEnd.reset
+        }
+        lineage = name
+        var changed = false
+        var start = bytes.startIndex
+        while start < bytes.endIndex {
+            let newline = bytes[start...].firstIndex(of: 10)
+            let end = newline ?? bytes.endIndex
+            guard partial.count + (end - start) <= 32 << 20 else {
+                throw DaemonError.invalid("A session record exceeds 32 MiB.")
+            }
+            partial.append(bytes[start ..< end])
+            guard let newline else { break }
+            if !partial.isEmpty {
+                let line = partial
+                partial = Data()
+                if try apply(line) {
+                    changed = true
+                }
+                if closed {
+                    break
+                }
+            }
+            start = newline + 1
+        }
+        guard changed, live || closed else { return nil }
+        if let start = firstChange {
+            // The owner can edit an earlier item (for example, delivering an
+            // input). Only the prefix before the earliest change is stable.
+            while let last = rows.last, last.index >= start {
+                rows.removeLast()
+            }
+            for index in start ..< transcript.items.count {
+                if let row = ChatRow(transcript.items[index], index: index) {
+                    rows.append(row)
+                }
+            }
+            firstChange = nil
+        }
+        return Conversation(
+            target: target, lineage: name, cursor: cursor, rows: rows, text: transcript.streamed.text,
+            question: transcript.pendingQuestion, turn: transcript.runningTurn, endedTurns: transcript.endedTurns,
+            activity: transcript.activity, controller: transcript.controller, planning: transcript.planningSelected,
+            waiting: transcript.waiting, children: transcript.linked.rows, closed: closed,
+        )
+    }
+
+    private mutating func apply(_ line: Data) throws -> Bool {
+        let event = try decoder.decode(Event.self, from: line)
+        if event.seq > 0 {
+            if !live, event.seq <= cursor {
+                return false
+            }
+            guard event.seq == cursor + 1 else { throw StreamEnd.reset }
+            if cursor == 0 {
+                struct First: Decodable {
+                    struct Session: Decodable { let assistant: ChapterHeader }
+                    let session: Session
+                }
+                guard case let .session(start) = event.payload, start.id == target.session,
+                      start.incarnation == target.incarnation,
+                      try decoder.decode(First.self, from: line).session.assistant == header
+                else { throw DaemonError.invalid("The selected assistant chapter changed.") }
+            } else if event.type == "session" || event.type == "live" {
+                throw DaemonError.invalid("Unexpected session record.")
+            }
+            closed = event.type == "close"
+        } else {
+            switch event.payload {
+            case .live:
+                struct Boundary: Decodable {
+                    struct State: Decodable { let lineage: String }
+                    let live: State
+                }
+                guard cursor > 0, try decoder.decode(Boundary.self, from: line).live.lineage == lineage else {
+                    throw StreamEnd.reset
+                }
+                live = true
+            case .text, .status, .control:
+                guard live else { return false }
+            case .ping, .other: return false
+            default: throw DaemonError.invalid("Missing session sequence.")
+            }
+        }
+        transcript.apply(event)
+        if let index = transcript.touched {
+            firstChange = min(firstChange ?? index, index)
+        }
+        return true
+    }
+}

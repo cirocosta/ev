@@ -53,4 +53,18 @@ func `catalog and revision guards`() async throws {
     #expect(after.chapter(for: .named(created.id))?.id == chapter.id)
     #expect(after.named.first { $0.config.id == created.id }?.config == saved)
     #expect(chapter.owner == .named(created.id))
+    struct Status: Decodable { let controller: String }
+    let target = Target(domain: before.host.owner, chapter: chapter)
+    let initial: Status = try await daemon.read(target.path)
+    let update = try await daemon.follow(domain: before.host.owner, chapter: chapter).first { _ in true }
+    guard case let .conversation(current) = update else {
+        Issue.record("no live assistant chapter")
+        return
+    }
+    #expect(current.target == target)
+    #expect(current.cursor >= 1)
+    #expect(!current.closed)
+    #expect(current.controller == initial.controller)
+    let final: Status = try await daemon.read(target.path)
+    #expect(final.controller == initial.controller)
 }

@@ -32,30 +32,19 @@ package enum AssistantID: Hashable, Sendable, Codable {
     }
 }
 
-/// Only an omitted owner identifies the default assistant. A null or
-/// invalid owner must never redirect a draft to a different conversation.
-package struct Chapter: Identifiable, Decodable, Sendable {
-    package let id: String
-    package let incarnation: String
-    package let owner: AssistantID
-    package let number: Int
-    package let previous: String?
-    package let status: String
-    package let model: String
+/// The same header appears in the catalog and in the first journal record.
+struct ChapterHeader: Decodable, Equatable, Sendable {
+    let owner: AssistantID
+    let number: Int
+    let previous: String?
 
-    private enum Key: String, CodingKey {
-        case id, incarnation, assistant, status, model, owner, chapter, previous
-    }
+    enum Key: String, CodingKey { case owner, chapter, previous }
 
-    package init(from decoder: Decoder) throws {
-        let row = try decoder.container(keyedBy: Key.self)
-        let header = try row.nestedContainer(keyedBy: Key.self, forKey: .assistant)
-        id = try row.decode(String.self, forKey: .id)
-        incarnation = try row.decode(String.self, forKey: .incarnation)
+    init(from decoder: Decoder) throws {
+        let header = try decoder.container(keyedBy: Key.self)
         number = try header.decode(Int.self, forKey: .chapter)
         previous = try header.decodeIfPresent(String.self, forKey: .previous)
-        status = try row.decode(String.self, forKey: .status)
-        model = try row.decodeIfPresent(String.self, forKey: .model) ?? ""
+        // Only an omitted owner identifies the default assistant.
         if header.contains(.owner) {
             let named = try header.decode(String.self, forKey: .owner)
             guard LinkedStatusRequest.validID(named) else { throw DaemonError.invalid("Invalid assistant ID.") }
@@ -63,9 +52,61 @@ package struct Chapter: Identifiable, Decodable, Sendable {
         } else {
             owner = .primary
         }
-        guard LinkedStatusRequest.validID(id), LinkedStatusRequest.validID(incarnation), number > 0,
-              previous.map(LinkedStatusRequest.validID) ?? true
+        guard number > 0, previous.map(LinkedStatusRequest.validID) ?? true
         else { throw DaemonError.invalid("Invalid assistant chapter.") }
+    }
+}
+
+package struct Chapter: Identifiable, Decodable, Sendable, Equatable {
+    package let id: String
+    package let incarnation: String
+    let header: ChapterHeader
+    package var owner: AssistantID {
+        header.owner
+    }
+
+    package var number: Int {
+        header.number
+    }
+
+    package var previous: String? {
+        header.previous
+    }
+
+    package let status: String
+    package let model: String
+
+    private enum Key: String, CodingKey { case id, incarnation, assistant, status, model }
+
+    package init(from decoder: Decoder) throws {
+        let row = try decoder.container(keyedBy: Key.self)
+        id = try row.decode(String.self, forKey: .id)
+        incarnation = try row.decode(String.self, forKey: .incarnation)
+        header = try row.decode(ChapterHeader.self, forKey: .assistant)
+        status = try row.decode(String.self, forKey: .status)
+        model = try row.decodeIfPresent(String.self, forKey: .model) ?? ""
+        guard LinkedStatusRequest.validID(id), LinkedStatusRequest.validID(incarnation) else {
+            throw DaemonError.invalid("Invalid session identity.")
+        }
+    }
+}
+
+/// Bind all requests from a conversation to the observed host and chapter.
+package struct Target: Hashable, Sendable, Codable {
+    package let domain: Host.Owner
+    package let assistant: AssistantID
+    package let session: String
+    package let incarnation: String
+
+    package init(domain: Host.Owner, chapter: Chapter) {
+        self.domain = domain
+        assistant = chapter.owner
+        session = chapter.id
+        incarnation = chapter.incarnation
+    }
+
+    var path: String {
+        "/v1/sessions/" + session
     }
 }
 
