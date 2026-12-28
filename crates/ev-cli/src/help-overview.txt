@@ -15,7 +15,7 @@ Commands:
   Sessions   assistant  assistants  questions  resume  sessions  show  close
   Clients    open  view  dictate  pair
   Machines   machines  top  volumes
-  Server     serve  restart  stop  remote  mcp  schedules
+  Server     status  serve  restart  stop  remote  mcp  schedules
   General    help  lisp  version
 
   ev help COMMAND    Usage for one command
