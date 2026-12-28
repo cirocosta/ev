@@ -44,8 +44,8 @@ elapsed time, allocation count and allocated bytes.
 
 ```sh
 CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
-cargo build --locked --release -p ev-desk --features perf --bin ev-view
-./target/release/ev-view perf desk.search_tail --rounds=3
+cargo run --locked --release -p ev-desk --features perf --bin ev-view -- \
+    perf desk.search_tail_50k --rounds=3
 ```
 
 The [fixture](../crates/ev-desk/src/perf.rs) has 50,000 rows. A search
@@ -59,8 +59,9 @@ and read two. A new query still needs a full search. The timer excludes
 the initial search, row construction, highlighting and painting.
 
 Read `p50` and `p95` from the best round (300 samples). `p99` and `max`
-use all 900 samples. Use `./target/release/ev-view perf --list` to find
-separate layout and rendering cases.
+use all 900 samples. This case reports changes without enforcing a
+budget. Replace `desk.search_tail_50k --rounds=3` with `--list` to find
+layout and rendering cases.
 
 ## Update a conversation on iOS
 
@@ -82,7 +83,8 @@ and machine fixed.
 
 Here is one set of Release runs on an Apple M4 Pro with macOS 26.7,
 Rust 1.99.1 and Xcode 27.3. Each range spans four run medians. The
-control column gives two runs of A. Times are per operation.
+control column gives two earlier runs of A, excluded from the ranges.
+Times are per operation.
 
 | Workload and revisions (A to B) | Control | A | B |
 | --- | --- | --- | --- |
@@ -91,13 +93,18 @@ control column gives two runs of A. Times are per operation.
 | Publish on 20,000 records, `13838b5a3` to `a487da45d` | 2.51, 2.33 ms | 1.93-2.00 ms | 0.54-0.69 ms |
 
 Recovery skipped one journal pass. Allocated bytes per record fell
-from 21,274 to 14,246. Find read two rows instead of 50,000. The iOS
-build reused the unchanged prefix on an iPhone 18 Pro simulator with
-iOS 27.2. Its slowest sample rose from 5.39 to 6.16 ms. These results
-describe these fixtures on one machine.
+from 21,274 to 14,246. Find read two rows instead of 50,000. Only
+CLI help changed between the Find baseline and the search fix.
+
+The iOS build reused the unchanged prefix on an iPhone 18 Pro
+simulator with iOS 27.2. Both builds excluded the same test file
+that depended on Debug-only counters. The two early control runs
+were slower than every paired baseline. Compare within the paired
+runs. Even there, the slowest sample rose from 5.39 to 6.16 ms.
 
 See [performance checks](../CONTRIBUTING.md#measure-performance-before-calling-it-faster)
 for CPU sampling and display measurements. Use `make server-perf` and
-`make desk-perf` to check adjacent cases.
+`make desk-perf` to check adjacent cases. These targets use Cargo's
+default Release settings unless you supply the same overrides.
 
 [Architecture](architecture.md) | [Documentation](README.md)
