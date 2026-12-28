@@ -280,6 +280,9 @@ pub struct Extra {
     pub plan: Option<PlanLine>,
     /// What the Archives page shows of an archived session.
     pub archive: Option<Arc<ArchiveLine>>,
+    /// Archiving an open owner discards this volume. A fork can share
+    /// the same directory without owning the volume.
+    pub owns_volume: bool,
     /// The session is its machine's assistant.
     pub assistant: bool,
     /// The session the assistant's conversation was in before this one.
@@ -471,6 +474,7 @@ impl Extra {
                 total: u32::try_from(plan.steps.len()).unwrap_or(u32::MAX),
             }),
             archive: ArchiveLine::of(info, strings),
+            owns_volume: info.volume.is_some(),
             assistant: info.assistant.is_some(),
             earlier: (info.assistant.as_ref())
                 .and_then(|assistant| assistant.previous.as_deref())

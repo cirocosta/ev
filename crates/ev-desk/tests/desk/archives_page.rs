@@ -181,7 +181,7 @@ fn deleting_asks_first_and_only_a_confirmation_deletes() {
     assert!(rig.rect_of("Delete this archived session?").is_some());
     assert!(
         rig.rect_of(
-            "Its history and attachments are removed for good. Workspace files are not removed."
+            "This permanently deletes the history, attachments and any workspace the session still owns. Directories opened in place stay intact."
         )
         .is_some()
     );

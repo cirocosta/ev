@@ -638,9 +638,9 @@ pub fn context(record: &ArchiveRecord) -> String {
 pub fn describe(plan: &DeletePlan) -> String {
     use std::fmt::Write as _;
     let mut about = if plan.targets.len() == 1 {
-        "Its history and attachments are removed for good."
+        "This permanently deletes the history, attachments and any workspace the session still owns."
     } else {
-        "Their history and attachments are removed for good."
+        "This permanently deletes the history, attachments and any workspaces the sessions still own."
     }
     .to_owned();
     if plan.subagents > 0 {
@@ -651,7 +651,7 @@ pub fn describe(plan: &DeletePlan) -> String {
         };
         let _ = write!(about, " Includes {} {noun}.", plan.subagents);
     }
-    about.push_str(" Workspace files are not removed.");
+    about.push_str(" Directories opened in place stay intact.");
     if let Some(first) = plan.skipped.first() {
         let _ = write!(
             about,
