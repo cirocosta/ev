@@ -47,6 +47,28 @@ package final class ChatRow: Identifiable, Sendable {
     }
 }
 
+/// A blank line can finish a paragraph, but not an open code fence.
+/// Use the same parser for the live reply and the saved message.
+package final class LiveReply: Sendable {
+    package let blocks: [MarkdownBlock]
+    private let settled: Int
+    private let generation: Int
+
+    init(_ stream: Streamed, parser: inout GrowingMarkdown) {
+        generation = stream.generation
+        (blocks, settled) = parser.blocks(of: stream.text, stream: generation)
+    }
+
+    func unchanged(from previous: LiveReply) -> Int {
+        if self === previous {
+            return blocks.count
+        }
+        guard generation == previous.generation else { return 0 }
+        // Even a complete last block loses its rounded corners on append.
+        return min(previous.settled, max(0, previous.blocks.count - 1))
+    }
+}
+
 /// Each snapshot stands alone. Skipping an intermediate redraw cannot
 /// lose a record, drop a delta or apply an update to another chapter.
 package struct Conversation: Sendable {
@@ -54,7 +76,11 @@ package struct Conversation: Sendable {
     package let lineage: String
     package let cursor: UInt64
     package let rows: [ChatRow]
-    package let text: String
+    package let reply: LiveReply?
+    package var parts: Int {
+        rows.count + (reply?.blocks.count ?? 0)
+    }
+
     package let question: Question?
     package let cards: [AsyncQuestionItem]
     package let turn: String?
@@ -76,6 +102,9 @@ package struct Conversation: Sendable {
         while count > 0, rows[count - 1] !== previous.rows[count - 1] {
             count -= 1
         }
+        if count == rows.count, count == previous.rows.count, let reply, let old = previous.reply {
+            count += reply.unchanged(from: old)
+        }
         return count
     }
 }
@@ -94,6 +123,9 @@ struct Journal {
     private(set) var live = false
     private var closed = false
     private var transcript = Transcript()
+    private var parser = GrowingMarkdown()
+    private var reply: LiveReply?
+    private var textChanged = false
     private var firstChange: Int?
     private var rows: [ChatRow] = []
     private var reports: [String: String] = [:]
@@ -144,7 +176,19 @@ struct Journal {
         }
         guard changed, live || closed else { return nil }
         updateRows()
+        updateReply()
         return snapshot
+    }
+
+    private mutating func updateReply() {
+        guard textChanged else { return }
+        textChanged = false
+        if transcript.streamed.isEmpty {
+            reply = nil
+            parser = GrowingMarkdown()
+        } else {
+            reply = LiveReply(transcript.streamed, parser: &parser)
+        }
     }
 
     private mutating func updateRows() {
@@ -163,7 +207,7 @@ struct Journal {
     var snapshot: Conversation? {
         guard let lineage, live || closed else { return nil }
         return Conversation(
-            target: target, lineage: lineage, cursor: cursor, rows: rows, text: transcript.streamed.text,
+            target: target, lineage: lineage, cursor: cursor, rows: rows, reply: reply,
             question: transcript.pendingQuestion,
             cards: transcript.cards.waiting.compactMap { transcript.cards.card($0, in: transcript.items) },
             turn: transcript.runningTurn, endedTurns: transcript.endedTurns,
@@ -219,7 +263,8 @@ struct Journal {
             default: throw DaemonError.invalid("Missing session sequence.")
             }
         }
-        transcript.apply(event)
+        let changes = transcript.apply(event)
+        textChanged = textChanged || changes.contains(.text)
         // EvKit tracks membership and status. Read the extra text only
         // when that fold accepted this update, including an empty one
         // that clears a previous connection error.

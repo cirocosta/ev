@@ -9,6 +9,6 @@ let package = Package(
         .target(name: "LocalHTTP", linkerSettings: [.linkedLibrary("curl")]),
         .target(name: "AssistantKit", dependencies: ["EvKit", "LocalHTTP"]),
         .executableTarget(name: "EvAssistant", dependencies: ["AssistantKit", "EvKit"]),
-        .testTarget(name: "AssistantKitTests", dependencies: ["AssistantKit"]),
+        .testTarget(name: "AssistantKitTests", dependencies: ["AssistantKit", "EvAssistant"]),
     ],
 )

@@ -67,15 +67,39 @@ struct SampleChapter {
     let partial = [sample.start, sample.live, text, #"{"seq":2"#].joined(separator: "\n")
     let first = try journal.receive(lineage: sample.log, bytes: Data(partial.utf8))
     #expect(first?.cursor == 1)
-    #expect(first?.text == "hi")
+    #expect(first?.reply?.blocks == [.paragraph("hi")])
     #expect(journal.reconnect() == 1)
     let retry = sample.line([sample.start, sample.live].joined(separator: "\n"))
     let next = try journal.receive(lineage: sample.log, bytes: retry)
     #expect(next?.cursor == 1)
-    #expect(next?.text == "")
+    #expect(next?.reply == nil)
     #expect(throws: StreamEnd.self) {
         _ = try journal.receive(lineage: sample.log, bytes: sample.line(sample.start))
     }
+}
+
+@Test func `a growing answer keeps settled paragraphs across redraws and resets on reconnect`() throws {
+    let s = SampleChapter()
+    var journal = try s.journal()
+    let start = s.line([s.start, s.live].joined(separator: "\n"))
+    _ = try journal.receive(lineage: s.log, bytes: start)
+    let text = #"{"type":"text","text":{"turn":"a","offset":0,"delta":"Hi.\n\nTwo.\n\n~~~\na\n\n"}}"#
+    let first = try #require(try journal.receive(lineage: s.log, bytes: s.line(text)))
+    #expect(first.parts == 3)
+    let more = #"{"type":"text","text":{"turn":"a","offset":18,"delta":"b\n~~~\n\nEnd."}}"#
+    let later = try #require(try journal.receive(lineage: s.log, bytes: s.line(more)))
+    #expect(later.unchangedRows(from: first) == 2)
+    #expect(later.reply?.blocks == MarkdownBlock.parse("Hi.\n\nTwo.\n\n~~~\na\n\nb\n~~~\n\nEnd."))
+    #expect(later.parts == 4)
+    #expect(journal.reconnect() == 1)
+    let live = #"{"type":"live","live":{"lineage":"\#(s.log)","text":"New.\n\nLine."}}"#
+    let changed = try #require(try journal.receive(lineage: s.log, bytes: s.line(live)))
+    #expect(changed.reply?.blocks == [.paragraph("New."), .paragraph("Line.")])
+    #expect(changed.unchangedRows(from: later) == 0)
+    let message = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"New.\n\nLine."}}"#
+    let saved = try #require(try journal.receive(lineage: s.log, bytes: s.line(message)))
+    #expect(saved.reply == nil)
+    #expect(saved.rows.compactMap(\.block) == changed.reply?.blocks)
 }
 
 @Test func `reject a changed identity even on the same socket`() throws {
