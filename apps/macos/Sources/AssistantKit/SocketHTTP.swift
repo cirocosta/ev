@@ -21,6 +21,14 @@ protocol LocalTransport: Sendable {
     func request(
         _ path: String, method: String, body: Data, consume: SocketHTTP.Consumer?,
     ) async throws -> Data
+    func sessions(ifNoneMatch tag: String?) async throws -> (data: Data?, tag: String?)
+}
+
+extension LocalTransport {
+    func sessions(ifNoneMatch _: String?) async throws -> (data: Data?, tag: String?) {
+        let rows = try await request("/v1/sessions", method: "GET", body: Data(), consume: nil)
+        return (rows, nil)
+    }
 }
 
 /// One connection per request. A streaming consumer runs on the transfer
@@ -43,6 +51,29 @@ struct SocketHTTP: LocalTransport {
     func request(
         _ path: String, method: String = "GET", body: Data = Data(), consume: Consumer? = nil,
     ) async throws -> Data {
+        try await exchange(path, method: method, body: body, consume: consume, condition: nil).data
+    }
+
+    func sessions(ifNoneMatch tag: String?) async throws -> (data: Data?, tag: String?) {
+        let condition = tag.flatMap(Self.condition)
+        let reply = try await exchange("/v1/sessions", method: "GET", body: Data(), consume: nil, condition: condition)
+        let validator = reply.tag.flatMap { Self.condition($0) == nil ? nil : $0 }
+        return (reply.unchanged ? nil : reply.data, validator)
+    }
+
+    /// Accept only a single quoted tag. Never forward a wildcard, a list
+    /// of validators or a second header supplied by a previous response.
+    static func condition(_ tag: String) -> String? {
+        let bytes = tag.utf8
+        guard (2 ... 256).contains(bytes.count), bytes.first == 34, bytes.last == 34,
+              bytes.dropFirst().dropLast().allSatisfy({ (33 ... 126).contains($0) && $0 != 34 && $0 != 44 })
+        else { return nil }
+        return "If-None-Match: " + tag
+    }
+
+    private func exchange(
+        _ path: String, method: String, body: Data, consume: Consumer?, condition: String?,
+    ) async throws -> Response {
         let cancelled = Cancellation()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -51,7 +82,7 @@ struct SocketHTTP: LocalTransport {
                 DispatchQueue.global(qos: .userInitiated).async {
                     let transfer = Transfer(consume: consume, cancelled: cancelled)
                     continuation.resume(with: Result {
-                        try transfer.run(self, path: path, method: method, body: body)
+                        try transfer.run(self, path: path, method: method, body: body, condition: condition)
                     })
                 }
             }
@@ -59,6 +90,12 @@ struct SocketHTTP: LocalTransport {
             cancelled.flag.store(true, ordering: .relaxed)
         }
     }
+}
+
+private struct Response {
+    let data: Data
+    let tag: String?
+    let unchanged: Bool
 }
 
 private final class Cancellation: Sendable {
@@ -72,6 +109,7 @@ private final class Transfer {
     private let consume: SocketHTTP.Consumer?
     private var data = Data()
     private var lineage: String?
+    private var tag: String?
     private var failure: Error?
 
     init(consume: SocketHTTP.Consumer?, cancelled: Cancellation) {
@@ -79,14 +117,14 @@ private final class Transfer {
         self.cancelled = cancelled
     }
 
-    func run(_ http: SocketHTTP, path: String, method: String, body: Data) throws -> Data {
+    func run(_ http: SocketHTTP, path: String, method: String, body: Data, condition: String?) throws -> Response {
         guard !cancelled.flag.load(ordering: .relaxed) else { throw CancellationError() }
         var status = 0
         let error = body.withUnsafeBytes { bytes in
             ev_exchange(
                 http.socket, "http://localhost" + path, "X-Ev-Client: " + http.client,
                 path.hasSuffix("/blobs") ? "Content-Type: application/octet-stream" : "Content-Type: application/json",
-                method,
+                condition, method,
                 bytes.baseAddress, bytes.count, consume != nil, Unmanaged.passUnretained(self).toOpaque(),
                 { context, header, status, bytes, count in
                     let transfer = Unmanaged<Transfer>.fromOpaque(context!).takeUnretainedValue()
@@ -110,6 +148,9 @@ private final class Transfer {
         if let error {
             throw DaemonError.unavailable(String(cString: error))
         }
+        if status == 304, condition != nil {
+            return Response(data: data, tag: tag, unchanged: true)
+        }
         guard status == 200 else {
             struct Refusal: Decodable {
                 var error: String
@@ -122,17 +163,23 @@ private final class Transfer {
                 message: refusal?.error ?? "ev returned HTTP \(status).",
             )
         }
-        return data
+        return Response(data: data, tag: tag, unchanged: false)
     }
 
     private func receive(header: Bool, status: Int, bytes: Data) throws {
         if header {
-            guard let line = String(data: bytes, encoding: .utf8) else { return }
-            if let colon = line.firstIndex(of: ":"), line[..<colon].lowercased() == "x-ev-lineage" {
-                let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let line = String(data: bytes, encoding: .utf8), let colon = line.firstIndex(of: ":")
+            else { return }
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            switch line[..<colon].lowercased() {
+            case "etag":
+                // An ambiguous validator disables reuse of a good body.
+                tag = tag == nil ? value : ""
+            case "x-ev-lineage":
                 guard lineage == nil, !value.isEmpty, value.utf8.allSatisfy({ (33 ... 126).contains($0) && $0 != 44 })
                 else { throw DaemonError.invalid("Invalid stream lineage.") }
                 lineage = value
+            default: break
             }
         } else if status == 200, let consume {
             guard let lineage else { throw DaemonError.invalid("Missing stream lineage.") }

@@ -37,6 +37,11 @@ func `catalog and revision guards`() async throws {
     guard let testSocket else { return }
     let daemon = Daemon(socket: testSocket)
     let before = try await daemon.catalog()
+    let first = try await daemon.http.sessions(ifNoneMatch: nil)
+    let tag = try #require(first.tag)
+    let same = try await daemon.http.sessions(ifNoneMatch: tag)
+    #expect(same.tag == tag)
+    #expect(same.data == nil)
     let request = NewAssistant(name: "Test assistant", project: nil, instructions: "Read only.")
     let domain = before.host.owner
     let created = try await daemon.create(request, on: domain)
@@ -50,7 +55,7 @@ func `catalog and revision guards`() async throws {
     } catch DaemonError.refused(409, _, "assistant_revision_mismatch", _) {}
     let saved = try await daemon.save(changed, instructions: "Ask me first.", on: domain)
     let chapter = try await daemon.open(.named(created.id), on: domain)
-    let after = try await daemon.catalog()
+    let after = try await daemon.catalog(reusing: before)
     #expect(after.primary?.id == before.primary?.id)
     #expect(after.chapter(for: .named(created.id))?.id == chapter.id)
     #expect(after.named.first { $0.config.id == created.id }?.config == saved)
