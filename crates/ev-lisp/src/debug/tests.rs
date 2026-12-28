@@ -490,3 +490,36 @@ fn recorded_map_batches_replay_and_step_at_the_original_call() {
         }
     }
 }
+
+#[test]
+fn a_batched_map_has_one_dispatch_stop() {
+    const SOURCE: &str = "(defn batch (rows)\n  (map x rows (call \"fixture-read\" {\"path\":x})))\n(batch [\"a\" \"b\"])";
+    struct Batched;
+    impl Host for Batched {
+        fn can_defer(&mut self, _: &str, from_call: bool) -> Result<bool, String> {
+            Ok(from_call)
+        }
+        fn call(&mut self, _: &str, _: &str) -> Result<Reply, String> {
+            panic!("expected a batch")
+        }
+        fn resolve(
+            &mut self,
+            calls: &[DeferredCall],
+            _: usize,
+        ) -> Result<Vec<ResolvedReply>, String> {
+            Ledger.resolve(calls, 0)
+        }
+    }
+    let program = Program::compile(SOURCE, &limits()).unwrap();
+    let replay = recorded(SOURCE, &mut Batched);
+    let mut debugger = Debugger::new(SOURCE, &program, replay.rewound());
+    debugger.command("break batch").unwrap();
+    let stopped = debugger.command("continue").unwrap();
+    assert!(stopped.contains("line 2, column 3"), "{stopped}");
+    let mut debugger = Debugger::new(SOURCE, &program, replay);
+    debugger.command("break 2:3").unwrap();
+    let stopped = debugger.command("continue").unwrap();
+    assert!(stopped.contains("line 2, column 3"), "{stopped}");
+    let end = debugger.command("continue").unwrap();
+    assert!(!end.contains("line 2, column 3"), "{end}");
+}

@@ -190,6 +190,9 @@ impl<W: Write> Host for Recorder<'_, W> {
 
     fn can_defer(&mut self, name: &str, from_call: bool) -> Result<bool, String> {
         let outcome = self.host.can_defer(name, from_call);
+        if from_call && outcome == Ok(false) {
+            return outcome;
+        }
         let mut line = Line {
             defer: Some(name.into()),
             from_call,
