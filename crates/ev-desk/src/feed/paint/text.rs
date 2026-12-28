@@ -518,6 +518,9 @@ pub(crate) fn append_selected(
     document: bool,
     out: &mut String,
 ) -> bool {
+    if row.hidden_lead() {
+        return false;
+    }
     if let Some(previous) = previous {
         // a process preview can end in the middle of a line
         let joined_output = matches!((previous.body(), row.body()),
@@ -531,6 +534,12 @@ pub(crate) fn append_selected(
         }
     }
     let text = match row.body() {
+        RowBody::Group(_)
+            if row.open()
+                && let Some(block) = row.commentary() =>
+        {
+            &*block.text
+        }
         RowBody::Output(chunk)
             if !matches!(
                 chunk.kind,

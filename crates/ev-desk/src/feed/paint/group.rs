@@ -5,6 +5,7 @@
 //! The whole header is a fold target in either layout.
 
 use ev_draw::geom::{Point, Rect};
+use ev_draw::text::Align as TextAlign;
 use ev_live::row::GroupHead;
 use ev_ui::slot;
 
@@ -107,17 +108,23 @@ fn commentary(c: &mut Canvas, head: &GroupHead) -> f32 {
     let tail = commentary_tail(c.w, head.calls, head.failed, head.running, |s| {
         c.width(s, c.st.faint)
     });
-    // An expanded plain heading owns the full sentence. Formatted or
-    // abbreviated previews keep the original content in the child row.
-    let height = if c.row.open() && head.full_lead_intent {
-        c.put(
-            head.title(),
+    let at = Point::new(left, 0.0);
+    let lead = c.row.commentary();
+    let height = if let Some(block) = lead.filter(|_| c.row.open()) {
+        super::text::inline(
+            c,
+            block,
             style,
-            Point::new(left, 0.0),
-            Some(tail.title_room.max(1.0)),
+            0..block.text.len(),
+            at,
+            tail.title_room.max(1.0),
+            TextAlign::Start,
         )
+    } else if c.row.open() && head.full_lead_intent {
+        c.put(head.title(), style, at, Some(tail.title_room.max(1.0)))
     } else {
-        let label = c.fit(head.title(), style, tail.title_room);
+        let title = lead.map_or_else(|| head.title(), |block| &block.text);
+        let label = c.fit(title, style, tail.title_room);
         c.label(&label, style, left, 0.0);
         LINE
     };
