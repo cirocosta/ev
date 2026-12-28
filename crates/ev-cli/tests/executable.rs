@@ -196,7 +196,15 @@ fn command_help_shows_only_the_requested_topic_offline() {
 fn a_standalone_help_flag_needs_no_home_directory() {
     let dir = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| command(dir.path()).env_clear().args(args).output().unwrap();
-    for topic in ["ask", "show", "sessions", "stop", "serve", "remote"] {
+    for topic in [
+        "ask",
+        "assistants",
+        "show",
+        "sessions",
+        "stop",
+        "serve",
+        "remote",
+    ] {
         let expected = checked(run(&["help", topic])).stdout;
         for flag in ["-h", "--help", "-help"] {
             assert_eq!(
@@ -1783,6 +1791,54 @@ fn words_near_no_command_or_escaped_are_prompts() {
             "{input:?}"
         );
     }
+}
+
+#[test]
+fn listing_named_assistants_never_opens_a_chapter_or_prints_instructions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let server = guard(root);
+    let list = || {
+        let result = checked(run(root, &["assistants", "--json"]));
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    assert_eq!(list(), json!([]));
+    let id = ev_client::new_assistant_id();
+    server
+        .0
+        .create_assistant(&ev_protocol::assistants::CreateAssistant {
+            id: id.clone(),
+            name: "Release notes".into(),
+            instructions: "private fixture instructions".into(),
+            project: Some(root.to_str().unwrap().into()),
+        })
+        .unwrap();
+    assert_eq!(
+        list(),
+        json!([{"id":id, "name":"Release notes", "current":null}])
+    );
+    let plain = checked(run(root, &["assistants"]));
+    assert_eq!(
+        String::from_utf8(plain.stdout).unwrap(),
+        format!("{id}\t-\tno-chapter\tRelease notes\n")
+    );
+    assert!(server.0.assistant_catalog().unwrap()[0].current.is_none());
+    let chapter = server.0.open_assistant(&id).unwrap();
+    assert_eq!(
+        list(),
+        json!([{
+            "id":id, "name":"Release notes",
+            "current":{"id":chapter.id, "chapter":1, "status":"idle"}
+        }])
+    );
+    let plain = checked(run(root, &["assistants"]));
+    assert_eq!(
+        String::from_utf8(plain.stdout).unwrap(),
+        format!("{id}\t{}\tidle\tRelease notes\n", chapter.id)
+    );
+    assert_eq!(server.0.list().unwrap(), [] as [ev_client::SessionInfo; 0]);
+    assert_eq!(run(root, &["assistants", "extra"]).status.code(), Some(2));
 }
 
 #[test]

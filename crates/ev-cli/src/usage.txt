@@ -9,6 +9,7 @@ Usage:
   ev interrupt [--remote NAME] [--json] ID|PREFIX|last  Takes control without prompting, interrupts the running turn, and waits for its end. Succeeds if no turn is running.
   ev decide [flags] QUESTION  Jev's answer as JSON; exits 0 yes, 1 no or uncertain, 3 failed
   ev assistant [--remote NAME] [flags] [PROMPT]  Open the default assistant on this machine or on NAME. Without a terminal, supply a prompt and optionally --json, --stdin or --plan. Use ev show assistant to read the current chapter without opening one.
+  ev assistants [--remote NAME] [--json]  List named assistants without opening a chapter. Columns are assistant ID, current session ID or -, status and name. JSON includes the chapter number when open.
   ev resume [--observe] [flags] [ID|PREFIX|last]  Follow a session. --observe leaves its controller in place.
   ev show [--remote NAME] [--answer|--transcript [--last N] [--plain]] [--json] ID|PREFIX|last  Shows the last ended turn's answer or a transcript without taking control. --last N shows the most recent N turns in order. --plain uses the piped transcript format.
   ev sessions [--remote NAME] [--status STATUSES] [--top-level] [--search TEXT] [--last N] [--plain | --json [ID|PREFIX|last|assistant]]  With --last, lists the newest matches across machines. --json emits one array with turn, status, started, updated, waiting questions and any assistant chapter. Pipes and --plain use tab-separated rows.

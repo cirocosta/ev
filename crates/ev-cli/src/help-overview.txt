@@ -12,7 +12,7 @@ Usage:
 
 Commands:
   Turns      ask  steer  wait  interrupt  decide
-  Sessions   assistant  questions  resume  sessions  show  close
+  Sessions   assistant  assistants  questions  resume  sessions  show  close
   Clients    open  view  dictate  pair
   Machines   machines  top  volumes
   Server     serve  restart  stop  remote  mcp  schedules

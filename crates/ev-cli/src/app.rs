@@ -22,6 +22,7 @@ use crate::{
 pub(crate) const COMMANDS: &[&str] = &[
     "ask",
     ASSISTANT,
+    "assistants",
     "close",
     "decide",
     "dictate",
@@ -120,6 +121,7 @@ pub fn run(input: &[String]) -> Result<()> {
         "dictate" => crate::dictate::run(rest),
         "lisp" => crate::lisp::run(rest),
         "ask" => App::ask(rest),
+        "assistants" => App::assistants(rest),
         "steer" => App::steer(rest),
         "wait" => turn_control::wait(rest),
         "interrupt" => turn_control::interrupt(rest),
@@ -969,6 +971,39 @@ impl App {
             } else {
                 writeln!(out, "No sessions listed.")?;
             }
+        }
+        Ok(())
+    }
+
+    fn assistants(input: &[String]) -> Result<()> {
+        let args = Args::plain(input, &["remote"], &["json"])?;
+        no_words(&args)?;
+        let client = Self::find()?.connect_for_read(args.get("remote"))?;
+        let catalog = client.assistant_catalog()?;
+        if args.flag("json") {
+            // the full config includes instructions and the revision for edits.
+            let rows: Vec<_> = catalog.iter().map(|row| {
+                let current = row.current.as_ref().map(|session| serde_json::json!({
+                    "id": session.id, "status": session.status,
+                    "chapter": session.assistant.as_ref().map(|a| a.chapter),
+                }));
+                serde_json::json!({"id": row.config.id, "name": row.config.name, "current": current})
+            }).collect();
+            return turn_control::print_json(&rows);
+        }
+        let mut out = std::io::stdout().lock();
+        for row in catalog {
+            let (session, status) = row.current.as_ref().map_or(("-", "no-chapter"), |session| {
+                (session.id.as_str(), session.status.as_str())
+            });
+            writeln!(
+                out,
+                "{}\t{}\t{}\t{}",
+                row.config.id,
+                single_line(session),
+                single_line(status),
+                single_line(&row.config.name),
+            )?;
         }
         Ok(())
     }
