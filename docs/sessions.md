@@ -25,6 +25,7 @@ ev sessions --last 5
 ev sessions --plain --search color
 ev sessions --top-level --status running,question
 ev sessions --json "$sid" | jq '.[0] | {id, machine, cwd, status, turn}'
+ev sessions --json "$sid" | jq '.[0] | {provider, model, effort, queued, shells}'
 ```
 
 * `--last 5` lists the five newest matches across machines. The word
@@ -42,6 +43,13 @@ ev sessions --json "$sid" | jq '.[0] | {id, machine, cwd, status, turn}'
 `ev sessions --json` prints an array, even with one ID. A filter can
 leave the array empty. The default assistant appears in the list.
 Look up [named assistants](assistants.md#find-a-named-assistant) separately.
+
+`provider`, `model` and `effort` describe the next turn. Changing them
+with `ev resume` or `ev ask --id` saves the change in the session.
+`queued` and `shells` count queued inputs and running shells in the
+last summary. A turn can finish while a shell keeps working. After a
+restart, check [the input receipt](scripting.md#find-the-turn-that-took-an-input)
+before you rely on those counts.
 
 ## Follow without taking control
 

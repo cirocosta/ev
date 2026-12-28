@@ -1734,6 +1734,18 @@ fn ask_with_only_an_id_continues_the_session_and_with_inputs_retries() {
     });
     let journal = fs::read_to_string(root.join(format!("state/sessions/{id}.jsonl"))).unwrap();
     assert!(journal.contains(r#""effort":"high""#), "{journal}");
+    for args in [
+        &["sessions", "--json", id.as_str()][..],
+        &["sessions", "--json", "--last", "1"],
+    ] {
+        let listing = checked(run(root, args));
+        let rows: Vec<Value> = serde_json::from_slice(&listing.stdout).unwrap();
+        assert_eq!(rows[0]["provider"], "fixture");
+        assert_eq!(rows[0]["model"], "fixture-model");
+        assert_eq!(rows[0]["effort"], "high");
+        assert_eq!(rows[0]["queued"], 0);
+        assert_eq!(rows[0]["shells"], 0);
+    }
 
     let missing = ask(&["--id", "0000", "third"]);
     assert_eq!(missing.status.code(), Some(1));

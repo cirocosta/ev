@@ -13,7 +13,7 @@ Usage:
   ev resume [--observe] [flags] [ID|PREFIX|last]  Follow a session. --observe leaves its controller in place.
   ev show [--remote NAME] [--answer|--transcript [--last N] [--plain]] [--json] ID|PREFIX|last  Shows the last ended turn's answer or a transcript without taking control. --last N shows the most recent N turns in order. --plain uses the piped transcript format.
   ev show [--remote NAME] --input-status INPUT [--json] ID|PREFIX|last  Reads one input's status as JSON. For a delivered input, pass its turn, when present, to ev wait --turn.
-  ev sessions [--remote NAME] [--status STATUSES] [--top-level] [--search TEXT] [--last N] [--plain | --json [ID|PREFIX|last|assistant]]  With --last, lists the newest matches across machines. --json emits one array with turn, status, started, updated, waiting questions and any assistant chapter. Pipes and --plain use tab-separated rows.
+  ev sessions [--remote NAME] [--status STATUSES] [--top-level] [--search TEXT] [--last N] [--plain | --json [ID|PREFIX|last|assistant]]  With --last, lists the newest matches across machines. --json emits one array with turn, status, started, updated, provider, model, effort, queued inputs, shell count, waiting questions and any assistant chapter. Pipes and --plain use tab-separated rows.
   ev questions list [--remote NAME] SESSION  Lists outstanding async questions as JSON
   ev questions show [--remote NAME] SESSION QUESTION  Reads a card and its saved target as JSON
   ev questions reply [--remote NAME] --target FILE --operation-id ID --answers FILE [--take-control]  Admits a typed reply once
@@ -57,6 +57,7 @@ Run ev help COMMAND for command-specific usage.
 Session flags:
   --remote NAME  --cwd DIR  --provider NAME  --model ID
   --effort LEVEL
+  Changing provider, model or effort on a resumed session also affects later turns.
   --compact=false  Expanded tool output in interactive sessions (default: compact)
   --input NAME=git:ENDPOINT#BRANCH[#COMMIT]  --input NAME=volume:HANDLE[/PATH]  --input NAME=dir:PATH
   --input NAME=github-pr:URL  A pull request's discussion and a checkout of its head

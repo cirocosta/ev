@@ -221,6 +221,8 @@ impl ListedSession<'_> {
             "status": session.status, "updated": session.updated, "cwd": session.cwd,
             "title": session.display_title(),
             "turn": session.turn, "started": session.started, "activity": session.activity,
+            "provider": session.provider, "model": session.model, "effort": session.effort,
+            "queued": session.queued, "shells": session.shells,
             "last_seq": session.last_seq, "question": session.question,
             "waiting_question": session.waiting_question,
         });
