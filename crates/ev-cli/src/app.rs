@@ -1918,7 +1918,7 @@ fn stop_on_signal(
 }
 
 /// Waits for `signal`, which never comes if it is not listened for.
-async fn received(signal: &mut Option<tokio::signal::unix::Signal>) {
+pub(crate) async fn received(signal: &mut Option<tokio::signal::unix::Signal>) {
     match signal {
         Some(signal) => drop(signal.recv().await),
         None => std::future::pending().await,
@@ -1928,7 +1928,7 @@ async fn received(signal: &mut Option<tokio::signal::unix::Signal>) {
 /// Whether ev started with `signal` ignored, as `trap ''` leaves it and as a
 /// POSIX shell does for a background job: whoever did so wants the job kept.
 #[allow(unsafe_code)]
-fn ignored(signal: libc::c_int) -> bool {
+pub(crate) fn ignored(signal: libc::c_int) -> bool {
     // SAFETY: a null new action only reads the disposition into `action`, for
     // which all zeroes are valid.
     unsafe {
@@ -1942,7 +1942,7 @@ fn ignored(signal: libc::c_int) -> bool {
 /// a child the signal killed, and takes an exit 130 as handled and goes on to
 /// the next paid turn.
 #[allow(unsafe_code)]
-fn die_of(signal: libc::c_int) -> ! {
+pub(crate) fn die_of(signal: libc::c_int) -> ! {
     // SAFETY: neither call reads or writes memory of this process.
     unsafe {
         libc::signal(signal, libc::SIG_DFL);

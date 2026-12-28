@@ -231,6 +231,10 @@ impl ToolSet {
     pub fn close_shells(&self) {
         self.shells.close();
     }
+    /// Close local shell groups, skipping their grace period on cancellation.
+    pub fn close_shells_on_cancel(&self, cancelled: &AtomicBool) {
+        self.shells.close_on_cancel(Some(cancelled));
+    }
     /// a closed assistant chapter can still own local background shells.
     pub fn close_extensions(&self) {
         for extension in &self.extensions {

@@ -114,7 +114,13 @@ the file the program was read from, under any name or through standard
 input, since creating the recording would empty it. `ev lisp debug` does not
 start a session when a write to the recording fails. A recording holds the
 tools' full replies, which include file contents and absolute paths. Treat
-one like the data it was made from.
+one like the data it was made from. Regular recordings use mode `0600`,
+including when `--record` replaces an existing output.
+
+During a live `run` or `debug`, Ctrl-C and SIGTERM stop the program's shell
+process groups before `ev` exits, even if another signal arrives during
+cleanup. A child that moves to its own session is outside those groups and
+can keep running.
 
 A file is read as a recording only when every line is well formed: a first
 line that holds the version alone, then one request per line with an outcome
