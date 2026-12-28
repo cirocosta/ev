@@ -6,7 +6,8 @@ client without remembering a directory or a session ID. Use a regular
 
 Each server has one default assistant. A named assistant has its own
 conversation, name, instructions and optional project directory.
-Two assistants can have the same name. Use IDs in scripts.
+Two assistants can have the same name. Keep the profile ID to find
+the assistant and a session ID to read a particular chapter.
 
 ## Talk to the default assistant
 
@@ -30,8 +31,9 @@ the server's environment and its own working directory. Passing
 `--cwd` to `ev assistant` fails. Check the daemon's executable path
 and model login if a provider works in a local session but fails here.
 
-Use `/quit` in the terminal to detach. `ev close assistant` fails.
-The server manages when a chapter ends.
+Use `/quit` in the terminal to detach. The server decides when a chapter
+ends. `ev close assistant` fails without opening a chapter. Closing an
+open chapter by ID fails without taking control.
 
 ## Follow a chapter
 
@@ -59,11 +61,32 @@ or active child delays the change. An outstanding question card holds
 the chapter open up to 56 MiB. Answer it before the chapter closes.
 
 The next chapter keeps the model settings. It can use
-[recent text](../crates/ev-session/src/assistant/history.rs) from the
-earlier conversation, up to 24 KiB total and 8 KiB per message.
+[up to 32 recent messages](../crates/ev-session/src/assistant/history.rs)
+from the earlier conversation. It includes human and voice inputs
+and final replies, up to 24 KiB total and 8 KiB per message.
 Refer to the earlier chapter for complete replies, tools and images.
 Use `shell` with `action: "list"` to see any
 [processes still running](tools.md#follow-a-process).
+
+## Find a named assistant
+
+List named profiles on one server. This can start the local daemon.
+It never opens a chapter.
+
+```sh
+ev assistants --json | jq '.[] | {id, name, current}'
+```
+
+`current` contains `id`, `chapter` and `status`. It is null before
+first use or if the latest chapter is closed or damaged. Pass the
+**current session ID** to `ev show --answer ID`. Add `--remote NAME`
+to both commands for a saved remote.
+
+Check `ev help assistants` before using the short form. Older builds
+can interpret `ev assistants` as a prompt. On this build it prints
+assistant ID, session ID, status and name, separated by tabs. A profile
+without a current chapter has `-` and `no-chapter` in the middle
+columns. To send the word as a prompt, use `ev ask assistants`.
 
 ## Create a named assistant
 
@@ -80,7 +103,7 @@ needs curl, OpenSSL and jq. Keep the variables in the same shell.
 api() {
     curl --silent --show-error --fail-with-body \
         --unix-socket "$EV_STATE/ev.sock" \
-        -H 'X-Ev-Client: assistant-guide' \
+        -H "X-Ev-Client: assistant-guide-$$" \
         -H 'Content-Type: application/json' "$@"
 }
 
@@ -89,7 +112,7 @@ aid=$(openssl rand -hex 16) || exit 1
 create=$(jq -nc --arg id "$aid" \
     '{id:$id, name:"Notes", instructions:"Answer in one sentence."}')
 config=$(api --data "$create" "$catalog") || exit 1
-api "$catalog" | jq '.[] | {id:.config.id, name:.config.name, session:.current.id}'
+ev assistants --json | jq --arg id "$aid" '.[] | select(.id == $id)'
 ```
 
 Creating a profile leaves `current` null. A lost create reply is safe
@@ -98,13 +121,15 @@ creates a second profile. Omitting `project` gives the assistant a
 server-managed folder. To bind a project, set `project` to its absolute
 path at creation. Replacing the directory can invalidate the binding.
 
-Open the chapter explicitly. Use the returned **session ID** with
-the CLI. Named assistants have a separate catalog, so ordinary
+Open the assistant before each new turn. Use the returned **session
+ID** with the CLI. A saved session ID still points to the old chapter
+after a rollover. Named assistants have a separate catalog, so ordinary
 `ev sessions` listings and prefix searches omit them.
 
 ```sh
 chapter=$(api -X PUT "$catalog/$aid/open") || exit 1
 sid=$(printf '%s\n' "$chapter" | jq -er .id) || exit 1
+ev assistants --json | jq -er --arg id "$aid" '.[] | select(.id == $id) | .current.id'
 ev sessions --json "$sid" | jq '.[0] | {id, status, assistant}'
 ev ask --id "$sid" 'Reply with the word ready. Use no tools.'
 ev show --answer "$sid"
