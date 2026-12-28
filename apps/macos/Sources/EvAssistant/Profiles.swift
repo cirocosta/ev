@@ -20,14 +20,16 @@ struct AssistantList: View {
                             .tag(AssistantID.primary)
                     }
                     Section("Assistants") {
+                        let entries = book.catalog?.named ?? []
+                        let duplicates = Self.duplicateNames(entries)
                         ForEach(
-                            (book.catalog?.named ?? []).filter { matches($0.config.name) },
+                            entries.filter { matches($0.config.name) },
                             id: \.config.id,
                         ) { entry in
                             Label {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(entry.config.name).lineLimit(1)
-                                    if duplicate(entry.config.name) {
+                                    if Self.duplicate(entry.config.name, in: entries, indexed: duplicates) {
                                         Text(String(entry.config.id.prefix(8))).font(.caption.monospaced()).opacity(0.7)
                                     }
                                 }
@@ -60,8 +62,25 @@ struct AssistantList: View {
         }
     }
 
-    private func duplicate(_ name: String) -> Bool {
-        name == "Default" || name == "ev" || (book.catalog?.named.lazy.filter { $0.config.name == name }.count ?? 0) > 1
+    /// Keep the simple scan for ordinary lists. At 500 entries the
+    /// measured filter update benefits from indexing the unfiltered names.
+    static func duplicateNames(_ entries: [CatalogEntry]) -> Set<String>? {
+        guard entries.count >= 500 else { return nil }
+        var seen = Set<String>()
+        var duplicates: Set = ["Default", "ev"]
+        for entry in entries {
+            let name = entry.config.name
+            if !seen.insert(name).inserted {
+                duplicates.insert(name)
+            }
+        }
+        return duplicates
+    }
+
+    static func duplicate(_ name: String, in entries: [CatalogEntry], indexed: Set<String>?) -> Bool {
+        indexed?
+            .contains(name) ??
+            (name == "Default" || name == "ev" || entries.lazy.filter { $0.config.name == name }.count > 1)
     }
 
     private func matches(_ name: String) -> Bool {
