@@ -2145,6 +2145,33 @@ fn a_call_keeps_its_callers_locals() {
 }
 
 #[test]
+fn iterators_explain_where_the_function_body_goes() {
+    for (source, example) in [
+        ("(map (fn (x) (* x x)) [1 2 3])", "(map x [1 2 3] (* x x))"),
+        ("(filter (lambda (n) (> n 0)) xs)", "(filter n xs (> n 0))"),
+        ("(map str [1 2])", "(map item [1 2] (str item))"),
+        ("(sum num xs)", "(sum item xs (num item))"),
+        (
+            r#"(sort-by (fn [x] (get x "title")) rows)"#,
+            "(sort-by x rows <expression>)",
+        ),
+        ("(group-by (fn [x] x) [\n1 2])", "(group-by x <array> x)"),
+        (
+            "(defn twice (n) (* 2 n)) (sum twice [1 2])",
+            "(sum n [1 2] (twice n))",
+        ),
+    ] {
+        let error = eval(source).unwrap_err();
+        assert!(error.message.contains(example), "{source}: {error}");
+    }
+    // a name shared with a function can still be an ordinary binding.
+    assert_eq!(ok("(defn f (n) n) (map f [1 2] (f f))"), "[1,2]");
+    assert!(err("(defn f (n) n) (let f [1] (map f [2]))").contains("got 2 arguments"));
+    assert!(err("(map (fn [x y] x) xs)").contains("got 2 arguments"));
+    assert!(err("(map x [1 2])").contains("got 2 arguments"));
+}
+
+#[test]
 fn function_definitions_are_checked() {
     for (source, message) in [
         ("(defn f (a) a) (f 1 2)", "(f a); got 2 arguments"),
