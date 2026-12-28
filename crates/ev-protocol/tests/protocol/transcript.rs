@@ -537,7 +537,7 @@ fn tests_facts_decode_tolerantly() {
 
 #[test]
 fn failed_update_keeps_the_last_successful_plan() {
-    let t = Transcript::from_events(&load("plan-failed-update"));
+    let t = Transcript::from_events(&load("goals/plan-failed-update"));
     let plan = only_turn(&t).plan().unwrap();
     assert_eq!(Some(plan), t.state.plan.as_ref());
     assert_eq!(plan.title, "Go module");

@@ -26,7 +26,7 @@ func fold(_ name: String) throws -> Transcript {
 }
 
 @Test func failedUpdateKeepsTheLastSuccessfulPlan() throws {
-    let t = try fold("plan-failed-update.jsonl")
+    let t = try fold("goals/plan-failed-update.jsonl")
     #expect(t.checklist?.title == "Go module")
     #expect(t.checklist?.steps.map(\.text) == ["write module", "write test", "run test"])
     #expect(t.checklist?.steps.map(\.status) == [.done, .pending, .pending])
