@@ -51,6 +51,12 @@ private func microphone() throws -> AVAudioPCMBuffer {
     #expect(fresh.allSatisfy { $0.0 == 2 && $0.1.allSatisfy { $0 == 0 } })
 }
 
+@Test func `a short pause keeps Interrupt available but a cut does not`() {
+    #expect(MacSound.speaking(lastSound: 1, now: 1.5))
+    #expect(!MacSound.speaking(lastSound: 1, now: 1.75))
+    #expect(!MacSound.speaking(lastSound: 0, now: 0.1))
+}
+
 @Test func `device loss shuts capture and playout before notification`() throws {
     let sound = MacSound(selected: nil)
     let interrupted = OSAllocatedUnfairLock(initialState: 0)

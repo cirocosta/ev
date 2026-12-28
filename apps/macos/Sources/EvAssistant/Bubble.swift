@@ -129,6 +129,7 @@ struct SpokenBubble: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "waveform")
                 .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
                 .accessibilityLabel("Voice")
             Text(text)
         }
