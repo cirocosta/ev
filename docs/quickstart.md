@@ -91,7 +91,7 @@ journals in `$dev`. Close that shell to drop the temporary settings.
 
 | Symptom | Check |
 | --- | --- |
-| Cargo cannot fetch `ev-ui` | Check the account Git uses for HTTPS access to the private repository. |
+| Cargo cannot fetch `ev-ui` | Check network access to GitHub, Git’s HTTPS configuration and the pinned revision in `Cargo.toml`. |
 | `too long for a Unix socket` | Set `EV_STATE` to a shorter absolute path before starting either process. |
 | `server did not start within 15 seconds` | Read `$EV_STATE/server.log` and check directory permissions. |
 | `local server speaks API` | Compare `api` with `client_api` in `ev status --json`. Check `EV_STATE`. Give the new build a fresh state directory. |
