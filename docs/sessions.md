@@ -37,7 +37,7 @@ ev sessions --json "$sid" | jq '.[0] | {id, machine, cwd, status, turn}'
   sessions. A fork is a separate top-level session.
 * Use a full ID in scripts. A prefix must identify one session. A
   local match takes precedence. If there is none, the CLI can search
-  other machines. Use `--remote NAME` to select a server.
+  other machines. Use `--remote NAME` to [select a server](remote.md).
 
 `ev sessions --json` prints an array, even with one ID. A filter can
 leave the array empty. The default assistant appears in the list.
