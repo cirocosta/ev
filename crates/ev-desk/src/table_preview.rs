@@ -153,6 +153,37 @@ impl View {
         });
     }
 
+    /// Layout may grow the viewport or clamp the scroll offset after build.
+    /// Request another declaration only if a currently visible row was skipped.
+    pub(crate) fn correct_viewport(&self, cx: &mut PaintCx) {
+        let Some(mounted) = &self.declared else {
+            return;
+        };
+        let Some(answer) = self
+            .answer
+            .as_ref()
+            .filter(|answer| answer.ticket == mounted.ticket)
+        else {
+            return;
+        };
+        let Some(bounds) = cx.visible_rect(mounted.scroll) else {
+            return;
+        };
+        let rows = &mounted.rows;
+        if rows.is_empty()
+            || (rows.start > 0
+                && cx
+                    .rect(mounted.row(rows.start))
+                    .is_some_and(|rect| rect.y > bounds.y))
+            || (rows.end < answer.table.rows()
+                && cx
+                    .rect(mounted.row(rows.end - 1))
+                    .is_some_and(|rect| rect.max().y < bounds.max().y))
+        {
+            cx.request_frame();
+        }
+    }
+
     pub(crate) fn semantics(&mut self, cx: &PaintCx) -> Option<&Arc<Semantics>> {
         let mounted = self.declared.take()?;
         let answer = self
@@ -194,9 +225,12 @@ struct Mounted {
 }
 
 impl Mounted {
+    fn row(&self, row: usize) -> Id {
+        Id::within(self.scroll, Id::new("sheet-row").with(row as u64))
+    }
+
     fn cell(&self, row: usize, column: usize) -> Id {
-        let row_id = Id::within(self.scroll, Id::new("sheet-row").with(row as u64));
-        Id::within(row_id, Id::new("sheet-cell").with(column as u64))
+        Id::within(self.row(row), Id::new("sheet-cell").with(column as u64))
     }
 
     fn snapshot(&self, cx: &PaintCx, table: &Table) -> Semantics {
