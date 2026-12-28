@@ -238,12 +238,11 @@ pub fn run(input: &[String]) -> Result<()> {
                 // that cannot be written fails before any effect. it is
                 // emptied last of what can fail before the run.
                 let mut local = Local::new(options.cwd.as_deref())?;
-                let file = match &options.record {
-                    Some(path) => Some(create(path, source.file)?),
-                    None => None,
-                };
-                live(&mut local, |local| match file {
-                    Some(file) => execute(&program, &mut Recorder::new(local, file)?, &STOP),
+                live(&mut local, |local| match &options.record {
+                    Some(path) => {
+                        let file = create(path, source.file)?;
+                        execute(&program, &mut Recorder::new(local, file)?, &STOP)
+                    }
                     None => execute(&program, local, &STOP),
                 })?
             };
@@ -324,12 +323,14 @@ fn debug(options: &Options) -> Result<()> {
         // as it arrives.
         let mut local = Local::new(options.cwd.as_deref())?;
         let mut kept = Kept::default();
-        if let Some(path) = &options.record {
-            kept.file = Some(create(path, file)?);
-        }
-        let live = live(&mut local, |local| {
-            execute(&program, &mut Recorder::new(local, &mut kept)?, &STOP)
-        })?;
+        let live = live(&mut local, |local| -> Result<_> {
+            if let Some(path) = &options.record {
+                kept.file = Some(create(path, file)?);
+            }
+            Ok(Recorder::new(local, &mut kept)
+                .map_err(Error::from)
+                .and_then(|mut host| execute(&program, &mut host, &STOP)))
+        })??;
         // a file that holds less than the run was answered is not its
         // recording, and a session must not start as if it were.
         if let (Some(path), Some(error)) = (&options.record, &kept.failed) {
