@@ -75,6 +75,36 @@ fn one_poll_reads_each_upstream_resource() {
 }
 
 #[test]
+fn rate_limited_watches_stop_at_the_deadline_without_polling_again() {
+    fn limited(world: &mut World, request: &Request, url: &str) -> Reply {
+        if request.path != PULL {
+            return github(world, request, url);
+        }
+        if world.extra["primary"] == true {
+            let reset = chrono::Utc::now().timestamp() + 60;
+            Reply::Headers(
+                403,
+                format!("X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: {reset}\r\n"),
+                json!({"message": "API rate limit exceeded"}),
+            )
+        } else {
+            Reply::Headers(429, "Retry-After: 60\r\n".into(), json!({}))
+        }
+    }
+    for primary in [false, true] {
+        let fixture = Fixture::start(limited);
+        fixture.world.lock().unwrap().extra = json!({"primary": primary});
+        let home = home();
+        let mcp = tools(&fixture, &home);
+        let started = Instant::now();
+        let error = watch(&mcp, &json!({"seen": "prior", "wait_seconds": 1})).unwrap_err();
+        assert!(error.to_string().contains("Wait at least"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(fixture.count("GET", PULL), 1, "primary={primary}");
+    }
+}
+
+#[test]
 fn a_watch_returns_when_something_changes() {
     let fixture = Fixture::start(route);
     let home = home();

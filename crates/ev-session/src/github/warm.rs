@@ -32,7 +32,7 @@ pub(super) struct Warm {
 type RateKey = (String, [u8; 32]);
 
 #[derive(Default)]
-struct Rate {
+pub(super) struct Rate {
     attempts: VecDeque<Instant>,
     blocked: Option<Instant>,
 }
@@ -121,7 +121,7 @@ impl Rate {
         Ok(())
     }
 
-    fn feedback(answer: &Answer) -> (bool, Option<Instant>) {
+    pub(super) fn feedback(answer: &Answer) -> (bool, Option<Instant>) {
         let seconds = |name: &str| answer.headers.get(name)?.to_str().ok()?.parse::<u64>().ok();
         let retry = seconds("retry-after");
         let spent = seconds("x-ratelimit-remaining") == Some(0);
