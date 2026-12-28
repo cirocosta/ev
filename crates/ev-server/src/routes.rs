@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
@@ -513,8 +514,14 @@ pub(crate) async fn body(route: &Route, body: Body) -> Result<(Bytes, Option<Bod
         Limit::Stream => return Ok((Bytes::new(), Some(body))),
         Limit::Read(limit) => limit,
     };
+    // a large image needs more than 30 s on a slow link, so the wait grows
+    // with the length the body declares, as the clients' deadline does.
+    let declared = http_body::Body::size_hint(&body)
+        .exact()
+        .unwrap_or(0)
+        .min(limit as u64);
     let bytes = tokio::time::timeout(
-        std::time::Duration::from_secs(30),
+        Duration::from_secs(30 + declared / (64 << 10)),
         axum::body::to_bytes(body, limit),
     )
     .await
@@ -543,6 +550,61 @@ pub(crate) async fn body(route: &Route, body: Body) -> Result<(Bytes, Option<Bod
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A body of `left` parts of 64 KiB, one each half second, that
+    /// declares its length when `sized`.
+    struct Slow {
+        left: u64,
+        sized: bool,
+        next: Pin<Box<tokio::time::Sleep>>,
+    }
+
+    impl http_body::Body for Slow {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+            if self.left == 0 {
+                return std::task::Poll::Ready(None);
+            }
+            std::task::ready!(self.next.as_mut().poll(cx));
+            self.left -= 1;
+            let next = tokio::time::Instant::now() + Duration::from_millis(500);
+            self.next.as_mut().reset(next);
+            let part = Bytes::from(vec![7; 64 << 10]);
+            std::task::Poll::Ready(Some(Ok(http_body::Frame::data(part))))
+        }
+
+        fn size_hint(&self) -> http_body::SizeHint {
+            if self.sized {
+                http_body::SizeHint::with_exact(self.left * (64 << 10))
+            } else {
+                http_body::SizeHint::default()
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_large_declared_body_has_time_for_a_slow_link() {
+        let path = "/v1/sessions/s/incarnations/i/blobs";
+        let (route, _) = find(&Method::POST, path).unwrap();
+        // 5 MiB at 128 KiB/s takes 40 s.
+        let slow = |sized| {
+            Body::new(Slow {
+                left: 80,
+                sized,
+                next: Box::pin(tokio::time::sleep(Duration::from_millis(500))),
+            })
+        };
+        let (bytes, _) = body(route, slow(true)).await.unwrap();
+        assert_eq!(bytes.len(), 5 << 20);
+        // a body that does not say how long it is keeps the 30 s.
+        let error = body(route, slow(false)).await.err().unwrap();
+        assert_eq!(error.into_response().status(), StatusCode::REQUEST_TIMEOUT);
+    }
 
     #[test]
     fn literals_precede_parameters() {
