@@ -3498,7 +3498,8 @@ fn steer_takes_control_without_ending_the_waiting_ask() {
             );
         }
         let after = listed(&ask.server.0, &ask.session);
-        assert_ne!(before.controller, after.controller);
+        assert_ne!(before.controller, "");
+        assert_eq!(after.controller, "");
         assert_eq!(before.turn, after.turn);
         assert!(ask.child.try_wait().unwrap().is_none());
         release.send(()).unwrap();
