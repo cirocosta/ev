@@ -189,3 +189,137 @@ fn recovery_keeps_the_usage_its_open_turn_recorded() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+/// Tool schemas are kept for the whole process, but what a session is
+/// offered follows the session, whichever kind asked first or last.
+#[test]
+fn kept_schemas_offer_each_session_only_its_own() {
+    let script = Script::default();
+    let (root, manager, session) = fixture(&script);
+    let tools = session.toolset();
+    let plain = lock(&session.inner).state.session.clone();
+    let with = |key: &str, value: Value| {
+        let mut session = plain.clone();
+        session[key] = value;
+        session
+    };
+    let standing = with("assistant", json!({}));
+    let named = with("assistant", json!({"owner":"a".repeat(32)}));
+    let child = with("parent", json!({"session":new_id()}));
+    // the same session, once it is the standing assistant and once not.
+    for (description, all) in [
+        (&plain, false),
+        (&standing, true),
+        (&named, false),
+        (&standing, true),
+        (&child, false),
+        (&plain, false),
+    ] {
+        let specs = session.tool_specs(description, &tools);
+        let offers = |name: &str| specs.iter().any(|tool| tool.name == name);
+        for name in [
+            ev_tools::sessions::SUBMIT,
+            ev_tools::sessions::ANSWER,
+            ev_tools::sessions::ARCHIVE_PREVIEW,
+            ev_tools::sessions::ARCHIVE_APPLY,
+        ] {
+            assert_eq!(offers(name), all, "{name}: {description}");
+        }
+        assert_eq!(offers("ask"), description["parent"].is_null());
+        let update = specs
+            .iter()
+            .find(|tool| tool.name == ev_tools::sessions::UPDATE)
+            .unwrap();
+        let edits = update.parameters["properties"].get("edits");
+        assert_eq!(edits.is_some(), all, "{description}");
+        assert_eq!(update.description.contains("edits"), all);
+    }
+    // the schema grants nothing: a call for the field it leaves out is
+    // refused where it would run.
+    let info = session.info();
+    script.reply(Message {
+        role: "assistant".into(),
+        tool_calls: vec![ToolCall {
+            id: "c".into(),
+            name: ev_tools::sessions::UPDATE.into(),
+            arguments: json!({"edits":[{
+                "session":info["id"],"incarnation":info["incarnation"],"operation_id":new_id(),
+                "title":{"revision":0,"text":"Taken over"},
+            }]}),
+        }],
+        ..Message::default()
+    });
+    session.submit("client", input("rename it")).unwrap();
+    done(&session);
+    let requests = script.requests();
+    let result = requests.last().unwrap().messages.last().unwrap();
+    assert_eq!(result.role, "tool");
+    assert!(
+        result.text.contains("only the standing assistant"),
+        "{}",
+        result.text
+    );
+    assert_ne!(text(&session.info()["meta"], "title"), "Taken over");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+/// A prompt is recorded again whenever what the model is offered differs
+/// from the latest record, and the record holds just what it was offered.
+#[test]
+fn a_changed_tool_list_is_recorded_as_offered() {
+    let (root, manager, session) = fixture(&Script::default());
+    session
+        .append(
+            &mut lock(&session.inner),
+            "turn.start",
+            "turn_start",
+            json!({"id":"capture"}),
+            AppendClass::Normal,
+        )
+        .unwrap();
+    let tool = |name: &str, field: &str| ev_protocol::model::ToolSpec {
+        name: name.into(),
+        description: "d".into(),
+        parameters: json!({"properties":{field:{"type":"string"}}}).into(),
+    };
+    let fixed = tool("fixed", "path");
+    let shared = fixed.clone();
+    let records = || {
+        let events = session.events();
+        events
+            .iter()
+            .filter(|event| event["type"] == "prompt")
+            .map(|event| event["prompt"].clone())
+            .collect::<Vec<_>>()
+    };
+    let mut expected = 0;
+    for (tools, scope) in [
+        (vec![fixed.clone(), tool("connector", "secret")], "system"),
+        // a connector's schema loses a field, then the connector goes.
+        (vec![fixed.clone(), tool("connector", "public")], "system"),
+        (vec![fixed.clone()], "system"),
+        (vec![], "system"),
+        // the same tools again, by another name, in another order.
+        (vec![shared, tool("connector", "secret")], "system"),
+        (vec![fixed.clone(), tool("other", "secret")], "system"),
+        (vec![tool("other", "secret"), fixed.clone()], "system"),
+        (vec![tool("other", "secret"), fixed], "diagram"),
+    ] {
+        let request = Request {
+            instructions: "policy".into(),
+            tools,
+            ..Request::default()
+        };
+        expected += 1;
+        for _ in 0..2 {
+            session.capture_prompt(&request, scope).unwrap();
+            let records = records();
+            assert_eq!(records.len(), expected);
+            let latest = records.last().unwrap();
+            assert_eq!(latest["tools"], json!(request.tools));
+            assert_eq!(latest["scope"], scope);
+        }
+    }
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
