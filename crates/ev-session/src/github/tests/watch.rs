@@ -193,6 +193,17 @@ fn conditional(world: &mut World, request: &Request, url: &str) -> Reply {
     if request.path == PULL {
         world.next_id += 1;
     }
+    // Count the failed pull as a poll without a closing read.
+    if request.path == PULL && world.next_id == 105 && world.extra["change"] == "pull_error" {
+        world.next_id += 1;
+        return Reply::Json(502, json!({}));
+    }
+    if request.path.ends_with("/status")
+        && world.next_id == 105
+        && world.extra["change"] == "status_error"
+    {
+        return Reply::Json(502, json!({}));
+    }
     // The initial and closing pull reads belong to the same poll.
     let poll = 100 + (world.next_id - 100).div_ceil(2);
     let change = if poll >= 103 {
@@ -241,6 +252,10 @@ fn conditional(world: &mut World, request: &Request, url: &str) -> Reply {
             json!({"check_runs": [{"id": 42, "name": "new", "status": "completed", "conclusion": "failure"}]}),
             String::new(),
         ),
+        (path, _) if path.ends_with("/check-runs") && world.extra["passing"] == true => (
+            json!({"check_runs": [{"id": 77, "name": "deploy", "status": "completed", "conclusion": "success"}]}),
+            String::new(),
+        ),
         // Both revisions have the same checks, including the failed deploy.
         (path, _) if path.ends_with("/check-runs") => (
             json!({"check_runs": [{"id": 77, "name": "deploy", "status": "completed", "conclusion": "failure"}]}),
@@ -272,6 +287,35 @@ fn conditional(world: &mut World, request: &Request, url: &str) -> Reply {
     } else {
         Reply::Headers(status, headers + &link, body)
     }
+}
+
+#[test]
+fn a_failed_pull_read_does_not_empty_the_watch_cache() {
+    let fixture = Fixture::start(conditional);
+    let home = home();
+    let mcp = tools(&fixture, &home);
+    let first = watch(&mcp, &json!({})).unwrap();
+    fixture.world.lock().unwrap().extra = json!({"change": "pull_error"});
+    let same = watch(&mcp, &json!({"seen": first["version"], "wait_seconds": 1})).unwrap();
+    assert_eq!(same["changed"], false);
+    let world = fixture.world.lock().unwrap();
+    let recovered: Vec<_> = world.comments.iter().filter(|row| row[0] == 104).collect();
+    assert_eq!(recovered.len(), 8);
+    assert!(recovered.iter().all(|row| row[1] == 304), "{recovered:?}");
+}
+
+#[test]
+fn a_failed_check_read_does_not_wake_the_watch() {
+    let fixture = Fixture::start(conditional);
+    let home = home();
+    let mcp = tools(&fixture, &home);
+    fixture.world.lock().unwrap().extra = json!({"passing": true, "change": "status_error"});
+    let first = watch(&mcp, &json!({})).unwrap();
+    assert_eq!(first["checks"]["summary"], "passed");
+    let same = watch(&mcp, &json!({"seen": first["version"], "wait_seconds": 1})).unwrap();
+    assert_eq!(same["changed"], false);
+    assert_eq!(same["version"], first["version"]);
+    assert!(fixture.count("GET", PULL) > 6);
 }
 
 #[test]
