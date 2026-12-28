@@ -313,7 +313,8 @@ impl GithubMcp {
                         && Instant::now() >= deadline
                         && !(self.yields)()
                     {
-                        return read.map_err(|error| crate::lock(&cache).wait_error().unwrap_or(error));
+                        return read
+                            .map_err(|error| crate::lock(&cache).wait_error().unwrap_or(error));
                     }
                 }
             }
