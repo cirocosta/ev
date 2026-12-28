@@ -66,6 +66,9 @@ pub(super) fn print(args: &[String]) -> Result<()> {
             "  ev assistant\n  ev assistant --remote xps \"what is using the disk?\"\n  ev show --answer assistant"
         }
         Some("top") => "  ev top --once",
+        Some("volumes") => {
+            "  ev volumes\n  ev volumes show HANDLE\n  ev volumes export HANDLE > work.tar"
+        }
         Some("lisp") => {
             "  ev lisp run -e '(map x [1 2 3] (* x x))'\n  ev lisp tools read_file\n  ev lisp check -f program.lisp\n  ev lisp debug -e '(+ 20 22)' -ex continue -ex reverse-step"
         }
