@@ -56,6 +56,7 @@ package final class Page: Identifiable {
 @MainActor @Observable
 package final class Notebook {
     package let daemon: Daemon
+    private let outbox: Outbox
     package private(set) var catalog: Catalog?
     package private(set) var selection: AssistantID = .primary
     package private(set) var page: Page?
@@ -70,6 +71,8 @@ package final class Notebook {
 
     package init(daemon: Daemon = Daemon()) {
         self.daemon = daemon
+        let root = URL(filePath: daemon.socket).deletingLastPathComponent()
+        outbox = Outbox(directory: root.appending(path: "assistant-outbox"))
     }
 
     package var title: String {
@@ -174,7 +177,7 @@ package final class Notebook {
     private func show(_ chapter: Chapter) {
         guard !suspended, chapter.owner == selection, let domain = catalog?.host.owner else { return }
         let target = Target(domain: domain, chapter: chapter)
-        let draft = drafts[target] ?? Draft(target: target)
+        let draft = drafts[target] ?? Draft(target: target, outbox: outbox)
         drafts[target] = draft
         chapters[selection] = chapter
         page = Page(chapter: chapter, draft: draft)

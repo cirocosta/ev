@@ -60,7 +60,7 @@ struct Composer: View {
             }
         }
         .confirmationDialog("Edit Unconfirmed Message?", isPresented: $editingUnconfirmed) {
-            Button("Edit as a New Message", role: .destructive) { draft.edit() }
+            Button("Edit as a New Message", role: .destructive) { Task { await draft.edit() } }
         } message: {
             Text("The original may have been delivered. Sending the edited text can start a second turn.")
         }
@@ -155,7 +155,7 @@ struct Composer: View {
             if draft.needsControl {
                 Text(matches ? "Another client has control." : "This chapter changed. Check the draft before sending.")
                 HStack {
-                    Button("Keep Editing") { draft.edit() }
+                    Button("Keep Editing") { Task { await draft.edit() } }
                     if matches {
                         Button("Take Control and Send") { Task { await draft.confirm(view, via: book.daemon) } }
                     }
