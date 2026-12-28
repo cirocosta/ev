@@ -170,9 +170,11 @@ func `vertical scrolling over wide blocks moves the conversation`(kind: String, 
 
     let bottom = scroll.contentView.bounds.minY
     try #require(bottom > 0)
+    // Use a discrete wheel. Coalescing pixel deltas polls the window
+    // server and can stop the Swift test runner's main run loop.
     let event = try #require(CGEvent(
         scrollWheelEvent2Source: nil,
-        units: .pixel, wheelCount: 2, wheel1: horizontal ? 0 : 6, wheel2: horizontal ? -6 : 0, wheel3: 0,
+        units: .line, wheelCount: 2, wheel1: horizontal ? 0 : 1, wheel2: horizontal ? -1 : 0, wheel3: 0,
     ))
     event.location = point
     try view.scrollWheel(with: #require(NSEvent(cgEvent: event)))
