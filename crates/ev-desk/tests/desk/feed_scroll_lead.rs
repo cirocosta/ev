@@ -81,3 +81,66 @@ fn typing_ends_the_lead_of_a_feed_scroll() {
     rig.send(Event::Text(TextEvent::Commit("x".into()), Time::default()));
     assert_eq!(lead(&rig), USUAL);
 }
+
+/// Lets the lead of an earlier scroll run out.
+fn rest(rig: &mut Rig) {
+    rig.script.advance(Duration::from_millis(150));
+    rig.send(Event::Visibility(true));
+    rig.frame_once();
+    assert_eq!(lead(rig), USUAL);
+}
+
+#[test]
+fn a_wheel_against_an_end_keeps_the_usual_lead() {
+    let (mut rig, feed) = fixture(SLOW);
+    // positive deltas move toward the top
+    for outward in [24., -24.] {
+        wheel(&mut rig, feed, outward * 10_000.);
+        rig.nudge();
+        // the rows near the end replaced their estimates: go to the true end
+        wheel(&mut rig, feed, outward * 10_000.);
+        rig.nudge();
+        rest(&mut rig);
+
+        let end = scrolled(&mut rig);
+        wheel(&mut rig, feed, outward);
+        rig.frame_once();
+        assert_eq!(scrolled(&mut rig), end);
+        assert_eq!(lead(&rig), USUAL, "outward {outward}");
+
+        wheel(&mut rig, feed, -outward);
+        assert!(rig.frame_once());
+        assert_ne!(scrolled(&mut rig), end);
+        assert_eq!(lead(&rig), SCROLLING, "inward from {outward}");
+        rest(&mut rig);
+    }
+}
+
+#[test]
+fn an_interrupt_before_the_frame_cancels_the_wheels_lead() {
+    let (mut rig, feed) = fixture(SLOW);
+    let before = scrolled(&mut rig);
+    wheel(&mut rig, feed, 24.);
+    rig.send(Event::Text(TextEvent::Commit("x".into()), Time::default()));
+    assert!(rig.frame_once());
+    assert_ne!(scrolled(&mut rig), before);
+    assert_eq!(lead(&rig), USUAL);
+}
+
+#[test]
+fn a_move_that_no_wheel_made_keeps_the_usual_lead() {
+    let (mut rig, feed) = fixture(SLOW);
+    wheel(&mut rig, feed, 240_000.);
+    rig.nudge();
+    wheel(&mut rig, feed, 240_000.);
+    rig.nudge();
+    rest(&mut rig);
+    let top = scrolled(&mut rig);
+    // clamped, then the view moves for another reason in the same frame
+    wheel(&mut rig, feed, 24.);
+    let feed = rig.desk().feed().unwrap();
+    feed.view().surface_mut().scroll_by(200.);
+    assert!(rig.frame_once());
+    assert_ne!(scrolled(&mut rig), top);
+    assert_eq!(lead(&rig), USUAL);
+}
