@@ -152,7 +152,8 @@ fn execute(work: Work, cancel: &AtomicBool, demanded: Instant) -> Observation {
     let finished = Instant::now();
     let finished_at = chrono::Utc::now().into();
     Observation {
-        interrupted: result.cancelled,
+        // A joined worker reported an outcome, even if cancelled.
+        interrupted: false,
         result,
         data,
         run: Some(Run {
@@ -249,7 +250,10 @@ fn run_with(
             active -= 1;
             reservations.complete();
             let admission = &admissions[index];
-            if observation.result.failed && !observation.interrupted {
+            if observation.result.failed
+                && !observation.result.cancelled
+                && !observation.interrupted
+            {
                 let message = format!(
                     "{} failed: {}",
                     admission.call.name,
