@@ -128,7 +128,7 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     private var measurement: Measurement?
     // Unseen rows keep estimates. On resize a previous measurement is
     // still useful until the reader gets close enough to rewrap the row.
-    private var heights: [Int: (key: Measurement, height: CGFloat)] = [:]
+    private var heights: [Int: (key: Measurement, height: CGFloat, attached: Bool)] = [:]
     private var prepared: [Int: NSView] = [:]
 
     /// Code and tables pan sideways. Let the conversation handle the
@@ -332,7 +332,9 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     }
 
     private func height(_ row: Int, key: Measurement, changes: inout IndexSet) -> CGFloat {
-        if let cached = heights[row], cached.key == key {
+        if let cached = heights[row], cached.key == key,
+           cached.attached || table.view(atColumn: 0, row: row, makeIfNecessary: false)?.window == nil
+        {
             return cached.height
         }
         let cell: NSView
@@ -348,7 +350,7 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         if value != heights[row]?.height ?? table.rowHeight {
             changes.insert(row)
         }
-        heights[row] = (key, value)
+        heights[row] = (key, value, cell.window != nil)
         return value
     }
 
@@ -369,6 +371,14 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
 
     func tableView(_: NSTableView, shouldSelectRow _: Int) -> Bool {
         false
+    }
+
+    func tableView(_: NSTableView, didAdd _: NSTableRowView, forRow row: Int) {
+        // A prepared host can measure differently before it joins the
+        // window. Revisit that provisional height once it is attached.
+        if heights[row]?.attached == false {
+            needsLayout = true
+        }
     }
 
     func tableView(_: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
