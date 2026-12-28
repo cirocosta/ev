@@ -906,6 +906,9 @@ fn produces(op: Op) -> bool {
             | Op::BranchFalse(_)
             | Op::BranchTrue(_)
             | Op::Start(_)
+            // the only jump with a stop is a map that may batch its reads.
+            | Op::Jump(_)
+            | Op::BatchMap(..)
             | Op::Invoke(_)
             | Op::Return
             | Op::End

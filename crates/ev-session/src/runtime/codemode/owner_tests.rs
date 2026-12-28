@@ -1059,23 +1059,48 @@ fn mixed_reads_reserve_capacity_per_tool_kind() {
     let (tools, _open) = github_tools(&fixture.root);
     let offered = tools.specs();
     let mut host = Host::new(&fixture.session, &tools, "outer", &offered, &fixture.cancel);
-    let requests = ["read_file", READ]
-        .into_iter()
-        .enumerate()
-        .map(|(index, name)| coordinator::Request {
-            recipe: u32::try_from(index).unwrap(),
-            call: ToolCall {
-                id: format!("mixed-{index}"),
-                name: name.into(),
-                arguments: json!({}),
-            },
-            work: Box::new(|_| (ToolResult::default(), Data::FromText, None)),
-        })
-        .collect();
-    assert_eq!(
-        host.resolve_prepared(requests, coordinator::Demand::new(0, 1024))
-            .unwrap()
-            .len(),
-        2
-    );
+    for (round, busy, free) in [(0, "read_file", READ), (1, READ, "read_file")] {
+        let config = &fixture.session.config;
+        let budget = if busy == READ {
+            &config.remote_read_budget
+        } else {
+            &config.read_budget
+        };
+        let held: Vec<_> = std::iter::from_fn(|| budget.try_start()).collect();
+        assert!(!held.is_empty());
+        let (started, order) = mpsc::channel();
+        let requests = ["read_file", READ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let started = started.clone();
+                coordinator::Request {
+                    recipe: round * 2 + u32::try_from(index).unwrap(),
+                    call: ToolCall {
+                        id: format!("mixed-{round}-{index}"),
+                        name: name.into(),
+                        arguments: json!({}),
+                    },
+                    work: Box::new(move |_| {
+                        started.send(name).unwrap();
+                        (ToolResult::default(), Data::FromText, None)
+                    }),
+                }
+            })
+            .collect();
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                let first = order.recv_timeout(WATCHDOG);
+                let early = order.recv_timeout(Duration::from_millis(50));
+                drop(held);
+                assert_eq!(first, Ok(free));
+                assert!(early.is_err(), "{early:?} started without a permit");
+                assert_eq!(order.recv_timeout(WATCHDOG), Ok(busy));
+            });
+            let replies = host.resolve_prepared(requests, coordinator::Demand::new(0, 1024));
+            assert_eq!(replies.unwrap().len(), 2);
+        });
+    }
+    drop(host);
+    fixture.finish();
 }
