@@ -123,7 +123,8 @@ ask the model to review the changes.
 
 ### Implement the plan
 
-Use **Recheck plan** if the saved file and the presented version differ.
+Click the refresh icon (**Recheck plan**) if the saved file differs
+from the version the model presented.
 Choose **Implement until complete** when the version you reviewed is
 ready. If a later edit prevents the start, check the file again.
 
@@ -191,11 +192,13 @@ the file. Use the same command to return to the source.
   editor draft intact. A failed read can leave the last rendering on
   screen. Closing the editor leaves the preview on the saved file.
 * **Pictures** in Markdown resolve relative to the document inside the
-  owning workspace. Desk can read PNG, JPEG, GIF and WebP there. It
-  does not fetch web images. Open a child session in its own tab to
+  owning workspace. Desk previews up to eight distinct image paths per
+  document (PNG, JPEG, GIF or WebP). It does not fetch web images.
+  Open a child session in its own tab to
   see its workspace images. Click a picture to zoom. Esc returns.
 * **JSON** uses the same tab and the current draft. Click an object or
-  array header to fold it. Choose **Edit** for the full text. The limits
+  array header to fold it. Choose **Edit** or, on a read-only file,
+  **Source** for the full text. The limits
   are 2.5 MiB, 10,000 display rows and 64 container levels. A large
   `.json` document can fail as a whole. For `.jsonl` and `.ndjson`,
   Desk shows complete records up to the limit and marks invalid lines.
