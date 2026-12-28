@@ -205,7 +205,15 @@ fn command_help_shows_only_the_requested_topic_offline() {
     );
     // what the full reference says of a command is in its own help too
     let schedules = String::from_utf8(run(&["help", "schedules"])).unwrap();
-    for note in ["RFC 3339", "must be reconciled"] {
+    for note in [
+        "RFC 3339",
+        "must be reconciled",
+        "at least 60 seconds",
+        "366 days",
+        "tickers only",
+        "interval.revision",
+        "ev schedules list --kind timer",
+    ] {
         assert!(schedules.contains(note), "{note}: {schedules}");
     }
     let close = String::from_utf8(run(&["help", "close"])).unwrap();
