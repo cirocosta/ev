@@ -43,7 +43,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
             ),
             (
                 "/close",
-                "Closes this session and exits the terminal client.",
+                "Closes this session and deletes its --input workspace.",
             ),
         ],
     ),

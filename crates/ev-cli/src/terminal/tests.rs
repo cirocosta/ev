@@ -976,7 +976,7 @@ fn slash_hints_follow_the_draft_only_at_an_idle_prompt() {
     ui.draft.set("/close");
     assert_eq!(
         ui.status(80),
-        "/close  ·  Closes this session and exits the terminal client."
+        "/close  ·  Closes this session and deletes its --input workspace."
     );
     ui.draft.set("/clo");
     assert_eq!(ui.status(12), "/close");
