@@ -58,6 +58,12 @@ returned handle for `sh1`.
 {"action":"poll","id":"sh1","yield_ms":5000}
 ```
 
+Poll until `running` is false, then check `exit_code`. Each response
+contains only new output. A running command can report zero bytes.
+To count bytes, sum `facts.shell.output_bytes` across the run and its
+polls. This counts the original bytes even if decoding replaced some
+characters.
+
 `{"action":"list"}` lists handles. In an assistant, a handle such as
 `1:sh2` belongs to chapter 1. Keep the prefix when polling from a later
 chapter. Closing the process does not undo effects already visible
@@ -92,6 +98,9 @@ Use the returned path. The MIME type can determine the extension.
 | Wait for a decision | `ask` pauses the turn for a reply. |
 | Keep working while the person decides | `ask_async` posts a durable question card. |
 | Give a worker a bounded task | `subagent` starts or follows a child session. |
+
+When a turn ends with `done`, ev finishes the active step in the
+last successful checklist from that turn. Pending steps stay open.
 
 A child has its own conversation. Specify the directory, work, allowed
 changes and evidence to return. Two workers in the same directory share
