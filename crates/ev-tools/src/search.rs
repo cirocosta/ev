@@ -8,7 +8,10 @@ use serde::Deserialize;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    mpsc,
+};
 
 /// A content search skips a larger file.
 const MAX_SEARCHED: u64 = 4 << 20;
@@ -118,10 +121,9 @@ pub(crate) fn prepared_grep(
             let Some(text) = skipped.read(path) else {
                 return Ok(true);
             };
-            if prefilter
-                .as_ref()
-                .is_some_and(|matcher| !text.contains('\r') && !matcher.is_match(&text))
-            {
+            if prefilter.as_ref().is_some_and(|matcher| {
+                memchr::memchr(b'\r', text.as_bytes()).is_none() && !matcher.is_match(&text)
+            }) {
                 return Ok(true);
             }
             let mut first = true;
@@ -369,7 +371,7 @@ pub(crate) fn grep(
             // one pass over the file rules out most of them; files it
             // admits are checked line by line as before.
             if let Some(prefilter) = &prefilter
-                && !text.contains('\r')
+                && memchr::memchr(b'\r', text.as_bytes()).is_none()
                 && !prefilter.is_match(&text)
             {
                 return Ok(vec![]);
@@ -478,19 +480,19 @@ fn collect(
     let limit = if limit == 0 { 200 } else { limit };
     let mut lines: Vec<Hit> = Vec::new();
     let mut facts = SearchFacts::default();
+    let batched = batch > 1 && root.is_dir();
     // the count reads cgroup limits, so ask once per search.
-    let workers = if batch > 1 {
+    let workers = if batched {
         std::thread::available_parallelism()
             .map_or(1, std::num::NonZero::get)
             .min(4)
     } else {
         1
     };
-    let mut pending: Vec<(String, PathBuf)> = Vec::with_capacity(batch);
-    let mut take = |pending: &mut Vec<(String, PathBuf)>| -> Result<bool> {
+    let mut take = |files: &[(String, PathBuf)]| -> Result<bool> {
         let cap = limit.saturating_add(1);
         let needed = limit.saturating_sub(lines.len()).saturating_add(1);
-        for found in match_all(pending, workers, cap, needed, &matching)? {
+        for found in match_all(files, workers, cap, needed, &matching)? {
             if !found.is_empty() && lines.len() < limit {
                 facts.files += 1;
             }
@@ -501,19 +503,14 @@ fn collect(
                 return Ok(false);
             }
         }
-        pending.clear();
         Ok(true)
     };
-    let mut going = true;
-    walk(root, cancelled, &mut |relative, path| {
-        pending.push((relative.into(), path.into()));
-        if pending.len() >= batch {
-            going = take(&mut pending)?;
-        }
-        Ok(going)
-    })?;
-    if going {
-        take(&mut pending)?;
+    if batched {
+        walk_ahead(root, cancelled, batch, take)?;
+    } else {
+        walk(root, cancelled, &mut |relative, path| {
+            take(&[(relative.into(), path.into())])
+        })?;
     }
     lines.truncate(limit);
     facts.matches = lines.len() as u64;
@@ -549,6 +546,37 @@ fn collect(
         },
         data,
     ))
+}
+/// Walk on another thread, so the next batch of files is ready when `take`
+/// is done with one. It stops soon after `take` wants no more.
+fn walk_ahead(
+    root: &Path,
+    cancelled: &AtomicBool,
+    batch: usize,
+    mut take: impl FnMut(&[(String, PathBuf)]) -> Result<bool>,
+) -> Result<()> {
+    std::thread::scope(|scope| {
+        let (batches, walked) = mpsc::sync_channel(1);
+        let walking = scope.spawn(move || {
+            let mut files = Vec::with_capacity(batch);
+            walk(root, cancelled, &mut |relative, path| {
+                files.push((relative.into(), path.into()));
+                if files.len() < batch {
+                    return Ok(true);
+                }
+                let files = std::mem::replace(&mut files, Vec::with_capacity(batch));
+                Ok(batches.send(files).is_ok())
+            })?;
+            let _ = batches.send(files);
+            Ok(())
+        });
+        for files in walked {
+            if !take(&files)? {
+                return Ok(());
+            }
+        }
+        walking.join().expect("search walk")
+    })
 }
 fn match_all(
     files: &[(String, PathBuf)],
@@ -740,7 +768,7 @@ mod tests {
 
     #[test]
     fn an_earlier_chunk_can_retire_matching_in_a_later_chunk() {
-        use std::sync::{Mutex, mpsc};
+        use std::sync::Mutex;
         use std::time::Duration;
 
         let files: Vec<_> = (0..8)
@@ -819,7 +847,7 @@ mod tests {
 
     #[test]
     fn a_later_worker_proof_keeps_earlier_worker_hits_in_order() {
-        use std::sync::{Mutex, mpsc};
+        use std::sync::Mutex;
         use std::time::Duration;
 
         let files: Vec<_> = (0..8)
@@ -923,6 +951,41 @@ mod tests {
         assert_eq!(late["limited"], true);
         late["limited"] = false.into();
         assert_eq!(late, exact);
+    }
+
+    /// The files skipped are those of the batch that reaches the limit, not
+    /// of any walked ahead of it.
+    #[test]
+    fn a_limited_search_counts_skips_through_its_last_batch() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        for index in 0..GREP_BATCH * 5 {
+            let text = if index == GREP_BATCH + 1 {
+                "hit\nhit"
+            } else {
+                "\0"
+            };
+            fs::write(root.join(format!("{index:04}")), text).unwrap();
+        }
+        let args = GrepArgs {
+            query: "hit".into(),
+            path: String::new(),
+            include: String::new(),
+            limit: 1,
+        };
+        let cancelled = AtomicBool::new(false);
+        let (_, data) = grep(root, &args, &cancelled, Returns::Data).unwrap();
+        assert_eq!(
+            data.unwrap(),
+            serde_json::json!({
+                "matches": [{"path": "0129", "line": 1, "text": "hit"}],
+                "limited": true,
+                "skipped": GREP_BATCH * 2 - 1,
+            })
+        );
+        cancelled.store(true, Ordering::Release);
+        let error = grep(root, &args, &cancelled, Returns::Text).unwrap_err();
+        assert_eq!(error.to_string(), INTERRUPTED);
     }
 
     #[test]
