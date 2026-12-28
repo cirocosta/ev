@@ -267,8 +267,7 @@ pub(crate) fn create_session(call: Call) -> Pending {
 }
 fn start_session(call: &Call) -> Reply {
     let app = &call.app;
-    crate::sessions::refuse_project_id(call)?;
-    crate::sessions::refuse_restriction(call)?;
+    crate::sessions::refuse_retired_create_fields(call)?;
     let mut request: Value = call.decode(&["id", "inputs", "settings", "env", "labels"])?;
     // a network caller must not read server directories, whether named
     // as one or as a local Git repository.
