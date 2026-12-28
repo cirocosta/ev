@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use ev_lisp::debug::Debugger;
 use ev_lisp::record::{Recorder, Replay};
-use ev_protocol::model::ToolCall;
+use ev_protocol::model::{ToolCall, ToolSpec};
 use ev_tools::codemode::{self, Data, DeferredCall, Host, Program, Reply, ResolvedReply};
 use ev_tools::{ToolResult, ToolSet};
 
@@ -207,12 +207,44 @@ fn recording(path: &str) -> Result<Replay> {
     Replay::parse(&text).map_err(|error| Error::Message(format!("{path}: {error}")))
 }
 
+fn tools(args: &[String]) -> Result<()> {
+    if args.iter().any(|arg| crate::args::help_flag(arg)) {
+        return Err(Error::Help);
+    }
+    let mut out = std::io::stdout().lock();
+    let local = Local::new(None)?;
+    match args {
+        [] => {
+            for tool in local.offered {
+                writeln!(out, "{}", tool.name)?;
+            }
+        }
+        [name] => {
+            let tool = local
+                .offered
+                .iter()
+                .find(|tool| tool.name == *name)
+                .ok_or_else(|| {
+                    Error::Usage(format!("unknown local tool {name:?}; run ev lisp tools"))
+                })?;
+            if out.is_terminal() {
+                writeln!(out, "{:#}", tool.parameters)?;
+            } else {
+                writeln!(out, "{}", tool.parameters)?;
+            }
+        }
+        _ => return Err(Error::Usage("ev lisp tools takes at most one name".into())),
+    }
+    Ok(())
+}
+
 pub fn run(input: &[String]) -> Result<()> {
     const COMMON: &[&str] = &["f", "file", "e", "expression", "cwd"];
     let Some((command, rest)) = input.split_first() else {
         return Err(Error::Help);
     };
     match command.as_str() {
+        "tools" => tools(rest),
         "check" => {
             let options = options(rest, &COMMON[..4])?;
             compile(&source(&options, true)?.text)?;
@@ -257,7 +289,7 @@ pub fn run(input: &[String]) -> Result<()> {
         )?),
         "help" | "--help" | "-h" => Err(Error::Help),
         other => Err(Error::Usage(format!(
-            "unknown ev lisp command {other}; it takes run, check or debug"
+            "unknown ev lisp command {other}; it takes run, check, debug or tools"
         ))),
     }
 }
@@ -404,11 +436,15 @@ fn debug(options: &Options) -> Result<()> {
 /// them from a program, without the session: no journal and no approval.
 struct Local {
     tools: ToolSet,
-    offered: Vec<String>,
+    offered: Vec<ToolSpec>,
     calls: usize,
 }
 
 impl Local {
+    fn forbidden(name: &str) -> bool {
+        codemode::FORBIDDEN.contains(&name) || matches!(name, "get_goal" | "update_goal")
+    }
+
     fn new(cwd: Option<&str>) -> Result<Self> {
         let directory = match cwd {
             Some(cwd) => std::fs::canonicalize(cwd)
@@ -416,7 +452,11 @@ impl Local {
             None => std::env::current_dir()?,
         };
         let tools = ToolSet::new(PathBuf::from(&directory), std::env::vars().collect());
-        let offered = tools.specs().into_iter().map(|tool| tool.name).collect();
+        let offered = tools
+            .specs()
+            .into_iter()
+            .filter(|tool| !Self::forbidden(&tool.name))
+            .collect();
         Ok(Self {
             tools,
             offered,
@@ -425,12 +465,12 @@ impl Local {
     }
 
     fn admit(&mut self, name: &str, arguments: &str) -> std::result::Result<ToolCall, String> {
-        if codemode::FORBIDDEN.contains(&name) || matches!(name, "get_goal" | "update_goal") {
+        if Self::forbidden(name) {
             return Err(format!(
                 "code mode cannot call {name}; call {name} directly instead, outside code mode"
             ));
         }
-        if !self.offered.iter().any(|offered| offered == name) {
+        if !self.offered.iter().any(|tool| tool.name == name) {
             return Err(format!(
                 "unknown or unavailable tool {name:?}; ev lisp offers only this machine's file, search and shell tools"
             ));
@@ -479,7 +519,7 @@ impl Local {
 impl Host for Local {
     fn can_defer(&mut self, name: &str, from_call: bool) -> std::result::Result<bool, String> {
         Ok(!from_call
-            && self.offered.iter().any(|offered| offered == name)
+            && self.offered.iter().any(|tool| tool.name == name)
             && self.tools.can_defer_read(name))
     }
 

@@ -221,6 +221,7 @@ fn option_help_uses_the_command_parser_without_a_home_directory() {
         ("ask", &["ask", "--json", "-h"]),
         ("sessions", &["sessions", "delete", "--yes", "-h"]),
         ("lisp", &["lisp", "run", "--help"]),
+        ("lisp", &["lisp", "tools", "-h"]),
         ("lisp", &["lisp", "check", "-f", "-", "-h"]),
         ("lisp", &["lisp", "debug", "-ex", "step", "-help"]),
         ("view", &["view", "./missing", "-h"]),
@@ -5801,6 +5802,29 @@ fn fails(output: &Output, code: i32, message: &str) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(code), "{stderr}");
     assert!(stderr.contains(message), "{stderr}");
+}
+
+#[test]
+fn lisp_shows_local_call_arguments_without_starting_a_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let listed = checked(run(root, &["lisp", "tools"]));
+    let names = String::from_utf8(listed.stdout).unwrap();
+    assert!(names.lines().any(|name| name == "read_file"));
+    assert!(!names.lines().any(|name| name == "plan"));
+    for name in names.lines() {
+        let schema = json_result(&checked(run(root, &["lisp", "tools", name])).stdout);
+        assert_eq!(schema["type"], "object");
+        if name == "read_file" {
+            assert_eq!(schema["required"], json!(["path"]));
+            assert_eq!(schema["properties"]["line_count"]["type"], "integer");
+        }
+    }
+    for name in ["plan", "unknown"] {
+        fails(&run(root, &["lisp", "tools", name]), 2, "ev lisp tools");
+    }
+    fails(&run(root, &["lisp", "tools", "a", "b"]), 2, "ev lisp tools");
+    assert!(!root.join("state").exists());
 }
 
 #[test]
