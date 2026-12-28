@@ -2,7 +2,7 @@
 //! and the Codex adapter the encoding of what they sent; each request
 //! still sends the bytes a fresh decode and encoding build.
 use super::*;
-use std::sync::Weak;
+use std::sync::{Weak, atomic::AtomicUsize};
 
 /// Replies in turn, and compares each request with fresh builds.
 #[derive(Clone)]
@@ -359,6 +359,69 @@ fn recovery_keeps_the_usage_its_open_turn_recorded() {
         lock(&session.inner).state.view.usage.input_tokens,
         before.input_tokens + 35
     );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Makes providers of a script, each holding `alive` for as long as it lives.
+struct Lent {
+    script: Script,
+    alive: Arc<()>,
+    made: Arc<AtomicUsize>,
+}
+struct Loan(Script, #[expect(dead_code)] Arc<()>);
+impl Provider for Loan {
+    fn model(&self) -> &'static str {
+        "test-model"
+    }
+    fn complete(
+        &self,
+        request: &Request,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> std::result::Result<Response, Error> {
+        self.0.complete(request, cancel, progress)
+    }
+}
+impl RuntimeFactory for Lent {
+    fn provider(&self, _settings: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
+        self.made.fetch_add(1, Ordering::AcqRel);
+        Ok(Box::new(Loan(self.script.clone(), self.alive.clone())))
+    }
+}
+/// An adapter keeps the encoded history of its calls, so it has to go when
+/// its turn does.
+#[test]
+fn a_turn_ends_with_its_provider_dropped() {
+    let script = Script::default();
+    let alive = Arc::new(());
+    let made = Arc::new(AtomicUsize::new(0));
+    let (root, manager, session) = fixture_with(Arc::new(Lent {
+        script: script.clone(),
+        alive: alive.clone(),
+        made: made.clone(),
+    }));
+    // the test's and the factory's.
+    let gone = || wait(|| Arc::strong_count(&alive) == 2);
+    for (turn, end) in ["answered", "failed", "cancelled", "answered"]
+        .into_iter()
+        .enumerate()
+    {
+        if end == "failed" {
+            *lock(&script.failure) = Some(Error::Protocol("broken".into()));
+        }
+        script.release.store(end != "cancelled", Ordering::Release);
+        let sent = input(end);
+        session.submit("client", sent.clone()).unwrap();
+        if end == "cancelled" {
+            wait(|| script.requests().len() == turn + 1);
+            assert_eq!(Arc::strong_count(&alive), 3);
+            session.interrupt("client", "").unwrap();
+        }
+        wait_for_input_turn(&session, &sent.id);
+        gone();
+        assert_eq!(made.load(Ordering::Acquire), turn + 1, "{end}");
+    }
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
