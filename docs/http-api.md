@@ -95,6 +95,7 @@ unrelated writes. Neither field tells you whether the model succeeded.
 
 An ordinary queued input reserves its ID for the turn it opens. A steer
 targets work already running. A discarded input might never start a turn.
+The CLI can [look up an input and find its turn](scripting.md#find-the-turn-that-took-an-input).
 
 ## Follow the journal
 
