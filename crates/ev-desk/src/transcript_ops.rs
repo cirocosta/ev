@@ -294,8 +294,9 @@ impl Desk {
             out = transcript::show(ui, &styles, marks, floats, page, width, grab);
         });
         #[cfg(target_os = "macos")]
-        if out.scrolled {
-            self.workbench.note_scroll(ui, Resource::View(serial));
+        if out.scrolled && ui.presentation_visible() && self.workbench.list_wheels.eligible(serial)
+        {
+            self.workbench.last_scroll = Some((Resource::View(serial), ui.frame_time().now));
         }
         crate::icons::clip_view_marks(&mut self.mark_clips, self.marks.len(), out.marks);
         if out.retry {

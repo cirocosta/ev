@@ -2120,6 +2120,7 @@ impl App for Desk {
         #[cfg(target_os = "macos")]
         {
             self.workbench.list_wheels.clear();
+            self.workbench.feed_wheels.clear();
             if self.panel.is_none()
                 && let Some(window) = cx.native_window()
             {

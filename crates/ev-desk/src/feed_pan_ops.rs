@@ -142,10 +142,12 @@ impl Desk {
                             && scroll.delta.1 != 0.0
                         {
                             #[cfg(target_os = "macos")]
-                            if tab.data.moves_by(-scroll.delta.1 * unit) {
-                                self.workbench.list_wheels.record(Resource::Session(serial));
-                            }
+                            let before = tab.data.scroll_position();
                             tab.data.view().scroll_by(cx, -scroll.delta.1 * unit);
+                            #[cfg(target_os = "macos")]
+                            self.workbench
+                                .feed_wheels
+                                .moved(serial, tab.data.scroll_position() - before);
                             tab.data.reader_scrolled();
                         }
                     } else if let Some(scene) = scene
