@@ -83,8 +83,8 @@
             let server: Server?
 
             var body: some View {
-                let users = model.blocks.compactMap { block -> UserItem? in
-                    if case let .item(item) = block, case let .user(user) = item.kind {
+                let users = model.lines.compactMap { line -> UserItem? in
+                    if case let .item(item) = line.content, case let .user(user) = item.kind {
                         return user
                     }
                     return nil

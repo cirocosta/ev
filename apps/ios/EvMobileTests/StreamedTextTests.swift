@@ -38,5 +38,6 @@ func streamedTextIsDecodedWhenItIsRead() throws {
     // the answer's record clears it, with its row, in one update.
     try model.receive(element(#"{"seq":2,"type":"message","message":{"role":"assistant","text":"done"}}"#))
     #expect(model.streamedText.isEmpty)
-    #expect(model.blocks.count == 1)
+    #expect(model.lines.count == 1)
+    #expect(model.lines.first?.answer?.text == "done")
 }

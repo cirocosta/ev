@@ -11,8 +11,6 @@ final class SessionModel {
     /// The fold of the stream. Views read the derived values below, so a
     /// streamed token does not re-render the whole history.
     @ObservationIgnored private(set) var transcript = Transcript()
-    /// The feed's rows, rebuilt only when a durable record changes them.
-    private(set) var blocks: [FeedBlock] = []
     /// The feed's rows, one element for each: made here once for each
     /// change of the history, not by the view each time it is drawn.
     private(set) var lines: [FeedLine] = []
@@ -435,9 +433,7 @@ extension SessionModel {
         if rows {
             FrameMeter.note("rows")
             (unpublished, projections) = (false, projections + 1)
-            blocks = transcript.blocks
-            // the lines before the turn that changed are kept.
-            projection.update(blocks, touched: touched)
+            projection.update(transcript, touched: touched)
             lines = projection.lines
             let published = transcript.latestNamedVoice
             if published != spoken.shownThrough {
