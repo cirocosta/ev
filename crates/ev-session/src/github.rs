@@ -154,6 +154,16 @@ struct WatchCache {
 }
 
 impl WatchCache {
+    fn wait_error(&self) -> Option<SessionError> {
+        let left = self.blocked_until?.checked_duration_since(Instant::now())?;
+        let wait = left
+            .as_secs()
+            .saturating_add(u64::from(left.subsec_nanos() != 0));
+        Some(SessionError::unavailable(format!(
+            "GitHub asked this watch to wait. Wait at least {wait} seconds before another request."
+        )))
+    }
+
     fn next_poll(&mut self) {
         self.answers
             .retain(|(_, path, _), (_, used)| path == "/user" || std::mem::take(used));
@@ -723,14 +733,8 @@ impl Service {
                 .await
                 .map_err(transport_error);
         };
-        if let Some(left) = crate::lock(watch)
-            .blocked_until
-            .and_then(|until| until.checked_duration_since(Instant::now()))
-        {
-            let wait = left.as_secs().saturating_add(1);
-            return Err(SessionError::unavailable(format!(
-                "GitHub asked this watch to wait. Wait at least {wait} seconds before another request."
-            )));
+        if let Some(error) = crate::lock(watch).wait_error() {
+            return Err(error);
         }
         let key = (
             credential.to_owned(),
@@ -740,13 +744,10 @@ impl Service {
                 .map(|(k, v)| (k.to_string(), v.clone()))
                 .collect(),
         );
-        let previous = crate::lock(watch)
+        let etag = crate::lock(watch)
             .answers
             .get(&key)
-            .map(|(answer, _)| answer.clone());
-        let mut request = self.github_request(settings, Method::GET, path, query);
-        if let Some(etag) = previous
-            .as_ref()
+            .map(|(answer, _)| answer)
             .filter(|answer| {
                 // A new discussion page changes Link but not the full page's body or ETag.
                 !(answer.next_page().is_none()
@@ -756,24 +757,38 @@ impl Service {
                         })
                     }))
             })
-            .and_then(|answer| answer.headers.get(ETAG))
-        {
+            .and_then(|answer| answer.headers.get(ETAG).cloned());
+        let mut request = self.github_request(settings, Method::GET, path, query);
+        if let Some(etag) = etag {
             request = request.header(IF_NONE_MATCH, etag);
         }
-        let (status, headers, bytes) = Self::send_github(request, None, true)
-            .await
-            .map_err(transport_error)?;
+        let response = send_read(request).await.map_err(|error| {
+            if error.is_connect() {
+                transport_error(Transport::NotSent)
+            } else {
+                transport_error(Transport::Lost(error.without_url().to_string()))
+            }
+        })?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        // Even a dropped body can carry an authoritative backoff in the headers.
+        let bytes = read_bounded(response, 16 << 20).await;
         let answer = Answer {
             status,
             headers,
-            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            body: bytes
+                .as_ref()
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(bytes).ok())
+                .unwrap_or(Value::Null),
         };
         if let (_, Some(until)) = warm::Rate::feedback(&answer) {
             let mut cache = crate::lock(watch);
             cache.blocked_until = cache.blocked_until.max(Some(until));
         }
-        let answer = if status == StatusCode::NOT_MODIFIED
-            && let Some(mut previous) = previous
+        bytes.map_err(|error| transport_error(Transport::Lost(error)))?;
+        if status == StatusCode::NOT_MODIFIED
+            && let Some((previous, used)) = crate::lock(watch).answers.get_mut(&key)
         {
             // Keep pagination metadata when a 304 doesn't repeat it.
             for name in [ETAG, LINK] {
@@ -781,10 +796,9 @@ impl Service {
                     previous.headers.insert(name, value.clone());
                 }
             }
-            previous
-        } else {
-            answer
-        };
+            *used = true;
+            return Ok(previous.clone());
+        }
         if answer.status.is_success() && !answer.body.is_null() && answer.headers.contains_key(ETAG)
         {
             crate::lock(watch)

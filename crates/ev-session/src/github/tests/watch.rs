@@ -84,11 +84,13 @@ fn rate_limited_watches_stop_at_the_deadline_without_polling_again() {
             let reset = chrono::Utc::now().timestamp() + 60;
             Reply::Headers(
                 403,
-                format!("X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: {reset}\r\n"),
+                format!(
+                    "Retry-After: 10\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: {reset}\r\n"
+                ),
                 json!({"message": "API rate limit exceeded"}),
             )
         } else {
-            Reply::Headers(429, "Retry-After: 60\r\n".into(), json!({}))
+            Reply::Raw("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{".into())
         }
     }
     for primary in [false, true] {
@@ -98,7 +100,15 @@ fn rate_limited_watches_stop_at_the_deadline_without_polling_again() {
         let mcp = tools(&fixture, &home);
         let started = Instant::now();
         let error = watch(&mcp, &json!({"seen": "prior", "wait_seconds": 1})).unwrap_err();
-        assert!(error.to_string().contains("Wait at least"), "{error}");
+        let message = error.to_string();
+        let seconds = message
+            .split_once("Wait at least ")
+            .and_then(|(_, hint)| hint.split_whitespace().next())
+            .and_then(|seconds| seconds.parse::<u64>().ok());
+        assert!(
+            matches!(seconds, Some(55..=60)),
+            "primary={primary}: {error}"
+        );
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(fixture.count("GET", PULL), 1, "primary={primary}");
     }
