@@ -253,27 +253,15 @@ mod tests {
     fn a_stalled_body_ends_at_the_wait_the_total_or_the_stop() {
         // ends the test if a deadline or the stop doesn't.
         const WATCHDOG: Duration = Duration::from_secs(30);
+        let short = Duration::from_millis(500);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let (uploading, started) = std::sync::mpsc::channel();
-        // reads each request's head and never its body. Not joined: it may
-        // still wait for a connection that a failed upload never made.
-        std::thread::spawn(move || {
-            let mut open = Vec::new();
-            while let Ok((socket, _)) = listener.accept() {
-                let mut reader = BufReader::new(socket);
-                let path = request(&mut reader).split(' ').nth(1).unwrap().to_owned();
-                open.push(reader);
-                if uploading.send(path).is_err() {
-                    break;
-                }
-            }
-        });
         let data = vec![7u8; 16 << 20];
-        let upload = |path, wait, total, stop: Option<&CancellationToken>| {
+        let upload = |wait, total, stop: &CancellationToken| {
             let head = Head {
                 method: "POST",
-                path,
+                path: "/v1/sessions/s/incarnations/i/blobs",
                 client: "test",
                 unless: None,
             };
@@ -283,32 +271,55 @@ mod tests {
                 progress: &mut |_| {},
             };
             let waits = (wait, Duration::from_secs(5));
-            let start = std::time::Instant::now();
-            let error = send(&origin, "token", &head, Some(body), waits, total, stop)
-                .err()
-                .expect("the server never answers");
-            assert!(start.elapsed() < WATCHDOG, "{path}: {error}");
-            error
+            send(
+                &origin,
+                "token",
+                &head,
+                Some(body),
+                waits,
+                total,
+                Some(stop),
+            )
+            .err()
+            .expect("the server never answers")
         };
-        let began = |path| assert_eq!(started.recv_timeout(WATCHDOG).unwrap(), path);
-        let short = Duration::from_millis(500);
-        // a body adds nothing to the wait the caller gave.
-        let error = upload("/wait", short, None, None);
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        began("/wait");
-        let error = upload("/total", WATCHDOG, Some(short), None);
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        began("/total");
-        let stop = CancellationToken::new();
-        let error = std::thread::scope(|scope| {
-            let uploading = scope.spawn(|| upload("/stop", WATCHDOG, None, Some(&stop)));
-            // stopped by the drop too, if the upload never begins.
-            let _stop = stop.clone().drop_guard();
-            began("/stop");
-            stop.cancel();
-            uploading.join().unwrap()
-        });
-        assert_eq!(error.to_string(), crate::stop::stopped().to_string());
+        for (case, wait, total, cancel) in [
+            // a body adds nothing to the wait the caller gave.
+            ("wait", short, None, false),
+            ("total", WATCHDOG, Some(short), false),
+            ("stop", WATCHDOG, None, true),
+        ] {
+            let stop = CancellationToken::new();
+            let start = Instant::now();
+            let error = std::thread::scope(|scope| {
+                // a failure below ends the upload too, before the scope waits for it.
+                let _stop = stop.clone().drop_guard();
+                let uploading = scope.spawn(|| upload(wait, total, &stop));
+                let socket = loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(error) => assert_eq!(error.kind(), io::ErrorKind::WouldBlock),
+                    }
+                    assert!(start.elapsed() < WATCHDOG, "{case}: no connection");
+                    std::thread::sleep(Duration::from_millis(5));
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket.set_read_timeout(Some(WATCHDOG)).unwrap();
+                // the head and never the body.
+                let _ = request(&mut BufReader::new(&socket));
+                if cancel {
+                    stop.cancel();
+                }
+                uploading.join().unwrap()
+            });
+            let expected = if cancel {
+                crate::stop::stopped()
+            } else {
+                timed_out()
+            };
+            assert_eq!(error.to_string(), expected.to_string(), "{case}");
+            assert!(start.elapsed() < WATCHDOG, "{case}");
+        }
     }
 
     #[test]
