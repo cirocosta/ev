@@ -83,14 +83,13 @@ func whatProjectingALongHistoryCosts(records: Int) throws {
     // what a real append costs now: one more answer on a history whose
     // lines are kept.
     var kept = FeedProjection()
-    kept.update(t.blocks, touched: nil)
+    kept.update(t, touched: nil)
     var appends = Duration.zero
     for n in 0 ..< 10 {
         try apply(#""type":"message","message":{"role":"assistant","text":"One more answer, number \#(n)."}"#)
-        let now = t.blocks
-        appends += clock.measure { kept.update(now, touched: t.touched) }
+        appends += clock.measure { kept.update(t, touched: t.touched) }
     }
-    print("ROWS \(seq) kept lines: \(appends / 10) per append")
+    print("ROWS \(seq) kept lines including grouping: \(appends / 10) per append")
 }
 
 /// A history of `records` records: turns of a message, a few calls with
@@ -132,7 +131,7 @@ private struct LongHistory {
 func whatPublishingAStreamedTurnCosts(records: Int) throws {
     var history = try LongHistory(records)
     var kept = FeedProjection()
-    kept.update(history.transcript.blocks, touched: nil)
+    kept.update(history.transcript, touched: nil)
     var published = kept.lines
     var shown = published
     let clock = ContinuousClock()
@@ -153,7 +152,7 @@ func whatPublishingAStreamedTurnCosts(records: Int) throws {
         let (t, touched) = (history.transcript, history.transcript.touched)
         anew.append(clock.measure { shown = FeedLine.lines(of: t.blocks) })
         keeping.append(clock.measure {
-            kept.update(t.blocks, touched: touched)
+            kept.update(t, touched: touched)
             published = kept.lines
         })
     }

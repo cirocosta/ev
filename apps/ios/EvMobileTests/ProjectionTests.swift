@@ -35,7 +35,7 @@ private struct Told {
         let line = #"{"seq":\#(seq),"time":"\#(time)",\#(body)}"#
         let change = try transcript.apply(JSONDecoder().decode(Event.self, from: Data(line.utf8)))
         guard change.contains(.rows) else { return }
-        kept.update(transcript.blocks, touched: transcript.touched)
+        kept.update(transcript, touched: transcript.touched)
         let (a, b) = (Self.show(kept.lines), Self.show(FeedLine.lines(of: transcript.blocks)))
         if a != b {
             let at = zip(a, b).enumerated().first { $0.element.0 != $0.element.1 }?.offset ?? min(a.count, b.count)
@@ -102,8 +102,32 @@ func keptLinesAreTheLinesMadeAnew() throws {
     #expect(told.checked > 80)
     // and from nothing, as after a replay.
     var fresh = FeedProjection()
-    fresh.update(told.transcript.blocks, touched: nil)
+    fresh.update(told.transcript, touched: nil)
     #expect(Told.show(fresh.lines) == Told.show(FeedLine.lines(of: told.transcript.blocks)))
+}
+
+/// A result can change a run before several kept boundaries. Removing
+/// the last item can put the first change just past the new end.
+@Test
+func regroupingStartsBeforeTheEarliestChangedItem() throws {
+    var told = Told()
+    for n in 0 ..< 8 {
+        try told.input(n)
+        try told.call("c\(n)")
+        try told.say("Answer \(n)")
+    }
+    try told.result("c4")
+    try told.result("c0")
+    try told.preamble("One more file.")
+    try told.apply(#""type":"reasoning","reasoning":{"turn":"t","duration_ms":5000}"#)
+    try told.input(8)
+    try told.call("late")
+    try told.apply(#""type":"voice","voice":{"action":"start"}"#)
+    try told.apply(#""type":"voice","voice":{"action":"end"}"#)
+    #expect(told.transcript.touched == told.transcript.items.count)
+    try told.apply(#""type":"voice","voice":{"action":"utterance","role":"user","text":"run it"}"#)
+    try told.apply(#""type":"input","input":{"id":"v","mode":"steer","voice":{"human":"run it"}}"#)
+    #expect(told.kept.lines.last?.isMessage == true)
 }
 
 /// Every part of a table is laid out as the whole table is: three short

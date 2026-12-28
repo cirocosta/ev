@@ -256,15 +256,14 @@ struct FeedLine: Identifiable {
     static func lines(of blocks: [FeedBlock]) -> [FeedLine] {
         var out: [FeedLine] = []
         out.reserveCapacity(blocks.count)
-        append(blocks, from: 0, to: &out)
+        append(blocks, to: &out)
         return out
     }
 
-    /// Adds the lines of `blocks[start...]` to `out`, which holds the
-    /// lines of the blocks before them.
+    /// Adds the lines of `blocks` to the lines kept before them.
     /// `reached` is told each block's place and the lines made before it.
     fileprivate static func append(
-        _ blocks: [FeedBlock], from start: Int, to out: inout [FeedLine],
+        _ blocks: [FeedBlock], to out: inout [FeedLine],
         reached: (Int, [FeedLine]) -> Void = { _, _ in }
     ) {
         var before = out.last.map(Space.kind(of:))
@@ -277,7 +276,7 @@ struct FeedLine: Identifiable {
             ))
             before = kind
         }
-        for n in start ..< blocks.count {
+        for n in blocks.indices {
             reached(n, out)
             switch blocks[n] {
             case let .work(id, run):
@@ -475,8 +474,7 @@ struct FeedProjection {
     private(set) var bounds: [Bound] = []
 
     struct Bound {
-        /// The message's block, and its place among the items.
-        var block: Int
+        /// The message's place among the transcript items.
         var item: Int
         /// The lines before it.
         var lines: Int
@@ -489,18 +487,17 @@ struct FeedProjection {
         var endsTurn: String?
     }
 
-    /// Projects `blocks`. `touched` is the first item that changed since
+    /// `touched` is the first item that changed since
     /// the lines were last made (`Transcript.touched`); nil makes them all
     /// anew, as after a reset or a replay.
-    mutating func update(_ blocks: [FeedBlock], touched: Int?) {
-        var start = 0
+    mutating func update(_ transcript: Transcript, touched: Int?) {
         var item = 0
         if let touched {
             // the last boundary at or before the change, and one before it.
             let at = bounds.lastIndex { $0.item <= touched } ?? -1
             if at >= 1 {
                 let from = bounds[at - 1]
-                (start, item) = (from.block, from.item)
+                item = from.item
                 lines.removeSubrange(from.lines...)
                 if let output = from.output {
                     lines[output].stamp = from.stamp
@@ -509,7 +506,7 @@ struct FeedProjection {
                 bounds.removeSubrange((at - 1)...)
             }
         }
-        if start == 0 {
+        if item == 0 {
             lines = []
             bounds = []
         }
@@ -518,7 +515,8 @@ struct FeedProjection {
         // another message, when a turn's end between them left no line.
         var afterOutput = true
         var found: [Bound] = []
-        FeedLine.append(blocks, from: start, to: &lines) { n, made in
+        let blocks = transcript.blocks(from: item)
+        FeedLine.append(blocks, to: &lines) { n, made in
             var count = 1
             switch blocks[n] {
             case let .work(_, run):
@@ -529,7 +527,7 @@ struct FeedProjection {
                     if afterOutput {
                         let output = made.lastIndex { !$0.isMessage }
                         found.append(Bound(
-                            block: n, item: item, lines: made.count, output: output,
+                            item: item, lines: made.count, output: output,
                             stamp: output.flatMap { made[$0].stamp }, endsTurn: output.flatMap { made[$0].endsTurn }
                         ))
                     }

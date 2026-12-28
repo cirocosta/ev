@@ -72,6 +72,32 @@ private struct Log {
 /// journaled as an assistant message whose phase is `commentary`
 /// (docs/tools.md, "Tool-run labels"). It labels one run of calls.
 struct PreambleTests {
+    @Test func pendingReasoningDoesNotCrossAMessageBoundary() throws {
+        var log = Log()
+        var starts = [Int]()
+        for n in 0 ..< 4 {
+            try log.think()
+            starts.append(log.transcript.items.count)
+            try log.apply("input", ["id": "i\(n)", "text": "continue", "mode": "queue"])
+            try log.say("Read the file.", phase: "commentary", calls: ["c\(n)"])
+        }
+        func rows(_ blocks: [FeedBlock]) -> [[String]] {
+            blocks.map { block in
+                switch block {
+                case let .item(item): [item.id]
+                case let .work(_, run): run.items.map(\.id)
+                }
+            }
+        }
+        let all = log.transcript.blocks
+        for start in starts {
+            let id = log.transcript.items[start].id
+            let boundary = try #require(all.firstIndex { $0.id == id })
+            #expect(rows(log.transcript.blocks(from: start)) == rows(Array(all[boundary...])))
+        }
+        #expect(log.transcript.blocks(from: log.transcript.items.count).isEmpty)
+    }
+
     @Test func phaseIsDecodedLeniently() throws {
         func message(_ json: String) throws -> Message? {
             let line = #"{"seq":1,"time":"","type":"message","message":\#(json)}"#

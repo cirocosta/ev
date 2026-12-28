@@ -265,6 +265,13 @@ public struct WorkRun: Sendable {
 
 public extension Transcript {
     var blocks: [FeedBlock] {
+        blocks(from: 0)
+    }
+
+    /// Group the suffix as a new feed. To reuse earlier blocks, start at
+    /// a user message. It ends both pending commentary and the prior run.
+    /// - Precondition: start is in 0...items.count.
+    func blocks(from start: Int) -> [FeedBlock] {
         var out: [FeedBlock] = []
         var run: [FeedItem] = []
         // hold attached commentary until we know its first call is visible
@@ -294,7 +301,7 @@ public extension Transcript {
             pending = []
             flush()
         }
-        for item in items {
+        for item in items[start...] {
             switch item.kind {
             case .thinking:
                 pending.append(item)

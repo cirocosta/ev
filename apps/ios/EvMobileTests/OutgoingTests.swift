@@ -8,8 +8,8 @@ import Testing
 
 @MainActor
 func userRows(_ model: SessionModel) -> [String] {
-    model.blocks.compactMap {
-        if case let .item(item) = $0, case let .user(user) = item.kind {
+    model.lines.compactMap {
+        if case let .item(item) = $0.content, case let .user(user) = item.kind {
             user.input.id
         } else {
             nil
@@ -90,7 +90,7 @@ func aReplayBecomesRowsOnceWhenItIsIn() throws {
     for seq in 1 ... 50 {
         try model.receive(recordedInput(String(format: "%032x", seq), seq: UInt64(seq)))
     }
-    #expect(model.blocks.isEmpty)
+    #expect(model.lines.isEmpty)
     #expect(!model.replayed)
     model.receive(liveFrame())
     #expect(model.replayed)
