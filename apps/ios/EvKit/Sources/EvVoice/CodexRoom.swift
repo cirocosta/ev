@@ -44,6 +44,9 @@ public final class CodexRoom {
     /// What polling the room's status costs, for the diagnostics notes;
     /// nil, and not collected, while they are off.
     public private(set) var traffic: LiveRoom.Traffic?
+    /// A hidden window can miss a chapter change. Check on admission
+    /// and on every poll, including silent ones, before enabling capture.
+    var valid: () -> Bool = { true }
     /// The room as the server last described it, and whether its voice
     /// is being heard right now.
     public var changed: (LiveRoom.Snapshot, _ speaking: Bool) -> Void = { _, _ in }
@@ -216,8 +219,11 @@ public final class CodexRoom {
                 return finish("Update ev on this machine to use live voice.")
             }
             confirmedCapture = epoch
+            guard valid() else { return end() }
             trace?.note("room admitted state=\(first.state.rawValue) generation=\(first.generation)")
             changed(first, false)
+            // The client can close the room from the admission callback.
+            guard !over else { return }
             let out = link.socket(key)
             socket = out
             wire(to: out)
@@ -339,6 +345,7 @@ public final class CodexRoom {
 
     private func adopt(_ snapshot: LiveRoom.Snapshot) {
         guard !over else { return }
+        guard valid() else { return end() }
         media.adopt(snapshot.epoch, audio: audio)
         // joined, unmuted and confirmed, and the system's sound still ours:
         // a server that has not heard of an interruption keeps saying the
@@ -358,7 +365,9 @@ public final class CodexRoom {
     private var controls: Task<Void, Never>?
     private var confirmedCapture: UInt64?
     private var muteRevision: UInt64 = 0
+}
 
+extension CodexRoom {
     private func setCapture(_ epoch: UInt64?) {
         media.captureEpoch = epoch
         // the latched value, for the sound too: none once the sound is lost,
@@ -434,6 +443,7 @@ extension CodexRoom {
         // room itself, is not kept by a room that is over.
         let ended = ended
         self.ended = { _ in }
+        valid = { false }
         changed = { _, _ in }
         ended(reason)
     }

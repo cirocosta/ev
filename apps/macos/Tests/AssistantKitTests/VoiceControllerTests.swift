@@ -238,6 +238,51 @@ func waitForAudio(sourceLocation: SourceLocation = #_sourceLocation, _ ready: ()
     #expect(sound.current.opens == 1 && sound.current.stops == 1)
 }
 
+@Test @MainActor func `leaving a background call shuts capture before releasing the room`() async throws {
+    let page = try PageAudio()
+    let sound = CallFixture()
+    let voice = withSound(sound)
+    voice.join(page.context(using: sound))
+    try await waitForAudio { sound.captureEpoch != nil }
+    voice.deactivate()
+    try #require(voice.connected && sound.captureEpoch != nil)
+    voice.leave()
+    #expect(!voice.busy && voice.owner == nil && sound.captureEpoch == nil && sound.current.stops == 1)
+    try await waitForAudio { sound.current.ends == 1 }
+}
+
+@Test @MainActor func `a silent background call follows the chapter even without a visible window`() async throws {
+    let page = try PageAudio()
+    let sound = CallFixture()
+    let voice = withSound(sound)
+    defer { voice.leave() }
+    voice.join(page.context(using: sound))
+    try await waitForAudio { sound.captureEpoch != nil }
+    voice.call.toggleMute()
+    try await waitForAudio { sound.current.muted }
+    voice.deactivate()
+    page.visible = false
+    try await waitForAudio { sound.current.ends == 1 }
+    #expect(!voice.busy && sound.current.stops == 1)
+}
+
+@Test @MainActor func `a caption that ends its own room cannot start audio or repopulate the preview`() async throws {
+    let page = try PageAudio()
+    let sound = CallFixture()
+    let voice = withSound(sound)
+    let user = #"{"id":"t1","role":"user","text":"Hello","final":true}"#
+    let reply = #"{"id":"t2","role":"assistant","text":"Hi","final":false}"#
+    let lines = try JSONDecoder().decode([LiveRoom.Line].self, from: Data("[\(user),\(reply)]".utf8))
+    sound.state.withLock { $0.lines = lines }
+    voice.call.start(
+        room: VoiceEndpoint(link: sound, microphone: nil), session: page.draft.target.session,
+        hold: { _ in voice.leave() }, report: { _ in },
+    )
+    try await waitForAudio { sound.current.ends == 1 && !voice.busy }
+    #expect(voice.call.partials.isEmpty && voice.call.said.isEmpty)
+    #expect(sound.current.starts == 0 && sound.current.stops == 1)
+}
+
 @Test @MainActor func `a lost connection silences the device and requires an explicit rejoin`() async throws {
     let page = try PageAudio()
     let sound = CallFixture()
