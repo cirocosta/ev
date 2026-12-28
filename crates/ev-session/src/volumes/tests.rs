@@ -1081,7 +1081,7 @@ fn a_session_volume_lives_and_dies_with_its_session() {
     let error = fixture.manager.destroy_volume(&volume).unwrap_err();
     // the words must not read as a command: ev delete X is a prompt.
     assert!(!error.to_string().contains("delete session"), "{error}");
-    assert!(error.to_string().contains("the viewer"), "{error}");
+    assert!(error.to_string().contains("ev close discards"), "{error}");
     fixture.close(&session);
     drop(session);
     fixture.manager.delete(&id).unwrap();

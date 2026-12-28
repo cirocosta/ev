@@ -1155,7 +1155,8 @@ impl Manager {
             && self.path(owner).exists()
         {
             return Err(SessionError::conflict(format!(
-                "session {owner} owns this volume, which goes when that session is deleted with ev sessions delete or the viewer"
+                "session {owner} owns this volume. ev close discards its workspace. \
+                 ev sessions delete also removes volumes retained by older archives"
             )));
         }
         Ok(())
