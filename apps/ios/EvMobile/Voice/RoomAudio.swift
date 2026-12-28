@@ -136,13 +136,13 @@ final class RoomAudio: @unchecked Sendable {
             changes = NotificationCenter.default.addObserver(
                 forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
             ) { [weak self] _ in
-                self?.setup.async {
+                self?.setup.async { [weak self] in
                     guard let self, !self.ended.withLock({ $0 }) else { return }
                     self.tally.withLock { $0.restarts += 1 }
                     do {
-                        try self.run(wire: wire, speaker: speaker)
+                        try run(wire: wire, speaker: speaker)
                     } catch {
-                        self.failed?("Live voice lost its microphone or speaker: \(error.localizedDescription)")
+                        failed?("Live voice lost its microphone or speaker: \(error.localizedDescription)")
                     }
                 }
             }
