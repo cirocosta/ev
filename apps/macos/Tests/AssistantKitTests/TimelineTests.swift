@@ -85,6 +85,42 @@ import Testing
     #expect(selectableText(cell)?.stringValue == "Corrected.")
 }
 
+@MainActor @Test(arguments: [510.0, 900.0])
+func `changing a caption leaves the selected paragraph alone`(width: CGFloat) throws {
+    let reader = try Reader()
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: width, height: 420),
+        styleMask: .borderless, backing: .buffered, defer: false,
+    )
+    defer { window.contentView = nil }
+    window.contentView = reader.scroll
+    let line = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"Keep this selection."}}"#
+    let key = LiveRoom.LineKey(room: LiveRoom.Identity(room: "r", generation: 1), id: "t1")
+    try reader.append(
+        [reader.sample.start, line, reader.sample.live].joined(separator: "\n"),
+        captions: [VoiceCaption(key: key, text: "Hello")],
+    )
+    window.displayIfNeeded()
+    let table = reader.table
+    let paragraph = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+    let field = try #require(selectableText(paragraph))
+    let checkSelection = try field.select("this")
+    let caption = try #require(table.view(atColumn: 0, row: 1, makeIfNecessary: true))
+    let initial = table.rect(ofRow: 1).height
+    for words in ["Hello again", String(repeating: "This transcript wraps. ", count: 10), "Done"] {
+        try reader.speak(VoiceCaption(key: key, text: words))
+        window.displayIfNeeded()
+        #expect(reader.cell(0) == ObjectIdentifier(paragraph))
+        #expect(reader.cell(1) == ObjectIdentifier(caption))
+        #expect(selectableText(paragraph)?.view === field.view)
+        try checkSelection()
+        #expect(selectableText(caption)?.stringValue == words)
+        let height = table.rect(ofRow: 1).height
+        #expect(height == ceil(caption.fittingSize.height))
+        #expect(words.count > 20 ? height > initial : height == initial)
+    }
+}
+
 @MainActor @Test(arguments: [true, false])
 func `saving a spoken line preserves the feed position and bubble size`(mine: Bool) throws {
     let reader = try Reader()
