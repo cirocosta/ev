@@ -416,14 +416,13 @@ impl Atspi {
                 if windows.len() >= 256 {
                     return Err(Failure::new("LIMIT_EXCEEDED", "too many windows"));
                 }
-                let object: Object = self.call(
-                    &app,
-                    ACCESSIBLE,
-                    "GetChildAtIndex",
-                    &(i32::try_from(index).map_err(error)?,),
-                )?;
-                let object = self.owner(&object)?;
-                let id = self.remember(&object, &object)?;
+                let id = match self.remember_window(&app, index) {
+                    Ok(id) => id,
+                    // the app is busy, starting or closing. the others still list.
+                    Err(e) if e.code == "TIMEOUT" => break,
+                    Err(e) if e.reset || e.code == "LIMIT_EXCEEDED" => return Err(e),
+                    Err(_) => continue,
+                };
                 if let Ok(mut node) = self.node(&id) {
                     // the bus connection's pid, which X11 correlation also
                     // requires to equal the client's _NET_WM_PID.
@@ -434,6 +433,12 @@ impl Atspi {
             }
         }
         serde_json::to_value(windows).map_err(error)
+    }
+    fn remember_window(&mut self, app: &Object, index: usize) -> Result<String> {
+        let index = i32::try_from(index).map_err(error)?;
+        let object: Object = self.call(app, ACCESSIBLE, "GetChildAtIndex", &(index,))?;
+        let object = self.owner(&object)?;
+        self.remember(&object, &object)
     }
     fn semantic(&mut self, request: &Request, id: &str) -> Result<Value> {
         let identity = self.resolve(id)?;
@@ -855,6 +860,94 @@ pub(super) fn launch_info(app: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zbus::zvariant::{ObjectPath, Value as Variant};
+
+    /// Answers one accessibility call as three apps with a window each would.
+    /// The child of `test.app2` is `second`: `None` never answers.
+    fn answer(bus: &Connection, call: &zbus::Message, second: Option<&str>) -> zbus::Result<()> {
+        const ROOT: &str = "/org/a11y/atspi/accessible/root";
+        let header = call.header();
+        let to = header.destination().unwrap().to_string();
+        let path = header.path().unwrap().to_string();
+        let object = |name, path| (name, ObjectPath::try_from(path).unwrap());
+        match header.member().unwrap().as_str() {
+            "GetNameOwner" => match call.body().deserialize::<String>()?.as_str() {
+                "" => bus.reply_error(&header, "org.freedesktop.DBus.Error.NameHasNoOwner", &""),
+                name => bus.reply(&header, &name),
+            },
+            "GetConnectionUnixProcessID" => bus.reply(&header, &std::process::id()),
+            "GetChildAtIndex" if to == "org.a11y.atspi.Registry" => {
+                let index: i32 = call.body().deserialize()?;
+                let app = ["test.app1", "test.app2", "test.app3"][usize::try_from(index).unwrap()];
+                bus.reply(&header, &object(app, ROOT))
+            }
+            "GetChildAtIndex" if to == "test.app2" => match second {
+                Some(name) => bus.reply(&header, &object(name, "/window")),
+                None => Ok(()),
+            },
+            "GetChildAtIndex" => bus.reply(&header, &object(&to, "/window")),
+            "GetApplication" => bus.reply(&header, &object(&to, ROOT)),
+            "GetRoleName" => bus.reply(&header, &"frame"),
+            "GetState" => bus.reply(&header, &vec![0u32, 0]),
+            "GetInterfaces" => bus.reply(&header, &Vec::<String>::new()),
+            "Get" => {
+                let (_, name): (String, String) = call.body().deserialize()?;
+                let value = match name.as_str() {
+                    "ChildCount" if to == "org.a11y.atspi.Registry" => Variant::from(3),
+                    "ChildCount" => Variant::from(i32::from(path == ROOT)),
+                    "Parent" => Variant::from(object(&to, ROOT)),
+                    "Name" => Variant::from(to.as_str()),
+                    _ => Variant::from(""),
+                };
+                bus.reply(&header, &value)
+            }
+            other => panic!("unexpected call {other}"),
+        }
+    }
+
+    #[test]
+    fn an_app_that_cannot_give_its_window_hides_only_its_own() {
+        let list = |second: Option<&'static str>| {
+            let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+            let guid = zbus::Guid::generate();
+            let (listening, ready) = std::sync::mpsc::channel();
+            let apps = std::thread::spawn(move || {
+                let bus = Builder::async_io_unix_stream(server)
+                    .server(guid)
+                    .unwrap()
+                    .p2p()
+                    .build()
+                    .unwrap();
+                // a call that arrives before the iterator exists is lost.
+                let calls = zbus::blocking::MessageIterator::from(&bus);
+                listening.send(()).unwrap();
+                for call in calls.map_while(std::result::Result::ok) {
+                    answer(&bus, &call, second).unwrap();
+                }
+            });
+            let bus = Builder::async_io_unix_stream(client)
+                .p2p()
+                .method_timeout(Duration::from_millis(300))
+                .build()
+                .unwrap();
+            ready.recv().unwrap();
+            let refs = HashMap::new();
+            let windows = Atspi { bus, refs }.windows().unwrap();
+            apps.join().unwrap();
+            let windows: Vec<Node> = serde_json::from_value(windows).unwrap();
+            windows
+                .into_iter()
+                .map(|window| window.title)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            list(Some("test.app2")),
+            ["test.app1", "test.app2", "test.app3"]
+        );
+        // busy, and closing: a null object has an empty bus name.
+        assert_eq!(list(None), ["test.app1", "test.app3"]);
+        assert_eq!(list(Some("")), ["test.app1", "test.app3"]);
+    }
     #[test]
     fn toolkit_insert_units_are_distinct() {
         assert_eq!(text_units("gtk", "aé😀").unwrap(), 7);

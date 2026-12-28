@@ -27,3 +27,7 @@ nix = { version = "0.31", features = ["signal", "process", "fs"] }
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 x11rb = { version = "0.13", features = ["xtest"] }
 nix = { version = "0.31", features = ["fs"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# a test's own end of an accessibility connection, without a bus.
+zbus = { version = "5.19", default-features = false, features = ["p2p"] }
