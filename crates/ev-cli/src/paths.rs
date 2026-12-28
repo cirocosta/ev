@@ -117,29 +117,7 @@ impl Paths {
             .spawn()?;
         let mut detached = DetachedChild(Some(child));
         let child = detached.0.as_mut().expect("owned detached child");
-        let until = Instant::now() + Duration::from_secs(15);
-        loop {
-            if startup_ready(client)? {
-                return Ok(());
-            }
-            if let Some(status) = child.try_wait()? {
-                // a concurrent launcher may have acquired the daemon lock first.
-                if startup_ready(client)? {
-                    return Ok(());
-                }
-                return Err(Error::Message(format!(
-                    "server exited with {status}; inspect {}",
-                    log_path.display()
-                )));
-            }
-            if Instant::now() >= until {
-                return Err(Error::Message(format!(
-                    "server did not start within 15 seconds; inspect {}",
-                    log_path.display()
-                )));
-            }
-            std::thread::sleep(Duration::from_millis(40));
-        }
+        wait_for_server(client, &log_path, || child.try_wait())
     }
 
     /// Gives `command` where the files of this ev are and, for an app
@@ -202,6 +180,36 @@ impl Paths {
             Err(rustix::io::Errno::WOULDBLOCK) => Ok(false),
             Err(error) => Err(std::io::Error::from(error).into()),
         }
+    }
+}
+
+fn wait_for_server(
+    client: &Client,
+    log_path: &std::path::Path,
+    mut exited: impl FnMut() -> io::Result<Option<std::process::ExitStatus>>,
+) -> Result<()> {
+    let until = Instant::now() + Duration::from_secs(15);
+    loop {
+        if startup_ready(client)? {
+            return Ok(());
+        }
+        if let Some(status) = exited()? {
+            // a concurrent launcher may have acquired the daemon lock first.
+            if startup_ready(client)? {
+                return Ok(());
+            }
+            return Err(Error::Message(format!(
+                "server exited with {status}; inspect {}",
+                log_path.display()
+            )));
+        }
+        if Instant::now() >= until {
+            return Err(Error::Message(format!(
+                "server did not start within 15 seconds; inspect {}",
+                log_path.display()
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(40));
     }
 }
 
@@ -345,6 +353,39 @@ mod tests {
         });
         paths.local("viewer-test", false).unwrap();
         fixture.join().unwrap();
+    }
+
+    #[test]
+    fn incompatible_daemon_that_wins_the_lock_is_rejected() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let paths = in_dir(root.path());
+        let client = paths.client("lock-race");
+        let mut fixture = None;
+        let result = wait_for_server(&client, &root.path().join("server.log"), || {
+            // The first probe has failed. Publish the winner before the fallback probe.
+            let listener = UnixListener::bind(root.path().join("ev.sock"))?;
+            listener.set_nonblocking(true)?;
+            fixture = Some(std::thread::spawn(move || {
+                let body = format!(r#"{{"api":{}}}"#, ev_protocol::API - 1);
+                write!(
+                    accept(&listener, "GET /v1/info").get_mut(),
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }));
+            Ok(Some(std::process::ExitStatus::from_raw(1 << 8)))
+        });
+        fixture.unwrap().join().unwrap();
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            format!(
+                "server started with incompatible API {}",
+                ev_protocol::API - 1
+            )
+        );
     }
 
     #[test]
