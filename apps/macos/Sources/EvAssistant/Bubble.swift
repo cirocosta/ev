@@ -24,6 +24,7 @@ struct Bubble: View {
     let row: ChatRow
     let daemon: Daemon
     let target: Target
+    let review: (AsyncQuestionItem) -> Void
 
     var body: some View {
         switch row.item.kind {
@@ -74,6 +75,18 @@ struct Bubble: View {
             Questions(questions: card.question.questions, replies: card.answer?.answers)
         case let .asyncQuestion(card):
             Questions(questions: card.post.questions, replies: card.answers)
+            switch card.status {
+            case .open, .deliveryInterrupted:
+                Button(card.status == .open ? "Review Question" : "Review Interrupted Answer") { review(card) }
+                    .buttonStyle(.link).frame(maxWidth: .infinity, alignment: .leading)
+            case .replyQueued: Text("Answer queued").font(.callout).foregroundStyle(.secondary)
+            case .closed: Text("Question closed").font(.callout).foregroundStyle(.secondary)
+            case .journaled:
+                if card.deliveryUncertain {
+                    Text("Answer recorded. The turn ended before delivery could be confirmed.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
         case let .spoken(line): Text(line.text).bubble(mine: line.mine)
         case let .notice(text), let .milestone(text):
             Text(text).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
@@ -138,11 +151,17 @@ struct CopyText: View {
     }
 }
 
-private struct Questions: View {
+struct Questions: View {
     let questions: [Query]
     let replies: [Reply]?
 
     var body: some View {
+        // Keep the option indexes local to this card. In the lazy feed
+        // every card otherwise contributes a row with index zero.
+        VStack(spacing: 10) { contents }
+    }
+
+    @ViewBuilder private var contents: some View {
         ForEach(questions.indices, id: \.self) { i in
             let query = questions[i]
             Text(query.question).bubble(mine: false)
