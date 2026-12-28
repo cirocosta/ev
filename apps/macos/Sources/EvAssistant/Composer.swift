@@ -79,7 +79,7 @@ struct Composer: View {
                     }
                 }.foregroundStyle(.secondary).font(.callout)
             }
-            if view.question != nil, focus == .message {
+            if writable, view.question != nil, focus == .message {
                 Text("Press Return to go to the question. Your draft stays here.")
                     .font(.callout).foregroundStyle(.secondary)
             }
@@ -123,7 +123,7 @@ struct Composer: View {
                 .focused($focus, equals: .message)
                 .disabled(draft.pending != nil || draft.busy || view.closed)
                 .onSendReturn {
-                    if view.question != nil {
+                    if writable, view.question != nil {
                         focus = .answer(0)
                     } else {
                         send()
