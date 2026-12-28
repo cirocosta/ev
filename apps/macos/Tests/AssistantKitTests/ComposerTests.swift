@@ -3,6 +3,7 @@ import AppKit
 @testable import EvAssistant
 import EvKit
 import SwiftUI
+import Synchronization
 import Testing
 
 private struct DraftSurface: View {
@@ -170,7 +171,7 @@ func `the composer expands as a line wraps`(width: Double) throws {
     ))
     let editor = try #require(ui.editor as? DraftText)
     var paste: [Data] = []
-    editor.attach = { paste += $0 }
+    editor.attach = { paste += $0.items.indices.compactMap($0.data) }
     let range = NSRange(location: 0, length: 4)
     editor.setSelectedRange(range)
     try #require(board.setData(image, forType: .png))
@@ -273,4 +274,110 @@ func `the composer expands as a line wraps`(width: Double) throws {
     try await Task.sleep(for: .milliseconds(20))
     #expect(draft.notice == nil)
     #expect(!draft.hasContent)
+}
+
+/// A private provider lets us count data requests without inspecting
+/// the system clipboard or creating files.
+private final class PreviewSource: NSObject, NSPasteboardItemDataProvider {
+    private let count = Mutex(0)
+    var requests: Int {
+        count.withLock { $0 }
+    }
+
+    func item() throws -> NSPasteboardItem {
+        let item = NSPasteboardItem()
+        try #require(item.setDataProvider(self, forTypes: [.png]))
+        return item
+    }
+
+    func pasteboard(_: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        count.withLock { $0 += 1 }
+        item.setData(Data([1, 2, 3]), forType: type)
+    }
+}
+
+@MainActor @Test(arguments: [true, false])
+func `text wins even when the image occupies a separate pasteboard item`(imageFirst: Bool) throws {
+    let ui = try DraftWindow(width: 510)
+    defer { ui.window.contentView = nil }
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let provider = PreviewSource()
+    let image = try provider.item()
+    let label = NSPasteboardItem()
+    try #require(label.setString("Count\tTime", forType: .string))
+    try #require(board.writeObjects(imageFirst ? [image, label] : [label, image]))
+    #expect(ui.editor.readSelection(from: board))
+    #expect(ui.draft.text == "Count\tTime")
+    #expect(provider.requests == 0)
+    #expect(ui.draft.notice == nil)
+    #expect(!ui.draft.uploading)
+}
+
+@MainActor @Test func `an unavailable chapter never requests image data`() throws {
+    let ui = try DraftWindow(width: 510)
+    defer { ui.window.contentView = nil }
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let provider = PreviewSource()
+    try #require(board.writeObjects([provider.item()]))
+    ui.type("Keep this")
+    let field = ui.editor
+    field.isEditable = false
+    #expect(field.readablePasteboardTypes.contains(.png))
+    #expect(!field.readSelection(from: board))
+    #expect(ui.draft.notice == nil)
+    field.isEditable = true
+    _ = field.readSelection(from: board)
+    #expect(ui.draft.notice?.contains("Reconnect") == true)
+    #expect(provider.requests == 0)
+    #expect(ui.draft.attachments.isEmpty)
+    #expect(!ui.draft.uploading)
+    #expect(ui.draft.pending == nil)
+    #expect(ui.draft.text == "Keep this")
+}
+
+@MainActor @Test func `an overfull paste rejects the whole batch without requesting any pixels`() throws {
+    let ui = try DraftWindow(width: 510)
+    defer { ui.window.contentView = nil }
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let provider = PreviewSource()
+    let daemon = Daemon(socket: "/dev/null")
+    let editor = try #require(ui.editor as? DraftText)
+    editor.attach = { images in
+        ui.draft.paste(count: images.items.count, via: daemon, read: images.data)
+    }
+    try #require(board.writeObjects((0 ..< 9).map { _ in try provider.item() }))
+    #expect(editor.readSelection(from: board))
+    #expect(provider.requests == 0)
+    #expect(ui.draft.notice?.contains("eight") == true)
+    #expect(ui.draft.pending == nil)
+    #expect(ui.draft.attachments.isEmpty)
+    #expect(!ui.draft.uploading)
+    board.clearContents()
+    try #require(board.writeObjects([provider.item()]))
+    // Control. The same provider must get called on an explicit, allowed paste.
+    #expect(provider.requests == 0)
+    #expect(editor.readSelection(from: board))
+    #expect(provider.requests == 1)
+    #expect(ui.draft.uploading)
+}
+
+@MainActor @Test func `the paste budget includes earlier images still in flight`() throws {
+    let temp = TemporaryOutbox()
+    let draft = try Draft(target: SampleChapter().view().target, outbox: temp.store)
+    let daemon = Daemon(socket: temp.directory.appending(path: "ev.sock").path)
+    let data = Data(count: 32 << 20)
+    var requests = 0
+    draft.paste(count: 1, via: daemon) { _ in data }
+    draft.paste(count: 3, via: daemon) { _ in
+        requests += 1
+        return data
+    }
+    #expect(requests == 2)
+    #expect(draft.notice?.contains("64 MiB") == true)
+    #expect(draft.availableSlots == 7)
+    #expect(draft.pending == nil)
+    #expect(draft.attachments.isEmpty)
 }

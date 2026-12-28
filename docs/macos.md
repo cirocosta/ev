@@ -63,8 +63,12 @@ Use Cmd-U or the plus button to choose one or more PNG, JPEG or GIF
 files. The app converts pasted TIFF images to PNG. If the clipboard
 contains both text and a preview of that text, it pastes the text.
 
-Each message can have eight images, up to 16 MiB and 8192 pixels per
-side. The app reports when it reduces a large screenshot to fit.
+Each message can have eight images. Each upload must fit in 16 MiB
+and measure at most 8192 pixels per side. The app reports when it
+reduces a large screenshot to fit. Pasted images waiting to upload
+share a 64 MiB limit. If you hit it, wait for the previews to appear
+or paste fewer images at once.
+
 Selecting or pasting an image uploads it to the current chapter.
 Removing the preview leaves the upload on the server. Each chapter
 can store 128 MiB of attachments.

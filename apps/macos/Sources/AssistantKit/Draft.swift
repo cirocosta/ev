@@ -49,14 +49,42 @@ package final class Draft: Identifiable {
         8 - attachments.count - uploads.count
     }
 
+    /// Stop at the first refusal. No part of an oversized batch is queued.
+    package func paste(count: Int, via daemon: Daemon, read: (Int) -> Data?) {
+        guard canAttach(count) else { return }
+        var remaining = ImageSource.pasteLimit
+        for case let .screenshot(data) in uploads {
+            remaining -= data.count
+        }
+        var images: [ImageSource] = []
+        for index in 0 ..< count {
+            guard let data = read(index), !data.isEmpty else {
+                notice = "Could not read all the images. No new images attached."
+                return
+            }
+            guard data.count <= remaining else {
+                notice = "Paste up to 64 MiB at a time. Wait for pending uploads before pasting more."
+                return
+            }
+            remaining -= data.count
+            images.append(.screenshot(data))
+        }
+        attach(images, via: daemon)
+    }
+
+    private func canAttach(_ count: Int) -> Bool {
+        guard pending == nil, !busy, count > 0 else { return false }
+        guard count <= availableSlots else {
+            notice = "A message can have up to eight images. No new images attached."
+            return false
+        }
+        return true
+    }
+
     /// Reserve space before returning to the event loop. Another paste
     /// can arrive while the first image is still on its way to the daemon.
     package func attach(_ sources: [ImageSource], via daemon: Daemon) {
-        guard pending == nil, !busy, !sources.isEmpty else { return }
-        guard sources.count <= availableSlots else {
-            notice = "A message can have up to eight images. No new images attached."
-            return
-        }
+        guard canAttach(sources.count) else { return }
         let start = !uploading
         uploads += sources
         guard start else { return }
