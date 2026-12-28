@@ -30,6 +30,11 @@ struct SampleChapter {
         #"{"type":"live","live":{"lineage":"\#(log)","text":""}}"#
     }
 
+    func delegation(seq: Int, task: String) -> String {
+        let start = #"{"action":"start","child":"\#(worker)","call":"c","machine":"","task":"\#(task)"}"#
+        return #"{"seq":\#(seq),"type":"delegation","delegation":\#(start)}"#
+    }
+
     func line(_ raw: String) -> Data {
         Data((raw + "\n").utf8)
     }
@@ -118,7 +123,7 @@ struct SampleChapter {
     #expect(pending?.waiting == 1)
     let messages = s.line([
         #"{"seq":4,"type":"message","message":{"role":"user","input":"i","text":"check this"}}"#,
-        #"{"seq":5,"type":"delegation","delegation":{"action":"start","child":"\#(s.worker)","call":"c","machine":"","task":"test"}}"#,
+        s.delegation(seq: 5, task: "test"),
         #"{"seq":6,"type":"message","message":{"role":"assistant","text":"**Done**"}}"#,
     ].joined(separator: "\n"))
     let received = try journal.receive(lineage: s.log, bytes: messages)
@@ -140,12 +145,13 @@ struct SampleChapter {
     let s = SampleChapter()
     var journal = try s.journal()
     let plan = #"{"steps":[{"text":"Check","status":"in_progress"},{"text":"Write","status":"pending"}]}"#
+    let call = #"{"id":"p","name":"plan","arguments":\#(plan)}"#
     let received = try journal.receive(lineage: s.log, bytes: s.line([
         s.start,
         #"{"seq":2,"type":"turn.start","turn_start":{"id":"t"}}"#,
-        #"{"seq":3,"type":"message","message":{"role":"assistant","tool_calls":[{"id":"p","name":"plan","arguments":\#(plan)}]}}"#,
+        #"{"seq":3,"type":"message","message":{"role":"assistant","tool_calls":[\#(call)]}}"#,
         #"{"seq":4,"type":"message","message":{"role":"tool","tool_call_id":"p","text":"Recorded"}}"#,
-        #"{"seq":5,"type":"delegation","delegation":{"action":"start","child":"\#(s.worker)","call":"c","machine":"","task":"Run"}}"#,
+        s.delegation(seq: 5, task: "Run"),
         s.live,
     ].joined(separator: "\n")))
     #expect(received?.checklist?.current?.text == "Check")

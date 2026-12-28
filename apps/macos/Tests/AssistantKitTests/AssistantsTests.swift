@@ -55,10 +55,15 @@ func `catalog and revision guards`() async throws {
     #expect(after.chapter(for: .named(created.id))?.id == chapter.id)
     #expect(after.named.first { $0.config.id == created.id }?.config == saved)
     #expect(chapter.owner == .named(created.id))
+    let target = Target(domain: domain, chapter: chapter)
+    try await checkControl(daemon, chapter: chapter, target: target)
+    try await checkPhoto(daemon, target: target)
+}
+
+private func checkControl(_ daemon: Daemon, chapter: Chapter, target: Target) async throws {
     struct Status: Decodable { let controller: String }
-    let target = Target(domain: before.host.owner, chapter: chapter)
     let initial: Status = try await daemon.read(target.path)
-    let update = try await daemon.follow(domain: before.host.owner, chapter: chapter).first { _ in true }
+    let update = try await daemon.follow(domain: target.domain, chapter: chapter).first { _ in true }
     guard case let .conversation(current) = update else {
         Issue.record("no live assistant chapter")
         return
@@ -70,7 +75,7 @@ func `catalog and revision guards`() async throws {
     let final: Status = try await daemon.read(target.path)
     #expect(final.controller == initial.controller)
 
-    let other = Daemon(socket: testSocket)
+    let other = Daemon(socket: daemon.socket)
     try await other.claim(target)
     let input = try Submission(current, text: "Reply only with ready. Use no tools.")
     #expect(await daemon.submit(input) == .needsControl)
@@ -83,7 +88,9 @@ func `catalog and revision guards`() async throws {
     try await daemon.release(target)
     let released: Status = try await daemon.read(target.path)
     #expect(released.controller.isEmpty)
+}
 
+private func checkPhoto(_ daemon: Daemon, target: Target) async throws {
     let image = FileManager.default.temporaryDirectory.appendingPathComponent(newID() + ".png")
     let pixel = try #require(Data(
         base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",

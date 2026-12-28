@@ -127,7 +127,7 @@ private final class Transfer {
 
     private func receive(header: Bool, status: Int, bytes: Data) throws {
         if header {
-            let line = String(decoding: bytes, as: UTF8.self)
+            guard let line = String(data: bytes, encoding: .utf8) else { return }
             if let colon = line.firstIndex(of: ":"), line[..<colon].lowercased() == "x-ev-lineage" {
                 let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
                 guard lineage == nil, !value.isEmpty, value.utf8.allSatisfy({ (33 ... 126).contains($0) && $0 != 44 })

@@ -106,8 +106,9 @@ struct AssistantDetails: View {
                             Button("Release Control") {
                                 dismiss()
                                 Task {
-                                    do { try await book.daemon.release(page.target) }
-                                    catch {
+                                    do {
+                                        try await book.daemon.release(page.target)
+                                    } catch {
                                         if page === book.page {
                                             book.notice = error.localizedDescription
                                         }
@@ -273,7 +274,7 @@ struct ProfileForm: View {
             issue = message
         } catch {
             needsReview = true
-            issue = "\(error.localizedDescription) Check the assistant list before editing again. You can copy your changes here."
+            issue = "\(error.localizedDescription) Copy your changes here, then check the assistant list."
             await book.refresh()
         }
     }
