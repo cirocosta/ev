@@ -1170,9 +1170,11 @@ mod integration_tests {
                 if matches!(
                     (change, method),
                     (Change::RejectInitialize, "initialize") | (Change::RejectList, "tools/list")
-                ) || (matches!(change, Change::Reject)
-                    && method == "tools/call"
-                    && catalogs == 2)
+                ) && crate::decode::<Record>(&read_bounded(&path, true).unwrap())
+                    .unwrap()
+                    .login_id
+                    == "first-login"
+                    || (matches!(change, Change::Reject) && method == "tools/call" && catalogs == 2)
                 {
                     let body = json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32000,"message":"invalid token access-token","data":{"echo":"received Bearer access-token"}}}).to_string();
                     write!(stream,"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
@@ -1218,8 +1220,6 @@ mod integration_tests {
         let off = AtomicBool::new(false);
         let selected = manager.select("local", "effect", &off);
         if matches!(change, Change::RejectInitialize | Change::RejectList) {
-            stop.store(true, Ordering::Release);
-            fixture.join().unwrap();
             let error = selected.err().unwrap().to_string();
             let expected = if matches!(change, Change::RejectInitialize) {
                 "MCP server local: MCP HTTP status 401; run ev mcp auth local; ev connects again next turn"
@@ -1227,6 +1227,14 @@ mod integration_tests {
                 "MCP HTTP status 401; run ev mcp auth local"
             };
             assert_eq!(error, expected);
+            let mut record: Record =
+                crate::decode(&read_bounded(&credential_path, true).unwrap()).unwrap();
+            record.login_id = "another-login".into();
+            save_json(&credential_path, &record).unwrap();
+            manager.renew();
+            manager.select("local", "effect", &off).unwrap();
+            stop.store(true, Ordering::Release);
+            fixture.join().unwrap();
             return;
         }
         let selected = selected.unwrap();

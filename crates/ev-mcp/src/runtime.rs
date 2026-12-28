@@ -636,7 +636,7 @@ impl Manager {
                 continue;
             };
             // a failed server connects again next turn, as its error says.
-            if peer.failure.is_some() {
+            if peer.failure.is_some() || connection.auth_rejected {
                 self.pool.retire(self.id, connection);
                 continue;
             }
