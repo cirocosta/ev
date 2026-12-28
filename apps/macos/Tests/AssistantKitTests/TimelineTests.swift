@@ -87,3 +87,26 @@ import Testing
     try reader.append(#"{"seq":3,"type":"message","message":{"role":"assistant","text":"New answer."}}"#)
     #expect(clip.bounds.minY - table.rect(ofRow: row).minY == position)
 }
+
+@MainActor @Test func `pictures reserve space before the download finishes`() throws {
+    func height(_ pixels: Int) throws -> CGFloat {
+        let reader = try Reader()
+        let sample = reader.sample
+        let photo = #"{"ref":"a","width":1200,"height":\#(pixels),"name":"Screenshot 1.png"}"#
+        let strip = #"{"ref":"b","width":1200,"height":200,"name":"Screenshot 2.png"}"#
+        let message = """
+        {"seq":2,"type":"input","input":{"id":"i","mode":"queue","text":"Compare.","attachments":[\(photo),\(strip)]}}
+        {"seq":3,"type":"message","message":{"role":"user","input":"i","text":"Compare."}}
+        """
+        try reader.append([sample.start, message, sample.live].joined(separator: "\n"))
+        try #require(reader.table.numberOfRows == 1)
+        _ = try #require(reader.cell(0, create: true))
+        reader.table.layoutSubtreeIfNeeded()
+        return reader.table.rect(ofRow: 0).height
+    }
+
+    // The table measures once, before either preview can arrive.
+    let wide = try height(200)
+    let tall = try height(800)
+    #expect(tall > wide + 100)
+}
