@@ -638,7 +638,18 @@ impl App {
                     take_control: args.flag("take-control"),
                 };
                 let client = app.connect_to(args.get("remote"), LocalServer::Observe)?;
-                serde_json::to_string_pretty(&client.question_operation(&request)?)
+                // legacy cards use the first question ID as lineage. read
+                // the actual session guard before a possible takeover.
+                let session = request.take_control
+                    .then(|| client.session(&request.target.session))
+                    .transpose()?;
+                let receipt = client.question_operation(&request);
+                // even a lost receipt may have taken control. release
+                // affects only this process's client ID.
+                if let Some(session) = session {
+                    release(&client, &session);
+                }
+                serde_json::to_string_pretty(&receipt?)
             }
             _ => return Err(Error::Usage("questions list needs a session ID; show needs session and question IDs; mutations use --target".into())),
         }.map_err(|error| Error::Message(error.to_string()))?;
