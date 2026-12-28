@@ -1409,12 +1409,23 @@ fn an_answered_question_does_not_take_the_keyboard_from_find() {
     rig.pump();
     rig.enter(false);
     rig.enter(false);
+    bus.hold(true);
     rig.click_label("Send answers");
-    settle_sent(&mut rig, &bus, 1);
+    bus.await_entered(1);
 
-    // The reply is still held back. The user deliberately moves to Find.
+    // focus Find before the receipt arrives. the journal still shows q1.
     rig.cmd('f', code::F);
+    assert!(rig.desk().feed().unwrap().composer.form.sending());
+    bus.hold(false);
+    rig.settle("the answer was accepted", |desk| {
+        !desk.feed().unwrap().composer.form.sending()
+    });
     rig.type_text("frame");
+    assert_eq!(
+        rig.desk().feed().unwrap().search().unwrap().field.text(),
+        "frame",
+        "the acceptance must leave the keyboard in Find"
+    );
     rig.settle("the search is active", |desk| {
         desk.feed()
             .is_some_and(|f| f.found().is_some_and(|(query, _)| query == "frame"))
