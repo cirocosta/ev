@@ -20,6 +20,7 @@ struct CardSheet: View {
     @State private var refused = false
     @State private var takingControl = false
     @State private var closing = false
+    @FocusState private var focus: ConversationField?
 
     private var controller: String {
         page.view?.controller ?? ""
@@ -46,12 +47,15 @@ struct CardSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(card.status == .open ? "Question from \(book.title)" : "Interrupted answer").font(.title2.bold())
-            ScrollView {
-                if card.status == .open {
-                    QuestionFields(questions: questions, replies: $replies, separateText: true)
-                        .padding(3)
-                        .disabled(!current || saved)
-                } else {
+            if card.status == .open {
+                QuestionFields(
+                    questions: questions, replies: $replies, separateText: true,
+                    focus: $focus, answer: answer,
+                )
+                .disabled(!current || saved)
+                .onAppear { focus = .answer(0) }
+            } else {
+                ScrollView {
                     Questions(questions: questions, replies: card.answers)
                 }
             }
@@ -103,11 +107,10 @@ struct CardSheet: View {
                             Text("This closes the card for everyone without sending an answer.")
                         }
                     if card.status == .open {
-                        Button("Answer") {
-                            submit(.reply(questions.indices.compactMap { replies[$0] }))
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!QuestionFields.ready(questions, replies: replies))
+                        Button("Answer", action: answer)
+                            .buttonStyle(.borderedProminent)
+                            .keyboardShortcut(.return, modifiers: .command)
+                            .disabled(!QuestionFields.ready(questions, replies: replies))
                     } else if let attempt = card.attempt, !card.deliveryUncertain {
                         Button("Resume") { submit(.resume(interruptedInput: attempt)) }
                             .buttonStyle(.borderedProminent)
@@ -132,6 +135,11 @@ struct CardSheet: View {
                 issue = error.localizedDescription
             }
         }
+    }
+
+    private func answer() {
+        guard QuestionFields.ready(questions, replies: replies) else { return }
+        submit(.reply(questions.indices.compactMap { replies[$0] }))
     }
 
     private func submit(_ action: AsyncAction) {

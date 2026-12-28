@@ -28,6 +28,9 @@ package struct Submission: Identifiable, Codable, Equatable, Sendable {
         guard !view.closed, !view.lineage.isEmpty else {
             throw DaemonError.invalid("Wait for a live chapter.")
         }
+        guard view.question == nil else {
+            throw DaemonError.invalid("Answer or decline the question before sending a message.")
+        }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else {
             throw DaemonError.invalid("Write a message or add an image.")
         }

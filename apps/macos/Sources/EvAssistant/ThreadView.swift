@@ -24,6 +24,11 @@ struct ThreadView: View {
     }
 }
 
+enum ConversationField: Hashable {
+    case message
+    case answer(Int)
+}
+
 private struct ConversationView: View {
     private struct Layout: Equatable {
         let content: CGSize
@@ -45,6 +50,7 @@ private struct ConversationView: View {
     @State private var following = true
     @State private var scrolling = false
     @State private var selection: CardSheet.Selection?
+    @FocusState private var focus: ConversationField?
 
     var body: some View {
         ScrollView {
@@ -129,19 +135,30 @@ private struct ConversationView: View {
                         .buttonStyle(.glassProminent).disabled(book.opening || book.unavailable)
                 }
                 if let question = view.question, !view.closed, book.newer == nil {
-                    QuestionForm(view: view, question: question, page: page, book: book)
+                    QuestionForm(view: view, question: question, page: page, book: book, focus: $focus)
                         .id(question.id)
                         .disabled(!book.writable)
                 } else if !view.cards.isEmpty, book.writable {
                     pendingQuestions
                 }
                 if !view.closed && book.newer == nil || page.draft.hasContent || page.draft.pending != nil {
-                    Composer(book: book, page: page, view: view, draft: page.draft)
+                    Composer(book: book, page: page, view: view, draft: page.draft, focus: $focus)
                 }
             }
             .frame(maxWidth: 750)
             .padding(.horizontal, 18).padding(.bottom, 17).padding(.top, 5)
             .frame(maxWidth: .infinity)
+            .onChange(of: view.question?.id, initial: true) { previous, question in
+                if question == nil {
+                    // a second Return must not submit a draft left behind the form.
+                    focus = previous != nil && page.draft.hasContent ? nil : .message
+                } else {
+                    let editor = NSApp.keyWindow?.firstResponder as? NSTextView
+                    if focus != .message || page.draft.text.isEmpty && editor?.hasMarkedText() != true {
+                        focus = .answer(0)
+                    }
+                }
+            }
         }
     }
 

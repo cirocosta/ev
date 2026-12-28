@@ -3,12 +3,30 @@ import EvKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension View {
+    func onSendReturn(_ action: @escaping () -> Void) -> some View {
+        onKeyPress(.return, phases: .down) { press in
+            let editor = NSApp.keyWindow?.firstResponder as? NSTextView
+            if editor?.hasMarkedText() == true {
+                return .ignored
+            }
+            if press.modifiers.contains(.shift) || press.modifiers.contains(.option) {
+                guard let editor else { return .ignored }
+                editor.insertNewlineIgnoringFieldEditor(nil)
+                return .handled
+            }
+            action()
+            return .handled
+        }
+    }
+}
+
 struct Composer: View {
     let book: Notebook
     let page: Page
     let view: Conversation
     @Bindable var draft: Draft
-    @FocusState private var focused: Bool
+    @FocusState.Binding var focus: ConversationField?
     @State private var choosingImage = false
     @State private var editingUnconfirmed = false
     @State private var confirmStop = false
@@ -20,7 +38,7 @@ struct Composer: View {
     }
 
     private var canSend: Bool {
-        writable && draft.pending == nil && !draft.busy && draft.hasContent
+        writable && page.view?.question == nil && draft.pending == nil && !draft.busy && draft.hasContent
     }
 
     var body: some View {
@@ -48,6 +66,10 @@ struct Composer: View {
                     }
                 }.foregroundStyle(.secondary).font(.callout)
             }
+            if view.question != nil, focus == .message {
+                Text("Press Return to go to the question. Your draft stays here.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             field
         }
         .padding(.horizontal, 13).padding(.vertical, 10)
@@ -71,11 +93,6 @@ struct Composer: View {
                 }
             }
         } message: { Text("Stop this turn only if it is still running.") }
-        .onAppear {
-            if view.question == nil {
-                focused = true
-            }
-        }
     }
 
     private var field: some View {
@@ -89,20 +106,14 @@ struct Composer: View {
                 .textFieldStyle(.plain).font(.system(size: 15))
                 .lineLimit(1 ... 10).padding(.vertical, 6)
                 .accessibilityIdentifier("composer")
-                .focused($focused)
+                .focused($focus, equals: .message)
                 .disabled(draft.pending != nil || draft.busy || view.closed)
-                .onKeyPress(.return, phases: .down) { press in
-                    let editor = NSApp.keyWindow?.firstResponder as? NSTextView
-                    if editor?.hasMarkedText() == true {
-                        return .ignored
+                .onSendReturn {
+                    if view.question != nil {
+                        focus = .answer(0)
+                    } else {
+                        send()
                     }
-                    if press.modifiers.contains(.shift) || press.modifiers.contains(.option) {
-                        guard let editor else { return .ignored }
-                        editor.insertNewlineIgnoringFieldEditor(nil)
-                        return .handled
-                    }
-                    send()
-                    return .handled
                 }
             if draft.busy {
                 ProgressView().controlSize(.small).frame(width: 30, height: 30)
@@ -115,7 +126,7 @@ struct Composer: View {
                     .buttonStyle(.plain).disabled(stopping || !writable)
                     .accessibilityLabel("Stop turn").help("Stop this turn")
                 }
-                if view.turn == nil || draft.hasContent {
+                if view.question == nil, view.turn == nil || draft.hasContent {
                     Button(action: send) {
                         Image(systemName: "arrow.up").font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(Color(nsColor: .textBackgroundColor))
@@ -187,10 +198,10 @@ struct Composer: View {
     private func send() {
         guard canSend else { return }
         Task {
-            guard writable else { return }
+            guard canSend else { return }
             await draft.send(view, via: book.daemon)
-            if book.page === page {
-                focused = true
+            if book.page === page, page.view?.question == nil {
+                focus = .message
             }
         }
     }

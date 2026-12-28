@@ -7,6 +7,7 @@ struct QuestionForm: View {
     let question: Question
     let page: Page
     let book: Notebook
+    @FocusState.Binding var focus: ConversationField?
     @State private var replies: [Int: Reply] = [:]
     @State private var sending = false
     @State private var issue: String?
@@ -24,9 +25,11 @@ struct QuestionForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ScrollView {
-                QuestionFields(questions: question.questions, replies: $replies, separateText: false)
-            }.frame(maxHeight: 158)
+            QuestionFields(
+                questions: question.questions, replies: $replies, separateText: false,
+                focus: $focus, answer: answer,
+            )
+            .frame(maxHeight: 158)
             if let issue {
                 Text(issue).font(.callout).foregroundStyle(.secondary)
             }
@@ -43,8 +46,9 @@ struct QuestionForm: View {
                 } else {
                     Spacer()
                     Button("Decline") { submit(nil) }
-                    Button("Answer") { submit(question.questions.indices.compactMap { replies[$0] }) }
+                    Button("Answer", action: answer)
                         .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(focus == .message ? nil : KeyboardShortcut(.return, modifiers: .command))
                         .disabled(!QuestionFields.ready(question.questions, replies: replies))
                 }
             }
@@ -73,6 +77,11 @@ struct QuestionForm: View {
         }
     }
 
+    private func answer() {
+        guard QuestionFields.ready(question.questions, replies: replies) else { return }
+        submit(question.questions.indices.compactMap { replies[$0] })
+    }
+
     private func submit(_ answers: [Reply]?) {
         guard !sending, current, !needsControl else { return }
         sending = true
@@ -95,20 +104,33 @@ struct QuestionFields: View {
     let questions: [Query]
     @Binding var replies: [Int: Reply]
     let separateText: Bool
+    @FocusState.Binding var focus: ConversationField?
+    let answer: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ForEach(questions.indices, id: \.self) { i in
-                response(at: i, query: questions[i])
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(questions.indices, id: \.self) { i in
+                        response(at: i, query: questions[i]).padding(3).id(i)
+                    }
+                }
+            }
+            .onChange(of: focus, initial: true) { _, field in
+                if case let .answer(index) = field {
+                    reader.scrollTo(index, anchor: .bottom)
+                }
             }
         }
     }
 
     static func ready(_ questions: [Query], replies: [Int: Reply]) -> Bool {
-        !questions.isEmpty && questions.indices.allSatisfy { index in
-            guard let value = replies[index] else { return false }
-            return !value.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !value.options.isEmpty
-        }
+        !questions.isEmpty && questions.indices.allSatisfy { answered(replies[$0]) }
+    }
+
+    private static func answered(_ value: Reply?) -> Bool {
+        guard let value else { return false }
+        return !value.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !value.options.isEmpty
     }
 
     private func response(at index: Int, query: Query) -> some View {
@@ -149,6 +171,14 @@ struct QuestionFields: View {
             }), axis: .vertical)
                 .accessibilityLabel("Your answer to \(query.question)")
                 .disabled(separateText && replies[index]?.options.isEmpty == false)
+                .focused($focus, equals: .answer(index))
+                .onSendReturn {
+                    if let next = questions.indices.first(where: { !Self.answered(replies[$0]) }) {
+                        focus = .answer(next)
+                    } else {
+                        answer()
+                    }
+                }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }

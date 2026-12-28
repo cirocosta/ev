@@ -107,6 +107,7 @@ private func object(_ body: Data) throws -> [String: Any] {
         #"{"seq":2,"type":"turn.start","turn_start":{"id":"active"}}"#,
         #"{"seq":3,"type":"question","question":{"id":"q","questions":[{"question":"Which?"}]}}"#,
     ])
+    #expect(throws: DaemonError.self) { try Submission(view, text: "This one") }
     try await daemon.stop(view)
     try await daemon.answer(view, replies: [Reply(text: "This one")])
     try await daemon.answer(view, replies: nil)
