@@ -484,6 +484,8 @@ mod tests {
 
 #[cfg(test)]
 mod layout_tests {
+    use std::fmt::Write;
+
     use super::*;
     use ev_draw::{
         arena::{Arena, HeapBlocks},
@@ -568,7 +570,6 @@ mod layout_tests {
                 if column != 0 {
                     source.push_str(separator);
                 }
-                use std::fmt::Write;
                 write!(source, "r{row}c{column}").unwrap();
             }
             source.push('\n');
