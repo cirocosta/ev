@@ -110,8 +110,8 @@ struct SavedMessages: View {
             if !draft.text.isEmpty {
                 Text(draft.text).lineLimit(4).textSelection(.enabled)
             }
-            ForEach(draft.attachments.indices, id: \.self) { index in
-                Label(draft.attachments[index].name, systemImage: "photo").lineLimit(1)
+            ForEach(draft.attachments.enumerated(), id: \.offset) { _, file in
+                Label(file.name, systemImage: "photo").lineLimit(1)
             }
             if let notice = draft.notice {
                 Text(notice).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)

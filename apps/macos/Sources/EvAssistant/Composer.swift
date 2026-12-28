@@ -39,7 +39,8 @@ struct Composer: View {
     }
 
     private var canSend: Bool {
-        writable && page.view?.question == nil && draft.pending == nil && !draft.busy && draft.hasContent
+        writable && page.view?.question == nil && draft.pending == nil
+            && !draft.busy && !draft.uploading && draft.hasContent
     }
 
     private var canStop: Bool {
@@ -93,10 +94,12 @@ struct Composer: View {
                 .overlay(surface.strokeBorder(.separator.opacity(0.65)))
         }
         .focusedSceneValue(\.stopTurn, stopCommand)
-        .fileImporter(isPresented: $choosingImage, allowedContentTypes: [.jpeg, .png, .gif]) { result in
+        .fileImporter(
+            isPresented: $choosingImage, allowedContentTypes: [.jpeg, .png, .gif], allowsMultipleSelection: true,
+        ) { result in
             guard writable else { return }
             switch result {
-            case let .success(url): Task { await draft.attach(url, via: book.daemon) }
+            case let .success(files): draft.attach(files.map(ImageSource.file), via: book.daemon)
             case let .failure(error): draft.notice = error.localizedDescription
             }
         }
@@ -119,9 +122,10 @@ struct Composer: View {
             Button("Attach Image", systemImage: "plus") { choosingImage = true }
                 .buttonStyle(.plain).labelStyle(.iconOnly).font(.system(size: 18))
                 .frame(width: 24, height: 30)
+                .keyboardShortcut("u")
                 .help("Attach a PNG, JPEG or GIF to this chapter")
-                .disabled(!writable || draft.pending != nil || draft.busy || draft.attachments.count >= 8)
-            // Match TextEditor's five-point line fragment padding. The
+                .disabled(!writable || draft.pending != nil || draft.busy || draft.availableSlots == 0)
+            // Match NSTextView's five-point line fragment padding. The
             // zero-width space gives a trailing newline its own line.
             Text(draft.text + "\u{200B}")
                 .lineLimit(1 ... 10)
@@ -172,7 +176,10 @@ struct Composer: View {
                     .buttonStyle(.plain).disabled(!canStop)
                     .accessibilityLabel("Stop turn").help("Stop this turn (Command-Period)")
                 }
-                if view.question == nil, view.turn == nil || draft.hasContent {
+                if draft.uploading {
+                    ProgressView().controlSize(.small).frame(width: 30, height: 30)
+                        .accessibilityLabel("Attaching images")
+                } else if view.question == nil, view.turn == nil || draft.hasContent {
                     Button(action: send) {
                         Image(systemName: "arrow.up").font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(Color(nsColor: .textBackgroundColor))
@@ -191,15 +198,19 @@ struct Composer: View {
     private var attachments: some View {
         ScrollView(.horizontal) {
             HStack {
-                ForEach(draft.attachments.indices, id: \.self) { index in
-                    let file = draft.attachments[index]
+                ForEach(draft.attachments.enumerated(), id: \.offset) { index, file in
                     HStack {
-                        Label(file.name, systemImage: "photo").lineLimit(1)
+                        DraftThumbnail(file: file, target: draft.target, daemon: book.daemon)
+                            .id(file.ref)
+                        Text(file.name).lineLimit(1).truncationMode(.middle)
+                            .frame(maxWidth: 138).help(file.name)
                         Button("Remove", systemImage: "xmark.circle.fill") {
-                            draft.attachments.remove(at: index)
+                            draft.remove(file, at: index)
                         }.labelStyle(.iconOnly).buttonStyle(.plain)
+                            .accessibilityLabel("Remove \(file.name)")
                     }
-                    .font(.callout).padding(8).background(.quaternary, in: .capsule)
+                    .font(.callout).padding(6).padding(.trailing, 3)
+                    .background(.quaternary, in: .rect(cornerRadius: 10))
                     .disabled(draft.pending != nil || draft.busy)
                 }
             }
@@ -314,5 +325,30 @@ private struct ComposerLayout: Layout {
             proposal: .init(rect.size),
         )
         subviews[2].place(at: CGPoint(x: bounds.maxX, y: bounds.maxY), anchor: .bottomTrailing, proposal: .unspecified)
+    }
+}
+
+private struct DraftThumbnail: View {
+    let file: Attachment
+    let target: Target
+    let daemon: Daemon
+    @State private var image: CGImage?
+
+    var body: some View {
+        Color.clear.frame(width: 42, height: 36)
+            .overlay {
+                if let image {
+                    Image(decorative: image, scale: 2).resizable().scaledToFill()
+                } else {
+                    Image(systemName: "photo").foregroundStyle(.secondary)
+                }
+            }
+            .clipShape(.rect(cornerRadius: 5))
+            .accessibilityHidden(true)
+            .task {
+                if image == nil {
+                    image = try? await daemon.thumbnail(file, in: target)
+                }
+            }
     }
 }
