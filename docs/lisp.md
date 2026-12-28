@@ -236,13 +236,13 @@ variables, so it cannot change the run. A loop counts as a frame:
 `backtrace` shows which item a `map`, `filter`, `reduce`, `sum`, `sort-by`
 or `group-by` is at, and `finish` leaves it.
 
-`stepi` stops between the operations of one form, where a variable can be
-mid-update. When an `assoc` result goes straight back into the variable it
-read, as a `reduce` accumulator's does, the variable is emptied before the
-`assoc` and filled after it. That lets the `assoc` update the object in
-place when nothing else holds it, and not copy it. Between those two
-operations `print` and `info locals` show the variable as `null`. `step` and
-`next` do not stop there.
+`stepi` can stop between operations while a variable is mid-update. An
+`assoc` or function call that immediately overwrites a variable can release
+its old value before the store. An `assoc` whose result is returned directly
+can also release the function's locals, including parameters. This lets
+`assoc` update an object in place if nothing else holds it. At these stops,
+`info locals` shows `<released>` for a released variable and `print` reports
+an error if it reads one.
 
 ## Program corpus and benchmark
 

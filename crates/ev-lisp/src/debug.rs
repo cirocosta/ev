@@ -13,10 +13,20 @@
 use super::compile::{Binding, Iter, Mark, Op, compile_scoped};
 use super::record::Replay;
 use super::value::{Value, show};
-use super::vm::{Machine, NoTrace, Stop, Trace};
+use super::vm::{Machine, Stop, Trace};
 use super::{DeferredCall, Error, Host, Program, Reply, ResolvedReply};
 use std::fmt::Write as _;
 use std::sync::atomic::AtomicBool;
+
+struct Inspect;
+impl Trace for Inspect {
+    const ON: bool = false;
+    const INSPECT: bool = true;
+
+    fn before(&mut self, _: usize) -> bool {
+        false
+    }
+}
 
 #[cfg(test)]
 mod tests;
@@ -188,7 +198,7 @@ impl Trace for Tracer<'_> {
         self.tick += 1;
         self.previous = Some(pc);
         match self.ops[pc] {
-            Op::Start(_) | Op::Invoke(_) => self.frames.push(to_u32(pc)),
+            Op::Start(_) | Op::Invoke(_) | Op::InvokeStore(..) => self.frames.push(to_u32(pc)),
             Op::End | Op::Return => {
                 self.frames.pop();
             }
@@ -597,7 +607,9 @@ impl<'a> Debugger<'a> {
     /// What a frame is: the function called, or the loop and its item.
     fn frame_name(&self, at: u32) -> String {
         match self.program.ops[at as usize] {
-            Op::Invoke(index) => self.program.functions[index as usize].name.to_string(),
+            Op::Invoke(index) | Op::InvokeStore(index, _) => {
+                self.program.functions[index as usize].name.to_string()
+            }
             Op::Start(kind) => {
                 let form = match kind {
                     Iter::Map => "map",
@@ -673,7 +685,7 @@ impl<'a> Debugger<'a> {
         for (slot, binding) in visible.iter().enumerate() {
             machine.locals[slot] = self.value(binding).clone();
         }
-        match machine.execute(&mut Inert, &mut NoTrace) {
+        match machine.execute(&mut Inert, &mut Inspect) {
             Ok(_) => machine
                 .top()
                 .map_or(String::new(), |value| show(value, PRINTED)),
@@ -707,7 +719,7 @@ impl<'a> Debugger<'a> {
             let (line, _) = self.line_column(self.program.marks[at as usize].at);
             let _ = write!(out, "#{number}  {}", self.frame_name(at));
             match self.program.ops[at as usize] {
-                Op::Invoke(index) => {
+                Op::Invoke(index) | Op::InvokeStore(index, _) => {
                     // a call's window starts where the next call's caller says, or at the base.
                     let base = self
                         .machine
@@ -838,7 +850,7 @@ impl<'a> Debugger<'a> {
                 // a parameter is written by each call.
                 writers.extend(
                     (0..ops.len())
-                        .filter(|&pc| ops[pc] == Op::Invoke(to_u32(index)))
+                        .filter(|&pc| ops[pc].invoked() == Some(to_u32(index)))
                         .map(|pc| (to_u32(pc), binding.slot)),
                 );
             } else {
@@ -910,6 +922,7 @@ fn produces(op: Op) -> bool {
             | Op::Jump(_)
             | Op::BatchMap(..)
             | Op::Invoke(_)
+            | Op::InvokeStore(..)
             | Op::Return
             | Op::End
     )

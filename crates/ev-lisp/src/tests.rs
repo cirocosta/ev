@@ -1810,8 +1810,30 @@ fn building_an_object_in_a_reduce_is_linear_in_values() {
 }
 
 #[test]
+fn building_an_object_through_a_function_is_linear_in_values() {
+    let keys = (0..2000).map(|i| format!("k{i}")).collect::<Vec<_>>();
+    let keys = format!(r#"(split "{}" ",")"#, keys.join(","));
+    assert_eq!(
+        ok(&format!("(len (reduce a {{}} k {keys} (assoc a k 1)))")),
+        "2000"
+    );
+    assert_eq!(
+        ok(&format!(
+            "(defn add (o k) (let n (len k) (if (> n 0) (assoc o k 1) o))) \
+             (len (reduce a {{}} k {keys} (add a k)))"
+        )),
+        "2000"
+    );
+}
+
+#[test]
 fn assoc_leaves_other_holders_of_the_object_alone() {
     for (source, want) in [
+        (
+            r#"(defn add (o) (assoc o "b" 2))
+               (let o {"a":1} updated (add o) [o updated])"#,
+            r#"[{"a":1},{"a":1,"b":2}]"#,
+        ),
         (
             r#"(let o {"a":1} r (reduce acc o k ["b" "c"] (assoc acc k 1)) [o r])"#,
             r#"[{"a":1},{"a":1,"b":1,"c":1}]"#,
