@@ -2560,3 +2560,60 @@ fn a_replay_answers_each_defer_as_its_own_was_answered() {
     );
     assert!(replay.diverged());
 }
+
+#[test]
+fn a_recorded_allow_neither_reaches_a_host_nor_outlives_its_run() {
+    struct Counted {
+        allowed: bool,
+        checks: usize,
+        calls: usize,
+        reads: usize,
+    }
+    impl Host for Counted {
+        fn can_defer(&mut self, name: &str) -> Result<bool, String> {
+            self.checks += 1;
+            Ok(self.allowed && name == "read_file")
+        }
+        fn call(&mut self, name: &str, _: &str) -> Result<Reply, String> {
+            match name {
+                "ordinary" => self.calls += 1,
+                "read_file" => self.reads += 1,
+                _ => panic!("unexpected call: {name}"),
+            }
+            Ok(Reply::default())
+        }
+        fn resolve(
+            &mut self,
+            calls: &[DeferredCall],
+            _: usize,
+        ) -> Result<Vec<ResolvedReply>, String> {
+            calls
+                .iter()
+                .map(|call| {
+                    Ok(ResolvedReply {
+                        recipe: call.recipe,
+                        reply: self.call(&call.name, &call.arguments)?,
+                    })
+                })
+                .collect()
+        }
+    }
+    let source = r#"(let read (defer "read_file" {}) (do (call "ordinary" {}) (resolve [read])))"#;
+    let mut host = Counted {
+        allowed: true,
+        checks: 0,
+        calls: 0,
+        reads: 0,
+    };
+    let (first, log) = record(source, &mut host);
+    let first = first.unwrap();
+    assert_eq!((host.checks, host.calls, host.reads), (1, 1, 1));
+    host.allowed = false;
+    let mut replay = record::Replay::parse(&log).unwrap();
+    assert_eq!(eval_with(source, &defaults(), &mut replay).unwrap(), first);
+    assert_eq!(replay.unused(), 0);
+    assert_eq!((host.checks, host.calls, host.reads), (1, 1, 1));
+    let error = eval_with(source, &defaults(), &mut host).unwrap_err();
+    assert!(error.message.contains("defer supports only"), "{error}");
+    assert_eq!((host.checks, host.calls, host.reads), (2, 1, 1));
+}
