@@ -1,8 +1,57 @@
 # ev
 
-ev is a coding agent. The server runs the model and tools and records
-each session. Start work in a terminal, disconnect, then read the answer
-or continue from Desk or an iPhone.
+ev is a remote-first coding workspace for your own development
+machines. Give a session a goal in the terminal, check the work on
+your iPhone and continue in Desk. The server runs the tools and keeps
+the conversation when you disconnect.
+
+<img align="right" width="260" src="docs/images/daily-totals.png"
+     alt="An iPhone session with sample payments before and after the fix.">
+
+**Goal → Work → Review → Archive**
+
+## Review a change from your phone
+
+Start a session on a [remote machine](docs/remote.md) named `build`.
+Use a project directory on that machine. Keep the session ID that
+`--detach` prints.
+
+```sh
+ev ask --remote build --cwd /srv/ledger --detach \
+    'Fix the daily totals test. Run all tests and show the diff.'
+```
+
+On a [paired iPhone](docs/ios.md#pair-a-phone), select that machine and
+open the session. Check the diff and test results. Ask "Show the
+totals before and after."
+
+## Continue in Desk
+
+On a Mac where [Desk](docs/desk.md) lists the machine, replace `ID`
+with the session ID. Press Cmd-Shift-C in the conversation to review
+the changed files.
+
+```sh
+ev view open ID
+```
+
+## Save work before archiving
+
+`ev close --remote build ID` archives the conversation. The directory
+above stays in place. If you used `--input` or asked Desk to copy a
+repository, **archiving deletes the [working copy](docs/workspaces.md)**.
+Push your commits or copy out the files you need first.
+
+## Check an assistant's work
+
+Each machine has an [assistant](docs/assistants.md) you can return
+to across projects. After it finishes a turn, read the answer or
+inspect the tools it ran.
+
+```sh
+ev show --remote build --answer assistant
+ev show --remote build --transcript --last 1 assistant
+```
 
 ## Build locally
 
