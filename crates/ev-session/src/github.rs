@@ -210,6 +210,27 @@ pub(crate) enum Transport {
 
 type MergeBaseCache = Mutex<HashMap<String, Arc<tokio::sync::OnceCell<String>>>>;
 
+// Keep only weak references: dropping a read releases its gate, and
+// later reads can discard keys without an active owner or waiter.
+type ReadGates<K> = Mutex<HashMap<K, std::sync::Weak<tokio::sync::Mutex<()>>>>;
+
+async fn read_gate<K: Eq + std::hash::Hash>(
+    gates: &ReadGates<K>,
+    key: K,
+) -> tokio::sync::OwnedMutexGuard<()> {
+    let gate = {
+        let mut gates = crate::lock(gates);
+        gates.retain(|_, gate| gate.strong_count() != 0);
+        let saved = gates.entry(key).or_default();
+        saved.upgrade().unwrap_or_else(|| {
+            let gate = Arc::new(tokio::sync::Mutex::new(()));
+            *saved = Arc::downgrade(&gate);
+            gate
+        })
+    };
+    gate.lock_owned().await
+}
+
 pub struct Service {
     settings_path: PathBuf,
     /// Where write operations are recorded.
@@ -223,6 +244,8 @@ pub struct Service {
     preview_cache: attachments::previews::PreviewCache,
     preview_key: ring::hmac::Key,
     logins: Mutex<HashMap<String, (String, Instant)>>,
+    login_gates: ReadGates<String>,
+    log_gates: ReadGates<logs::LogKey>,
     merge_bases: MergeBaseCache,
     /// The GitHub CLI's last answer, a token or why there is none, and
     /// when it was read. Held while the CLI is asked, so that concurrent
@@ -279,6 +302,8 @@ impl Service {
             )
             .expect("generate preview key"),
             logins: Mutex::default(),
+            login_gates: Mutex::default(),
+            log_gates: Mutex::default(),
             merge_bases: Mutex::default(),
             gh_token: tokio::sync::Mutex::default(),
             gh_programs: GH_PROGRAMS.iter().map(PathBuf::from).collect(),
@@ -528,6 +553,12 @@ impl Service {
         credential: &str,
         watch: Option<&Mutex<WatchCache>>,
     ) -> Result<String> {
+        if let Some((login, at)) = crate::lock(&self.logins).get(credential)
+            && at.elapsed() < LOGIN_TTL
+        {
+            return Ok(login.clone());
+        }
+        let _gate = read_gate(&self.login_gates, credential.to_owned()).await;
         if let Some((login, at)) = crate::lock(&self.logins).get(credential)
             && at.elapsed() < LOGIN_TTL
         {
