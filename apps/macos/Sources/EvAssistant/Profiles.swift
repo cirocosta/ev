@@ -189,7 +189,10 @@ struct ProfileForm: View {
     }
 
     private var nameOK: Bool {
-        !trimmed.isEmpty && trimmed.utf8.count <= 128 && trimmed.rangeOfCharacter(from: .controlCharacters) == nil
+        if case .instructions = change {
+            return true
+        }
+        return Profile.validName(name)
     }
 
     private var changed: Bool {
