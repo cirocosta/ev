@@ -25,6 +25,9 @@ public final class VoiceCall<Endpoint: Sendable> {
     public private(set) var muted = false
     /// The exchange under way, as it is said.
     public private(set) var said = Turn()
+    /// In the thread a person can start another line before the
+    /// interrupted answer goes final. Keep both previews in place.
+    public private(set) var partials: [LiveRoom.Finals.Said] = []
 
     /// The room held with Codex through the session's server.
     @ObservationIgnored private var room: CodexRoom?
@@ -150,6 +153,7 @@ public final class VoiceCall<Endpoint: Sendable> {
         if !finished.isEmpty {
             hold(finished)
         }
+        updatePartials(snapshot)
         var turn = Self.turn(snapshot.transcripts)
         if showsPersonInFeed || bothSides {
             turn.mineFinals = Self.finals(snapshot.transcripts, identity: identity)
@@ -165,6 +169,20 @@ public final class VoiceCall<Endpoint: Sendable> {
             // said and heard: the person's words leave the room. the
             // voice's line, when its record is late, is held.
             said = Turn()
+        }
+    }
+
+    private func updatePartials(_ snapshot: LiveRoom.Snapshot) {
+        guard bothSides else { return }
+        let identity = snapshot.identity
+        let pending = snapshot.transcripts.compactMap { line -> LiveRoom.Finals.Said? in
+            guard !line.final, !line.id.isEmpty else { return nil }
+            let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return nil }
+            return .init(key: .init(room: identity, id: line.id), text: text, mine: line.mine)
+        }
+        if pending != partials {
+            partials = pending
         }
     }
 
@@ -220,6 +238,7 @@ extension VoiceCall {
     private func ended(_ room: CodexRoom, reason: String?) {
         self.room = nil
         said = Turn()
+        partials = []
         // the lines it finished are the session's now, not the room's.
         hold = { _ in }
         if room.interrupted {

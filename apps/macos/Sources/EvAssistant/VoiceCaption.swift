@@ -11,17 +11,11 @@ extension VoiceController {
     /// even before onChange has retired their copies from the tail.
     func captions(for view: Conversation, page: UUID) -> [VoiceCaption] {
         guard owner == page else { return [] }
-        let turn = call.said
         var lines = tail.held.filter { !view.voiceKeys.contains($0.key) }
-        if let room = turn.identity {
-            func append(_ id: String, _ text: String, mine: Bool) {
-                let key = LiveRoom.LineKey(room: room, id: id)
-                guard !text.isEmpty, !id.isEmpty, !view.voiceKeys.contains(key),
-                      !lines.contains(where: { $0.key == key }) else { return }
-                lines.append(VoiceCaption(key: key, text: text, mine: mine))
+        for line in call.partials where !view.voiceKeys.contains(line.key) {
+            if !lines.contains(where: { $0.key == line.key }) {
+                lines.append(line)
             }
-            append(turn.mineLine, turn.mine, mine: true)
-            append(turn.line, turn.voice, mine: false)
         }
         // The first sentence of the reply can finish before the question.
         // Room-local IDs t1, t2, ... count when a line began.

@@ -50,12 +50,16 @@ private final class PageAudio {
 }
 
 @MainActor
-func waitForAudio(_ ready: () -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(2)
-    while !ready(), ContinuousClock.now < deadline {
+func waitForAudio(sourceLocation: SourceLocation = #_sourceLocation, _ ready: () -> Bool) async throws {
+    // synchronous layout tests can occupy the main actor for several seconds.
+    // count opportunities for audio callbacks to run.
+    for _ in 0 ..< 400 {
+        if ready() {
+            return
+        }
         try await Task.sleep(for: .milliseconds(5))
     }
-    try #require(ready())
+    try #require(ready(), sourceLocation: sourceLocation)
 }
 
 @Test @MainActor func `dictation adds editable text only after recognition and never submits`() async throws {
@@ -311,4 +315,34 @@ func waitForAudio(_ ready: () -> Bool) async throws {
     voice.join(context)
     try await waitForAudio { voice.call.said.voice == "Hello" }
     #expect(voice.tail.held.isEmpty)
+}
+
+@Test @MainActor func `speaking over a reply keeps the interrupted line until it settles`() async throws {
+    let page = try PageAudio()
+    let sound = CallFixture()
+    let voice = withSound(sound)
+    defer { voice.leave() }
+    let chapter = SampleChapter()
+    var journal = try chapter.journal()
+    let view = try #require(try journal.receive(
+        lineage: chapter.log, bytes: chapter.line(chapter.start + "\n" + chapter.live),
+    ))
+    let snapshot = """
+    [{"id":"t2","role":"assistant","text":"That took","final":false},
+     {"id":"t3","role":"user","text":"Hang on","final":false}]
+    """
+    let lines = try JSONDecoder().decode([LiveRoom.Line].self, from: Data(snapshot.utf8))
+    sound.state.withLock { $0.lines = lines }
+    voice.join(page.context(using: sound))
+    try await waitForAudio { voice.call.said.mine == "Hang on" }
+    #expect(voice.captions(for: view, page: page.page).map(\.text) == ["That took", "Hang on"])
+    sound.state.withLock {
+        $0.lines[0].text = "That took…"
+        $0.lines[0].final = true
+        $0.revision += 1
+    }
+    try await waitForAudio { voice.tail.held.count == 1 }
+    #expect(voice.captions(for: view, page: page.page).map(\.text) == ["That took…", "Hang on"])
+    voice.stop()
+    #expect(voice.captions(for: view, page: page.page).map(\.text) == ["That took…"])
 }
