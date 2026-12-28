@@ -1140,7 +1140,9 @@ impl Desk {
         let Some(tab) = self.views.file_mut(serial) else {
             return false;
         };
-        if *tab.host.phase() == Phase::Ready && tab.mode == FileMode::Edit && tab.json.is_none() {
+        if let Some(json) = &tab.json {
+            json.correct_viewport(cx);
+        } else if *tab.host.phase() == Phase::Ready && tab.mode == FileMode::Edit {
             tab.host.editor_mut().paint(cx);
         }
         if tab.mode == FileMode::Preview
