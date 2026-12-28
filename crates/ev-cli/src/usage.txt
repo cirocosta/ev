@@ -50,7 +50,7 @@ Usage:
   ev remote add NAME --url URL --token-stdin [--default]
   ev remote list | remove NAME
   ev pair [--remote NAME | --address HOST:PORT] [--allow-redirected-qr]  Print a phone pairing QR code; opt in for non-terminal stdout
-  ev dictate [--stdio]
+  ev dictate [--stdio] [--input FILE.wav]  Send microphone audio on macOS or a 24 kHz mono PCM16 WAV to Codex. Read JSON lines on stdout. After ready, write finish on a line and keep stdin open. A cancel line or EOF cancels. Check for final or error even on exit 0.
   ev version | --version | -v
 
 Run ev help COMMAND for command-specific usage.
