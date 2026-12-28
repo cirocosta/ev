@@ -264,24 +264,33 @@ fn capturing_an_unloaded_journal_conflicts_with_no_capture_or_load() {
     assert_eq!(failures, (0, 0, 0));
 }
 
-#[test]
-fn a_fork_copies_whole_records_and_its_source_loads_without_the_tear() {
-    let fixture = Fixture::new();
-    let source = fixture.session();
-    record(&source, "turn.start", "turn_start", json!({"id":"turn"}));
+fn completed_reply(source: &Session) -> u64 {
+    record(source, "turn.start", "turn_start", json!({"id":"turn"}));
+    finish_reply(source)
+}
+
+fn finish_reply(source: &Session) -> u64 {
     record(
-        &source,
+        source,
         "message",
         "message",
         json!({"role":"assistant","text":"answer"}),
     );
     let boundary = lock(&source.inner).state.last_seq;
     record(
-        &source,
+        source,
         "turn.end",
         "turn_end",
-        json!({"id":"turn","status":"done"}),
+        json!({"id":"turn","status":"done","usage":{"output_tokens":13}}),
     );
+    boundary
+}
+
+#[test]
+fn a_fork_copies_whole_records_and_its_source_loads_without_the_tear() {
+    let fixture = Fixture::new();
+    let source = fixture.session();
+    let boundary = completed_reply(&source);
     let id = text(&source.info(), "id").to_owned();
     drop(source);
     while fixture.manager.unload_idle(Duration::ZERO).is_empty() {}
@@ -310,6 +319,136 @@ fn a_fork_copies_whole_records_and_its_source_loads_without_the_tear() {
         ev_protocol::TYPE_FORK_CREATED
     );
     assert_eq!(events.last().unwrap()["seq"], next + 1);
+}
+
+#[test]
+fn fork_at_a_final_reply_keeps_its_completion_and_usage() {
+    let fixture = Fixture::new();
+    let source = fixture.session();
+    let boundary = completed_reply(&source);
+    record(&source, "turn.start", "turn_start", json!({"id":"next"}));
+    record(
+        &source,
+        "message",
+        "message",
+        json!({"role":"assistant","text":"a later reply"}),
+    );
+    let fork = fixture
+        .manager
+        .fork(&source.id(), &new_id(), boundary)
+        .unwrap();
+    let events = fork.events();
+    let end = events
+        .iter()
+        .find(|event| event["type"] == "turn.end")
+        .unwrap();
+    assert_eq!(end["turn_end"]["status"], "done");
+    assert_eq!(end["turn_end"]["usage"]["output_tokens"], 13);
+    assert_eq!(events[0]["session"]["fork"]["seq"], boundary);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["type"] == "message")
+            .count(),
+        1
+    );
+    assert_eq!(fork.info()["status"], "idle");
+}
+
+#[test]
+fn fork_keeps_the_result_without_taking_later_input() {
+    let fixture = Fixture::new();
+    let source = fixture.session();
+    record(&source, "turn.start", "turn_start", json!({"id":"turn"}));
+    record(
+        &source,
+        "message",
+        "message",
+        json!({"role":"assistant","text":"reply"}),
+    );
+    let boundary = lock(&source.inner).state.last_seq;
+    record(
+        &source,
+        "input",
+        "input",
+        json!({"id":new_id(),"text":"next","mode":"queue"}),
+    );
+    record(
+        &source,
+        "turn.end",
+        "turn_end",
+        json!({"id":"turn","status":"done"}),
+    );
+    let fork = fixture
+        .manager
+        .fork(&source.id(), &new_id(), boundary)
+        .unwrap();
+    let events = fork.events();
+    assert!(events.iter().all(|event| event["type"] != "input"));
+    let end = events
+        .iter()
+        .find(|event| event["type"] == "turn.end")
+        .unwrap();
+    assert_eq!(end["seq"], boundary + 1);
+    assert_eq!(end["turn_end"]["status"], "done");
+}
+
+#[test]
+fn fork_never_reports_a_later_reply_as_its_own_completion() {
+    let fixture = Fixture::new();
+    let source = fixture.session();
+    record(&source, "turn.start", "turn_start", json!({"id":"turn"}));
+    record(
+        &source,
+        "message",
+        "message",
+        json!({"role":"assistant","text":"first"}),
+    );
+    let boundary = lock(&source.inner).state.last_seq;
+    finish_reply(&source);
+    let fork = fixture
+        .manager
+        .fork(&source.id(), &new_id(), boundary)
+        .unwrap();
+    let events = fork.events();
+    assert!(
+        events
+            .iter()
+            .any(|event| event["turn_end"]["status"] == "interrupted")
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["message"]["text"] == "answer")
+    );
+}
+
+#[test]
+fn fork_rechecks_a_copied_completion_after_staging_attachments() {
+    let fixture = Fixture::new();
+    let manager = &fixture.manager;
+    let (source, _, _) = attachment_source(&fixture);
+    let boundary = finish_reply(&source);
+    let id = source.id();
+    let target = new_id();
+    drop(source);
+    let deadline = std::time::Instant::now() + FORK_TEST_WAIT;
+    while manager.unload_idle(Duration::ZERO).is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "source remained loaded"
+        );
+        std::thread::yield_now();
+    }
+    let path = manager.path(&id);
+    let original = fs::read_to_string(&path).unwrap();
+    let (prefix, _) = original.trim_end().rsplit_once('\n').unwrap();
+    let repaired = format!("{prefix}\n");
+    AFTER_BRANCH_BLOB_COPY.set(Some(Box::new(move || fs::write(path, repaired).unwrap())));
+    let error = manager.fork(&id, &target, boundary).err().unwrap();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert!(!manager.path(&target).exists());
+    assert_no_fork_stages(manager);
 }
 
 #[test]
@@ -550,7 +689,7 @@ fn fork_retry_repairs_a_published_boundary_or_refuses_a_missing_origin() {
         let id = text(&source.info(), "id").to_owned();
         let target = new_id();
         let original = source.events();
-        let (mut events, _) = fork_events(&original, &target, boundary).unwrap();
+        let (mut events, _, _) = fork_events(&original, &target, boundary).unwrap();
         if provenance {
             let mut state = validate_history(&events).unwrap();
             branch_event(&mut events, &mut state, &json!(now()), ev_protocol::TYPE_FORK_ORIGIN, "fork_origin", json!({
