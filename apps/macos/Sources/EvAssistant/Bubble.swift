@@ -1,0 +1,229 @@
+import AssistantKit
+import EvKit
+import SwiftUI
+
+extension View {
+    func bubble(mine: Bool) -> some View {
+        font(.system(size: 15))
+            .lineSpacing(3)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 17).padding(.vertical, 12)
+            .background(
+                mine ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.052),
+                in: .rect(cornerRadius: 21),
+            )
+            .padding(mine ? .leading : .trailing, 38)
+            .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+    }
+}
+
+struct Bubble: View {
+    let row: ChatRow
+    let daemon: Daemon
+    let target: Target
+
+    var body: some View {
+        switch row.item.kind {
+        case let .assistant(text):
+            VStack(alignment: .leading, spacing: 10) {
+                if row.blocks.isEmpty {
+                    Text(text)
+                }
+                ForEach(row.blocks.indices, id: \.self) { i in
+                    Prose(block: row.blocks[i])
+                }
+            }
+            .bubble(mine: false)
+            .environment(\.openURL, OpenURLAction { url in
+                switch url.scheme?.lowercased() {
+                case "https", "http": .systemAction
+                default: .discarded
+                }
+            })
+            .contextMenu { CopyText(text: text) }
+        case let .user(line):
+            VStack(alignment: .trailing, spacing: 6) {
+                ForEach(line.input.attachments.indices, id: \.self) { i in
+                    let attachment = line.input.attachments[i]
+                    Photo(attachment: attachment, target: target, daemon: daemon)
+                }
+                if !line.input.text.isEmpty {
+                    Text(line.input.text)
+                }
+                switch line.state {
+                case .queued: Text("Queued").font(.caption).foregroundStyle(.secondary)
+                case .delivered: EmptyView()
+                case let .discarded(reason): Text(reason).font(.callout).foregroundStyle(.red)
+                }
+            }
+            .bubble(mine: true)
+            .contextMenu { CopyText(text: line.input.text) }
+        case let .turnEnd(summary):
+            if summary.end.status != "done" {
+                Label(
+                    summary.end.error.isEmpty ? summary.end.status.capitalized : summary.end.error,
+                    systemImage: summary.end.status == "error" ? "exclamationmark.circle" : "stop.circle",
+                )
+                .foregroundStyle(.secondary).textSelection(.enabled)
+            }
+        case let .question(card):
+            Questions(questions: card.question.questions, replies: card.answer?.answers)
+        case let .asyncQuestion(card):
+            Questions(questions: card.post.questions, replies: card.answers)
+        case let .spoken(line): Text(line.text).bubble(mine: line.mine)
+        case let .notice(text), let .milestone(text):
+            Text(text).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+        case .tool, .thinking: EmptyView()
+        }
+    }
+}
+
+private struct Photo: View {
+    let attachment: Attachment
+    let target: Target
+    let daemon: Daemon
+    @State private var image: CGImage?
+    @State private var failed = false
+
+    var body: some View {
+        VStack(alignment: .trailing) {
+            if let image {
+                Image(decorative: image, scale: 2)
+                    .resizable().scaledToFit().frame(maxWidth: 280, maxHeight: 190)
+                    .clipShape(.rect(cornerRadius: 10))
+            }
+            Label(
+                attachment.name.isEmpty ? "Image" : attachment.name,
+                systemImage: failed ? "exclamationmark.triangle" : "photo",
+            ).font(.callout)
+        }
+        .task(id: attachment.ref) {
+            guard image == nil else { return }
+            do {
+                image = try await daemon.thumbnail(attachment, in: target)
+                failed = false
+            } catch { failed = !Task.isCancelled }
+        }
+    }
+}
+
+struct CopyText: View {
+    let text: String
+    var body: some View {
+        Button("Copy", systemImage: "doc.on.doc") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }
+    }
+}
+
+private struct Questions: View {
+    let questions: [Query]
+    let replies: [Reply]?
+
+    var body: some View {
+        ForEach(questions.indices, id: \.self) { i in
+            let query = questions[i]
+            Text(query.question).bubble(mine: false)
+            if let replies, replies.indices.contains(i) {
+                let reply = replies[i]
+                let options = reply.options.compactMap { index in
+                    query.options.indices.contains(index) ? query.options[index].title : nil
+                }
+                Text((options + [reply.text]).filter { !$0.isEmpty }.joined(separator: ", ")).bubble(mine: true)
+            }
+        }
+        if replies?.isEmpty == true {
+            Text("Declined").foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct Prose: View {
+    let block: MarkdownBlock
+
+    var body: some View {
+        switch block {
+        case let .heading(level, text):
+            Inline(text).font(.system(size: level == 1 ? 19 : 16, weight: .semibold))
+        case let .paragraph(text):
+            Inline(text)
+        case let .quote(text):
+            Inline(text).italic().foregroundStyle(.secondary)
+                .padding(.leading, 12).overlay(alignment: .leading) {
+                    Capsule().fill(.tertiary).frame(width: 3)
+                }
+        case .rule: Divider()
+        case let .list(items):
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(items.indices, id: \.self) { i in
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Text(items[i].marker)
+                        Inline(items[i].text)
+                    }.padding(.leading, CGFloat(min(6, items[i].depth)) * 13)
+                }
+            }
+        case let .code(language, text), let .visual(language, text, _):
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text(language).font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    CopyText(text: text).labelStyle(.iconOnly).buttonStyle(.plain)
+                }
+                ScrollView(.horizontal) {
+                    Text(text).font(.system(size: 13, design: .monospaced)).fixedSize()
+                }
+            }
+            .padding(11).background(.background.opacity(0.7), in: .rect(cornerRadius: 10))
+        case let .table(header, rows, _, _):
+            ScrollView(.horizontal) {
+                Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 7) {
+                    GridRow {
+                        ForEach(header.indices, id: \.self) { i in Inline(header[i]).bold() }
+                    }
+                    Divider()
+                    ForEach(rows.indices, id: \.self) { r in
+                        GridRow {
+                            ForEach(header.indices, id: \.self) { c in
+                                Inline(rows[r].indices.contains(c) ? rows[r][c] : "")
+                            }
+                        }
+                    }
+                }
+                .font(.callout)
+            }
+        }
+    }
+}
+
+/// Only prepare inline runs for visible blocks. A transcript can hold
+/// thousands of messages that the person will never scroll back to.
+private struct Inline: View {
+    let source: String
+    @State private var rendered: AttributedString?
+
+    init(_ text: String) {
+        source = text
+    }
+
+    var body: some View {
+        Text(rendered ?? AttributedString(source))
+            .task(id: source) {
+                let result = await Self.parse(source)
+                if !Task.isCancelled {
+                    rendered = result
+                }
+            }
+    }
+
+    @concurrent private nonisolated static func parse(_ source: String) async -> AttributedString? {
+        try? AttributedString(
+            markdown: source,
+            options: .init(
+                interpretedSyntax: .inlineOnlyPreservingWhitespace,
+                failurePolicy: .returnPartiallyParsedIfPossible,
+            ),
+        )
+    }
+}
