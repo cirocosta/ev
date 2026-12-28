@@ -251,7 +251,8 @@ private actor CatalogHTTP: LocalTransport {
 @Test @MainActor func `an uncertain transfer cannot be replayed or downgraded`() async throws {
     let temp = TemporaryOutbox()
     defer { withExtendedLifetime(temp) {} }
-    let view = try SampleChapter().view()
+    let sample = SampleChapter()
+    let view = try sample.view()
     let script = ScriptedHTTP(on: view.target.domain, [
         .failure(.refused(status: 409, code: "not_controller", reason: nil, message: "Controlled")),
         .failure(.unavailable("connection lost")),
@@ -262,6 +263,15 @@ private actor CatalogHTTP: LocalTransport {
     first.text = "Original"
     await first.send(view, via: client)
     #expect(first.needsControl)
+    #expect(try await temp.store.load(for: view.target.domain).messages.isEmpty)
+    let question = try sample.view([
+        #"{"seq":2,"type":"turn.start","turn_start":{"id":"active"}}"#,
+        #"{"seq":3,"type":"question","question":{"id":"q","questions":[{"question":"Which?"}]}}"#,
+    ])
+    await first.confirm(question, via: client)
+    #expect(first.needsControl)
+    #expect(await script.calls.count == 1)
+    #expect(first.text == "Original")
     #expect(try await temp.store.load(for: view.target.domain).messages.isEmpty)
     await first.confirm(view, via: client)
     let saved = try #require(try await temp.store.load(for: view.target.domain).messages.first)

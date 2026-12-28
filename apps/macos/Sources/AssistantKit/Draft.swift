@@ -68,6 +68,9 @@ package final class Draft: Identifiable {
         if view.lineage != input.lineage {
             return "The chapter history changed. Check the conversation before sending a new message."
         }
+        if view.question != nil {
+            return "Answer or decline the question before sending this draft."
+        }
         if view.planning != input.planning {
             return input.planning
                 ? "This message requires Plan mode. The chapter has left Plan mode."
