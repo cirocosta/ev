@@ -43,9 +43,10 @@ Usage:
   ev view monitor --root DIR --repo OWNER/NAME --number N [--machine NAME]  One pull request in its own window
   ev view --linux-preview [--demo | --socket ABSOLUTE_PATH]  Experimental Linux X11 viewer
   ev close [--remote NAME] [--cwd DIR] ID|last  Stops the session and keeps its history. Deletes the --input workspace, including uncommitted files. Leaves an existing --cwd directory in place.
-  ev serve [--listen ADDR] [--tailscale=false] [--tailscale-announce=false] [--mdns=false]
-  ev stop  Stops the local server. To stop only a session's turn, use ev interrupt ID.
-  ev restart [--force]
+  ev status [--json]  Read the local server build, API and work defaults without starting or replacing it. Exit 0 for a compatible reply, 1 for no listener, 3 for a failed check or API mismatch.
+  ev serve [--listen ADDR] [--tailscale=false] [--tailscale-announce=false] [--mdns=false]  Run the local server in the foreground.
+  ev stop  Stop the local server and interrupt active work. To stop only one turn, use ev interrupt ID.
+  ev restart [--force]  Start a fresh local server with this shell's environment. Refuse to interrupt active work unless forced. Previous serve flags do not carry over.
   ev remote add NAME --url URL --token-stdin [--default]
   ev remote list | remove NAME
   ev pair [--remote NAME | --address HOST:PORT] [--allow-redirected-qr]  Print a phone pairing QR code; opt in for non-terminal stdout

@@ -41,6 +41,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "serve",
     "sessions",
     "show",
+    "status",
     "steer",
     "stop",
     "top",
@@ -108,6 +109,7 @@ pub fn run(input: &[String]) -> Result<()> {
         .map_or(("", input), |(command, rest)| (command.as_str(), rest));
     match command {
         "serve" => App::serve(rest),
+        "status" => App::status(rest),
         "stop" | "restart" => App::stop_server(rest, command == "restart"),
         "remote" => App::remote(rest),
         "pair" => crate::pair::run(rest),
@@ -302,6 +304,92 @@ impl App {
                 ev_server::run(config).await
             })
             .map_err(|error| Error::Message(error.to_string()))
+    }
+
+    /// Probe the socket directly. Connecting via the normal startup path
+    /// could replace the very build the caller wants to inspect.
+    fn status(input: &[String]) -> Result<()> {
+        let args = Args::plain(input, &[], &["json"])?;
+        no_words(&args)?;
+        let app = Self::find().map_err(|error| Error::Failed(error.to_string()))?;
+        let json = args.flag("json");
+        let client = app.paths.client(&app.client_id);
+        let info =
+            match client.request_json_with_timeout("GET", "/v1/info", None, Duration::from_secs(3))
+            {
+                Ok(info) => info,
+                Err(error) if crate::paths::absent(&error) => {
+                    if json {
+                        turn_control::print_json(&serde_json::json!({"running": false}))?;
+                    } else {
+                        writeln!(std::io::stdout(), "stopped")?;
+                    }
+                    return Err(Error::Child(1));
+                }
+                Err(error) => {
+                    if error.reason() == Some("provider_settings") {
+                        if json {
+                            turn_control::print_json(&serde_json::json!({
+                                "running": true, "reason": error.reason()
+                            }))?;
+                        } else {
+                            writeln!(std::io::stdout(), "running")?;
+                        }
+                    }
+                    return Err(Error::Failed(Error::from(error).to_string()));
+                }
+            };
+        // a different API can change the shape of any other field.
+        let invalid = || Error::Failed("cannot decode the local server's /v1/info reply".into());
+        let api = info["api"].as_u64().ok_or_else(invalid)?;
+        let build = info["build"].as_str().unwrap_or_default();
+        let compatible = api == u64::from(ev_protocol::API);
+        let defaults = if compatible {
+            use serde::Deserialize as _;
+            Some(
+                ev_client::Info::deserialize(&info)
+                    .map_err(|_| invalid())?
+                    .defaults,
+            )
+        } else {
+            None
+        };
+        if json {
+            let mut status = serde_json::json!({
+                "running": true, "build": build, "api": api,
+                "client_api": ev_protocol::API
+            });
+            if let Some(work) = defaults {
+                status["defaults"] = serde_json::json!(work);
+            }
+            turn_control::print_json(&status)?;
+        } else {
+            let mut out = std::io::stdout().lock();
+            let field = |s: &str| {
+                if s.is_empty() {
+                    "-".to_owned()
+                } else {
+                    single_line(s)
+                }
+            };
+            writeln!(out, "running\t{}\tAPI {api}", field(build))?;
+            if let Some(work) = defaults {
+                writeln!(
+                    out,
+                    "work\t{}\t{}\t{}",
+                    field(&work.provider),
+                    field(&work.model),
+                    field(&work.effort)
+                )?;
+            }
+        }
+        if !compatible {
+            return Err(Error::Failed(format!(
+                "local server speaks API {api}, client needs API {}",
+                ev_protocol::API
+            )));
+        }
+        Ok(())
     }
 
     fn stop_server(input: &[String], restart: bool) -> Result<()> {
@@ -2775,7 +2863,7 @@ fn misspelled(words: &[String]) -> Option<String> {
 fn near_command(word: &str) -> Option<&'static str> {
     // what other tools call these.
     let known = match word {
-        "ls" | "list" | "ps" | "status" => Some("sessions"),
+        "ls" | "list" | "ps" => Some("sessions"),
         "archive" | "delete" | "kill" | "rm" => Some("close"),
         "attach" => Some("resume"),
         "cat" | "logs" => Some("show"),

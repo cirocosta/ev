@@ -921,6 +921,76 @@ fn the_app_server_command_starts_an_absent_server_and_reuses_a_running_one() {
 }
 
 #[test]
+fn status_never_launches_a_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let stopped = run(root, &["status"]);
+    assert_eq!(stopped.status.code(), Some(1));
+    assert_eq!(stopped.stdout, b"stopped\n");
+    let output = run(root, &["status", "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(json_result(&output.stdout), json!({"running": false}));
+    let failure = command(root)
+        .env_remove("HOME")
+        .args(["status", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(failure.status.code(), Some(3));
+    assert_eq!(failure.stdout, b"");
+    let invalid = run(root, &["status", "--remote", "local"]);
+    assert_eq!(invalid.status.code(), Some(2));
+    checked(run(root, &["status", "--help"]));
+    assert!(!root.join("state").exists());
+}
+
+#[test]
+fn status_only_reads_info_even_on_a_different_build_or_api() {
+    for api in [ev_protocol::API, ev_protocol::API + 1] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let id = "0123456789abcdef0123456789abcdef";
+        let asked = replaying_server(root, id, "200 OK", LIVE.to_owned(), api);
+        let output = run(root, &["status", "--json"]);
+        assert_eq!(*asked.lock().unwrap(), ["GET /v1/info"]);
+        let status = json_result(&output.stdout);
+        assert_eq!(status["running"], true);
+        assert_eq!(status["build"], "other-build");
+        assert_eq!(status["api"], api);
+        assert_eq!(status["client_api"], ev_protocol::API);
+        if api == ev_protocol::API {
+            checked(output);
+        } else {
+            assert_eq!(output.status.code(), Some(3));
+            assert!(status.get("defaults").is_none());
+        }
+    }
+}
+
+#[test]
+fn status_checks_the_api_before_decoding_the_server_settings() {
+    for api in [ev_protocol::API + 1, ev_protocol::API] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (listener, _, _) = fixture_server(root, "unused");
+        let info = json!({"api": api, "build":"changed", "defaults":"private fixture"});
+        let server = close_fixture(listener, info.to_string(), vec![], None);
+        let output = run(root, &["status", "--json"]);
+        drop(std::os::unix::net::UnixStream::connect(root.join("state/ev.sock")).unwrap());
+        server.join().unwrap();
+        assert_eq!(output.status.code(), Some(3));
+        if api == ev_protocol::API {
+            assert_eq!(output.stdout, b"");
+        } else {
+            let status = json_result(&output.stdout);
+            assert_eq!(status["build"], "changed");
+            assert_eq!(status["api"], api);
+            assert!(status.get("defaults").is_none());
+        }
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("private fixture"));
+    }
+}
+
+#[test]
 fn invalid_work_defaults_report_the_setting_and_allow_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -939,6 +1009,12 @@ fn invalid_work_defaults_report_the_setting_and_allow_a_restart() {
     assert!(message.contains("effort is unsupported"), "{message}");
     assert!(message.contains("ev stop"), "{message}");
     assert!(server.0.info().is_err());
+    let status = run(root, &["status", "--json"]);
+    assert_eq!(status.status.code(), Some(3));
+    assert_eq!(
+        json_result(&status.stdout),
+        json!({"running": true, "reason":"provider_settings"})
+    );
 
     let mut restart = command(root);
     restart
@@ -947,7 +1023,11 @@ fn invalid_work_defaults_report_the_setting_and_allow_a_restart() {
         .env_remove("EV_EFFORT")
         .arg("restart");
     checked(bounded(restart));
-    server.0.info().unwrap();
+    let info = server.0.info().unwrap();
+    let ready = checked(run(root, &["status", "--json"]));
+    let status = json_result(&ready.stdout);
+    assert_eq!(status["build"], info.build);
+    assert_eq!(status["defaults"], json!(info.defaults));
     checked(run(root, &["stop"]));
 }
 
