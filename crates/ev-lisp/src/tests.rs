@@ -11,7 +11,7 @@ struct Fake {
     replies: Vec<std::result::Result<Reply, String>>,
 }
 impl Host for Fake {
-    fn can_defer(&mut self, name: &str) -> Result<bool, String> {
+    fn can_defer(&mut self, name: &str, _from_call: bool) -> Result<bool, String> {
         Ok(reads(name))
     }
     fn call(&mut self, name: &str, arguments: &str) -> std::result::Result<Reply, String> {
@@ -1009,8 +1009,12 @@ struct DeferredFake {
     reply_text: String,
 }
 impl Host for DeferredFake {
-    fn can_defer(&mut self, name: &str) -> Result<bool, String> {
-        Ok(reads(name))
+    fn can_defer(&mut self, name: &str, from_call: bool) -> Result<bool, String> {
+        Ok(if from_call {
+            name == MAP_READ
+        } else {
+            reads(name)
+        })
     }
     fn call(&mut self, _: &str, _: &str) -> Result<Reply, String> {
         self.eager += 1;
@@ -1050,7 +1054,7 @@ impl Host for DeferredFake {
 fn keyed_read_example_preserves_catalog_identity() {
     struct Keyed(DeferredFake);
     impl Host for Keyed {
-        fn can_defer(&mut self, name: &str) -> Result<bool, String> {
+        fn can_defer(&mut self, name: &str, _from_call: bool) -> Result<bool, String> {
             Ok(reads(name))
         }
         fn call(&mut self, _: &str, _: &str) -> Result<Reply, String> {
@@ -1255,7 +1259,7 @@ fn host_capture_budget_and_cached_expansion_remain_bounded() {
     );
 
     let mut host = DeferredFake::default();
-    let limits = limited(|l| l.values = 70);
+    let limits = limited(|l| l.values = 32);
     let source = r#"(let a (defer "read_file" {}) b (resolve a) (resolve [a a a a a a a a]))"#;
     let failure = eval_with(source, &limits, &mut host).unwrap_err();
     assert!(failure.to_string().contains("values"), "{failure}");
@@ -1333,7 +1337,7 @@ fn exponentially_shared_demands_fail_before_host_work() {
 fn failed_demand_stops_before_following_eager_call() {
     struct Failing;
     impl Host for Failing {
-        fn can_defer(&mut self, name: &str) -> Result<bool, String> {
+        fn can_defer(&mut self, name: &str, _from_call: bool) -> Result<bool, String> {
             Ok(reads(name))
         }
         fn call(&mut self, _: &str, _: &str) -> Result<Reply, String> {
@@ -2162,7 +2166,7 @@ struct Varied {
     asked: usize,
 }
 impl Host for Varied {
-    fn can_defer(&mut self, name: &str) -> Result<bool, String> {
+    fn can_defer(&mut self, name: &str, _from_call: bool) -> Result<bool, String> {
         Ok(reads(name))
     }
     fn call(&mut self, name: &str, _: &str) -> Result<Reply, String> {
@@ -2529,7 +2533,7 @@ impl Host for Fickle {
     fn call(&mut self, _: &str, _: &str) -> Result<Reply, String> {
         Ok(Reply::default())
     }
-    fn can_defer(&mut self, _: &str) -> Result<bool, String> {
+    fn can_defer(&mut self, _: &str, _from_call: bool) -> Result<bool, String> {
         self.0 += 1;
         if self.0 == 1 {
             Ok(true)
@@ -2570,7 +2574,7 @@ fn a_recorded_allow_neither_reaches_a_host_nor_outlives_its_run() {
         reads: usize,
     }
     impl Host for Counted {
-        fn can_defer(&mut self, name: &str) -> Result<bool, String> {
+        fn can_defer(&mut self, name: &str, _from_call: bool) -> Result<bool, String> {
             self.checks += 1;
             Ok(self.allowed && name == "read_file")
         }
@@ -2616,4 +2620,133 @@ fn a_recorded_allow_neither_reaches_a_host_nor_outlives_its_run() {
     let error = eval_with(source, &defaults(), &mut host).unwrap_err();
     assert!(error.message.contains("defer supports only"), "{error}");
     assert_eq!((host.checks, host.calls, host.reads), (2, 1, 1));
+}
+
+const MAP_READ: &str = "fixture-read";
+
+#[test]
+fn automatic_maps_select_by_shape() {
+    let read = format!(r#"(call "{MAP_READ}" {{"number":x}})"#);
+    let map = format!("(map x [1 2] {read})");
+    let cases = [
+        ("(map x [1 2] x)".into(), 0),
+        (format!("(map x [1 2] [{read} {read}])"), 0),
+        (
+            format!(r#"(map x [1 2] [(try-call "read_file" {{}}) {read}])"#),
+            0,
+        ),
+        (
+            format!(r#"(let tool "{MAP_READ}" (map x [1 2] (call tool {{}})))"#),
+            0,
+        ),
+        (r#"(map x [1 2] (call "read_file" {}))"#.into(), 1),
+        (r#"(map x [1 2] (call "fixture-write" {}))"#.into(), 1),
+        (format!("(map x [1 2] (if true {read} null))"), 0),
+        (format!("(map x [1 2] (if false null {read}))"), 0),
+        (format!("(map x [1 2] (and true {read}))"), 0),
+        (format!("(map x [1 2] (or false {read}))"), 0),
+        (format!("(map x [1 2] (map y [{read}] y))"), 0),
+        (format!("(map x [1 2] (filter y [1] {read}))"), 0),
+        (format!("(map x [1 2] (reduce a 0 y [1] {read}))"), 0),
+        (format!("(map x [1 2] (sort-by y [1] {read}))"), 0),
+        (format!("(map x [1 2] (group-by y [1] {read}))"), 0),
+        (format!("(map x [1 2] (sum y [1] {read}))"), 0),
+        (format!("(map x [1 2] (let x (+ x 1) {read}))"), 0),
+        (
+            format!(r#"(map x [1 2] (call "{MAP_READ}" (call "read_file" {{}})))"#),
+            0,
+        ),
+        (format!(r#"(if true {map} (defer "read_file" {{}}))"#), 0),
+        (format!("(if true {map} (resolve []))"), 0),
+        (format!("(map x [1 2] [(resolve []) {read}])"), 0),
+        (map.clone(), 1),
+        (format!("(defn pure (v) v) (map x [1] (pure {read}))"), 1),
+        (format!(r#"(defn f () (defer "read_file" {{}})) {map}"#), 0),
+        (format!("(defn f () (resolve [])) {map}"), 0),
+        (
+            format!(r#"(defn f () (call "fixture-write" {{}})) (map x [1] [(f) {read}])"#),
+            0,
+        ),
+        (
+            format!(
+                r#"(defn f () (g)) (defn g () (call "fixture-write" {{}})) (map x [1] [(f) {read}])"#
+            ),
+            0,
+        ),
+        (format!("(defn batch (x) {map}) (batch 0)"), 1),
+    ];
+    for (source, expected) in cases {
+        let program = Program::compile(&source, &Limits::default()).unwrap();
+        assert_eq!(
+            program
+                .ops
+                .iter()
+                .filter(|&&op| op == compile::Op::DeferCall)
+                .count(),
+            expected,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn automatic_maps_handle_empty_arrays_and_keep_call_limit() {
+    let map = |items: &str| format!(r#"(map x [{items}] (call "{MAP_READ}" {{}}))"#);
+    assert_eq!(ok(&map("")), "[]");
+    let mut host = DeferredFake::default();
+    let limits = Limits::default();
+    assert!(eval_with(&map(&"0 ".repeat(32)), &limits, &mut host).is_ok());
+    assert_eq!(host.calls.len(), 32);
+    let error = eval_with(&map(&"0 ".repeat(33)), &limits, &mut host).unwrap_err();
+    assert_eq!(error.message, calls_exceeded(32, "tool calls"));
+    let mixed = format!(r#"(do (call "read_file" {{}}) {})"#, map(&"0 ".repeat(32)));
+    let error = eval_with(&mixed, &limits, &mut host).unwrap_err();
+    assert!(error.message.contains("32 tool calls"), "{error}");
+    assert_eq!(host.calls.len(), 32);
+    assert_eq!(host.eager, 1);
+}
+
+#[test]
+fn automatic_maps_share_the_call_argument_budget() {
+    let source = format!(
+        r#"(let s (reduce s "x" i (slice (split ",,,,,,,,,,,,,,,,,,,,,," ",") 0 22) (concat s s))
+          (do (map x [1] (call "{MAP_READ}" {{}}))
+              (call "write_file" {{"a":(concat s (slice s 0 4194295))}})))"#
+    );
+    let mut host = DeferredFake::default();
+    let error = eval_with(&source, &Limits::default(), &mut host).unwrap_err();
+    assert_eq!(
+        error.message,
+        format!("program exceeds {MAX_CALL_ARGUMENTS} call argument bytes")
+    );
+    assert_eq!(host.calls.len(), 1);
+    assert_eq!(host.eager, 0);
+}
+
+#[test]
+fn automatic_maps_reuse_concrete_items() {
+    let source = format!(
+        r#"(let item (reduce a 0 i [{}] [a a])
+          (map x [item] (do (call "{MAP_READ}" {{}}) (len x))))"#,
+        "0 ".repeat(20)
+    );
+    let mut host = DeferredFake::default();
+    assert_eq!(
+        eval_with(&source, &Limits::default(), &mut host).unwrap(),
+        "[2]"
+    );
+    assert_eq!(host.calls.len(), 1);
+}
+
+#[test]
+fn automatic_maps_leave_malformed_let_diagnostics_alone() {
+    let body = format!(r#"(let (call "{MAP_READ}" {{}}) x)"#);
+    let error = eval(&format!("(map x [1] {body})")).unwrap_err();
+    assert_eq!(error.at, Some((1, 17)));
+    assert!(
+        error
+            .message
+            .contains("(call ...) stands where a name goes"),
+        "{error}"
+    );
 }

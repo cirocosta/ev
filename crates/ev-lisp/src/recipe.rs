@@ -26,7 +26,7 @@ impl Recipes {
         let Value::Str(name) = name else {
             return Err("defer needs a tool name string".into());
         };
-        if !host.can_defer(name)? {
+        if !host.can_defer(name, false)? {
             return Err(format!(
                 "defer supports only local builtin reads or selected independent ev_github reads, not {name:?}"
             ));
@@ -49,12 +49,24 @@ impl Recipes {
             }
         })?;
         budget.bytes(encoded.len())?;
+        self.register(name, encoded, false, budget)
+    }
+
+    pub(super) fn register(
+        &mut self,
+        name: &str,
+        arguments: String,
+        from_call: bool,
+        budget: &mut Budget,
+    ) -> Result<Value, String> {
+        let recipe = u32::try_from(self.entries.len()).expect("bounded recipe count");
         budget.values(1)?;
         self.entries.push(Recipe {
             call: DeferredCall {
                 recipe,
                 name: name.to_string(),
-                arguments: encoded,
+                arguments,
+                from_call,
             },
             reply: None,
         });
@@ -79,7 +91,8 @@ impl Recipes {
             .filter(|(entry, demanded)| *demanded && entry.reply.is_none())
             .map(|(entry, _)| entry.call.clone())
             .collect();
-        let count = u32::try_from(requests.len()).expect("bounded recipe count");
+        let count = u32::try_from(requests.iter().filter(|call| !call.from_call).count())
+            .expect("bounded recipe count");
         if count > call_limit.saturating_sub(*calls) {
             return Err(super::calls_exceeded(call_limit, "tool calls"));
         }
@@ -126,6 +139,9 @@ fn collect(
     budget: &mut Budget,
     meter: &mut Meter,
 ) -> Result<(), String> {
+    if !value.unresolved() {
+        return Ok(());
+    }
     meter.charge(1)?;
     budget.values(1)?;
     match value {
@@ -143,7 +159,7 @@ fn collect(
                 collect(item, demanded, budget, meter)?;
             }
         }
-        _ => {}
+        _ => unreachable!("unresolved value"),
     }
     Ok(())
 }
@@ -154,6 +170,9 @@ fn rebuild(
     budget: &mut Budget,
     meter: &mut Meter,
 ) -> Result<Value, String> {
+    if !value.unresolved() {
+        return Ok(value.clone());
+    }
     meter.charge(1)?;
     budget.values(1)?;
     Ok(match value {
@@ -179,7 +198,6 @@ fn rebuild(
                 .map(|(key, item)| Ok((key.clone(), rebuild(item, entries, budget, meter)?)))
                 .collect::<Result<_, String>>()?,
         )?,
-        // strings share their allocation; admission already charged the bytes.
-        _ => value.clone(),
+        _ => unreachable!("unresolved value"),
     })
 }
