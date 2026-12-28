@@ -595,7 +595,8 @@ impl Listener {
             .ok_or_else(|| Error("tailscale reported no self machine".into()))?;
         let ip = machine
             .addr()
-            .ok_or_else(|| Error("this machine has no Tailscale address".into()))?;
+            .filter(|_| machine.user != 0)
+            .ok_or_else(|| Error("this machine has no Tailscale address or owner".into()))?;
         let mut last_error = None;
         for port in PORTS {
             match TcpListener::bind(SocketAddr::new(ip, port)) {
@@ -603,10 +604,10 @@ impl Listener {
                     return Ok(Self {
                         listener,
                         name: machine.name.clone(),
-                        online_phones: online_phones(&machines, machine.user, ip),
+                        online_phones: online_phones(&machines, machine.owner(), ip),
                         admission: Admission {
                             daemon,
-                            owner: machine.user,
+                            owner: machine.owner(),
                             seen: Mutex::new(HashMap::new()),
                         },
                     });
@@ -621,9 +622,9 @@ impl Listener {
     }
 }
 
-/// Admits the devices of the user who owns this machine. A machine without
-/// an owner, as a tagged one, admits none; its listener still takes the
-/// server's token.
+/// Admits the devices of the user who owns this machine. A tagged machine
+/// has no such user and admits none; its listener still takes the server's
+/// token.
 pub struct Admission {
     daemon: Arc<Daemon>,
     /// Read once, when the listener binds.
@@ -638,7 +639,7 @@ impl Admission {
         if !machines.iter().any(|machine| {
             machine.self_
                 && self.owner != 0
-                && machine.user == self.owner
+                && machine.owner() == self.owner
                 && machine.addrs.contains(&local)
         }) {
             return Ok(Vec::new());
@@ -684,7 +685,7 @@ fn online_phones(machines: &[Machine], owner: i64, local: IpAddr) -> Vec<IpAddr>
         .iter()
         .filter(|machine| {
             !machine.self_
-                && machine.user == owner
+                && machine.owner() == owner
                 && machine.online
                 && (machine.os.eq_ignore_ascii_case("ios")
                     || machine.os.eq_ignore_ascii_case("android"))
@@ -1480,7 +1481,7 @@ mod tests {
                 who(42, tag()),
                 false,
             ),
-            ("no owners", local(0.into(), null()), who(0, null()), false),
+            ("caller has no ID", mine(), who(0, null()), false),
             ("no profile", mine(), no_profile, false),
             ("tags not a list", mine(), who(42, "tag:ci".into()), false),
             (
@@ -1502,11 +1503,21 @@ mod tests {
             assert_eq!(listener.admission.admitted(address), admitted, "{case}");
             server.join().unwrap();
         }
-        // a server that cannot read its own tags does not listen.
-        let status = serde_json::json!({"Self":local(42.into(), "tag:server".into())});
-        let (_temporary, daemon, server) = fixture(vec![(200, status)]);
-        assert!(Listener::bind(daemon).is_err());
-        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_server_with_an_unknown_owner_does_not_listen() {
+        for (id, tags) in [
+            (0, Value::Null),
+            (0, serde_json::json!(["tag:server"])),
+            (42, "tag:server".into()),
+        ] {
+            let case = format!("{id} {tags}");
+            let status = serde_json::json!({"Self":{"DNSName":"server.example.","TailscaleIPs":["127.0.0.1"],"UserID":id,"Tags":tags}});
+            let (_temporary, daemon, server) = fixture(vec![(200, status)]);
+            assert!(Listener::bind(daemon).is_err(), "{case}");
+            server.join().unwrap();
+        }
     }
 
     #[test]
