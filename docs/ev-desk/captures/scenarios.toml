@@ -1,0 +1,117 @@
+# The scenarios of scripts/parity-capture.sh: the same session in the old
+# viewer (ev-view) and the new one (ev-desk), each captured from its own
+# window by window id.
+#
+# Fields of a [[scenario]]:
+#   id       a short name, the output directory
+#   title    for a human, in index.md
+#   journal  where the session comes from:
+#              "gen:NAME"      scripts/parity-journals.py NAME
+#              "fixture:PATH"  a journal of the repository
+#              "live:question" the same, waiting for a question
+#              ""              no session
+#   open     "session" (default when there is a journal): launch with
+#            `open ID`; "none": launch with no argument; "missing": launch
+#            with `open ID` of a session the server does not list
+#   size     window size in points, "WIDTHxHEIGHT"; default [defaults]
+#   themes   "light" and/or "dark"; default [defaults]
+#   after    "disconnect": stop the server after the window loaded
+#   steps_old, steps_new
+#            scripted input before the capture, for the old and the new
+#            viewer (their layouts differ), run by scripts/parity-input.swift
+#            with the viewer active; the HID event tap carries it, because
+#            events posted to a process id never reach a window. Each step
+#            is one of "click X Y [COUNT]", "hover X Y", "type TEXT" (a
+#            backslash n is Return), "key NAME" (return, shiftreturn, tab,
+#            escape, left, right, up, down) and "wait SECONDS". X Y are
+#            points from the top-left of the window, title bar included:
+#            halve the pixel position in a capture. The pointer is parked
+#            in a screen corner before every capture, so only a scenario
+#            that hovers has it over a viewer.
+#   pose     a pose for the new viewer only, passed as EV_DESK_POSE (none is
+#            defined now: the right panel it once opened is gone)
+#   manual   no capture: the steps to take by hand
+
+[defaults]
+size = "1440x900"
+themes = ["light", "dark"]
+
+[motion]
+# the new viewer only: `ev-view showcase --auto`, captured at `fps` from
+# `skip` seconds after its window appears, for `seconds`; the window is
+# resized to `resize` at `resize_at` seconds into the capture, and back
+# two seconds later
+fps = 10
+skip = 7
+seconds = 10
+resize = "1100x700"
+resize_at = 3
+
+[[scenario]]
+id = "dense-feed"
+title = "Dense feed: a long prompt, tool calls in groups, diffs, a short answer"
+journal = "gen:dense"
+
+[[scenario]]
+id = "dense-answer"
+title = "Dense feed: a long Markdown answer ending in a table"
+journal = "gen:answer"
+
+# the pointer rests over the assistant message, to compare hover controls
+[[scenario]]
+id = "dense-answer-hover"
+title = "Dense feed: the pointer over the assistant message"
+journal = "gen:answer"
+steps_old = ["hover 694 180"]
+steps_new = ["hover 717 205"]
+
+[[scenario]]
+id = "recorded-multiturn"
+title = "A recorded session: three turns, shell and edit calls, steering"
+journal = "fixture:crates/ev-protocol/tests/fixtures/multiturn.jsonl"
+
+[[scenario]]
+id = "decision-question"
+title = "Decision: a pending question with options"
+journal = "live:question"
+
+[[scenario]]
+id = "composer-empty"
+title = "Composer: empty, on a short finished session"
+journal = "gen:composer"
+
+[[scenario]]
+id = "composer-long-draft"
+title = "Composer: a long multi-line draft"
+journal = "gen:composer"
+steps_old = ["click 716 820", "type The importer reads every ledger row twice before it settles the period, and that is slow.", "key shiftreturn", "type A second pass groups the rows by tenant so one worker owns one tenant for the whole run.", "key shiftreturn", "type If two workers ever see the same tenant, the insert races and the later one has to retry it.", "key shiftreturn", "type The fix is an upsert on the natural key, which makes the retry a no-op instead of an error.", "key shiftreturn", "type Please check the evidence table again, then say whether the staging numbers agree with it."]
+steps_new = ["click 862 845", "type The importer reads every ledger row twice before it settles the period, and that is slow.", "key shiftreturn", "type A second pass groups the rows by tenant so one worker owns one tenant for the whole run.", "key shiftreturn", "type If two workers ever see the same tenant, the insert races and the later one has to retry it.", "key shiftreturn", "type The fix is an upsert on the natural key, which makes the retry a no-op instead of an error.", "key shiftreturn", "type Please check the evidence table again, then say whether the staging numbers agree with it."]
+
+[[scenario]]
+id = "composer-failed-submit"
+title = "Composer: a submit that fails"
+journal = "gen:composer"
+steps_old = ["click 716 820", "type Does the retry survive a restart?", "key return", "wait 4"]
+steps_new = ["click 862 845", "type Does the retry survive a restart?", "key return", "wait 4"]
+
+[[scenario]]
+id = "workbench-empty"
+title = "Workbench: no session open"
+open = "none"
+
+[[scenario]]
+id = "workbench-missing-session"
+title = "Workbench: asked to open a session the server does not list"
+open = "missing"
+
+[[scenario]]
+id = "narrow"
+title = "Narrow window: the new viewer collapses the right panel"
+journal = "gen:dense"
+size = "820x900"
+
+[[scenario]]
+id = "disconnected"
+title = "Disconnected: the server stops after the session loaded"
+journal = "gen:dense"
+after = "disconnect"
