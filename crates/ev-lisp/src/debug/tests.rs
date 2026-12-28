@@ -521,8 +521,8 @@ fn a_batched_map_has_one_dispatch_stop() {
     let stopped = debugger.command("continue").unwrap();
     assert!(stopped.contains("line 2, column 3"), "{stopped}");
     // the map has no value yet: neither read ran.
-    let stepped = debugger.command("step").unwrap();
-    assert!(!stepped.contains("=>"), "{stepped}");
+    let out = debugger.command("step").unwrap();
+    assert!(!out.contains("=>"), "{out}");
     let end = debugger.command("continue").unwrap();
     assert!(!end.contains("line 2, column 3"), "{end}");
 }
