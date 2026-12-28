@@ -107,7 +107,7 @@ pub(crate) fn parse(input: &[String]) -> Result<(String, Command)> {
         }
         _ => {
             return Err(Error::Usage(format!(
-                "invalid arguments to schedules {verb}; see ev --help"
+                "invalid arguments to schedules {verb}"
             )));
         }
     };

@@ -156,6 +156,37 @@ fn passive_resume_recognizes_help_and_refuses_settings_before_setup() {
 }
 
 #[test]
+fn usage_errors_point_at_the_matching_offline_help_once() {
+    let dir = tempfile::tempdir().unwrap();
+    for (args, topic) in [
+        (&["schedules", "list", "extra"][..], Some("schedules")),
+        (&["top", "--interval", "later"], Some("top")),
+        (&["decide", "--help"], Some("decide")),
+        (&["sessoins"], None),
+    ] {
+        let error = command(dir.path()).args(args).output().unwrap();
+        assert_eq!(error.status.code(), Some(2), "{args:?}");
+        let text = String::from_utf8(error.stderr).unwrap();
+        assert_eq!(text.matches("ev --help").count(), 1, "{text}");
+        let mut hint = vec!["--help"];
+        hint.extend(topic);
+        assert!(
+            text.ends_with(&format!("run ev {} for usage\n", hint.join(" "))),
+            "{text}"
+        );
+        let help = checked(command(dir.path()).args(hint).output().unwrap());
+        if let Some(name) = topic {
+            assert!(
+                String::from_utf8(help.stdout)
+                    .unwrap()
+                    .contains(&format!("  ev {name} "))
+            );
+        }
+    }
+    assert!(!dir.path().join("state").exists());
+}
+
+#[test]
 fn command_help_shows_only_the_requested_topic_offline() {
     let dir = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| checked(command(dir.path()).args(args).output().unwrap()).stdout;
