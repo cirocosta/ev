@@ -64,8 +64,12 @@ package final class Notebook {
     package private(set) var loading = false
     package private(set) var suspended = false
     package var notice: String?
+    package private(set) var outboxNotice: String?
 
-    @ObservationIgnored private var drafts: [Target: Draft] = [:]
+    // Two app instances can have different unconfirmed messages for
+    // one chapter. The last draft viewed for that chapter comes first.
+    private var drafts: [Draft] = []
+    @ObservationIgnored private var restored: DaemonInfo.Owner?
     @ObservationIgnored private var chapters: [AssistantID: Chapter] = [:]
     @ObservationIgnored private var generation = 0
 
@@ -109,6 +113,36 @@ package final class Notebook {
             page.target.incarnation == latest.incarnation && page.target.domain == catalog?.host.owner
     }
 
+    package var savedDrafts: [Draft] {
+        guard let owner = catalog?.host.owner, !suspended else { return [] }
+        return drafts.filter { draft in
+            guard draft.target.domain == owner else { return false }
+            if draft.pending != nil, !draft.needsControl {
+                return draft.notice != nil
+            }
+            return (draft !== page?.draft || page?.view?.closed == true || newer != nil) && draft.hasContent
+        }
+    }
+
+    private func restore(_ owner: DaemonInfo.Owner, token: Int) async {
+        guard owner != restored else { return }
+        do {
+            let contents = try await outbox.load(for: owner)
+            guard generation == token, !Task.isCancelled else { return }
+            let existing = Set(drafts.compactMap { $0.pending?.id })
+            for saved in contents.messages where !existing.contains(saved.input.id) {
+                drafts.append(Draft(restoring: saved, outbox: outbox))
+            }
+            restored = owner
+            outboxNotice = contents.unreadable == 0 ? nil :
+                "Some saved messages could not be read in \(outbox.directory.path)."
+        } catch {
+            if generation == token {
+                outboxNotice = "Could not load saved messages. \(error.localizedDescription)"
+            }
+        }
+    }
+
     /// Periodic discovery only reads the catalog. Never follow a replacement
     /// host or change the target of an open draft as a side effect.
     package func refresh(acceptChange: Bool = false) async {
@@ -124,13 +158,15 @@ package final class Notebook {
         do {
             let new = try await daemon.catalog()
             guard !Task.isCancelled, token == generation else { return }
-            if let old = catalog?.host.owner, old != new.host.owner {
-                guard acceptChange else {
-                    suspended = true
-                    page = nil
-                    notice = "The server or account changed. Reconnect to see its assistants."
-                    return
-                }
+            if let old = catalog?.host.owner, old != new.host.owner, !acceptChange {
+                suspended = true
+                page = nil
+                notice = "The server or account changed. Reconnect to see its assistants."
+                return
+            }
+            await restore(new.host.owner, token: token)
+            guard !Task.isCancelled, token == generation else { return }
+            if catalog?.host.owner != new.host.owner {
                 chapters.removeAll()
                 selection = .primary
                 page = nil
@@ -174,14 +210,32 @@ package final class Notebook {
         }
     }
 
-    private func show(_ chapter: Chapter) {
+    private func show(_ chapter: Chapter, using saved: Draft? = nil) {
         guard !suspended, chapter.owner == selection, let domain = catalog?.host.owner else { return }
         let target = Target(domain: domain, chapter: chapter)
-        let draft = drafts[target] ?? Draft(target: target, outbox: outbox)
-        drafts[target] = draft
+        let draft = saved ?? drafts.first { $0.target == target } ?? Draft(target: target, outbox: outbox)
+        guard draft.target == target else { return }
+        // Drop only empty drafts. A late send still owns its original draft.
+        drafts.removeAll { $0 === draft || (!$0.busy && $0.pending == nil && !$0.hasContent && $0.text.isEmpty) }
+        drafts.insert(draft, at: 0)
         chapters[selection] = chapter
         page = Page(chapter: chapter, draft: draft)
         notice = nil
+    }
+
+    /// Lookup only. Opening an assistant here could create a new chapter.
+    package func reveal(_ draft: Draft) async throws {
+        guard !opening, savedDrafts.contains(where: { $0 === draft }) else {
+            throw DaemonError.invalid("This draft is no longer available.")
+        }
+        opening = true
+        defer { opening = false }
+        let chapter = try await daemon.chapter(for: draft.target)
+        guard !Task.isCancelled, savedDrafts.contains(where: { $0 === draft }) else {
+            throw DaemonError.invalid("This draft is no longer available.")
+        }
+        selection = chapter.owner
+        show(chapter, using: draft)
     }
 
     package func open() async {

@@ -73,6 +73,7 @@ struct Home: View {
     @State private var columns: NavigationSplitViewVisibility = .detailOnly
     @State private var width: CGFloat = 780
     @State private var details = false
+    @State private var drafts = false
     @Environment(\.scenePhase) private var scene
 
     private var narrow: Bool {
@@ -121,6 +122,12 @@ struct Home: View {
                         AssistantDetails(book: book, editor: $editor)
                     }
                 }
+                if !book.suspended, book.outboxNotice != nil || !book.savedDrafts.isEmpty {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Drafts", systemImage: "tray.full") { drafts = true }
+                            .help("Other drafts and unconfirmed messages")
+                    }
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button("Tasks", systemImage: "checklist") { tasks.toggle() }
                         .help("Show or hide tasks")
@@ -136,6 +143,11 @@ struct Home: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
+        .sheet(isPresented: $drafts) {
+            if !book.suspended {
+                SavedMessages(book: book)
+            }
+        }
         .sheet(item: $editor) { change in
             if let owner = book.catalog?.host.owner, !book.suspended {
                 ProfileForm(change: change, owner: owner, book: book)
@@ -173,6 +185,7 @@ struct Home: View {
         }
         .onChange(of: book.suspended) { _, suspended in
             if suspended {
+                drafts = false
                 editor = nil
                 details = false
             }

@@ -5,7 +5,7 @@ import Observation
 /// Owned by a chapter, never by the current selection. A late response
 /// finishes here even if the window now shows another assistant.
 @MainActor @Observable
-package final class Draft {
+package final class Draft: Identifiable {
     package let target: Target
     package var text = ""
     package var attachments: [Attachment] = []
@@ -172,14 +172,18 @@ package final class Draft {
 
     /// Return a refused send to the editor. For an unknown outcome the UI
     /// asks for confirmation before it lets go of the original input ID.
-    package func edit() async {
-        guard let saved = outbound, !busy else { return }
+    package func edit(discard: Bool = false) async {
+        guard !busy else { return }
         busy = true
         defer { busy = false }
-        if !needsControl {
+        if let saved = outbound, !needsControl {
             guard await remove(saved) else { return }
         }
         outbound = nil
+        if discard {
+            text = ""
+            attachments = []
+        }
         needsControl = false
         canRetry = false
         notice = nil
