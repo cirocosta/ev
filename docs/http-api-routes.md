@@ -67,7 +67,7 @@ It grants no additional access.
 | `DELETE /v1/sessions/{id}` | client | Delete an archived session. |
 | `GET /v1/sessions/{id}/incarnations/{incarnation}/linked-status` | client | Sample loaded local children without waking them. |
 | `GET /v1/sessions/{id}/events` | client | Follow NDJSON after sequence `after`. Optional `view=compact`. |
-| `POST /v1/sessions/{id}/commands` | client | Send one command. Check the receipt before assuming admission. |
+| `POST /v1/sessions/{id}/commands` | client | Send one [session command](http-commands.md). Check the receipt before assuming admission. |
 | `GET /v1/sessions/{id}/inputs/{input}` | client | Check one input's admission and disposition without reading its text. |
 | `GET /v1/sessions/{id}/questions` | client | List asynchronous questions in posting order. |
 | `GET /v1/sessions/{id}/questions/{question}` | client | Read a card and its target. |
@@ -89,6 +89,69 @@ retries. A successful final reply can carry its turn result into the
 copy. The session summary marks a copied result with `ended.inherited`.
 Skip the Finished notification and audit for this result. A turn
 that ends in the new session replaces this summary.
+
+## Nonblocking session questions
+
+`ask_async` posts a card. The model can keep working. For a question
+that blocks a turn, use [`question.answer`](http-commands.md#answer-a-blocking-question).
+
+`GET /v1/sessions/{id}/questions` returns up to eight outstanding
+cards, oldest first. Append `/{question}` to read a specific card,
+including a closed one. An unknown card returns HTTP 409. Neither
+read takes control.
+
+Save the returned `target` with `card`. The target names the owner
+(`server_id` and `account_id`), session, question and durable `lineage`.
+On new sessions this lineage is the incarnation. Keep it unchanged
+across reconnects. Never substitute `X-Ev-Lineage` from an event
+stream or use a fork to answer the original card.
+
+| `card.status` | What to do |
+| --- | --- |
+| `open` | Offer Reply and Close. The turn that posted the card may have ended. |
+| `reply_queued` | Wait. The answer can join a running turn or start a new one. |
+| `journaled` | The server recorded a user message. Provider delivery can still be uncertain. |
+| `delivery_interrupted` | Inspect `answers` and `attempt`. Offer Resume or Close. |
+| `closed` | Stop. A closed question cannot accept a new reply. |
+
+Send `POST /v1/sessions/{id}/questions/{question}/{action}`. The path's
+last component must match the nested action. For example, send this
+shape to `/reply`, using the saved target and a fresh operation ID
+of 32 lowercase hexadecimal characters.
+
+```json
+{
+  "target": {
+    "owner": {"server_id": "SERVER", "account_id": "ACCOUNT"},
+    "session": "SESSION", "lineage": "CARD_LINEAGE", "question": "QUESTION"
+  },
+  "operation_id": "OPERATION",
+  "action": {"action": "reply", "answers": [{"options": [1]}]}
+}
+```
+
+* `reply` takes one answer per question, in order. Choose nonblank
+  `text` up to 4,000 characters or distinct zero-based `options`.
+  Combining both fails.
+  Multiple selections require `multiple:true`. The serialized answers
+  must fit in 16 KiB.
+* `resume` takes `{"action":"resume","interrupted_input":"ATTEMPT"}`.
+  Copy `card.attempt`. A later interruption requires a new operation
+  and the latest attempt. Do not resume a `delivery_uncertain` answer.
+* `close` takes `{"action":"close"}`. It closes an open or interrupted
+  card without submitting work.
+
+The receipt contains `seq`, `question`, `operation_id` and, for Reply
+or Resume, an `input` ID. After a lost reply, repeat the original
+request. The server first checks the target and session. A changed
+lineage or a child stop in progress returns 409, an archived session
+returns 410 and an unready workspace returns 503. After those checks,
+a matching replay returns the receipt without posting another
+input or taking control. A different action with the same ID conflicts.
+Use top-level `take_control:true` only for an explicit takeover.
+
+See [the CLI example](scripting.md#reply-to-a-card) and the
+[wire types](../crates/ev-protocol/src/async_question.rs).
 
 ## Schedules
 

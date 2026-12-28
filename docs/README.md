@@ -14,6 +14,7 @@
 | Read files, run commands and connect MCP servers | [Session tools](tools.md) |
 | Combine reads, record a program and step backward | [ev Lisp](lisp.md) |
 | Connect a client and recover after a disconnect | [HTTP API](http-api.md) |
+| Write a client that can stop turns and answer questions | [Session commands](http-commands.md) and [cards](http-api-routes.md#nonblocking-session-questions) |
 | Look up a method, path or access rule | [Server routes](http-api-routes.md) and [integrations](http-api-integrations.md) |
 | Find the code behind a turn | [Architecture](architecture.md) |
 | Time session recovery, Find or iOS feed updates | [Performance](performance.md) |
