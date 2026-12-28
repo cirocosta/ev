@@ -490,7 +490,7 @@ def exercise(proc):
         assert history.wait(5)
         wait("loading> ")
         press(b"/help close\r")
-        wait("Closes this session and exits the terminal client.")
+        wait("Closes this session and deletes its --input workspace.")
         wait("loading> ")
         press(b"/quit\r")
         wait("ev: detached\r\n  ev resume " + sid + "\r\n")
