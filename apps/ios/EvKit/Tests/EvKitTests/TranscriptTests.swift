@@ -25,6 +25,13 @@ func fold(_ name: String) throws -> Transcript {
     return t
 }
 
+@Test func failedUpdateKeepsTheLastSuccessfulPlan() throws {
+    let t = try fold("plan-failed-update.jsonl")
+    #expect(t.checklist?.title == "Go module")
+    #expect(t.checklist?.steps.map(\.text) == ["write module", "write test", "run test"])
+    #expect(t.checklist?.steps.map(\.status) == [.done, .pending, .pending])
+}
+
 @Test func everyFixtureDecodes() throws {
     let names = try FileManager.default.contentsOfDirectory(atPath: fixtures.path).filter { $0.hasSuffix(".jsonl") }
     #expect(names.count > 10)
