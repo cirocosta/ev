@@ -252,7 +252,7 @@ struct ToolLine: View {
     }
 
     var body: some View {
-        if tool.call.name == "plan", let plan = Checklist(tool.call.arguments) {
+        if let plan = tool.checklist {
             PlanLine(plan: plan)
         } else if let agent = SubagentCall(tool) {
             SubagentLine(tool: tool, agent: agent)

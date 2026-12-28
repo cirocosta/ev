@@ -26,7 +26,7 @@ impl Recipes {
         let Value::Str(name) = name else {
             return Err("defer needs a tool name string".into());
         };
-        if !host.can_defer(name)? {
+        if !host.can_defer(name, false)? {
             return Err(format!(
                 "defer supports only local builtin reads or selected independent ev_github reads, not {name:?}"
             ));
@@ -49,12 +49,24 @@ impl Recipes {
             }
         })?;
         budget.bytes(encoded.len())?;
+        self.register(name, encoded, false, budget)
+    }
+
+    pub(super) fn register(
+        &mut self,
+        name: &str,
+        arguments: String,
+        from_call: bool,
+        budget: &mut Budget,
+    ) -> Result<Value, String> {
+        let recipe = u32::try_from(self.entries.len()).expect("bounded recipe count");
         budget.values(1)?;
         self.entries.push(Recipe {
             call: DeferredCall {
                 recipe,
                 name: name.to_string(),
-                arguments: encoded,
+                arguments,
+                from_call,
             },
             reply: None,
         });
@@ -79,7 +91,8 @@ impl Recipes {
             .filter(|(entry, demanded)| *demanded && entry.reply.is_none())
             .map(|(entry, _)| entry.call.clone())
             .collect();
-        let count = u32::try_from(requests.len()).expect("bounded recipe count");
+        let count = u32::try_from(requests.iter().filter(|call| !call.from_call).count())
+            .expect("bounded recipe count");
         if count > call_limit.saturating_sub(*calls) {
             return Err(super::calls_exceeded(call_limit, "tool calls"));
         }
@@ -88,7 +101,12 @@ impl Recipes {
                 return Err("cancelled".into());
             }
             *calls += count;
-            let limit = budget.room().min(MAX_RESOLVED_BYTES);
+            let explicit = requests.iter().any(|call| !call.from_call);
+            let limit = if explicit {
+                budget.room().min(MAX_RESOLVED_BYTES)
+            } else {
+                budget.room()
+            };
             let replies = host.resolve(&requests, limit)?;
             if replies.len() != requests.len() {
                 return Err("resolver returned a different number of recipe replies".into());
@@ -108,7 +126,9 @@ impl Recipes {
                     return Err("resolver returned a duplicate recipe identity".into());
                 }
                 received[id] = true;
-                bytes += result.reply.retained_bytes(limit - bytes)?;
+                if explicit {
+                    bytes += result.reply.retained_bytes(limit - bytes)?;
+                }
             }
             // validate the complete identity set before publishing any reply.
             for result in replies {
@@ -128,6 +148,9 @@ fn collect(
 ) -> Result<(), String> {
     meter.charge(1)?;
     budget.values(1)?;
+    if !value.unresolved() {
+        return Ok(());
+    }
     match value {
         Value::Recipe(id) => {
             let id = usize::try_from(*id).map_err(|_| "invalid recipe identity")?;
@@ -143,7 +166,7 @@ fn collect(
                 collect(item, demanded, budget, meter)?;
             }
         }
-        _ => {}
+        _ => unreachable!("unresolved value"),
     }
     Ok(())
 }
@@ -156,6 +179,9 @@ fn rebuild(
 ) -> Result<Value, String> {
     meter.charge(1)?;
     budget.values(1)?;
+    if !value.unresolved() {
+        return Ok(value.clone());
+    }
     Ok(match value {
         Value::Recipe(id) => {
             let id = usize::try_from(*id).map_err(|_| "invalid recipe identity")?;
@@ -179,7 +205,6 @@ fn rebuild(
                 .map(|(key, item)| Ok((key.clone(), rebuild(item, entries, budget, meter)?)))
                 .collect::<Result<_, String>>()?,
         )?,
-        // strings share their allocation; admission already charged the bytes.
-        _ => value.clone(),
+        _ => unreachable!("unresolved value"),
     })
 }

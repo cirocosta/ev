@@ -34,6 +34,8 @@ struct Line {
     /// each time, since a host may answer the same name differently.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     defer: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    from_call: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     allowed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -69,6 +71,9 @@ impl Line {
         }
         if self.requests() != 1 || self.outcomes() != 1 {
             return Err("expected one request and one outcome");
+        }
+        if self.from_call && self.defer.is_none() {
+            return Err("only a defer decision can be marked from_call");
         }
         let stopped = self.error.is_some();
         if self.call.is_some() && !(stopped || self.reply.is_some()) {
@@ -183,10 +188,14 @@ impl<W: Write> Host for Recorder<'_, W> {
         outcome
     }
 
-    fn can_defer(&mut self, name: &str) -> Result<bool, String> {
-        let outcome = self.host.can_defer(name);
+    fn can_defer(&mut self, name: &str, from_call: bool) -> Result<bool, String> {
+        let outcome = self.host.can_defer(name, from_call);
+        if from_call && outcome == Ok(false) {
+            return outcome;
+        }
         let mut line = Line {
             defer: Some(name.into()),
+            from_call,
             ..Line::default()
         };
         match &outcome {
@@ -406,7 +415,10 @@ impl Host for Replay {
             line.resolve.as_ref().is_some_and(|recorded| {
                 recorded.len() == calls.len()
                     && recorded.iter().zip(calls).all(|(a, b)| {
-                        a.recipe == b.recipe && a.name == b.name && a.arguments == b.arguments
+                        a.recipe == b.recipe
+                            && a.name == b.name
+                            && a.arguments == b.arguments
+                            && a.from_call == b.from_call
                     })
             })
         })?;
@@ -417,9 +429,13 @@ impl Host for Replay {
         }
     }
 
-    fn can_defer(&mut self, name: &str) -> Result<bool, String> {
+    fn can_defer(&mut self, name: &str, from_call: bool) -> Result<bool, String> {
+        // Older recordings of plain maps contain only their serial calls.
+        if from_call && !self.lines.get(self.next).is_some_and(|line| line.from_call) {
+            return Ok(false);
+        }
         let line = self.expect(&format!("defer of {name}"), |line| {
-            line.defer.as_deref() == Some(name)
+            line.defer.as_deref() == Some(name) && line.from_call == from_call
         })?;
         match (line.allowed, line.error) {
             (Some(allowed), _) => Ok(allowed),

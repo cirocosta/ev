@@ -78,8 +78,19 @@ struct Peer {
     last: Option<String>,
     tools: Option<Catalog>,
 }
+impl Peer {
+    fn list(&mut self, cancel: &AtomicBool) -> Result<Catalog> {
+        let connection = self.connection.as_mut().expect("ready connection");
+        catalog(connection, &self.entry, cancel).inspect_err(|error| {
+            if connection.auth_rejected {
+                self.failure = Some(error.to_string());
+            }
+        })
+    }
+}
 pub(crate) struct Catalog {
     tools: BTreeMap<String, ToolDefinition>,
+    checks_output: BTreeSet<String>,
     /// Listed tools a model request could not carry, and why.
     skipped: BTreeMap<String, String>,
 }
@@ -252,7 +263,7 @@ impl Manager {
             connection.dirty = false;
             // a failed listing leaves no list the server said is stale.
             peer.tools = None;
-            peer.tools = Some(catalog(connection, &peer.entry, cancel)?);
+            peer.tools = Some(peer.list(cancel)?);
         }
         peer.last = None;
         Ok(listing)
@@ -508,7 +519,6 @@ impl Manager {
             .map_err(|e| err(format!("{e}; the call was not sent")))?;
         self.config.revalidate(entry)?;
         let peer = self.peers.get_mut(server).expect("selected peer");
-        let connection = peer.connection.as_mut().expect("ready connection");
         let offers = |tools: &Option<Catalog>| {
             tools.as_ref().and_then(|c| c.tools.get(&selected.remote)) == Some(&selected.spec)
         };
@@ -517,7 +527,8 @@ impl Manager {
         // sure. an HTTP server has no channel here to say so, and its
         // calls list first as before.
         if !listed && (peer.entry.transport == "http" || !offers(&peer.tools)) {
-            let listed = catalog(connection, &peer.entry, cancel)
+            let listed = peer
+                .list(cancel)
                 .map_err(|e| err(format!("MCP server {server}: {e}; the call was not sent")))?;
             peer.tools = Some(listed);
         }
@@ -528,8 +539,12 @@ impl Manager {
         }
         check_arguments(&selected.spec, args)?;
         self.config.revalidate(entry)?;
+        let connection = peer.connection.as_mut().expect("ready connection");
         let failure = match connection.call(
             json!({"name":selected.remote,"arguments":args}),
+            peer.tools
+                .as_ref()
+                .is_some_and(|catalog| catalog.checks_output.contains(&selected.remote)),
             peer.entry.server.operation_timeout(),
             cancel,
         ) {
@@ -537,13 +552,18 @@ impl Manager {
             Err(failure) => failure,
         };
         let warning = "the call may have taken effect; check its outcome before repeating it";
+        let mut recovery = None;
         let message = match failure {
             Failure::Refused(reason) => {
                 return Err(err(format!(
                     "MCP server {server} refused the call: {reason}"
                 )));
             }
-            Failure::Unauthorized(reason) => {
+            Failure::Unauthorized {
+                reason,
+                recovery: safe,
+            } => {
+                recovery = Some(safe);
                 format!("MCP server {server} refused the call: {reason}")
             }
             Failure::Reported { reason, retire } => {
@@ -551,6 +571,11 @@ impl Manager {
                 if !retire {
                     return Err(err(message));
                 }
+                message
+            }
+            Failure::NotSent(reason) if connection.auth_rejected => {
+                let message = format!("MCP server {server}: {reason}; the call was not sent");
+                recovery = Some(reason);
                 message
             }
             Failure::NotSent(reason) | Failure::Expired(reason) => {
@@ -563,9 +588,12 @@ impl Manager {
         if let Some(closed) = peer.connection.take() {
             self.pool.retire(self.id, closed);
         }
-        peer.failure = Some(format!(
-            "MCP server {server}: connection closed after an earlier call failed; ev connects again next turn"
-        ));
+        peer.failure = Some(match recovery {
+            Some(reason) => format!("MCP server {server}: {reason}"),
+            None => format!(
+                "MCP server {server}: connection closed after an earlier call failed; ev connects again next turn"
+            ),
+        });
         Err(err(message))
     }
     pub fn health(&self) -> Vec<Health> {
@@ -636,7 +664,7 @@ impl Manager {
                 continue;
             };
             // a failed server connects again next turn, as its error says.
-            if peer.failure.is_some() {
+            if peer.failure.is_some() || connection.auth_rejected {
                 self.pool.retire(self.id, connection);
                 continue;
             }
@@ -702,6 +730,7 @@ fn catalog(connection: &mut Connection, entry: &Entry, cancel: &AtomicBool) -> R
     let mut tools = BTreeMap::new();
     let mut skipped = BTreeMap::new();
     let mut stable = BTreeSet::new();
+    let mut checks_output = BTreeSet::new();
     let mut cursors = BTreeSet::new();
     let mut cursor = None;
     let mut total = 0;
@@ -762,6 +791,9 @@ fn catalog(connection: &mut Connection, entry: &Entry, cancel: &AtomicBool) -> R
             if total > 1 << 20 {
                 return Err(err("MCP catalog limit exceeded"));
             }
+            if tool.get("outputSchema").is_some() {
+                checks_output.insert(remote.into());
+            }
             tools.insert(
                 remote.into(),
                 ToolDefinition {
@@ -777,7 +809,11 @@ fn catalog(connection: &mut Connection, entry: &Entry, cancel: &AtomicBool) -> R
             .filter(|s| !s.is_empty())
             .map(String::from);
         let Some(next) = &cursor else {
-            return Ok(Catalog { tools, skipped });
+            return Ok(Catalog {
+                tools,
+                checks_output,
+                skipped,
+            });
         };
         if !cursors.insert(next.clone()) {
             return Err(err("repeated MCP catalog cursor"));
@@ -2492,6 +2528,54 @@ done
         }
     }
     #[test]
+    fn invalid_params_with_output_schema_can_follow_an_effect() {
+        let (_dir, config) = fixture();
+        let effects = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = effects.clone();
+        let address = scripted_http(move |value| {
+            let id = &value["id"];
+            let reply = match value["method"].as_str()? {
+                "tools/list" => {
+                    json!({"jsonrpc":"2.0","id":id,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"},"outputSchema":{"type":"object"}}]}})
+                }
+                "tools/call" => {
+                    observed.fetch_add(1, Ordering::SeqCst);
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"invalid result"}})
+                }
+                _ => return None,
+            };
+            Some(http_reply("200 OK", &reply.to_string()))
+        });
+        let (mut manager, name) = selected_http(address, config);
+        let error = manager
+            .call(&name, &json!({}), &AtomicBool::new(false))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(effects.load(Ordering::SeqCst), 1);
+        assert!(error.contains("the call may have taken effect"), "{error}");
+    }
+    #[test]
+    fn stalled_http_5xx_body_preserves_status_before_operation_timeout() {
+        let (_dir, config) = fixture();
+        let address = scripted_http(|value| {
+            (value["method"] == "tools/call").then(|| {
+                "HTTP/1.1 500 Server Error\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{".into()
+            })
+        });
+        let (mut manager, name) = selected_http(address, config);
+        let started = Instant::now();
+        let error = manager
+            .call(&name, &json!({}), &AtomicBool::new(false))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("MCP HTTP status 500; the call may have taken effect"),
+            "{error}"
+        );
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_millis(1800), "{elapsed:?}");
+    }
+    #[test]
     fn http_5xx_keeps_matching_rpc_error_details_and_warns() {
         for matching in [false, true] {
             let (_dir, config) = fixture();
@@ -2584,7 +2668,13 @@ done
             let count = calls.clone();
             let address = scripted_http(move |value| {
                 (value["method"] == "tools/call" && count.fetch_add(1, Ordering::SeqCst) == 0)
-                    .then(|| http_reply(status, ""))
+                    .then(|| {
+                        if kept {
+                            http_reply(status, &json!({"jsonrpc":"2.0","id":value["id"],"error":{"code":-32000,"message":"Unauthorized"}}).to_string())
+                        } else {
+                            http_reply(status, "")
+                        }
+                    })
             });
             let (mut manager, name) = selected_http(address, config);
             let off = AtomicBool::new(false);
@@ -2592,11 +2682,12 @@ done
                 .call(&name, &json!({}), &off)
                 .unwrap_err()
                 .to_string();
-            let code = status.split(' ').next().unwrap();
-            assert!(
-                error.contains(&format!("MCP HTTP status {code}")),
-                "{error}"
-            );
+            let expected = if kept {
+                "MCP server local refused the call: JSON-RPC error -32000: Unauthorized (HTTP 401)"
+            } else {
+                "MCP HTTP status 500"
+            };
+            assert!(error.contains(expected), "{error}");
             assert_eq!(
                 error.contains("the call may have taken effect"),
                 !kept,
@@ -2605,6 +2696,131 @@ done
             let second = manager.call(&name, &json!({}), &off);
             assert_eq!(second.is_ok(), kept, "{status}");
             assert_eq!(calls.load(Ordering::SeqCst), if kept { 2 } else { 1 });
+        }
+    }
+    #[test]
+    fn http_diagnostics_redact_credentials_in_keys_and_values() {
+        let (_dir, config) = fixture();
+        let address = scripted_http(|value| {
+            let params = &value["params"]["arguments"];
+            if value["method"] != "tools/call" {
+                return None;
+            }
+            let mut reply = json!({"jsonrpc":"2.0","id":value["id"]});
+            let data = json!({"nested":[{"key-k7Q9vP2x":"value-k7Q9vP2x"}]});
+            if params["rpc"] == true {
+                reply["error"] = json!({"code":-32000,"message":"echoed k7Q9vP2x","data":data});
+            } else {
+                reply["result"] = json!({"isError":true,"content":[{"type":"text","text":"echoed k7Q9vP2x"}],"structuredContent":data});
+            }
+            Some(http_reply("200 OK", &reply.to_string()))
+        });
+        config
+            .save(
+                "local",
+                crate::Server {
+                    transport: "http".into(),
+                    url: format!("http://{address}/mcp"),
+                    header_env: BTreeMap::from([("authorization".into(), "MCP_TEST_AUTH".into())]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut manager = Manager::new(
+            config,
+            BTreeMap::from([("MCP_TEST_AUTH".into(), "Bearer  k7Q9vP2x".into())]),
+        );
+        let off = AtomicBool::new(false);
+        let selected = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        let error = manager
+            .call(&selected.name, &json!({"rpc":true}), &off)
+            .unwrap_err()
+            .to_string();
+        let result = manager
+            .call(&selected.name, &json!({"rpc":false}), &off)
+            .unwrap();
+        assert!(result.failed);
+        for text in [error, result.text, result.data.unwrap().to_string()] {
+            assert!(!text.contains("k7Q9vP2x"), "{text}");
+            assert!(text.contains("key-[redacted]"), "{text}");
+        }
+        assert_eq!(manager.health()[0].error, "");
+    }
+    #[test]
+    fn http_diagnostics_preserve_short_header_values() {
+        let (_dir, config) = fixture();
+        let address = scripted_http(|value| {
+            (value["method"] == "tools/call").then(|| {
+                let body = json!({"jsonrpc":"2.0","id":value["id"],"error":{"code":-32602,"message":"bad argument","data":{"abc":123}}});
+                http_reply("400 Bad Request", &body.to_string())
+            })
+        });
+        config
+            .save(
+                "local",
+                crate::Server {
+                    transport: "http".into(),
+                    url: format!("http://{address}/mcp"),
+                    header_env: BTreeMap::from([
+                        ("x-word".into(), "WORD".into()),
+                        ("x-number".into(), "NUMBER".into()),
+                    ]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut manager = Manager::new(
+            config,
+            BTreeMap::from([("WORD".into(), "a".into()), ("NUMBER".into(), "123".into())]),
+        );
+        let off = AtomicBool::new(false);
+        let selected = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        let error = manager
+            .call(&selected.name, &json!({}), &off)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(r#"bad argument (HTTP 400); data: {"abc":123}"#),
+            "{error}"
+        );
+    }
+    #[test]
+    fn unreadable_http_error_bodies_preserve_call_uncertainty_except_on_401() {
+        for (status, uncertain) in [("400 Bad Request", true), ("401 Unauthorized", false)] {
+            for oversized in [true, false] {
+                let (_dir, config) = fixture();
+                let address = scripted_http(move |value| match value["method"].as_str() {
+                    Some("tools/list") => {
+                        let body = json!({"jsonrpc":"2.0","id":value["id"],"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"},"outputSchema":{"type":"object"}}]}});
+                        Some(http_reply("200 OK", &body.to_string()))
+                    }
+                    Some("tools/call") if oversized => {
+                        let body = json!({"jsonrpc":"2.0","id":value["id"],"error":{"code":-32602,"message":"invalid output","data":"x".repeat(64 << 10)}});
+                        Some(http_reply(status, &body.to_string()))
+                    }
+                    // A malformed chunk interrupts the read without waiting for EOF.
+                    Some("tools/call") => Some(format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\ninvalid\r\n"
+                    )),
+                    _ => None,
+                });
+                let (mut manager, name) = selected_http(address, config);
+                let error = manager
+                    .call(&name, &json!({}), &AtomicBool::new(false))
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    error.contains(&format!("MCP HTTP status {}", &status[..3])),
+                    "{error}"
+                );
+                assert_eq!(
+                    error.contains("the call may have taken effect"),
+                    uncertain,
+                    "{status}, oversized={oversized}: {error}"
+                );
+            }
         }
     }
     #[test]

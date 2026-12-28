@@ -14,7 +14,7 @@ const LEDGER: &str = r#"(defn total (rows)
 /// the path it asked for.
 struct Ledger;
 impl Host for Ledger {
-    fn can_defer(&mut self, name: &str) -> Result<bool, String> {
+    fn can_defer(&mut self, name: &str, _from_call: bool) -> Result<bool, String> {
         Ok(name == "read_file")
     }
     fn call(&mut self, _: &str, _: &str) -> Result<Reply, String> {
@@ -431,4 +431,98 @@ fn a_breakpoint_column_that_is_not_a_number_is_refused() {
         "{out}"
     );
     assert!(out.ends_with("no breakpoints or watches\n"), "{out}");
+}
+
+#[test]
+fn recorded_map_batches_replay_and_step_at_the_original_call() {
+    const SOURCE: &str = r#"(map x ["a" "b"]
+  (get (call "fixture-read" {"path":x}) "data" "path"))"#;
+    struct Read(bool);
+    impl Host for Read {
+        fn can_defer(&mut self, name: &str, from_call: bool) -> Result<bool, String> {
+            Ok(name == "fixture-read" && from_call)
+        }
+        fn call(&mut self, _: &str, _: &str) -> Result<Reply, String> {
+            panic!("expected a batch")
+        }
+        fn resolve(
+            &mut self,
+            calls: &[DeferredCall],
+            _: usize,
+        ) -> Result<Vec<ResolvedReply>, String> {
+            assert_eq!(calls.len(), 2);
+            assert!(calls.iter().all(|call| call.from_call));
+            if self.0 {
+                return Err("fixture-read failed: no such path".into());
+            }
+            Ledger.resolve(calls, 0)
+        }
+    }
+    for fail in [false, true] {
+        let program = Program::compile(SOURCE, &limits()).unwrap();
+        let mut log = Vec::new();
+        let mut host = Read(fail);
+        let mut recorder = Recorder::new(&mut host, &mut log).unwrap();
+        let result = program.run(&mut recorder, &RUNNING);
+        let mut replay = Replay::parse(std::str::from_utf8(&log).unwrap()).unwrap();
+        assert_eq!(program.run(&mut replay, &RUNNING), result);
+        assert_eq!(replay.unused(), 0);
+        let mut debugger = Debugger::new(SOURCE, &program, replay.rewound());
+        debugger.command("break 2:8").unwrap();
+        for _ in 0..2 {
+            let out = debugger.command("continue").unwrap();
+            assert!(
+                out.contains("line 2, column 8") && out.contains("(call"),
+                "{out}"
+            );
+        }
+        let stepped = debugger.command("step").unwrap();
+        if fail {
+            assert_eq!(result.unwrap_err().at, Some((2, 8)));
+            assert!(
+                stepped.contains("fixture-read failed: no such path"),
+                "{stepped}"
+            );
+        } else {
+            assert_eq!(result.unwrap(), r#"["a","b"]"#);
+            let end = debugger.command("continue").unwrap();
+            assert!(end.contains(r#"["a","b"]"#), "{end}");
+        }
+    }
+}
+
+#[test]
+fn a_batched_map_has_one_dispatch_stop() {
+    const SOURCE: &str = "(defn batch (rows)\n  (map x rows (call \"fixture-read\" {\"path\":x})))\n(batch [\"a\" \"b\"])";
+    struct Batched;
+    impl Host for Batched {
+        fn can_defer(&mut self, _: &str, from_call: bool) -> Result<bool, String> {
+            Ok(from_call)
+        }
+        fn call(&mut self, _: &str, _: &str) -> Result<Reply, String> {
+            panic!("expected a batch")
+        }
+        fn resolve(
+            &mut self,
+            calls: &[DeferredCall],
+            _: usize,
+        ) -> Result<Vec<ResolvedReply>, String> {
+            Ledger.resolve(calls, 0)
+        }
+    }
+    let program = Program::compile(SOURCE, &limits()).unwrap();
+    let replay = recorded(SOURCE, &mut Batched);
+    let mut debugger = Debugger::new(SOURCE, &program, replay.rewound());
+    debugger.command("break batch").unwrap();
+    let stopped = debugger.command("continue").unwrap();
+    assert!(stopped.contains("line 2, column 3"), "{stopped}");
+    let mut debugger = Debugger::new(SOURCE, &program, replay);
+    debugger.command("break 2:3").unwrap();
+    let stopped = debugger.command("continue").unwrap();
+    assert!(stopped.contains("line 2, column 3"), "{stopped}");
+    // the map has no value yet: neither read ran.
+    let out = debugger.command("step").unwrap();
+    assert!(!out.contains("=>"), "{out}");
+    let end = debugger.command("continue").unwrap();
+    assert!(!end.contains("line 2, column 3"), "{end}");
 }

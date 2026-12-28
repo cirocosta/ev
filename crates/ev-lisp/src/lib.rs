@@ -197,8 +197,9 @@ pub trait Host {
 
     /// Whether `defer` accepts a call to `name`: a read this host can run out
     /// of order. The answer is an input of the run like a reply is, so a
-    /// host can fail to give one.
-    fn can_defer(&mut self, _name: &str) -> Result<bool, String> {
+    /// host can fail to give one. `from_call` is true for an implicit map
+    /// batch, which a host may decline while still supporting explicit defer.
+    fn can_defer(&mut self, _name: &str, _from_call: bool) -> Result<bool, String> {
         Ok(false)
     }
 
@@ -219,6 +220,9 @@ pub struct DeferredCall {
     pub recipe: u32,
     pub name: String,
     pub arguments: String,
+    /// A map generated this request from an ordinary call.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_call: bool,
 }
 
 /// A durably completed reply, associated by identity rather than completion order.
@@ -265,6 +269,47 @@ pub struct Reply {
 }
 
 impl Reply {
+    /// Counts call payload bytes without charging JSON escaping or metadata.
+    /// The VM accounts for decoding and values when it builds the envelope.
+    pub fn call_payload_bytes(&self, limit: usize) -> Result<usize, String> {
+        fn spend(room: &mut usize, bytes: usize) -> Option<()> {
+            *room = room.checked_sub(bytes)?;
+            Some(())
+        }
+        fn data(room: &mut usize, value: &serde_json::Value) -> Option<()> {
+            match value {
+                serde_json::Value::String(text) => spend(room, text.len())?,
+                serde_json::Value::Array(items) => {
+                    for item in items {
+                        data(room, item)?;
+                    }
+                }
+                serde_json::Value::Object(fields) => {
+                    for (key, value) in fields {
+                        spend(room, key.len())?;
+                        data(room, value)?;
+                    }
+                }
+                _ => (),
+            }
+            Some(())
+        }
+        let mut room = limit;
+        let counted = match &self.data {
+            Data::Text(whole) => spend(&mut room, whole.len()),
+            other => spend(&mut room, self.text.len()).and_then(|()| match other {
+                Data::Json(raw) => spend(&mut room, raw.len()),
+                Data::Value(value) => data(&mut room, value),
+                _ => Some(()),
+            }),
+        };
+        counted.map(|()| limit - room).ok_or_else(|| {
+            format!(
+                "map replies exceed the remaining cumulative data bytes; read less, {WAY_FORWARD}"
+            )
+        })
+    }
+
     /// Counts the complete JSON representation without allocating an encoding.
     pub fn retained_bytes(&self, limit: usize) -> Result<usize, String> {
         /// Counts encoded bytes without keeping them.

@@ -41,9 +41,10 @@ alternative only if it preserves the contract; otherwise report the gap.
 
 Before a task with more than two steps, call `plan` with a short title, the goal,
 and the steps. Keep exactly one step in_progress. Call `plan` again as intermediate
-steps finish or the approach changes. If work is left, say what and why. The
-checklist is not the authoritative document supplied by Plan mode.
-Do not call `plan` only to mark the last step done; your answer ends the plan.{{end}}
+steps finish or the approach changes. If work is left, move that step back to
+pending with `plan`, then say what is left and why. A done turn closes its
+in_progress step; do not call `plan` only to mark that last step done. The
+checklist is not the authoritative document supplied by Plan mode.{{end}}
 
 Read a matching skill's `SKILL.md` before following it.{{if skill}} Use the advertised exact
 location with `skill` when available; ordinary file reads also work.{{end}} Announce the

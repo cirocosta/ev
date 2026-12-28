@@ -267,7 +267,6 @@ impl GithubMcp {
                 }
                 let cache = Arc::new(Mutex::new(WatchCache::default()));
                 loop {
-                    crate::lock(&cache).next_poll();
                     let read = async {
                         let access = service
                             .access_with_refresh(
@@ -291,13 +290,31 @@ impl GithubMcp {
                         read = read => read,
                     };
                     let last = a.seen.is_none() || Instant::now() >= deadline;
-                    match read {
-                        Ok(now) if last || now["changed"] == true => return Ok(now),
-                        Err(error) if last || writes::definitive_error(&error) => {
-                            return Err(error);
+                    match &read {
+                        Ok(now) if last || now["changed"] == true => return read,
+                        Err(error) if writes::definitive_error(error) => return read,
+                        Err(_) if last => {
+                            return crate::lock(&cache).wait_error().map_or(read, Err);
                         }
-                        // the same, or a failure that may pass: look again.
-                        _ => self.pause(deadline.min(Instant::now() + WATCH_POLL)).await,
+                        _ => {}
+                    }
+                    let blocked = {
+                        let mut cache = crate::lock(&cache);
+                        if read.is_ok() {
+                            cache.next_poll();
+                        }
+                        cache.blocked_until
+                    };
+                    let next = Instant::now() + WATCH_POLL;
+                    let next = next.max(blocked.unwrap_or(next));
+                    self.pause(deadline.min(next)).await;
+                    // Do not make a final probe while GitHub still says to wait.
+                    if blocked.is_some_and(|until| until >= deadline)
+                        && Instant::now() >= deadline
+                        && !(self.yields)()
+                    {
+                        return read
+                            .map_err(|error| crate::lock(&cache).wait_error().unwrap_or(error));
                     }
                 }
             }
@@ -337,7 +354,7 @@ impl GithubMcp {
             recent_page(service, access, &conversations),
             recent_page(service, access, &reviews),
             recent_page(service, access, &inline),
-            service.checks_for_head(access, number, pins.0, false),
+            service.checks_for_head(access, number, pins.0, false, args.seen.is_some()),
         )?;
         service
             .check_pull_pins(
@@ -479,7 +496,16 @@ async fn recent_page(service: &Service, access: &Access, path: &str) -> crate::R
         page = later;
         answer = fetch_discussion_page(service, access, path, page).await?;
     }
-    let next = answer.next_page().filter(|&next| next > page);
+    // An unchanged first page can still point past the end after deletion.
+    let mut stepped_back = false;
+    while page > 1 && answer.body.as_array().is_some_and(Vec::is_empty) {
+        stepped_back = true;
+        page -= 1;
+        answer = fetch_discussion_page(service, access, path, page).await?;
+    }
+    let next = answer
+        .next_page()
+        .filter(|&next| !stepped_back && next > page);
     let rows = discussion_rows(answer.body)?;
     Ok(RecentPage { page, next, rows })
 }

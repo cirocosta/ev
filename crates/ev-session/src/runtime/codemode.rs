@@ -292,8 +292,12 @@ impl Host<'_> {
 }
 
 impl codemode::Host for Host<'_> {
-    fn can_defer(&mut self, name: &str) -> std::result::Result<bool, String> {
-        Ok(self.offered.iter().any(|tool| tool.name == name) && self.tools.can_defer_read(name))
+    fn can_defer(&mut self, name: &str, from_call: bool) -> std::result::Result<bool, String> {
+        Ok(
+            (!from_call || !ev_protocol::READ_ONLY_TOOLS.contains(&name))
+                && self.offered.iter().any(|tool| tool.name == name)
+                && self.tools.can_defer_read(name),
+        )
     }
 
     fn resolve(
@@ -307,7 +311,8 @@ impl codemode::Host for Host<'_> {
         if calls.len() > 32 || self.stage >= 32 {
             return Err("program exceeds deferred read limits".into());
         }
-        let demand = coordinator::Demand::new(self.stage, max_reply_bytes);
+        let demand = coordinator::Demand::new(self.stage, max_reply_bytes)
+            .with_call_origin(calls.iter().all(|call| call.from_call));
         let mut identities = std::collections::BTreeSet::new();
         let mut requests = Vec::with_capacity(calls.len());
         // validate the whole batch before admission or execution of its prefix.
@@ -315,7 +320,7 @@ impl codemode::Host for Host<'_> {
             if deferred.recipe >= 32 || !identities.insert(deferred.recipe) {
                 return Err("invalid or duplicate deferred recipe identity".into());
             }
-            if deferred.arguments.len() > 64 << 10 {
+            if !deferred.from_call && deferred.arguments.len() > codemode::MAX_RECIPE_ARGUMENTS {
                 return Err("deferred arguments exceed 65536 bytes".into());
             }
             self.admit(&deferred.name)?;
@@ -324,7 +329,12 @@ impl codemode::Host for Host<'_> {
                 name: deferred.name.clone(),
                 arguments: serde_json::from_str(&deferred.arguments).map_err(|e| e.to_string())?,
             };
-            let prepared = self.tools.prepare_read(&call).map_err(|e| e.to_string())?;
+            let prepared = if deferred.from_call {
+                self.tools.prepare_read_for_call(&call)
+            } else {
+                self.tools.prepare_read(&call)
+            }
+            .map_err(|e| e.to_string())?;
             requests.push(coordinator::Request {
                 recipe: deferred.recipe,
                 call,
@@ -449,9 +459,11 @@ impl<'a> Host<'a> {
         requests: Vec<coordinator::Request>,
         demand: coordinator::Demand,
     ) -> std::result::Result<Vec<ResolvedReply>, String> {
-        let budget = self.session.config.read_budget.clone();
+        let config = &self.session.config;
+        let local = config.read_budget.clone();
+        let remote = config.remote_read_budget.clone();
         self.stage += 1;
-        let result = coordinator::run(self, &budget, requests, demand);
+        let result = coordinator::run(self, [&local, &remote], requests, demand);
         if self.fatal.is_some() {
             // disk headroom may accept compact finalization even if a normal
             // result was refused; a broken journal remains explicitly open.

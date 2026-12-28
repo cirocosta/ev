@@ -1659,11 +1659,13 @@ impl Session {
                     delay.as_secs_f64()
                 );
                 let retry = ev_protocol::ProviderRetry {
+                    id: Some(new_id()),
                     attempt,
                     limit,
                     delay_ms: delay.as_millis().try_into().unwrap_or(u64::MAX),
                     reason,
                 };
+                owner.provider_retry = Some((retry.clone(), Instant::now()));
                 let live = frame(
                     "live",
                     "live",
@@ -1681,6 +1683,7 @@ impl Session {
                     self.latch_thinking_error(&mut owner, error);
                     return;
                 }
+                owner.provider_retry = None;
                 let offset = owner.partial.len();
                 owner.partial.push_str(&delta);
                 if lock(&self.subscribers).senders.is_empty() {
@@ -1862,6 +1865,7 @@ impl Session {
     pub(crate) fn activity(&self, activity: &str) {
         let mut owner = lock(&self.inner);
         owner.activity = activity.into();
+        owner.provider_retry = None;
         self.summary_changed();
         self.broadcast(
             &mut owner,
@@ -1935,6 +1939,7 @@ impl Session {
             "done"
         };
         owner.activity.clear();
+        owner.provider_retry = None;
         self.summary_changed();
         if interrupted && owner.state.view.delegations().iter().any(|d| !d.paused) {
             self.append(
@@ -2507,12 +2512,10 @@ mod compaction_tests {
             .find(|e| e["type"] == "live")
             .unwrap();
         assert_eq!(reset["live"]["text"], "");
-        assert_eq!(
-            reset["live"]["status"]["provider_retry"],
-            json!({
-                "attempt": 2, "limit": 5, "delay_ms": 2000, "reason": "overloaded"
-            })
-        );
+        let announced = &reset["live"]["status"]["provider_retry"];
+        assert!(announced["id"].as_str().is_some_and(|id| !id.is_empty()));
+        assert_eq!(announced["delay_ms"], 2000);
+        assert_eq!(announced["limit"], 5);
         assert_eq!(
             reset["live"]["lineage"],
             subscription.live["live"]["lineage"]
@@ -2523,10 +2526,21 @@ mod compaction_tests {
                 .unwrap()
                 .contains("attempt 2,")
         );
+        let late = session.subscribe(0).unwrap();
+        let retry = &late.live["live"]["status"]["provider_retry"];
+        assert_eq!(retry["id"], announced["id"]);
+        assert_eq!(retry["attempt"], 2);
+        assert_eq!(retry["reason"], "overloaded");
+        assert!(
+            retry["delay_ms"]
+                .as_u64()
+                .is_some_and(|delay| delay > 0 && delay <= 2000)
+        );
         let events = session.events();
         assert!(events.iter().any(|e| e["thinking"]["interrupted"] == true));
         session.progress(Progress::Text("replacement".into()));
         assert_eq!(lock(&session.inner).partial, "replacement");
+        assert!(session.subscribe(0).unwrap().live["live"]["status"]["provider_retry"].is_null());
         // a full subscriber must reconnect rather than miss the offset reset.
         for _ in 0..1024 {
             session.broadcast(

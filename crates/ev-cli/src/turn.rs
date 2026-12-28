@@ -87,9 +87,15 @@ pub fn final_text(event: &Event) -> Option<Cow<'_, str>> {
     )
 }
 
-fn retry_line(event: &Event) -> Option<String> {
+fn retry_line(event: &Event, last: &mut Option<String>) -> Option<String> {
     use ev_protocol::RetryReason;
     let retry = event.live.as_ref()?.status.provider_retry.as_ref()?;
+    if let Some(id) = &retry.id {
+        if last.as_ref() == Some(id) {
+            return None;
+        }
+        *last = Some(id.clone());
+    }
     let reason = match retry.reason {
         RetryReason::RateLimited => "rate limited",
         RetryReason::Http(429) => "429 rate limited",
@@ -108,11 +114,14 @@ fn format_retry(retry: &ev_protocol::ProviderRetry, reason: &str) -> String {
         .limit
         .map_or_else(String::new, |limit| format!(" of {limit}"));
     let seconds = std::time::Duration::from_millis(retry.delay_ms).as_secs_f64();
-    format!("ev: provider retry {attempt}{limit} in {seconds} s: {reason}")
+    if matches!(retry.reason, ev_protocol::RetryReason::Http(400 | 415)) {
+        return format!("ev: {reason}, resending in {seconds} s");
+    }
+    format!("ev: {reason}, attempt {attempt}{limit} in {seconds} s")
 }
 
-pub fn report_retry(event: &Event) {
-    if let Some(line) = retry_line(event) {
+pub fn report_retry(event: &Event, last: &mut Option<String>) {
+    if let Some(line) = retry_line(event, last) {
         say!("{line}");
     }
 }
@@ -226,9 +235,26 @@ mod tests {
                 "provider_retry": {"attempt": 2, "limit": 5, "delay_ms": 8000, "reason": "rate_limited"}}}
         })).unwrap();
         assert_eq!(
-            retry_line(&event).as_deref(),
-            Some("ev: provider retry 2 of 5 in 8 s: rate limited")
+            retry_line(&event, &mut None).as_deref(),
+            Some("ev: rate limited, attempt 2 of 5 in 8 s")
         );
+    }
+
+    #[test]
+    fn a_replayed_retry_is_silent_even_with_a_shorter_delay() {
+        let frame = |id, delay_ms| -> Event {
+            serde_json::from_value(json!({
+                "type": "live", "time": "2026-10-31T00:00:00Z",
+                "live": {"status": {"provider_retry": {
+                    "id": id, "attempt": 2, "delay_ms": delay_ms, "reason": "rate_limited"
+                }}}
+            }))
+            .unwrap()
+        };
+        let mut last = None;
+        assert!(retry_line(&frame("first", 8000), &mut last).is_some());
+        assert!(retry_line(&frame("first", 3000), &mut last).is_none());
+        assert!(retry_line(&frame("second", 8000), &mut last).is_some());
     }
 
     #[test]

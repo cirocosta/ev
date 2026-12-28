@@ -313,6 +313,25 @@ impl<'a> Machine<'a> {
                         pc = target as usize;
                         continue;
                     }
+                    Op::BatchMap(tool, target) => {
+                        if matches!(stack.last(), Some(Value::Arr(array)) if !array.items.is_empty() && array.depth < value::MAX_DEPTH)
+                        {
+                            let Value::Str(name) = &consts[tool as usize] else {
+                                unreachable!("literal tool name")
+                            };
+                            if vm.meter.cancelled() {
+                                return Err(("cancelled".into(), Some(pc)));
+                            }
+                            if host.can_defer(name, true).map_err(|e| (e, Some(pc)))? {
+                                pc = target as usize;
+                                continue;
+                            }
+                        }
+                    }
+                    Op::Charge(cost) => vm
+                        .meter
+                        .charge(u64::from(cost))
+                        .map_err(|e| (e, Some(pc)))?,
                     Op::Loop(target, cost) => {
                         // loops charge their passes here; other code runs at most once.
                         vm.meter
@@ -432,7 +451,7 @@ impl<'a> Machine<'a> {
                 let function = &vm.program.functions[index as usize];
                 // before the window exists: a call that cannot be paid for allocates nothing.
                 vm.meter
-                    .charge(u64::from(function.end - function.entry))
+                    .charge(u64::from(function.cost))
                     .map_err(|e| (e, Some(pc)))?;
                 let slots = function.slots as usize;
                 if calls.len() >= vm.program.limits.frames as usize
@@ -554,7 +573,13 @@ impl Vm<'_> {
         // these scan or build data; charge their operands, not what lies beneath.
         let operands = match op {
             Op::Keys | Op::Json | Op::Reverse | Op::Flatten | Op::Has => 1,
-            Op::Split | Op::Join | Op::Contains | Op::Call | Op::TryCall | Op::Defer => 2,
+            Op::Split
+            | Op::Join
+            | Op::Contains
+            | Op::Call
+            | Op::DeferCall
+            | Op::TryCall
+            | Op::Defer => 2,
             Op::Assoc => 3,
             Op::Concat(n) | Op::Num(n) => n as usize,
             _ => 0,
@@ -889,10 +914,14 @@ impl Vm<'_> {
                 )?;
                 stack.push(resolved);
             }
-            Op::Call | Op::TryCall => {
+            Op::Call | Op::DeferCall | Op::TryCall => {
                 let arguments = pop(stack);
                 let name = pop(stack);
-                let form = if op == Op::Call { "call" } else { "try-call" };
+                let form = if op == Op::TryCall {
+                    "try-call"
+                } else {
+                    "call"
+                };
                 let Value::Str(name) = name else {
                     return Err(format!("{form} needs a tool name string"));
                 };
@@ -921,10 +950,10 @@ impl Vm<'_> {
                 )?;
                 self.arguments += encoded.len();
                 budget.bytes(encoded.len())?;
-                stack.push(if op == Op::Call {
-                    envelope(host.call(&name, &encoded)?, budget)?
-                } else {
-                    tried(host.try_call(&name, &encoded)?, budget)?
+                stack.push(match op {
+                    Op::DeferCall => self.recipes.register(&name, encoded, true, budget)?,
+                    Op::TryCall => tried(host.try_call(&name, &encoded)?, budget)?,
+                    _ => envelope(host.call(&name, &encoded)?, budget)?,
                 });
             }
             Op::Start(kind) => {

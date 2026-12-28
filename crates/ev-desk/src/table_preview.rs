@@ -153,6 +153,37 @@ impl View {
         });
     }
 
+    /// Layout may grow the viewport or clamp the scroll offset after build.
+    /// Request another declaration only if a currently visible row was skipped.
+    pub(crate) fn correct_viewport(&self, cx: &mut PaintCx) {
+        let Some(mounted) = &self.declared else {
+            return;
+        };
+        let Some(answer) = self
+            .answer
+            .as_ref()
+            .filter(|answer| answer.ticket == mounted.ticket)
+        else {
+            return;
+        };
+        let Some(bounds) = cx.visible_rect(mounted.scroll) else {
+            return;
+        };
+        let rows = &mounted.rows;
+        if rows.is_empty()
+            || (rows.start > 0
+                && cx
+                    .rect(mounted.row(rows.start))
+                    .is_some_and(|rect| rect.y > bounds.y))
+            || (rows.end < answer.table.rows()
+                && cx
+                    .rect(mounted.row(rows.end - 1))
+                    .is_some_and(|rect| rect.max().y < bounds.max().y))
+        {
+            cx.request_frame();
+        }
+    }
+
     pub(crate) fn semantics(&mut self, cx: &PaintCx) -> Option<&Arc<Semantics>> {
         let mounted = self.declared.take()?;
         let answer = self
@@ -194,9 +225,12 @@ struct Mounted {
 }
 
 impl Mounted {
+    fn row(&self, row: usize) -> Id {
+        Id::within(self.scroll, Id::new("sheet-row").with(row as u64))
+    }
+
     fn cell(&self, row: usize, column: usize) -> Id {
-        let row_id = Id::within(self.scroll, Id::new("sheet-row").with(row as u64));
-        Id::within(row_id, Id::new("sheet-cell").with(column as u64))
+        Id::within(self.row(row), Id::new("sheet-cell").with(column as u64))
     }
 
     fn snapshot(&self, cx: &PaintCx, table: &Table) -> Semantics {
@@ -445,5 +479,242 @@ mod tests {
         let mut digits = [0; 5];
         let start = row_number(10_000, &mut digits);
         assert_eq!(&digits[start..], b"10000");
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use std::fmt::Write;
+
+    use super::*;
+    use ev_draw::{
+        arena::{Arena, HeapBlocks},
+        atlas::Atlas,
+        render::NullRenderer,
+        text::FixedShaper,
+    };
+    use ev_host::{Event, Host, Script, Scroll, ScrollUnit, WindowOptions};
+    use ev_ui::{App, Driver, NullPresenter, Theme};
+
+    struct Sheet {
+        view: View,
+        ticket: Ticket,
+        styles: Styles,
+        format: Format,
+        command: bool,
+        set_offset: Option<f32>,
+        bounds: Option<Rect>,
+        mounted: Range<usize>,
+        visible: Vec<usize>,
+    }
+
+    impl App for Sheet {
+        fn build(&mut self, ui: &mut Ui) {
+            if let Some(offset) = self.set_offset.take() {
+                ui.set_scroll_offset(Id::new("sheet-scroll"), offset);
+            }
+            self.view.show(
+                ui,
+                &self.styles,
+                ui.input().size.w,
+                self.format,
+                self.ticket,
+            );
+        }
+
+        fn paint(&mut self, cx: &mut PaintCx) {
+            self.bounds = None;
+            self.mounted = 0..0;
+            self.visible.clear();
+            if let Some(mounted) = &self.view.declared {
+                self.bounds = cx.visible_rect(mounted.scroll);
+                self.mounted = mounted.rows.clone();
+                self.visible.extend(mounted.rows.clone().filter(|row| {
+                    cx.visible_rect(mounted.cell(*row, mounted.columns.start))
+                        .is_some()
+                }));
+            }
+            self.view.correct_viewport(cx);
+            if self.command {
+                let expected = self
+                    .view
+                    .declared
+                    .as_ref()
+                    .map_or(0, |m| self.visible.len() * m.columns.len());
+                assert_eq!(
+                    self.view.semantics(cx).map_or(0, |cells| cells.nodes.len()),
+                    expected
+                );
+            }
+        }
+    }
+
+    type Bench = Script<Driver<Sheet, NullPresenter>>;
+
+    fn sheet(rows: usize, columns: usize, format: Format, command: bool) -> Bench {
+        let ticket = Ticket {
+            revision: FileRevision {
+                editor: 1,
+                generation: 1,
+                number: 1,
+            },
+            epoch: 1,
+        };
+        let separator = match format {
+            Format::Csv => ",",
+            Format::Tsv => "\t",
+        };
+        let mut source = String::new();
+        for row in 0..rows {
+            for column in 0..columns {
+                if column != 0 {
+                    source.push_str(separator);
+                }
+                write!(source, "r{row}c{column}").unwrap();
+            }
+            source.push('\n');
+        }
+        let mut view = View::default();
+        view.adopt(Answer {
+            ticket,
+            table: Table::parse(&source, format),
+        });
+        let shaper = Arc::new(FixedShaper);
+        let heap = Arc::new(HeapBlocks::new());
+        let arena = Arena::new(heap.clone(), 1 << 16);
+        let atlas = Atlas::default();
+        let renderer = NullRenderer::new(arena.clone(), heap, atlas.clone());
+        let theme = Theme::dark(&*shaper);
+        let styles = Styles::new(&*shaper);
+        Script::new(Driver::new(
+            Sheet {
+                view,
+                ticket,
+                styles,
+                format,
+                command,
+                set_offset: None,
+                bounds: None,
+                mounted: 0..0,
+                visible: Vec::new(),
+            },
+            NullPresenter(renderer),
+            shaper,
+            atlas,
+            arena,
+            WindowOptions {
+                size: (400.0, 300.0),
+                ..WindowOptions::default()
+            },
+            theme,
+        ))
+    }
+
+    /// Drain only frames that the toolkit/app actually requested, never force
+    /// a frame after a resize. The bound catches an accidental idle loop.
+    fn settle(script: &mut Bench) -> usize {
+        let window = script.windows()[0];
+        for frames in 0..8 {
+            if !script.frame(window) {
+                return frames;
+            }
+        }
+        panic!("table preview never settled");
+    }
+
+    fn visible(script: &Bench, expected: Range<usize>, height: f32) {
+        let app = script.handler().app();
+        assert_eq!(app.bounds.unwrap().h, height);
+        assert_eq!(app.visible, expected.collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn resize_recovers_skipped_rows_at_both_edges_then_idles() {
+        for command in [false, true] {
+            for bottom in [false, true] {
+                let mut script = sheet(100, 2, Format::Csv, command);
+                let window = script.windows()[0];
+                settle(&mut script);
+                let small = 300.0 + 240.0 - script.handler().app().bounds.unwrap().h;
+                assert!(script.resize(window, (400.0, small), 1.0));
+                settle(&mut script);
+                if bottom {
+                    script.handler_mut().app_mut().set_offset = Some(2160.0);
+                    script.host_mut().window(window).unwrap().request_frame();
+                    settle(&mut script);
+                }
+                visible(&script, if bottom { 90..100 } else { 0..10 }, 240.0);
+                assert!(script.resize(window, (400.0, small + 240.0), 1.0));
+                assert_eq!(settle(&mut script), 1, "bottom={bottom} command={command}");
+                visible(&script, if bottom { 80..100 } else { 0..20 }, 480.0);
+                assert!(script.handler().app().mounted.len() <= 20 + 2 * OVERSCAN + 1);
+
+                assert!(script.resize(window, (400.0, small), 1.0));
+                assert_eq!(settle(&mut script), 0);
+                visible(&script, if bottom { 80..90 } else { 0..10 }, 240.0);
+                // Shrinking needs no new frame; the last larger mount is bounded.
+                assert!(script.handler().app().mounted.len() <= 20 + 2 * OVERSCAN + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn short_empty_paged_and_scrolled_tables_do_not_request_corrections() {
+        for command in [false, true] {
+            for rows in [0, 3] {
+                let mut script = sheet(rows, 2, Format::Tsv, command);
+                let window = script.windows()[0];
+                settle(&mut script);
+                assert!(script.resize(window, (400.0, 540.0), 1.0));
+                assert_eq!(settle(&mut script), 0);
+                assert_eq!(
+                    script.handler().app().visible,
+                    (0..rows).collect::<Vec<_>>()
+                );
+            }
+            let mut script = sheet(100, 8, Format::Tsv, command);
+            let window = script.windows()[0];
+            settle(&mut script);
+            let small = 300.0 + 240.0 - script.handler().app().bounds.unwrap().h;
+            assert!(script.resize(window, (400.0, small), 1.0));
+            settle(&mut script);
+            visible(&script, 0..10, 240.0);
+
+            // Change the column page, as the toolbar does, then ordinary
+            // wheel input. Neither changes the required viewport height.
+            script.handler_mut().app_mut().view.left = 4;
+            script.host_mut().window(window).unwrap().request_frame();
+            assert_eq!(settle(&mut script), 1);
+            visible(&script, 0..10, 240.0);
+            assert_eq!(script.handler().app().view.left, 4);
+            script.send(
+                window,
+                Event::Scroll(
+                    Scroll::new((0.0, -48.0), ScrollUnit::Pixels).with_position((100.0, 100.0)),
+                ),
+            );
+            assert_eq!(settle(&mut script), 1);
+            visible(&script, 2..12, 240.0);
+        }
+    }
+
+    #[test]
+    fn collapsed_and_fractional_viewports_settle_without_repeated_requests() {
+        for command in [false, true] {
+            let mut script = sheet(100, 2, Format::Csv, command);
+            let window = script.windows()[0];
+            settle(&mut script);
+            assert!(script.resize(window, (400.0, 30.0), 1.0));
+            assert_eq!(settle(&mut script), 0);
+            assert!(script.handler().app().bounds.is_none());
+            assert!(script.resize(window, (400.0, 290.0), 1.0));
+            assert_eq!(settle(&mut script), 1);
+            visible(&script, 0..10, 240.0);
+            assert!(script.resize(window, (400.0, 290.5), 1.5));
+            assert_eq!(settle(&mut script), 0);
+            let app = script.handler().app();
+            assert_eq!(app.visible.first(), Some(&0));
+            assert_eq!(app.visible.last(), Some(&10));
+        }
     }
 }

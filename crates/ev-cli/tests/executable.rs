@@ -3273,11 +3273,14 @@ fn ask_and_wait_report_provider_retry_on_stderr() {
     for stderr in [stderr, String::from_utf8(output.stderr).unwrap()] {
         let lines: Vec<_> = stderr
             .lines()
-            .filter(|line| line.contains("provider retry"))
+            .filter(|line| line.contains("429 rate limited"))
             .collect();
         assert_eq!(lines.len(), 1, "{stderr}");
-        assert!(lines[0].starts_with("ev: provider retry 2 of "), "{stderr}");
-        assert!(lines[0].ends_with(" in 2 s: 429 rate limited"), "{stderr}");
+        assert!(
+            lines[0].starts_with("ev: 429 rate limited, attempt 2 of "),
+            "{stderr}"
+        );
+        assert!(lines[0].ends_with(" in 2 s"), "{stderr}");
         assert!(!stderr.contains("private provider body"), "{stderr}");
         assert!(!stderr.contains("fixture-secret"), "{stderr}");
     }

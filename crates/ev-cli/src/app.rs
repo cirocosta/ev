@@ -2132,6 +2132,7 @@ fn follow_turn(
     let mut outage = false;
     let mut state = ev_protocol::State::default();
     let mut history = crate::turn::History::default();
+    let mut last_retry = None;
     // whether the wait is over, as what ends it may be a failure.
     let mut step = |signal| -> Result<bool> {
         if matches!(signal, Signal::Reset) && history.restart(state.last_seq) {
@@ -2190,7 +2191,7 @@ fn follow_turn(
                     say!("{}", crate::terminal::child_activity(activity));
                 }
             }
-            TYPE_LIVE if owned => crate::turn::report_retry(&event),
+            TYPE_LIVE if owned => crate::turn::report_retry(&event, &mut last_retry),
             TYPE_MESSAGE | TYPE_CODEMODE_CALL | TYPE_STATUS if owned => observe(&event)?,
             TYPE_QUESTION if owned => {
                 unattended_question(client, session, event.question.as_deref(), resume)?;

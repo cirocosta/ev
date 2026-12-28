@@ -24,6 +24,10 @@ impl Fixture {
     }
 
     fn with_calls(calls: &Value) -> Self {
+        Self::with_budget(calls, crate::ReadBudget::new(2, 3))
+    }
+
+    fn with_budget(calls: &Value, budget: crate::ReadBudget) -> Self {
         let root = std::env::temp_dir().join(format!("ev-read-owner-{}", new_id()));
         std::fs::create_dir(&root).unwrap();
         for index in 0..3 {
@@ -42,8 +46,22 @@ impl Fixture {
             version: "test".into(),
             environment: std::collections::BTreeMap::default(),
         });
-        config.read_budget = Arc::new(crate::ReadBudget::new(2, 3));
+        config.read_budget = Arc::new(budget);
         let manager = Manager::open(config).unwrap();
+        let (session, cancel) = Self::start_turn(&manager, &root, calls);
+        Self {
+            root,
+            manager,
+            session,
+            cancel,
+        }
+    }
+
+    fn start_turn(
+        manager: &Manager,
+        root: &std::path::Path,
+        calls: &Value,
+    ) -> (Arc<Session>, Arc<AtomicBool>) {
         let session = manager
             .create(
                 &new_id(),
@@ -77,20 +95,21 @@ impl Fixture {
             }
             owner.cancel = Some(cancel.clone());
         }
-        Self {
-            root,
-            manager,
-            session,
-            cancel,
-        }
+        (session, cancel)
     }
 
     fn finish(self) {
+        Self::finish_turn(&self.session);
+        self.manager.shutdown().unwrap();
+        std::fs::remove_dir_all(self.root).unwrap();
+    }
+
+    fn finish_turn(session: &Session) {
         {
-            let mut owner = lock(&self.session.inner);
+            let mut owner = lock(&session.inner);
             owner.cancel = None;
             if owner.state.turn.is_some() {
-                self.session
+                session
                     .end_turn(
                         &mut owner,
                         ev_protocol::model::Usage::default(),
@@ -100,8 +119,6 @@ impl Fixture {
                     .unwrap();
             }
         }
-        self.manager.shutdown().unwrap();
-        std::fs::remove_dir_all(self.root).unwrap();
     }
 }
 
@@ -543,7 +560,13 @@ impl ev_mcp::Builtin for GithubGate {
         ev_protocol::independent_github_read(name)
     }
 
-    fn effect(&self, name: &str, _: &Value) -> ev_mcp::Result<Option<String>> {
+    fn effect(&self, name: &str, args: &Value) -> ev_mcp::Result<Option<String>> {
+        if args.get("invalid").is_some() {
+            return Err(ev_mcp::Error::Message(format!(
+                "unknown field invalid: {}",
+                "x".repeat(2100)
+            )));
+        }
         Ok((name == "add_comment").then(|| "fixture write".into()))
     }
 
@@ -725,6 +748,91 @@ fn start_program(
 
 const DEFER_PAIR: &str = r#"(map reply (resolve [(defer "mcp__ev_github__get_issue" {"id":"a"}) (defer "mcp__ev_github__get_issue" {"id":"b"})]) (get reply "data" "id"))"#;
 
+const AUTO_PAIR: &str = r#"(map x ["a" "b"]
+  (get (call "mcp__ev_github__get_issue" {"id":x}) "data" "id"))"#;
+
+#[test]
+fn github_automatic_map_preserves_call_errors() {
+    let fixture = Fixture::new();
+    let (tools, _open) = github_tools(&fixture.root);
+    let mut mismatches = Vec::new();
+    for (args, offered, selected, expected) in [
+        ("{}", false, true, "not offered"),
+        ("{}", true, false, "unknown tool"),
+        ("[]", true, true, "call needs an argument object"),
+        (
+            r#"{"invalid":(reduce s "x" i (split ",,,,,,,,,,,,,,,," ",") (concat s s))}"#,
+            true,
+            true,
+            "unknown field invalid",
+        ),
+    ] {
+        let offered = if offered { tools.specs() } else { Vec::new() };
+        let unselected = ToolSet::new(fixture.root.clone(), BTreeMap::new());
+        let tools = if selected { &*tools } else { &unselected };
+        let run = |tool: &str| {
+            let source = format!(r#"(let t "{READ}" (map x [1] (call {tool} {args})))"#);
+            let mut host = Host::new(&fixture.session, tools, "outer", &offered, &fixture.cancel);
+            Program::compile(&source, &codemode::Limits::default())
+                .unwrap()
+                .run(&mut host, &fixture.cancel)
+                .unwrap_err()
+                .message
+        };
+        let serial = run("t");
+        assert!(serial.contains(expected), "{serial}");
+        let rewritten = run(&format!("\"{READ}\""));
+        if rewritten != serial {
+            mismatches.push((expected, serial, rewritten));
+        }
+    }
+    fixture.finish();
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+}
+
+#[test]
+fn github_automatic_map_overlaps_and_matches_serial_results() {
+    let fixture = Fixture::new();
+    let (tools, open) = github_tools(&fixture.root);
+    let source = r#"(let prefix "item-" rows [{"n":"1"} {"n":"2"} {"n":"3"} {"n":"4"} {"n":"5"} {"n":"6"}]
+      (map x rows (let local "unused" reply (call "mcp__ev_github__get_issue" {"id":(concat prefix (get x "n"))})
+        [x (get reply "data" "id")])))"#;
+    let serial_source = format!(
+        r#"(let tool "{READ}" {})"#,
+        source.replace(&format!("\"{READ}\""), "tool")
+    );
+    let serial = start_program(&fixture, tools, &serial_source);
+    for n in 1..=6 {
+        let (id, release) = open.recv_timeout(WATCHDOG).unwrap();
+        assert_eq!(id, format!("item-{n}"));
+        release.send(false).unwrap();
+    }
+    let expected = serial.join().unwrap().text;
+    fixture.finish();
+
+    let fixture = Fixture::new();
+    let (tools, open) = github_tools(&fixture.root);
+    let parallel = start_program(&fixture, tools, source);
+    // None of the first four reads can complete until all four have entered.
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        match open.recv_timeout(WATCHDOG) {
+            Ok(call) => held.push(call),
+            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("{:?}", parallel.join()),
+            Err(error) => panic!("waiting for overlap: {error}"),
+        }
+    }
+    for (_, release) in held.into_iter().rev() {
+        release.send(false).unwrap();
+    }
+    for _ in 0..2 {
+        let (_, release) = open.recv_timeout(WATCHDOG).unwrap();
+        release.send(false).unwrap();
+    }
+    assert_eq!(parallel.join().unwrap().text, expected);
+    fixture.finish();
+}
+
 #[test]
 fn github_defer_overlaps_and_orders_structured_replies() {
     let fixture = Fixture::new();
@@ -741,37 +849,62 @@ fn github_defer_overlaps_and_orders_structured_replies() {
 
 #[test]
 fn github_defer_failure_matches_serial() {
-    for (index, failed) in ["a", "b"].into_iter().enumerate() {
-        let fixture = Fixture::new();
-        let (tools, open) = github_tools(&fixture.root);
-        let serial = start_program(
-            &fixture,
-            tools.clone(),
-            &format!(r#"(call "mcp__ev_github__get_issue" {{"id":"{failed}"}})"#),
-        );
-        let (id, release) = open.recv_timeout(WATCHDOG).unwrap();
-        assert_eq!(id, failed);
-        release.send(true).unwrap();
-        let serial = serial.join().unwrap();
-        assert!(serial.failed);
-        let expected = format!("{READ} failed: error: fixture failure {failed}");
-        assert!(serial.text.contains(&expected), "{}", serial.text);
-        let parallel = start_program(&fixture, tools, DEFER_PAIR);
-        let held = two_open(&open);
-        held[index].send(true).unwrap();
-        let parallel = parallel.join().unwrap();
-        assert!(parallel.failed);
-        assert!(parallel.text.contains(&expected), "{}", parallel.text);
-        assert_cancelled_reads(&fixture, 1);
-        fixture.finish();
+    for (source, at) in [
+        (DEFER_PAIR, "line 1, column 12"),
+        (AUTO_PAIR, "line 2, column 8"),
+    ] {
+        for (index, failed) in ["a", "b"].into_iter().enumerate() {
+            let fixture = Fixture::new();
+            let (tools, open) = github_tools(&fixture.root);
+            let serial = start_program(
+                &fixture,
+                tools.clone(),
+                &format!(r#"(call "mcp__ev_github__get_issue" {{"id":"{failed}"}})"#),
+            );
+            let (id, release) = open.recv_timeout(WATCHDOG).unwrap();
+            assert_eq!(id, failed);
+            release.send(true).unwrap();
+            let serial = serial.join().unwrap();
+            assert!(serial.failed);
+            let expected = format!("{READ} failed: error: fixture failure {failed}");
+            assert!(serial.text.contains(&expected), "{}", serial.text);
+            let parallel = start_program(&fixture, tools, source);
+            let held = two_open(&open);
+            held[index].send(true).unwrap();
+            let parallel = parallel.join().unwrap();
+            assert!(parallel.failed);
+            let first = |text: &str| {
+                text.lines()
+                    .next()
+                    .unwrap()
+                    .splitn(3, ": ")
+                    .nth(2)
+                    .unwrap()
+                    .to_owned()
+            };
+            assert_eq!(first(&parallel.text), first(&serial.text));
+            assert!(
+                parallel.text.lines().next().unwrap().contains(at),
+                "{}",
+                parallel.text
+            );
+            assert_cancelled_reads(&fixture, 1);
+            fixture.finish();
+        }
     }
 }
 
 #[test]
 fn github_defer_cancellation_drains_both_open_calls() {
+    for source in [DEFER_PAIR, AUTO_PAIR] {
+        assert_github_cancellation(source);
+    }
+}
+
+fn assert_github_cancellation(source: &str) {
     let fixture = Fixture::new();
     let (tools, open) = github_tools(&fixture.root);
-    let handle = start_program(&fixture, tools, DEFER_PAIR);
+    let handle = start_program(&fixture, tools, source);
     let _held = two_open(&open);
     fixture
         .session
@@ -807,4 +940,167 @@ fn assert_cancelled_reads(fixture: &Fixture, expected: usize) {
         assert!(result["run"].is_object());
         assert_eq!(result["execution"]["state"], "finished");
     }
+}
+
+#[test]
+fn held_github_batches_do_not_block_local_reads_in_another_session() {
+    let calls = json!([{"id":"outer","name":"codemode","arguments":{"source":"1"}}]);
+    let fixture = Fixture::with_budget(&calls, crate::ReadBudget::new(3, 3));
+    let (tools, open) = github_tools(&fixture.root);
+    // Two batches fill the shared fixture budget (3 active, 3 outstanding).
+    let batch = r#"(resolve [(defer "mcp__ev_github__get_issue" {"id":"a"}) (defer "mcp__ev_github__get_issue" {"id":"b"})])"#;
+    thread::scope(|scope| {
+        let mut held = Vec::new();
+        let mut workers = Vec::new();
+        for source in [
+            batch,
+            r#"(resolve (defer "mcp__ev_github__get_issue" {"id":"c"}))"#,
+        ] {
+            let (session, cancel) = Fixture::start_turn(&fixture.manager, &fixture.root, &calls);
+            let tools = tools.clone();
+            let outer = ToolCall {
+                id: "outer".into(),
+                name: "codemode".into(),
+                arguments: json!({"source":source}),
+            };
+            workers.push((
+                session.clone(),
+                cancel.clone(),
+                scope.spawn(move || session.program(&tools, &outer, &tools.specs(), &cancel)),
+            ));
+            if held.is_empty() {
+                held.extend(two_open(&open));
+            } else {
+                let (id, release) = open.recv_timeout(WATCHDOG).unwrap();
+                assert_eq!(id, "c");
+                held.push(release);
+            }
+        }
+        let local = start_program(
+            &fixture,
+            tools,
+            r#"(get (resolve (defer "read_file" {"path":"read-0"})) "data" "content")"#,
+        )
+        .join()
+        .unwrap();
+        for (session, cancel, worker) in workers {
+            cancel.store(true, Ordering::Release);
+            worker.join().unwrap().unwrap();
+            Fixture::finish_turn(&session);
+        }
+        assert!(!local.failed, "{}", local.text);
+        assert_eq!(local.text, r#""observed-0""#);
+    });
+    fixture.finish();
+}
+
+#[test]
+fn automatic_map_does_not_reserve_the_remote_queue() {
+    let fixture = Fixture::new();
+    let budget = &fixture.session.config.remote_read_budget;
+    let _queue = budget.reserve(64).unwrap();
+    let mut active: Vec<_> = (0..16).map(|_| budget.try_start().unwrap()).collect();
+    let (tools, open) = github_tools(&fixture.root);
+    let handle = start_program(&fixture, tools, AUTO_PAIR);
+    assert!(open.recv_timeout(Duration::from_millis(50)).is_err());
+    active.truncate(14);
+    let [a, b] = two_open(&open);
+    a.send(false).unwrap();
+    b.send(false).unwrap();
+    let result = handle.join().unwrap();
+    assert!(!result.failed, "{}", result.text);
+    assert_eq!(result.text, r#"["a","b"]"#);
+    fixture.finish();
+}
+
+#[test]
+fn automatic_map_rechecks_owner_before_starting_queued_reads() {
+    let fixture = Fixture::new();
+    let budget = &fixture.session.config.remote_read_budget;
+    let _active: Vec<_> = (0..14).map(|_| budget.try_start().unwrap()).collect();
+    let (tools, open) = github_tools(&fixture.root);
+    let source = AUTO_PAIR.replace(r#"["a" "b"]"#, r#"["a" "b" "c" "d"]"#);
+    let handle = start_program(&fixture, tools, &source);
+    let _held = two_open(&open);
+    fixture
+        .session
+        .interrupt("test", "read-owner-turn")
+        .unwrap();
+    assert!(handle.join().unwrap().failed);
+    assert!(open.try_recv().is_err());
+    assert_cancelled_reads(&fixture, 2);
+    fixture.finish();
+}
+
+#[test]
+fn automatic_map_keeps_the_plain_file_read_limit() {
+    let fixture = Fixture::new();
+    // Fits as plain text, but JSON escaping pushes it over the deferred limit.
+    let content = format!("{}\n", "\\".repeat(1099)).repeat(1000);
+    std::fs::write(fixture.root.join("slashes"), &content).unwrap();
+    let tools = Arc::new(ToolSet::new(fixture.root.clone(), BTreeMap::new()));
+    let source =
+        r#"(map path ["slashes"] (len (get (call "read_file" {"path":path}) "data" "content")))"#;
+    let result = start_program(&fixture, tools, source).join().unwrap();
+    assert!(!result.failed, "{}", result.text);
+    assert_eq!(result.text, "[1100000]");
+    fixture.finish();
+}
+
+#[test]
+fn mixed_reads_reserve_capacity_per_tool_kind() {
+    let fixture = Fixture::new();
+    let _remote_queue = fixture
+        .session
+        .config
+        .remote_read_budget
+        .reserve(63)
+        .unwrap();
+    let (tools, _open) = github_tools(&fixture.root);
+    let offered = tools.specs();
+    let mut host = Host::new(&fixture.session, &tools, "outer", &offered, &fixture.cancel);
+    for (round, busy, free) in [(0, "read_file", READ), (1, READ, "read_file")] {
+        let config = &fixture.session.config;
+        let budget = if busy == READ {
+            &config.remote_read_budget
+        } else {
+            &config.read_budget
+        };
+        let held: Vec<_> = std::iter::from_fn(|| budget.try_start()).collect();
+        assert!(!held.is_empty());
+        let (started, order) = mpsc::channel();
+        let requests = ["read_file", READ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let started = started.clone();
+                coordinator::Request {
+                    recipe: round * 2 + u32::try_from(index).unwrap(),
+                    call: ToolCall {
+                        id: format!("mixed-{round}-{index}"),
+                        name: name.into(),
+                        arguments: json!({}),
+                    },
+                    work: Box::new(move |_| {
+                        started.send(name).unwrap();
+                        (ToolResult::default(), Data::FromText, None)
+                    }),
+                }
+            })
+            .collect();
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                let first = order.recv_timeout(WATCHDOG);
+                let early = order.recv_timeout(Duration::from_millis(50));
+                drop(held);
+                assert_eq!(first, Ok(free));
+                assert!(early.is_err(), "{early:?} started without a permit");
+                assert_eq!(order.recv_timeout(WATCHDOG), Ok(busy));
+            });
+            let replies = host.resolve_prepared(requests, coordinator::Demand::new(0, 1024));
+            assert_eq!(replies.unwrap().len(), 2);
+        });
+    }
+    drop(host);
+    fixture.finish();
 }

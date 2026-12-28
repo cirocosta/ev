@@ -150,9 +150,20 @@ type WatchKey = (String, String, Vec<(String, String)>);
 #[derive(Default)]
 struct WatchCache {
     answers: HashMap<WatchKey, (Answer, bool)>,
+    blocked_until: Option<Instant>,
 }
 
 impl WatchCache {
+    fn wait_error(&self) -> Option<SessionError> {
+        let left = self.blocked_until?.checked_duration_since(Instant::now())?;
+        let wait = left
+            .as_secs()
+            .saturating_add(u64::from(left.subsec_nanos() != 0));
+        Some(SessionError::unavailable(format!(
+            "GitHub asked this watch to wait. Wait at least {wait} seconds before another request."
+        )))
+    }
+
     fn next_poll(&mut self) {
         self.answers
             .retain(|(_, path, _), (_, used)| path == "/user" || std::mem::take(used));
@@ -209,6 +220,27 @@ pub(crate) enum Transport {
 
 type MergeBaseCache = Mutex<HashMap<String, Arc<tokio::sync::OnceCell<String>>>>;
 
+// Keep only weak references: dropping a read releases its gate, and
+// later reads can discard keys without an active owner or waiter.
+type ReadGates<K> = Mutex<HashMap<K, std::sync::Weak<tokio::sync::Mutex<()>>>>;
+
+async fn read_gate<K: Eq + std::hash::Hash>(
+    gates: &ReadGates<K>,
+    key: K,
+) -> tokio::sync::OwnedMutexGuard<()> {
+    let gate = {
+        let mut gates = crate::lock(gates);
+        gates.retain(|_, gate| gate.strong_count() != 0);
+        let saved = gates.entry(key).or_default();
+        saved.upgrade().unwrap_or_else(|| {
+            let gate = Arc::new(tokio::sync::Mutex::new(()));
+            *saved = Arc::downgrade(&gate);
+            gate
+        })
+    };
+    gate.lock_owned().await
+}
+
 pub struct Service {
     settings_path: PathBuf,
     /// Where write operations are recorded.
@@ -222,6 +254,8 @@ pub struct Service {
     preview_cache: attachments::previews::PreviewCache,
     preview_key: ring::hmac::Key,
     logins: Mutex<HashMap<String, (String, Instant)>>,
+    login_gates: ReadGates<String>,
+    log_gates: ReadGates<logs::LogKey>,
     merge_bases: MergeBaseCache,
     /// The GitHub CLI's last answer, a token or why there is none, and
     /// when it was read. Held while the CLI is asked, so that concurrent
@@ -278,6 +312,8 @@ impl Service {
             )
             .expect("generate preview key"),
             logins: Mutex::default(),
+            login_gates: Mutex::default(),
+            log_gates: Mutex::default(),
             merge_bases: Mutex::default(),
             gh_token: tokio::sync::Mutex::default(),
             gh_programs: GH_PROGRAMS.iter().map(PathBuf::from).collect(),
@@ -532,10 +568,15 @@ impl Service {
         {
             return Ok(login.clone());
         }
+        let _gate = read_gate(&self.login_gates, credential.to_owned()).await;
+        if let Some((login, at)) = crate::lock(&self.logins).get(credential)
+            && at.elapsed() < LOGIN_TTL
+        {
+            return Ok(login.clone());
+        }
         let answer = self
             .read_json(settings, credential, "/user", &[], watch)
-            .await
-            .map_err(transport_error)?;
+            .await?;
         let answer = check(answer, "the account")?;
         let login = answer.body["login"]
             .as_str()
@@ -685,10 +726,16 @@ impl Service {
         path: &str,
         query: &[(&str, String)],
         watch: Option<&Mutex<WatchCache>>,
-    ) -> std::result::Result<Answer, Transport> {
+    ) -> Result<Answer> {
         let Some(watch) = watch else {
-            return self.request(settings, Method::GET, path, query, None).await;
+            return self
+                .request(settings, Method::GET, path, query, None)
+                .await
+                .map_err(transport_error);
         };
+        if let Some(error) = crate::lock(watch).wait_error() {
+            return Err(error);
+        }
         let key = (
             credential.to_owned(),
             path.to_owned(),
@@ -697,13 +744,10 @@ impl Service {
                 .map(|(k, v)| (k.to_string(), v.clone()))
                 .collect(),
         );
-        let previous = crate::lock(watch)
+        let etag = crate::lock(watch)
             .answers
-            .remove(&key)
-            .map(|(answer, _)| answer);
-        let mut request = self.github_request(settings, Method::GET, path, query);
-        if let Some(etag) = previous
-            .as_ref()
+            .get(&key)
+            .map(|(answer, _)| answer)
             .filter(|answer| {
                 // A new discussion page changes Link but not the full page's body or ETag.
                 !(answer.next_page().is_none()
@@ -713,33 +757,57 @@ impl Service {
                         })
                     }))
             })
-            .and_then(|answer| answer.headers.get(ETAG))
-        {
+            .and_then(|answer| answer.headers.get(ETAG).cloned());
+        let mut request = self.github_request(settings, Method::GET, path, query);
+        if let Some(etag) = etag {
             request = request.header(IF_NONE_MATCH, etag);
         }
-        let (status, headers, bytes) = Self::send_github(request, None, true).await?;
-        let answer = if status == StatusCode::NOT_MODIFIED
-            && let Some(mut previous) = previous
+        let response = send_read(request).await.map_err(|error| {
+            if error.is_connect() {
+                transport_error(Transport::NotSent)
+            } else {
+                transport_error(Transport::Lost(error.without_url().to_string()))
+            }
+        })?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        // Even a dropped body can carry an authoritative backoff in the headers.
+        let bytes = read_bounded(response, 16 << 20).await;
+        let answer = Answer {
+            status,
+            headers,
+            body: bytes
+                .as_ref()
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(bytes).ok())
+                .unwrap_or(Value::Null),
+        };
+        if let (_, Some(until)) = warm::Rate::feedback(&answer) {
+            let mut cache = crate::lock(watch);
+            cache.blocked_until = cache.blocked_until.max(Some(until));
+        }
+        bytes.map_err(|error| transport_error(Transport::Lost(error)))?;
+        if status == StatusCode::NOT_MODIFIED
+            && let Some((previous, used)) = crate::lock(watch).answers.get_mut(&key)
         {
             // Keep pagination metadata when a 304 doesn't repeat it.
             for name in [ETAG, LINK] {
-                if let Some(value) = headers.get(&name) {
+                if let Some(value) = answer.headers.get(&name) {
                     previous.headers.insert(name, value.clone());
                 }
             }
-            previous
-        } else {
-            Answer {
-                status,
-                headers,
-                body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-            }
-        };
+            *used = true;
+            return Ok(previous.clone());
+        }
         if answer.status.is_success() && !answer.body.is_null() && answer.headers.contains_key(ETAG)
         {
             crate::lock(watch)
                 .answers
                 .insert(key, (answer.clone(), true));
+        } else if answer.status.is_success()
+            || (matches!(answer.status.as_u16(), 401 | 403 | 404 | 410) && !rate_limited(&answer))
+        {
+            crate::lock(watch).answers.remove(&key);
         }
         Ok(answer)
     }
@@ -760,8 +828,7 @@ impl Service {
                 query,
                 access.watch.as_deref(),
             )
-            .await
-            .map_err(transport_error)?;
+            .await?;
         if rest == "/pulls" {
             self.note_pull_list_denial(access, &answer);
         }

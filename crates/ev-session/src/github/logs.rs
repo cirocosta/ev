@@ -142,12 +142,12 @@ impl Service {
                 return Ok(log);
             }
             // The caller owns the deadline and can cancel this wait by dropping it.
-            let _permit = self.log_downloads.acquire().await.map_err(|_| "error")?;
-            // A request may have finished this log while we waited. This
-            // page already obtained its own fresh authorization above.
+            let _gate = super::read_gate(&self.log_gates, key.clone()).await;
+            // This reader obtained its own authorization before joining the gate.
             if let Some(log) = crate::lock(&self.kept_logs).get(&key) {
                 return Ok(log);
             }
+            let _permit = self.log_downloads.acquire().await.map_err(|_| "error")?;
             let Ok(response) = super::send_read(self.downloads.get(location)).await else {
                 return Err("error");
             };
@@ -199,8 +199,8 @@ impl Log {
     }
 }
 
-#[derive(PartialEq, Eq)]
-struct LogKey {
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct LogKey {
     api: String,
     credential: String,
     repository: String,

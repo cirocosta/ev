@@ -1926,6 +1926,24 @@ impl Transcript {
                     self.changes.mark(entry, Some(at));
                 }
             }
+            if end.status == "done"
+                && let Some((at, plan)) =
+                    turn.items
+                        .iter_mut()
+                        .enumerate()
+                        .rev()
+                        .find_map(|(at, item)| {
+                            let Item::Tool(tool) = item else { return None };
+                            if !tool.is_plan() {
+                                return None;
+                            }
+                            let result = tool.result.as_mut().filter(|result| !result.failed)?;
+                            Some((at, result.facts.as_mut()?.plan.as_mut()?))
+                        })
+            {
+                plan.finish_in_progress();
+                self.changes.mark(entry, Some(at));
+            }
             turn.end = Some((time, end));
         }
     }

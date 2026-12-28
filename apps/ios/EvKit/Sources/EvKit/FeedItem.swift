@@ -79,6 +79,12 @@ public struct TurnSummary: Sendable {
 
 public struct ToolItem: Sendable {
     public var call: ToolCall
+    var recordedChecklist: Checklist?
+
+    public var checklist: Checklist? {
+        guard call.name == "plan" else { return nil }
+        return recordedChecklist ?? Checklist(call.arguments)
+    }
 
     public init(call: ToolCall, preamble: String? = nil, leads: Bool = false) {
         (self.call, self.preamble, self.leads) = (call, preamble, leads)

@@ -54,6 +54,10 @@ pub enum Op {
     Not,
     Json,
     Call,
+    DeferCall,
+    /// Jump to a map prepass if the host permits batching its literal tool.
+    BatchMap(u32, u32),
+    Charge(u32),
     TryCall,
     Defer,
     Resolve,
@@ -96,6 +100,8 @@ pub struct Function {
     /// Its ops are `entry..end`; the last is `Return`.
     pub entry: u32,
     pub end: u32,
+    /// Straight-line cost excluding optional map bytecode.
+    pub cost: u32,
     /// The locals one call needs, parameters first.
     pub slots: u32,
 }
@@ -217,7 +223,7 @@ pub fn compile_scoped(source: &str, limits: &Limits, names: &[&str]) -> Result<P
     }
     // most forms are a few bytes an op; room up front saves the regrowth.
     let room = (source.len() / 4).min(limits.instructions);
-    let mut c = Compiler {
+    let compiler = |parallel_maps| Compiler {
         ops: Vec::with_capacity(room),
         marks: Vec::with_capacity(room),
         bindings: Vec::new(),
@@ -229,6 +235,10 @@ pub fn compile_scoped(source: &str, limits: &Limits, names: &[&str]) -> Result<P
         functions: Vec::new(),
         named: HashMap::new(),
         body: None,
+        parallel_maps,
+        optional_ops: 0,
+        effectful: Vec::new(),
+        prefetched: None,
         entry: 0,
         source: source.as_bytes(),
         names,
@@ -243,8 +253,16 @@ pub fn compile_scoped(source: &str, limits: &Limits, names: &[&str]) -> Result<P
         return Err(fail(m, at));
     }
     let (main, definitions) = forms.split_last().expect("at least one form");
-    c.program(definitions, main)
-        .map_err(|(m, at)| fail(m, at))?;
+    let mut c = compiler(true);
+    if let Err((message, at)) = c.program(definitions, main) {
+        if !c.parallel_maps || c.ops.len() < limits.instructions {
+            return Err(fail(message, at));
+        }
+        // An optional path must not make an otherwise valid program too large.
+        c = compiler(false);
+        c.program(definitions, main)
+            .map_err(|(m, at)| fail(m, at))?;
+    }
     Ok(Program {
         ops: c.ops,
         marks: c.marks,
@@ -650,6 +668,57 @@ fn brief(node: &Spanned) -> String {
     }
 }
 
+impl Spanned {
+    fn any_form(&self, test: &mut impl FnMut(&str) -> bool) -> bool {
+        match &self.node {
+            Node::List(items) => {
+                form_name(items).is_some_and(&mut *test)
+                    || items.iter().skip(1).any(|item| item.any_form(test))
+            }
+            _ => false,
+        }
+    }
+}
+
+struct MapRead<'a> {
+    call: &'a Spanned,
+    tool: &'a str,
+    args: &'a Spanned,
+    locals: u32,
+}
+
+// Operand positions guaranteed to run, with the number of visible body-local lets.
+fn eager_call(e: &Spanned, locals: u32) -> Option<(&Spanned, u32)> {
+    let Node::List(items) = &e.node else {
+        return None;
+    };
+    let head = form_name(items)?;
+    match head {
+        "call" => Some((e, locals)),
+        "if" | "and" | "or" => eager_call(items.get(1)?, locals),
+        "map" | "filter" | "reduce" | "sort-by" | "group-by" | "sum" => None,
+        "let" => {
+            let (body, bindings) = items.get(1..)?.split_last()?;
+            let (pairs, rest) = bindings.as_chunks::<2>();
+            if pairs.is_empty()
+                || !rest.is_empty()
+                || pairs
+                    .iter()
+                    .any(|[name, _]| !matches!(name.node, Node::Name(_)))
+            {
+                return None;
+            }
+            for (i, [_, value]) in pairs.iter().enumerate() {
+                if let Some(call) = eager_call(value, locals + to_u32(i)) {
+                    return Some(call);
+                }
+            }
+            eager_call(body, locals + to_u32(pairs.len()))
+        }
+        _ => items.iter().skip(1).find_map(|arg| eager_call(arg, locals)),
+    }
+}
+
 struct Compiler<'a> {
     ops: Vec<Op>,
     marks: Vec<Mark>,
@@ -666,6 +735,10 @@ struct Compiler<'a> {
     /// hashes a name: a lookup in an empty map returns at once.
     named: HashMap<Box<str>, u32>,
     body: Option<usize>,
+    parallel_maps: bool,
+    optional_ops: u32,
+    effectful: Vec<bool>,
+    prefetched: Option<(u32, u32)>,
     /// Where the main expression starts.
     entry: u32,
     source: &'a [u8],
@@ -674,6 +747,176 @@ struct Compiler<'a> {
 }
 
 impl Compiler<'_> {
+    // Propagate host effects through named functions, including recursive cycles.
+    fn map_effects(&mut self, bodies: &[&Spanned]) {
+        let mut callers = vec![Vec::new(); bodies.len()];
+        let mut work = Vec::new();
+        self.effectful.resize(bodies.len(), false);
+        for (caller, body) in bodies.iter().enumerate() {
+            body.any_form(&mut |name| {
+                if let Some(&callee) = self.named.get(name) {
+                    callers[callee as usize].push(caller);
+                }
+                if matches!(name, "call" | "try-call") && !self.effectful[caller] {
+                    self.effectful[caller] = true;
+                    work.push(caller);
+                }
+                false
+            });
+        }
+        while let Some(callee) = work.pop() {
+            for &caller in &callers[callee] {
+                if !std::mem::replace(&mut self.effectful[caller], true) {
+                    work.push(caller);
+                }
+            }
+        }
+    }
+
+    fn map_read<'n>(&self, body: &'n Spanned) -> Option<MapRead<'n>> {
+        let mut count = 0;
+        if body.any_form(&mut |name| match name {
+            "call" => {
+                count += 1;
+                count > 1
+            }
+            "try-call" => true,
+            _ => self
+                .named
+                .get(name)
+                .is_some_and(|&i| self.effectful[i as usize]),
+        }) || count != 1
+        {
+            return None;
+        }
+        let (call, locals) = eager_call(body, 0)?;
+        let Node::List(parts) = &call.node else {
+            return None;
+        };
+        let [
+            _,
+            Spanned {
+                node: Node::Const(Const::Str(tool)),
+                ..
+            },
+            args,
+        ] = parts.as_slice()
+        else {
+            return None;
+        };
+        Some(MapRead {
+            call,
+            tool,
+            args,
+            locals,
+        })
+    }
+
+    fn iterate(
+        &mut self,
+        name: &Spanned,
+        at: u32,
+        body: impl FnOnce(&mut Self) -> Result<(), Fail>,
+    ) -> Result<(), Fail> {
+        let item = self.bind(name)?;
+        let top = self.here();
+        let cost_start = self.cost_position();
+        let next = self.emit(Op::Next(item, 0), at)?;
+        self.visible();
+        body(self)?;
+        self.emit(Op::Collect, at)?;
+        self.back(top, cost_start, at)?;
+        self.patch(next);
+        self.emit(Op::End, at)?;
+        self.unbind(item, at)
+    }
+
+    fn batch_map(
+        &mut self,
+        item: &Spanned,
+        body: &Spanned,
+        read: &MapRead<'_>,
+        at: u32,
+    ) -> Result<(), Fail> {
+        // Compile the original body first, both for serial hosts and to check
+        // lexical loads of the arguments without guessing about shadowing.
+        let gate = self.emit_stop(Op::Jump(0), at)?;
+        self.optional_ops += 1;
+        let serial = self.ops.len();
+        let first_local = to_u32(self.scope.len()) + 1;
+        self.emit(Op::Start(Iter::Map), at)?;
+        self.iterate(item, at, |c| c.expr(body))?;
+        let body_local = first_local..first_local + read.locals;
+        if self.ops[serial..]
+            .iter()
+            .zip(&self.marks[serial..])
+            .any(|(op, mark)| {
+                matches!(op, Op::Load(slot) if body_local.contains(slot))
+                    && mark.at >= read.args.at
+                    && mark.end <= read.args.end
+            })
+        {
+            self.patch_to_serial(gate, serial);
+            return Ok(());
+        }
+        let finish = self.emit(Op::Jump(0), at)?;
+        let tool = to_u32(self.consts.len());
+        self.consts.push(Const::Str(read.tool.into()));
+        let batch = self.emit(Op::Charge(0), at)?;
+        self.emit(Op::Start(Iter::Map), at)?;
+        self.iterate(item, at, |c| {
+            c.emit(Op::Load(first_local - 1), item.at)?;
+            let call_span = std::mem::replace(&mut c.span_end, read.call.end);
+            c.emit(Op::Const(tool), read.call.at)?;
+            c.expr(read.args)?;
+            c.emit_stop(Op::DeferCall, read.call.at)?;
+            c.span_end = call_span;
+            c.emit(Op::List(2), at).map(drop)
+        })?;
+        let call_span = std::mem::replace(&mut self.span_end, read.call.end);
+        self.emit(Op::Resolve, read.call.at)?;
+        self.span_end = call_span;
+        let pair = Spanned {
+            node: Node::Name(String::new()),
+            at,
+            end: self.span_end,
+            implied: false,
+        };
+        self.emit(Op::Start(Iter::Map), at)?;
+        self.iterate(&pair, at, |c| {
+            let pair = first_local - 1;
+            let bound = c.bind(item)?;
+            c.pair_field(pair, 0.0, at)?;
+            c.emit(Op::Store(bound), at)?;
+            c.visible();
+            let reply = c.open("".into());
+            c.pair_field(pair, 1.0, at)?;
+            c.emit(Op::Store(reply), at)?;
+            let old = c.prefetched.replace((read.call.at, reply));
+            c.expr(body)?;
+            c.prefetched = old;
+            c.unbind(reply, at)?;
+            c.unbind(bound, at)
+        })?;
+        self.patch(finish);
+        let batch_pc = to_u32(batch);
+        let cost = self.here() - batch_pc;
+        self.ops[batch] = Op::Charge(cost);
+        self.ops[gate] = Op::BatchMap(tool, batch_pc);
+        self.optional_ops += cost + 1; // generated path and serial jump over it
+        Ok(())
+    }
+
+    fn patch_to_serial(&mut self, gate: usize, serial: usize) {
+        self.ops[gate] = Op::Jump(to_u32(serial));
+    }
+
+    fn pair_field(&mut self, pair: u32, index: f64, at: u32) -> Result<(), Fail> {
+        self.emit(Op::Load(pair), at)?;
+        self.constant(Const::Num(index), at)?;
+        self.emit(Op::Get(1), at).map(drop)
+    }
+
     /// Compiles each function, then the main expression after them, so a run
     /// that falls off the end of the ops has finished the program.
     fn program(&mut self, definitions: &[Spanned], main: &Spanned) -> Result<(), Fail> {
@@ -690,8 +933,18 @@ impl Compiler<'_> {
         for definition in definitions {
             bodies.push(self.declare(definition)?);
         }
+        self.parallel_maps = self.parallel_maps
+            && !bodies
+                .iter()
+                .copied()
+                .chain([main])
+                .any(|body| body.any_form(&mut |name| matches!(name, "defer" | "resolve")));
+        if self.parallel_maps {
+            self.map_effects(&bodies);
+        }
         for (index, body) in bodies.into_iter().enumerate() {
             let entry = self.here();
+            let cost_start = self.cost_position();
             self.scope.clear();
             self.slots = 0;
             for i in 0..self.functions[index].params.len() {
@@ -705,9 +958,11 @@ impl Compiler<'_> {
             for binding in self.scope.drain(..) {
                 self.bindings[binding as usize].to = end;
             }
+            let cost = self.cost_position() - cost_start;
             let function = &mut self.functions[index];
             function.entry = entry;
             function.end = end;
+            function.cost = cost;
             function.slots = self.slots;
         }
         self.body = None;
@@ -779,6 +1034,7 @@ impl Compiler<'_> {
             params,
             entry: 0,
             end: 0,
+            cost: 0,
             slots: 0,
         });
         Ok(&items[3])
@@ -808,9 +1064,12 @@ impl Compiler<'_> {
         self.emit(Op::Const(index), at).map(drop)
     }
     /// Closes an iteration; straight-line code is bounded by its length.
-    fn back(&mut self, top: u32, at: u32) -> Result<(), Fail> {
-        let cost = self.here() - top + 1;
+    fn back(&mut self, top: u32, cost_start: u32, at: u32) -> Result<(), Fail> {
+        let cost = self.cost_position() - cost_start + 1;
         self.emit(Op::Loop(top, cost), at).map(drop)
+    }
+    fn cost_position(&self) -> u32 {
+        self.here() - self.optional_ops
     }
     fn here(&self) -> u32 {
         to_u32(self.ops.len())
@@ -903,6 +1162,12 @@ impl Compiler<'_> {
     }
 
     fn node(&mut self, e: &Spanned) -> Result<(), Fail> {
+        if let Some((at, slot)) = self.prefetched
+            && at == e.at
+            && form_name_of(e) == Some("call")
+        {
+            return self.emit(Op::Load(slot), at).map(drop);
+        }
         match &e.node {
             Node::Const(c) => self.constant(c.clone(), e.at),
             Node::Name(name) => {
@@ -1070,17 +1335,15 @@ impl Compiler<'_> {
                     "sum" => Iter::Sum,
                     _ => Iter::Sort,
                 };
+                if name == "map"
+                    && self.parallel_maps
+                    && let Some(read) = self.map_read(&args[2])
+                {
+                    return self.batch_map(&args[0], &args[2], &read, at);
+                }
                 self.emit_stop(Op::Start(kind), at)?;
-                let item = self.bind(&args[0])?;
-                let top = self.here();
-                let next = self.emit(Op::Next(item, 0), at)?;
-                self.visible();
-                self.expr(&args[2])?;
-                self.emit(Op::Collect, at)?;
-                self.back(top, at)?;
-                self.patch(next);
-                self.emit(Op::End, at)?;
-                return self.unbind(item, at);
+                self.iterate(&args[0], at, |c| c.expr(&args[2]))?;
+                return Ok(());
             }
             "reduce" => {
                 arity(n == 5, "accumulator initial item array expression")?;
@@ -1094,11 +1357,12 @@ impl Compiler<'_> {
                 self.visible();
                 let item = self.bind(&args[2])?;
                 let top = self.here();
+                let cost_start = self.cost_position();
                 let next = self.emit(Op::Next(item, 0), at)?;
                 self.visible();
                 self.expr(&args[4])?;
                 self.emit(Op::Store(acc), at)?;
-                self.back(top, at)?;
+                self.back(top, cost_start, at)?;
                 self.patch(next);
                 self.emit(Op::End, at)?;
                 self.unbind(item, at)?;

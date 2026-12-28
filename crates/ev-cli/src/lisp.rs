@@ -474,8 +474,10 @@ impl Local {
 }
 
 impl Host for Local {
-    fn can_defer(&mut self, name: &str) -> std::result::Result<bool, String> {
-        Ok(self.offered.iter().any(|offered| offered == name) && self.tools.can_defer_read(name))
+    fn can_defer(&mut self, name: &str, from_call: bool) -> std::result::Result<bool, String> {
+        Ok(!from_call
+            && self.offered.iter().any(|offered| offered == name)
+            && self.tools.can_defer_read(name))
     }
 
     fn call(&mut self, name: &str, arguments: &str) -> std::result::Result<Reply, String> {

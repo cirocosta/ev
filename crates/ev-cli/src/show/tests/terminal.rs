@@ -147,7 +147,7 @@ fn split_panes_keep_the_command_and_id_before_padding_and_duration() {
 
 #[test]
 fn a_plan_update_shows_progress_without_reprinting_the_plan() {
-    let loaded = history(&[
+    let mut records = vec![
         start("t"),
         message(
             &json!({"role":"assistant","tool_calls":[{"name":"plan","id":"c","arguments":{}}]}),
@@ -157,9 +157,13 @@ fn a_plan_update_shows_progress_without_reprinting_the_plan() {
             "facts":{"plan":{"title":"hidden title","steps":[
                 {"text":"hidden one","status":"done"},{"text":"hidden two","status":"in_progress"}]}}}),
         ),
-        end("t", "done", ""),
-    ]);
-    assert_eq!(loaded.terminal(80, 1), "· plan [1/2 done]\n");
+    ];
+    assert_eq!(
+        history(&records).terminal(80, 1),
+        "· plan [1/2 done]\n\n  turn running\n"
+    );
+    records.push(end("t", "done", ""));
+    assert_eq!(history(&records).terminal(80, 1), "· plan [2/2 done]\n");
 }
 
 #[test]

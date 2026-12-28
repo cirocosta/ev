@@ -1475,6 +1475,14 @@ pub struct Step {
 }
 
 impl Plan {
+    pub(crate) fn finish_in_progress(&mut self) {
+        for step in &mut self.steps {
+            if step.status == STEP_IN_PROGRESS {
+                step.status = STEP_DONE.into();
+            }
+        }
+    }
+
     /// How many steps are done.
     pub fn done(&self) -> usize {
         self.steps.iter().filter(|s| s.status == STEP_DONE).count()
@@ -1808,13 +1816,27 @@ pub struct Status {
     #[serde(default)]
     pub activity: String,
     /// A retry announced by a live frame, not replayed from the journal.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub provider_retry: Option<Box<ProviderRetry>>,
+}
+
+#[cfg(test)]
+#[test]
+fn an_unknown_retry_reason_keeps_the_live_status() {
+    let status: Status = serde_json::from_value(serde_json::json!({
+        "activity": "retrying",
+        "provider_retry": {"attempt": 2, "limit": 5, "delay_ms": 8000, "reason": "from_the_future"}
+    }))
+    .unwrap();
+    assert_eq!(status.activity, "retrying");
+    assert!(status.provider_retry.is_none());
 }
 
 /// Safe retry details: no provider-controlled strings.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ProviderRetry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub attempt: usize,
     pub limit: Option<usize>,
     pub delay_ms: u64,

@@ -75,6 +75,98 @@ fn one_poll_reads_each_upstream_resource() {
 }
 
 #[test]
+fn rate_limited_watches_stop_at_the_deadline_without_polling_again() {
+    fn limited(world: &mut World, request: &Request, url: &str) -> Reply {
+        if request.path != PULL {
+            return github(world, request, url);
+        }
+        if world.extra["primary"] == true {
+            let reset = chrono::Utc::now().timestamp() + 60;
+            Reply::Headers(
+                403,
+                format!(
+                    "Retry-After: 10\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: {reset}\r\n"
+                ),
+                json!({"message": "API rate limit exceeded"}),
+            )
+        } else {
+            Reply::Raw("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{".into())
+        }
+    }
+    for primary in [false, true] {
+        let fixture = Fixture::start(limited);
+        fixture.world.lock().unwrap().extra = json!({"primary": primary});
+        let home = home();
+        let mcp = tools(&fixture, &home);
+        let started = Instant::now();
+        let error = watch(&mcp, &json!({"seen": "prior", "wait_seconds": 1})).unwrap_err();
+        let message = error.to_string();
+        let seconds = message
+            .split_once("Wait at least ")
+            .and_then(|(_, hint)| hint.split_whitespace().next())
+            .and_then(|seconds| seconds.parse::<u64>().ok());
+        assert!(
+            matches!(seconds, Some(55..=60)),
+            "primary={primary}: {error}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(fixture.count("GET", PULL), 1, "primary={primary}");
+    }
+}
+
+#[test]
+fn cancellation_ends_two_concurrent_watches_during_backoff() {
+    let fixture = Fixture::start(|world, request, url| {
+        if request.path == PULL {
+            return Reply::Headers(429, "Retry-After: 60\r\n".into(), json!({}));
+        }
+        github(world, request, url)
+    });
+    let home = home();
+    let mcp = tools(&fixture, &home);
+    let cancel = AtomicBool::new(false);
+    let args = json!({"repository": "o/r", "number": 3, "seen": "prior", "wait_seconds": 5});
+    std::thread::scope(|scope| {
+        let start = || mcp.call("watch_pull_request", &args, &cancel);
+        let first = scope.spawn(start);
+        let second = scope.spawn(start);
+        let started = Instant::now();
+        while fixture.count("GET", PULL) < 2 {
+            assert!(started.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Three normal poll intervals, while neither watch may retry.
+        std::thread::sleep(Duration::from_millis(150));
+        cancel.store(true, Ordering::Release);
+        ev_provider::wake_cancelled();
+        for watch in [first, second] {
+            assert!(matches!(
+                watch.join().unwrap(),
+                Err(ev_mcp::Error::Cancelled(_))
+            ));
+        }
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(fixture.count("GET", PULL), 2);
+    });
+}
+
+#[test]
+fn rate_limit_on_a_check_prevents_the_closing_pull_read() {
+    fn limited(world: &mut World, request: &Request, url: &str) -> Reply {
+        if request.path.ends_with("/status") {
+            return Reply::Headers(429, "Retry-After: 60\r\n".into(), json!({}));
+        }
+        github(world, request, url)
+    }
+    let fixture = Fixture::start(limited);
+    let home = home();
+    let mcp = tools(&fixture, &home);
+    let error = watch(&mcp, &json!({"seen": "prior", "wait_seconds": 1})).unwrap_err();
+    assert!(error.to_string().contains("Wait at least"), "{error}");
+    assert_eq!(fixture.count("GET", PULL), 1);
+}
+
+#[test]
 fn a_watch_returns_when_something_changes() {
     let fixture = Fixture::start(route);
     let home = home();
@@ -147,6 +239,17 @@ fn conditional(world: &mut World, request: &Request, url: &str) -> Reply {
     if request.path == PULL {
         world.next_id += 1;
     }
+    // Count the failed pull as a poll without a closing read.
+    if request.path == PULL && world.next_id == 105 && world.extra["change"] == "pull_error" {
+        world.next_id += 1;
+        return Reply::Json(502, json!({}));
+    }
+    if request.path.ends_with("/status")
+        && world.next_id == 105
+        && world.extra["change"] == "status_error"
+    {
+        return Reply::Json(502, json!({}));
+    }
     // The initial and closing pull reads belong to the same poll.
     let poll = 100 + (world.next_id - 100).div_ceil(2);
     let change = if poll >= 103 {
@@ -158,7 +261,12 @@ fn conditional(world: &mut World, request: &Request, url: &str) -> Reply {
     let page = request.query.get("page").map_or("1", String::as_str);
     let (mut body, link) = match (request.path.as_str(), change) {
         (path @ "/repos/o/r/issues/3/comments", _) if world.extra["total"].is_u64() => {
-            let total = world.extra["total"].as_u64().unwrap() + u64::from(poll >= 103);
+            let total = world.extra["total"].as_u64().unwrap();
+            let total = match (poll >= 103, change) {
+                (true, "delete") => total - 1,
+                (true, _) => total + 1,
+                _ => total,
+            };
             let page = page.parse::<u64>().unwrap();
             let last = total.div_ceil(20);
             let link = if page < last {
@@ -188,6 +296,10 @@ fn conditional(world: &mut World, request: &Request, url: &str) -> Reply {
         }
         (path, "check") if path.ends_with("/check-runs") => (
             json!({"check_runs": [{"id": 42, "name": "new", "status": "completed", "conclusion": "failure"}]}),
+            String::new(),
+        ),
+        (path, _) if path.ends_with("/check-runs") && world.extra["passing"] == true => (
+            json!({"check_runs": [{"id": 77, "name": "deploy", "status": "completed", "conclusion": "success"}]}),
             String::new(),
         ),
         // Both revisions have the same checks, including the failed deploy.
@@ -221,6 +333,87 @@ fn conditional(world: &mut World, request: &Request, url: &str) -> Reply {
     } else {
         Reply::Headers(status, headers + &link, body)
     }
+}
+
+#[test]
+fn a_failed_pull_read_does_not_empty_the_watch_cache() {
+    let fixture = Fixture::start(conditional);
+    let home = home();
+    let mcp = tools(&fixture, &home);
+    let first = watch(&mcp, &json!({})).unwrap();
+    fixture.world.lock().unwrap().extra = json!({"change": "pull_error"});
+    let same = watch(&mcp, &json!({"seen": first["version"], "wait_seconds": 1})).unwrap();
+    assert_eq!(same["changed"], false);
+    let world = fixture.world.lock().unwrap();
+    let recovered: Vec<_> = world.comments.iter().filter(|row| row[0] == 104).collect();
+    assert_eq!(recovered.len(), 8);
+    assert!(recovered.iter().all(|row| row[1] == 304), "{recovered:?}");
+}
+
+#[test]
+fn a_failed_check_read_does_not_wake_the_watch() {
+    let fixture = Fixture::start(conditional);
+    let home = home();
+    let mcp = tools(&fixture, &home);
+    fixture.world.lock().unwrap().extra = json!({"passing": true, "change": "status_error"});
+    let first = watch(&mcp, &json!({})).unwrap();
+    assert_eq!(first["checks"]["summary"], "passed");
+    let same = watch(&mcp, &json!({"seen": first["version"], "wait_seconds": 1})).unwrap();
+    assert_eq!(same["changed"], false);
+    assert_eq!(same["version"], first["version"]);
+    assert!(fixture.count("GET", PULL) > 6);
+}
+
+#[test]
+fn watch_etags_stay_in_scope_and_a_denial_discards_the_answer() {
+    fn scoped(world: &mut World, request: &Request, _: &str) -> Reply {
+        if request.path == "/user" {
+            return Reply::Json(200, json!({"login": request.authorization}));
+        }
+        assert_eq!(request.method, "GET");
+        let expected = world.extra["etag"].as_str();
+        assert_eq!(request.etag.as_deref(), expected);
+        if world.extra["denied"] == true {
+            Reply::Json(403, json!({"message": "access revoked"}))
+        } else {
+            Reply::Headers(200, "ETag: \"scope\"\r\n".into(), json!({"id": 3}))
+        }
+    }
+    let fixture = Fixture::start(scoped);
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    let cache = Arc::new(Mutex::new(WatchCache::default()));
+    run(async {
+        let access = |repo| {
+            service.access_with_refresh(
+                "o",
+                repo,
+                service.settings().unwrap(),
+                false,
+                Some(cache.clone()),
+            )
+        };
+        let pull = |access| service.get(access, "/pulls/3", &[], "the pull request");
+        let first = access("r").await.unwrap();
+        pull(&first).await.unwrap();
+        fixture.world.lock().unwrap().extra = json!({"etag": "\"scope\"", "denied": true});
+        assert_eq!(
+            pull(&first).await.err().unwrap().code,
+            crate::ErrorCode::Forbidden
+        );
+        fixture.world.lock().unwrap().extra = json!({});
+        pull(&first).await.unwrap();
+        configure(home.path(), &fixture.url, "t1", &["o/r", "o/s"]);
+        let other_repo = access("s").await.unwrap();
+        pull(&other_repo).await.unwrap();
+        configure(home.path(), &fixture.url, "t2", &["o/r"]);
+        let other_account = access("r").await.unwrap();
+        pull(&other_account).await.unwrap();
+        let before = fixture.count("GET", PULL);
+        configure(home.path(), &fixture.url, "t2", &["o/s"]);
+        assert!(access("r").await.is_err());
+        assert_eq!(fixture.count("GET", PULL), before);
+    });
 }
 
 #[test]
@@ -284,6 +477,31 @@ fn twenty_comments_can_open_a_second_page() {
 fn a_full_last_page_can_open_another_page() {
     comment_opens_new_page(39);
     comment_opens_new_page(40);
+}
+
+#[test]
+fn deleting_the_last_comment_restores_the_previous_page() {
+    let fixture = Fixture::start(conditional);
+    fixture.world.lock().unwrap().extra = json!({"total": 41, "change": "delete"});
+    let home = home();
+    let mcp = tools(&fixture, &home);
+    let first = watch(&mcp, &json!({})).unwrap();
+    assert_eq!(first["comments"][0]["id"], 41);
+    let next = watch(&mcp, &json!({"seen": first["version"], "wait_seconds": 1})).unwrap();
+    assert_eq!(next["changed"], true);
+    assert_ne!(next["version"], first["version"]);
+    assert_eq!(
+        next["discussion_upstream"]["comments"],
+        json!({"page": 2, "next": null, "prior_pages_omitted": true})
+    );
+    let mut ids: Vec<_> = next["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_u64().unwrap())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, (21..=40).collect::<Vec<_>>());
 }
 
 #[test]

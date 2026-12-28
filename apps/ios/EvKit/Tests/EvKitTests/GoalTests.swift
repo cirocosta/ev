@@ -193,6 +193,7 @@ func planSelectionWaitsForTheRunningTurnToEnd(enabled: Bool) throws {
         begun,
         goal(#""action":"set","objective":"goal A""#),
         #""type":"message","message":{"role":"assistant","text":"","tool_calls":\#(step)}"#,
+        #""type":"message","message":{"role":"tool","tool_call_id":"p1","text":"Plan recorded"}"#,
         goal(#""action":"milestone","reason":"Milestone of A""#),
         goal(#""action":"complete","reason":"done""#),
         planOn, presents("c1"), presented("c1", "v1"),
@@ -217,6 +218,23 @@ func planSelectionWaitsForTheRunningTurnToEnd(enabled: Bool) throws {
         let kept = try folded(reached + [accept(flag)])
         #expect(kept.goal?.objective == "goal A" && kept.goal?.status == .done, "\(what)")
         #expect(kept.checklist == a.checklist && kept.milestones == a.milestones, "\(what)")
+    }
+}
+
+@Test func aDoneTurnFinishesOnlyItsOwnWorkingChecklistStep() throws {
+    let start = #""type":"turn.start","turn_start":{"id":"t1"}"#
+    let call = #""type":"message","message":{"role":"assistant","tool_calls":[{"id":"p1","name":"plan","arguments":{"steps":[{"text":"land","status":"in_progress"},{"text":"later","status":"pending"}]}}]}"#
+    let result = #""type":"message","message":{"role":"tool","tool_call_id":"p1","text":"Plan recorded"}"#
+    for status in ["done", "interrupted"] {
+        let end = #""type":"turn.end","turn_end":{"id":"t1","status":"\#(status)"}"#
+        let transcript = try folded([begun, start, call, result, end])
+        let expected: [Checklist.Step.Status] = [status == "done" ? .done : .working, .pending]
+        #expect(transcript.checklist?.steps.map(\.status) == expected)
+        let row = transcript.items.compactMap { item -> ToolItem? in
+            if case let .tool(tool) = item.kind, tool.call.id == "p1" { return tool }
+            return nil
+        }.first
+        #expect(row?.checklist?.steps.map(\.status) == expected)
     }
 }
 
