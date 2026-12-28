@@ -51,20 +51,20 @@ fn divider_node(pane: PaneId) -> Id {
     Id::within(Id::within(SCOPE, divider(pane)), Id::new("resize"))
 }
 
-/// One entry per presented list or feed touched since the last build.
+/// One entry per presented list touched since the last build.
 #[cfg(target_os = "macos")]
 #[derive(Default)]
 pub(crate) struct ListWheels {
-    lists: Vec<Resource>,
+    lists: Vec<u64>,
     /// A list exposes only a net offset. Never credit its pre-interrupt motion.
     blocked: usize,
 }
 
 #[cfg(target_os = "macos")]
 impl ListWheels {
-    pub(crate) fn record(&mut self, resource: Resource) {
-        if !self.lists.contains(&resource) {
-            self.lists.push(resource);
+    fn record(&mut self, serial: u64) {
+        if !self.lists.contains(&serial) {
+            self.lists.push(serial);
         }
     }
 
@@ -72,8 +72,8 @@ impl ListWheels {
         self.blocked = self.lists.len();
     }
 
-    pub(crate) fn eligible(&self, resource: Resource) -> bool {
-        self.lists[self.blocked..].contains(&resource)
+    pub(crate) fn eligible(&self, serial: u64) -> bool {
+        self.lists[self.blocked..].contains(&serial)
     }
 
     pub(crate) fn clear(&mut self) {
@@ -92,6 +92,8 @@ pub(crate) struct Workbench {
     pub last_scroll: Option<(Resource, ev_host::Time)>,
     #[cfg(target_os = "macos")]
     pub list_wheels: ListWheels,
+    #[cfg(target_os = "macos")]
+    pub feed_wheels: FeedWheels,
     visible_resources: FxHashSet<Resource>,
     pub facts: Vec<SessionKey>,
     pub details: Vec<SessionKey>,
@@ -109,14 +111,49 @@ pub(crate) struct Workbench {
     pointer: Option<Point>,
 }
 
+/// How far wheels moved each session's feed since the last build.
 #[cfg(target_os = "macos")]
-impl Workbench {
-    /// Keeps the scroll lead for `resource`, which moved in this frame,
-    /// if a wheel moved it and nothing interrupted that wheel.
-    pub(crate) fn note_scroll(&mut self, ui: &Ui, resource: Resource) {
-        if ui.presentation_visible() && self.list_wheels.eligible(resource) {
-            self.last_scroll = Some((resource, ui.frame_time().now));
-        }
+#[derive(Default)]
+pub(crate) struct FeedWheels {
+    moved: Vec<(u64, f64)>,
+    /// Feeds whose wheel came through a control on them, such as "Copy
+    /// code". The toolkit applies those in the build.
+    passed: Vec<u64>,
+    interrupted: bool,
+}
+
+#[cfg(target_os = "macos")]
+impl FeedWheels {
+    pub(crate) fn moved(&mut self, serial: u64, by: f64) {
+        self.moved.push((serial, by));
+    }
+
+    fn pass(&mut self, serial: u64) {
+        self.passed.push(serial);
+    }
+
+    pub(crate) fn interrupt(&mut self) {
+        self.moved.clear();
+        self.interrupted = true;
+    }
+
+    /// Whether wheels moved the feed, which went `built` in this build.
+    /// After an interrupt that may be a key's doing, so it does not count.
+    pub(crate) fn scrolled(&self, serial: u64, built: f64) -> bool {
+        let moved: f64 = self
+            .moved
+            .iter()
+            .filter(|(feed, _)| *feed == serial)
+            .map(|(_, by)| by)
+            .sum();
+        let passed = !self.interrupted && self.passed.contains(&serial);
+        (moved + if passed { built } else { 0.0 }).abs() > 0.01
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.moved.clear();
+        self.passed.clear();
+        self.interrupted = false;
     }
 }
 
@@ -519,21 +556,17 @@ impl Desk {
                 && dy.is_finite()
                 && dy != 0.0
             {
-                let list = Resource::View(view.serial);
-                self.workbench.list_wheels.record(list);
+                self.workbench.list_wheels.record(view.serial);
             }
-            // a control over the feed, such as "Copy code", hands its wheel
-            // to the feed in the next build, past `feed_pan_input`.
+            // a wheel straight on the feed never gets here
             #[cfg(target_os = "macos")]
             if let Some(Resource::Session(serial)) = resource
-                && dy.is_finite()
-                && self.tabs.iter().any(|tab| {
-                    tab.serial == serial
-                        && tab.data.presented_node == Some(target)
-                        && tab.data.moves_by(-dy)
-                })
+                && self
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.serial == serial && tab.data.presented_node == Some(target))
             {
-                self.workbench.list_wheels.record(Resource::Session(serial));
+                self.workbench.feed_wheels.pass(serial);
             }
         }
     }

@@ -55,6 +55,7 @@ impl Desk {
             || matches!(event, Event::Pointer(p) if p.kind == PointerKind::Down);
         if interrupt {
             self.workbench.list_wheels.interrupt();
+            self.workbench.feed_wheels.interrupt();
         }
         if let Some((_, at)) = self.workbench.last_scroll
             && (interrupt || cx.now().since(at) >= SCROLL_GRACE)

@@ -5,7 +5,7 @@
 //! before the refresh. At 60 Hz the usual lead leaves the GPU too little.
 use super::common::{self, Rig};
 use ev_draw::geom::Point;
-use ev_host::{Event, Scroll, ScrollUnit, TextEvent, Time};
+use ev_host::{Event, Key, KeyEvent, KeyState, Scroll, ScrollPhase, ScrollUnit, TextEvent, Time};
 use std::time::Duration;
 
 const SLOW: Duration = Duration::from_nanos(16_666_667);
@@ -146,7 +146,18 @@ fn a_move_that_no_wheel_made_keeps_the_usual_lead() {
 }
 
 #[test]
-fn a_wheel_over_a_control_on_the_feed_takes_the_scroll_lead() {
+fn a_wheel_after_an_interrupt_in_the_same_frame_takes_the_lead() {
+    let (mut rig, feed) = fixture(SLOW);
+    wheel(&mut rig, feed, 24.);
+    rig.send(Event::Text(TextEvent::Commit("x".into()), Time::default()));
+    wheel(&mut rig, feed, 24.);
+    assert!(rig.frame_once());
+    assert_eq!(lead(&rig), SCROLLING);
+}
+
+/// A code block at the very top of the feed, and its "Copy code" button:
+/// the button passes its wheels to the feed in the build.
+fn control() -> (Rig, Point) {
     let code = format!("```text\n{}```", "a line of code\n".repeat(80));
     let mut rig = Rig::with_journal(&common::journal(&[("write it", code.as_str())]));
     rig.script.set_refresh_interval(SLOW);
@@ -156,6 +167,12 @@ fn a_wheel_over_a_control_on_the_feed_takes_the_scroll_lead() {
     rig.nudge();
     rest(&mut rig);
     let copy = rig.center_of("Copy code").expect("the code copy control");
+    (rig, copy)
+}
+
+#[test]
+fn a_wheel_over_a_control_takes_the_lead_when_it_moves_the_feed() {
+    let (mut rig, copy) = control();
     let top = scrolled(&mut rig);
     wheel(&mut rig, copy, 24.);
     rig.frame_once();
@@ -165,5 +182,60 @@ fn a_wheel_over_a_control_on_the_feed_takes_the_scroll_lead() {
     wheel(&mut rig, copy, -24.);
     assert!(rig.frame_once());
     assert_ne!(scrolled(&mut rig), top);
+    assert_eq!(lead(&rig), SCROLLING);
+}
+
+#[test]
+fn a_notched_wheel_over_a_control_takes_the_lead() {
+    let (mut rig, copy) = control();
+    let top = scrolled(&mut rig);
+    rig.send(Event::Scroll(
+        Scroll::new((0., -1.), ScrollUnit::Lines).with_position((copy.x, copy.y)),
+    ));
+    assert!(rig.frame_once());
+    assert_eq!(scrolled(&mut rig), top + 40.);
+    assert_eq!(lead(&rig), SCROLLING);
+}
+
+#[test]
+fn wheels_that_cancel_out_in_one_frame_keep_the_usual_lead() {
+    let (mut rig, copy) = control();
+    let below = Point::new(copy.x - 200., copy.y + 100.);
+    for at in [copy, below] {
+        let top = scrolled(&mut rig);
+        wheel(&mut rig, at, -24.);
+        wheel(&mut rig, at, 24.);
+        rig.frame_once();
+        assert_eq!(scrolled(&mut rig), top);
+        assert_eq!(lead(&rig), USUAL, "at {at:?}");
+    }
+}
+
+#[test]
+fn momentum_after_a_cancel_over_a_control_keeps_the_usual_lead() {
+    let (mut rig, copy) = control();
+    let top = scrolled(&mut rig);
+    for (dy, phase) in [(0., ScrollPhase::Cancelled), (-24., ScrollPhase::Momentum)] {
+        let scroll = Scroll::new((0., dy), ScrollUnit::Pixels).with_phase(phase);
+        rig.send(Event::Scroll(scroll.with_position((copy.x, copy.y))));
+    }
+    rig.frame_once();
+    assert_eq!(scrolled(&mut rig), top);
+    assert_eq!(lead(&rig), USUAL);
+}
+
+#[test]
+fn a_key_scroll_in_the_frame_leaves_a_control_wheel_uncredited() {
+    let (mut rig, copy) = control();
+    let top = scrolled(&mut rig);
+    // not `rig.key`, which draws a frame of its own
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Down)));
+    wheel(&mut rig, copy, -24.);
+    rig.frame_once();
+    assert_ne!(scrolled(&mut rig), top);
+    assert_eq!(lead(&rig), USUAL);
+    // the next wheel takes it again
+    wheel(&mut rig, copy, -24.);
+    rig.frame_once();
     assert_eq!(lead(&rig), SCROLLING);
 }

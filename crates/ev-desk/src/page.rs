@@ -675,8 +675,16 @@ impl Desk {
                         && composer.attach.is_empty()
                         && composer.field.is_empty()
                 });
+                #[cfg(target_os = "macos")]
+                let before = tab.data.scroll_position();
                 let view = tab.data.shown_view();
                 let response = crate::panel::declare_feed(ui, view, serial, room, target.map(|id| (id, &mut copy_candidates)));
+                #[cfg(target_os = "macos")]
+                if ui.presentation_visible()
+                    && self.workbench.feed_wheels.scrolled(serial, tab.data.scroll_position() - before)
+                {
+                    self.workbench.last_scroll = Some((Resource::Session(serial), ui.frame_time().now));
+                }
                 if response.response.secondary_clicked() {
                     self.link_menu = crate::feed_ops::action_at_secondary(ui, response.response.id(), &mut tab.data, self.wiring.hub(), serial);
                 }
@@ -727,8 +735,6 @@ impl Desk {
                 {
                     earlier = Some(tab.key.clone());
                 }
-                #[cfg(target_os = "macos")]
-                self.workbench.note_scroll(ui, Resource::Session(serial));
                 if keys.moved || response.selection_dragging {
                     tab.data.reader_scrolled();
                 }

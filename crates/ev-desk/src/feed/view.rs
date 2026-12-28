@@ -1025,10 +1025,10 @@ impl FeedTab {
         self.restore.unwrap_or_else(|| self.view.surface().anchor())
     }
 
-    /// Whether scrolling by `dy` logical pixels moves the view: not when
-    /// it is already against that end of the content.
+    /// Where the anchor puts the view in the content, within its ends:
+    /// a scroll moves it at once, before the next layout.
     #[cfg(target_os = "macos")]
-    pub(crate) fn moves_by(&self, dy: f32) -> bool {
+    pub(crate) fn scroll_position(&self) -> f64 {
         let surface = self.view.surface();
         let end = surface.content_extent() - f64::from(surface.shown_viewport().h);
         let at = match surface.anchor() {
@@ -1037,9 +1037,7 @@ impl FeedTab {
                 .row_content_top(id)
                 .map_or(0.0, |top| top - f64::from(offset)),
         };
-        let end = end.max(0.0);
-        let at = at.clamp(0.0, end);
-        ((at + f64::from(dy)).clamp(0.0, end) - at).abs() > 0.01
+        at.clamp(0.0, end.max(0.0))
     }
 
     /// How high the messages are, those not laid out yet as estimated.
