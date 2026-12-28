@@ -39,6 +39,18 @@ import Testing
     }
 }
 
+@MainActor @Test func `a long link measures its label on the first layout`() throws {
+    let reader = try Reader()
+    let sample = reader.sample
+    let url = "https://example.com/" + String(repeating: "long/path/", count: 40)
+    let text = "[Open report](\(url))"
+    let message = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"\#(text)"}}"#
+    try reader.append([sample.start, message, sample.live].joined(separator: "\n"))
+    try #require(reader.cell(0, create: true) != nil)
+    reader.table.layoutSubtreeIfNeeded()
+    #expect(reader.table.rect(ofRow: 0).height < 100)
+}
+
 @MainActor @Test func `the sidebar rewraps a visible message without discarding the cell`() throws {
     let reader = try Reader()
     let sample = reader.sample

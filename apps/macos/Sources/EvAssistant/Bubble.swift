@@ -227,16 +227,17 @@ struct Questions: View {
 
 struct Prose: View {
     let block: MarkdownBlock
+    var streaming = false
 
     var body: some View {
         switch block {
         case let .heading(level, text):
-            Inline(text, heading: AccessibilityHeadingLevel(rawValue: UInt(clamping: level)))
+            inline(text, heading: AccessibilityHeadingLevel(rawValue: UInt(clamping: level)))
                 .font(.system(size: level == 1 ? 19 : 16, weight: .semibold))
         case let .paragraph(text):
-            Inline(text)
+            inline(text)
         case let .quote(text):
-            Inline(text).italic().foregroundStyle(.secondary)
+            inline(text).italic().foregroundStyle(.secondary)
                 .padding(.leading, 12).overlay(alignment: .leading) {
                     Capsule().fill(.tertiary).frame(width: 3)
                 }
@@ -246,7 +247,7 @@ struct Prose: View {
                 ForEach(items.indices, id: \.self) { i in
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
                         Text(items[i].marker)
-                        Inline(items[i].text)
+                        inline(items[i].text)
                     }.padding(.leading, CGFloat(min(6, items[i].depth)) * 13)
                 }
             }
@@ -266,13 +267,13 @@ struct Prose: View {
             ScrollView(.horizontal) {
                 Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 7) {
                     GridRow {
-                        ForEach(header.indices, id: \.self) { i in Inline(header[i]).bold() }
+                        ForEach(header.indices, id: \.self) { i in inline(header[i]).bold() }
                     }
                     Divider()
                     ForEach(rows.indices, id: \.self) { r in
                         GridRow {
                             ForEach(header.indices, id: \.self) { c in
-                                Inline(rows[r].indices.contains(c) ? rows[r][c] : "")
+                                inline(rows[r].indices.contains(c) ? rows[r][c] : "")
                             }
                         }
                     }
@@ -281,49 +282,54 @@ struct Prose: View {
             }
         }
     }
-}
 
-/// Only prepare inline runs for visible blocks. A transcript can hold
-/// thousands of messages that the person will never scroll back to.
-private struct Inline: View {
-    let source: String
-    let heading: AccessibilityHeadingLevel?
-    @State private var rendered: AttributedString?
-
-    init(_ text: String, heading: AccessibilityHeadingLevel? = nil) {
-        source = text
-        self.heading = heading
-    }
-
-    var body: some View {
-        let text = Text(rendered ?? AttributedString(source))
-        Group {
-            if let heading {
-                // On macOS the selectable text keeps its own links.
-                // The container can carry both the speaker and the heading.
-                text
-                    .accessibilityElement(children: .contain)
-                    .accessibilityValue(text)
-                    .accessibilityHeading(heading)
-            } else {
-                text
-            }
-        }
-        .task(id: source) {
-            let result = await Self.parse(source)
-            if !Task.isCancelled {
-                rendered = result
-            }
+    /// Resolve links before the first measurement. Replacing a long URL
+    /// with its label later can move the reader by several lines.
+    @ViewBuilder private func inline(_ source: String, heading: AccessibilityHeadingLevel? = nil) -> some View {
+        let text = styled(source)
+        if let heading {
+            // On macOS the selectable text keeps its own links.
+            // The container can carry both the speaker and the heading.
+            text
+                .accessibilityElement(children: .contain)
+                .accessibilityValue(text)
+                .accessibilityHeading(heading)
+        } else {
+            text
         }
     }
 
-    @concurrent private nonisolated static func parse(_ source: String) async -> AttributedString? {
-        try? AttributedString(
-            markdown: source,
-            options: .init(
-                interpretedSyntax: .inlineOnlyPreservingWhitespace,
-                failurePolicy: .returnPartiallyParsedIfPossible,
-            ),
+    private final class Parsed {
+        let text: AttributedString
+        init(_ text: AttributedString) {
+            self.text = text
+        }
+    }
+
+    private static let cache: NSCache<NSString, Parsed> = {
+        let cache = NSCache<NSString, Parsed>()
+        cache.totalCostLimit = 4 << 20
+        cache.countLimit = 2048
+        return cache
+    }()
+
+    private func styled(_ source: String) -> Text {
+        // Bound the work per inline run on the main thread. A pasted log
+        // can be many megabytes even when it is one paragraph.
+        guard source.utf8.count <= 32 * 1024 else { return Text(source) }
+        let key = source as NSString
+        if let hit = Self.cache.object(forKey: key) {
+            return Text(hit.text)
+        }
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace,
+            failurePolicy: .returnPartiallyParsedIfPossible,
         )
+        let text = (try? AttributedString(markdown: source, options: options)) ?? AttributedString(source)
+        // Don't let every prefix of a streaming reply evict saved messages.
+        if !streaming {
+            Self.cache.setObject(Parsed(text), forKey: key, cost: source.utf8.count)
+        }
+        return Text(text)
     }
 }
