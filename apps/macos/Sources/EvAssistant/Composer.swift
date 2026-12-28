@@ -151,26 +151,37 @@ struct Composer: View {
 
     private var recovery: some View {
         VStack(alignment: .leading, spacing: 7) {
-            let matches = writable && draft.pending?.lineage == view.lineage && draft.pending?.planning == view.planning
+            let problem = writable ? draft.restriction(in: view) : "Wait for the original chapter to reconnect."
             if draft.needsControl {
-                Text(matches ? "Another client has control." : "This chapter changed. Check the draft before sending.")
+                Text(problem ?? "Another client has control.")
                 HStack {
                     Button("Keep Editing") { Task { await draft.edit() } }
-                    if matches {
-                        Button("Take Control and Send") { Task { await draft.confirm(view, via: book.daemon) } }
+                    if problem == nil {
+                        Button("Take Control and Send", action: confirm)
                     }
                 }
             } else {
-                Text(draft.notice ?? "Delivery is unconfirmed.").textSelection(.enabled)
+                if draft.canRetry {
+                    Text(problem ?? "No receipt yet. Retry uses the same message ID.").textSelection(.enabled)
+                } else {
+                    Text(draft.notice ?? "Delivery is unconfirmed.").textSelection(.enabled)
+                }
                 HStack {
                     Button("Check Status") { Task { await draft.check(via: book.daemon) } }
-                    if draft.canRetry, matches {
-                        Button("Retry") { Task { await draft.confirm(view, via: book.daemon) } }
+                    if draft.canRetry, problem == nil {
+                        Button("Retry", action: confirm)
                     }
                     Button("Edit…") { editingUnconfirmed = true }
                 }
             }
         }.font(.callout)
+    }
+
+    private func confirm() {
+        Task {
+            guard writable, let current = page.view else { return }
+            await draft.confirm(current, via: book.daemon)
+        }
     }
 
     private func send() {

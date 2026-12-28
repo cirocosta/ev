@@ -312,3 +312,34 @@ private actor CatalogHTTP: LocalTransport {
     #expect(draft.pending == saved.input)
     #expect(await script.calls.allSatisfy { $0.hasPrefix("GET") })
 }
+
+@Test @MainActor func `a missing receipt does not promise a retry on a changed chapter`() async throws {
+    let temp = TemporaryOutbox()
+    defer { withExtendedLifetime(temp) {} }
+    let s = SampleChapter()
+    let view = try s.view()
+    let planning = try s.view([#"{"seq":2,"type":"planning","planning":{"enabled":true}}"#])
+    try #require(planning.planning)
+    let lineage = newID()
+    var journal = try s.journal()
+    let live = s.live.replacingOccurrences(of: s.log, with: lineage)
+    let rebuilt = try #require(try journal.receive(lineage: lineage, bytes: s.line(s.start + "\n" + live)))
+    let saved = try SavedSend(input: Submission(view, text: "Original"), takingControl: false)
+    try await temp.store.prepare(saved, retry: false)
+    let script = ScriptedHTTP(on: s.domain, [
+        .failure(.refused(status: 404, code: "not_found", reason: nil, message: "No receipt")),
+        .success(Data("{\(s.identity),\"status\":\"idle\"}".utf8)),
+    ])
+    let draft = Draft(restoring: saved, outbox: temp.store)
+    let client = Daemon(http: script)
+    await draft.check(via: client)
+    #expect(draft.notice?.contains("Retry") == false)
+    #expect(draft.restriction(in: rebuilt)?.contains("history changed") == true)
+    #expect(draft.restriction(in: planning)?.contains("Plan mode") == true)
+    #expect(draft.restriction(in: view) == nil)
+    await draft.confirm(rebuilt, via: client)
+    await draft.confirm(planning, via: client)
+    #expect(draft.pending == saved.input)
+    #expect(try await temp.store.load(for: s.domain).messages == [saved])
+    #expect(await script.calls.allSatisfy { $0.hasPrefix("GET") })
+}

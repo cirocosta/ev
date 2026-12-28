@@ -59,10 +59,25 @@ package final class Draft: Identifiable {
         }
     }
 
+    /// Check the live chapter again. A saved receipt lookup says nothing
+    /// about a later reconnect or a change of Plan mode.
+    package func restriction(in view: Conversation) -> String? {
+        guard let input = pending, !view.closed, view.target == input.target,
+              input.text == text, input.attachments == attachments
+        else { return "This draft or chapter changed. Review the conversation before sending." }
+        if view.lineage != input.lineage {
+            return "The chapter history changed. Check the conversation before sending a new message."
+        }
+        if view.planning != input.planning {
+            return input.planning
+                ? "This message requires Plan mode. The chapter has left Plan mode."
+                : "This chapter entered Plan mode. The original message requires Plan mode to be off."
+        }
+        return nil
+    }
+
     package func confirm(_ view: Conversation, via daemon: Daemon) async {
-        guard !busy, let input = pending, needsControl || canRetry, !view.closed,
-              input.text == text, input.attachments == attachments,
-              view.target == input.target, view.planning == input.planning, view.lineage == input.lineage
+        guard !busy, let input = pending, needsControl || canRetry, restriction(in: view) == nil
         else { return }
         await deliver(input, via: daemon, takingControl: needsControl)
     }
@@ -164,7 +179,7 @@ package final class Draft: Identifiable {
                 return
             }
             canRetry = true
-            notice = "The server has no receipt yet. Retry uses the same message ID."
+            notice = "No receipt yet. Review the original chapter before sending again."
         } catch {
             notice = "Could not verify the original chapter. \(error.localizedDescription)"
         }
