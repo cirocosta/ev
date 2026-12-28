@@ -1324,6 +1324,45 @@ fn bench_server_turn_prepare() {
 
 #[test]
 #[ignore = "manual scoped performance comparison"]
+fn bench_server_recovery_attach() {
+    perf::header("first viewer after a restart during a turn");
+    let root = perf::scratch("recovery");
+    let directory = root.join("sessions");
+    fs::create_dir_all(&directory).unwrap();
+    for events in [1000, 10_000] {
+        let id = perf::id(1);
+        let mut records = perf::journal(&id, "/tmp", events, Mix::Real);
+        // simulate a crash between the last message and the end of the turn.
+        assert_eq!(records.pop().unwrap()["type"], "turn.end");
+        let count = records.len() as u64;
+        let bytes = perf::encode(&records);
+        drop(records);
+        let samples = perf::repeat(2, 12, Duration::ZERO, || {
+            perf::write(&directory, &id, &bytes);
+            let manager = Manager::open(config(&root)).unwrap();
+            let timer = Timer::start();
+            let Attached::Live(live) = manager.attach(&id, count).unwrap() else {
+                panic!("interrupted turn did not recover");
+            };
+            let sample = timer.stop();
+            assert_eq!(live.next, count + 1);
+            drop(live);
+            manager.shutdown().unwrap();
+            sample
+        });
+        perf::report(
+            "attach.recover",
+            &format!("Real {count} at end"),
+            count,
+            bytes.len() as u64,
+            &samples,
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "manual scoped performance comparison"]
 fn bench_server_dormant_attach() {
     perf::header("a viewer attaching again to an unloaded journal, at its end or behind");
     let root = perf::scratch("dormant");
