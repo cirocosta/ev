@@ -246,6 +246,13 @@ public extension LiveRoom {
         public struct Said: Sendable, Equatable {
             public let key: LineKey
             public let text: String
+            public let mine: Bool
+
+            public init(key: LineKey, text: String, mine: Bool = false) {
+                self.key = key
+                self.text = text
+                self.mine = mine
+            }
         }
 
         private var finished: Set<String> = []
@@ -253,13 +260,14 @@ public extension LiveRoom {
         public init() {}
 
         /// Lines that finished for the first time, in window order.
-        public mutating func note(_ window: [Line], room: Identity) -> [Said] {
+        public mutating func note(_ window: [Line], room: Identity, bothSides: Bool = false) -> [Said] {
             var said: [Said] = []
-            for line in window where !line.mine && line.final && !line.id.isEmpty && !finished.contains(line.id) {
+            for line in window where line.final && !line.id.isEmpty && !finished.contains(line.id) {
+                guard bothSides || !line.mine else { continue }
                 let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { continue }
                 finished.insert(line.id)
-                said.append(Said(key: LineKey(room: room, id: line.id), text: text))
+                said.append(Said(key: LineKey(room: room, id: line.id), text: text, mine: line.mine))
             }
             return said
         }

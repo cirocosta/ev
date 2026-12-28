@@ -314,7 +314,7 @@ public struct Transcript: Sendable {
         if t.status != "done" {
             plan.proposal = nil
         } else if t.id == runningTurn, let call = checklistCall, let index = toolIndex[call],
-                  case .tool(let tool) = items[index].kind, !tool.failed, !tool.interrupted, !tool.skipped,
+                  case let .tool(tool) = items[index].kind, !tool.failed, !tool.interrupted, !tool.skipped,
                   tool.result != nil, var finished = checklist
         {
             for index in finished.steps.indices where finished.steps[index].status == .working {
@@ -426,6 +426,12 @@ extension Transcript {
 
 /// What a live room adds to the feed.
 public extension Transcript {
+    /// A snapshot can carry the index alongside its rows without copying
+    /// the journal or scanning the history for each caption update.
+    var voiceKeys: Dictionary<LiveRoom.LineKey, Int>.Keys {
+        roomUtterances.keys
+    }
+
     /// Whether the named line's row was installed by this publication.
     func records(_ key: LiveRoom.LineKey, through published: UInt64) -> Bool {
         guard let row = roomUtterances[key] else { return false }
