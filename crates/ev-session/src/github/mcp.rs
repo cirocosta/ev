@@ -291,13 +291,21 @@ impl GithubMcp {
                         read = read => read,
                     };
                     let last = a.seen.is_none() || Instant::now() >= deadline;
-                    match read {
-                        Ok(now) if last || now["changed"] == true => return Ok(now),
-                        Err(error) if last || writes::definitive_error(&error) => {
-                            return Err(error);
-                        }
-                        // the same, or a failure that may pass: look again.
-                        _ => self.pause(deadline.min(Instant::now() + WATCH_POLL)).await,
+                    match &read {
+                        Ok(now) if last || now["changed"] == true => return read,
+                        Err(error) if last || writes::definitive_error(error) => return read,
+                        _ => {}
+                    }
+                    let blocked = crate::lock(&cache).blocked_until;
+                    let next = Instant::now() + WATCH_POLL;
+                    let next = next.max(blocked.unwrap_or(next));
+                    self.pause(deadline.min(next)).await;
+                    // Do not make a final probe while GitHub still says to wait.
+                    if blocked.is_some_and(|until| until >= deadline)
+                        && Instant::now() >= deadline
+                        && !(self.yields)()
+                    {
+                        return read;
                     }
                 }
             }
