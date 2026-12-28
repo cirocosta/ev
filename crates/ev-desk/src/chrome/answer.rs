@@ -51,6 +51,8 @@ pub struct Form {
     texts: Vec<String>,
     /// The answer is on its way.
     pub sent: Option<RequestId>,
+    /// The receipt arrived before the question left the journal view.
+    accepted: bool,
     /// The failure of this form's last submission.
     pub(super) error: Option<String>,
     /// The words for the query on screen.
@@ -121,6 +123,19 @@ impl Asked {
 }
 
 impl Form {
+    /// keep the panel until the journal catches up. otherwise track
+    /// recreates it and moves focus to the first option.
+    pub(super) fn accept(&mut self) {
+        self.sent = None;
+        self.accepted = true;
+        self.leave_keyboard();
+        self.focus_next = false;
+    }
+
+    fn locked(&self) -> bool {
+        self.sending() || self.accepted
+    }
+
     pub(crate) fn question_id(&self) -> &str {
         &self.question
     }
@@ -176,6 +191,9 @@ impl Form {
 
     /// Whether evicting the tab would discard an unsent answer.
     pub fn has_local_work(&self) -> bool {
+        if self.accepted {
+            return false;
+        }
         !self.field.text().trim().is_empty()
             || self.picks.iter().any(|picks| !picks.is_empty())
             || self
@@ -189,7 +207,7 @@ impl Form {
     /// Picks an option of the query on screen, or drops it when it is
     /// picked; a query with one answer keeps only the last pick.
     pub fn pick(&mut self, query: &Query, option: usize) {
-        if option >= query.options.len() || self.sending() {
+        if option >= query.options.len() || self.locked() {
             return;
         }
         let Some(picks) = self.picks.get_mut(self.step) else {
@@ -217,7 +235,7 @@ impl Form {
     /// Moves `delta` queries on or back, saving the words of the one on
     /// screen. Past the last query it returns the replies to send.
     pub fn go(&mut self, delta: isize, count: usize) -> Option<Vec<Reply>> {
-        if self.sending() || self.step >= self.texts.len() {
+        if self.locked() || self.step >= self.texts.len() {
             return None;
         }
         self.field.text().clone_into(&mut self.texts[self.step]);
@@ -352,7 +370,7 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
         // the title its own line. Very narrow panes also stack the actions.
         // The actual pane width is known before declaring the frame.
         let width = (view.width - 2.0 * padding).max(0.0);
-        let decline = !view.question.call_id.is_empty() && form.sent.is_none();
+        let decline = !view.question.call_id.is_empty() && !form.locked();
         // Leave room for the full bundled-caption labels and padding, even
         // with the fixed-width shaper used by the scripted host.
         let action_room =
@@ -676,7 +694,7 @@ fn actions(
         .get(form.step)
         .map_or(0, |q| q.options.len());
     let last = form.step + 1 >= count;
-    let sending = form.sending();
+    let locked = form.locked();
     let row = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
         .align(Align::Start, Align::Center);
@@ -685,7 +703,9 @@ fn actions(
             .size(Sizing::GROW, Sizing::FIT)
             .align(Align::Start, Align::Center);
         ui.container(Id::new("note"), &note, |ui| {
-            let text = if sending {
+            let text = if form.accepted {
+                None
+            } else if locked {
                 Some("Sending".to_owned())
             } else {
                 view.controller
@@ -710,13 +730,15 @@ fn actions(
             let r = ui.clickable(Id::new("back"), Role::Button, "Back", &button, |ui, _| {
                 ui.label(Id::new("l"), "Back", &muted, false);
             });
-            if r.clicked() && !sending {
+            if r.clicked() && !locked {
                 out.step = Some(-1);
             }
             keys_on(ui, Id::new("back"), options, out);
             ui.spacer(Sizing::Fixed(4.0), Sizing::Fixed(1.0));
         }
-        let label = if sending {
+        let label = if form.accepted {
+            "Sent"
+        } else if locked {
             "Sending\u{2026}"
         } else if last && count == 1 {
             "Send answer"
@@ -734,7 +756,7 @@ fn actions(
             styles,
             None,
             Id::new("next"),
-            Button::new(Kind::Question, label).enabled(!sending),
+            Button::new(Kind::Question, label).enabled(!locked),
         ) {
             out.step = Some(1);
         }
@@ -871,6 +893,29 @@ mod tests {
         assert_eq!(letter_option('c'), Some(2));
         assert_eq!(letter_option('A'), None);
         assert_eq!(letter_option('1'), None);
+    }
+
+    #[test]
+    fn an_accepted_answer_stays_visible_but_cannot_be_sent_twice() {
+        let mut q = question();
+        let mut form = Form::default();
+        form.track(Some(&q));
+        form.pick(&q.questions[0], 1);
+        form.go(1, 2);
+        form.accept();
+        form.track(Some(&q));
+        assert!(!form.has_local_work());
+        assert_eq!(form.step(), 1);
+        assert_eq!(form.picked(0), [1]);
+        form.pick(&q.questions[1], 0);
+        assert_eq!(form.picked(1).len(), 0);
+        assert_eq!(form.go(1, 2), None);
+
+        q.id = "q2".into();
+        form.track(Some(&q));
+        form.pick(&q.questions[0], 0);
+        assert_eq!(form.picked(0), [0]);
+        assert!(form.has_local_work());
     }
 
     #[test]

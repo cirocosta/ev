@@ -2225,7 +2225,7 @@ impl Composer {
                     hub.acknowledge(session, request);
                 }
                 Fate::Accepted => {
-                    self.form = answer::Form::default();
+                    self.form.accept();
                     hub.acknowledge(session, request);
                 }
                 Fate::Unknown => {
