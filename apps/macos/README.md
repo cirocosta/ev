@@ -22,16 +22,28 @@ nothing. Use `CONFIGURATION=debug` for a debug build.
 
 ## Run
 
-Start the [development server](../../README.md) in its own shell.
-Use the same absolute `EV_STATE` path in a second shell. Then run
+If ev is running on this Mac, build and open the app from the repository
+root. Use the same `EV_STATE` as the daemon.
 
 ```sh
 make -C apps/macos run
 ```
 
-This starts a new app process with the selected state directory. Quit
-it before replacing the bundle. Without `EV_STATE`, the app uses
-`~/.local/state/ev/ev.sock`. The app never starts or stops the daemon.
+To open an existing build, run
+
+```sh
+open -n --env "EV_STATE=${EV_STATE:-}" 'apps/macos/build/ev Assistant.app'
+```
+
+Choose **Default**. Click **Start Conversation** if prompted. Type a
+message and press Return. This uses the same assistant as `ev assistant`.
+Quit the app before replacing its bundle.
+
+The app never starts or stops the daemon. Without `EV_STATE`, it reads
+`~/.local/state/ev/ev.sock`. To try a branch in isolation, start a
+[development server](../../CONTRIBUTING.md#run-a-branch-without-disturbing-an-installation)
+in a separate shell. Set `EV_STATE` to its absolute state directory
+before opening the app.
 
 ## Test
 
