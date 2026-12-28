@@ -42,6 +42,12 @@ impl ServerError {
     pub(crate) fn conflict(message: impl Into<String>) -> Self {
         Self::new(StatusCode::CONFLICT, "conflict", message)
     }
+    pub(crate) fn info_settings(error: ev_provider::Error) -> Self {
+        Self {
+            reason: Some("provider_settings"),
+            ..Self::from(error)
+        }
+    }
     pub(crate) fn session_page_changed() -> Self {
         Self {
             reason: Some("session_page_changed"),

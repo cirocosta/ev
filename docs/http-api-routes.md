@@ -31,6 +31,11 @@ It grants no additional access.
 | `GET /v1/directories` | local | List subdirectories of `path`. Check `truncated` after 2,000 names. |
 | `GET /v1/activity` | client | Read session activity since `since`, e.g. `90m` or an RFC 3339 timestamp. |
 
+If `GET /v1/info` cannot read or apply the provider settings, the error
+includes `"reason":"provider_settings"`. The server is running. The local
+shutdown route still works. Other requests can fail for the same reason
+without this field.
+
 ## Jira
 
 | Method and path | Access | Purpose |

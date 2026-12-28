@@ -6084,6 +6084,24 @@ async fn info_reads_credentials_on_every_request() {
     );
     app.sessions.shutdown().unwrap();
 }
+#[tokio::test]
+async fn only_info_marks_broken_provider_settings_for_local_shutdown() {
+    let (_root, app, _) = info_fixture(&[]);
+    std::fs::write(app.config.config_dir.join("providers.json"), "{").unwrap();
+    for (path, reason) in [
+        ("/v1/info", Some("provider_settings")),
+        ("/v1/models", None),
+    ] {
+        let response = request(app.clone(), "GET", path, "").await;
+        let status = response.status();
+        let body = value(response).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+        assert_eq!(body["code"], "invalid");
+        assert_eq!(body["reason"].as_str(), reason, "{path}: {body}");
+    }
+    app.sessions.shutdown().unwrap();
+}
+
 /// Environment overrides reach work defaults without turning goals off.
 #[tokio::test]
 async fn info_applies_overrides_to_defaults_and_goals() {
