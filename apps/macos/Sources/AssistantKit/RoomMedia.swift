@@ -1,0 +1,193 @@
+import CryptoKit
+import EvKit
+import EvVoice
+import Foundation
+import Network
+
+/// Network.framework owns the WebSocket (masking, control frames, and
+/// message boundaries). Its URL handshake cannot name a Unix socket.
+final class RoomMedia: RoomSocket {
+    private let connection: NWConnection
+
+    init(http: SocketHTTP, key: RoomKey) {
+        let parameters = NWParameters.tcp
+        let frames = NWProtocolWebSocket.Options()
+        frames.skipHandshake = true
+        frames.autoReplyPing = true
+        frames.maximumMessageSize = LiveRoom.packetBytes
+        let upgrade = NWProtocolFramer.Options(definition: .init(implementation: Upgrade.self))
+        upgrade["request"] = Handshake(key: key, client: http.client)
+        parameters.defaultProtocolStack.applicationProtocols = [frames, upgrade]
+        let socket = NWConnection(to: .unix(path: http.socket), using: parameters)
+        connection = socket
+        socket.stateUpdateHandler = { [weak socket] state in
+            // A vanished daemon must not attach this room after a restart.
+            if case .waiting = state {
+                socket?.cancel()
+            }
+        }
+        socket.start(queue: DispatchQueue(label: "ev.room.media", qos: .userInteractive))
+    }
+
+    func send(_ packet: Data, done: @escaping @Sendable (Bool) -> Void) {
+        let context = NWConnection.ContentContext(
+            identifier: "pcm", metadata: [NWProtocolWebSocket.Metadata(opcode: .binary)],
+        )
+        connection.send(content: packet, contentContext: context, isComplete: true, completion: .contentProcessed {
+            done($0 != nil)
+        })
+    }
+
+    func receive() async throws -> Data? {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { next in
+                connection.receiveMessage { data, context, complete, error in
+                    if let error {
+                        return next.resume(throwing: error)
+                    }
+                    let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition)
+                    switch (metadata as? NWProtocolWebSocket.Metadata)?.opcode {
+                    case .binary where complete && data != nil: next.resume(returning: data)
+                    case .ping, .pong: next.resume(returning: nil)
+                    default: next.resume(throwing: NWError.posix(.ECONNRESET))
+                    }
+                }
+            }
+        } onCancel: {
+            close()
+        }
+    }
+
+    func close() {
+        connection.cancel()
+    }
+
+    var closing: String {
+        "local media ended"
+    }
+}
+
+/// One HTTP/1.1 upgrade to the same client, room and generation as the
+/// control channel. No redirects, subprotocols or extensions.
+struct Handshake {
+    let request: Data
+    private let accept: String
+
+    init?(key: RoomKey, client: String) {
+        guard LinkedStatusRequest.validID(key.session), LinkedStatusRequest.validID(key.room),
+              key.generation > 0, UUID(uuidString: key.attempt)?.uuidString.lowercased() == key.attempt,
+              !client.isEmpty, client.utf8.allSatisfy({ (33 ... 126).contains($0) }) else { return nil }
+        let path = "/v1/sessions/\(key.session)/voice/rooms/\(key.room)/media?generation=\(key.generation)"
+        let nonce = Data((0 ..< 16).map { _ in UInt8.random(in: .min ... .max) }).base64EncodedString()
+        // RFC 6455, section 4.2.2.
+        let challenge = nonce + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        accept = Data(Insecure.SHA1.hash(data: Data(challenge.utf8))).base64EncodedString()
+        request = Data([
+            "GET \(path) HTTP/1.1", "Host: localhost", "Upgrade: websocket", "Connection: Upgrade",
+            "Sec-WebSocket-Key: \(nonce)", "Sec-WebSocket-Version: 13", "X-Ev-Client: \(client)",
+            "X-Ev-Voice-Attempt: \(key.attempt)", "", "",
+        ].joined(separator: "\r\n").utf8)
+    }
+
+    func accepts(_ header: Data) -> Bool {
+        guard let text = String(data: header, encoding: .ascii) else { return false }
+        let lines = text.components(separatedBy: "\r\n")
+        guard let status = lines.first, status.split(separator: " ").prefix(2) == ["HTTP/1.1", "101"]
+        else { return false }
+        var fields = [String: String]()
+        for line in lines.dropFirst() where !line.isEmpty {
+            guard let colon = line.firstIndex(of: ":") else { return false }
+            let field = line[..<colon].lowercased()
+            guard fields[field] == nil else { return false }
+            fields[field] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        }
+        return fields["upgrade"]?.lowercased() == "websocket" &&
+            fields["connection"]?.lowercased().split(separator: ",").contains {
+                $0.trimmingCharacters(in: .whitespaces) == "upgrade"
+            } == true && fields["sec-websocket-accept"] == accept &&
+            fields["sec-websocket-extensions"] == nil && fields["sec-websocket-protocol"] == nil
+    }
+}
+
+private final class Upgrade: NWProtocolFramerImplementation {
+    typealias Pipe = NWProtocolFramer.Instance
+    static let label = "ev room upgrade"
+    private let handshake: Handshake?
+    private let limit = 16384
+    private let terminator = Data("\r\n\r\n".utf8)
+    private var upgraded = false
+    private var header = Data()
+
+    required init(framer: Pipe) {
+        handshake = framer.options["request"] as? Handshake
+    }
+
+    func start(framer: Pipe) -> NWProtocolFramer.StartResult {
+        guard let handshake else {
+            framer.markFailed(error: .posix(.EINVAL))
+            return .willMarkReady
+        }
+        framer.scheduleWakeup(wakeupTime: .milliseconds(5000))
+        framer.writeOutput(data: handshake.request)
+        return .willMarkReady
+    }
+
+    func handleInput(framer: Pipe) -> Int {
+        var extra = 0
+        var failed = false
+        _ = framer.parseInput(minimumIncompleteLength: 1, maximumLength: limit - header.count) { buffer, last in
+            guard let buffer else {
+                failed = last
+                return 0
+            }
+            // Consume the whole fragment. An incomplete first buffer
+            // otherwise remains at the front of every subsequent read.
+            let prior = header.count
+            header.append(contentsOf: buffer)
+            let range = max(0, prior - 3) ..< header.count
+            guard let end = header.range(of: terminator, in: range)?.upperBound else {
+                failed = last || header.count >= limit
+                return buffer.count
+            }
+            guard handshake?.accepts(header.prefix(end)) == true else {
+                failed = true
+                return 0
+            }
+            extra = header.count - end
+            header = Data()
+            upgraded = true
+            return end - prior
+        }
+        if failed {
+            framer.markFailed(error: .posix(.EPROTO))
+            return 0
+        }
+        guard upgraded else { return 1 }
+        framer.passThroughOutput()
+        framer.markReady()
+        // The first audio frame or ping may share the last header read.
+        if extra > 0, !framer.deliverInputNoCopy(length: extra, message: .init(instance: framer), isComplete: false) {
+            framer.markFailed(error: .posix(.EPROTO))
+            return 0
+        }
+        framer.passThroughInput()
+        return 0
+    }
+
+    func handleOutput(framer: Pipe, message _: NWProtocolFramer.Message, messageLength: Int, isComplete _: Bool) {
+        guard upgraded else { return framer.markFailed(error: .posix(.EPROTO)) }
+        do { try framer.writeOutputNoCopy(length: messageLength) } catch { framer.markFailed(error: .posix(.EIO)) }
+    }
+
+    func wakeup(framer: Pipe) {
+        if !upgraded {
+            framer.markFailed(error: .posix(.ETIMEDOUT))
+        }
+    }
+
+    func stop(framer _: Pipe) -> Bool {
+        true
+    }
+
+    func cleanup(framer _: Pipe) {}
+}
