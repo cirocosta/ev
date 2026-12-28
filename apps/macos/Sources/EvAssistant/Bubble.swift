@@ -67,7 +67,7 @@ struct Bubble: View {
             .reply(first: row.first, last: row.last)
             .contextMenu { CopyText(text: text) }
         case let .user(line):
-            VStack(alignment: .trailing, spacing: 6) {
+            VStack(alignment: .trailing, spacing: 8) {
                 ForEach(line.input.attachments.indices, id: \.self) { i in
                     let attachment = line.input.attachments[i]
                     Photo(attachment: attachment, target: target, daemon: daemon)
@@ -75,6 +75,8 @@ struct Bubble: View {
                 }
                 if !line.input.text.isEmpty {
                     Text(line.input.text)
+                        .bubble(mine: true)
+                        .contextMenu { CopyText(text: line.input.text) }
                 }
                 switch line.state {
                 case .queued: Text("Queued").font(.caption).foregroundStyle(.secondary)
@@ -82,8 +84,8 @@ struct Bubble: View {
                 case let .discarded(reason): Text(reason).font(.callout).foregroundStyle(.red)
                 }
             }
-            .bubble(mine: true)
-            .contextMenu { CopyText(text: line.input.text) }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .trailing)
         case let .turnEnd(summary):
             if summary.end.status != "done" {
                 Label(
@@ -139,19 +141,37 @@ private struct Photo: View {
         return image == nil ? "Loading preview" : "Preview loaded"
     }
 
+    /// AppKit measures the row before the thumbnail arrives. Keep the
+    /// image out of layout, including on a failed or delayed download.
+    private var aspect: CGFloat {
+        guard attachment.width > 0, attachment.height > 0 else { return 1.5 }
+        return min(6, max(0.5, CGFloat(attachment.width) / CGFloat(attachment.height)))
+    }
+
     var body: some View {
-        VStack(alignment: .trailing) {
-            if let image {
-                Image(decorative: image, scale: 2)
-                    .resizable().scaledToFit().frame(maxWidth: 280, maxHeight: 190)
-                    .clipShape(.rect(cornerRadius: 10))
-            }
-            Label(name, systemImage: failed ? "exclamationmark.triangle" : "photo").font(.callout)
-            if image == nil {
-                Text(status).font(.caption).foregroundStyle(.secondary)
-            }
+        VStack(alignment: .trailing, spacing: 4) {
+            Rectangle()
+                .fill(.quinary)
+                .aspectRatio(aspect, contentMode: .fit)
+                .frame(maxWidth: min(300, 216 * aspect))
+                .overlay {
+                    if let image {
+                        Image(decorative: image, scale: 2)
+                            .resizable().scaledToFit()
+                    } else {
+                        Image(systemName: failed ? "exclamationmark.triangle" : "photo")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .clipShape(.rect(cornerRadius: 12))
+                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary) }
+            Text(failed ? status : name)
+                .font(.caption).foregroundStyle(.secondary)
+                .truncationMode(.middle).lineLimit(1)
+                .frame(maxWidth: min(300, 216 * aspect), alignment: .trailing)
         }
-        .accessibilityRepresentation { Text("\(name), \(status)") }
+        .help(name)
+        .accessibilityRepresentation { Text("You, \(name), \(status)") }
         .task {
             guard image == nil else { return }
             failed = false
