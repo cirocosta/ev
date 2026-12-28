@@ -32,6 +32,7 @@ private struct ConversationView: View {
     @State private var nearBottom = true
     @State private var following = true
     @State private var scrolling = false
+    @State private var selection: CardSheet.Selection?
 
     var body: some View {
         ScrollView {
@@ -48,7 +49,9 @@ private struct ConversationView: View {
                     if let date = row.date, showDate(date, at: index) {
                         Stamp(date: date)
                     }
-                    Bubble(row: row, daemon: book.daemon, target: view.target)
+                    Bubble(row: row, daemon: book.daemon, target: view.target) { card in
+                        selection = CardSheet.Selection(card: card)
+                    }
                 }
                 if !view.text.isEmpty {
                     Text(view.text).bubble(mine: false)
@@ -85,6 +88,9 @@ private struct ConversationView: View {
         }
         .onChange(of: view.cursor) { scrollIfNeeded() }
         .onChange(of: view.text) { scrollIfNeeded() }
+        .sheet(item: $selection) { item in
+            CardSheet(card: item.card, page: page, book: book)
+        }
         .overlay(alignment: .bottom) {
             if !following, !nearBottom {
                 Button("Latest", systemImage: "arrow.down") {
@@ -107,6 +113,8 @@ private struct ConversationView: View {
                     QuestionForm(view: view, question: question, page: page, book: book)
                         .id(question.id)
                         .disabled(!book.writable)
+                } else if !view.cards.isEmpty, book.writable {
+                    pendingQuestions
                 }
                 if !view.closed && book.newer == nil || page.draft.hasContent || page.draft.pending != nil {
                     Composer(book: book, page: page, view: view, draft: page.draft)
@@ -115,6 +123,25 @@ private struct ConversationView: View {
             .frame(maxWidth: 750)
             .padding(.horizontal, 18).padding(.bottom, 17).padding(.top, 5)
             .frame(maxWidth: .infinity)
+        }
+    }
+
+    @ViewBuilder private var pendingQuestions: some View {
+        if view.cards.count == 1, let card = view.cards.first {
+            Button {
+                selection = CardSheet.Selection(card: card)
+            } label: {
+                Label(card.post.questions.first?.question ?? "Review Question", systemImage: "questionmark.bubble")
+                    .lineLimit(1)
+            }.buttonStyle(.glass)
+        } else {
+            Menu("\(view.cards.count) Questions", systemImage: "questionmark.bubble") {
+                ForEach(view.cards, id: \.post.id) { card in
+                    Button(card.post.questions.first?.question ?? "Review Question") {
+                        selection = CardSheet.Selection(card: card)
+                    }
+                }
+            }.fixedSize()
         }
     }
 
