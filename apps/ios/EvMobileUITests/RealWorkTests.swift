@@ -10,17 +10,21 @@ final class RealWorkTests: XCTestCase {
     var app: XCUIApplication!
     var shots = 0
 
-    func testRealWork() throws {
+    func testRealWork() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let url = env["EV_URL"], env["EV_REAL"] != nil else {
             throw XCTSkip("set TEST_RUNNER_EV_URL and TEST_RUNNER_EV_REAL")
         }
         app = XCUIApplication()
         app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? ""]
+        let journal = CommandJournal(url: url, token: env["EV_TOKEN"] ?? "")
+        let before = try await journal.sessions()
         app.launch()
         startSession()
+        let created = try await journal.sessions().subtracting(before)
+        let session = try XCTUnwrap(created.count == 1 ? created.first : nil, "expected exactly one new session")
         answerQuestion()
-        stopRunningCommand()
+        try await stopRunningCommand(journal, session: session)
     }
 
     /// A session from the home page, started by saying what to do.
@@ -62,11 +66,13 @@ final class RealWorkTests: XCTestCase {
     }
 
     /// Stop a command while it runs.
-    private func stopRunningCommand() {
+    private func stopRunningCommand(_ journal: CommandJournal, session: String) async throws {
+        let cursor = try await journal.cursor(session)
         send("Run `sleep 120` in the shell and wait for it to finish.")
-        XCTAssertTrue(waitState { $0.hasPrefix("running") }, "the turn did not start")
-        // give the command a moment to start before stopping it.
-        sleep(4)
+        guard try await journal.sawCommand("sleep 120", in: session, after: cursor, requireExit: false) else {
+            XCTFail("sleep 120 did not start")
+            return
+        }
         snap("6-running-sleep")
         app.buttons["Stop"].tap()
         XCTAssertTrue(waitState { $0 == "idle 3" }, "the turn did not end; state \(state)")
