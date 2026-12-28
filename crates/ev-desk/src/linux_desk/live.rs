@@ -14,21 +14,20 @@ use crate::app::Desk;
 type PreviewScript = Script<Driver<Desk, Preview>>;
 
 const KMOD_MODE: u16 = 0x4000; // SDL AltGr
-const DEMAND_INTERVAL: Duration = Duration::from_nanos(8_333_333);
+/// The time between frames if the display does not say.
+const UNKNOWN_REFRESH: Duration = Duration::from_nanos(8_333_333);
 
 // keep a fixed phase across late wakes and skip missed slots.
-fn next_demand(previous: Instant, now: Instant) -> Instant {
+fn next_demand(previous: Instant, now: Instant, interval: Duration) -> Instant {
     let late = now.saturating_duration_since(previous);
-    let interval = DEMAND_INTERVAL.as_nanos();
     #[allow(clippy::cast_possible_truncation)] // bounded by the interval
-    let elapsed_in_slot = (late.as_nanos() % interval) as u64;
+    let elapsed_in_slot = (late.as_nanos() % interval.as_nanos()) as u64;
     #[allow(clippy::unchecked_time_subtraction)] // the remainder is below the interval
-    let until_next = DEMAND_INTERVAL - Duration::from_nanos(elapsed_in_slot);
+    let until_next = interval - Duration::from_nanos(elapsed_in_slot);
     now + until_next
 }
 
 pub(super) fn run(script: &mut PreviewScript, window: WindowId) -> io::Result<()> {
-    script.set_refresh_interval(DEMAND_INTERVAL);
     let mut last = Instant::now();
     let mut next_frame = last;
     let mut visible = true;
@@ -84,6 +83,11 @@ pub(super) fn run(script: &mut PreviewScript, window: WindowId) -> io::Result<()
             }
         }
         script.wake_pending();
+        // swaps do not wait for the display, so the loop keeps its pace. the
+        // rate changes with the mode, and with the monitor the window is on.
+        let interval = script.handler().presenter().refresh_interval();
+        let interval = interval.unwrap_or(UNKNOWN_REFRESH);
+        script.set_refresh_interval(interval);
         if script.handler().presenter().reap()? && visible {
             script.handler_mut().force_present();
             request_frame(script, window);
@@ -108,7 +112,7 @@ pub(super) fn run(script: &mut PreviewScript, window: WindowId) -> io::Result<()
                     eprintln!("Linux clipboard copy failed: {error}");
                 }
             }
-            next_frame = next_demand(next_frame, now);
+            next_frame = next_demand(next_frame, now, interval);
         }
     }
     script.handler().presenter().reap()?;
@@ -372,7 +376,7 @@ fn sdl_modifiers(bits: u16) -> Modifiers {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEMAND_INTERVAL, Key, Modifiers, code, copy_key, edit_key, next_demand};
+    use super::{Key, Modifiers, code, copy_key, edit_key, next_demand};
 
     #[test]
     fn escape_is_a_desk_key() {
@@ -434,17 +438,17 @@ mod tests {
 
     #[test]
     fn late_demand_does_not_shift_phase_or_replay_missed_slots() {
-        let start = Instant::now();
-        let one = next_demand(start, start);
-        assert_eq!(one, start + DEMAND_INTERVAL);
-        let late = one + Duration::from_millis(1);
-        let two = next_demand(one, late);
-        assert_eq!(two, start + 2 * DEMAND_INTERVAL);
-        let after_idle = start + 10_000 * DEMAND_INTERVAL + Duration::from_millis(3);
-        assert_eq!(
-            next_demand(two, after_idle),
-            start + 10_001 * DEMAND_INTERVAL
-        );
-        assert_eq!(next_demand(two, two), start + 3 * DEMAND_INTERVAL);
+        for hz in [60, 120, 144, 240] {
+            let slot = Duration::from_nanos(1_000_000_000 / hz);
+            let start = Instant::now();
+            let one = next_demand(start, start, slot);
+            assert_eq!(one, start + slot);
+            let late = one + Duration::from_millis(1);
+            let two = next_demand(one, late, slot);
+            assert_eq!(two, start + 2 * slot);
+            let after_idle = start + 10_000 * slot + Duration::from_millis(3);
+            assert_eq!(next_demand(two, after_idle, slot), start + 10_001 * slot);
+            assert_eq!(next_demand(two, two, slot), start + 3 * slot);
+        }
     }
 }

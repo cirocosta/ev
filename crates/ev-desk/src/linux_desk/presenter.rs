@@ -6,6 +6,7 @@ use ev_host::{Cursor, FrameTime, Window};
 use ev_ui::Presenter;
 use std::cell::{Cell, RefCell};
 use std::io;
+use std::time::Duration;
 
 /// Shared access is enough to collect finished frames. `Driver::presenter_mut`
 /// makes the driver draw its next frame even if nothing changed.
@@ -34,6 +35,14 @@ impl Preview {
 
     pub(super) fn dimensions(&self) -> SdlSize {
         self.graphics.borrow().native_dimensions()
+    }
+
+    /// The time between two frames of the display that shows the window.
+    pub(super) fn refresh_interval(&self) -> Option<Duration> {
+        self.graphics
+            .borrow()
+            .refresh_interval()
+            .map(Duration::from_nanos)
     }
 
     pub(super) fn configure(&mut self, size: Option<(i32, i32)>) -> io::Result<bool> {
