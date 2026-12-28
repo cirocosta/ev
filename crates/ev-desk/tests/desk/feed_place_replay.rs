@@ -248,6 +248,7 @@ fn a_held_find_match_is_rescanned_when_a_shorter_replay_becomes_live() {
     });
     let original = rig.desk().feed().expect("feed").snapshot().rows.len();
     let epoch = rig.desk().feed().expect("feed").search_epoch();
+    let scanned = rig.desk().feed().unwrap().search().unwrap().scanned();
     bus.later.lock().expect("later").push(Signal::Reset);
     rig.settle("the session starts over", |desk| {
         desk.feed().is_some_and(|f| f.snapshot().reset_epoch == 1)
@@ -286,4 +287,9 @@ fn a_held_find_match_is_rescanned_when_a_shorter_replay_becomes_live() {
         "Live changed only owner facts"
     );
     assert_ne!(feed.search_epoch(), epoch);
+    assert_eq!(
+        feed.search().unwrap().scanned() - scanned,
+        rows.len() as u64,
+        "a new row epoch invalidates the whole previous scan"
+    );
 }

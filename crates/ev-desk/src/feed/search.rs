@@ -145,6 +145,10 @@ impl MatchSet {
         let at = self.matches.partition_point(|m| (m.index as usize) < index);
         (at < self.matches.len()).then_some(at)
     }
+
+    pub(super) fn before_row(&self, index: usize) -> &[Match] {
+        &self.matches[..self.first_from(index).unwrap_or(self.len())]
+    }
 }
 
 /// Where the keyboard goes back to when a search closes: where it was
@@ -281,6 +285,9 @@ pub struct Search {
     ui_rows: u64,
     /// The snapshot changed since the last scan began.
     refresh: Refresh,
+    /// Rows still unchanged since the latest scan began. Adopted snapshots
+    /// can shorten this prefix even before the worker publishes its result.
+    prefix: usize,
     /// The words beside the field.
     count: String,
     /// Called by a scan after its final cancellation check, with its
@@ -323,6 +330,7 @@ impl Search {
             #[cfg(feature = "probe")]
             ui_rows: 0,
             refresh: Refresh::Clean,
+            prefix: 0,
             count: String::new(),
             #[cfg(test)]
             hook: None,
@@ -340,11 +348,23 @@ impl Search {
     /// snapshot moved): the selected match stays selected, found again by
     /// its row and bytes, and the reader is not moved.
     pub fn start(&mut self, rows: Tree<LiveRow>, query: &str) {
+        self.launch(rows, query, 0);
+    }
+
+    /// Only the feed tracks changes between scans. A typed query or a
+    /// replacement Markdown preview always starts at row zero.
+    pub(super) fn refresh_rows(&mut self, rows: Tree<LiveRow>) {
+        debug_assert!(!self.scanning);
+        self.launch(rows, &self.query.clone(), self.prefix);
+    }
+
+    fn launch(&mut self, rows: Tree<LiveRow>, query: &str, prefix: usize) {
         let refresh = !query.is_empty() && query == self.query;
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::new(AtomicBool::new(false));
         self.generation += 1;
         self.refresh = Refresh::Clean;
+        self.prefix = rows.len();
         // from here on no older scan can publish, and what one published
         // and the UI did not take is dropped: both under one lock
         if let Ok(mut slot) = self.shared.slot.lock() {
@@ -386,8 +406,15 @@ impl Search {
         let spawned = std::thread::Builder::new()
             .name("feed-search".into())
             .spawn(move || {
-                if let Some(set) = find::scan(&rows, &query, CAP, &cancel, &shared.scanned, &before)
-                {
+                if let Some(set) = find::scan(
+                    &rows,
+                    &query,
+                    CAP,
+                    &cancel,
+                    &shared.scanned,
+                    &before,
+                    prefix,
+                ) {
                     #[cfg(test)]
                     if let Some(hook) = &hook {
                         hook(generation);
@@ -416,6 +443,7 @@ impl Search {
             });
         if spawned.is_err() {
             self.scanning = false;
+            self.prefix = 0;
         }
     }
 
@@ -612,14 +640,15 @@ impl Search {
 
     /// The rows changed, with no replay hold.
     pub fn mark_stale(&mut self) {
-        self.refresh = Refresh::Ready;
+        self.mark_replay_stale(false, 0);
     }
 
     /// The rows changed. Only defer when a match was already selected at
     /// adoption; never defer an earlier ready refresh.
-    pub(super) fn mark_replay_stale(&mut self, held: bool) {
+    pub(super) fn mark_replay_stale(&mut self, held: bool, first_changed: usize) {
+        self.prefix = self.prefix.min(first_changed);
         if !held || self.current.is_none() {
-            self.mark_stale();
+            self.refresh = Refresh::Ready;
         } else if self.refresh == Refresh::Clean {
             self.refresh = Refresh::Held;
         }
@@ -715,12 +744,12 @@ mod tests {
         let mut search = search();
         search.start(rows(&[(1, "needle")]), "needle");
         // The replay arrives before the new query is taken by the UI.
-        search.mark_replay_stale(true);
+        search.mark_replay_stale(true, 0);
         arrive(&mut search);
         assert_eq!(search.count(), "1 of 1");
         // Even another replay update must not turn a ready refresh into
         // a held one merely because the old worker now selected a match.
-        search.mark_replay_stale(true);
+        search.mark_replay_stale(true, 0);
         assert!(search.needs_refresh(true));
         search.start(rows(&[(2, "ordinary")]), "needle");
         take(&mut search);
@@ -732,13 +761,13 @@ mod tests {
     fn a_lost_selected_match_releases_a_deferred_refresh_during_replay() {
         let mut search = search();
         search.start(rows(&[(10, "needle")]), "needle");
-        search.mark_replay_stale(true);
+        search.mark_replay_stale(true, 0);
         arrive(&mut search);
         assert!(search.needs_refresh(true));
         // The pending scan sees only the first batch of the reread.
         search.start(rows(&[(1, "ordinary")]), "needle");
         // A second batch arrives before this scan's result is taken.
-        search.mark_replay_stale(true);
+        search.mark_replay_stale(true, 0);
         assert!(!search.needs_refresh(true));
         take(&mut search);
         assert_eq!(search.count(), "no match");
@@ -746,6 +775,26 @@ mod tests {
         search.start(rows(&[(2, "needle")]), "needle");
         take(&mut search);
         assert_eq!(search.set().len(), 1);
+    }
+
+    #[test]
+    fn a_held_refresh_keeps_the_earliest_change_since_the_scan_started() {
+        let mut search = search();
+        search.start(rows(&[(1, "x"), (2, "x"), (3, "-")]), "x");
+        arrive(&mut search);
+        search.mark_replay_stale(false, 2);
+        search.refresh_rows(rows(&[(1, "x"), (2, "x"), (3, "x")]));
+        // Before the UI takes this result, row 2 changes, then 3.
+        search.mark_replay_stale(true, 1);
+        take(&mut search);
+        search.mark_replay_stale(true, 2);
+        assert!(!search.needs_refresh(true));
+        assert!(search.needs_refresh(false));
+        search.refresh_rows(rows(&[(1, "x"), (2, "-"), (3, "-")]));
+        take(&mut search);
+        assert_eq!(search.scanned(), 3 + 1 + 2);
+        assert_eq!(search.count(), "1 of 1");
+        assert_eq!(selected(&search), Some((1, 0..1)));
     }
 
     #[test]

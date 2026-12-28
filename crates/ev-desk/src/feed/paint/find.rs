@@ -39,7 +39,8 @@ const CHECK_EVERY: usize = 256;
 /// Every place `query` occurs in the text of `rows`, at most `cap`. `None`
 /// when `cancel` was set before the scan ended. `scanned` counts the rows
 /// read, so a test can tell the scan did the work. `before` is the set
-/// the new one replaces.
+/// the new one replaces. `prefix` rows have the same text, order, ids
+/// and query as before. A capped set may lack matches in those rows.
 pub fn scan(
     rows: &Tree<LiveRow>,
     query: &str,
@@ -47,12 +48,24 @@ pub fn scan(
     cancel: &AtomicBool,
     scanned: &AtomicU64,
     before: &MatchSet,
+    prefix: usize,
 ) -> Option<MatchSet> {
     let mut found = Vec::new();
     let mut capped = false;
     if !query.is_empty() {
-        'rows: for (index, row) in rows.iter().enumerate() {
-            if index % CHECK_EVERY == 0 && cancel.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let from = if before.capped() || prefix > rows.len() {
+            0
+        } else {
+            prefix
+        };
+        if from > 0 {
+            found.extend_from_slice(before.before_row(from));
+        }
+        'rows: for (offset, row) in rows.range(from..rows.len()).enumerate() {
+            if offset % CHECK_EVERY == 0 && cancel.load(Ordering::Relaxed) {
                 return None;
             }
             scanned.fetch_add(1, Ordering::Relaxed);
@@ -68,7 +81,7 @@ pub fn scan(
                 let end = u32::try_from(at + query.len()).unwrap_or(u32::MAX);
                 found.push(Match {
                     row: row.id.0,
-                    index: u32::try_from(index).unwrap_or(u32::MAX),
+                    index: u32::try_from(from + offset).unwrap_or(u32::MAX),
                     range: start..end,
                 });
             }
@@ -126,6 +139,7 @@ mod tests {
             &AtomicBool::new(false),
             &scanned,
             &MatchSet::default(),
+            0,
         )
         .expect("not cancelled")
     }
@@ -173,6 +187,39 @@ mod tests {
     }
 
     #[test]
+    fn refreshing_a_suffix_gives_the_same_matches_as_a_full_scan() {
+        let was = [
+            (Role::User, "x x"),
+            (Role::Answer, "x"),
+            (Role::Answer, "y"),
+        ];
+        let cancel = AtomicBool::new(false);
+        let scanned = AtomicU64::new(0);
+        for cap in 1..=6 {
+            let before = run(&rows(&was), "x", cap);
+            for prefix in 0..=was.len() {
+                // Truncate, replace or grow the tail. An extra match
+                // past the cap may appear or disappear in any case.
+                for suffix in ["", "y", "xx", "xxyx"] {
+                    let mut now = was[..prefix].to_vec();
+                    if !suffix.is_empty() {
+                        now.push((Role::Answer, suffix));
+                    }
+                    let snapshot = rows(&now);
+                    let full = run(&snapshot, "x", cap);
+                    let fresh =
+                        scan(&snapshot, "x", cap, &cancel, &scanned, &before, prefix).unwrap();
+                    assert_eq!(fresh.capped(), full.capped());
+                    assert_eq!(fresh.len(), full.len());
+                    for at in 0..full.len() {
+                        assert_eq!(fresh.get(at), full.get(at));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_scan_that_is_cancelled_stops_early_and_publishes_nothing() {
         let texts: Vec<(Role, &str)> = vec![(Role::Answer, "text"); 5_000];
         let rows = rows(&texts);
@@ -185,7 +232,8 @@ mod tests {
                 100_000,
                 &cancel,
                 &scanned,
-                &MatchSet::default()
+                &MatchSet::default(),
+                0,
             )
             .is_none()
         );
@@ -202,6 +250,7 @@ mod tests {
             &AtomicBool::new(false),
             &scanned,
             &MatchSet::default(),
+            0,
         );
         assert_eq!(done.map(|set| set.len()), Some(5_000));
         assert_eq!(scanned.load(Ordering::Relaxed), 5_000);
