@@ -46,6 +46,7 @@ pub const CASES: &[Case] = &[
     Case::new("desk.firehose", 1500, firehose),
     Case::new("desk.scroll", 150, scroll).zero_alloc(),
     Case::new("desk.stream", 600, stream),
+    Case::new("desk.search_tail_50k", 0, search_tail).report_only(),
     Case::new("desk.directory_50k", 20_000, directory_50k),
     Case::new("desk.open_300k", 8000, open_300k),
     Case::new("desk.tab_switch", 400, tab_switch),
@@ -758,6 +759,65 @@ fn stream(run: &mut Run) {
         }
         finish(bench, run, &sums);
     });
+}
+
+/// The search worker alone, not a frame. One answer changes under a
+/// query that already has 500 matches in the preceding 49,999 rows.
+fn search_tail(run: &mut Run) {
+    use crate::feed::paint::find;
+    use crate::feed::search::{CAP, MatchSet};
+    use ev_live::row::model::Role;
+    use ev_live::{Fold, Row, RowBody, RowId, Tree};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    let answer = |id, text| {
+        let parsed = ev_live::row::internals::parse(text, Role::Answer);
+        Row {
+            id: RowId(id),
+            rev: 1,
+            depth: 1,
+            fold: Fold::None,
+            body: Arc::new(RowBody::Text(parsed.blocks.into_iter().next().unwrap())),
+        }
+    };
+    let mut rows: Tree<_> = (1..=50_000)
+        .map(|id| {
+            answer(
+                id,
+                if id % 100 == 1 {
+                    "Found a needle."
+                } else {
+                    "Another answer."
+                },
+            )
+        })
+        .collect();
+    let cancel = AtomicBool::new(false);
+    let scanned = AtomicU64::new(0);
+    let mut before = find::scan(
+        &rows,
+        "needle",
+        CAP,
+        &cancel,
+        &scanned,
+        &MatchSet::default(),
+    )
+    .unwrap();
+    scanned.store(0, Ordering::Relaxed);
+    for n in 0..SAMPLES {
+        let hit = n % 2 == 0;
+        rows.set(
+            49_999,
+            answer(50_000, if hit { "A needle" } else { "A need" }),
+        );
+        before =
+            run.sample(|| find::scan(&rows, "needle", CAP, &cancel, &scanned, &before).unwrap());
+        assert_eq!(before.len(), 500 + usize::from(hit));
+    }
+    run.note(
+        "rows_per_scan",
+        scanned.load(Ordering::Relaxed) as f64 / SAMPLES as f64,
+    );
 }
 
 /// `desk.terminal_busy`: a terminal tab on a full-screen program that
