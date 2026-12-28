@@ -973,7 +973,7 @@ struct Stream<'a> {
     wall_time: fn() -> SystemTime,
     first: Option<Duration>,
     compact: bool,
-    /// The stream's total bytes and events, bounded as Chat bounds them.
+    /// The stream's total bytes and events, both bounded.
     bytes: usize,
     events: usize,
 }
@@ -1105,7 +1105,7 @@ impl<'a> Stream<'a> {
     fn consume(&mut self, data: &[u8]) -> Result<bool, Error> {
         self.bytes += data.len();
         self.events += 1;
-        if self.bytes > 64 << 20 || self.events > sse::MAX_EVENTS {
+        if self.bytes > 64 << 20 || self.events > 100_000 {
             return Err(Error::Protocol("Codex stream exceeds limit".into()));
         }
         let mut value = sse::event(data)?;

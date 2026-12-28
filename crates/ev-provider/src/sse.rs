@@ -3,9 +3,6 @@ use futures_util::StreamExt;
 use std::sync::atomic::AtomicBool;
 
 const LIMIT: usize = 8 << 20;
-/// The most events in the stream of one answer. Some endpoints send one for
-/// each token, and ev asks for as many as 131,072 tokens.
-pub(crate) const MAX_EVENTS: usize = 1 << 20;
 const BOM: &[u8] = b"\xef\xbb\xbf";
 /// The JSON of one stream event. One that cannot be read fails the attempt:
 /// skipping it could truncate text or damage a tool's arguments.

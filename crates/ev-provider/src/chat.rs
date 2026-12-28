@@ -46,6 +46,9 @@ impl Config {
         }
     }
 }
+/// The most events in one answer's stream. Some endpoints send one for each
+/// token, so this is twice the most tokens ev asks for.
+const MAX_EVENTS: usize = 1 << 18;
 pub struct Chat {
     config: Config,
     runtime: &'static tokio::runtime::Runtime,
@@ -457,7 +460,7 @@ impl<'a> Stream<'a> {
     fn consume(&mut self, data: &[u8]) -> Result<bool, Error> {
         self.bytes += data.len();
         self.events += 1;
-        if self.bytes > 64 << 20 || self.events > sse::MAX_EVENTS {
+        if self.bytes > 64 << 20 || self.events > MAX_EVENTS {
             return Err(Error::Protocol("chat stream exceeds limit".into()));
         }
         if data == b"[DONE]" {
