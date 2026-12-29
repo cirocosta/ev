@@ -84,6 +84,24 @@ func waitForAudio(sourceLocation: SourceLocation = #_sourceLocation, _ ready: ()
     #expect(sample.draft.pending == nil && !sample.draft.busy)
 }
 
+@Test @MainActor func `dictation never promotes a preview on failure or an empty final`() async throws {
+    let sample = try PageAudio()
+    let mic = Recognition()
+    let voice = VoiceController(allow: { true }, make: { _ in mic })
+    sample.draft.text = "Keep this"
+    for problem: String? in [nil, "Connection lost"] {
+        voice.dictate(sample.context())
+        try await waitForAudio { voice.stage == .recording }
+        let update = try #require(mic.updates.last)
+        update("unfinished", false, nil)
+        voice.finishDictating()
+        update("", problem == nil, problem)
+        #expect(sample.draft.text == "Keep this")
+        #expect(voice.notice == (problem ?? "No speech detected."))
+        #expect(!voice.busy && voice.partial.isEmpty)
+    }
+}
+
 @Test @MainActor func `a switch drops partial speech and invalidates earlier callbacks`() async throws {
     let earlier = try PageAudio()
     let current = try PageAudio()
