@@ -294,12 +294,100 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
         if size.width <= 0 || size.height <= 0 {
             continue
         }
+        let target = min(table.rect(ofRow: row).minY + offset, table.frame.height - size.height)
+        #expect(abs(clip.bounds.minY - target) <= 0.5, "width \(size.width)")
         let visible = table.rows(in: clip.bounds)
         for i in visible.location ..< NSMaxRange(visible) {
             let cell = try #require(table.view(atColumn: 0, row: i, makeIfNecessary: false))
             #expect(table.rect(ofRow: i).height == ceil(cell.fittingSize.height))
         }
     }
+    #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - offset) <= 0.5)
+}
+
+@MainActor @Test func `a shortened paragraph unwraps at each width during a drag`() throws {
+    let reader = try Reader()
+    let window = reader.wideWindow(height: 420)
+    defer { window.contentView = nil }
+    let clip = reader.scroll.contentView
+    let table = reader.table
+    window.setContentSize(reader.narrowSize)
+    let body = String(repeating: "Long paragraphs wrap onto several lines. ", count: 32)
+    let tail = String(repeating: #"\n\nAnother paragraph."#, count: 16)
+    let message = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"\#(body)\#(tail)"}}"#
+    try reader.append([reader.sample.start, message, reader.sample.live].joined(separator: "\n"))
+    reader.settle(in: window)
+    table.scrollRowToVisible(0)
+    reader.settle(in: window)
+    let offset = table.rect(ofRow: 0).height - 8
+    clip.scroll(to: CGPoint(x: 0, y: offset))
+    reader.settle(in: window)
+    try #require(!reader.following && abs(clip.bounds.minY - offset) <= 0.5)
+    for width: CGFloat in [780, 720, 680, 640, 580, 544] {
+        window.setContentSize(NSSize(width: width, height: 420))
+        reader.settle(in: window)
+        let target = min(offset, table.rect(ofRow: 0).maxY)
+        #expect(abs(clip.bounds.minY - target) <= 0.5, "width \(width)")
+    }
+}
+
+@MainActor @Test func `dragging back from a taller window restores the reader one step at a time`() throws {
+    let reader = try Reader()
+    let window = reader.wideWindow(height: 420)
+    defer { window.contentView = nil }
+    let (row, offset) = try reader.readNearEnd(in: window)
+    let clip = reader.scroll.contentView
+    let table = reader.table
+    for height: CGFloat in [560, 540, 520, 500, 480, 460, 440, 420] {
+        window.setContentSize(NSSize(width: 544, height: height))
+        reader.settle(in: window)
+        let target = min(table.rect(ofRow: row).minY + offset, table.frame.height - height)
+        #expect(abs(clip.bounds.minY - target) <= 0.5, "height \(height)")
+    }
+}
+
+@MainActor @Test func `a second resize can clamp a reader already at the edge`() throws {
+    let reader = try Reader()
+    let window = reader.wideWindow(height: 420)
+    defer { window.contentView = nil }
+    let (row, offset) = try reader.readNearEnd(in: window)
+    let clip = reader.scroll.contentView
+    let table = reader.table
+    for height: CGFloat in [402, 420, 402] {
+        window.setContentSize(NSSize(width: 780, height: height))
+        reader.settle(in: window)
+        #expect(abs(clip.bounds.maxY - table.frame.height) <= 0.5)
+    }
+    window.setContentSize(reader.narrowSize)
+    reader.settle(in: window)
+    #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - offset) <= 0.5)
+}
+
+@MainActor @Test func `a width that has already returned does not trigger another restore`() throws {
+    let reader = try Reader()
+    let window = reader.wideWindow(height: 420)
+    defer { window.contentView = nil }
+    let (row, offset) = try reader.readNearEnd(in: window)
+    let clip = reader.scroll.contentView
+    let table = reader.table
+    for size in [
+        NSSize(width: 780, height: 420), NSSize(width: 780, height: 560),
+        NSSize(width: 544, height: 560),
+    ] {
+        window.setContentSize(size)
+        reader.settle(in: window)
+        try #require(abs(clip.bounds.maxY - table.frame.height) <= 0.5)
+    }
+    let here = table.rows(in: clip.bounds).location
+    let top = clip.bounds.minY - table.rect(ofRow: here).minY
+    let more = String(repeating: #"Another line.\n\n"#, count: 15)
+    try reader.append(#"{"seq":3,"type":"message","message":{"role":"assistant","text":"\#(more)"}}"#)
+    reader.settle(in: window)
+    window.setContentSize(NSSize(width: 780, height: 560))
+    reader.settle(in: window)
+    #expect(abs(clip.bounds.minY - table.rect(ofRow: here).minY - top) <= 0.5)
+    window.setContentSize(reader.narrowSize)
+    reader.settle(in: window)
     #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - offset) <= 0.5)
 }
 

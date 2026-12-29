@@ -1,14 +1,18 @@
 import Foundation
 
 /// Where the reader was before reflow pushed that position out of reach.
-/// A reply can make it reachable again. Only use it when the viewport
-/// returns to or crosses the original size on the affected axis.
 struct ResizeAnchor {
     var position: (row: Int, offset: CGFloat)
     let before: CGSize
     let after: CGSize
 
-    func returns(from old: CGSize, to new: CGSize) -> Bool {
+    /// Follow the edge back on each step of a live drag. If a reply
+    /// has grown below us, wait for the affected dimension to return
+    /// to or cross its original size.
+    func shouldRestore(from old: CGSize, to new: CGSize, gap: CGFloat) -> Bool {
+        if abs(gap) <= 0.5 {
+            return true
+        }
         func crosses(_ prior: CGFloat, _ current: CGFloat, _ start: CGFloat, _ end: CGFloat) -> Bool {
             if end > start {
                 return prior > start && current <= start

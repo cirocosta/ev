@@ -316,7 +316,7 @@ extension MessageScroll {
         }
         // AppKit can clamp the origin before delivering a resize.
         let saved = resizeAnchor
-        let restoring = saved?.returns(from: old, to: size) == true
+        let restoring = saved?.shouldRestore(from: old, to: size, gap: measuredGap) == true
         let anchor = restoring ? saved?.position : top(in: measuredBounds) ?? current
         measure(around: anchor)
         guard let anchor, saved == nil || restoring, anchor.row < table.numberOfRows else { return }
@@ -324,7 +324,7 @@ extension MessageScroll {
         // At the exact end of a shortened paragraph top() would pick
         // the next row, losing the original in-paragraph offset.
         if anchor.offset >= rect.height || abs(contentView.bounds.minY - rect.minY - anchor.offset) > 0.5 {
-            resizeAnchor = ResizeAnchor(position: anchor, before: old, after: size)
+            resizeAnchor = ResizeAnchor(position: anchor, before: saved?.before ?? old, after: size)
         } else {
             resizeAnchor = nil
         }
