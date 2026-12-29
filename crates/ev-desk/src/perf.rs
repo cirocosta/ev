@@ -208,6 +208,7 @@ trait Bench {
     /// A live resize step, sampled.
     fn resize(&mut self, run: &mut Run, sums: &mut Sums, width: f32);
     fn stats(&self) -> FrameStats;
+    fn rect(&self, id: ev_ui::Id) -> Option<ev_draw::geom::Rect>;
     /// Whether the last frame placed a node with this label.
     fn placed(&self, label: &str) -> bool;
     fn frames(&self) -> u64;
@@ -515,6 +516,10 @@ impl<P: Present> Bench for World<P> {
     fn resize(&mut self, run: &mut Run, sums: &mut Sums, width: f32) {
         self.measure(|script, window| script.resize(window, (width, HEIGHT), 2.0))
             .record(run, sums);
+    }
+
+    fn rect(&self, id: ev_ui::Id) -> Option<ev_draw::geom::Rect> {
+        self.script.handler().geometry().rect(id)
     }
 
     fn placed(&self, label: &str) -> bool {
@@ -2458,7 +2463,9 @@ fn timeline_overview(
         ..CALM
     };
     with_shared(shared, spec, run, |bench, run| {
-        bench.desk().run(crate::keys::Action::ToggleSidebar);
+        // Every round uses the wider, higher-work chart. This world is
+        // reused, so toggling here would alternate the measured width.
+        bench.desk().set_sidebar_open(false);
         bench.desk().open_timeline_view();
         bench.nudge();
         bench.settle(&mut timeline_ready);
@@ -2467,10 +2474,38 @@ fn timeline_overview(
             bench.nudge();
             bench.frame();
         }
+        let signature = |bench: &mut dyn Bench| {
+            let fixture = TimelinePoint::read(bench);
+            assert!(!bench.desk().sidebar_open());
+            assert_eq!(fixture.spans, turns * 10);
+            assert_eq!(fixture.window, (0.0, fixture.full));
+            let view = bench.desk().shown_timeline_mut().expect("timeline");
+            let chart = view.chart.expect("timeline chart");
+            let visits = view.traversal();
+            let rect = bench.rect(chart).expect("laid-out timeline chart");
+            (
+                fixture,
+                rect,
+                bench.stats().render.instances,
+                (
+                    visits.spans,
+                    visits.span_predicates,
+                    visits.busy_pieces,
+                    visits.breaks,
+                    visits.axis_predicates,
+                    visits.break_predicates,
+                ),
+            )
+        };
+        let expected = signature(bench);
+        assert!(expected.1.w > 0.0 && expected.1.h > 0.0);
+        run.note("chart_width", f64::from(expected.1.w));
+        run.note("chart_height", f64::from(expected.1.h));
         let mut sums = Sums::default();
         for _ in 0..STEPS {
             bench.nudge();
             bench.sample(run, &mut sums);
+            assert_eq!(signature(bench), expected, "fixed overview work");
         }
         if let Some(view) = bench.desk().shown_timeline_mut() {
             run.note("spans", view.snapshot().spans as f64);
