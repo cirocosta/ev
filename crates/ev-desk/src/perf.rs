@@ -1422,7 +1422,8 @@ fn ranked_version(bench: &mut dyn Bench, over: Over, sessions: usize) -> u64 {
             "palette does not show {wanted:?} over {sessions} sessions"
         );
         assert_eq!(palette.parsed().text(), wanted);
-        assert!(palette.selected().is_some());
+        // the selected session may close, which leaves none selected.
+        assert!(palette.selected().is_some() || palette.disarmed());
         assert!(palette.len() >= crate::palette::SHOWN);
     } else {
         assert_eq!(palette.scope(), crate::palette::Scope::Files);
