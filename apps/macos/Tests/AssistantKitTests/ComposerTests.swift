@@ -147,6 +147,27 @@ func `the composer expands as a line wraps`(width: Double) throws {
     #expect(ui.window.firstResponder === editor)
 }
 
+@MainActor @Test(arguments: [false, true])
+func `a long composer shows ten whole lines after typing or restoring a draft`(restored: Bool) throws {
+    let ui = try DraftWindow(width: 600)
+    defer { ui.window.contentView = nil }
+    let text = (1 ... 17).map { "Line \($0)" }.joined(separator: "\n")
+    if restored {
+        ui.draft.text = text
+        ui.settle()
+    } else {
+        ui.type(text)
+    }
+    ui.type(".")
+    let editor = ui.editor
+    let first = (text as NSString).range(of: "Line 8")
+    let top = editor.firstRect(forCharacterRange: first, actualRange: nil)
+    let caret = editor.firstRect(forCharacterRange: editor.selectedRange(), actualRange: nil)
+    let visible = ui.window.convertToScreen(ui.field.convert(ui.field.bounds, to: nil))
+    #expect(abs(top.maxY - visible.maxY) <= 1)
+    #expect(abs(caret.minY - visible.minY) <= 1)
+}
+
 @MainActor @Test func `the composer keeps a selection while the sidebar changes width`() throws {
     let ui = try DraftWindow(width: 780)
     defer { ui.window.contentView = nil }
