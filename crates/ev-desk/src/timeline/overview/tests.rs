@@ -241,3 +241,47 @@ fn break_traversal_is_bounded_at_full_scale_and_starts_at_the_zoomed_range() {
     assert_eq!(shown[0].start, 100_000.0);
     assert!(zoom.predicates < 30);
 }
+
+#[test]
+fn forward_bucket_ends_match_full_partition_with_bounded_work() {
+    for n in [
+        0usize, 1, 2, 3, 4, 7, 8, 9, 63, 64, 65, 127, 128, 129, 1024, 100_000,
+    ] {
+        let row: Vec<_> = (0..n)
+            .map(|i| Endpoint {
+                start: i64::try_from(i / 3).unwrap(),
+                end: i64::try_from(i / 3).unwrap(),
+                from: 0.0,
+                to: 0.0,
+                kind: Kind::Model,
+                open: i + 1 == n,
+            })
+            .collect();
+        let last = i64::try_from(n / 3).unwrap();
+        for at in [0, n / 2, n.saturating_sub(1), n] {
+            let rest = &row[at..];
+            for now in [last - 1, last + 10] {
+                for limit in [-1, 0, 1, last / 2, last - 1, last, last + 1, now, now + 1] {
+                    #[cfg(feature = "probe")]
+                    let mut predicates = 0;
+                    let found = gallop_end(
+                        rest,
+                        now,
+                        limit,
+                        #[cfg(feature = "probe")]
+                        &mut predicates,
+                    );
+                    assert_eq!(
+                        found,
+                        rest.partition_point(|span| span.end_at(now) <= limit)
+                    );
+                    #[cfg(feature = "probe")]
+                    assert!(
+                        predicates <= 2 * (usize::BITS - rest.len().leading_zeros()) as usize + 1,
+                        "{n} {at} {now} {limit}"
+                    );
+                }
+            }
+        }
+    }
+}
