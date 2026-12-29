@@ -8,9 +8,11 @@ import AssistantKit
         let row: Int
         let content: ChatRow
         let cell: NSView
+        let items: Int
     }
 
     private let limit = 12
+    private let itemsPerRow = 8
     private var entries: [Entry] = []
     private var nearby = 0 ..< 0
 
@@ -27,10 +29,23 @@ import AssistantKit
 
     mutating func keep(_ cell: NSView, row: Int, in source: Timeline) {
         guard nearby.contains(row), let content = source.prose(at: row) else { return }
-        if entries.count == limit {
-            entries.removeFirst()
+        // each list item creates a marker and a text view. share the
+        // budget for twelve eight-item lists across all recent rows.
+        let items = if case let .list(list) = content.block {
+            list.count
+        } else {
+            1
         }
-        entries.append(Entry(row: row, content: content, cell: cell))
+        entries.append(Entry(row: row, content: content, cell: cell, items: items))
+        var total = entries.reduce(0) { $0 + $1.items }
+        while total > limit * itemsPerRow {
+            total -= entries.removeFirst().items
+        }
+        if entries.count > limit {
+            // prefer a long list only when there is room for its items.
+            let oldest = entries.firstIndex { $0.items <= itemsPerRow } ?? entries.startIndex
+            entries.remove(at: oldest)
+        }
     }
 
     mutating func take(_ row: Int, in source: Timeline) -> NSView? {
@@ -49,7 +64,7 @@ private extension Timeline {
         let item = view.rows[index]
         switch item.block {
         case .heading, .paragraph, .quote, .rule: return item
-        case let .list(items) where items.count <= 8: return item
+        case let .list(items) where items.count <= 16: return item
         default: return nil
         }
     }
