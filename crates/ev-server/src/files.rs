@@ -767,7 +767,10 @@ pub(crate) fn git_with_timeout(
         command
             .env("GIT_OPTIONAL_LOCKS", "0")
             // metadata reads must not invoke a promisor remote's transport.
-            .env("GIT_NO_LAZY_FETCH", "1");
+            // Git before 2.45 may not know the first of these, and every Git
+            // takes the second as a list of the transports it may use: none.
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "");
         let mut child = command.spawn()?;
         let stdout = child
             .stdout
@@ -997,6 +1000,36 @@ mod tests {
                 assert!(file.get("git_head").is_none(), "{damage}: {file}");
             }
         }
+    }
+
+    #[test]
+    fn a_head_read_in_a_partial_clone_fetches_nothing() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let repo = tempfile::tempdir().unwrap();
+        sh(
+            repo.path(),
+            "git init -q source && cd source && git config uploadpack.allowFilter true && echo text > note && ln -s note link && : > empty && git add . && git -c user.name=t -c user.email=t@t commit -qm init && cd .. && git clone -q --no-checkout --filter=blob:none file://$PWD/source clone && cd clone && git config protocol.file.allow always && echo mine | tee note link empty new",
+        );
+        let clone = repo.path().join("clone");
+        let _budget = RelaxedHeadBudget::for_root(&clone);
+        let root = clone.to_str().unwrap();
+        let objects = || git(root, &["count-objects", "-v"]).unwrap();
+        let before = objects();
+        for path in ["note", "link", "empty"] {
+            let file = read(root, path).unwrap();
+            assert!(file.get("git_head").is_none(), "{path}: {file}");
+        }
+        assert_eq!(read(root, "new").unwrap()["git_head"], "");
+        assert_eq!(objects(), before);
+
+        // any Git refuses the transport, also one that would fetch lazily.
+        assert!(git(root, &["ls-remote", "origin"]).is_err());
+        sh(&clone, "git ls-remote origin");
+
+        // an empty file that is there has an empty baseline.
+        sh(&clone, "git hash-object -w /dev/null");
+        assert_eq!(read(root, "empty").unwrap()["git_head"], "");
     }
 
     /// Git runs as from the server's blocking threads.
