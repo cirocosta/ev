@@ -49,8 +49,7 @@ In a narrow window, Tasks opens in a popover.
 
 Sending during a turn queues the message. The composer sends plain
 text. A slash command here is a message to the assistant. Use the
-terminal or Desk to switch models or Plan mode. The conversation shows
-replies and questions. Tool calls and thinking stay out of the chat.
+terminal or Desk to switch models or Plan mode.
 
 The composer grows as you type. After ten lines, scroll inside it.
 
@@ -81,6 +80,21 @@ can store 128 MiB of attachments.
 Scroll up to read while a reply arrives. Click **Latest** to follow
 new output. Use the square stop button or **File > Stop Turn** to
 interrupt the current turn. Quitting leaves work running on the server.
+
+### Inspect the work
+
+Click a summary such as **Read 3 files** to see the calls in order.
+A progress note groups the calls it introduces. Click the note to fold
+just those calls. A failed command shows its exit code when available.
+
+**Reasoning** shows any public summary the provider supplied.
+**First output in 4s** measures the wait for the first output from
+that request. It includes retries.
+
+Right-click a detail and choose **Copy** to copy its label. Command
+arguments, full paths and tool output stay out of these labels.
+Use `ev show --transcript --last 1 SESSION` to review the latest turn
+from a terminal.
 
 ## Dictate a draft
 

@@ -119,6 +119,11 @@ package struct ActivityRun: Sendable {
         if source.call.name == "Bash", line.note.isEmpty {
             line.title = "Ran"
         }
+        if ["shell", "Bash"].contains(source.call.name), line.subject.isEmpty,
+           ["Ran", "Running", "Started", "Attempted to run"].contains(line.title)
+        {
+            line.subject = "a command"
+        }
         return line
     }
 }
